@@ -1181,10 +1181,21 @@ public actor OAuthPoller: TokenPoolTesting {
             lanes[i].state.externalLastPollAt = hold.spentAt
             // Forwards: where cswap says it is going next.
             lanes[i].state.externalNextPollAt = hold.nextPollAt
-            // And when it last got an answer, which Pacer ingests: a reading
-            // Pacer has, so the lane isn't "overdue" for one of its own (#207),
-            // and one that can vouch for a refused lane of the account (#482).
-            // `fetchedAt` moves only on a good answer, never on a 403 or 429.
+            // And when its newest reading of the account was taken, which
+            // Pacer ingests: a reading Pacer has, so the lane isn't "overdue"
+            // for one of its own (#207), and one that can vouch for a refused
+            // lane of the account (#482).
+            //
+            // `fetchedAt` dates a reading of the *account*, not an answer this
+            // Mac's cswap got on this token. Its own fetches move it only on
+            // success (cswap 1.2's `record()`; a 429 or 403 leaves it). But
+            // `adopt()` sets it from another Mac's measurement, a `hold_s`
+            // means this Mac's cswap may make no request at all, and for a
+            // setup-token account a refused header probe (`rejected`) is
+            // stored as a success. So a 403 only this Mac gets can be vouched
+            // for by another Mac's reading: this Mac's Desktop and held lanes
+            // of the account then park for `forbidden403Backoff`, while cswap
+            // keeps the account's data flowing.
             lanes[i].state.externalLastSuccessAt = reading.fetchedAt
         }
     }
