@@ -229,9 +229,11 @@ public actor OAuthPoller: TokenPoolTesting {
         /// Parked after repeated 403s: `state.cooldownUntil` is the retry time.
         /// Cleared by the next poll's outcome, so the pill never outlives it.
         var refused403 = false
-        /// When this lane last took a good reading, and when its current 403
-        /// streak began: a lane vouches for the network only if it succeeded
-        /// after the streak started (#434).
+        /// When Pacer's own poll of this lane last took a good reading, and
+        /// when its current 403 streak began: a lane vouches for another only
+        /// with a good reading after that one's streak started (#434). The
+        /// account switcher's reading (`state.externalLastSuccessAt`) can be
+        /// that reading too (`vouches`).
         var lastSuccessAt: Date?
         var streak403Start: Date?
         /// The account this token resolved to (from a successful poll's
@@ -273,6 +275,11 @@ public actor OAuthPoller: TokenPoolTesting {
     private let configuration: Configuration
     private let clock: PollerClock
     private let scheduler: OAuthPollScheduler
+    /// Where the poller's counters go: `TelemetryCounters`, drained by the
+    /// daily check-in. Injected so a test can see what one poller counted:
+    /// the process-wide tally is shared with every suite running beside it,
+    /// and some of those drain it.
+    private let counters: @Sendable (String, Int) -> Void
     /// Nil for the store's own answer (`latestActivity`), read synchronously
     /// on the poller's queue. A nonisolated async closure would run those two
     /// fetches on the cooperative pool instead.
@@ -331,6 +338,13 @@ public actor OAuthPoller: TokenPoolTesting {
     /// moved on to another account's token; only this says what is live.
     private var liveKeychainToken: String?
     private var liveKeychainReadAt: Date?
+    /// Every token a discovery this launch found in Claude Code's keychain or
+    /// among the parked logins (a session profile's item, or cswap's own
+    /// saved copy), still held by a lane: the tokens the account switcher may
+    /// be polling with, whatever label their lane carries (#482). A lane's
+    /// label is where its token was first seen, and seeded from the pool it can
+    /// be `.held` or `.override` while the keychain holds the same token.
+    private var switcherReadableTokens: Set<String> = []
     /// Most recent activity time seen by the loop, cached so status
     /// publishes can report active/idle without another probe.
     private var lastActivityAt: Date?
@@ -400,7 +414,8 @@ public actor OAuthPoller: TokenPoolTesting {
             = { PacerPreferences.isTestProcess
                     ? .empty : SwitcherUsageCache.read(at: SwitcherUsageCache.defaultURL()) },
         random: @escaping RandomSource = { Double.random(in: 0..<1) },
-        signedInCredential: SignedInCredentialMonitor? = nil
+        signedInCredential: SignedInCredentialMonitor? = nil,
+        counters: @escaping @Sendable (String, Int) -> Void = { TelemetryCounters.add($0, $1) }
     ) {
         self.signedInCredential = signedInCredential
         self.client = client
@@ -412,7 +427,11 @@ public actor OAuthPoller: TokenPoolTesting {
         self.activityProbe = activityProbe
         self.poolStore = poolStore
         self.random = random
+        self.counters = counters
     }
+
+    /// Add to one of the poller's counters (`counters`).
+    private func count(_ key: String, _ n: Int = 1) { counters(key, n) }
 
     // MARK: - Lifecycle
 
@@ -965,34 +984,59 @@ public actor OAuthPoller: TokenPoolTesting {
             }
 
             let now = clock.now()
-            let decision = scheduler.decide(
-                lanes: lanes.map(\.state),
-                lastActivityAt: activity,
-                now: now
-            )
-            switch decision {
-            case .poll(let idx):
-                _ = await pollLane(idx)
+            switch await scheduledPoll(activity: activity, now: now) {
+            case .polled:
                 await publishStatus()
-            case .wait(let fastWait):
-                // A non-active account may be due for its sweep even while the
-                // fast pool waits. Each of its lanes is still gated to ≤ 1×/5min,
-                // and its lanes take turns rather than going together (#350).
-                let sweep = scheduler.decideSweep(
-                    lanes: lanes.map(\.state), accountKeys: lanes.map(\.accountKey),
-                    interval: configuration.secondarySweepInterval, now: now)
-                if case .poll(let sIdx)? = sweep {
-                    _ = await pollLane(sIdx)
-                    await publishStatus()
-                    continue
-                }
-                var wait = fastWait
-                if case .wait(let sweepWait)? = sweep { wait = min(wait, sweepWait) }
+            case .wait(let wait):
                 nextPollAt = now.addingTimeInterval(wait)
                 await publishStatus()
                 await nap(wait)
             }
         }
+    }
+
+    /// What one pass of the loop did: polled a lane, or found none due yet.
+    enum ScheduledPoll: Equatable {
+        case polled(PollOutcome)
+        case wait(TimeInterval)
+    }
+
+    /// One pass of the loop's schedule: poll the lane the scheduler picks, the
+    /// fast pool's or the sweep's, or say how long until one is due.
+    private func scheduledPoll(activity: Date?, now: Date) async -> ScheduledPoll {
+        let decision = scheduler.decide(
+            lanes: lanes.map(\.state),
+            lastActivityAt: activity,
+            now: now
+        )
+        switch decision {
+        case .poll(let idx):
+            return .polled(await pollLane(idx))
+        case .wait(let fastWait):
+            // A non-active account may be due for its sweep even while the
+            // fast pool waits. Each of its lanes is still gated to ≤ 1×/5min,
+            // and its lanes take turns rather than going together (#350).
+            let sweep = scheduler.decideSweep(
+                lanes: lanes.map(\.state), accountKeys: lanes.map(\.accountKey),
+                interval: configuration.secondarySweepInterval, now: now)
+            if case .poll(let sIdx)? = sweep {
+                return .polled(await pollLane(sIdx))
+            }
+            var wait = fastWait
+            if case .wait(let sweepWait)? = sweep { wait = min(wait, sweepWait) }
+            return .wait(wait)
+        }
+    }
+
+    /// One pass of the loop as the app runs it, without its naps or the
+    /// store's activity probe: discovery, the switcher's cache, then the
+    /// scheduler's pick. Unlike `runOnce`, a lane the scheduler holds back
+    /// (standing aside for the switcher, its per-token floor) is not polled.
+    func runScheduledForTesting(activity: Date?) async -> ScheduledPoll {
+        loadPersistedMetaIfNeeded()
+        ensureLanes()
+        _ = ingestSwitcherCache()
+        return await scheduledPoll(activity: activity, now: clock.now())
     }
 
     /// Record anything the account switcher has fetched that Pacer has not.
@@ -1169,8 +1213,21 @@ public actor OAuthPoller: TokenPoolTesting {
             lanes[i].state.externalLastPollAt = hold.spentAt
             // Forwards: where cswap says it is going next.
             lanes[i].state.externalNextPollAt = hold.nextPollAt
-            // And when it last got an answer, which Pacer ingests: a reading
-            // Pacer has, so the lane isn't "overdue" for one of its own (#207).
+            // And when its newest reading of the account was taken, which
+            // Pacer ingests: a reading Pacer has, so the lane isn't "overdue"
+            // for one of its own (#207), and one that can vouch for a refused
+            // lane of the account (#482).
+            //
+            // `fetchedAt` dates a reading of the *account*, not an answer this
+            // Mac's cswap got on this token. Its own fetches move it only on
+            // success (cswap 1.2's `record()`; a 429 or 403 leaves it). But
+            // `adopt()` sets it from another Mac's measurement, a `hold_s`
+            // means this Mac's cswap may make no request at all, and for a
+            // setup-token account a refused header probe (`rejected`) is
+            // stored as a success. So a 403 only this Mac gets can be vouched
+            // for by another Mac's reading: this Mac's Desktop and held lanes
+            // of the account then park for `forbidden403Backoff`, while cswap
+            // keeps the account's data flowing.
             lanes[i].state.externalLastSuccessAt = reading.fetchedAt
         }
     }
@@ -1382,6 +1439,11 @@ public actor OAuthPoller: TokenPoolTesting {
         let candidates = client.candidateCredentials(cachedDesktopTokens: cachedDesktop,
                                                      allowDesktopKeyRead: full)
         mergeCandidates(candidates)
+        // Kept across discoveries (a parked read that fails one time must not
+        // forget cswap's copy), and only for tokens a lane still holds.
+        switcherReadableTokens.formUnion(candidates.filter { Self.sharesBudgetWithSwitcher($0.source) }
+            .map(\.credential.accessToken))
+        switcherReadableTokens.formIntersection(lanes.map(\.credential.accessToken))
         if full { lastDiscoveryAt = now }
         lastEmptyPoolDiscoveryAt = now
         // Remember what the keychain holds *now*, so the attribution trail
@@ -1542,7 +1604,7 @@ public actor OAuthPoller: TokenPoolTesting {
             now: now)
         guard n > 0 else { return }
         lastStalledNoteAt = now
-        TelemetryCounters.add("oauth.lane_stalled", n)
+        count("oauth.lane_stalled", n)
     }
 
     /// A lane's token refused with 403 this many polls in a row is parked (#434).
@@ -1585,7 +1647,8 @@ public actor OAuthPoller: TokenPoolTesting {
     ///
     /// A park needs another lane that is healthy and took a good reading since
     /// the streak began, as evidence that the network and the endpoint work and
-    /// only this token is refused. A lane of the same account always may
+    /// only this token is refused (`vouches`: Pacer's own reading, or the
+    /// account switcher's of another token). A lane of the same account always may
     /// vouch (#434). Another account's lane may vouch only for a lane that has
     /// no account yet, refused from its first poll with Anthropic's own scope
     /// refusal (a `permission_error` body naming the scope): such a token has
@@ -1603,6 +1666,115 @@ public actor OAuthPoller: TokenPoolTesting {
         if hasAccount { return .noSibling }
         guard kind == .permission, scopeRefusal else { return .noAccount }
         return anyHealthy ? nil : .noSibling
+    }
+
+    /// What one other lane can say about a refused lane's streak: plain values,
+    /// so `vouches` and `noSiblingReason` are tested without a poller.
+    struct VouchEvidence: Equatable {
+        /// It holds the refused lane's own token. Never true of two lanes of
+        /// one pool (a token is one lane), and checked anyway: a reading of the
+        /// refused token, whoever took it, is not evidence about another one.
+        var sameToken = false
+        /// Parked after repeated 403s (`refused403`).
+        var parked = false
+        /// In a 403 streak of its own (`consecutive403 > 0`).
+        var in403Streak = false
+        /// Its own last poll failed (`consecutiveFailures > 0`), at `ownPolledAt`.
+        var ownFailing = false
+        var ownPolledAt: Date?
+        /// Pacer's own last good reading of it (`lastSuccessAt`).
+        var ownSuccessAt: Date?
+        /// The account switcher's last good reading of the account, as
+        /// stamped on this lane (`state.externalLastSuccessAt`).
+        var switcherSuccessAt: Date?
+    }
+
+    /// Whether a lane vouches for a refused lane whose 403 streak began at
+    /// `since`: not refused itself, and its newest outcome is a good reading
+    /// taken at or after `since`, by Pacer or by the account switcher (#482).
+    ///
+    /// **The switcher's reading.** When cswap keeps an account's working
+    /// token fresh, Pacer stands aside and does not poll it (#207), so that
+    /// lane's own `lastSuccessAt` stays old and, counting only that, nothing
+    /// ever vouched: the field saw 32 `no_sibling` declines a day beside 72 ok
+    /// polls, and the refused lanes were polled hourly for good.
+    ///
+    /// cswap's reading is of an *account*, not of a token: `usage.json` names
+    /// the organization and nothing else (and the reading may not even be this
+    /// Mac's: see `noteSwitcherActivity`), and it is stamped on every
+    /// `.keychain` and `.parked` lane of that account. So it vouches only for
+    /// a refused lane whose token cswap cannot be polling with
+    /// (`switcherMayHoldRefusedToken` false, from `switcherMayRead`: by the
+    /// token, not only the label): otherwise it may be a reading of the
+    /// refused token itself, which says nothing about another token. It is the
+    /// same account's because both sides name it by the server's organization
+    /// id (`organizationUuid` in cswap's file, the `anthropic-organization-id`
+    /// of the lane's own poll).
+    ///
+    /// A reading before the streak began never vouches, and neither does one
+    /// older than the lane's own failed poll: the newest word on that lane is
+    /// then the failure.
+    nonisolated static func vouches(_ e: VouchEvidence, since: Date,
+                                    switcherMayHoldRefusedToken: Bool) -> Bool {
+        guard !e.sameToken, !e.parked, !e.in403Streak else { return false }
+        if !e.ownFailing, let own = e.ownSuccessAt, own >= since { return true }
+        guard !switcherMayHoldRefusedToken, let ext = e.switcherSuccessAt, ext >= since else { return false }
+        return !e.ownFailing || (e.ownPolledAt.map { $0 <= ext } ?? true)
+    }
+
+    /// Which case a `no_sibling` decline is: the `oauth.lane_park_no_sibling.<reason>`
+    /// counter's last word (#482), so the field can tell an account refused
+    /// everywhere from one whose other lanes simply have no fresh reading.
+    enum NoSiblingReason: String, CaseIterable {
+        /// No other lane that could vouch (for a lane with an account, none of
+        /// that account), and no switcher reading of the account that a lane
+        /// does not carry.
+        case none
+        /// No other lane, but the switcher has read the account since the
+        /// streak began, and not with the refused token as far as Pacer can
+        /// tell (`switcherMayRead`): so no lane carries that reading, and cswap
+        /// polls the account with a token Pacer holds no lane for.
+        case unstamped
+        /// Every one of them is refused too: in a 403 streak, or parked.
+        case refused
+        /// One has a good reading from the account switcher since the streak
+        /// began, but it cannot vouch: the switcher may poll with the refused
+        /// token, so the reading may be its own; or that lane's own poll
+        /// failed after the reading.
+        case switcherOK = "switcher_ok"
+        /// Some are not refused, but none has a standing good reading since
+        /// the streak began: none at all, or only one its own failed poll
+        /// came after.
+        case noFreshReading = "no_fresh_reading"
+    }
+
+    /// The `no_sibling` case, from the lanes that could have vouched, the
+    /// switcher's newest reading of the account (nil for none, or no account)
+    /// and whether the switcher may poll with the refused token itself. Pure.
+    nonisolated static func noSiblingReason(candidates: [VouchEvidence], since: Date,
+                                            accountSwitcherReadingAt: Date? = nil,
+                                            switcherMayHoldRefusedToken: Bool = false) -> NoSiblingReason {
+        let others = candidates.filter { !$0.sameToken }
+        if others.isEmpty {
+            let read = accountSwitcherReadingAt.map { $0 >= since } ?? false
+            return read && !switcherMayHoldRefusedToken ? .unstamped : .none
+        }
+        let standing = others.filter { !$0.parked && !$0.in403Streak }
+        if standing.isEmpty { return .refused }
+        if standing.contains(where: { $0.switcherSuccessAt.map { $0 >= since } ?? false }) { return .switcherOK }
+        return .noFreshReading
+    }
+
+    /// A 403 body as one enumerable word for `oauth.poll_403.<body>.<source>`:
+    /// `scope` (Anthropic's scope refusal), `permission` (any other
+    /// `permission_error`), `edge` (an HTML or text page) or `unknown`. Judged
+    /// locally by `forbiddenKind` and `isScopeRefusal`; the body never leaves.
+    nonisolated static func forbiddenBodyClass(body: String) -> String {
+        switch forbiddenKind(body: body) {
+        case .permission: return isScopeRefusal(body: body) ? "scope" : "permission"
+        case .edge: return "edge"
+        case .unknown: return "unknown"
+        }
     }
 
     /// Whether a 403 body is Anthropic's refusal for a missing scope ("OAuth
@@ -1625,6 +1797,7 @@ public actor OAuthPoller: TokenPoolTesting {
     private func pollLane(_ idx: Int, manual: Bool = false) async -> PollOutcome {
         guard idx < lanes.count else { return .credentialsNotFound }
         let credential = lanes[idx].credential
+        let source = lanes[idx].source
         let polledAt = Date()
         let result = await client.fetchUsage(using: credential)
         let now = clock.now()
@@ -1633,8 +1806,14 @@ public actor OAuthPoller: TokenPoolTesting {
         // every Mac would spend the free plan's metric quota on normal polls.
         let outcomeClass = Self.telemetryOutcome(result)
         let pollMs = Date().timeIntervalSince(polledAt) * 1000
-        TelemetryCounters.add("oauth.poll.\(outcomeClass)")
-        TelemetryCounters.add(pollMs < 1000 ? "oauth.poll_ms.lt1s" : pollMs < 5000 ? "oauth.poll_ms.1_5s" : "oauth.poll_ms.gt5s")
+        count("oauth.poll.\(outcomeClass)")
+        // A 403 also by body class and by where the token came from (#482),
+        // so the field says which tokens are refused and how. Both words are
+        // enumerable; the body is classified here and goes nowhere.
+        if case .failure(.http(403, let body)) = result {
+            count("oauth.poll_403.\(Self.forbiddenBodyClass(body: body)).\(source.rawValue)")
+        }
+        count(pollMs < 1000 ? "oauth.poll_ms.lt1s" : pollMs < 5000 ? "oauth.poll_ms.1_5s" : "oauth.poll_ms.gt5s")
         if pollMs >= 2000 {
             Telemetry.distribution("oauth.poll_ms", pollMs, unit: .millisecond,
                                    attributes: ["outcome": .string(outcomeClass)])
@@ -1870,6 +2049,17 @@ public actor OAuthPoller: TokenPoolTesting {
         }
     }
 
+    /// Whether the account switcher may be polling with this lane's token, so
+    /// a reading it took of the lane's account may be this token's own (#482).
+    /// By the token, not only its lane's label: the live keychain token, or
+    /// one a discovery found among the parked logins, whatever lane holds it.
+    private func switcherMayRead(_ lane: Lane) -> Bool {
+        let token = lane.credential.accessToken
+        return Self.sharesBudgetWithSwitcher(lane.source)
+            || token == liveKeychainToken
+            || switcherReadableTokens.contains(token)
+    }
+
     /// Park lane `idx` for `forbidden403Backoff` after repeated 403s, in place:
     /// the lane stays in the pool (so the persisted pool, a manual token's row
     /// and the signed-in credential are untouched) and only its cooldown moves.
@@ -1884,15 +2074,27 @@ public actor OAuthPoller: TokenPoolTesting {
     /// within the minute rather than at the scheduled rediscovery.
     private func park403(_ idx: Int, body: String, now: Date) -> Bool {
         let kind = Self.forbiddenKind(body: body)
-        // A vouching lane took a good reading after this streak began.
+        // A vouching lane took a good reading after this streak began. A streak
+        // always records its start; one without is taken to start now, so
+        // nothing from before it can vouch.
         let key = lanes[idx].accountKey
-        let since = lanes[idx].streak403Start ?? .distantPast
-        let healthy = lanes.indices.filter { i in
+        let since = lanes[idx].streak403Start ?? now
+        let refusedToken = lanes[idx].credential.accessToken
+        // The switcher's reading may be of this very token when it is one the
+        // switcher polls with (`vouches`).
+        let switcherMayHoldIt = switcherMayRead(lanes[idx])
+        let evidence: [(index: Int, evidence: VouchEvidence)] = lanes.indices.compactMap { i in
+            guard i != idx else { return nil }
             let l = lanes[i]
-            return i != idx && !l.refused403
-                && l.consecutive403 == 0 && l.consecutiveFailures == 0
-                && (l.lastSuccessAt.map { $0 >= since } ?? false)
+            return (i, VouchEvidence(
+                sameToken: l.credential.accessToken == refusedToken,
+                parked: l.refused403, in403Streak: l.consecutive403 > 0,
+                ownFailing: l.consecutiveFailures > 0, ownPolledAt: l.state.lastPolledAt,
+                ownSuccessAt: l.lastSuccessAt, switcherSuccessAt: l.state.externalLastSuccessAt))
         }
+        let healthy = evidence.filter {
+            Self.vouches($0.evidence, since: since, switcherMayHoldRefusedToken: switcherMayHoldIt)
+        }.map(\.index)
         let decline = Self.parkDecline(
             kind: kind, scopeRefusal: Self.isScopeRefusal(body: body), hasAccount: key != nil,
             sameAccountHealthy: key != nil && healthy.contains { lanes[$0].accountKey == key },
@@ -1900,8 +2102,24 @@ public actor OAuthPoller: TokenPoolTesting {
         if let decline {
             // Counted on every declined attempt (a local tally, drained by the
             // daily check-in), so the field says which rule keeps a refused
-            // token from parking.
-            TelemetryCounters.add("oauth.lane_park_declined.\(decline.rawValue)")
+            // token from parking. A `no_sibling` decline is also counted by
+            // case, under a prefix of its own so the `lane_park_declined.`
+            // family still adds up to the declines, over the lanes that could
+            // have vouched: the account's own, or any lane for one with no
+            // account yet.
+            count("oauth.lane_park_declined.\(decline.rawValue)")
+            var reason: NoSiblingReason?
+            if decline == .noSibling {
+                let candidates = evidence
+                    .filter { key == nil || lanes[$0.index].accountKey == key }
+                    .map(\.evidence)
+                let r = Self.noSiblingReason(
+                    candidates: candidates, since: since,
+                    accountSwitcherReadingAt: key.flatMap { lastSwitcherIngestAt[$0] },
+                    switcherMayHoldRefusedToken: switcherMayHoldIt)
+                reason = r
+                count("oauth.lane_park_no_sibling.\(r.rawValue)")
+            }
             if lastAllForbiddenLogAt.map({ now.timeIntervalSince($0) >= 3_600 }) ?? true {
                 lastAllForbiddenLogAt = now
                 let why: String
@@ -1913,8 +2131,9 @@ public actor OAuthPoller: TokenPoolTesting {
                         ? "no healthy lane of any account beside it — looks like the network, not the token"
                         : "no healthy lane of the account beside it — not the token alone"
                 }
+                let tag = reason.map { "\(decline.rawValue).\($0.rawValue)" } ?? decline.rawValue
                 Log.write("OAuthPoller", "http 403 ×\(lanes[idx].consecutive403) on \(kind.rawValue) body with "
-                    + "\(why); not parking (\(decline.rawValue)); lanes=\(lanes.count)")
+                    + "\(why); not parking (\(tag)); lanes=\(lanes.count)")
             }
             return false
         }
@@ -1922,7 +2141,7 @@ public actor OAuthPoller: TokenPoolTesting {
         // same refusal and parks again at once (#482).
         lanes[idx].refused403 = true
         lanes[idx].state.cooldownUntil = now.addingTimeInterval(Self.forbidden403Backoff)
-        TelemetryCounters.add("oauth.lane_parked_403")
+        count("oauth.lane_parked_403")
         return true
     }
 
