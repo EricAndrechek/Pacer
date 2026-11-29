@@ -412,7 +412,7 @@ import Testing
         // tokA is orgA's only lane (#482).
         let declined = t.counts["oauth.lane_park_declined.no_sibling"]
         #expect(declined > 0)
-        #expect(t.counts["oauth.lane_park_declined.no_sibling.none"] == declined)
+        #expect(t.counts["oauth.lane_park_no_sibling.none"] == declined)
     }
 
     @Test("a manual Test that fails keeps a parked lane parked; one that succeeds un-parks it (#434)")
@@ -522,7 +522,7 @@ import Testing
         #expect(t.script.count(for: "tokC") > OAuthPoller.forbidden403ParkAfter, "tokC kept being polled")
         let declined = t.counts["oauth.lane_park_declined.no_sibling"]
         #expect(declined > 0)
-        #expect(t.counts["oauth.lane_park_declined.no_sibling.refused"] == declined)
+        #expect(t.counts["oauth.lane_park_no_sibling.refused"] == declined)
     }
 
     @Test("with only a parked lane left, the once-a-minute look for a new token still runs (#482)")
@@ -710,7 +710,7 @@ import Testing
         #expect(t.script.count(for: "tokA") == 9, "tokA kept being polled")
         let declined = t.counts["oauth.lane_park_declined.no_sibling"]
         #expect(declined == 5)
-        #expect(t.counts["oauth.lane_park_declined.no_sibling.switcher_ok"] == declined)
+        #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == declined)
         #expect(t.counts["oauth.poll_403.permission.keychain"] == 7)
     }
 
@@ -732,7 +732,7 @@ import Testing
         #expect(t.script.count(for: "tokB") == 9, "tokB kept being polled")
         let declined = t.counts["oauth.lane_park_declined.no_sibling"]
         #expect(declined == 6)
-        #expect(t.counts["oauth.lane_park_declined.no_sibling.unpolled"] == declined)
+        #expect(t.counts["oauth.lane_park_no_sibling.no_fresh_reading"] == declined)
     }
 
     @Test("every lane of the account refused: a fresh switcher reading parks none of them (#482)")
@@ -755,7 +755,7 @@ import Testing
         #expect(t.script.count(for: "tokA") == 7 && t.script.count(for: "tokB") == 7, "both kept being polled")
         let declined = t.counts["oauth.lane_park_declined.no_sibling"]
         #expect(declined == 8)
-        #expect(t.counts["oauth.lane_park_declined.no_sibling.refused"] == declined)
+        #expect(t.counts["oauth.lane_park_no_sibling.refused"] == declined)
     }
 
     @Test("who vouches: a standing good reading since the streak began, by Pacer or by the switcher of another token (#482)")
@@ -784,20 +784,142 @@ import Testing
         #expect(!v(E(sameToken: true, ownSuccessAt: after, switcherSuccessAt: after)))
     }
 
-    @Test("a no_sibling decline names its case: none, refused, switcher_ok or unpolled (#482)")
+    @Test("a no_sibling decline names its case: none, unstamped, refused, switcher_ok or no_fresh_reading (#482)")
     func noSiblingReasons() {
         typealias E = OAuthPoller.VouchEvidence
         let since = Date(timeIntervalSince1970: 1_000)
-        func r(_ c: [E]) -> OAuthPoller.NoSiblingReason { OAuthPoller.noSiblingReason(candidates: c, since: since) }
+        func r(_ c: [E], read: Date? = nil, mayHold: Bool = false) -> OAuthPoller.NoSiblingReason {
+            OAuthPoller.noSiblingReason(candidates: c, since: since,
+                                        accountSwitcherReadingAt: read, switcherMayHoldRefusedToken: mayHold)
+        }
         #expect(r([]) == .none)
         #expect(r([E(sameToken: true, switcherSuccessAt: since)]) == .none)
+        // No other lane, but the switcher read the account since the streak
+        // began with a token Pacer has no lane for.
+        #expect(r([], read: since) == .unstamped)
+        #expect(r([], read: since.addingTimeInterval(-1)) == .none, "read before the streak")
+        #expect(r([], read: since, mayHold: true) == .none, "may be the refused token's own reading")
         #expect(r([E(in403Streak: true), E(parked: true, in403Streak: true)]) == .refused)
         #expect(r([E(in403Streak: true, switcherSuccessAt: since)]) == .refused)
         #expect(r([E(in403Streak: true), E(switcherSuccessAt: since)]) == .switcherOK)
-        #expect(r([E(switcherSuccessAt: since.addingTimeInterval(-1))]) == .unpolled)
-        #expect(r([E(in403Streak: true), E(ownSuccessAt: since.addingTimeInterval(-60))]) == .unpolled)
+        #expect(r([E(switcherSuccessAt: since.addingTimeInterval(-1))]) == .noFreshReading)
+        #expect(r([E(in403Streak: true), E(ownSuccessAt: since.addingTimeInterval(-60))]) == .noFreshReading)
         #expect(OAuthPoller.NoSiblingReason.allCases.map(\.rawValue).sorted()
-                == ["none", "refused", "switcher_ok", "unpolled"])
+                == ["no_fresh_reading", "none", "refused", "switcher_ok", "unstamped"])
+    }
+
+    @Test("a switcher reading older than the sibling's own failed poll does not vouch; a newer one does (#482)")
+    func switcherReadingBeforeTheSiblingsFailureDoesNotVouch() async throws {
+        // tokA reads fine during tokB's streak, then cswap reads orgA, then
+        // Pacer's own poll of tokA takes a 429: the newest word on tokA is
+        // the failure, so cswap's earlier reading cannot vouch for tokB.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .okOrg("orgA"), .retryAfter(7_200)],
+             "tokB": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]),
+            configuration: Self.standAside)
+        for _ in 0..<2 { _ = await t.poller.runOnce() }
+        t.clock.advance(by: 1)
+        _ = await t.poller.runOnce()                                   // tokA reads again
+        #expect(await t.poller.runOnce() == .http(status: 403))         // tokB's streak begins
+        t.clock.advance(by: 1)
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+        await t.poller.ingestSwitcherCacheNow()
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200), "tokA fails after the reading")
+        for _ in 0..<4 { #expect(await t.poller.runOnce() == .http(status: 403)) }
+        #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == 3)
+        // cswap reads orgA again, after tokA's failure: that one vouches.
+        t.clock.advance(by: 1)
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+        await t.poller.ingestSwitcherCacheNow()
+        #expect(await t.poller.runOnce() == .forbiddenParked)
+    }
+
+    /// orgA's lanes read usage at t0; then, every 301 s, cswap reads orgA a
+    /// second before Pacer's loop runs one pass, as the app does: the lanes
+    /// cswap polls with stand aside by the scheduler's own rules, not a 429.
+    private static func loopPassesWithSwitcherReading(_ t: TwoLanes, passes: Int,
+                                                      lanes: Int = 2) async -> [OAuthPoller.ScheduledPoll] {
+        for _ in 0..<lanes { _ = await t.poller.runOnce() }
+        var steps: [OAuthPoller.ScheduledPoll] = []
+        for _ in 0..<passes {
+            t.clock.advance(by: 301)
+            t.switcher.set(org: "orgA", fetchedAt: t.clock.now().addingTimeInterval(-1))
+            steps.append(await t.poller.runScheduledForTesting(activity: t.clock.now()))
+        }
+        return steps
+    }
+
+    @Test("the production shape: Pacer stands aside for cswap on the keychain token, and cswap's reading parks a refused held token (#482)")
+    func standingAsideForTheSwitcherVouches() async throws {
+        // tokA's own reading is from before tokB's streak and Pacer never
+        // polls it again (cswap's schedule holds it); tokA has not failed.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA")],
+             "tokB": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]))
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 4)
+        #expect(Array(steps.prefix(3)) == [.polled(.http(status: 403)), .polled(.http(status: 403)),
+                                           .polled(.forbiddenParked)], "\(steps)")
+        if case .wait = steps[3] {} else { Issue.record("nothing due once tokB is parked: \(steps[3])") }
+        #expect(t.script.count(for: "tokA") == 1, "Pacer stood aside: tokA was polled only at the start")
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling"] == 0)
+    }
+
+    @Test("the refused token is the switcher's live keychain token though its lane says held: cswap's reading does not vouch (#482)")
+    func switcherReadingCannotVouchForTheLiveKeychainTokenUnderAnotherLabel() async throws {
+        // The pool from an earlier launch has tokA as `.held`; the keychain
+        // now offers the same token, so the lane keeps that label. tokC is a
+        // parked login cswap reads with, standing aside. cswap's reading of
+        // orgA may be tokA's own.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)],
+             "tokC": [.okOrg("orgA")]]),
+            second: false, parked: ["tokC"])
+        t.pool.saveAll([StoredToken(credential: OAuthCredential(
+            accessToken: "tokA", expiresAt: Date().addingTimeInterval(86_400 * 30), subscriptionType: nil),
+                                    source: .held)])
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 5)
+        #expect(steps.allSatisfy { $0 == .polled(.http(status: 403)) }, "\(steps)")
+        #expect(t.script.count(for: "tokC") == 1, "Pacer stood aside: tokC was polled only at the start")
+        #expect(t.counts["oauth.poll_403.permission.held"] == 5, "tokA's lane is labelled held")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined == 3)
+        #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == declined)
+    }
+
+    @Test("the refused token is one of cswap's parked logins though its lane says held: cswap's reading does not vouch (#482)")
+    func switcherReadingCannotVouchForAParkedTokenUnderAnotherLabel() async throws {
+        // tokD was saved as `.held`; discovery now finds it among the parked
+        // logins too. tokA (keychain) and tokC (parked) stand aside for cswap.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA")], "tokC": [.okOrg("orgA")],
+             "tokD": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]),
+            second: false, parked: ["tokC", "tokD"])
+        t.pool.saveAll([StoredToken(credential: OAuthCredential(
+            accessToken: "tokD", expiresAt: Date().addingTimeInterval(86_400 * 30), subscriptionType: nil),
+                                    source: .held)])
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 5, lanes: 3)
+        #expect(steps.allSatisfy { $0 == .polled(.http(status: 403)) }, "\(steps)")
+        #expect(t.script.count(for: "tokA") == 1 && t.script.count(for: "tokC") == 1, "both stood aside")
+        #expect(t.counts["oauth.poll_403.permission.held"] == 5, "tokD's lane is labelled held")
+        #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == 3)
+    }
+
+    @Test("no other lane, but cswap reads the account with a token Pacer has no lane for: unstamped (#482)")
+    func switcherReadingWithNoLaneToCarryIt() async throws {
+        // The keychain token is rejected (401) and dropped, so orgA's only
+        // lane is tokB (held). cswap reads orgA with a token of its own, which
+        // no lane carries.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(401)],
+             "tokB": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]))
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 6)
+        #expect(await t.poller.snapshot().laneCount == 1)
+        #expect(steps.allSatisfy { $0 == .polled(.http(status: 403)) }, "\(steps)")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined == 4)
+        #expect(t.counts["oauth.lane_park_no_sibling.unstamped"] == declined)
     }
 
     @Test("a 403 is counted by body class and token source")
