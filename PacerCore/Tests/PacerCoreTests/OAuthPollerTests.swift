@@ -274,12 +274,17 @@ import Testing
         let client: OAuthClient
         let container: ModelContainer
         let configuration: OAuthPoller.Configuration
+        /// What the account switcher's cache says; empty until a test sets it.
+        let switcher: SwitcherBox
+        /// The counters this poller added (and a relaunched one, which shares it).
+        let counts: CounterLog
 
         /// A new poller over the same store, pool, sources and clock: what the
         /// next launch starts from.
         func relaunch() -> OAuthPoller {
             OAuthPoller(client: client, container: container, configuration: configuration,
-                        clock: clock, poolStore: pool)
+                        clock: clock, poolStore: pool, switcherCache: { [switcher] in switcher.contents },
+                        counters: { [counts] in counts.add($0, $1) })
         }
     }
 
@@ -306,12 +311,16 @@ import Testing
         let clock = TestClock()
         let pool = EphemeralTokenPoolStore()
         let container = try makeContainer()
+        let switcher = SwitcherBox()
+        let counts = CounterLog()
         let poller = OAuthPoller(
             client: client, container: container,
             configuration: configuration,
-            clock: clock, poolStore: pool)
+            clock: clock, poolStore: pool, switcherCache: { switcher.contents },
+            counters: { counts.add($0, $1) })
         return TwoLanes(poller: poller, clock: clock, pool: pool, script: script, keychain: box,
-                        client: client, container: container, configuration: configuration)
+                        client: client, container: container, configuration: configuration,
+                        switcher: switcher, counts: counts)
     }
 
     /// The 403 body the field reported (#482): Anthropic's own refusal of a
@@ -400,6 +409,10 @@ import Testing
             ["tokA": [.okOrg("orgA"), .status(403)], "tokB": [.okOrg("orgB")]]))
         for _ in 0..<10 { #expect(await t.poller.runOnce() != .forbiddenParked) }
         #expect(await t.poller.snapshot().laneCount == 2)
+        // tokA is orgA's only lane (#482).
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined > 0)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling.none"] == declined)
     }
 
     @Test("a manual Test that fails keeps a parked lane parked; one that succeeds un-parks it (#434)")
@@ -507,6 +520,9 @@ import Testing
         }
         #expect(t.script.count(for: "tokA") > OAuthPoller.forbidden403ParkAfter, "tokA kept being polled")
         #expect(t.script.count(for: "tokC") > OAuthPoller.forbidden403ParkAfter, "tokC kept being polled")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined > 0)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling.refused"] == declined)
     }
 
     @Test("with only a parked lane left, the once-a-minute look for a new token still runs (#482)")
@@ -621,6 +637,186 @@ import Testing
         #expect(P.ParkDecline.allCases.map(\.rawValue).sorted() == ["edge", "no_account", "no_sibling"])
         #expect(P.isScopeRefusal(body: Self.scopeRefusal))
         #expect(!P.isScopeRefusal(body: #"{"type":"error","error":{"type":"permission_error"}}"#))
+    }
+
+    // MARK: - The account switcher's reading vouches (#482)
+
+    /// A refusal of a token that has read usage before: Anthropic's JSON,
+    /// not the scope refusal.
+    private static let accountRefusal = #"{"type":"error","error":{"type":"permission_error","message":"This organization has been disabled."}}"#
+
+    /// Cooling with a real cap, so a lane given a long Retry-After stays out of
+    /// `runOnce`'s reach: Pacer's own polls stop reaching it, as when it stands
+    /// aside for the switcher. Zero base, so a 403 still cools for nothing.
+    private static let standAside = OAuthPoller.Configuration(laneCooldownBase: 0, laneCooldownMax: 7_200)
+
+    /// orgA's two lanes read usage; then `standing` (the token the switcher
+    /// keeps fresh) takes a 429 and cools for 2 h, and one second later
+    /// `refused`'s first 403 starts its streak. Returns that streak's start.
+    private static func standAsideThenRefuse(_ t: TwoLanes, refused: String) async -> Date {
+        for _ in 0..<2 { _ = await t.poller.runOnce() }
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200), "the standing lane cools")
+        t.clock.advance(by: 1)
+        let start = t.clock.now()
+        let before = t.script.count(for: refused)
+        #expect(await t.poller.runOnce() == .http(status: 403))
+        #expect(t.script.count(for: refused) == before + 1, "the streak's first 403 is \(refused)'s")
+        return start
+    }
+
+    @Test("a refused lane parks when the switcher has read its account since the streak began, on a token Pacer stands aside from (#482)")
+    func switcherReadingOfTheAccountVouches() async throws {
+        // tokA (Claude Code's keychain token) is the one cswap keeps fresh;
+        // tokB (held) is refused. Pacer's own last reading of tokA predates
+        // the streak, so only cswap's reading can vouch.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .retryAfter(7_200)],
+             "tokB": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]),
+            configuration: Self.standAside)
+        _ = await Self.standAsideThenRefuse(t, refused: "tokB")
+        t.clock.advance(by: 1)
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+        await t.poller.ingestSwitcherCacheNow()
+        #expect(await t.poller.runOnce() == .http(status: 403))
+        #expect(await t.poller.runOnce() == .forbiddenParked)
+        let seen = t.script.count(for: "tokB")
+        for _ in 0..<3 { _ = await t.poller.runOnce() }
+        #expect(t.script.count(for: "tokB") == seen, "parked: automatic polls no longer reach it")
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
+        #expect(t.counts.under("oauth.lane_park_declined").isEmpty)
+        #expect(t.counts["oauth.poll_403.permission.held"] == OAuthPoller.forbidden403ParkAfter)
+    }
+
+    @Test("the switcher's reading cannot vouch for a token it may have read with: the refused lane is a keychain token (#482)")
+    func switcherReadingMayBeTheRefusedTokensOwn() async throws {
+        // tokA (keychain) is refused; tokC (a parked login, also a token cswap
+        // polls with) stands aside. cswap's reading names orgA and no token,
+        // so it may be tokA's own.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .okOrg("orgA"), .status(403, body: Self.accountRefusal)],
+             "tokC": [.okOrg("orgA"), .retryAfter(7_200)]]),
+            second: false, parked: ["tokC"], configuration: Self.standAside)
+        for _ in 0..<2 { _ = await t.poller.runOnce() }   // tokA, then tokC, read orgA
+        t.clock.advance(by: 1)
+        _ = await t.poller.runOnce()                       // tokA reads again
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200), "tokC cools")
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .http(status: 403), "tokA's streak begins")
+        t.clock.advance(by: 1)
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+        await t.poller.ingestSwitcherCacheNow()
+        for _ in 0..<6 { #expect(await t.poller.runOnce() != .forbiddenParked) }
+        #expect(t.script.count(for: "tokA") == 9, "tokA kept being polled")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined == 5)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling.switcher_ok"] == declined)
+        #expect(t.counts["oauth.poll_403.permission.keychain"] == 7)
+    }
+
+    @Test("a switcher reading from before the streak began does not vouch (#482)")
+    func staleSwitcherReadingDoesNotVouch() async throws {
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .retryAfter(7_200)],
+             "tokB": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]),
+            configuration: Self.standAside)
+        // cswap's reading lands between tokA's 429 and tokB's first 403, and
+        // nothing newer comes.
+        for _ in 0..<2 { _ = await t.poller.runOnce() }
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200))
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now().addingTimeInterval(0.5))
+        await t.poller.ingestSwitcherCacheNow()
+        t.clock.advance(by: 1)
+        for _ in 0..<8 { #expect(await t.poller.runOnce() != .forbiddenParked) }
+        #expect(t.script.count(for: "tokB") == 9, "tokB kept being polled")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined == 6)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling.unpolled"] == declined)
+    }
+
+    @Test("every lane of the account refused: a fresh switcher reading parks none of them (#482)")
+    func accountWideRefusalIsNotParkedOnTheSwitchersWord() async throws {
+        // Both of orgA's lanes are refused, and take turns (a second apart).
+        // cswap reads orgA before every poll; its reading is stamped on tokA,
+        // the token it may poll with, which is refused too, so it vouches for
+        // neither: not for tokA (it may be tokA's own reading), not for tokB
+        // (the lane it is stamped on is in a 403 streak).
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)],
+             "tokB": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]))
+        for _ in 0..<2 { _ = await t.poller.runOnce() }
+        for _ in 0..<12 {
+            t.clock.advance(by: 1)
+            t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+            await t.poller.ingestSwitcherCacheNow()
+            #expect(await t.poller.runOnce() != .forbiddenParked)
+        }
+        #expect(t.script.count(for: "tokA") == 7 && t.script.count(for: "tokB") == 7, "both kept being polled")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined == 8)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling.refused"] == declined)
+    }
+
+    @Test("who vouches: a standing good reading since the streak began, by Pacer or by the switcher of another token (#482)")
+    func vouchRule() {
+        typealias E = OAuthPoller.VouchEvidence
+        let since = Date(timeIntervalSince1970: 1_000)
+        let before = since.addingTimeInterval(-1), after = since.addingTimeInterval(1)
+        func v(_ e: E, held: Bool = false) -> Bool {
+            OAuthPoller.vouches(e, since: since, switcherMayHoldRefusedToken: held)
+        }
+        // Pacer's own reading, as under #434.
+        #expect(v(E(ownSuccessAt: after)))
+        #expect(v(E(ownSuccessAt: since)), "at the streak's start counts")
+        #expect(!v(E(ownSuccessAt: before)))
+        #expect(!v(E(ownFailing: true, ownPolledAt: after, ownSuccessAt: after)), "its last own poll failed")
+        // The switcher's reading of the account.
+        #expect(v(E(switcherSuccessAt: after)))
+        #expect(!v(E(switcherSuccessAt: before)), "older than the streak")
+        #expect(!v(E(switcherSuccessAt: after), held: true), "may be the refused token's own reading")
+        #expect(v(E(ownFailing: true, ownPolledAt: since, switcherSuccessAt: after)), "newer than its own failure")
+        #expect(!v(E(ownFailing: true, ownPolledAt: after.addingTimeInterval(1), switcherSuccessAt: after)),
+                "older than its own failure")
+        // A refused lane never vouches, nor the refused token, whoever read it.
+        #expect(!v(E(in403Streak: true, ownSuccessAt: after, switcherSuccessAt: after)))
+        #expect(!v(E(parked: true, in403Streak: true, ownSuccessAt: after, switcherSuccessAt: after)))
+        #expect(!v(E(sameToken: true, ownSuccessAt: after, switcherSuccessAt: after)))
+    }
+
+    @Test("a no_sibling decline names its case: none, refused, switcher_ok or unpolled (#482)")
+    func noSiblingReasons() {
+        typealias E = OAuthPoller.VouchEvidence
+        let since = Date(timeIntervalSince1970: 1_000)
+        func r(_ c: [E]) -> OAuthPoller.NoSiblingReason { OAuthPoller.noSiblingReason(candidates: c, since: since) }
+        #expect(r([]) == .none)
+        #expect(r([E(sameToken: true, switcherSuccessAt: since)]) == .none)
+        #expect(r([E(in403Streak: true), E(parked: true, in403Streak: true)]) == .refused)
+        #expect(r([E(in403Streak: true, switcherSuccessAt: since)]) == .refused)
+        #expect(r([E(in403Streak: true), E(switcherSuccessAt: since)]) == .switcherOK)
+        #expect(r([E(switcherSuccessAt: since.addingTimeInterval(-1))]) == .unpolled)
+        #expect(r([E(in403Streak: true), E(ownSuccessAt: since.addingTimeInterval(-60))]) == .unpolled)
+        #expect(OAuthPoller.NoSiblingReason.allCases.map(\.rawValue).sorted()
+                == ["none", "refused", "switcher_ok", "unpolled"])
+    }
+
+    @Test("a 403 is counted by body class and token source")
+    func forbiddenBodyClasses() async throws {
+        #expect(OAuthPoller.forbiddenBodyClass(body: Self.scopeRefusal) == "scope")
+        #expect(OAuthPoller.forbiddenBodyClass(body: Self.accountRefusal) == "permission")
+        #expect(OAuthPoller.forbiddenBodyClass(body: "<html>blocked</html>") == "edge")
+        #expect(OAuthPoller.forbiddenBodyClass(body: "{}") == "unknown")
+        // On a poll: the keychain token gets a scope refusal, the held one `{}`,
+        // taking turns a second apart.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(403, body: Self.scopeRefusal)], "tokB": [.status(403)]]))
+        for _ in 0..<4 {
+            _ = await t.poller.runOnce()
+            t.clock.advance(by: 1)
+        }
+        #expect(t.counts.under("oauth.poll_403.") == ["oauth.poll_403.scope.keychain": 2,
+                                                       "oauth.poll_403.unknown.held": 2])
+        #expect(t.counts["oauth.poll.403"] == 4, "the split adds up to the total")
     }
 
     /// Two distinct orgs are BOTH tracked — neither dropped — and both write
@@ -1426,5 +1622,34 @@ private final class ForbiddenScript: @unchecked Sendable {
         case .retryAfter(let seconds):
             return try HTTPOutcome.status(429, headers: ["Retry-After": "\(seconds)"]).materialize()
         }
+    }
+}
+
+/// The account switcher's cache as a test sets it: one good reading of an
+/// account, fetched at a given time, or nothing.
+private final class SwitcherBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _contents = SwitcherUsageCache.Contents.empty
+    var contents: SwitcherUsageCache.Contents { lock.lock(); defer { lock.unlock() }; return _contents }
+    func set(org: String, fetchedAt: Date) {
+        let reading = SwitcherUsageCache.Reading(
+            organizationId: org, fetchedAt: fetchedAt, lastAttemptAt: fetchedAt,
+            nextPollAt: fetchedAt.addingTimeInterval(600), pollInterval: 600,
+            fiveHour: .init(percent: 10, resetsAt: nil), sevenDay: nil, scoped: [])
+        lock.lock(); _contents = .init(accounts: [], readings: [reading]); lock.unlock()
+    }
+}
+
+/// The counters one poller added. `TelemetryCounters` is one tally for the
+/// whole test process, which suites running in parallel add to and drain.
+private final class CounterLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func add(_ key: String, _ n: Int) { lock.lock(); counts[key, default: 0] += n; lock.unlock() }
+    subscript(_ key: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[key] ?? 0 }
+    /// Every key under `prefix`, with its count.
+    func under(_ prefix: String) -> [String: Int] {
+        lock.lock(); defer { lock.unlock() }
+        return counts.filter { $0.key.hasPrefix(prefix) }
     }
 }
