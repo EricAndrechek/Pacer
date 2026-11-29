@@ -2009,5 +2009,63 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="HbM2tavkJPXfxPl8ozWzs9P2lfkHm1eBuv0CPz4WJ5C5ADT5Zc9OSZZA6FORMD28NhUOoCjw7NSqFh9g0mvoDA==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.8</title>
+        <description><![CDATA[<p>A fix for Pacer's long-term archive, so its hourly self-check settles instead of rescanning your whole history.</p>
+<h2>The archive keeps up with corrections</h2>
+<p>Pacer keeps a long-term archive of every turn next to the data the app shows. When Pacer corrected a turn's input or cache counts, for example fast mode or a response split over several model calls, the archive could keep the old figures. On some Macs that made its hourly self-check fail every time and reread everything. The archive now takes the corrected copy, so the check passes and stays quiet.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Sun, 29 Nov 2026 14:16:06 +0000</pubDate>
+        <sparkle:version>1795960546</sparkle:version>
+        <sparkle:shortVersionString>0.9.8</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.8/Pacer-0.9.8.dmg"
+            length="160440599"
+            type="application/octet-stream"
+            sparkle:edSignature="/JnzsqGPSXlPUByXsncQ3eGAVLMXeY0JV8XAGl+9CGW9B9v3nE718frwBp8I8gv4TaVDeiEguaH/elcf5ozYDw==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.8/Pacer-0.9.8-from-0.9.7.delta"
+                sparkle:deltaFrom="1795870866"
+                length="3196698"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="UsZusS0/RFkFV2m6lZCaH5BdT43l+cL8AjtFpkVGCgc05J91sM8Ew3wgb8sk41N04zoVaFuYJpWTjesSDrCuBA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.8/Pacer-0.9.8-from-0.9.6.delta"
+                sparkle:deltaFrom="1795783245"
+                length="4523290"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="RnXrAx4cYodv+E9xczrLkQEbtxSa1DMqF8QWKraoPVTMnkAEVWfy8xpEb6MVntadsvlPNf23vQ803n+OEd1DDg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.8/Pacer-0.9.8-from-0.9.5.delta"
+                sparkle:deltaFrom="1795695348"
+                length="5345042"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="G7YzqjkfZwyGqHCNlN/5MpBGPZP4WuGaReuVpvDI8uIr7Jya7Imlicph4A0HOkYV05zBKaqyy36PXG8fVbCfDA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.8/Pacer-0.9.8-from-0.9.4.delta"
+                sparkle:deltaFrom="1795607386"
+                length="6934506"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="xKJKLz1DCsd1UpVwv0fUl4YbkXm3OLsqyXwMqXuUNNJy8pfa21bIKoByYO7rIetYTVl2lqoM00VpNtxhm2AyDw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.8/Pacer-0.9.8-from-0.9.3.delta"
+                sparkle:deltaFrom="1795528779"
+                length="7397546"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="Dld3IipVWygi4VAerqZkPbVSZW6MzGyMExpM/UjBMXIZYcNfX55vsv/kBOG4/WYj0+29F49rAcI1pBTHfrpWBw==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
