@@ -2067,5 +2067,63 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="Dld3IipVWygi4VAerqZkPbVSZW6MzGyMExpM/UjBMXIZYcNfX55vsv/kBOG4/WYj0+29F49rAcI1pBTHfrpWBw==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.9</title>
+        <description><![CDATA[<p>Steadier usage readings when an account switcher shares your Claude logins.</p>
+<h2>Fewer wasted polls</h2>
+<p>When one of an account's tokens is refused but another is working, Pacer sets the refused one aside instead of retrying it every hour. It used to set one aside only after Pacer's own poll of another token had succeeded, so a token kept fresh by an account switcher such as claude-swap never counted, and refused tokens kept using the polls the working ones needed. A fresh reading from the switcher now counts, while an account refused everywhere still keeps being checked.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Mon, 30 Nov 2026 15:12:06 +0000</pubDate>
+        <sparkle:version>1796050519</sparkle:version>
+        <sparkle:shortVersionString>0.9.9</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.9/Pacer-0.9.9.dmg"
+            length="160447976"
+            type="application/octet-stream"
+            sparkle:edSignature="vdzAt+viM6Ng1yCxw3CwIWnSUyY60WBRO4aNZuWeEnmg84VpPOZY9KPBCUjS3ukTzfjiXQM7FOryxJCY1CynAA==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.9/Pacer-0.9.9-from-0.9.8.delta"
+                sparkle:deltaFrom="1795960546"
+                length="3236510"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="mBMyxXUckYVI/ukpNBnGE/8hQVWG+2hfu1b04xNR2MgEFp6JQaQ0ruUJMcPY1rT5pWnTWPiXvUjXs1KqvBGPDQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.9/Pacer-0.9.9-from-0.9.7.delta"
+                sparkle:deltaFrom="1795870866"
+                length="3891566"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="ScJEePozLbIAhAJ64GVlolfiOFw8rbGntFXACdhtVqfrYAnzI24OmZvKnShYXJb+C4a34t7m/ecpzkRMKRvnBA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.9/Pacer-0.9.9-from-0.9.6.delta"
+                sparkle:deltaFrom="1795783245"
+                length="4666610"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="kNhhGJroHV2sZ+4zbnI6I40kzfvh6fOtX/J2zJwOofbiYKqOE8qCXyQ1fcOpUHi23gR6F3GH3BjC8xZmWDSzDw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.9/Pacer-0.9.9-from-0.9.5.delta"
+                sparkle:deltaFrom="1795695348"
+                length="5450742"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="vh7iOo50of0yE7Jdc9f39rPRG7KlEOOWSxNnxMhu0YaWYKWzfJuHarGzsU2nND7rKDhkc/WDpYXm8O3MGM82DA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.9/Pacer-0.9.9-from-0.9.4.delta"
+                sparkle:deltaFrom="1795607386"
+                length="6955078"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="5YE6SXwDL6TifkEJi5J+htRZmiH7VQe+ECXx+2y9EecIEtZiLuQXtq3rQdcf4BjPVAGq1aSlS8ZH+gS18BQQAA==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
