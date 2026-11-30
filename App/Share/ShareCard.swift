@@ -235,8 +235,8 @@ struct PaceShareCard: View {
         let band = PaceBand(usedPct: payload.usedPct, paceEndPct: payload.paceEndPct)
         ShareCardChrome(
             title: payload.title,
-            headline: "\(Int(payload.usedPct.rounded()))%",
-            headlineSub: "/ \(Int(payload.paceEndPct.rounded()))% pace",
+            headline: "\(SafeInt.value(payload.usedPct, rounding: .toNearestOrAwayFromZero))%",
+            headlineSub: "/ \(SafeInt.value(payload.paceEndPct, rounding: .toNearestOrAwayFromZero))% pace",
             headlineColor: band.color,
             status: status(for: band),
             caption: caption,

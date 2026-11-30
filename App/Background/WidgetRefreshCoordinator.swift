@@ -263,7 +263,7 @@ private final class Throttler {
             // Sleep until end of the cooldown window. If cancel()
             // fires (coordinator shutting down), Task.sleep throws
             // CancellationError — swallow it and exit.
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(max(0, SafeInt.value(delay * 1_000_000_000))))
             guard !Task.isCancelled else { return }
             guard let self else { return }
             self.pendingTrailingTask = nil

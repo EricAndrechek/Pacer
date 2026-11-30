@@ -1220,7 +1220,7 @@ private struct ProjectsContent: View {
                                 .font(.callout)
                                 .foregroundStyle(r.isDirect ? .secondary : .primary)
                             Spacer(minLength: 8)
-                            Text("\(Int((r.share * 100).rounded()))%")
+                            Text("\(SafeInt.value((r.share * 100), rounding: .toNearestOrAwayFromZero))%")
                                 .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                             Text(pacerCost(r.cost))
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()

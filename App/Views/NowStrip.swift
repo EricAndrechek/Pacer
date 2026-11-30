@@ -443,7 +443,7 @@ struct NowStrip: View {
     private func sessionDuration(_ s: SessionRow) -> String {
         let hours = s.lastSeenAt.timeIntervalSince(s.firstSeenAt) / 3600
         if hours < 1 {
-            return "\(max(1, Int((hours * 60).rounded()))) min"
+            return "\(max(1, SafeInt.value((hours * 60), rounding: .toNearestOrAwayFromZero))) min"
         }
         return String(format: "%.1f hr", hours)
     }
@@ -528,7 +528,7 @@ struct NowStrip: View {
                 index: IntelligenceFormatting.heldIndex(p, held: heldLadder),
                 dayName: dayName)
             return (label, "waveform.path.ecg", .secondary,
-                    "Today's projected total sits at the \(Int((p * 100).rounded()))th percentile of your days")
+                    "Today's projected total sits at the \(SafeInt.value((p * 100), rounding: .toNearestOrAwayFromZero))th percentile of your days")
         }
         return nil
     }
@@ -603,7 +603,7 @@ struct NowStrip: View {
             parts.append(IntelligenceFormatting.anchors(band))
         }
         if let r = record {
-            parts.append("evening projections have landed within ~\(Int(r.medianAbsPctError.rounded()))% for you (\(r.days) days scored)")
+            parts.append("evening projections have landed within ~\(SafeInt.value(r.medianAbsPctError, rounding: .toNearestOrAwayFromZero))% for you (\(r.days) days scored)")
         }
         return parts.joined(separator: " · ")
     }
@@ -614,7 +614,7 @@ struct NowStrip: View {
     private var budgetBar: some View {
         let ratio = dailyBudgetUSD > 0 ? cached.todayCost / dailyBudgetUSD : 0
         let displayRatio = min(1.0, max(0, ratio))
-        let pctText = "\(Int((ratio * 100).rounded()))%"
+        let pctText = "\(SafeInt.value((ratio * 100), rounding: .toNearestOrAwayFromZero))%"
         let tint: Color =
             ratio >= 1.0 ? .red :
             ratio >= 0.8 ? .orange : .green

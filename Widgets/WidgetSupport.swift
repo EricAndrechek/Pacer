@@ -72,7 +72,7 @@ enum WidgetRefreshRecord {
 /// widget-local because the dashboard doesn't have a parallel
 /// "session elapsed" line at this density.
 func formatDurationShort(_ seconds: TimeInterval) -> String {
-    let total = max(0, Int(seconds.rounded()))
+    let total = max(0, SafeInt.value(seconds, rounding: .toNearestOrAwayFromZero))
     let h = total / 3600
     let m = (total % 3600) / 60
     if h > 0 { return "\(h)h \(m)m" }

@@ -508,7 +508,7 @@ struct PaceChartWidgetView: View {
     /// number, in `paceFraction`'s numeral styling. See #100.
     @ViewBuilder
     private func idleNumber(_ used: Double, large: Bool = false) -> some View {
-        Text("\(Int(used.rounded()))%")
+        Text("\(SafeInt.value(used, rounding: .toNearestOrAwayFromZero))%")
             .font(.system(size: large ? 22 : 16, weight: .semibold, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(.secondary)
@@ -762,7 +762,7 @@ struct PaceChartWidgetView: View {
             Text("/")
                 .font(.system(size: compact ? 11 : 14))
                 .foregroundStyle(.tertiary)
-            Text("\(Int(pace.rounded()))%")
+            Text("\(SafeInt.value(pace, rounding: .toNearestOrAwayFromZero))%")
                 .font(.system(size: compact ? 11 : 14, weight: .medium, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

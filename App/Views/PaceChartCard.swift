@@ -1968,7 +1968,7 @@ private struct PaceColumn: View {
                 Text("/")
                     .font(.system(size: 16))
                     .foregroundStyle(.tertiary)
-                Text("\(Int(paceEndPct.rounded()))%")
+                Text("\(SafeInt.value(paceEndPct, rounding: .toNearestOrAwayFromZero))%")
                     .font(.system(size: 16, weight: .medium, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)

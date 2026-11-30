@@ -387,7 +387,7 @@ public final class NotificationCoordinator {
         let base: String = labelOverride ?? (window == "five_hour" ? "5-hour" : "7-day")
         let label = Self.decorate(base, with: accountLabel)
         content.title = "Pacer \(label) limit reset"
-        content.body = "You're back to \(Int(currentPct.rounded()))%. Next reset \(Self.formatRelative(resetsAt))."
+        content.body = "You're back to \(SafeInt.value(currentPct, rounding: .toNearestOrAwayFromZero))%. Next reset \(Self.formatRelative(resetsAt))."
         content.sound = nil  // informational — no need to startle
         content.interruptionLevel = .passive
 
@@ -488,7 +488,7 @@ public final class NotificationCoordinator {
         if let resetsAt {
             parts.append("the window resets \(Self.formatRelative(resetsAt))")
         }
-        var status = "You're at \(Int(usedPct.rounded()))%"
+        var status = "You're at \(SafeInt.value(usedPct, rounding: .toNearestOrAwayFromZero))%"
         if let ratio = capPaceRatio, ratio > 0.05 {
             // Plain %/hr, not the "N× sustainable pace" jargon (Eric,
             // 2026-06-12). Derive the rate from the ratio so this stays a
@@ -572,7 +572,7 @@ public final class NotificationCoordinator {
         let content = UNMutableNotificationContent()
         let label: String = window == "five_hour" ? "5-hour" : "7-day"
         content.title = "Pacer: \(label) limit reset early"
-        content.body = "Anthropic appears to have reset limits ahead of schedule — \(label) usage dropped from \(Int(detection.droppedFrom.rounded()))% to \(Int(detection.droppedTo.rounded()))% without your reset day moving. You've got headroom again."
+        content.body = "Anthropic appears to have reset limits ahead of schedule — \(label) usage dropped from \(SafeInt.value(detection.droppedFrom, rounding: .toNearestOrAwayFromZero))% to \(SafeInt.value(detection.droppedTo, rounding: .toNearestOrAwayFromZero))% without your reset day moving. You've got headroom again."
         content.sound = .default
         content.interruptionLevel = .active
 

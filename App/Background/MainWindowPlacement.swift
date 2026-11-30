@@ -472,7 +472,7 @@ enum MainWindowPlacement {
     // MARK: - Logging
 
     private static func fmt(_ r: NSRect) -> String {
-        "\(Int(r.origin.x)),\(Int(r.origin.y)) \(Int(r.size.width))×\(Int(r.size.height))"
+        "\(SafeInt.text(r.origin.x)),\(SafeInt.text(r.origin.y)) \(SafeInt.text(r.size.width))×\(SafeInt.text(r.size.height))"
     }
 
     private static func describe(_ window: NSWindow) -> String {

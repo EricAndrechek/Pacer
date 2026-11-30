@@ -143,7 +143,7 @@ struct AdvisorBadges: View {
         // account on screen rather than a blend of every account.
         let ranked = await askEngine { await engine.yesterdayRank() }
         if let y = ranked, y.rankFromTop <= max(3, y.of / 10), y.of >= 14 {
-            let weeks = max(1, Int((Double(y.of) / 7.0).rounded()))
+            let weeks = max(1, SafeInt.value((Double(y.of) / 7.0), rounding: .toNearestOrAwayFromZero))
             next.append(EngineHint(
                 id: "yesterday-high",
                 icon: "chart.bar.fill",
@@ -159,7 +159,7 @@ struct AdvisorBadges: View {
                 icon: "speedometer",
                 tint: .orange,
                 title: pace.value >= 0.95 ? "Heaviest pace in weeks" : "Heavier day than usual",
-                detail: "Today's projected total sits at the \(Int((pace.value * 100).rounded()))th percentile of your \(dayName)s."))
+                detail: "Today's projected total sits at the \(SafeInt.value((pace.value * 100), rounding: .toNearestOrAwayFromZero))th percentile of your \(dayName)s."))
         }
         // Asks queue behind refits and are not cancelled, so one started for
         // a scope the user has since left can finish last. It must not land
