@@ -683,8 +683,25 @@ cmd_release() {
   done
   [ -n "$run_id" ] && [ "$run_id" != null ] || die "Release run for ${tag} never appeared — check the Actions tab"
   info "Watching Release run ${run_id} ($(gh run view "$run_id" --json url --jq .url))"
-  gh run watch "$run_id" --exit-status >/dev/null \
-    || die "Release run failed — $(gh run view "$run_id" --json url --jq .url)"
+  # Decide only on a completed run, as the CI wait above does (#416). `gh run
+  # watch --exit-status` exits non-zero on any API error while it polls, and
+  # the 0.9.9 release was reported failed on a 502 fetching annotations while
+  # the run was still building. Keep waiting through unreadable or unfinished
+  # states, within bounds, and read the conclusion once it is done.
+  local rstatus rconclusion runread=0 rstarted
+  rstarted="$(date +%s)"
+  while :; do
+    gh run watch "$run_id" >/dev/null 2>&1 || true
+    rstatus="$(gh run view "$run_id" --json status --jq .status 2>/dev/null || true)"
+    if [ "$rstatus" = completed ]; then break; fi
+    if [ -z "$rstatus" ]; then runread=$((runread + 1)); else runread=0; fi
+    [ "$runread" -lt 30 ] || die "could not read the status of Release run ${run_id} for 10 minutes"
+    [ $(( $(date +%s) - rstarted )) -lt 10800 ] || die "Release run ${run_id} still ${rstatus:-unreadable} after 3 hours"
+    sleep "${SHIP_CI_POLL:-20}"
+  done
+  rconclusion="$(gh run view "$run_id" --json conclusion --jq .conclusion 2>/dev/null || true)"
+  [ "$rconclusion" = success ] \
+    || die "Release run ${rconclusion:-ended without a conclusion} — $(gh run view "$run_id" --json url --jq .url)"
   ok "Release workflow succeeded"
   echo
   cmd_verify "$version"
