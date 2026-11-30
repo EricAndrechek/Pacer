@@ -9,7 +9,6 @@ extension Int {
     /// `nil` for NaN, ±infinity and values that do not fit in `Int` after
     /// rounding. `rule` is explicit: the default truncates, like `Int(_:)`.
     public init?(safe value: Double, rounding rule: FloatingPointRoundingRule = .towardZero) {
-        //MUT
         let r = value.rounded(rule)
         // `Double(Int.max)` is 2^63, which is itself out of range, hence `<`.
         guard r >= -9_223_372_036_854_775_808.0, r < 9_223_372_036_854_775_808.0 else { return nil }

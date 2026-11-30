@@ -420,7 +420,8 @@ final class AppBackgroundService {
                     alsoDue: { PriceSources.catalogsDue() },
                     refresh: { hourly in await self.refreshPricing(hourly: hourly) }))
                 do {
-                    try await Task.sleep(nanoseconds: UInt64(max(0, SafeInt.value(tick.delay * 1_000_000_000))))
+                    // A non-finite delay would otherwise sleep 0 ns and spin; fall back to an hour.
+                    try await Task.sleep(nanoseconds: UInt64(max(0, SafeInt.value(tick.delay * 1_000_000_000, orElse: 3_600_000_000_000))))
                 } catch {
                     return
                 }
