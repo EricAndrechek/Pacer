@@ -73,7 +73,7 @@ struct GetUsageIntent: AppIntent {
             }
             return .result(value: 0, dialog: "5-hour usage is unavailable — no rate-limit samples yet.")
         }
-        return .result(value: pct, dialog: "5-hour usage is \(Int(pct.rounded()))%.")
+        return .result(value: pct, dialog: "5-hour usage is \(SafeInt.value(pct, rounding: .toNearestOrAwayFromZero))%.")
     }
 }
 
@@ -94,7 +94,7 @@ struct GetSevenDayUsageIntent: AppIntent {
         guard let pct = snap.limits.sevenDay?.usedPercent else {
             return .result(value: 0, dialog: "7-day usage is unavailable — no rate-limit samples yet.")
         }
-        return .result(value: pct, dialog: "7-day usage is \(Int(pct.rounded()))%.")
+        return .result(value: pct, dialog: "7-day usage is \(SafeInt.value(pct, rounding: .toNearestOrAwayFromZero))%.")
     }
 }
 
@@ -292,9 +292,9 @@ struct GetPacerSnapshotIntent: AppIntent {
         let snap = try PacerSnapshotBuilder.build()
         let json = try snap.encodedJSON()
         // No 5-hour limit on the account → leave it out rather than "5h —".
-        let five: String? = snap.limits.fiveHour.map { "5h \(Int($0.usedPercent.rounded()))%" }
+        let five: String? = snap.limits.fiveHour.map { "5h \(SafeInt.value($0.usedPercent, rounding: .toNearestOrAwayFromZero))%" }
             ?? (snap.limits.sevenDay == nil ? "5h —" : nil)
-        let seven = snap.limits.sevenDay.map { "7d \(Int($0.usedPercent.rounded()))%" } ?? "7d —"
+        let seven = snap.limits.sevenDay.map { "7d \(SafeInt.value($0.usedPercent, rounding: .toNearestOrAwayFromZero))%" } ?? "7d —"
         let parts = [five, seven, "\(pacerCostExact(snap.cost.todayUSD)) today"].compactMap { $0 }
         return .result(value: json, dialog: "\(parts.joined(separator: ", ")).")
     }

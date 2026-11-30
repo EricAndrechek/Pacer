@@ -35,11 +35,11 @@ struct LayoutShiftProbe: ViewModifier {
             guard let last, abs(last.width - size.width) < 1,
                   abs(last.height - size.height) >= 1 else { return }
             let now = Date()
-            let since = lastChangeAt.map { " (\(Int(now.timeIntervalSince($0) * 1000))ms after previous)" } ?? ""
+            let since = lastChangeAt.map { " (\(SafeInt.text(now.timeIntervalSince($0) * 1000))ms after previous)" } ?? ""
             lastChangeAt = now
-            let delta = Int((size.height - last.height).rounded())
+            let delta = SafeInt.value((size.height - last.height), rounding: .toNearestOrAwayFromZero)
             Log.write("LayoutShift",
-                      "\(name) height \(Int(last.height.rounded()))→\(Int(size.height.rounded()))"
+                      "\(name) height \(SafeInt.value(last.height, rounding: .toNearestOrAwayFromZero))→\(SafeInt.value(size.height, rounding: .toNearestOrAwayFromZero))"
                         + " (\(delta > 0 ? "+" : "")\(delta))\(since)")
         }
     }
@@ -97,8 +97,8 @@ struct ToolbarSlotProbe: NSViewRepresentable {
             while let v = host, !String(describing: type(of: v)).contains("HostingView") {
                 host = v.superview
             }
-            let wants = Int(frame.width.rounded())
-            let slot = host.map { Int($0.frame.width.rounded()) }
+            let wants = SafeInt.value(frame.width, rounding: .toNearestOrAwayFromZero)
+            let slot = host.map { SafeInt.value($0.frame.width, rounding: .toNearestOrAwayFromZero) }
             let slotText = slot.map { "\($0)pt" } ?? "?"
             let clipped = slot.map { $0 + 1 < wants } ?? false
             let line = "\(name) \"\(label)\" wants \(wants)pt, slot \(slotText)"

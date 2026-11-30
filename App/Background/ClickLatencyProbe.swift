@@ -38,9 +38,10 @@ final class ClickLatencyProbe {
         guard let window = event.window, window.canBecomeMain else { return }
         // `event.timestamp` and `systemUptime` share a clock: time since boot.
         let now = ProcessInfo.processInfo.systemUptime
-        let lagMs = Int((now - event.timestamp) * 1000)
+        // SafeInt: this macOS has delivered events with non-finite fields (PACER-32).
+        let lagMs = SafeInt.text((now - event.timestamp) * 1000)
         let p = event.locationInWindow
-        let at = "(\(Int(p.x)),\(Int(p.y)))"
+        let at = "(\(SafeInt.text(p.x)),\(SafeInt.text(p.y)))"
         switch event.type {
         case .leftMouseDown:
             // One tally add per click into five buckets, no per-click metric.
@@ -48,7 +49,7 @@ final class ClickLatencyProbe {
             downAt = event.timestamp
             Log.write("Click", "down \(at) delivered \(lagMs)ms after press")
         case .leftMouseUp:
-            let held = downAt.map { " held \(Int((event.timestamp - $0) * 1000))ms" } ?? ""
+            let held = downAt.map { " held \(SafeInt.text((event.timestamp - $0) * 1000))ms" } ?? ""
             downAt = nil
             Log.write("Click", "up \(at) delivered \(lagMs)ms after release\(held)")
         default:

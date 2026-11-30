@@ -409,14 +409,14 @@ public enum BurnTrajectory {
     /// "45 minutes" / "90 minutes" / "25 hours" / "2 days".
     static func approxSpan(_ seconds: TimeInterval) -> String {
         if seconds < 2 * 3600 {
-            let m = max(5, Int((seconds / 300).rounded()) * 5)
+            let m = max(5, SafeInt.value((seconds / 300), rounding: .toNearestOrAwayFromZero) * 5)
             return m == 60 ? "hour" : "\(m) minutes"
         }
         if seconds < 36 * 3600 {
-            let h = Int((seconds / 3600).rounded())
+            let h = SafeInt.value((seconds / 3600), rounding: .toNearestOrAwayFromZero)
             return h == 24 ? "day" : "\(h) hours"
         }
-        return "\(Int((seconds / 86400).rounded())) days"
+        return "\(SafeInt.value((seconds / 86400), rounding: .toNearestOrAwayFromZero)) days"
     }
 
     static func median(_ xs: [Double]) -> Double {

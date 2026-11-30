@@ -570,7 +570,7 @@ struct ProjectionDetailView: View {
     @ViewBuilder
     private var liveLine: some View {
         let agreement = liveReview?.agreement.map {
-            "within 1 point of the next reading \(Int(($0.share * 100).rounded()))% of the time today"
+            "within 1 point of the next reading \(SafeInt.value(($0.share * 100), rounding: .toNearestOrAwayFromZero))% of the time today"
         }
         if let r = liveReadout {
             let whole = PacerMeterFormat.percent(r.reading.percent, isEstimate: false)

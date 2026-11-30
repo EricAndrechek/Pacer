@@ -168,12 +168,12 @@ public struct ForecastChip: Sendable, Equatable {
     public static func coarseEta(_ d: Date, now: Date) -> String {
         let s = max(0, d.timeIntervalSince(now))
         if s < 90 * 60 {
-            return "\(max(5, Int((s / 300).rounded()) * 5)) min"
+            return "\(max(5, SafeInt.value((s / 300), rounding: .toNearestOrAwayFromZero) * 5)) min"
         }
         if s < 48 * 3600 {
-            return "\(max(2, Int((s / 3600).rounded()))) hr"
+            return "\(max(2, SafeInt.value((s / 3600), rounding: .toNearestOrAwayFromZero))) hr"
         }
-        return "\(max(2, Int((s / 86400).rounded()))) days"
+        return "\(max(2, SafeInt.value((s / 86400), rounding: .toNearestOrAwayFromZero))) days"
     }
 
     /// The crossing as window-scaled copy, leading with the conformal

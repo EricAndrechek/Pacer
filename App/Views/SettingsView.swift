@@ -401,7 +401,7 @@ struct MenuBarCard: View {
                 isDormant: false)
         case .scoped(let identity):
             if let window = windows.first(where: { $0.key == identity }) {
-                let pct = window.usedPercentage.map { " · \(Int($0.rounded()))% used" } ?? ""
+                let pct = window.usedPercentage.map { " · \(SafeInt.value($0, rounding: .toNearestOrAwayFromZero))% used" } ?? ""
                 return ChipRowInfo(
                     symbol: Self.scopedChipSymbol, title: "\(window.displayName) %",
                     subtitle: "Scoped window\(pct)", isDormant: false)
@@ -418,7 +418,7 @@ struct MenuBarCard: View {
     /// "Opus · 84%" at a glance.
     private func driverOptionLabel(_ window: MenuBarWindowItem) -> String {
         guard let pct = window.usedPercentage else { return window.displayName }
-        return "\(window.displayName) · \(Int(pct.rounded()))%"
+        return "\(window.displayName) · \(SafeInt.value(pct, rounding: .toNearestOrAwayFromZero))%"
     }
 
     var body: some View {
@@ -1170,7 +1170,7 @@ private struct ThresholdRow: View {
             Slider(
                 value: Binding(
                     get: { Double(value) },
-                    set: { value = Int($0.rounded()) }
+                    set: { value = SafeInt.value($0, rounding: .toNearestOrAwayFromZero) }
                 ),
                 in: 1...99
             )
@@ -1262,7 +1262,7 @@ private struct ScopedThresholdSubsection: View {
     }
 
     private func addThreshold() {
-        let highest = myRules.map { Int($0.thresholdValue.rounded()) }.max()
+        let highest = myRules.map { SafeInt.value($0.thresholdValue, rounding: .toNearestOrAwayFromZero) }.max()
         let defaultValue = highest.map { min(99, ($0 + 99) / 2) } ?? 75
         context.insert(AlertRule(
             name: title,
@@ -1926,8 +1926,8 @@ private struct DesktopCredentialsCard: View {
     }
 
     private func formatSuccess(fiveHour: Double?, sevenDay: Double?) -> String {
-        let f = fiveHour.map { "5h=\(Int($0.rounded()))%" } ?? "5h=—"
-        let s = sevenDay.map { "7d=\(Int($0.rounded()))%" } ?? "7d=—"
+        let f = fiveHour.map { "5h=\(SafeInt.value($0, rounding: .toNearestOrAwayFromZero))%" } ?? "5h=—"
+        let s = sevenDay.map { "7d=\(SafeInt.value($0, rounding: .toNearestOrAwayFromZero))%" } ?? "7d=—"
         return "\(f), \(s)"
     }
 
@@ -2176,9 +2176,9 @@ private struct TokensCard: View {
     }
 
     static func formatInterval(_ s: TimeInterval) -> String {
-        if s < 90 { return "\(Int(s.rounded()))s" }
+        if s < 90 { return "\(SafeInt.value(s, rounding: .toNearestOrAwayFromZero))s" }
         let m = s / 60
-        return m.rounded() == m ? "\(Int(m)) min" : String(format: "%.1f min", m)
+        return m.rounded() == m ? "\(SafeInt.value(m)) min" : String(format: "%.1f min", m)
     }
 
     private var columnHeader: some View {
@@ -2332,8 +2332,8 @@ private struct TokensCard: View {
     }
 
     private static func usage(_ fh: Double?, _ sd: Double?) -> String {
-        let f = fh.map { "5h \(Int($0.rounded()))%" } ?? "5h —"
-        let s = sd.map { "7d \(Int($0.rounded()))%" } ?? "7d —"
+        let f = fh.map { "5h \(SafeInt.value($0, rounding: .toNearestOrAwayFromZero))%" } ?? "5h —"
+        let s = sd.map { "7d \(SafeInt.value($0, rounding: .toNearestOrAwayFromZero))%" } ?? "7d —"
         return "\(f), \(s)"
     }
 

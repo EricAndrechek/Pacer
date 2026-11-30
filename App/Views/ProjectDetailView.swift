@@ -989,7 +989,7 @@ private struct BudgetEditor: View {
     private func progressRow(label: String, current: Double, limit: Double) -> some View {
         let ratio = limit > 0 ? current / limit : 0
         let displayRatio = min(1.0, max(0, ratio))
-        let pct = "\(Int((ratio * 100).rounded()))%"
+        let pct = "\(SafeInt.value((ratio * 100), rounding: .toNearestOrAwayFromZero))%"
         let tint: Color =
             ratio >= 1.0 ? .red :
             ratio >= 0.8 ? .orange : .green
