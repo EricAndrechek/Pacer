@@ -242,6 +242,13 @@ public actor OAuthPoller: TokenPoolTesting {
         /// meta saves in place of the longer wait, and what lifting the
         /// backoff restores (`liftRefusalBackoff`).
         var ordinaryRetryAt: Date?
+        /// The lane's current cooldown follows an HTTP 403: ordinary cooling
+        /// after one, a refused-everywhere backoff or a park, on any account,
+        /// the active one's included. Published so the dashboard says the
+        /// account is refused rather than rate-limited (#500). Set wherever a
+        /// poll sets or clears the cooldown; a lift keeps it (the wait is
+        /// still a refusal's).
+        var cooledAfter403 = false
         /// The account this token resolved to (from a successful poll's
         /// `anthropic-organization-id`); nil until first polled.
         var resolvedOrg: String?
@@ -848,17 +855,9 @@ public actor OAuthPoller: TokenPoolTesting {
         await publishStatus()
     }
 
-    /// Publish a display-safe snapshot of the lane pool + accounts +
-    /// effective cadence to `TokenPoolStatus.shared` for the Settings
-    /// section.
-    private func publishStatus() async {
-        let tuning = configuration.scheduler
-        // Fast-pool lanes (active account + unclassified) set the cadence.
-        let fast = lanes.filter { $0.state.account == .primary || $0.state.account == .unknown }.count
-        let active = lastActivityAt.map { clock.now().timeIntervalSince($0) <= tuning.activeWindow } ?? false
-        let realizedActive = max(tuning.activeInterval, tuning.perTokenMinInterval / Double(max(fast, 1)))
-        let effective: TimeInterval? = fast == 0 ? nil : (active ? realizedActive : tuning.idleInterval)
-        let statuses = lanes.enumerated().map { i, lane in
+    /// Each lane as the Tokens settings and the dashboard see it.
+    private func laneStatuses() -> [TokenLaneStatus] {
+        lanes.enumerated().map { i, lane in
             TokenLaneStatus(
                 id: Self.laneId(lane.credential.accessToken),
                 source: lane.source,
@@ -870,9 +869,23 @@ public actor OAuthPoller: TokenPoolTesting {
                 consecutiveFailures: lane.consecutiveFailures,
                 priority: i,
                 accountKey: lane.accountKey,
-                refusedReason: lane.refused403 ? Self.refusedReason(until: lane.state.cooldownUntil) : nil
+                refusedReason: lane.refused403 ? Self.refusedReason(until: lane.state.cooldownUntil) : nil,
+                coolingAfterRefusal: lane.cooledAfter403
             )
         }
+    }
+
+    /// Publish a display-safe snapshot of the lane pool + accounts +
+    /// effective cadence to `TokenPoolStatus.shared` for the Settings
+    /// section.
+    private func publishStatus() async {
+        let tuning = configuration.scheduler
+        // Fast-pool lanes (active account + unclassified) set the cadence.
+        let fast = lanes.filter { $0.state.account == .primary || $0.state.account == .unknown }.count
+        let active = lastActivityAt.map { clock.now().timeIntervalSince($0) <= tuning.activeWindow } ?? false
+        let realizedActive = max(tuning.activeInterval, tuning.perTokenMinInterval / Double(max(fast, 1)))
+        let effective: TimeInterval? = fast == 0 ? nil : (active ? realizedActive : tuning.idleInterval)
+        let statuses = laneStatuses()
         // Lane counts per account, for the switcher.
         var laneCounts: [String: Int] = [:]
         for lane in lanes where lane.state.account != .unknown {
@@ -2022,6 +2035,7 @@ public actor OAuthPoller: TokenPoolTesting {
             lanes[idx].lastSuccessAt = now
             lanes[idx].state.cooldownUntil = nil
             lanes[idx].ordinaryRetryAt = nil
+            lanes[idx].cooledAfter403 = false
             lanes[idx].lastTopPercent = [snapshot.fiveHour?.usedPercentage,
                                          snapshot.sevenDay?.usedPercentage]
                 .compactMap { $0 }.max()
@@ -2117,7 +2131,7 @@ public actor OAuthPoller: TokenPoolTesting {
                     if attempt == .declined(.noSibling, .refused) { backoff = refusedEverywhereWait(idx, now: now) }
                 }
             }
-            cooldownLane(idx, now: now, retryAfter: nil, refusalBackoff: backoff)
+            cooldownLane(idx, now: now, retryAfter: nil, refusalBackoff: backoff, after403: status == 403)
             return .http(status: status)
 
         case .failure(.responseSchemaMismatch):
@@ -2220,6 +2234,7 @@ public actor OAuthPoller: TokenPoolTesting {
         // `consecutive403` is kept: a 403 on the first poll after the 6 h is the
         // same refusal and parks again at once (#482).
         lanes[idx].refused403 = true
+        lanes[idx].cooledAfter403 = true
         lanes[idx].state.cooldownUntil = now.addingTimeInterval(Self.forbidden403Backoff)
         lanes[idx].ordinaryRetryAt = nil
         count("oauth.lane_parked_403")
@@ -2230,10 +2245,12 @@ public actor OAuthPoller: TokenPoolTesting {
     /// honoring a larger `Retry-After` when present, capped at
     /// `laneCooldownMax`. A `refusalBackoff` longer than that wait replaces it
     /// (`refusedEverywhereWait`), and the capped wait is kept as the lane's
-    /// `ordinaryRetryAt`.
+    /// `ordinaryRetryAt`. `after403` says what the wait follows
+    /// (`cooledAfter403`).
     private func cooldownLane(_ idx: Int, now: Date, retryAfter: TimeInterval?,
-                              refusalBackoff: TimeInterval? = nil) {
+                              refusalBackoff: TimeInterval? = nil, after403: Bool = false) {
         guard idx < lanes.count else { return }
+        lanes[idx].cooledAfter403 = after403
         lanes[idx].consecutiveFailures += 1
         let n = lanes[idx].consecutiveFailures
         let exponential = configuration.laneCooldownBase * pow(2.0, Double(n - 1))
@@ -2560,6 +2577,7 @@ public actor OAuthPoller: TokenPoolTesting {
             // is not shown as refused: the pill would offer a retry time
             // already past, and the lane is due now.
             lane.refused403 = meta.cooldownUntil.map { $0 > clock.now() } ?? false
+            lane.cooledAfter403 = true
             lane.consecutive403 = Self.forbidden403ParkAfter
             lane.streak403Start = meta.lastPolledAt
         }
@@ -2726,6 +2744,14 @@ public actor OAuthPoller: TokenPoolTesting {
 
     /// Test seam: the plan state the poller holds for `account`, if loaded.
     func planStateForTesting(_ account: String) -> AccountPlanState? { planStates[account] }
+
+    /// What `publishStatus` would publish for each lane, without the
+    /// process-wide `TokenPoolStatus` a parallel suite shares.
+    func laneStatusesForTesting() -> [TokenLaneStatus] {
+        loadPersistedMetaIfNeeded()
+        ensureLanes()
+        return laneStatuses()
+    }
 
     /// When the lane holding `token` may next be polled, for a test that checks
     /// a cooldown without running a pass.

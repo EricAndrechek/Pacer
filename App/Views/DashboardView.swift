@@ -243,8 +243,13 @@ struct RateLimitSourceChip: View {
         let lanes = TokenPoolStatus.shared.lanes.filter {
             limitAccountId == nil || $0.accountKey == limitAccountId
         }
-        if let retry = lanes.compactMap(\.cooldownUntil).filter({ $0 > now }).min() {
+        switch LaneStallCause.decide(lanes: lanes, now: now) {
+        case .refused(let retry):
+            return "Anthropic is refusing to share this account's usage. Next try \(retry.formatted(date: .omitted, time: .shortened))."
+        case .coolingDown(let retry):
             return "Polls are backing off after failed requests, usually Anthropic rate-limiting its usage endpoint. Next try \(retry.formatted(date: .omitted, time: .shortened))."
+        case nil:
+            break
         }
         if lanes.isEmpty {
             return "Pacer has no token for this account."
