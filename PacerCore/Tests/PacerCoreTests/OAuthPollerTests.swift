@@ -280,6 +280,8 @@ import Testing
         let counts: CounterLog
         /// Which clients are on which account (#245); none until a test sets it.
         let clients: ClientsBox
+        /// Whether the parked read got a usable token from cswap's saved logins.
+        let switcherLoginsRead: Bool
 
         /// A new poller over the same store, pool, sources and clock: what the
         /// next launch starts from.
@@ -287,16 +289,19 @@ import Testing
             OAuthPoller(client: client, container: container, configuration: configuration,
                         clock: clock, poolStore: pool, switcherCache: { [switcher] in switcher.contents },
                         counters: { [counts] in counts.add($0, $1) },
-                        activeClients: { [clients] in clients.value })
+                        activeClients: { [clients] in clients.value },
+                        switcherLoginsRead: { [switcherLoginsRead] in switcherLoginsRead })
         }
     }
 
     /// `parked` adds further tokens as parked logins (a third lane and on).
     /// `configuration` defaults to zero cooldowns; pass the real one to test
-    /// what depends on its cap.
+    /// what depends on its cap. `switcherLoginsRead` false is a launch that
+    /// could not read cswap's saved logins (#494).
     private static func twoLanes(
         _ script: ForbiddenScript, second: Bool = true, parked: [String] = [],
-        configuration: OAuthPoller.Configuration = .init(laneCooldownBase: 0, laneCooldownMax: 0)
+        configuration: OAuthPoller.Configuration = .init(laneCooldownBase: 0, laneCooldownMax: 0),
+        switcherLoginsRead: Bool = true
     ) throws -> TwoLanes {
         let box = ForbiddenKeychainBox(token: "tokA")
         let kc = KeychainOAuth(rawReader: { .success(Self.keychainBlob(token: box.read())) })
@@ -321,10 +326,12 @@ import Testing
             client: client, container: container,
             configuration: configuration,
             clock: clock, poolStore: pool, switcherCache: { switcher.contents },
-            counters: { counts.add($0, $1) }, activeClients: { clients.value })
+            counters: { counts.add($0, $1) }, activeClients: { clients.value },
+            switcherLoginsRead: { switcherLoginsRead })
         return TwoLanes(poller: poller, clock: clock, pool: pool, script: script, keychain: box,
                         client: client, container: container, configuration: configuration,
-                        switcher: switcher, counts: counts, clients: clients)
+                        switcher: switcher, counts: counts, clients: clients,
+                        switcherLoginsRead: switcherLoginsRead)
     }
 
     /// The 403 body the field reported (#482): Anthropic's own refusal of a
@@ -870,44 +877,103 @@ import Testing
         #expect(t.counts["oauth.lane_park_declined.no_sibling"] == 0)
     }
 
-    @Test("the refused token is the switcher's live keychain token though its lane says held: cswap's reading does not vouch (#482)")
+    /// A token Pacer saved in its pool under `label` at an earlier launch: a
+    /// lane seeded from it keeps that label whatever source offers the token now.
+    private static func savedInPool(_ t: TwoLanes, _ tokens: [String], as label: CredentialCandidate.Source) {
+        t.pool.saveAll(tokens.map {
+            StoredToken(credential: OAuthCredential(
+                accessToken: $0, expiresAt: Date().addingTimeInterval(86_400 * 30), subscriptionType: nil),
+                        source: label)
+        })
+    }
+
+    @Test("the refused token is the switcher's live keychain token though its lane says held: cswap's reading does not vouch (#482, #494)")
     func switcherReadingCannotVouchForTheLiveKeychainTokenUnderAnotherLabel() async throws {
         // The pool from an earlier launch has tokA as `.held`; the keychain
         // now offers the same token, so the lane keeps that label. tokC is a
-        // parked login cswap reads with, standing aside. cswap's reading of
-        // orgA may be tokA's own.
+        // parked login cswap reads with, cooling. cswap's reading of orgA may
+        // be tokA's own. (In the loop tokA now stands aside for cswap, so
+        // `runOnce` polls it.)
         let t = try Self.twoLanes(ForbiddenScript(
-            ["tokA": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)],
-             "tokC": [.okOrg("orgA")]]),
-            second: false, parked: ["tokC"])
-        t.pool.saveAll([StoredToken(credential: OAuthCredential(
-            accessToken: "tokA", expiresAt: Date().addingTimeInterval(86_400 * 30), subscriptionType: nil),
-                                    source: .held)])
-        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 5)
-        #expect(steps.allSatisfy { $0 == .polled(.http(status: 403)) }, "\(steps)")
-        #expect(t.script.count(for: "tokC") == 1, "Pacer stood aside: tokC was polled only at the start")
-        #expect(t.counts["oauth.poll_403.permission.held"] == 5, "tokA's lane is labelled held")
+            ["tokA": [.okOrg("orgA"), .okOrg("orgA"), .status(403, body: Self.accountRefusal)],
+             "tokC": [.okOrg("orgA"), .retryAfter(7_200)]]),
+            second: false, parked: ["tokC"], configuration: Self.standAside)
+        Self.savedInPool(t, ["tokA"], as: .held)
+        for _ in 0..<2 { _ = await t.poller.runOnce() }   // tokA, then tokC, read orgA
+        t.clock.advance(by: 1)
+        _ = await t.poller.runOnce()                       // tokA reads again
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200), "tokC cools")
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .http(status: 403), "tokA's streak begins")
+        t.clock.advance(by: 1)
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+        await t.poller.ingestSwitcherCacheNow()
+        for _ in 0..<6 { #expect(await t.poller.runOnce() != .forbiddenParked) }
+        #expect(t.counts["oauth.poll_403.permission.held"] == 7, "tokA's lane is labelled held")
         let declined = t.counts["oauth.lane_park_declined.no_sibling"]
-        #expect(declined == 3)
+        #expect(declined == 5)
         #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == declined)
     }
 
-    @Test("the refused token is one of cswap's parked logins though its lane says held: cswap's reading does not vouch (#482)")
+    @Test("the refused token is one of cswap's parked logins though its lane says held: cswap's reading does not vouch (#482, #494)")
     func switcherReadingCannotVouchForAParkedTokenUnderAnotherLabel() async throws {
         // tokD was saved as `.held`; discovery now finds it among the parked
-        // logins too. tokA (keychain) and tokC (parked) stand aside for cswap.
+        // logins too. tokA (keychain) and tokC (parked) read once, then cool.
         let t = try Self.twoLanes(ForbiddenScript(
-            ["tokA": [.okOrg("orgA")], "tokC": [.okOrg("orgA")],
+            ["tokA": [.okOrg("orgA"), .retryAfter(7_200)], "tokC": [.okOrg("orgA"), .retryAfter(7_200)],
              "tokD": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)]]),
-            second: false, parked: ["tokC", "tokD"])
-        t.pool.saveAll([StoredToken(credential: OAuthCredential(
-            accessToken: "tokD", expiresAt: Date().addingTimeInterval(86_400 * 30), subscriptionType: nil),
-                                    source: .held)])
-        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 5, lanes: 3)
-        #expect(steps.allSatisfy { $0 == .polled(.http(status: 403)) }, "\(steps)")
-        #expect(t.script.count(for: "tokA") == 1 && t.script.count(for: "tokC") == 1, "both stood aside")
-        #expect(t.counts["oauth.poll_403.permission.held"] == 5, "tokD's lane is labelled held")
-        #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == 3)
+            second: false, parked: ["tokC", "tokD"], configuration: Self.standAside)
+        Self.savedInPool(t, ["tokD"], as: .held)
+        for _ in 0..<3 { _ = await t.poller.runOnce() }   // each reads orgA
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200), "tokA cools")
+        #expect(await t.poller.runOnce() == .http(status: 403), "tokD's streak begins")
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 7_200), "tokC cools")
+        t.clock.advance(by: 1)
+        t.switcher.set(org: "orgA", fetchedAt: t.clock.now())
+        await t.poller.ingestSwitcherCacheNow()
+        for _ in 0..<6 { #expect(await t.poller.runOnce() != .forbiddenParked) }
+        #expect(t.script.count(for: "tokD") == 8, "tokD kept being polled")
+        #expect(t.counts["oauth.poll_403.permission.held"] == 7, "tokD's lane is labelled held")
+        let declined = t.counts["oauth.lane_park_declined.no_sibling"]
+        #expect(declined == 5)
+        #expect(t.counts["oauth.lane_park_no_sibling.switcher_ok"] == declined)
+    }
+
+    // MARK: - Standing aside for the switcher goes by the token (#494)
+
+    @Test("the switcher's token stands aside though its lane is labelled held or override (#494)",
+          arguments: [CredentialCandidate.Source.held, .override])
+    func switchersTokenStandsAsideUnderAnyLabel(label: CredentialCandidate.Source) async throws {
+        // tokA, Claude Code's keychain token and so cswap's, was saved under
+        // `label`; tokB is a held token cswap never uses.
+        let t = try Self.twoLanes(ForbiddenScript(["tokA": [.okOrg("orgA")], "tokB": [.okOrg("orgA")]]))
+        Self.savedInPool(t, ["tokA"], as: label)
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 6)
+        #expect(t.script.count(for: "tokA") == 1, "tokA stood aside: polled only at the start (\(label))")
+        #expect(t.script.count(for: "tokB") >= 4, "tokB is not cswap's: \(steps)")
+    }
+
+    @Test("a keychain-labelled lane no source offers stands aside only when cswap's saved logins could not be read (#494)",
+          arguments: [true, false])
+    func aKeychainLabelStandsAsideOnlyWhenTheLoginsWereNotRead(loginsRead: Bool) async throws {
+        // tokX was the keychain token at an earlier launch; neither the
+        // keychain (now tokA) nor the parked logins offer it. With cswap's
+        // saved logins read, cswap does not have it: Claude Code replaced it.
+        // Without them it may be the token cswap switched away from, still
+        // valid and still polled by cswap, and its label is the evidence left.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA")], "tokB": [.okOrg("orgA")], "tokX": [.okOrg("orgA")]]),
+            switcherLoginsRead: loginsRead)
+        Self.savedInPool(t, ["tokX"], as: .keychain)
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 6, lanes: 3)
+        #expect(t.script.count(for: "tokA") == 1, "tokA, cswap's live token, stood aside")
+        if loginsRead {
+            #expect(t.script.count(for: "tokX") >= 3, "tokX is polled though labelled keychain: \(steps)")
+        } else {
+            #expect(t.script.count(for: "tokX") == 1, "tokX stood aside on its label: \(steps)")
+            #expect(t.script.count(for: "tokB") >= 4, "tokB, held, is not cswap's: \(steps)")
+        }
     }
 
     @Test("no other lane, but cswap reads the account with a token Pacer has no lane for: unstamped (#482)")
