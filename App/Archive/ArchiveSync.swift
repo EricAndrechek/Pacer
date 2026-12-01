@@ -39,8 +39,11 @@ final class ArchiveSync {
     /// Set when the hourly check finds a divergence: the next reconcile pass
     /// drops its window and walks everything. Bounded because it only happens
     /// when something is provably wrong, and it makes convergence independent
-    /// of whether the window happened to be wide enough.
-    private var needsFullReconcile = false
+    /// of whether the window happened to be wide enough. Never for a store
+    /// duplicate alone, which no reconcile can fix (#487).
+    private(set) var needsFullReconcile = false
+    /// Asks the scan to run the store's duplicate repair (#487).
+    private let requestDuplicateRepair: @ScanActor () -> Void
     /// Set when reconciliation re-appended a turn the store has rewritten,
     /// so the archive briefly holds both copies and must collapse to the
     /// store's.
@@ -73,9 +76,14 @@ final class ArchiveSync {
     /// what `make verify-data` is for.
     private static let reconcileWindow: TimeInterval = 30 * 86_400
 
-    init(container: ModelContainer, archiveURL: URL) {
+    /// `requestDuplicateRepair` is called when the hourly check finds the
+    /// store holding a turn on more than one row: the app passes
+    /// `ScanCoordinator.requestDuplicateRepair`.
+    init(container: ModelContainer, archiveURL: URL,
+         requestDuplicateRepair: @escaping @ScanActor () -> Void = {}) {
         self.container = container
         self.archiveURL = archiveURL
+        self.requestDuplicateRepair = requestDuplicateRepair
     }
 
     /// Append anything the store has that the archive doesn't.
@@ -329,6 +337,30 @@ final class ArchiveSync {
             stored.cc1h += day.cacheCreation1hTokens
         }
 
+        // Store duplicates, counted as themselves (#487). The archive holds one
+        // copy of each turn and the rollup counts every store row, so a key the
+        // store held twice read here as an archive gap, every hour, and each
+        // failure set `needsFullReconcile`: a full pass (69–323 s on a real
+        // 1.2M-row store) that cannot remove a store row. Each key now counts
+        // once, as the copy `repairDuplicateSamples` keeps, and the scan is
+        // asked for that repair, which can. Looked for only when the sums
+        // disagree: a duplicate always shows there, as the rollup's extra
+        // row, and the look reads the store's whole `dedupKey` index, which a
+        // passing check has no reason to pay for.
+        var storeDuplicates: Int64 = 0
+        if archived != stored,
+           let excess = StoreDuplicates.excess(in: container, beforeDate: today), excess.rows > 0 {
+            storeDuplicates = excess.rows
+            stored.rows -= excess.rows
+            stored.input -= excess.input
+            stored.output -= excess.output
+            stored.cacheRead -= excess.cacheRead
+            stored.cc5m -= excess.cc5m
+            stored.cc1h -= excess.cc1h
+            TelemetryCounters.add("data.archive_integrity.store_duplicates")
+            requestDuplicateRepair()
+        }
+
         // Carry counters forward rather than just the latest verdict. One
         // overwritten row answers "is it OK right now", which is the wrong
         // question — the question is "has it EVER disagreed", and a failure
@@ -347,6 +379,7 @@ final class ArchiveSync {
         var verdict: String
         if archived == stored {
             verdict = "ok|\(stamp)|\(archived.rows)"
+            if storeDuplicates > 0 { verdict += "|store-duplicates=\(storeDuplicates)" }
         } else {
             mismatches += 1
             // The store's samples for the same days, counted, so a rollup
@@ -358,8 +391,9 @@ final class ArchiveSync {
             // rollups may still be catching up with samples it already saved.
             // nil if the count fails, which must not stop the check.
             let midScan = ScanCoordinator.isCycleInFlight
+            // Less the duplicates, as the rollup's count now is.
             let sampleRows = midScan ? nil : (try? context.fetchCount(FetchDescriptor<TokenSample>(
-                predicate: #Predicate<TokenSample> { $0.date < today }))).map(Int64.init)
+                predicate: #Predicate<TokenSample> { $0.date < today }))).map { Int64($0) - storeDuplicates }
             var detail = "rows \(archived.rows)/\(stored.rows) out \(archived.output)/\(stored.output)"
             // The other token fields only where they differ, so the line in
             // the log (and in `make verify-data`) names the field (#433).
@@ -370,6 +404,7 @@ final class ArchiveSync {
                 detail += " \(name) \(a)/\(s)"
             }
             if let sampleRows { detail += " samples \(sampleRows)" }
+            if storeDuplicates > 0 { detail += " store-duplicates \(storeDuplicates)" }
             if midScan { detail += " mid-scan" }
             // Direction and order of magnitude only, per field: what the
             // check-in sends.
@@ -397,7 +432,9 @@ final class ArchiveSync {
         // "clean for two days" from "never ran".
         Log.write("ArchiveSync",
                   "integrity check \(checks): \(archived == stored ? "ok" : "MISMATCH") "
-                  + "(\(archived.rows) turns, \(mismatches) mismatch(es) all-time)")
+                  + "(\(archived.rows) turns, \(mismatches) mismatch(es) all-time"
+                  + (storeDuplicates > 0
+                     ? "; \(storeDuplicates) store duplicate row(s) counted once, repair requested)" : ")"))
         try writeMeta(ClaudeCodeMetaKey.archiveIntegrity, value: verdict, context: context)
     }
 

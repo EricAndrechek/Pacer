@@ -39,6 +39,12 @@ public struct TokenLaneStatus: Sendable, Identifiable, Equatable {
     /// Set while the lane is parked after repeated HTTP 403s (#434): why, and
     /// when it is tried again. nil otherwise.
     public let refusedReason: String?
+    /// The lane's current cooldown follows an HTTP 403: ordinary cooling
+    /// after one, a refused-everywhere backoff (#482) or a park (#434), on
+    /// any account, the active one's included. So the wait is a refusal's,
+    /// not rate-limiting's (#500). After a relaunch only a park is known to
+    /// be one: the lane meta keeps no cause for an ordinary cooldown.
+    public let coolingAfterRefusal: Bool
 
     public init(
         id: String,
@@ -51,7 +57,8 @@ public struct TokenLaneStatus: Sendable, Identifiable, Equatable {
         consecutiveFailures: Int,
         priority: Int,
         accountKey: String? = nil,
-        refusedReason: String? = nil
+        refusedReason: String? = nil,
+        coolingAfterRefusal: Bool = false
     ) {
         self.id = id
         self.source = source
@@ -64,6 +71,29 @@ public struct TokenLaneStatus: Sendable, Identifiable, Equatable {
         self.priority = priority
         self.accountKey = accountKey
         self.refusedReason = refusedReason
+        self.coolingAfterRefusal = coolingAfterRefusal
+    }
+}
+
+/// Why an account's feed is waiting to be polled again, decided from its
+/// lanes alone (#500). The dashboard words each case; it never re-derives it.
+public enum LaneStallCause: Sendable, Equatable {
+    /// Anthropic refused the account's usage reads (HTTP 403) on every lane
+    /// that is waiting: each is cooling after a 403, parked or not.
+    case refused(retryAt: Date)
+    /// At least one waiting lane is ordinary cooling after failed requests,
+    /// typically the usage endpoint answering 429.
+    case coolingDown(retryAt: Date)
+
+    /// The soonest retry among lanes still waiting at `now`; nil when none is.
+    /// Refused only when every waiting lane is cooling after a refusal: one
+    /// lane cooling for another reason keeps the old wording and its (sooner
+    /// or later) time.
+    public static func decide(lanes: [TokenLaneStatus], now: Date) -> LaneStallCause? {
+        let waiting = lanes.filter { ($0.cooldownUntil ?? .distantPast) > now }
+        guard let retry = waiting.compactMap(\.cooldownUntil).min() else { return nil }
+        let allRefused = waiting.allSatisfy { $0.refusedReason != nil || $0.coolingAfterRefusal }
+        return allRefused ? .refused(retryAt: retry) : .coolingDown(retryAt: retry)
     }
 }
 

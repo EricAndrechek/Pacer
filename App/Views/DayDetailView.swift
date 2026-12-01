@@ -20,6 +20,10 @@ struct DayDetailView: View {
     @State private var scope = UsageScope.shared
     /// Models with no price yet: their rows' costs carry the mark.
     @State private var pricePending = PricePending.shared
+    /// Its rows bake each model's colour in (`pacerModelColor`), so a palette
+    /// refresh (a model newer than the bundled catalog, read after launch)
+    /// rebuilds them (#428).
+    @State private var palette = PacerModelPaletteSignal.shared
 
     /// Every account, or one — drilling into a day should show the same
     /// scope the chart you clicked was showing.
@@ -248,6 +252,10 @@ struct DayDetailView: View {
         .onChange(of: scope.accountId) { _, _ in refreshCache() }
         // A model gaining its price drops the Models rows' mark.
         .onChange(of: pricePending.models) { _, _ in refreshCache() }
+        .onChange(of: palette.generation) { _, _ in
+            refreshCache()
+            sessionTableRows = PacerSessionsTable.rows(sessionRows)
+        }
     }
 
     /// The first card: the day's cost, three counts, and its hours as a

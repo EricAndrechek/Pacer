@@ -10,8 +10,10 @@
 #                         at launch (PACER-1G).
 #   query-always-mounted  `@Query` in a view that never unmounts (menu bar,
 #                         window shell and toolbar, Now strip, delegate-hosted
-#                         views). `@Query` re-fetches on every save of its
-#                         context, on the main thread (PACER-19, #408).
+#                         views) or a Dashboard card. `@Query` re-fetches on
+#                         every save of its context, on the main thread, and
+#                         no gate holds it while the displays sleep (PACER-19,
+#                         #408, #428).
 #   formatter-in-body     A formatter or regex built, or a date string parsed,
 #                         inside a view body or another `some View`/
 #                         `ChartContent` builder: once per mark, per body pass
@@ -157,9 +159,11 @@ baseline_file="$BASELINE"
 [[ -f "$baseline_file" ]] || baseline_file=/dev/null
 
 # The view files that stay mounted for the life of the process or the window,
-# whatever tab is showing. A view moved into one of these must not hold a
-# `@Query`; a new always-mounted file belongs on this list.
-always_mounted='^App/(ContentView\.swift|Views/MenuBar[A-Za-z]*\.swift|Views/AccountScopeControl\.swift|Views/NowStrip\.swift|Background/[A-Za-z]+\.swift|Notifications/[A-Za-z]+\.swift)$'
+# whatever tab is showing, and the Dashboard tab's cards, which the window
+# shows nearly all the time, displays asleep included (#428; they read on
+# `DashboardRollupKey`). A view moved into one of these must not hold a
+# `@Query`; a new always-mounted file or Dashboard card belongs on this list.
+always_mounted='^App/(ContentView\.swift|Views/MenuBar[A-Za-z]*\.swift|Views/AccountScopeControl\.swift|Views/NowStrip\.swift|Views/(DashboardView|WelcomeCard|PaceChartCard|AdvisorBadges|TodayDetailsCard|TodayTimelineCard|PerModelTodayCard|WeeklyComparisonCard|DailyCostChartCard|MonthOutlookCard|DesktopCredentialPrompt)\.swift|Background/[A-Za-z]+\.swift|Notifications/[A-Za-z]+\.swift)$'
 
 awk -v baseline="$baseline_file" -v always_mounted="$always_mounted" '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -277,7 +281,7 @@ FNR == 1 {
 
     # query-always-mounted
     if (mounted && (c ~ /^[ \t]*@Query([ \t(]|$)/ || c ~ /=[ \t]*Query[ \t]*\(/) && !allowed("query-always-mounted", raw, prev))
-        report("query-always-mounted", "@Query in an always-mounted view re-fetches on every save, on the main thread. Read on a signal (RateLimitWriteSignal, .pacerScanCycleDidComplete) off the main thread instead")
+        report("query-always-mounted", "@Query in an always-mounted view re-fetches on every save, on the main thread, displays asleep or not. Read on a signal (RateLimitWriteSignal, SampleWriteSignal, DashboardRollupKey) off the main thread instead")
 
     # View-builder scope, by brace depth.
     if (builder_depth < 0 && c ~ builder_open) builder_depth = depth

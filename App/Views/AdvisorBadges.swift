@@ -10,30 +10,21 @@ import PacerUI
 /// when the underlying conditions are clearly true. Hidden entirely when
 /// no hints fire, so the header stays calm in the common case.
 struct AdvisorBadges: View {
-    @Query private var globalToday: [DailyAggregate]
-    @Query private var scopedToday: [AccountDailyAggregate]
-    @Query private var globalWeek: [DailyAggregate]
-    @Query private var scopedWeek: [AccountDailyAggregate]
-    /// Every day this account has, for the ranking badge. ~240 rows on a store
-    /// with two years of history, so unbounded is the right shape here.
-    @Query private var scopedAllDays: [AccountDailyAggregate]
+    /// The account the hints describe; nil for every account. A "spending
+    /// faster than usual" notice about usage the user has scoped out of view
+    /// would be noise. Passed in by `DashboardView`, which reads the scope in
+    /// its `body`.
+    let scopeAccountId: String?
     @State private var scope = UsageScope.shared
 
-    /// Every account, or one. A "spending faster than usual" notice about
-    /// usage the user has scoped out of view would be noise.
-    private var todayAggregates: [DailyRow] {
-        scope.isAll ? globalToday.map(\.dailyRow) : scopedToday.map(\.dailyRow)
-    }
-    private var weekAggregates: [DailyRow] {
-        scope.isAll ? globalWeek.map(\.dailyRow) : scopedWeek.map(\.dailyRow)
-    }
-    @Query(AdvisorBadges.scanMetaProbe) private var scanMeta: [ClaudeCodeMeta]
-
-    /// Hints cached behind the scan-meta tick. Without this, the
-    /// in-body `UsageHints.compute` call was re-iterating today + week
-    /// aggregates on every body pass (hover, parent re-render, scroll)
-    /// even when nothing had actually changed.
+    /// Hints from today's and this week's rows, read off the main actor on
+    /// the gated write signal, the scope and the day, not through `@Query`
+    /// (#428; `DashboardRollupKey`). The header strip is mounted with the
+    /// dashboard, so its five queries re-ran on every scan cycle's save.
+    @Environment(\.modelContext) private var modelContext
     @State private var cachedHints: [UsageHints.Hint] = []
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
 
     /// Engine-sourced notices (yesterday was one of your highest days; you're
     /// on your heaviest pace in weeks). Counting statements against the
@@ -51,63 +42,42 @@ struct AdvisorBadges: View {
     }
 
     init(scopeAccountId: String? = nil) {
-        let today = TokenSample.formatDate(Date())
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        let cal = Calendar.current
-        let weekAgo = TokenSample.formatDate(
-            cal.date(byAdding: .day, value: -6, to: Date()) ?? Date()
-        )
-        _globalToday = Query(
-            filter: #Predicate<DailyAggregate> { $0.date == today }
-        )
-        _scopedToday = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date == today && $0.accountId == acct
-            }
-        )
-        _globalWeek = Query(
-            filter: #Predicate<DailyAggregate> {
-                $0.date >= weekAgo && $0.date <= today
-            }
-        )
-        _scopedWeek = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= weekAgo && $0.date <= today && $0.accountId == acct
-            }
-        )
-        _scopedAllDays = Query(
-            filter: #Predicate<AccountDailyAggregate> { $0.accountId == acct }
+        self.scopeAccountId = scopeAccountId
+    }
+
+    /// Nil when the read failed.
+    private nonisolated static func derive(
+        _ context: ModelContext, _ key: DashboardRollupKey
+    ) -> [UsageHints.Hint]? {
+        guard let week = RollupRows.daily(
+            in: context, account: key.account,
+            from: DashboardRollupKey.date(daysBack: 6, from: Date()), through: key.day) else { return nil }
+        return UsageHints.compute(
+            todayByModel: week.filter { $0.date == key.day }.map(toTotals),
+            thisWeekByModel: week.map(toTotals)
         )
     }
 
-    private static let scanMetaProbe: FetchDescriptor<ClaudeCodeMeta> = {
-        let key = ClaudeCodeMetaKey.lastIncrementalScanAt
-        return FetchDescriptor<ClaudeCodeMeta>(
-            predicate: #Predicate<ClaudeCodeMeta> { $0.key == key }
-        )
-    }()
-
-    private func refreshCache() {
-        cachedHints = UsageHints.compute(
-            todayByModel: todayAggregates.map(Self.toTotals),
-            thisWeekByModel: weekAggregates.map(Self.toTotals)
-        )
-    }
-
-    private static func toTotals(_ row: DailyRow) -> UsageHints.ModelTotals {
+    private nonisolated static func toTotals(_ row: DailyRow) -> UsageHints.ModelTotals {
         UsageHints.ModelTotals(model: row.model, costUSD: row.totalCostUSD, tokens: row.tokens)
     }
 
+    private func apply(_ hints: [UsageHints.Hint]) {
+        // A read that moved nothing drawn redraws nothing.
+        if hints != cachedHints { cachedHints = hints }
+    }
+
     var body: some View {
+        let key = DashboardRollupKey(account: scopeAccountId)
         // One wrapping flow for the whole header strip. The data-source chip
         // is the last element of the SAME flow (not a sibling), so when
         // several notices fire the pills stay atomic — each sized to its own
         // text, never wrapping mid-phrase — and gracefully spill onto a second
         // right-aligned row instead of clipping or squeezing. Notices still
         // appear only when notable; the source chip is always present, so the
-        // view always renders (which also keeps the @Query subscriptions and
-        // the .onChange observer at a stable identity — the reason the strip
-        // was previously kept in a single non-EmptyView container).
+        // view always renders (which also keeps its read and the .onChange
+        // observer at a stable identity — the reason the strip was previously
+        // kept in a single non-EmptyView container).
         FlowLayout(spacing: 8, rowSpacing: 6, alignment: .trailing) {
             ForEach(engineHints) { hint in
                 engineBadge(hint)
@@ -117,12 +87,35 @@ struct AdvisorBadges: View {
             }
             RateLimitSourceChip(limitAccountId: scope.limitAccountId)
         }
-        .onAppear { refreshCache() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshCache() }
-        // The scope is a refresh trigger. Without it the hints kept describing
-        // the previous account until an unrelated scan cycle fired.
+        // The first frame draws the hints, as the `@Query` did.
+        .onAppear {
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            guard let next = key.loadNow(modelContext.container, Self.derive) else {
+                // Nothing shown yet; the task below tries again.
+                if reads.failed(ticket) { apply([]) }
+                return
+            }
+            guard reads.land(ticket) else { return }
+            apply(next)
+        }
+        // Every input is in the key: the scope, the day and the gated write
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
+        .task(id: key) {
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive) else {
+                // Failed: keep this scope's and day's rows, never show another's
+                // under its name (`DashboardReadLedger.failed`).
+                if reads.failed(ticket) { apply([]) }
+                return
+            }
+            guard reads.land(ticket) else { return }
+            apply(next)
+        }
+        // The engine's notices are the scope's own fit's, so they follow it
+        // too.
         .onChange(of: scope.accountId) { _, _ in
-            refreshCache()
             Task { await refreshEngineHints() }
         }
         .task { await refreshEngineHints() }

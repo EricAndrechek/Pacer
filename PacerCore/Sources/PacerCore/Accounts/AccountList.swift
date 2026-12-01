@@ -49,6 +49,42 @@ public struct AccountListEntry: Sendable, Equatable, Identifiable, AccountListOr
     }
 }
 
+/// One account as the pace card names it: the list entry's identity plus the
+/// short label its column headings use and the plan its header shows. Its own
+/// type rather than more fields on `AccountListEntry`, so a plan change does
+/// not redraw the toolbar, which shows none (#428).
+public struct AccountHeading: Sendable, Equatable, Identifiable, AccountListOrdering {
+    public let id: String
+    /// `Account.label`.
+    public let label: String
+    /// `Account.shortLabel`.
+    public let shortLabel: String
+    /// `Account.planLabel`: "Max 20×", or nil when no plan was reported.
+    public let planLabel: String?
+    public let isActive: Bool
+    public let switcherSlot: Int?
+
+    public init(_ account: Account) {
+        id = account.id
+        label = account.label
+        shortLabel = account.shortLabel
+        planLabel = account.planLabel
+        isActive = account.isActive
+        switcherSlot = account.switcherSlot
+    }
+
+    /// Every account in `context`'s store, in store order; empty for a schema
+    /// without `Account`. Nil when the fetch failed, so a view keeps the
+    /// accounts it shows rather than drawing none. For a view that names the
+    /// accounts of the container it is hosted in: call it off the main actor
+    /// on a context of its own, except for a first frame.
+    public static func all(in context: ModelContext) -> [AccountHeading]? {
+        let names = Set(context.container.schema.entities.map(\.name))
+        guard names.contains(Schema.entityName(for: Account.self)) else { return [] }
+        return (try? context.fetch(FetchDescriptor<Account>()))?.map(AccountHeading.init)
+    }
+}
+
 /// An account's latest readings, as the poller caches them on its row.
 public struct AccountLatestReadings: Sendable, Equatable {
     public let fiveHourPct: Double?
@@ -120,6 +156,15 @@ public final class AccountList {
     /// The `generation` the published values were read at. Equal to
     /// `generation` once every signalled write has been read.
     public private(set) var loadedGeneration: UInt64 = 0
+    /// `generation` as the dashboard window sees it: bumped with each write
+    /// while any display is awake, held while every display sleeps and bumped
+    /// once on wake (`ViewRefreshGate`, #407). For a dashboard view that reads
+    /// the rows of the container it is hosted in rather than this list's
+    /// (`PaceChartCard`, which a render draws against fixtures of its own),
+    /// in place of a `@Query<Account>`: the poller rewrites a row's readings on
+    /// every poll, and a `@Query` re-ran its view for each one, asleep or not
+    /// (#428).
+    public private(set) var dashboardGeneration: UInt64 = 0
 
     @ObservationIgnored private var container: ModelContainer?
     /// Registered once and never removed: the block holds the list weakly.
@@ -129,9 +174,15 @@ public final class AccountList {
     /// Bumped by `start` and `stop`, so a read that straddles one is dropped.
     @ObservationIgnored private var epoch: UInt64 = 0
 
+    /// The gate the dashboard's copy goes through: the app's when nil, a
+    /// test's own otherwise.
+    @ObservationIgnored private let gate: ViewRefreshGate?
+
     /// `center` is the default one in the app; a test passes its own so it can
-    /// post without reaching anything else listening.
-    init(center: NotificationCenter) {
+    /// post without reaching anything else listening, and a gate of its own to
+    /// drive the displays.
+    init(center: NotificationCenter, gate: ViewRefreshGate? = nil) {
+        self.gate = gate
         // `queue: nil`: the block runs on the posting thread. A writer on the
         // poller or the scan actor must not wait for the main thread to take
         // the note (`queue: .main` would make it), so off main it only hops.
@@ -168,10 +219,14 @@ public final class AccountList {
 
     /// Record a write and read it: at once while any display is awake, once
     /// on wake while every display sleeps (`ViewRefreshGate`, #407). Only the
-    /// window shell and its toolbar read this list.
+    /// window shell and its toolbar read this list; the pace card keys its own
+    /// read on `dashboardGeneration`.
     func noteWrite() {
         generation &+= 1
-        ViewRefreshGate.shared.offer(.accountList) { [weak self] _ in self?.refresh() }
+        (gate ?? ViewRefreshGate.shared).offer(.accountList) { [weak self] _ in
+            self?.dashboardGeneration &+= 1
+            self?.refresh()
+        }
     }
 
     /// Ask for a read. Coalesced: a request while one runs becomes one more

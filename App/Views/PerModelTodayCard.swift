@@ -17,23 +17,24 @@ import PacerUI
 /// not shares of anything and are in no donut list (`UsageAmount`); a sort
 /// stored by one of them sorts by cost.
 struct PerModelTodayCard: View {
-    @Query private var globalAggregates: [DailyAggregate]
-    /// The same rollup sliced to one account. Which of the two is
-    /// rendered is the scope switch; the card's layout does not change.
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
+    /// The account the card counts; nil for every account. Passed in by
+    /// `DashboardView`, which reads the scope in its `body`.
+    let scopeAccountId: String?
     /// Models with no price yet: their rows' costs carry the mark.
     @State private var pricePending = PricePending.shared
+    /// The rows bake each model's colour in, so a palette refresh (a model
+    /// newer than the bundled catalog, read after launch) rebuilds them.
+    @State private var palette = PacerModelPaletteSignal.shared
 
-    /// What the card renders: every account, or one. Both queries are
-    /// live, so switching is a re-read rather than a recompute.
-    private var aggregates: [DailyRow] {
-        scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
-    }
-    @Query(PerModelTodayCard.scanMetaProbe) private var scanMeta: [ClaudeCodeMeta]
-    /// The table's rows, built once per scan tick or scope switch.
+    /// Today's rows, costliest first, read off the main actor on the gated
+    /// write signal, the scope and the day, not through `@Query` (#428;
+    /// `DashboardRollupKey`).
+    @Environment(\.modelContext) private var modelContext
+    @State private var todayRows: [DailyRow] = []
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
+    /// The table's rows, built from `todayRows` when they or the price marks
+    /// change. A handful of models, so on the main actor.
     @State private var rows: [PacerUsageRow<PacerUsageNoExtra>] = []
 
     @AppStorage("pacer.todayByModel.sortField", store: PacerSettings.store)
@@ -43,31 +44,18 @@ struct PerModelTodayCard: View {
     private var sortDescending: Bool = true
 
     init(scopeAccountId: String? = nil) {
-        let todayString = TokenSample.formatDate(Date())
-        _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date == todayString },
-            sort: \.totalCostUSD,
-            order: .reverse
-        )
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedAggregates = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date == todayString && $0.accountId == acct
-            },
-            sort: \AccountDailyAggregate.totalCostUSD,
-            order: .reverse
-        )
+        self.scopeAccountId = scopeAccountId
     }
 
-    private static let scanMetaProbe: FetchDescriptor<ClaudeCodeMeta> = {
-        let key = ClaudeCodeMetaKey.lastIncrementalScanAt
-        return FetchDescriptor<ClaudeCodeMeta>(
-            predicate: #Predicate<ClaudeCodeMeta> { $0.key == key }
-        )
-    }()
+    /// Nil when the read failed.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> [DailyRow]? {
+        RollupRows.daily(in: context, account: key.account, from: key.day, through: key.day)?
+            // Ties by model, so two reads of the same rows compare equal.
+            .sorted { ($0.totalCostUSD, $1.model) > ($1.totalCostUSD, $0.model) }
+    }
 
     private func refreshRows() {
-        rows = aggregates.map { agg in
+        rows = todayRows.map { agg in
             PacerUsageRow(
                 id: agg.model,
                 label: pacerModelDisplayName(agg.model),
@@ -79,7 +67,16 @@ struct PerModelTodayCard: View {
         }
     }
 
+    private func apply(_ next: [DailyRow]) {
+        // A read that moved nothing drawn redraws nothing. The colours have
+        // their own trigger below.
+        guard next != todayRows else { return }
+        todayRows = next
+        refreshRows()
+    }
+
     var body: some View {
+        let key = DashboardRollupKey(account: scopeAccountId)
         let rows = self.rows
         let sort = PacerUsageSort(column: sortRaw, descending: sortDescending)
         // Built in the body: a day has a handful of models, and the ring
@@ -102,15 +99,36 @@ struct PerModelTodayCard: View {
                     onSort: { sortRaw = $0.column; sortDescending = $0.descending })
             }
         }
-        .onAppear { refreshRows() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshRows() }
-        // The scope is an input to the rows like the data is: without this
-        // the card kept the previous account after a switch until a scan
-        // ingested something, which on an idle machine may be never (#141).
-        .onChange(of: scope.accountId) { _, _ in refreshRows() }
+        // The first frame draws the table, as the `@Query` did.
+        .onAppear {
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            guard let next = key.loadNow(modelContext.container, Self.derive) else {
+                // Nothing shown yet; the task below tries again.
+                if reads.failed(ticket) { apply([]) }
+                return
+            }
+            guard reads.land(ticket) else { return }
+            apply(next)
+        }
+        // Every input is in the key: the scope, the day and the gated write
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
+        .task(id: key) {
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive) else {
+                // Failed: keep this scope's and day's rows, never show another's
+                // under its name (`DashboardReadLedger.failed`).
+                if reads.failed(ticket) { apply([]) }
+                return
+            }
+            guard reads.land(ticket) else { return }
+            apply(next)
+        }
         // A price arriving changes no row's numbers until the next scan, but
         // the mark must go when it does (and come when a model turns up
         // without one).
         .onChange(of: pricePending.models) { _, _ in refreshRows() }
+        .onChange(of: palette.generation) { _, _ in refreshRows() }
     }
 }

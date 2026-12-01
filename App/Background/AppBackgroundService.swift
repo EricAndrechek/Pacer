@@ -57,6 +57,10 @@ final class AppBackgroundService {
     let engine: UsageIntelligenceEngine
     /// Observer for `.pacerScanCycleDidComplete` that drives `engine.recompute`.
     private var engineRecomputeObserver: NSObjectProtocol?
+    /// A model-palette read is running off the main thread, and another is
+    /// wanted after it (`refreshModelPalette`).
+    private var paletteReadRunning = false
+    private var paletteReadPending = false
     /// Coalesce engine recomputes — the JSONL scan path posts `samplesChanged`
     /// many times a minute, and refitting is cheap but not free, so we refit at
     /// most this often. The next scan after the interval picks up everything
@@ -164,6 +168,9 @@ final class AppBackgroundService {
         // The window's title and account menu (#413), read before the window
         // asks for them so neither draws empty for a frame.
         AccountList.shared.start(container: container)
+        // The welcome banner's "anything yet?" (#428), answered off the main
+        // thread until the first data lands, then never again.
+        FirstDataProbe.shared.start(container: container)
 
         let costMode = PacerPreferences.costMode()
         Log.write("AppBackground", "starting; cost mode: \(costMode)")
@@ -651,7 +658,14 @@ final class AppBackgroundService {
     private func syncArchive(archiveURL: URL) {
         guard !archiveClosed else { return }
         if archiveSync == nil {
-            archiveSync = ArchiveSync(container: container, archiveURL: archiveURL)
+            archiveSync = ArchiveSync(
+                container: container, archiveURL: archiveURL,
+                // A store duplicate the hourly check finds goes to the scan,
+                // the only thing that can repair the store (#487). Looked up
+                // when asked: a scan loop started again has a new coordinator.
+                requestDuplicateRepair: { [weak self] in
+                    Task { @MainActor [weak self] in await self?.coordinator?.requestDuplicateRepair() }
+                })
         }
         archiveSync?.syncNewTurns()
     }
@@ -717,11 +731,12 @@ final class AppBackgroundService {
             // Recompute on either cost (`samplesChanged`) or rate-limit data,
             // since the engine answers both cost and rate-limit questions.
             let summary = note.object as? ScanCycleSummary
+            let samplesChanged = summary?.samplesChanged ?? false
             let rateLimitsChanged = summary?.rateLimitsChanged ?? false
-            let relevant = (summary?.samplesChanged ?? false) || rateLimitsChanged
-            guard relevant else { return }
+            guard samplesChanged || rateLimitsChanged else { return }
             Task { @MainActor [weak self] in
-                self?.refreshModelPalette()
+                // Only turns bring a model; a poll cannot (#428).
+                if samplesChanged { self?.refreshModelPalette() }
                 _ = await self?.recomputeEngineIfDue(rateLimitsChanged: rateLimitsChanged)
             }
         }
@@ -730,14 +745,46 @@ final class AppBackgroundService {
     /// Rebuild the model-color palette from the distinct models seen in the
     /// store, so a model the bundled catalog doesn't know about still gets a
     /// proper in-band color (and reflows its family) instead of the fallback.
-    /// Cheap — fetches only the `model` column; runs at startup and on each
-    /// scan cycle that carried new samples.
+    /// Runs at startup and on each scan cycle that carried new samples.
+    ///
+    /// Off the main thread (#428). It ran on main on every poll as well as
+    /// every scan: a context made on main (`ModelContext.init` and its
+    /// teardown showed up in hang reports with every display asleep) and the
+    /// whole daily rollup materialised there, since `propertiesToFetch` may
+    /// not narrow the columns (AGENTS.md). The palette is a locked global, so
+    /// nothing about it needs the main actor.
+    ///
+    /// One read at a time, and at most one more after it however many scans
+    /// asked meanwhile: a burst of scan cycles would otherwise queue a
+    /// whole-table read each. One read at a time also keeps an older read
+    /// from landing after a newer one and dropping a model it saw.
+    /// `pacerRefreshModelPalette` tells the views that baked colours when one
+    /// changed (`PacerModelPaletteSignal`).
     private func refreshModelPalette() {
-        let context = ModelContext(container)
-        var desc = FetchDescriptor<DailyAggregate>()
-        desc.propertiesToFetch = [\.model]
-        guard let rows = try? context.fetch(desc) else { return }
-        pacerRefreshModelPalette(observed: Array(Set(rows.map(\.model))))
+        guard !paletteReadRunning else {
+            paletteReadPending = true
+            return
+        }
+        paletteReadRunning = true
+        let container = self.container
+        Task { @MainActor [weak self] in
+            repeat {
+                self?.paletteReadPending = false
+                await Self.readModelPalette(from: container)
+            } while self?.paletteReadPending == true
+            self?.paletteReadRunning = false
+        }
+    }
+
+    /// The palette read itself, on a context of its own off the main actor.
+    private nonisolated static func readModelPalette(from container: ModelContainer) async {
+        await Task.detached(priority: .utility) {
+            let context = ModelContext(container)
+            var desc = FetchDescriptor<DailyAggregate>()
+            desc.propertiesToFetch = [\.model]
+            guard let rows = try? context.fetch(desc) else { return }
+            pacerRefreshModelPalette(observed: Array(Set(rows.map(\.model))))
+        }.value
     }
 
     /// Throttled engine refit. Posts `.pacerEngineDidRecompute` after a real

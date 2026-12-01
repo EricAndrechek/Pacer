@@ -83,6 +83,9 @@ public final class ParkedCredentialStore: @unchecked Sendable {
     /// Bumped by `resetFailures()`, so a discovery whose reads were already
     /// under way does not latch a failure over the user's "try now".
     private var resetGeneration: UInt64 = 0
+    /// What the last `credentials()` made of the switcher's saved logins
+    /// (`switcherLoginsRead`).
+    private var lastSwitcherLoginsRead = false
     /// Serialises discoveries, and is all that a discovery holds across its
     /// I/O. Two at once would read the same changed item twice, which on a
     /// keychain that prompts is two prompts, and the older one's merge could
@@ -176,24 +179,32 @@ public final class ParkedCredentialStore: @unchecked Sendable {
             let latch = resetGeneration == generation
             var out: [OAuthCredential] = []
             var seen = Set<String>()
+            let reference = now()
+            var switcherUsable = 0
             for (item, kind, slot) in slots {
                 let key = Self.cacheKey(item)
                 seen.insert(key)
+                var credential: OAuthCredential?
                 switch slot {
-                case .held(let credential):
-                    if let credential { out.append(credential) }
-                case .read(let credential):
-                    cache[key] = (item.modified, credential)
-                    if let credential { out.append(credential) }
+                case .held(let held):
+                    credential = held
+                case .read(let read):
+                    cache[key] = (item.modified, read)
+                    credential = read
                 case .gone:
                     cache[key] = nil
                 case .failed(let reason):
                     if latch { failures[kind] = reason }
-                    if let credential = cache[key]?.credential { out.append(credential) }
+                    credential = cache[key]?.credential
                 }
+                guard let credential else { continue }
+                out.append(credential)
+                if kind == .switcher, credential.expiresAt.map({ $0 > reference }) ?? true { switcherUsable += 1 }
             }
             // Forget items that are gone, so a re-created one is read afresh.
             cache = cache.filter { seen.contains($0.key) }
+            lastSwitcherLoginsRead = wantSwitcher && failedNow[.switcher] == nil
+                && failures[.switcher] == nil && switcherUsable > 0
             return (out, latch ? failedNow : [:])
         }
 
@@ -209,6 +220,14 @@ public final class ParkedCredentialStore: @unchecked Sendable {
         }
         return out
     }
+
+    /// Whether the last `credentials()` read the switcher's saved logins and
+    /// got a token from them that has not expired: reading them is on, it has
+    /// not failed this session, and there was something usable. When it did
+    /// not, a token cswap polls with may be one no discovery found, so the
+    /// poller also trusts a lane's label to stand aside for cswap (#494).
+    /// Reads nothing itself.
+    public var switcherLoginsRead: Bool { lock.withLock { lastSwitcherLoginsRead } }
 
     /// The switcher's saved logins as Settings describes them. Lists the
     /// keychain (attributes only, cannot prompt); reads nothing.

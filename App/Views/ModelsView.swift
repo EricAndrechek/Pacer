@@ -164,6 +164,10 @@ private struct ModelsContent: View {
     @State private var scope = UsageScope.shared
     /// Models with no price yet: the rows they are in carry the mark.
     @State private var pricePending = PricePending.shared
+    /// Its rows bake each model's colour in (`pacerModelColor`), so a palette
+    /// refresh (a model newer than the bundled catalog, read after launch)
+    /// rebuilds them (#428).
+    @State private var palette = PacerModelPaletteSignal.shared
 
     /// Every account, or one. Both queries are live, so switching is a
     /// re-read rather than a recompute.
@@ -506,6 +510,9 @@ private struct ModelsContent: View {
         .onChange(of: grouping) { _, _ in refreshDerived() }
         // A model gaining its price drops its rows' mark; no scan need follow.
         .onChange(of: pricePending.models) { _, _ in refreshDerived() }
+        // Read in `body`, so the trend chart's colour scale, built here too,
+        // follows it as well as the cached rows.
+        .onChange(of: palette.generation) { _, _ in refreshDerived() }
     }
 
     private var emptyState: some View {

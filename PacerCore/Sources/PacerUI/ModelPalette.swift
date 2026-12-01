@@ -35,7 +35,7 @@ public let pacerModelCatalog: [PacerModelIdentity.Family: [(major: Int, minor: I
 /// distinct, while larger version-number gaps (3.0 → 3.5) get proportionally
 /// more room. The result is deterministic — the same model set always
 /// produces the same colors.
-public struct PacerModelPalette: Sendable {
+public struct PacerModelPalette: Sendable, Equatable {
 
     /// Class-hue center per family. Haiku/Sonnet/Opus are ~90° apart; Fable &
     /// Mythos straddle the warm "creative" center (~40°) so they're the
@@ -155,21 +155,70 @@ public struct PacerModelPalette: Sendable {
 /// loads) and is rebuilt with the user's observed models via
 /// `pacerRefreshModelPalette(observed:)` on scan completion. A lock guards it
 /// so the rebuild can run off the main actor while SwiftUI reads it on-main.
-private let pacerPaletteLock = NSLock()
-nonisolated(unsafe) private var pacerActiveModelPalette = PacerModelPalette()
+public final class PacerModelPaletteStore: @unchecked Sendable {
+    /// The one `pacerModelColor` reads.
+    public static let shared = PacerModelPaletteStore()
 
-/// Rebuild the active palette to also include the user's observed model ids.
-/// Cheap (dozens of models); call it whenever the seen-model set may change.
-public func pacerRefreshModelPalette(observed: [String]) {
-    let palette = PacerModelPalette(observed: observed)
-    pacerPaletteLock.lock()
-    pacerActiveModelPalette = palette
-    pacerPaletteLock.unlock()
+    private let lock = NSLock()
+    private var palette = PacerModelPalette()
+
+    /// A store of its own, for a test: replacing the shared palette in a test
+    /// would recolour every other test's models mid-run.
+    public init() {}
+
+    public var current: PacerModelPalette {
+        lock.lock()
+        defer { lock.unlock() }
+        return palette
+    }
+
+    /// Rebuild with the user's observed model ids. True when any colour
+    /// changed: a new version reflows its family's band.
+    @discardableResult
+    public func refresh(observed: [String]) -> Bool {
+        let next = PacerModelPalette(observed: observed)
+        lock.lock()
+        defer { lock.unlock() }
+        guard next != palette else { return false }
+        palette = next
+        return true
+    }
+}
+
+/// Moves whenever the shared palette's colours change (#428).
+///
+/// The palette is a plain locked global, so nothing observes it, and its
+/// refresh runs off the main thread, after the first frame. A view that bakes
+/// `pacerModelColor` into rows it keeps (a donut list, a models table, a
+/// sessions table) drew a model newer than the bundled catalog in its launch
+/// colour until its own data next changed. Such a view keys its rebuild on
+/// this, read in `body`.
+@MainActor
+@Observable
+public final class PacerModelPaletteSignal {
+    public static let shared = PacerModelPaletteSignal()
+
+    public private(set) var generation: UInt64 = 0
+
+    public init() {}
+
+    public func noteChange() { generation &+= 1 }
+}
+
+/// Rebuild the active palette to also include the user's observed model ids,
+/// and tell the views that baked colours (`PacerModelPaletteSignal`) when any
+/// changed. Cheap (dozens of models); call it, off the main thread if you
+/// like, whenever the seen-model set may change. Returns whether it changed.
+@discardableResult
+public func pacerRefreshModelPalette(observed: [String]) -> Bool {
+    let changed = PacerModelPaletteStore.shared.refresh(observed: observed)
+    // After the store holds the new palette, so a view rebuilding on the
+    // signal reads it.
+    if changed { Task { @MainActor in PacerModelPaletteSignal.shared.noteChange() } }
+    return changed
 }
 
 /// A thread-safe snapshot of the current palette. Used by `pacerModelColor`.
 func pacerCurrentModelPalette() -> PacerModelPalette {
-    pacerPaletteLock.lock()
-    defer { pacerPaletteLock.unlock() }
-    return pacerActiveModelPalette
+    PacerModelPaletteStore.shared.current
 }
