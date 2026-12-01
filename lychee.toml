@@ -1,0 +1,36 @@
+# Link check config (#477). Used by .github/workflows/link-check.yml.
+# Every exclusion says why it is here; add a reason with any new one.
+
+max_retries = 3
+retry_wait_time = 5
+timeout = 30
+# A few hosts answer 429 under load; treat it as "could not check", not broken.
+accept = ["200..=299", "429"]
+
+# Never walk build output or vendored trees.
+exclude_path = [
+  "node_modules", "Vendor", "Build", ".build", ".worktrees",
+  # Generated files: written by the release and price-sync workflows, never
+  # hand-edited, and full of URLs they alone own.
+  "site/public/appcast.xml",
+  "site/public/price-history.json",
+]
+
+exclude = [
+  # Local and placeholder hosts used in examples, not real destinations.
+  '^https?://localhost',
+  '^https?://127\.0\.0\.1',
+  '^https?://0\.0\.0\.0',
+  '^https?://([a-z0-9-]+\.)?example\.(com|org|net)',
+  '^https?://[^/]*\.invalid',
+  '^https?://[^/]*\.local(/|$)',
+  # Hosts that block or rate-limit bots, so a green/red result is noise.
+  '^https?://(www\.)?linkedin\.com',
+  '^https?://(www\.)?(twitter|x)\.com',
+  # Apple's support site answers 429 to any automated client.
+  '^https://support\.apple\.com/',
+  # doi.org redirects to publishers (Wiley, Taylor and Francis, AMS) that 403
+  # bots; the DOIs themselves are valid.
+  '^https://doi\.org/',
+]
+
