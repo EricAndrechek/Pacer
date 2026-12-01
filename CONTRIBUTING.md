@@ -53,6 +53,10 @@ live in [`AGENTS.md`](AGENTS.md) — worth a skim before a non-trivial change.
 `make verify` and `make test` need no signing setup — that's all CI runs, and
 it's enough to develop and validate most changes.
 
+A **Link check** workflow (lychee, `lychee.toml`) also runs on pull requests that
+touch Markdown or `site/src`, and weekly on `main`; if it flags a link that is
+fine but blocks bots, add it to the exclusions there with a reason.
+
 To build a *runnable* app (`make install`), macOS needs it code-signed, and
 Pacer stores its data in an [App Group](https://developer.apple.com/documentation/xcode/configuring-app-groups)
 container shared between the app and its widget. macOS only resolves that
