@@ -2125,5 +2125,63 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="5YE6SXwDL6TifkEJi5J+htRZmiH7VQe+ECXx+2y9EecIEtZiLuQXtq3rQdcf4BjPVAGq1aSlS8ZH+gS18BQQAA==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.10</title>
+        <description><![CDATA[<p>A crash fix for a click macOS reports with no position.</p>
+<h2>No crash on an unusual click</h2>
+<p>On some recent macOS versions a click can arrive without a valid position. Pacer's click-timing log turned that position into a number and crashed. It now logs it as unknown and carries on. The same guard now covers every place Pacer turns a measured value into a whole number for display, such as percentages and durations.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Tue, 01 Dec 2026 16:11:49 +0000</pubDate>
+        <sparkle:version>1796140007</sparkle:version>
+        <sparkle:shortVersionString>0.9.10</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.10/Pacer-0.9.10.dmg"
+            length="160454389"
+            type="application/octet-stream"
+            sparkle:edSignature="WXqHaIDqyHXlXGkDSuN5zsDGwaDtIW/R8Iwn4gSBTYxm0RgtM45iCynnz5QOioTbiP3i6++NKfYWaXhQKOAtAw==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.10/Pacer-0.9.10-from-0.9.9.delta"
+                sparkle:deltaFrom="1796050519"
+                length="3206462"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="xWtAaxYhJlw3M081d1lm+kqLSJumBNlefZdjejg9uLSrOZ6I2FpEvy4XUG/xAHKZchCCpDNnQM7fRYXtyKQHBg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.10/Pacer-0.9.10-from-0.9.8.delta"
+                sparkle:deltaFrom="1795960546"
+                length="3922770"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="asP4ZyXcXO7JwUVkananEP2MAeY7k5ghBWxLzcytdUtjlF+AB63htWPAKs6kZImWmptRKy4PZGWOaSsdHEa/Bw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.10/Pacer-0.9.10-from-0.9.7.delta"
+                sparkle:deltaFrom="1795870866"
+                length="4262338"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="8KHaCIOScC55e/uw0IhgrkAFcAKsx1p+S12E0MRIGMk574xmt4aE/zAqdkS7IgP9Xfjeb4fgQI0w7JCirGZIAg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.10/Pacer-0.9.10-from-0.9.6.delta"
+                sparkle:deltaFrom="1795783245"
+                length="4784226"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="/3rKjMtux0KlJVKZIJOIx4I3/g6VRo4g3FJqfreDNhLudwihoww/5HHKlInthDdQxe990tHFvb7b9zq+6Zw9DQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.10/Pacer-0.9.10-from-0.9.5.delta"
+                sparkle:deltaFrom="1795695348"
+                length="5577854"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="LKtiOjvvQdHXU0sm7iiID2VNgWAmKD413YYBIrfzsZcAeCxl1iH6WCCA4cxMSeBKGNb2qLMhuq5G/Lh0+1KXDw==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
