@@ -651,7 +651,14 @@ final class AppBackgroundService {
     private func syncArchive(archiveURL: URL) {
         guard !archiveClosed else { return }
         if archiveSync == nil {
-            archiveSync = ArchiveSync(container: container, archiveURL: archiveURL)
+            archiveSync = ArchiveSync(
+                container: container, archiveURL: archiveURL,
+                // A store duplicate the hourly check finds goes to the scan,
+                // the only thing that can repair the store (#487). Looked up
+                // when asked: a scan loop started again has a new coordinator.
+                requestDuplicateRepair: { [weak self] in
+                    Task { @MainActor [weak self] in await self?.coordinator?.requestDuplicateRepair() }
+                })
         }
         archiveSync?.syncNewTurns()
     }

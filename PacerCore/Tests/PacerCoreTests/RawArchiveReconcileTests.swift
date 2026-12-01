@@ -609,5 +609,139 @@ struct RawArchiveReconcileTests {
         #expect(verdict.hasPrefix("mismatch|"))
         #expect(verdict.contains("rows 1/1 out 500/300 in 100/90 cc1h 3/8"))
     }
+
+    // MARK: - Store duplicates (#487)
+
+    /// How often a check asked for the store's duplicate repair.
+    @ScanActor final class RepairAsks { var count = 0 }
+
+    /// The store holding `m1:r1` twice (equal output, a second apart, input
+    /// differing; the repair keeps the earlier) and `later` once, with the
+    /// one-time repair already stamped as run. The archive holds each turn
+    /// once, as the store's kept copy.
+    @ScanActor
+    static func seedDuplicate(_ container: ModelContainer, archiveURL url: URL) throws {
+        let context = ModelContext(container)
+        context.insert(ClaudeCodeMeta(key: ClaudeCodeMetaKey.duplicateRepairVersion,
+                                      value: ScanCoordinator.currentDuplicateRepairVersion))
+        context.insert(sample("m1:r1", breakdown(10, 20, 30, 0, 0)))
+        context.insert(sample("m1:r1", breakdown(11, 20, 30, 0, 0), at: yesterdayNoon.addingTimeInterval(1)))
+        context.insert(sample(later.key, later.breakdown, at: later.at))
+        try context.save()
+        let archive = try RawArchive(url: url)
+        try archive.append([row("m1:r1", breakdown(10, 20, 30, 0, 0)),
+                            row(later.key, later.breakdown, at: later.at)])
+    }
+
+    @ScanActor
+    @Test("a store duplicate is counted once, not as an archive gap, and its repair settles the check")
+    func storeDuplicateCountedOnceThenRepaired() async throws {
+        let url = try Self.tempURL()
+        let root = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("projects"), withIntermediateDirectories: true)
+        let container = try PacerStore.makeInMemoryContainer()
+        try Self.seedDuplicate(container, archiveURL: url)
+        // The scan builds the rollups from the samples, counting both copies,
+        // as on a store whose duplicate outlived the repair.
+        let scan = ScanCoordinator(
+            container: container,
+            configuration: .init(costMode: .display, watcherMode: .manual,
+                                 probeStatsCache: false, desktopSessions: nil),
+            resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]),
+            homeDirectory: root.appendingPathComponent("home", isDirectory: true))
+        var now = Date()
+        scan.repairClock = { now }
+        _ = try await scan.runOnce()
+        let context = ModelContext(container)
+        #expect(try context.fetch(FetchDescriptor<HourlyAggregate>()).reduce(0) { $0 + $1.sampleCount } == 3)
+
+        let asks = RepairAsks()
+        let before = TelemetryCounters.peek()
+        do {
+            let sync = ArchiveSync(container: container, archiveURL: url,
+                                   requestDuplicateRepair: { asks.count += 1; scan.requestDuplicateRepair() })
+            sync.syncNewTurns()
+            // Archive 2 turns, rollup 3 rows: the extra copy (input 11) taken
+            // off the store's side, every field agrees.
+            #expect(!sync.needsFullReconcile)
+        }
+        #expect(asks.count == 1)
+        let found = try #require(try Self.verdict(container))
+        #expect(found.hasPrefix("ok|"))
+        #expect(found.contains("|2|store-duplicates=1|"))
+        #expect(found.contains("|mismatches=0"))
+        let after = TelemetryCounters.peek()
+        for (key, delta) in [("data.archive_integrity.store_duplicates", 1),
+                             ("data.archive_integrity.ok", 1),
+                             ("data.archive_integrity.mismatch", 0)] {
+            #expect((after[key] ?? 0) - (before[key] ?? 0) == delta, "\(key)")
+        }
+
+        // The scan's next cycle past its warm-up runs the repair: the later
+        // copy goes, the rollups follow, and the next check has nothing left
+        // to count.
+        now = now.addingTimeInterval(ScanCoordinator.duplicateRepairWarmUp)
+        _ = try await scan.runOnce()
+        #expect(scan.duplicateRepairRuns == 1)
+        let rows = try ModelContext(container).fetch(FetchDescriptor<TokenSample>())
+        #expect(rows.filter { $0.dedupKey == "m1:r1" }.map(\.inputTokens) == [10])
+        let hourly = try ModelContext(container).fetch(FetchDescriptor<HourlyAggregate>())
+        #expect(hourly.reduce(0) { $0 + $1.sampleCount } == rows.count)
+        #expect(hourly.reduce(0) { $0 + $1.inputTokens } == rows.reduce(0) { $0 + $1.inputTokens })
+        #expect(hourly.reduce(0) { $0 + $1.outputTokens } == rows.reduce(0) { $0 + $1.outputTokens })
+        do {
+            let sync = ArchiveSync(container: container, archiveURL: url,
+                                   requestDuplicateRepair: { asks.count += 1 })
+            sync.syncNewTurns()
+            #expect(!sync.needsFullReconcile)
+        }
+        #expect(asks.count == 1)
+        let settled = try #require(try Self.verdict(container))
+        #expect(settled.hasPrefix("ok|"))
+        #expect(!settled.contains("|store-duplicates="))
+        #expect(settled.contains("|mismatches=0"))
+        // The archive was never touched: its one copy is the one kept.
+        #expect(try Self.archived("m1:r1", at: url).map(\.breakdown.inputTokens) == [10])
+    }
+
+    @ScanActor
+    @Test("a store duplicate beside a real gap still widens the next reconcile")
+    func storeDuplicateBesideAGap() throws {
+        let url = try Self.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let container = try PacerStore.makeInMemoryContainer()
+        try Self.seedDuplicate(container, archiveURL: url)
+        // A turn forty days old the archive never got: outside the reconcile's
+        // window, and older than its watermark.
+        let old = Self.yesterdayNoon.addingTimeInterval(-40 * 86_400)
+        let context = ModelContext(container)
+        context.insert(Self.sample("m0:r0", Self.breakdown(3, 4, 5, 0, 0), at: old))
+        // The rollup, by hand: every store row.
+        context.insert(HourlyAggregate(
+            date: Self.yesterday, hour: 12, model: Self.opus, inputTokens: 10 + 11 + 5,
+            outputTokens: 20 + 20 + 6, cacheReadTokens: 30 + 30 + 7, cacheCreation5mTokens: 0,
+            cacheCreation1hTokens: 0, sampleCount: 3))
+        context.insert(HourlyAggregate(
+            date: TokenSample.formatDate(old), hour: 12, model: Self.opus, inputTokens: 3,
+            outputTokens: 4, cacheReadTokens: 5, cacheCreation5mTokens: 0,
+            cacheCreation1hTokens: 0, sampleCount: 1))
+        try context.save()
+
+        let asks = RepairAsks()
+        do {
+            let sync = ArchiveSync(container: container, archiveURL: url,
+                                   requestDuplicateRepair: { asks.count += 1 })
+            sync.syncNewTurns()
+            #expect(sync.needsFullReconcile)
+        }
+        #expect(asks.count == 1)
+        let verdict = try #require(try Self.verdict(container))
+        #expect(verdict.hasPrefix("mismatch|"))
+        // Short by the old turn only, once the duplicate counts once.
+        #expect(verdict.contains("rows 2/3 out 26/30 in 15/18 cacheRead 37/42"))
+        #expect(verdict.contains("store-duplicates 1"))
+    }
 }
 #endif

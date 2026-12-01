@@ -56,9 +56,11 @@ public enum ClaudeCodeMetaKey {
     /// `ArchiveSync`. `make verify-data` reads this so it can report on the
     /// archive WITHOUT holding DuckDB's exclusive lock — i.e. without needing
     /// Pacer closed, which is the only way the check runs often enough to
-    /// matter. Format: `ok|<unix>|<rows>` or `mismatch|<unix>|<detail>`.
+    /// matter. Format: `ok|<unix>|<rows>` or `mismatch|<unix>|<detail>`; an
+    /// `ok` that counted store duplicates once adds `store-duplicates=<n>` (#487).
     public static let archiveIntegrity = "archive_integrity"
-    /// Which generation of the duplicate-turn repair has run.
+    /// Which generation of the duplicate-turn repair has run, and the local
+    /// day it last ran: `1|2026-12-01` (`StoreDuplicates.RepairStamp`).
     /// See `SamplePersister.repairDuplicateSamples`.
     public static let duplicateRepairVersion = "duplicate_repair_version"
     /// JSON array of model names that had usage but no pricing at the last

@@ -1084,30 +1084,52 @@ public final class SamplePersister {
     ///
     /// This is the ONE place Pacer removes raw rows, and it is not retention:
     /// nothing observed is lost, because the row kept and the rows dropped
-    /// describe the same turn. Which one is kept follows the same
-    /// `supersedes` rule the live path uses — most complete, then largest
-    /// output — so this is correct even for pairs that aren't identical, such
-    /// as a partial streamed copy that survived alongside its finished one.
+    /// describe the same turn, and the raw archive, which it never touches,
+    /// keeps its one copy of it. Which one is kept is the copy
+    /// `ParsedUsageEntry.isKept` picks (rule 7), as far as a stored row can
+    /// show it: the most output (no row stores the completeness flag
+    /// `supersedes` prefers first, and a partial streamed copy is by
+    /// definition the one with less output), then the earliest, then the
+    /// lowest row id, where `isKept` compares file paths no row stores. So
+    /// this is correct even for pairs that aren't identical, such as a partial
+    /// streamed copy that survived alongside its finished one.
+    /// `StoreDuplicates` and the archive's reconcile follow the same copy.
     ///
     /// Deliberately NOT predicate-driven: an `IN` over the duplicated keys is
     /// the shape that crashes SwiftData's expression compiler (AGENTS.md
-    /// bug list), so both passes walk and filter in memory. It runs once,
-    /// gated on a meta version, so the two walks cost nothing ongoing.
+    /// bug list), so both passes walk and filter in memory. It runs once per
+    /// meta version, and again at most once a day while the archive's hourly
+    /// check finds a duplicate (#487), so on a healthy store the two walks
+    /// cost nothing ongoing.
+    ///
+    /// `stopIf` is asked every few hundred rows of both walks, and a yes
+    /// throws `RepairStopped` with nothing deleted: the walks take about a
+    /// minute on a real 1.26M-row store, all of it on the scan actor, which
+    /// a quit would otherwise wait out.
     @discardableResult
-    public func repairDuplicateSamples() throws -> Int {
+    public func repairDuplicateSamples(stopIf shouldStop: () -> Bool = { false }) throws -> Int {
         // Pass 1: which keys appear more than once. Two Sets rather than a
         // dictionary of rows — the table doesn't fit in memory twice.
         var seen: Set<String> = []
         var duplicated: Set<String> = []
         var keyOnly = FetchDescriptor<TokenSample>()
         keyOnly.propertiesToFetch = [\.dedupKey]
+        // Every 256 rows, the first included: a few milliseconds of walking.
+        var walked = 0
+        func checkStop() throws {
+            defer { walked += 1 }
+            if walked & 255 == 0, shouldStop() { throw RepairStopped() }
+        }
         // Read-only, so paged through throwaway contexts (#337); the turns
         // this cycle hasn't saved yet are in the context, not the store.
         func note(_ sample: TokenSample) {
             guard let key = sample.dedupKey, !key.isEmpty else { return }
             if !seen.insert(key).inserted { duplicated.insert(key) }
         }
-        try ModelWalk.forEach(keyOnly, in: context.container, pageSize: walkPageSize, note)
+        try ModelWalk.forEach(keyOnly, in: context.container, pageSize: walkPageSize) { sample in
+            try checkStop()
+            note(sample)
+        }
         for case let sample as TokenSample in context.insertedModelsArray { note(sample) }
         guard !duplicated.isEmpty else { return 0 }
 
@@ -1124,6 +1146,7 @@ public final class SamplePersister {
         // gathered, though pass 1 counts it.
         var ids: [String: [PersistentIdentifier]] = [:]
         try ModelWalk.forEach(keyOnly, in: context.container, pageSize: walkPageSize) { sample in
+            try checkStop()
             guard let key = sample.dedupKey, duplicated.contains(key) else { return }
             ids[key, default: []].append(sample.persistentModelID)
         }
@@ -1154,6 +1177,9 @@ public final class SamplePersister {
         }
         return removed
     }
+
+    /// `repairDuplicateSamples` was told to stop part-way.
+    public struct RepairStopped: Error {}
 
     /// Fold one sample's four rollup buckets into the dirty+polluted sets.
     /// Shared so the repair can't mark a different set than the walk does.
