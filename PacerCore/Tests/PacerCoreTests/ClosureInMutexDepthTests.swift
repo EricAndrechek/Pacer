@@ -14,7 +14,11 @@ struct ClosureInMutexDepthTests {
         let old = ArenaBudgetGovernor.onModeChange
         defer { ArenaBudgetGovernor.onModeChange = old }
         let depths = Mutex<[Int]>([])
-        ArenaBudgetGovernor.onModeChange = { _ in
+        // Count only this test's own calls: the observer is process-wide, and a
+        // suite running in parallel can change the governor's mode meanwhile
+        // (CI once saw 1,001 calls).
+        ArenaBudgetGovernor.onModeChange = { mode in
+            guard mode == "probe" else { return }
             let depth = Thread.callStackReturnAddresses.count
             depths.withLock { $0.append(depth) }
         }
