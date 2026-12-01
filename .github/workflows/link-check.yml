@@ -31,7 +31,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      issues: write
+    outputs:
+      exit_code: ${{ steps.lychee.outputs.exit_code }}
+      report: ${{ steps.report.outputs.report }}
     steps:
       - uses: actions/checkout@v5
 
@@ -39,9 +41,11 @@ jobs:
         id: lychee
         uses: lycheeverse/lychee-action@v2
         with:
-          # Pull requests fail on a broken link; the scheduled run reports
-          # through the issue below and never fails the job.
-          fail: ${{ github.event_name != 'schedule' }}
+          # Pull requests fail on a broken link. The weekly run must never
+          # fail (a failed scheduled run emails the owner); the report job
+          # below raises an issue instead.
+          fail: ${{ github.event_name == 'pull_request' }}
+          failIfEmpty: false
           jobSummary: true
           args: >-
             --config lychee.toml
@@ -54,17 +58,61 @@ jobs:
           # Authenticated github.com requests, so they are not rate-limited.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Open or update the broken-links issue
-        if: github.event_name == 'schedule' && steps.lychee.outputs.exit_code != '0'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TITLE: Broken links found by the weekly check
+      # Hands the report to the issue job through a job output, not an
+      # artifact (repo rule). An issue body is capped at 65,536 characters.
+      - name: Read the report
+        id: report
+        if: github.event_name != 'pull_request'
         run: |
-          set -euo pipefail
+          f=lychee/out.md
+          [ -f "$f" ] || printf 'lychee wrote no report.\n' > "$f"
+          {
+            echo 'report<<LYCHEE_REPORT_EOF'
+            if [ "$(wc -c < "$f")" -gt 60000 ]; then
+              head -c 60000 "$f"
+              printf '\n\n_Report cut at 60,000 characters; the full list is in %s/%s/actions/runs/%s._\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            else
+              cat "$f"
+            fi
+            echo
+            echo 'LYCHEE_REPORT_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+  issue:
+    # The only job that can write issues, and it never runs on a pull request.
+    needs: links
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: Broken links found by the weekly check
+      EXIT_CODE: ${{ needs.links.outputs.exit_code }}
+      REPORT: ${{ needs.links.outputs.report }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # Best-effort: a failure here is a warning, never a failed run.
+      - name: Open, update or close the broken-links issue
+        run: |
           existing=$(gh issue list --state open --search "\"$TITLE\" in:title" \
-            --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
-          if [ -n "$existing" ]; then
-            gh issue edit "$existing" --body-file lychee/out.md
-          else
-            gh issue create --title "$TITLE" --body-file lychee/out.md
+            --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty") \
+            || { echo "::warning::could not list issues"; exit 0; }
+          if [ -z "$EXIT_CODE" ]; then
+            echo "::warning::the link check produced no result; leaving the issue alone"
+            exit 0
+          fi
+          if [ "$EXIT_CODE" != "0" ]; then
+            printf '%s\n' "$REPORT" > body.md
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --body-file body.md || echo "::warning::could not update issue #$existing"
+            else
+              gh issue create --title "$TITLE" --body-file body.md || echo "::warning::could not create the issue"
+            fi
+          elif [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "Clean in the latest weekly run: $RUN_URL" \
+              || echo "::warning::could not close issue #$existing"
           fi

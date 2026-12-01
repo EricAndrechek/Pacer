@@ -8,7 +8,13 @@ timeout = 30
 accept = ["200..=299", "429"]
 
 # Never walk build output or vendored trees.
-exclude_path = ["node_modules", "Vendor", "Build", ".build", ".worktrees"]
+exclude_path = [
+  "node_modules", "Vendor", "Build", ".build", ".worktrees",
+  # Generated files: written by the release and price-sync workflows, never
+  # hand-edited, and full of URLs they alone own.
+  "site/public/appcast.xml",
+  "site/public/price-history.json",
+]
 
 exclude = [
   # Local and placeholder hosts used in examples, not real destinations.
@@ -18,10 +24,6 @@ exclude = [
   '^https?://([a-z0-9-]+\.)?example\.(com|org|net)',
   '^https?://[^/]*\.invalid',
   '^https?://[^/]*\.local(/|$)',
-  # Generated files: written by the release and price-sync workflows, never
-  # hand-edited, and full of URLs they alone own.
-  'site/public/appcast\.xml',
-  'site/public/price-history\.json',
   # Hosts that block or rate-limit bots, so a green/red result is noise.
   '^https?://(www\.)?linkedin\.com',
   '^https?://(www\.)?(twitter|x)\.com',
