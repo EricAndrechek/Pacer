@@ -7,6 +7,14 @@ timeout = 30
 # A few hosts answer 429 under load; treat it as "could not check", not broken.
 accept = ["200..=299", "429"]
 
+# This repo's own files: GitHub's blob pages answer automated checks with 503
+# often enough to fail runs at random (two of them on the first run after #477
+# landed), while the raw file host answers reliably. Reading the raw file still
+# proves the linked file exists on that branch.
+remap = [
+  "^https://github\\.com/EricAndrechek/Pacer/blob/(.+)$ https://raw.githubusercontent.com/EricAndrechek/Pacer/$1",
+]
+
 # Never walk build output or vendored trees.
 exclude_path = [
   "node_modules", "Vendor", "Build", ".build", ".worktrees",
