@@ -1085,6 +1085,66 @@ import Testing
         zip(times, times.dropFirst()).map { $1.timeIntervalSince($0) }
     }
 
+    // MARK: - What a lane's cooldown follows (#500)
+
+    /// Why `account`'s feed waits, as the dashboard decides it from the lanes.
+    private static func stallCause(_ poller: OAuthPoller, account: String, at now: Date) async -> LaneStallCause? {
+        LaneStallCause.decide(lanes: await poller.laneStatusesForTesting().filter { $0.accountKey == account },
+                              now: now)
+    }
+
+    @Test("an active account's lane cooling after a 403 reads as refused; after a 429 as cooling (#500)")
+    func activeAccountsRefusalReadsAsRefused() async throws {
+        // orgA is the only account, so the active one. tokA is refused once,
+        // then rate-limited; tokB reads fine throughout.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .status(403, body: Self.accountRefusal), .retryAfter(60)],
+             "tokB": [.okOrg("orgA")]]),
+            configuration: .init())
+        for _ in 0..<2 { _ = await t.poller.runOnce() }
+        #expect(await t.poller.snapshot().activeAccountKey == "orgA")
+        t.clock.advance(by: 1)
+        #expect(await t.poller.runOnce() == .http(status: 403))
+        let refusedLane = await t.poller.laneStatusesForTesting().first { $0.id == OAuthPoller.laneId("tokA") }
+        #expect(refusedLane?.coolingAfterRefusal == true)
+        #expect(refusedLane?.refusedReason == nil, "one 403: no park")
+        #expect(await Self.stallCause(t.poller, account: "orgA", at: t.clock.now())
+                == .refused(retryAt: t.clock.now().addingTimeInterval(300)))
+        // Past the cooling: tokB reads, then tokA is answered 429.
+        t.clock.advance(by: 301)
+        _ = await t.poller.runOnce()
+        #expect(await t.poller.runOnce() == .rateLimited(retryAfter: 60))
+        #expect(await Self.stallCause(t.poller, account: "orgA", at: t.clock.now())
+                == .coolingDown(retryAt: t.clock.now().addingTimeInterval(600)))
+    }
+
+    @Test("an account refused on every lane reads as refused at every wait, backed off or not, active or not (#500)",
+          arguments: [false, true])
+    func refusedEverywhereReadsAsRefusedThroughout(orgBActive: Bool) async throws {
+        let t = try await Self.orgBRefusedEverywhere(orgBActive: orgBActive)
+        var waits = 0
+        for _ in 0..<(10 * 30) {   // 10 h of passes, 2 min apart
+            t.clock.advance(by: 120)
+            _ = await t.poller.runScheduledForTesting(activity: nil)
+            guard let cause = await Self.stallCause(t.poller, account: "orgB", at: t.clock.now()) else { continue }
+            waits += 1
+            if case .refused = cause {} else {
+                Issue.record("orgB read as \(cause) at \(t.clock.now())"); break
+            }
+        }
+        #expect(waits > 200, "orgB was waiting on a refusal for most of the 10 h: \(waits) passes")
+    }
+
+    @Test("a park restored after a relaunch still reads as refused (#500)")
+    func aRestoredParkReadsAsRefused() async throws {
+        let t = try Self.twoLanes(ForbiddenScript(["tokA": [.ok, .status(403)], "tokB": [.ok]]))
+        for _ in 0..<7 { _ = await t.poller.runOnce() }
+        let relaunched = t.relaunch()
+        let restored = await relaunched.laneStatusesForTesting().first { $0.id == OAuthPoller.laneId("tokA") }
+        #expect(restored?.refusedReason != nil)
+        #expect(restored?.coolingAfterRefusal == true)
+    }
+
     @Test("a refused-everywhere backoff is a quarter of the streak's age, between 1 h and 6 h (#482)")
     func refusalBackoffTable() {
         let h = Self.hour
