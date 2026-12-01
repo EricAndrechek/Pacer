@@ -297,14 +297,17 @@ import Testing
     /// `parked` adds further tokens as parked logins (a third lane and on).
     /// `configuration` defaults to zero cooldowns; pass the real one to test
     /// what depends on its cap. `switcherLoginsRead` false is a launch that
-    /// could not read cswap's saved logins (#494).
+    /// could not read cswap's saved logins, `keychainReadable` false one that
+    /// could not read Claude Code's keychain item (#494).
     private static func twoLanes(
         _ script: ForbiddenScript, second: Bool = true, parked: [String] = [],
         configuration: OAuthPoller.Configuration = .init(laneCooldownBase: 0, laneCooldownMax: 0),
-        switcherLoginsRead: Bool = true
+        switcherLoginsRead: Bool = true, keychainReadable: Bool = true
     ) throws -> TwoLanes {
         let box = ForbiddenKeychainBox(token: "tokA")
-        let kc = KeychainOAuth(rawReader: { .success(Self.keychainBlob(token: box.read())) })
+        let kc = KeychainOAuth(rawReader: {
+            keychainReadable ? .success(Self.keychainBlob(token: box.read())) : .failure(.accessDenied)
+        })
         let held = second ? EphemeralCredentialStore(OAuthCredential(
             accessToken: "tokB", expiresAt: Date().addingTimeInterval(86_400 * 30),
             subscriptionType: nil)) : EphemeralCredentialStore()
@@ -951,6 +954,20 @@ import Testing
         Self.savedInPool(t, ["tokA"], as: label)
         let steps = await Self.loopPassesWithSwitcherReading(t, passes: 6)
         #expect(t.script.count(for: "tokA") == 1, "tokA stood aside: polled only at the start (\(label))")
+        #expect(t.script.count(for: "tokB") >= 4, "tokB is not cswap's: \(steps)")
+    }
+
+    @Test("with Claude Code's keychain unreadable, a keychain-labelled lane stands aside though cswap's logins were read (#494)")
+    func aKeychainLabelStandsAsideWhenTheKeychainCannotBeRead() async throws {
+        // tokA is the live token cswap polls with, saved in the pool as
+        // `.keychain` at an earlier launch; this launch cannot read the
+        // keychain, so no discovery finds it. tokB is a held token cswap
+        // never uses.
+        let t = try Self.twoLanes(ForbiddenScript(["tokA": [.okOrg("orgA")], "tokB": [.okOrg("orgA")]]),
+                                  keychainReadable: false)
+        Self.savedInPool(t, ["tokA"], as: .keychain)
+        let steps = await Self.loopPassesWithSwitcherReading(t, passes: 6)
+        #expect(t.script.count(for: "tokA") == 1, "tokA stood aside on its label: \(steps)")
         #expect(t.script.count(for: "tokB") >= 4, "tokB is not cswap's: \(steps)")
     }
 

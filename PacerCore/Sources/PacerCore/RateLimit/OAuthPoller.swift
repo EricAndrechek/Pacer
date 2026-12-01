@@ -359,7 +359,8 @@ public actor OAuthPoller: TokenPoolTesting {
     /// usable token from them (`ParkedCredentialStore.switcherLoginsRead`).
     /// When it did not (the setting is off, the read failed, or it found
     /// nothing usable), `switcherReadableTokens` may be missing a token cswap
-    /// polls with, so `sharesBudgetWithSwitcher` trusts the label too (#494).
+    /// polls with, so `sharesBudgetWithSwitcher` trusts the label too (#494),
+    /// as it does when the keychain read gave no token (`liveKeychainToken`).
     private var switcherLoginsRead = false
     private let readSwitcherLoginsOutcome: @Sendable () -> Bool
     /// Most recent activity time seen by the loop, cached so status
@@ -1335,15 +1336,21 @@ public actor OAuthPoller: TokenPoolTesting {
     /// found where cswap keeps its logins: Claude Code's keychain item (so
     /// the live token too) and the parked logins.
     ///
-    /// **Unless cswap's saved logins could not be read** (the setting is off,
-    /// the read failed, or it gave nothing usable: `switcherLoginsRead`). Then
-    /// the token cswap switched away from, still valid for hours and still
-    /// polled by cswap, is in no source Pacer reads, so after a relaunch the
-    /// token test misses it. A `.keychain` or `.parked` label is then the best
-    /// evidence left, and is trusted as well.
+    /// **Unless a source cswap's tokens live in could not be read.** Then the
+    /// token test can miss one cswap polls with, and a `.keychain` or
+    /// `.parked` label is the best evidence left, so it is trusted as well:
+    /// - cswap's saved logins (the setting is off, the read failed, or it gave
+    ///   nothing usable: `switcherLoginsRead`). The token cswap switched away
+    ///   from, still valid for hours and still polled by cswap, is then in no
+    ///   source Pacer reads, and after a relaunch only its label says so.
+    /// - Claude Code's keychain item (the last discovery got no token from
+    ///   it: `liveKeychainToken` nil). cswap's live token is then in no
+    ///   source Pacer reads either, and a lane seeded from the pool holds it
+    ///   under its label.
     private func sharesBudgetWithSwitcher(_ lane: Lane) -> Bool {
-        switcherReadableTokens.contains(lane.credential.accessToken)
-            || (!switcherLoginsRead && Self.isSwitcherSource(lane.source))
+        let sourcesRead = switcherLoginsRead && liveKeychainToken != nil
+        return switcherReadableTokens.contains(lane.credential.accessToken)
+            || (!sourcesRead && Self.isSwitcherSource(lane.source))
     }
 
     /// Where cswap's tokens are found (`switcherReadableTokens`): Claude
