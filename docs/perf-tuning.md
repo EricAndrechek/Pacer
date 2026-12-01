@@ -97,6 +97,7 @@ prose rationale together.
 | 14 | `fddc31a` | `visibleBackstop` 60 s → 300 s | ~70 % of idle-window cycles eliminated |
 | 15 | `ba2abe1` | One-shot stale-cursor prune at startup | 1072→931 cursors, perm reduction |
 | 16 | `23aff7d6` | PaceChartCard body no longer walks the history: PaceSeriesPrep built off main once per reload and once per minute, assigned with its data; liveKey on whole shown % | Debug body 100–150 ms → lookups; forecast passes ~110/h → refits + whole-point moves |
+| 17 | #428 | Dashboard tab holds no `@Query`: rollup cards read off main on `DashboardRollupKey` (gated `SampleWriteSignal.dashboardGeneration`), pace card's accounts on `AccountList.dashboardGeneration`, welcome probe stops at the first data, model palette read off main and only on scans | see "Main-thread work while every display sleeps" (to be measured on the installed build) |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
@@ -255,6 +256,37 @@ somewhere — check the hot path afterwards.
 
 Nothing large. The hourly rollup emits 1,470 rows to daily's 184, which is
 inherent to bucketing by hour, and `autoA` runs 37-57 ms on a live cycle.
+
+## Main-thread work while every display sleeps (2026-12-01, #428)
+
+#407 holds the dashboard's *signals* while every display sleeps. It cannot
+hold SwiftData: a `@Query`, or a model object read in `body`, re-fetches and
+re-runs its view on the main thread after every save that touches its table.
+
+**Measured** on one Mac's 2026-11-30, displays off except 21:20–22:43Z, from
+the ` · displays asleep` tag on `[MainThread] stalled` lines. Asleep: 7,260
+stalls, 1,724 s wall, 634 s main-thread CPU (about 28 s an hour). Awake: 367
+stalls and 28 s CPU in 1.4 h (about 20 s an hour). Each asleep burst
+(stalls under 1 s apart) was matched to the store save just before it, from
+the persistent-history table (`ATRANSACTION`/`ACHANGE`, read-only):
+
+| After | Asleep CPU | Bursts | What ran (SwiftUI instrument, `xctrace --attach`) |
+| --- | --- | --- | --- |
+| a poll's save (Account, RateLimitSample, UsageLimitSample, LiveMeterOutcome) | 272 s (43%) | 1,498 | `@Query<Account>` and `Account.*` observation re-ran `PaceChartCard` (~680 invalidations a poll); WelcomeCard's `RateLimitSample` probe; `refreshModelPalette` built a context and read the daily rollup on main |
+| a scan cycle's save | 267 s (42%) | 831 | the seven rollup cards' `@Query`s and scan-meta probes (`DailyAggregate.*`, `ClaudeCodeMeta.value` observation), their caches and charts; the palette read again |
+| an engine save | 62 s (10%) | 417 | mostly the same scan-meta probes |
+| a whole minute, no save | 16 s (2.5%) | 128 | `TimelineView(PacerReadAge.Schedule())` ages |
+| nothing | 18 s (3%) | 113 | |
+
+**How to check the effect:** count ` · displays asleep` stall lines and sum
+their `cpu` per hour after a night asleep, against the numbers above; the
+attribution script is the burst-to-save join described here. The hourly
+`[Memory]` line should not move.
+
+**Still running while asleep, on purpose or for later:** the menu bar's label
+and dropdown re-read on the raw signals (the dropdown even while closed, though
+it re-reads on every opening too); the minute `TimelineView`s; the midnight
+`.id(dayKey)` rebuild of the whole page; the forecast engine (data path).
 
 ## Open work (deferred from the autonomous loop)
 
