@@ -568,8 +568,8 @@
     }
   ],
   "catalog": {
-    "changedAt": "2026-11-26T13:49:43Z",
-    "checkedAt": "2026-11-26T13:49:43Z",
+    "changedAt": "2026-12-01T01:09:58Z",
+    "checkedAt": "2026-12-01T01:09:58Z",
     "records": [
       {"model": "claude-3-5-haiku", "provider": "bedrock", "region": "eu", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 0.8, "output": 4, "cacheWrite5m": 1, "cacheWrite1h": 1.6, "cacheRead": 0.08}, "derived": ["cacheWrite1h"], "source": "litellm"},
       {"model": "claude-3-5-haiku", "provider": "bedrock", "region": "global", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 0.8, "output": 4, "cacheWrite5m": 1, "cacheWrite1h": 1.6, "cacheRead": 0.08}, "derived": ["cacheWrite1h"], "source": "litellm"},
@@ -685,7 +685,8 @@
       {"model": "claude-opus-4-7", "provider": "bedrock", "region": "us", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 5.5, "output": 27.5, "cacheWrite5m": 6.875, "cacheWrite1h": 11, "cacheRead": 0.55}, "source": "litellm"},
       {"model": "claude-opus-4-7", "provider": "foundry", "region": "global", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5}, "source": "litellm"},
       {"model": "claude-opus-4-7", "provider": "vertex", "region": "global", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5}, "source": "litellm"},
-      {"model": "claude-opus-4-8", "provider": "anthropic", "region": "global", "effectiveFrom": "2026-05-28", "effectiveTo": null, "perMTok": {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5}, "fastMultiplier": 2.0, "regionalMultiplier": 1.1, "source": "litellm"},
+      {"model": "claude-opus-4-8", "provider": "anthropic", "region": "global", "effectiveFrom": "2026-05-28", "effectiveTo": "2026-12-01T01:09:58Z", "perMTok": {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5}, "fastMultiplier": 2.0, "regionalMultiplier": 1.1, "source": "litellm"},
+      {"model": "claude-opus-4-8", "provider": "anthropic", "region": "global", "effectiveFrom": "2026-12-01T01:09:58Z", "effectiveTo": null, "perMTok": {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5}, "regionalMultiplier": 1.1, "source": "litellm"},
       {"model": "claude-opus-4-8", "provider": "bedrock", "region": "apac", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 5.5, "output": 27.5, "cacheWrite5m": 6.875, "cacheWrite1h": 11, "cacheRead": 0.55}, "source": "litellm"},
       {"model": "claude-opus-4-8", "provider": "bedrock", "region": "eu", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 5.5, "output": 27.5, "cacheWrite5m": 6.875, "cacheWrite1h": 11, "cacheRead": 0.55}, "source": "litellm"},
       {"model": "claude-opus-4-8", "provider": "bedrock", "region": "global", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 5, "output": 25, "cacheWrite5m": 6.25, "cacheWrite1h": 10, "cacheRead": 0.5}, "source": "litellm"},
