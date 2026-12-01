@@ -278,13 +278,16 @@ import Testing
         let switcher: SwitcherBox
         /// The counters this poller added (and a relaunched one, which shares it).
         let counts: CounterLog
+        /// Which clients are on which account (#245); none until a test sets it.
+        let clients: ClientsBox
 
         /// A new poller over the same store, pool, sources and clock: what the
         /// next launch starts from.
         func relaunch() -> OAuthPoller {
             OAuthPoller(client: client, container: container, configuration: configuration,
                         clock: clock, poolStore: pool, switcherCache: { [switcher] in switcher.contents },
-                        counters: { [counts] in counts.add($0, $1) })
+                        counters: { [counts] in counts.add($0, $1) },
+                        activeClients: { [clients] in clients.value })
         }
     }
 
@@ -313,14 +316,15 @@ import Testing
         let container = try makeContainer()
         let switcher = SwitcherBox()
         let counts = CounterLog()
+        let clients = ClientsBox()
         let poller = OAuthPoller(
             client: client, container: container,
             configuration: configuration,
             clock: clock, poolStore: pool, switcherCache: { switcher.contents },
-            counters: { counts.add($0, $1) })
+            counters: { counts.add($0, $1) }, activeClients: { clients.value })
         return TwoLanes(poller: poller, clock: clock, pool: pool, script: script, keychain: box,
                         client: client, container: container, configuration: configuration,
-                        switcher: switcher, counts: counts)
+                        switcher: switcher, counts: counts, clients: clients)
     }
 
     /// The 403 body the field reported (#482): Anthropic's own refusal of a
@@ -972,9 +976,10 @@ import Testing
 
     /// Loop passes `step` apart, idle, for `duration` (or until `stop` says
     /// so after a pass), as the app runs them: the scheduler picks every poll.
+    /// `beforeEach` runs after the clock moves, before each pass.
     private static func passes(
         _ tokens: [String], _ t: TwoLanes, poller: OAuthPoller? = nil, for duration: TimeInterval,
-        step: TimeInterval = 120, stop: (Passes) -> Bool = { _ in false }
+        step: TimeInterval = 120, stop: (Passes) -> Bool = { _ in false }, beforeEach: () -> Void = {}
     ) async -> Passes {
         let poller = poller ?? t.poller
         var out = Passes()
@@ -982,6 +987,7 @@ import Testing
         while elapsed < duration {
             t.clock.advance(by: step)
             elapsed += step
+            beforeEach()
             let before = tokens.map { t.script.count(for: $0) }
             out.steps.append(await poller.runScheduledForTesting(activity: nil))
             for (i, token) in tokens.enumerated() where t.script.count(for: token) > before[i] {
@@ -1051,6 +1057,13 @@ import Testing
         let before = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)
         await t.poller.setActiveAccount(id: "orgB")
         let switchedAt = t.clock.now()
+        // Lifted by the switch itself, before any pass: back to ordinary cooling.
+        for token in ["tokB", "tokC"] {
+            guard let last = before.times(token).last else { continue }
+            let until = await t.poller.cooldownUntilForTesting(token: token)
+            #expect(until.map { $0 <= last.addingTimeInterval(Self.hour) } ?? false,
+                    "\(token) waits until \(String(describing: until)), its last poll was \(last)")
+        }
         let after = await Self.passes(["tokB", "tokC"], t, for: 2 * Self.hour)
         for token in ["tokB", "tokC"] {
             guard let last = before.times(token).last, let next = after.times(token).first else {
@@ -1087,24 +1100,108 @@ import Testing
         #expect(bands["oauth.lane_backoff.6h"] ?? 0 > 0, "backed off to 6 h before the read")
     }
 
-    @Test("a good reading on one lane of the account lifts the other lane's backoff, which then parks beside it (#482)")
+    @Test("a good reading the loop takes on one lane lifts the other lane's backoff, which then parks beside it (#482)")
     func aSiblingsReadingLiftsTheBackoff() async throws {
         let t = try await Self.orgBRefusedEverywhere()
-        _ = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)
-        // Run until tokC is polled: it now waits 6 h.
-        let toC = await Self.passes(["tokC"], t, for: 7 * Self.hour) { !$0.times("tokC").isEmpty }
-        guard let lastC = toC.times("tokC").last else { Issue.record("tokC not polled"); return }
-        // tokB reads fine now (the Settings Test stands in for its next poll).
+        _ = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)   // both wait 6 h now
+        // A 503 ends tokB's streak, so its next one is young (hourly retries)
+        // while tokC's stays old (6 h waits).
+        t.script.set("tokB", [.status(503), .status(403, body: Self.accountRefusal)])
+        _ = await Self.passes(["tokB"], t, for: 7 * Self.hour) { !$0.times("tokB").isEmpty }
+        let split = await Self.passes(["tokB", "tokC"], t, for: 4.5 * Self.hour)
+        guard let lastC = split.times("tokC").last else { Issue.record("tokC not polled"); return }
+        #expect(split.times("tokB").count >= 3, "tokB retries hourly: \(Self.gaps(split.times("tokB")))")
+        // tokB reads fine at its next scheduled poll, with tokC hours from due.
         t.script.set("tokB", [.okOrg("orgB")])
-        if case .otherAccount = await t.poller.testLane(id: OAuthPoller.laneId("tokB")) {} else {
-            Issue.record("tokB should read orgB")
+        let after = await Self.passes(["tokB", "tokC"], t, for: 2 * Self.hour)
+        guard let read = after.times("tokB").first, let nextC = after.times("tokC").first else {
+            Issue.record("tokB read at \(after.times("tokB")), tokC retried at \(after.times("tokC"))"); return
         }
-        let after = await Self.passes(["tokC"], t, for: 2 * Self.hour)
-        guard let nextC = after.times("tokC").first else { Issue.record("tokC not retried within 2 h"); return }
-        #expect(nextC.timeIntervalSince(lastC) <= Self.hour + 600,
-                "tokC retried \(Int(nextC.timeIntervalSince(lastC) / 60)) min after its last poll")
+        #expect(read.timeIntervalSince(lastC) < OAuthPoller.refusalBackoffMax - Self.hour,
+                "tokB read well inside tokC's 6 h wait")
+        #expect(nextC >= read && nextC.timeIntervalSince(read) <= 900,
+                "tokC retried \(Int(nextC.timeIntervalSince(read) / 60)) min after tokB's reading")
         #expect(after.steps.contains(.polled(.forbiddenParked)), "tokB vouches: tokC alone is refused")
         #expect(t.counts["oauth.lane_parked_403"] == 1)
+    }
+
+    @Test("an account counts as active when it is the login's, a client is active on it, or there is any doubt (#482)")
+    func whatCountsAsActive() {
+        func active(_ org: String?, _ key: String?, clients: Set<String> = []) -> Bool {
+            OAuthPoller.countsAsActive(org: org, activeKey: key, clientAccounts: clients)
+        }
+        #expect(active("orgA", "orgA"), "the signed-in login's account")
+        #expect(active("orgB", "orgA", clients: ["orgB"]), "a client is active on it")
+        #expect(!active("orgB", "orgA"))
+        #expect(!active("orgB", "orgA", clients: ["orgC"]))
+        // A doubt keeps the hourly retry.
+        #expect(active("orgB", nil), "no active account known yet")
+        #expect(active("orgB", Account.defaultKey), "an active account the server never named")
+        #expect(active(nil, "orgA"), "a lane with no org")
+    }
+
+    @Test("an account the server never names, refused on every lane, keeps hourly retries: a doubt counts as active (#482)")
+    func headerlessAccountRefusedEverywhereStaysHourly() async throws {
+        // No organization header on any reading: the active account is
+        // `Account.defaultKey` and no lane has an org.
+        let refused: [ForbiddenScript.Step] = [.ok, .status(403, body: Self.accountRefusal)]
+        let t = try Self.twoLanes(ForbiddenScript(["tokA": refused, "tokB": refused, "tokC": refused]),
+                                  parked: ["tokC"], configuration: .init())
+        for _ in 0..<3 { _ = await t.poller.runOnce() }
+        #expect(await t.poller.snapshot().activeAccountKey == Account.defaultKey)
+        let day = await Self.passes(["tokA", "tokB", "tokC"], t, for: 24 * Self.hour)
+        for token in ["tokA", "tokB", "tokC"] {
+            let gaps = Self.gaps(day.times(token))
+            #expect(day.times(token).count >= 24, "\(token): \(day.times(token).count) polls")
+            #expect(gaps.allSatisfy { $0 <= Self.hour + 900 }, "\(token): \(gaps.map { Int($0 / 60) }) min")
+        }
+        #expect(t.counts["oauth.lane_park_no_sibling.refused"] > 0)
+        #expect(t.counts.under("oauth.lane_backoff.").keys.sorted() == ["oauth.lane_backoff.active_exempt"])
+    }
+
+    @Test("an account a Claude Desktop is active on is exempt while it is, and backs off once it is not (#482)")
+    func anAccountWithAnActiveClientStaysHourly() async throws {
+        let t = try await Self.orgBRefusedEverywhere()
+        let start = t.clock.now()
+        let inUse = start.addingTimeInterval(12 * Self.hour)
+        // Desktop works on orgB for 12 h (its activity keeps the 30 minutes
+        // fresh), then stops; orgA stays the login throughout.
+        let day = await Self.passes(["tokB", "tokC"], t, for: 24 * Self.hour, beforeEach: {
+            if t.clock.now() < inUse { t.clients.desktop(on: "orgB", lastSeenAt: t.clock.now()) }
+        })
+        for token in ["tokB", "tokC"] {
+            let times = day.times(token)
+            let whileInUse = zip(times, times.dropFirst()).filter { $0.0 < inUse }.map { $1.timeIntervalSince($0) }
+            #expect(whileInUse.allSatisfy { $0 <= Self.hour + 600 },
+                    "\(token) while Desktop is active: \(whileInUse.map { Int($0 / 60) }) min")
+            let later = zip(times, times.dropFirst())
+                .filter { $0.0 >= inUse.addingTimeInterval(AccountClients.activeWindow) }
+                .map { $1.timeIntervalSince($0) }
+            #expect(later.contains { $0 > 2 * Self.hour }, "\(token) afterwards: \(later.map { Int($0 / 60) }) min")
+        }
+        #expect(t.counts["oauth.lane_backoff.active_exempt"] > 0)
+        #expect(t.counts["oauth.lane_backoff.4h"] > 0, "backed off by the streak's age once Desktop stopped")
+    }
+
+    @Test("a client that becomes active on a backed-off account lifts its backoff at once (#482)")
+    func aClientBecomingActiveLiftsTheBackoff() async throws {
+        // Told by the scan (`activeAccountsChanged`), and on the loop's next
+        // pass without it.
+        for told in [true, false] {
+            let t = try await Self.orgBRefusedEverywhere()
+            let before = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)   // waits are 6 h
+            let appeared = t.clock.now()
+            t.clients.desktop(on: "orgB", lastSeenAt: appeared)
+            if told { #expect(await t.poller.activeAccountsChanged() == 2, "both of orgB's lanes") }
+            let after = await Self.passes(["tokB", "tokC"], t, for: 2 * Self.hour)
+            for token in ["tokB", "tokC"] {
+                guard let last = before.times(token).last, let next = after.times(token).first else {
+                    Issue.record("\(token) not polled after Desktop appeared (told: \(told))"); continue
+                }
+                #expect(next.timeIntervalSince(max(appeared, last.addingTimeInterval(Self.hour))) <= 600,
+                        "\(token) retried \(Int(next.timeIntervalSince(last) / 60)) min after its last poll")
+            }
+        }
     }
 
     @Test("a manual Test that is refused keeps a backed-off lane's wait, as it keeps a park (#482)")
@@ -1994,6 +2091,20 @@ private final class SwitcherBox: @unchecked Sendable {
             nextPollAt: fetchedAt.addingTimeInterval(600), pollInterval: 600,
             fiveHour: .init(percent: 10, resetsAt: nil), sevenDay: nil, scoped: [])
         lock.lock(); _contents = .init(accounts: [], readings: [reading]); lock.unlock()
+    }
+}
+
+/// Which clients are on which account, as a test sets it (#245): one Claude
+/// Desktop install active on an account until a given time, or nothing.
+private final class ClientsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = AccountClients.empty
+    var value: AccountClients { lock.lock(); defer { lock.unlock() }; return _value }
+    func desktop(on account: String, lastSeenAt: Date) {
+        let entry = AccountClients.Entry(
+            accountId: account, kind: .desktop, clientId: "desktop-install", label: "Desktop",
+            lastSeenAt: lastSeenAt, activeUntil: lastSeenAt.addingTimeInterval(AccountClients.activeWindow))
+        lock.lock(); _value = AccountClients(entries: [entry]); lock.unlock()
     }
 }
 

@@ -286,6 +286,10 @@ public actor OAuthPoller: TokenPoolTesting {
     /// the process-wide tally is shared with every suite running beside it,
     /// and some of those drain it.
     private let counters: @Sendable (String, Int) -> Void
+    /// Which clients are on which account now (#245): `AccountClientsStore`,
+    /// which the scan publishes. Injected for the same reason as `counters`:
+    /// the store is one value for the whole test process.
+    private let activeClients: @Sendable () -> AccountClients
     /// Nil for the store's own answer (`latestActivity`), read synchronously
     /// on the poller's queue. A nonisolated async closure would run those two
     /// fetches on the cooperative pool instead.
@@ -421,7 +425,10 @@ public actor OAuthPoller: TokenPoolTesting {
                     ? .empty : SwitcherUsageCache.read(at: SwitcherUsageCache.defaultURL()) },
         random: @escaping RandomSource = { Double.random(in: 0..<1) },
         signedInCredential: SignedInCredentialMonitor? = nil,
-        counters: @escaping @Sendable (String, Int) -> Void = { TelemetryCounters.add($0, $1) }
+        counters: @escaping @Sendable (String, Int) -> Void = { TelemetryCounters.add($0, $1) },
+        /// The default reads nothing in a test process, as `switcherCache`'s does.
+        activeClients: @escaping @Sendable () -> AccountClients
+            = { PacerPreferences.isTestProcess ? .empty : AccountClientsStore.current }
     ) {
         self.signedInCredential = signedInCredential
         self.client = client
@@ -434,6 +441,7 @@ public actor OAuthPoller: TokenPoolTesting {
         self.poolStore = poolStore
         self.random = random
         self.counters = counters
+        self.activeClients = activeClients
     }
 
     /// Add to one of the poller's counters (`counters`).
@@ -779,9 +787,9 @@ public actor OAuthPoller: TokenPoolTesting {
             if lanes[i].state.account != want { reclassified += 1 }
             lanes[i].state.account = want
         }
-        // The active account retries within the hour however long it has been
-        // refused everywhere (#482), from the moment it is the active one.
-        liftRefusalBackoff { belongsToActiveAccount($0) }
+        // An active account retries within the hour however long it has been
+        // refused everywhere (#482), from the moment it is an active one.
+        activeAccountsChanged()
         if unchanged {
             guard reclassified > 0 || storeChanged else { return }
             if reclassified > 0 {
@@ -1013,6 +1021,9 @@ public actor OAuthPoller: TokenPoolTesting {
     /// One pass of the loop's schedule: poll the lane the scheduler picks, the
     /// fast pool's or the sweep's, or say how long until one is due.
     private func scheduledPoll(activity: Date?, now: Date) async -> ScheduledPoll {
+        // A client that became active on a backed-off account since the last
+        // pass ends that backoff before the scheduler picks (#482).
+        liftBackoffOfActiveAccounts()
         let decision = scheduler.decide(
             lanes: lanes.map(\.state),
             lastActivityAt: activity,
@@ -2202,9 +2213,11 @@ public actor OAuthPoller: TokenPoolTesting {
     static let refusalBackoffMin: TimeInterval = 3_600
     static let refusalBackoffMax: TimeInterval = forbidden403Backoff
 
-    /// How long a lane of a non-active account waits after a 403, once every
-    /// lane of that account is refused (#482): a quarter of the streak's age,
-    /// between one hour and six. Pure, so the rule is tested on its own.
+    /// How long a lane of an account that is not active (`countsAsActive`:
+    /// neither the signed-in login's nor one a client is active on) waits
+    /// after a 403, once every lane of that account is refused (#482): a
+    /// quarter of the streak's age, between one hour and six. Pure, so the
+    /// rule is tested on its own.
     ///
     /// Such an account cannot park: no lane of it can vouch that only one
     /// token is refused, so #483's rule keeps all of them polled, hourly once
@@ -2235,15 +2248,16 @@ public actor OAuthPoller: TokenPoolTesting {
     /// every other lane of its account is refused too (`no_sibling.refused`),
     /// or nil to keep ordinary cooling: when the lane has no account (with
     /// every lane of the Mac refused, that looks like the network), and when
-    /// its account is the active one.
+    /// its account is an active one.
     ///
-    /// **The active account is exempt.** It is the one the user is working in,
-    /// so a refusal that lifts there is noticed within the hour, the cooling
-    /// cap, however long it has lasted. Judged at every reschedule, and a
-    /// switch to an account lifts its lanes' backoff (`setActiveAccount`).
+    /// **Active accounts are exempt.** They are the ones the user is working
+    /// in, so a refusal that lifts there is noticed within the hour, the
+    /// cooling cap, however long it has lasted. Judged at every reschedule,
+    /// and an account that becomes active has its lanes' backoff lifted at
+    /// once (`liftBackoffOfActiveAccounts`).
     private func refusedEverywhereWait(_ idx: Int, now: Date) -> TimeInterval? {
         guard lanes[idx].accountKey != nil else { return nil }
-        if belongsToActiveAccount(lanes[idx]) {
+        if belongsToActiveAccount(lanes[idx], clientAccounts: activeClientAccounts()) {
             count("oauth.lane_backoff.active_exempt")
             return nil
         }
@@ -2253,29 +2267,72 @@ public actor OAuthPoller: TokenPoolTesting {
         return interval
     }
 
-    /// Whether a lane's account is the active one: `activeAccountKey`, the
-    /// signed-in login's account, which `setActiveAccount` moves when the
-    /// login does (the attribution trail, through `ScanCoordinator`) or the
-    /// Settings switcher picks another. By the rule `setActiveAccount`
-    /// classifies lanes by: a lane with no org, an active account the server
-    /// never named (`Account.defaultKey`), or none known yet all count as
-    /// active, so a doubt keeps the hourly retry.
-    private func belongsToActiveAccount(_ lane: Lane) -> Bool {
-        guard let active = activeAccountKey, active != Account.defaultKey,
-              let org = lane.resolvedOrg else { return true }
-        return Account.key(forOrg: org) == active
+    /// Whether an account counts as active for the backoff (#482): it is the
+    /// signed-in login's (`activeKey`, the poller's `activeAccountKey`, which
+    /// `setActiveAccount` moves when the login does or the Settings switcher
+    /// picks another), or any client is active on it now (`clientAccounts`:
+    /// Claude Code, a Claude Desktop install within 30 minutes of its last
+    /// activity, or a pinned profile within 30 minutes of its last transcript
+    /// write; `AccountClients`, #245). Pure, so the rule is tested on its own.
+    ///
+    /// A doubt counts as active, so it keeps the hourly retry: no active
+    /// account known yet, one the server never named (`Account.defaultKey`,
+    /// where every lane is that account), or a lane with no org.
+    nonisolated static func countsAsActive(org: String?, activeKey: String?,
+                                           clientAccounts: Set<String>) -> Bool {
+        guard let activeKey, activeKey != Account.defaultKey, let org else { return true }
+        let key = Account.key(forOrg: org)
+        return key == activeKey || clientAccounts.contains(key)
+    }
+
+    private func belongsToActiveAccount(_ lane: Lane, clientAccounts: Set<String>) -> Bool {
+        Self.countsAsActive(org: lane.resolvedOrg, activeKey: activeAccountKey, clientAccounts: clientAccounts)
+    }
+
+    /// The accounts some client is active on now, by `AccountClients`' own
+    /// windows (`Entry.isActive`).
+    private func activeClientAccounts() -> Set<String> {
+        activeClients().activeAccountIds(at: clock.now())
     }
 
     /// End the refused-everywhere backoff of every lane `matching` holds: each
     /// is due again when ordinary cooling would have retried it, which may be
-    /// now. A good reading of the account (`apply`) and a switch to it
-    /// (`setActiveAccount`) do this.
-    private func liftRefusalBackoff(_ matching: (Lane) -> Bool) {
+    /// now. A good reading of the account (`apply`) and the account becoming
+    /// an active one (`liftBackoffOfActiveAccounts`) do this. Returns how many.
+    @discardableResult
+    private func liftRefusalBackoff(_ matching: (Lane) -> Bool) -> Int {
+        var lifted = 0
         for i in lanes.indices {
             guard let ordinary = lanes[i].ordinaryRetryAt, matching(lanes[i]) else { continue }
             lanes[i].state.cooldownUntil = ordinary
             lanes[i].ordinaryRetryAt = nil
+            lifted += 1
         }
+        return lifted
+    }
+
+    /// Lift the backoff of every lane whose account is active now
+    /// (`countsAsActive`). Run on every loop pass, and at once on a switch or
+    /// a change of active clients (`activeAccountsChanged`). Costs nothing
+    /// while no lane is backed off.
+    @discardableResult
+    private func liftBackoffOfActiveAccounts() -> Int {
+        guard lanes.contains(where: { $0.ordinaryRetryAt != nil }) else { return 0 }
+        let clients = activeClientAccounts()
+        return liftRefusalBackoff { belongsToActiveAccount($0, clientAccounts: clients) }
+    }
+
+    /// The active accounts may have changed: a switch (`setActiveAccount`), or
+    /// the scan published a change in which clients are on which account
+    /// (#245). An account now active has its lanes' backoff lifted at once
+    /// (#482), and the loop is woken when one was, so the lane is polled when
+    /// it is due rather than when the loop's nap ends. Returns how many lanes
+    /// it lifted.
+    @discardableResult
+    func activeAccountsChanged() -> Int {
+        let lifted = liftBackoffOfActiveAccounts()
+        if lifted > 0 { sleeper?.cancel() }
+        return lifted
     }
 
     // MARK: - Logging helpers
@@ -2629,6 +2686,12 @@ public actor OAuthPoller: TokenPoolTesting {
 
     /// Test seam: the plan state the poller holds for `account`, if loaded.
     func planStateForTesting(_ account: String) -> AccountPlanState? { planStates[account] }
+
+    /// When the lane holding `token` may next be polled, for a test that checks
+    /// a cooldown without running a pass.
+    func cooldownUntilForTesting(token: String) -> Date? {
+        lanes.first { $0.credential.accessToken == token }?.state.cooldownUntil
+    }
 
     /// Whether any live row predates `accountId`. One indexed count per table,
     /// so the steady-state cost of re-running the fold every launch is three
