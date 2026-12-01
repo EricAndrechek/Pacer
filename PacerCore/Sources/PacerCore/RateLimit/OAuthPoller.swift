@@ -857,7 +857,8 @@ public actor OAuthPoller: TokenPoolTesting {
                 consecutiveFailures: lane.consecutiveFailures,
                 priority: i,
                 accountKey: lane.accountKey,
-                refusedReason: lane.refused403 ? Self.refusedReason(until: lane.state.cooldownUntil) : nil
+                refusedReason: lane.refused403 ? Self.refusedReason(until: lane.state.cooldownUntil) : nil,
+                inRefusalBackoff: lane.ordinaryRetryAt != nil
             )
         }
         // Lane counts per account, for the switcher.

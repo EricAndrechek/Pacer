@@ -39,6 +39,10 @@ public struct TokenLaneStatus: Sendable, Identifiable, Equatable {
     /// Set while the lane is parked after repeated HTTP 403s (#434): why, and
     /// when it is tried again. nil otherwise.
     public let refusedReason: String?
+    /// Set while the lane waits out a refused-everywhere backoff (#482): its
+    /// `cooldownUntil` is the long wait, and the cause is a refusal, not
+    /// rate-limiting (#500). False once the switcher's data lifts the backoff.
+    public let inRefusalBackoff: Bool
 
     public init(
         id: String,
@@ -51,7 +55,8 @@ public struct TokenLaneStatus: Sendable, Identifiable, Equatable {
         consecutiveFailures: Int,
         priority: Int,
         accountKey: String? = nil,
-        refusedReason: String? = nil
+        refusedReason: String? = nil,
+        inRefusalBackoff: Bool = false
     ) {
         self.id = id
         self.source = source
@@ -64,6 +69,30 @@ public struct TokenLaneStatus: Sendable, Identifiable, Equatable {
         self.priority = priority
         self.accountKey = accountKey
         self.refusedReason = refusedReason
+        self.inRefusalBackoff = inRefusalBackoff
+    }
+}
+
+/// Why an account's feed is waiting to be polled again, decided from its
+/// lanes alone (#500). The dashboard words each case; it never re-derives it.
+public enum LaneStallCause: Sendable, Equatable {
+    /// Anthropic is refusing the account's usage reads (a 403 park or a
+    /// refused-everywhere backoff) on every lane that is waiting.
+    case refused(retryAt: Date)
+    /// At least one waiting lane is ordinary cooling after failed requests,
+    /// typically the usage endpoint answering 429.
+    case coolingDown(retryAt: Date)
+
+    /// The soonest retry among lanes still waiting at `now`; nil when none is.
+    /// Refused only when every waiting lane is refused: one lane cooling for
+    /// another reason keeps the old wording and its (sooner or later) time.
+    /// A lane the switcher's data has lifted from backoff no longer carries
+    /// the flag, so it reads as ordinary cooling.
+    public static func decide(lanes: [TokenLaneStatus], now: Date) -> LaneStallCause? {
+        let waiting = lanes.filter { ($0.cooldownUntil ?? .distantPast) > now }
+        guard let retry = waiting.compactMap(\.cooldownUntil).min() else { return nil }
+        let allRefused = waiting.allSatisfy { $0.refusedReason != nil || $0.inRefusalBackoff }
+        return allRefused ? .refused(retryAt: retry) : .coolingDown(retryAt: retry)
     }
 }
 
