@@ -2809,6 +2809,9 @@ public final class ScanCoordinator {
             profiles: pinned, profileActivity: profileActivity)
         guard AccountClientsStore.publish(clients) else { return }
         Task { @MainActor in AccountClientsMonitor.shared.update(clients) }
+        // A client now active on an account the poller is backing off for a
+        // refusal on every lane ends that backoff at once (#482).
+        if let oauthPoller { Task { await oauthPoller.activeAccountsChanged() } }
     }
 
     private func ensureDesktopAccounts(_ accountIds: Set<String>) {

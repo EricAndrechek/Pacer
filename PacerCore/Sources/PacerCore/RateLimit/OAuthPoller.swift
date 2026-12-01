@@ -236,6 +236,12 @@ public actor OAuthPoller: TokenPoolTesting {
         /// that reading too (`vouches`).
         var lastSuccessAt: Date?
         var streak403Start: Date?
+        /// While the lane waits out a refused-everywhere backoff
+        /// (`refusalBackoff(streakAge:)`), when ordinary cooling alone would
+        /// have retried it; nil otherwise. In memory only: it is what the lane
+        /// meta saves in place of the longer wait, and what lifting the
+        /// backoff restores (`liftRefusalBackoff`).
+        var ordinaryRetryAt: Date?
         /// The account this token resolved to (from a successful poll's
         /// `anthropic-organization-id`); nil until first polled.
         var resolvedOrg: String?
@@ -280,6 +286,10 @@ public actor OAuthPoller: TokenPoolTesting {
     /// the process-wide tally is shared with every suite running beside it,
     /// and some of those drain it.
     private let counters: @Sendable (String, Int) -> Void
+    /// Which clients are on which account now (#245): `AccountClientsStore`,
+    /// which the scan publishes. Injected for the same reason as `counters`:
+    /// the store is one value for the whole test process.
+    private let activeClients: @Sendable () -> AccountClients
     /// Nil for the store's own answer (`latestActivity`), read synchronously
     /// on the poller's queue. A nonisolated async closure would run those two
     /// fetches on the cooperative pool instead.
@@ -415,7 +425,10 @@ public actor OAuthPoller: TokenPoolTesting {
                     ? .empty : SwitcherUsageCache.read(at: SwitcherUsageCache.defaultURL()) },
         random: @escaping RandomSource = { Double.random(in: 0..<1) },
         signedInCredential: SignedInCredentialMonitor? = nil,
-        counters: @escaping @Sendable (String, Int) -> Void = { TelemetryCounters.add($0, $1) }
+        counters: @escaping @Sendable (String, Int) -> Void = { TelemetryCounters.add($0, $1) },
+        /// The default reads nothing in a test process, as `switcherCache`'s does.
+        activeClients: @escaping @Sendable () -> AccountClients
+            = { PacerPreferences.isTestProcess ? .empty : AccountClientsStore.current }
     ) {
         self.signedInCredential = signedInCredential
         self.client = client
@@ -428,6 +441,7 @@ public actor OAuthPoller: TokenPoolTesting {
         self.poolStore = poolStore
         self.random = random
         self.counters = counters
+        self.activeClients = activeClients
     }
 
     /// Add to one of the poller's counters (`counters`).
@@ -773,6 +787,9 @@ public actor OAuthPoller: TokenPoolTesting {
             if lanes[i].state.account != want { reclassified += 1 }
             lanes[i].state.account = want
         }
+        // An active account retries within the hour however long it has been
+        // refused everywhere (#482), from the moment it is an active one.
+        activeAccountsChanged()
         if unchanged {
             guard reclassified > 0 || storeChanged else { return }
             if reclassified > 0 {
@@ -1004,6 +1021,9 @@ public actor OAuthPoller: TokenPoolTesting {
     /// One pass of the loop's schedule: poll the lane the scheduler picks, the
     /// fast pool's or the sweep's, or say how long until one is due.
     private func scheduledPoll(activity: Date?, now: Date) async -> ScheduledPoll {
+        // A client that became active on a backed-off account since the last
+        // pass ends that backoff before the scheduler picks (#482).
+        liftBackoffOfActiveAccounts()
         let decision = scheduler.decide(
             lanes: lanes.map(\.state),
             lastActivityAt: activity,
@@ -1925,7 +1945,9 @@ public actor OAuthPoller: TokenPoolTesting {
         // poll says so.
         // A manual Test of a parked lane that fails keeps the park: the 6 h is
         // not replaced by a cooling that is shorter. A manual success un-parks.
-        if manual, idx < lanes.count, lanes[idx].refused403, case .failure(let e) = result {
+        // The same for a lane waiting out a refused-everywhere backoff (#482).
+        if manual, idx < lanes.count, lanes[idx].refused403 || lanes[idx].ordinaryRetryAt != nil,
+           case .failure(let e) = result {
             switch e {
             case .http(let s, _): return .http(status: s)
             case .rateLimited(let ra): return .rateLimited(retryAfter: ra)
@@ -1948,6 +1970,7 @@ public actor OAuthPoller: TokenPoolTesting {
             lanes[idx].refused403 = false
             lanes[idx].lastSuccessAt = now
             lanes[idx].state.cooldownUntil = nil
+            lanes[idx].ordinaryRetryAt = nil
             lanes[idx].lastTopPercent = [snapshot.fiveHour?.usedPercentage,
                                          snapshot.sevenDay?.usedPercentage]
                 .compactMap { $0 }.max()
@@ -1982,6 +2005,13 @@ public actor OAuthPoller: TokenPoolTesting {
                let resolved = lanes[idx].resolvedOrg {
                 publishSignedInCredential(resolvedKey: Account.key(forOrg: resolved))
             }
+            // A good reading ends the refused-everywhere backoff on every lane
+            // of its account, not only this lane's streak (#482): the refusal
+            // has lifted, or never covered this token. Each other lane is owed
+            // ordinary cooling again, and if it is still refused, a park
+            // beside this one.
+            let readKey = Account.key(forOrg: lanes[idx].resolvedOrg)
+            liftRefusalBackoff { $0.accountKey == readKey }
             let accountKey = isActive ? (activeAccountKey ?? Account.key(forOrg: org)) : Account.key(forOrg: org)
             let sub = lanes[idx].credential.subscriptionType
             let tier = lanes[idx].credential.rateLimitTier
@@ -2026,14 +2056,17 @@ public actor OAuthPoller: TokenPoolTesting {
             return .transport
 
         case .failure(.http(let status, let body)):
+            var backoff: TimeInterval?
             if status == 403, !manual {
                 if lanes[idx].consecutive403 == 0 { lanes[idx].streak403Start = now }
                 lanes[idx].consecutive403 += 1
-                if lanes[idx].consecutive403 >= Self.forbidden403ParkAfter, park403(idx, body: body, now: now) {
-                    return .forbiddenParked
+                if lanes[idx].consecutive403 >= Self.forbidden403ParkAfter {
+                    let attempt = park403(idx, body: body, now: now)
+                    if attempt == .parked { return .forbiddenParked }
+                    if attempt == .declined(.noSibling, .refused) { backoff = refusedEverywhereWait(idx, now: now) }
                 }
             }
-            cooldownLane(idx, now: now, retryAfter: nil)
+            cooldownLane(idx, now: now, retryAfter: nil, refusalBackoff: backoff)
             return .http(status: status)
 
         case .failure(.responseSchemaMismatch):
@@ -2060,19 +2093,26 @@ public actor OAuthPoller: TokenPoolTesting {
             || switcherReadableTokens.contains(token)
     }
 
+    /// What `park403` did: parked the lane, or declined, with the reason and,
+    /// for `no_sibling`, its case.
+    private enum ParkAttempt: Equatable {
+        case parked
+        case declined(ParkDecline, NoSiblingReason?)
+    }
+
     /// Park lane `idx` for `forbidden403Backoff` after repeated 403s, in place:
     /// the lane stays in the pool (so the persisted pool, a manual token's row
     /// and the signed-in credential are untouched) and only its cooldown moves.
-    /// Returns false, leaving ordinary cooling, when the refusals do not look
-    /// like this token's own (`parkDecline`): no healthy lane beside it (VPN,
-    /// proxy, region, WAF, every lane failing together) or an edge page rather
-    /// than Anthropic's JSON.
+    /// Declines, leaving the cooling to the caller, when the refusals do not
+    /// look like this token's own (`parkDecline`): no healthy lane beside it
+    /// (VPN, proxy, region, WAF, every lane failing together) or an edge page
+    /// rather than Anthropic's JSON.
     ///
     /// A token refused from its first poll can be an account's only lane, the
     /// active account's included (#482). The once-a-minute empty-pool discovery
     /// skips parked lanes, so the token Claude Code writes next is picked up
     /// within the minute rather than at the scheduled rediscovery.
-    private func park403(_ idx: Int, body: String, now: Date) -> Bool {
+    private func park403(_ idx: Int, body: String, now: Date) -> ParkAttempt {
         let kind = Self.forbiddenKind(body: body)
         // A vouching lane took a good reading after this streak began. A streak
         // always records its start; one without is taken to start now, so
@@ -2135,25 +2175,164 @@ public actor OAuthPoller: TokenPoolTesting {
                 Log.write("OAuthPoller", "http 403 ×\(lanes[idx].consecutive403) on \(kind.rawValue) body with "
                     + "\(why); not parking (\(tag)); lanes=\(lanes.count)")
             }
-            return false
+            return .declined(decline, reason)
         }
         // `consecutive403` is kept: a 403 on the first poll after the 6 h is the
         // same refusal and parks again at once (#482).
         lanes[idx].refused403 = true
         lanes[idx].state.cooldownUntil = now.addingTimeInterval(Self.forbidden403Backoff)
+        lanes[idx].ordinaryRetryAt = nil
         count("oauth.lane_parked_403")
-        return true
+        return .parked
     }
 
     /// Grow a lane's cooldown exponentially per consecutive failure,
-    /// honoring a larger `Retry-After` when present, capped.
-    private func cooldownLane(_ idx: Int, now: Date, retryAfter: TimeInterval?) {
+    /// honoring a larger `Retry-After` when present, capped at
+    /// `laneCooldownMax`. A `refusalBackoff` longer than that wait replaces it
+    /// (`refusedEverywhereWait`), and the capped wait is kept as the lane's
+    /// `ordinaryRetryAt`.
+    private func cooldownLane(_ idx: Int, now: Date, retryAfter: TimeInterval?,
+                              refusalBackoff: TimeInterval? = nil) {
         guard idx < lanes.count else { return }
         lanes[idx].consecutiveFailures += 1
         let n = lanes[idx].consecutiveFailures
         let exponential = configuration.laneCooldownBase * pow(2.0, Double(n - 1))
         let chosen = min(max(retryAfter ?? 0, exponential), configuration.laneCooldownMax)
-        lanes[idx].state.cooldownUntil = now.addingTimeInterval(chosen)
+        if let refusalBackoff, refusalBackoff > chosen {
+            lanes[idx].state.cooldownUntil = now.addingTimeInterval(refusalBackoff)
+            lanes[idx].ordinaryRetryAt = now.addingTimeInterval(chosen)
+        } else {
+            lanes[idx].state.cooldownUntil = now.addingTimeInterval(chosen)
+            lanes[idx].ordinaryRetryAt = nil
+        }
+    }
+
+    /// The shortest and longest wait of a refused-everywhere backoff (#482).
+    /// The longest is a park's, so a backed-off lane never waits longer than
+    /// a parked one.
+    static let refusalBackoffMin: TimeInterval = 3_600
+    static let refusalBackoffMax: TimeInterval = forbidden403Backoff
+
+    /// How long a lane of an account that is not active (`countsAsActive`:
+    /// neither the signed-in login's nor one a client is active on) waits
+    /// after a 403, once every lane of that account is refused (#482): a
+    /// quarter of the streak's age, between one hour and six. Pure, so the
+    /// rule is tested on its own.
+    ///
+    /// Such an account cannot park: no lane of it can vouch that only one
+    /// token is refused, so #483's rule keeps all of them polled, hourly once
+    /// the cooling reaches its cap, for as long as the refusal lasts. The
+    /// field saw ~29 refused polls a day from one account that way, with
+    /// nothing to show for them. A refusal that has lasted a day is unlikely
+    /// to lift in the next hour, so the retries spread out with its age:
+    /// hourly for the first 4 h, every 2 h at 8 h, and every 6 h from a day
+    /// on. A relaunch starts the streak again (it is not stored), which costs
+    /// a few hourly retries after each update.
+    nonisolated static func refusalBackoff(streakAge: TimeInterval) -> TimeInterval {
+        min(max(streakAge / 4, refusalBackoffMin), refusalBackoffMax)
+    }
+
+    /// A backoff interval as one of four words for `oauth.lane_backoff.<band>`:
+    /// the band it starts, `1h` (1 to 2 h), `2h` (2 to 4 h), `4h` (4 to 6 h)
+    /// or `6h` (the longest).
+    nonisolated static func refusalBackoffBand(_ interval: TimeInterval) -> String {
+        switch interval {
+        case ..<(2 * 3_600): return "1h"
+        case ..<(4 * 3_600): return "2h"
+        case ..<refusalBackoffMax: return "4h"
+        default: return "6h"
+        }
+    }
+
+    /// The wait for lane `idx`, refused on its 3rd or later 403 in a row while
+    /// every other lane of its account is refused too (`no_sibling.refused`),
+    /// or nil to keep ordinary cooling: when the lane has no account (with
+    /// every lane of the Mac refused, that looks like the network), and when
+    /// its account is an active one.
+    ///
+    /// **Active accounts are exempt.** They are the ones the user is working
+    /// in, so a refusal that lifts there is noticed within the hour, the
+    /// cooling cap, however long it has lasted. Judged at every reschedule,
+    /// and an account that becomes active has its lanes' backoff lifted at
+    /// once (`liftBackoffOfActiveAccounts`).
+    private func refusedEverywhereWait(_ idx: Int, now: Date) -> TimeInterval? {
+        guard lanes[idx].accountKey != nil else { return nil }
+        if belongsToActiveAccount(lanes[idx], clientAccounts: activeClientAccounts()) {
+            count("oauth.lane_backoff.active_exempt")
+            return nil
+        }
+        let age = now.timeIntervalSince(lanes[idx].streak403Start ?? now)
+        let interval = Self.refusalBackoff(streakAge: age)
+        count("oauth.lane_backoff.\(Self.refusalBackoffBand(interval))")
+        return interval
+    }
+
+    /// Whether an account counts as active for the backoff (#482): it is the
+    /// signed-in login's (`activeKey`, the poller's `activeAccountKey`, which
+    /// `setActiveAccount` moves when the login does or the Settings switcher
+    /// picks another), or any client is active on it now (`clientAccounts`:
+    /// Claude Code, a Claude Desktop install within 30 minutes of its last
+    /// activity, or a pinned profile within 30 minutes of its last transcript
+    /// write; `AccountClients`, #245). Pure, so the rule is tested on its own.
+    ///
+    /// A doubt counts as active, so it keeps the hourly retry: no active
+    /// account known yet, one the server never named (`Account.defaultKey`,
+    /// where every lane is that account), or a lane with no org.
+    nonisolated static func countsAsActive(org: String?, activeKey: String?,
+                                           clientAccounts: Set<String>) -> Bool {
+        guard let activeKey, activeKey != Account.defaultKey, let org else { return true }
+        let key = Account.key(forOrg: org)
+        return key == activeKey || clientAccounts.contains(key)
+    }
+
+    private func belongsToActiveAccount(_ lane: Lane, clientAccounts: Set<String>) -> Bool {
+        Self.countsAsActive(org: lane.resolvedOrg, activeKey: activeAccountKey, clientAccounts: clientAccounts)
+    }
+
+    /// The accounts some client is active on now, by `AccountClients`' own
+    /// windows (`Entry.isActive`).
+    private func activeClientAccounts() -> Set<String> {
+        activeClients().activeAccountIds(at: clock.now())
+    }
+
+    /// End the refused-everywhere backoff of every lane `matching` holds: each
+    /// is due again when ordinary cooling would have retried it, which may be
+    /// now. A good reading of the account (`apply`) and the account becoming
+    /// an active one (`liftBackoffOfActiveAccounts`) do this. Returns how many.
+    @discardableResult
+    private func liftRefusalBackoff(_ matching: (Lane) -> Bool) -> Int {
+        var lifted = 0
+        for i in lanes.indices {
+            guard let ordinary = lanes[i].ordinaryRetryAt, matching(lanes[i]) else { continue }
+            lanes[i].state.cooldownUntil = ordinary
+            lanes[i].ordinaryRetryAt = nil
+            lifted += 1
+        }
+        return lifted
+    }
+
+    /// Lift the backoff of every lane whose account is active now
+    /// (`countsAsActive`). Run on every loop pass, and at once on a switch or
+    /// a change of active clients (`activeAccountsChanged`). Costs nothing
+    /// while no lane is backed off.
+    @discardableResult
+    private func liftBackoffOfActiveAccounts() -> Int {
+        guard lanes.contains(where: { $0.ordinaryRetryAt != nil }) else { return 0 }
+        let clients = activeClientAccounts()
+        return liftRefusalBackoff { belongsToActiveAccount($0, clientAccounts: clients) }
+    }
+
+    /// The active accounts may have changed: a switch (`setActiveAccount`), or
+    /// the scan published a change in which clients are on which account
+    /// (#245). An account now active has its lanes' backoff lifted at once
+    /// (#482), and the loop is woken when one was, so the lane is polled when
+    /// it is due rather than when the loop's nap ends. Returns how many lanes
+    /// it lifted.
+    @discardableResult
+    func activeAccountsChanged() -> Int {
+        let lifted = liftBackoffOfActiveAccounts()
+        if lifted > 0 { sleeper?.cancel() }
+        return lifted
     }
 
     // MARK: - Logging helpers
@@ -2329,8 +2508,10 @@ public actor OAuthPoller: TokenPoolTesting {
         lane.consecutiveFailures = meta.consecutiveFailures
         // The park itself is restored above (its cooldown); restore that it was
         // one, which the lane meta has no field for (#482). A park is the only
-        // cooldown longer than `laneCooldownMax` past its poll (`cooldownLane`
-        // caps every other one there), so the span says so. Without this the
+        // cooldown saved longer than `laneCooldownMax` past its poll
+        // (`cooldownLane` caps every other one there, and a refused-everywhere
+        // backoff is saved as the cooling under it: `laneMetaSnapshot`), so the
+        // span says so. Without this the
         // first 403 after a relaunch began a new streak of three, the lane did
         // not read as refused, and it held off the empty-pool discovery.
         if Self.persistedMetaIsPark(lastPolledAt: meta.lastPolledAt, cooldownUntil: meta.cooldownUntil,
@@ -2362,7 +2543,12 @@ public actor OAuthPoller: TokenPoolTesting {
             account: lane.state.account,
             expiresAt: lane.credential.expiresAt,
             lastPolledAt: lane.state.lastPolledAt,
-            cooldownUntil: lane.state.cooldownUntil,
+            // A refused-everywhere backoff (#482) is saved as the ordinary
+            // cooling under it, never past `laneCooldownMax`. Saved as itself,
+            // up to 6 h past the poll, the next launch would read it as a park
+            // (`persistedMetaIsPark`). The backoff is in memory only: after a
+            // relaunch its streak starts again from scratch.
+            cooldownUntil: lane.ordinaryRetryAt ?? lane.state.cooldownUntil,
             consecutiveFailures: lane.consecutiveFailures
         )
     }
@@ -2500,6 +2686,12 @@ public actor OAuthPoller: TokenPoolTesting {
 
     /// Test seam: the plan state the poller holds for `account`, if loaded.
     func planStateForTesting(_ account: String) -> AccountPlanState? { planStates[account] }
+
+    /// When the lane holding `token` may next be polled, for a test that checks
+    /// a cooldown without running a pass.
+    func cooldownUntilForTesting(token: String) -> Date? {
+        lanes.first { $0.credential.accessToken == token }?.state.cooldownUntil
+    }
 
     /// Whether any live row predates `accountId`. One indexed count per table,
     /// so the steady-state cost of re-running the fold every launch is three
