@@ -1255,11 +1255,18 @@ public final class ScanCoordinator {
     /// beside another process's writes, and each repeats harmlessly at the
     /// next launch. Bringing them under the wait is out of scope for #475.
     @discardableResult
-    public func stop() async -> Bool {
-        // First, before anything suspends: `runForever` reads it after each
-        // startup step, and every pass reads it first thing, so whatever this
-        // call can't reach yet is not started.
-        stopRequested = true
+    public nonisolated func stop() async -> Bool {
+        // First, before waiting for this actor: `runForever` reads it after
+        // each startup step, every pass reads it first thing, so whatever
+        // this call can't reach yet is not started, and the duplicate repair
+        // reads it between rows. That repair holds the actor for its whole
+        // walk (62 s on a real 1.26M-row store, #487), so a flag set only
+        // once the actor was free would reach it after it had finished.
+        stopSignal.withLock { $0 = true }
+        return await stopOnActor()
+    }
+
+    private func stopOnActor() async -> Bool {
         signedInCredential.setOnAccountChange(nil)
         loginWatcher?.stop()
         loginWatcher = nil
@@ -1307,24 +1314,37 @@ public final class ScanCoordinator {
         await watcher.requestScan()
     }
 
-    /// Ask the next cycle to run the duplicate repair again (#487).
+    /// Ask a cycle to run the duplicate repair again (#487).
     ///
     /// The archive's hourly check calls this when the store holds a dedup key
-    /// on more than one row. The cycle runs the repair if it has not run
-    /// today (`repairClock`'s local day), and drops the request otherwise: the
-    /// check asks again within the hour, and tomorrow's ask runs it.
+    /// on more than one row. A cycle runs the repair if it has not run today
+    /// (`repairClock`'s local day), and drops the request otherwise: the
+    /// check asks again within the hour, and tomorrow's ask runs it. Not
+    /// before `duplicateRepairWarmUp` after this coordinator's first cycle,
+    /// so a launch and a quick quit never meet its minute of walking. The
+    /// request stays until the cycle that settles it has saved, so a cycle
+    /// that throws or is stopped part-way leaves it for the next one; across
+    /// a relaunch the archive's first check asks again.
     public func requestDuplicateRepair() {
         duplicateRepairRequested = true
     }
-    private var duplicateRepairRequested = false
-    /// The clock the duplicate repair's once-a-day bound reads. Tests move it.
+    private(set) var duplicateRepairRequested = false
+    /// How long after the first cycle a requested re-run waits.
+    nonisolated static let duplicateRepairWarmUp: TimeInterval = 5 * 60
+    /// When this coordinator's first cycle reached the repair, by `repairClock`.
+    private var firstRepairCheckAt: Date?
+    /// The clock the duplicate repair's day and warm-up read. Tests move it.
     var repairClock: () -> Date = { Date() }
-    /// Duplicate repairs this coordinator has run, for tests.
+    /// Duplicate repairs this coordinator has run to the end, for tests.
     private(set) var duplicateRepairRuns = 0
+    /// Called each time the repair checks for a stop. Tests stop it there.
+    var duplicateRepairStopCheckHook: (() -> Void)?
 
     /// Set by `stop()`, and never cleared: a stopped coordinator stays
-    /// stopped, and `runForever` on one returns at once.
-    private var stopRequested = false
+    /// stopped, and `runForever` on one returns at once. Readable off this
+    /// actor, so `stop()` can set it while a pass holds the actor.
+    private nonisolated let stopSignal = Mutex(false)
+    nonisolated var stopRequested: Bool { stopSignal.withLock { $0 } }
 
     /// What `stop()` shuts down that `runForever` starts. Idempotent, so
     /// `stop()` and a startup that finds it was stopped can both run it.
@@ -2146,12 +2166,32 @@ public final class ScanCoordinator {
         // full walks, and the check asks every hour while a duplicate lasts.
         let repairStamp = StoreDuplicates.RepairStamp(
             stored: try fetchMeta(ClaudeCodeMetaKey.duplicateRepairVersion))
-        let repairDay = TokenSample.formatDate(repairClock())
+        let repairNow = repairClock()
+        let repairDay = TokenSample.formatDate(repairNow)
+        let launchedAt = firstRepairCheckAt ?? repairNow
+        firstRepairCheckAt = launchedAt
         let rerunAsked = duplicateRepairRequested
-        duplicateRepairRequested = false
+        let ranToday = repairStamp.day == repairDay
+        let warmedUp = repairNow.timeIntervalSince(launchedAt) >= Self.duplicateRepairWarmUp
         let versionDue = repairStamp.version != Self.currentDuplicateRepairVersion
-        if versionDue || (rerunAsked && repairStamp.day != repairDay) {
-            let removed = try activePersister.repairDuplicateSamples()
+        // Cleared after the terminal save: a request is settled once a run
+        // and its stamp are committed, or when today's run already is.
+        var settlesRepairRequest = rerunAsked && ranToday
+        if versionDue || (rerunAsked && !ranToday && warmedUp) {
+            let removed: Int
+            do {
+                // Between rows, a stop or a cancelled loop ends it: nothing is
+                // deleted before both walks finish, the day goes unstamped,
+                // and the request stays.
+                removed = try activePersister.repairDuplicateSamples(stopIf: {
+                    duplicateRepairStopCheckHook?()
+                    return stopRequested || Task.isCancelled
+                })
+            } catch is SamplePersister.RepairStopped {
+                log("integrity: duplicate repair stopped part-way for a quit; it runs again when next asked")
+                throw ScanStopped()
+            }
+            settlesRepairRequest = rerunAsked
             // Two walks' worth of key sets, just freed.
             MemoryHygiene.relieve()
             duplicateRepairRuns += 1
@@ -2645,6 +2685,8 @@ public final class ScanCoordinator {
         // Only now: the rebuilt rollups are committed, so the marks are spent.
         // A throw anywhere above leaves them for the next cycle.
         activePersister.clearDirtyPairs()
+        // And the duplicate repair's request, now that its stamp is saved (#487).
+        if settlesRepairRequest { duplicateRepairRequested = false }
         // After the save, so the index describes rows the store has (#395).
         // It used to be written before the rollups, from rows still pending,
         // and a quit while those rollups ran (minutes, on a loaded Mac) left

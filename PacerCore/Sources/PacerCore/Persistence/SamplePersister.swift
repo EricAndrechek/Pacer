@@ -1101,21 +1101,35 @@ public final class SamplePersister {
     /// meta version, and again at most once a day while the archive's hourly
     /// check finds a duplicate (#487), so on a healthy store the two walks
     /// cost nothing ongoing.
+    ///
+    /// `stopIf` is asked every few hundred rows of both walks, and a yes
+    /// throws `RepairStopped` with nothing deleted: the walks take about a
+    /// minute on a real 1.26M-row store, all of it on the scan actor, which
+    /// a quit would otherwise wait out.
     @discardableResult
-    public func repairDuplicateSamples() throws -> Int {
+    public func repairDuplicateSamples(stopIf shouldStop: () -> Bool = { false }) throws -> Int {
         // Pass 1: which keys appear more than once. Two Sets rather than a
         // dictionary of rows — the table doesn't fit in memory twice.
         var seen: Set<String> = []
         var duplicated: Set<String> = []
         var keyOnly = FetchDescriptor<TokenSample>()
         keyOnly.propertiesToFetch = [\.dedupKey]
+        // Every 256 rows, the first included: a few milliseconds of walking.
+        var walked = 0
+        func checkStop() throws {
+            defer { walked += 1 }
+            if walked & 255 == 0, shouldStop() { throw RepairStopped() }
+        }
         // Read-only, so paged through throwaway contexts (#337); the turns
         // this cycle hasn't saved yet are in the context, not the store.
         func note(_ sample: TokenSample) {
             guard let key = sample.dedupKey, !key.isEmpty else { return }
             if !seen.insert(key).inserted { duplicated.insert(key) }
         }
-        try ModelWalk.forEach(keyOnly, in: context.container, pageSize: walkPageSize, note)
+        try ModelWalk.forEach(keyOnly, in: context.container, pageSize: walkPageSize) { sample in
+            try checkStop()
+            note(sample)
+        }
         for case let sample as TokenSample in context.insertedModelsArray { note(sample) }
         guard !duplicated.isEmpty else { return 0 }
 
@@ -1132,6 +1146,7 @@ public final class SamplePersister {
         // gathered, though pass 1 counts it.
         var ids: [String: [PersistentIdentifier]] = [:]
         try ModelWalk.forEach(keyOnly, in: context.container, pageSize: walkPageSize) { sample in
+            try checkStop()
             guard let key = sample.dedupKey, duplicated.contains(key) else { return }
             ids[key, default: []].append(sample.persistentModelID)
         }
@@ -1162,6 +1177,9 @@ public final class SamplePersister {
         }
         return removed
     }
+
+    /// `repairDuplicateSamples` was told to stop part-way.
+    public struct RepairStopped: Error {}
 
     /// Fold one sample's four rollup buckets into the dirty+polluted sets.
     /// Shared so the repair can't mark a different set than the walk does.

@@ -651,6 +651,8 @@ struct RawArchiveReconcileTests {
                                  probeStatsCache: false, desktopSessions: nil),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]),
             homeDirectory: root.appendingPathComponent("home", isDirectory: true))
+        var now = Date()
+        scan.repairClock = { now }
         _ = try await scan.runOnce()
         let context = ModelContext(container)
         #expect(try context.fetch(FetchDescriptor<HourlyAggregate>()).reduce(0) { $0 + $1.sampleCount } == 3)
@@ -677,8 +679,10 @@ struct RawArchiveReconcileTests {
             #expect((after[key] ?? 0) - (before[key] ?? 0) == delta, "\(key)")
         }
 
-        // The scan's next cycle runs the repair: the later copy goes, the
-        // rollups follow, and the next check has nothing left to count.
+        // The scan's next cycle past its warm-up runs the repair: the later
+        // copy goes, the rollups follow, and the next check has nothing left
+        // to count.
+        now = now.addingTimeInterval(ScanCoordinator.duplicateRepairWarmUp)
         _ = try await scan.runOnce()
         #expect(scan.duplicateRepairRuns == 1)
         let rows = try ModelContext(container).fetch(FetchDescriptor<TokenSample>())

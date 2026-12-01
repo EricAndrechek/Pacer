@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 @testable import PacerCore
 
@@ -248,10 +249,13 @@ struct StoreDuplicateRepairTests {
         #expect(try Self.rows(container, "m1:r1") == 2)
         #expect(try Self.rollupsMatchSamples(container))
 
-        // Asked (the archive's check found it): repaired, rollups rebuilt.
+        // Asked (the archive's check found it) once the warm-up is over:
+        // repaired, rollups rebuilt.
+        now = now.addingTimeInterval(Self.pastWarmUp)
         scan.requestDuplicateRepair()
         _ = try await scan.runOnce()
         #expect(scan.duplicateRepairRuns == 1)
+        #expect(!scan.duplicateRepairRequested)
         #expect(try Self.rows(container, "m1:r1") == 1)
         #expect(try Self.rollupsMatchSamples(container))
         #expect(try Self.stamp(container) == "\(ScanCoordinator.currentDuplicateRepairVersion)|\(today)")
@@ -268,11 +272,15 @@ struct StoreDuplicateRepairTests {
         #expect(scan.duplicateRepairRuns == 1)
         #expect(try Self.rows(container, "m2:r2") == 2)
 
-        // A relaunch the same day: the bound is in the store, not the process.
+        // A relaunch the same day, past its warm-up: the bound is in the
+        // store, not the process.
         let relaunched = Self.coordinator(container, root: root) { now }
+        _ = try await relaunched.runOnce()
+        now = now.addingTimeInterval(Self.pastWarmUp)
         relaunched.requestDuplicateRepair()
         _ = try await relaunched.runOnce()
         #expect(relaunched.duplicateRepairRuns == 0)
+        #expect(!relaunched.duplicateRepairRequested, "dropped: today's run is saved")
         #expect(try Self.rows(container, "m2:r2") == 2)
 
         // A cycle the next day without a finding leaves it; the next day's
@@ -284,6 +292,143 @@ struct StoreDuplicateRepairTests {
         _ = try await relaunched.runOnce()
         #expect(relaunched.duplicateRepairRuns == 1)
         #expect(try Self.rows(container, "m2:r2") == 1)
+        #expect(try Self.stamp(container)
+                == "\(ScanCoordinator.currentDuplicateRepairVersion)|\(TokenSample.formatDate(now))")
+    }
+
+    /// Longer than the warm-up, well inside one day from noon.
+    static let pastWarmUp = ScanCoordinator.duplicateRepairWarmUp + 60
+
+    /// A store whose one repair ran before #487, holding `m1:r1` twice,
+    /// beside `others` single turns.
+    @ScanActor
+    static func duplicatedStore(others: Int = 0) throws -> ModelContainer {
+        let container = try PacerStore.makeInMemoryContainer()
+        let context = ModelContext(container)
+        for i in 0..<others {
+            context.insert(sample("solo\(i)", at: dayA, input: 1, output: 1))
+        }
+        context.insert(ClaudeCodeMeta(key: ClaudeCodeMetaKey.duplicateRepairVersion,
+                                      value: ScanCoordinator.currentDuplicateRepairVersion))
+        context.insert(sample("m1:r1", at: dayA, input: 10, output: 20))
+        context.insert(sample("m1:r1", at: dayA.addingTimeInterval(1), input: 11, output: 20))
+        try context.save()
+        return container
+    }
+
+    @ScanActor
+    @Test("a request waits out the warm-up after launch")
+    func requestWaitsForWarmUp() async throws {
+        let root = try Self.emptyRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try Self.duplicatedStore()
+        var now = Self.dayB
+        let scan = Self.coordinator(container, root: root) { now }
+        // Asked before the first cycle, as a launch's first archive check
+        // can: the first cycle leaves it, and so does one just short of the
+        // warm-up, with the request kept.
+        scan.requestDuplicateRepair()
+        _ = try await scan.runOnce()
+        now = now.addingTimeInterval(ScanCoordinator.duplicateRepairWarmUp - 1)
+        _ = try await scan.runOnce()
+        #expect(scan.duplicateRepairRuns == 0)
+        #expect(scan.duplicateRepairRequested)
+        #expect(try Self.rows(container, "m1:r1") == 2)
+        now = now.addingTimeInterval(1)
+        _ = try await scan.runOnce()
+        #expect(scan.duplicateRepairRuns == 1)
+        #expect(!scan.duplicateRepairRequested)
+        #expect(try Self.rows(container, "m1:r1") == 1)
+    }
+
+    /// Spins until `stop()` has been asked for, or a few seconds pass.
+    nonisolated static func waitForStop(_ scan: ScanCoordinator) {
+        let deadline = Date().addingTimeInterval(5)
+        while !scan.stopRequested, Date() < deadline { usleep(1_000) }
+    }
+
+    @ScanActor
+    @Test("a quit stops the repair part-way: stop returns, nothing is deleted or stamped, the request stays")
+    func stopMidRepair() async throws {
+        let root = try Self.emptyRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Enough rows for several of the repair's checks (one per 256).
+        let container = try Self.duplicatedStore(others: 600)
+        var now = Self.dayB
+        let scan = Self.coordinator(container, root: root) { now }
+        _ = try await scan.runOnce()
+        now = now.addingTimeInterval(Self.pastWarmUp)
+
+        // The quit arrives while the repair holds the actor: `stop()` is
+        // called from elsewhere, and the repair's next check sees it.
+        let checks = Mutex(0)
+        let stopping = Mutex<Task<(Bool, Duration), Never>?>(nil)
+        scan.duplicateRepairStopCheckHook = {
+            guard checks.withLock({ $0 += 1; return $0 }) == 2 else { return }
+            stopping.withLock {
+                $0 = Task.detached {
+                    let clock = ContinuousClock()
+                    let started = clock.now
+                    let drained = await scan.stop()
+                    return (drained, clock.now - started)
+                }
+            }
+            Self.waitForStop(scan)
+        }
+        scan.requestDuplicateRepair()
+        await #expect(throws: ScanCoordinator.ScanStopped.self) { try await scan.runOnce() }
+        let (drained, took) = await try #require(stopping.withLock { $0 }).value
+        #expect(drained)
+        #expect(took < .seconds(5))
+        #expect(checks.withLock { $0 } == 2, "stopped at the check after the quit, no further")
+        #expect(scan.duplicateRepairRuns == 0)
+        #expect(scan.duplicateRepairRequested)
+        #expect(try Self.rows(container, "m1:r1") == 2)
+        #expect(try Self.stamp(container) == ScanCoordinator.currentDuplicateRepairVersion)
+
+        // The next launch: its archive check asks again, and once warmed up
+        // the repair runs, the day unstamped.
+        let relaunched = Self.coordinator(container, root: root) { now }
+        relaunched.requestDuplicateRepair()
+        _ = try await relaunched.runOnce()
+        now = now.addingTimeInterval(Self.pastWarmUp)
+        _ = try await relaunched.runOnce()
+        #expect(relaunched.duplicateRepairRuns == 1)
+        #expect(try Self.rows(container, "m1:r1") == 1)
+        #expect(try Self.stamp(container)
+                == "\(ScanCoordinator.currentDuplicateRepairVersion)|\(TokenSample.formatDate(now))")
+    }
+
+    struct AfterRepair: Error {}
+
+    @ScanActor
+    @Test("a cycle that throws after the repair leaves the request until a save settles it")
+    func throwAfterRepairKeepsRequest() async throws {
+        let root = try Self.emptyRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try Self.duplicatedStore()
+        var now = Self.dayB
+        let scan = Self.coordinator(container, root: root) { now }
+        _ = try await scan.runOnce()
+        now = now.addingTimeInterval(Self.pastWarmUp)
+
+        // After the repair, before the cycle's terminal save.
+        scan.beforeRecomputeHook = { throw AfterRepair() }
+        scan.requestDuplicateRepair()
+        await #expect(throws: AfterRepair.self) { try await scan.runOnce() }
+        #expect(scan.duplicateRepairRuns == 1)
+        #expect(scan.duplicateRepairRequested)
+        #expect(try Self.stamp(container) == ScanCoordinator.currentDuplicateRepairVersion,
+                "nothing saved")
+
+        // The next cycle commits what the last left in its context, the day
+        // with it, and only then lets the request go; the repair is not run
+        // twice.
+        scan.beforeRecomputeHook = nil
+        _ = try await scan.runOnce()
+        #expect(scan.duplicateRepairRuns == 1)
+        #expect(!scan.duplicateRepairRequested)
+        #expect(try Self.rows(container, "m1:r1") == 1)
         #expect(try Self.stamp(container)
                 == "\(ScanCoordinator.currentDuplicateRepairVersion)|\(TokenSample.formatDate(now))")
     }

@@ -339,11 +339,19 @@ cannot remove a store row. Nothing re-ran the repair that could.
   `ok|…|store-duplicates=N`, the counter `data.archive_integrity.store_duplicates`,
   and no full reconcile. Whatever is left is still a mismatch, which names
   `store-duplicates N` and still widens the next reconcile.
-- **The check asks for the repair.** The scan runs it again on its next
-  cycle, at most once a local day. The day is kept beside the repair's
+- **The check asks for the repair.** The scan runs it again at most once a
+  local day, and not within five minutes of launch, so a launch and a quick
+  quit never meet its minute of walking. The day is kept beside the repair's
   version in `duplicate_repair_version` (`1|2026-12-01`), so a relaunch keeps
   the bound. A request on a day it already ran is dropped; the next day's
-  check asks again.
+  check asks again. The request is let go only once the cycle that settles
+  it has saved, so a cycle that throws keeps it.
+- **A quit stops it.** The repair walks the whole store on the scan actor
+  (62 s on a real copy), past `stop()`'s 20 s bound, and `stop()` could not
+  even start until it ended. `stop()` now raises its flag before waiting for
+  the actor, and the repair reads it every 256 rows: it stops with nothing
+  deleted and the day unstamped, and the next launch's archive check asks
+  again.
 - **The kept copy.** `repairDuplicateSamples` keeps the copy
   `ParsedUsageEntry.isKept` picks (rule 7), as far as a row can show it: no
   row stores the completeness flag or the file path, so most output stands
