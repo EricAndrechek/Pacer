@@ -1268,9 +1268,12 @@ import Testing
         #expect(!after.steps.contains(.polled(.forbiddenParked)))
         // A new streak: its first two 403s on each lane try no park.
         let refusedAfter = after.times("tokB").count + after.times("tokC").count
-        #expect(t.counts["oauth.lane_park_declined.no_sibling"] - declinedBefore
-                == max(0, after.times("tokB").count - 2) + max(0, after.times("tokC").count - 2),
-                "\(refusedAfter) refused polls after the relaunch")
+        // Named parts: the Swift 6.0 compiler on the macos-15 runner can't
+        // type-check this as one #expect expression in reasonable time.
+        let declinedNow: Int = t.counts["oauth.lane_park_declined.no_sibling"] - declinedBefore
+        let attemptsB: Int = max(0, after.times("tokB").count - 2)
+        let attemptsC: Int = max(0, after.times("tokC").count - 2)
+        #expect(declinedNow == attemptsB + attemptsC, "\(refusedAfter) refused polls after the relaunch")
     }
 
     /// Two distinct orgs are BOTH tracked — neither dropped — and both write
