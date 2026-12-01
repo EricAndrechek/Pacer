@@ -141,6 +141,44 @@ struct AccountListTests {
         #expect(list.loadedGeneration == 5)
     }
 
+    /// The pace card's key (#428): every write moves it while any display is
+    /// awake; while every display sleeps it holds, and so does the read; on
+    /// wake it moves once and the list reads once, however many writes came.
+    @Test("the dashboard's copy holds while every display sleeps and moves once on wake")
+    func dashboardGenerationFollowsTheGate() async throws {
+        let center = NotificationCenter()
+        var allAsleep = false
+        let gate = ViewRefreshGate(center: center, allDisplaysAsleep: { allAsleep }, log: { _ in })
+        let container = try makeContainer()
+        try insert(container, [account("org-a", active: true)])
+        let list = AccountList(center: center, gate: gate)
+        list.start(container: container)
+        await list.settled()
+        gate.displaysReported(asleep: false)
+
+        AccountWriteSignal.post(center: center)
+        #expect(list.dashboardGeneration == 1)
+        await list.settled()
+        #expect(list.loadedGeneration == 1)
+
+        allAsleep = true
+        gate.displaysReported(asleep: true)
+        try write(container, "org-a") { $0.displayName = "Work" }
+        for _ in 0..<4 { AccountWriteSignal.post(center: center) }
+        await list.settled()
+        #expect(list.generation == 5)
+        #expect(list.dashboardGeneration == 1)
+        #expect(list.loadedGeneration == 1, "nothing read while asleep")
+        #expect(list.entry(id: "org-a")?.label == "Claude account (max)")
+
+        allAsleep = false
+        gate.displaysReported(asleep: false)
+        #expect(list.dashboardGeneration == 2)
+        await list.settled()
+        #expect(list.loadedGeneration == 5)
+        #expect(list.entry(id: "org-a")?.label == "Work")
+    }
+
     @Test("a signalled write is read: a rename reaches the menu, a poll the title")
     func aSignalReadsAgain() async throws {
         let center = NotificationCenter()

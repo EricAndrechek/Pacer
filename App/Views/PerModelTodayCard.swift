@@ -22,14 +22,17 @@ struct PerModelTodayCard: View {
     let scopeAccountId: String?
     /// Models with no price yet: their rows' costs carry the mark.
     @State private var pricePending = PricePending.shared
+    /// The rows bake each model's colour in, so a palette refresh (a model
+    /// newer than the bundled catalog, read after launch) rebuilds them.
+    @State private var palette = PacerModelPaletteSignal.shared
 
     /// Today's rows, costliest first, read off the main actor on the gated
     /// write signal, the scope and the day, not through `@Query` (#428;
     /// `DashboardRollupKey`).
     @Environment(\.modelContext) private var modelContext
     @State private var todayRows: [DailyRow] = []
-    /// The key `todayRows` was read for; nil until the first read.
-    @State private var loaded: DashboardRollupKey?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
     /// The table's rows, built from `todayRows` when they or the price marks
     /// change. A handful of models, so on the main actor.
     @State private var rows: [PacerUsageRow<PacerUsageNoExtra>] = []
@@ -44,8 +47,9 @@ struct PerModelTodayCard: View {
         self.scopeAccountId = scopeAccountId
     }
 
-    private nonisolated static func read(_ context: ModelContext, _ key: DashboardRollupKey) -> [DailyRow] {
-        RollupRows.daily(in: context, account: key.account, from: key.day, through: key.day)
+    /// Nil when the read failed.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> [DailyRow]? {
+        RollupRows.daily(in: context, account: key.account, from: key.day, through: key.day)?
             // Ties by model, so two reads of the same rows compare equal.
             .sorted { ($0.totalCostUSD, $1.model) > ($1.totalCostUSD, $0.model) }
     }
@@ -63,9 +67,9 @@ struct PerModelTodayCard: View {
         }
     }
 
-    private func apply(_ next: [DailyRow], for key: DashboardRollupKey) {
-        loaded = key
-        // A read that moved nothing drawn redraws nothing.
+    private func apply(_ next: [DailyRow]) {
+        // A read that moved nothing drawn redraws nothing. The colours have
+        // their own trigger below.
         guard next != todayRows else { return }
         todayRows = next
         refreshRows()
@@ -97,20 +101,27 @@ struct PerModelTodayCard: View {
         }
         // The first frame draws the table, as the `@Query` did.
         .onAppear {
-            guard loaded == nil else { return }
-            apply(key.loadNow(modelContext.container, Self.read), for: key)
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            // A failed read keeps what is shown (nothing yet), and the task
+            // below tries again.
+            guard let next = key.loadNow(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
-        // Every input is in the key: the scope (#141), the day and the gated
-        // write signal.
+        // Every input is in the key: the scope, the day and the gated write
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
         .task(id: key) {
-            guard key != loaded else { return }
-            let next = await key.load(modelContext.container, Self.read)
-            guard !Task.isCancelled else { return }
-            apply(next, for: key)
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
         // A price arriving changes no row's numbers until the next scan, but
         // the mark must go when it does (and come when a model turns up
         // without one).
         .onChange(of: pricePending.models) { _, _ in refreshRows() }
+        .onChange(of: palette.generation) { _, _ in refreshRows() }
     }
 }

@@ -26,8 +26,8 @@ struct MonthOutlookCard: View {
     /// the scope and the day, not through `@Query` (#428;
     /// `DashboardRollupKey`).
     @Environment(\.modelContext) private var modelContext
-    /// The key `cached` was read for; nil until the first read.
-    @State private var loaded: DashboardRollupKey?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
 
     @Environment(\.usageEngines) private var engines
 
@@ -57,14 +57,17 @@ struct MonthOutlookCard: View {
 
     /// From the 1st of the month, on the `(date)` index: ≤ 31 days × N
     /// models.
-    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> MonthTotals {
+    /// Nil when the read failed.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> MonthTotals? {
         let now = Date()
         let cal = Calendar.current
         let today = TokenSample.formatDate(now)
         let monthStart = TokenSample.formatDate(cal.dateInterval(of: .month, for: now)?.start ?? now)
         var month = MonthTotals()
         var monthDays = Set<String>()
-        for row in RollupRows.daily(in: context, account: key.account, from: monthStart, through: today) {
+        guard let rows = RollupRows.daily(in: context, account: key.account, from: monthStart, through: today)
+        else { return nil }
+        for row in rows {
             month.breakdown += row.costBreakdown
             monthDays.insert(row.date)
         }
@@ -74,8 +77,7 @@ struct MonthOutlookCard: View {
         return month
     }
 
-    private func apply(_ read: MonthTotals, for key: DashboardRollupKey) {
-        loaded = key
+    private func apply(_ read: MonthTotals) {
         var month = read
         // Named here: the formatter is the main actor's.
         month.name = Self.monthName.string(from: Date())
@@ -106,20 +108,26 @@ struct MonthOutlookCard: View {
         PacerMonthSummary(monthModel(month, projection: projection))
             // The first frame draws the month, as the `@Query` did.
             .onAppear {
-                guard loaded == nil else { return }
-                apply(key.loadNow(modelContext.container, Self.derive), for: key)
+                guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+                // A failed read keeps what is shown (nothing yet), and the task
+                // below tries again.
+                guard let next = key.loadNow(modelContext.container, Self.derive),
+                      reads.land(ticket) else { return }
+                apply(next)
             }
-            // Every input is in the key: the scope (#141), the day and the
-            // gated write signal.
+            // Every input is in the key: the scope, the day and the gated write
+            // signal. A read is dropped only when a newer one landed or the scope
+            // or day moved on, never because a newer write arrived (a burst of
+            // scans faster than a read would otherwise keep the card where it was).
             .task(id: key) {
-                guard key != loaded else { return }
-                let next = await key.load(modelContext.container, Self.derive)
-                guard !Task.isCancelled else { return }
-                apply(next, for: key)
+                guard let ticket = reads.begin(key) else { return }
+                guard let next = await key.load(modelContext.container, Self.derive),
+                      reads.land(ticket) else { return }
+                apply(next)
             }
-            // Keyed on the scope for the same reason: the month-end projection
-            // is that account's engine's, and kept the old one's until a
-            // refit. And on the day: a new month is a new question.
+            // Keyed on the scope too: the month-end projection is that
+            // account's engine's, and kept the old one's until a refit. And on
+            // the day: a new month is a new question.
             .task(id: ProjectionKey(account: scope.accountId, day: day)) {
                 self.projection = nil
                 await refreshProjection()

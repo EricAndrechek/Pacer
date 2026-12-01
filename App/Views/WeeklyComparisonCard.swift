@@ -25,8 +25,8 @@ struct WeeklyComparisonCard: View {
     @Environment(\.modelContext) private var modelContext
     @State private var cachedThisWeek = WeekTotals()
     @State private var cachedLastWeek = WeekTotals()
-    /// The key the totals were read for; nil until the first read.
-    @State private var loaded: DashboardRollupKey?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
 
     init(scopeAccountId: String? = nil) {
         self.scopeAccountId = scopeAccountId
@@ -57,10 +57,10 @@ struct WeeklyComparisonCard: View {
 
     /// Both weeks from the 14-day window (≤70 rows, on the `(date)` index).
     /// Anchored on the date string format (`YYYY-MM-DD`), which sorts and
-    /// compares lexicographically.
+    /// compares lexicographically. Nil when the read failed.
     private nonisolated static func derive(
         _ context: ModelContext, _ key: DashboardRollupKey
-    ) -> (this: WeekTotals, last: WeekTotals) {
+    ) -> (this: WeekTotals, last: WeekTotals)? {
         let now = Date()
         let todayStr = TokenSample.formatDate(now)
         let weekAgoStr = DashboardRollupKey.date(daysBack: 6, from: now)
@@ -68,7 +68,10 @@ struct WeeklyComparisonCard: View {
 
         var this = WeekTotals()
         var last = WeekTotals()
-        for row in RollupRows.daily(in: context, account: key.account, from: twoWeeksAgoStr) {
+        guard let rows = RollupRows.daily(in: context, account: key.account, from: twoWeeksAgoStr) else {
+            return nil
+        }
+        for row in rows {
             let bucket: WeekTotalsKeyPath
             if row.date >= weekAgoStr && row.date <= todayStr {
                 bucket = .thisWeek
@@ -91,8 +94,7 @@ struct WeeklyComparisonCard: View {
         return (this, last)
     }
 
-    private func apply(_ weeks: (this: WeekTotals, last: WeekTotals), for key: DashboardRollupKey) {
-        loaded = key
+    private func apply(_ weeks: (this: WeekTotals, last: WeekTotals)) {
         // A read that moved nothing drawn redraws nothing.
         if weeks.this != cachedThisWeek { cachedThisWeek = weeks.this }
         if weeks.last != cachedLastWeek { cachedLastWeek = weeks.last }
@@ -115,16 +117,22 @@ struct WeeklyComparisonCard: View {
         }
         // The first frame draws the weeks, as the `@Query` did.
         .onAppear {
-            guard loaded == nil else { return }
-            apply(key.loadNow(modelContext.container, Self.derive), for: key)
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            // A failed read keeps what is shown (nothing yet), and the task
+            // below tries again.
+            guard let next = key.loadNow(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
-        // Every input is in the key: the scope (#141), the day and the gated
-        // write signal.
+        // Every input is in the key: the scope, the day and the gated write
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
         .task(id: key) {
-            guard key != loaded else { return }
-            let next = await key.load(modelContext.container, Self.derive)
-            guard !Task.isCancelled else { return }
-            apply(next, for: key)
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
     }
 

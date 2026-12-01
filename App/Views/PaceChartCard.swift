@@ -127,12 +127,15 @@ struct PaceChartCard: View {
     /// latest readings) on every poll, and a `@Query<Account>` re-fetched on
     /// the main thread and re-ran this whole card for each one, while every
     /// display slept too: about 680 invalidations of the card per poll, and
-    /// polls land about every 45 s. Now the rows are read off the main actor
-    /// when `AccountList.dashboardGeneration` moves (any account write, held
-    /// while every display sleeps and delivered once on wake), and assigned
-    /// only when something this card shows changed, which a poll never does.
-    /// Read from this card's own container, not `AccountList`'s, because a
-    /// render draws it against fixtures of its own.
+    /// polls land about every 45 s. Now `AccountsReader`, a child that draws
+    /// nothing, reads the rows off the main actor when
+    /// `AccountList.dashboardGeneration` moves (any account write, held while
+    /// every display sleeps and delivered once on wake). Only that child's
+    /// `body` reads the generation, so a poll re-runs it and not this card,
+    /// and what it read is assigned here only when something this card shows
+    /// changed, which a poll never does. Read from this card's own container,
+    /// not `AccountList`'s, because a render draws it against fixtures of its
+    /// own.
     @State private var accountsRead: [AccountHeading]?
     /// The first frame's accounts, read while the body runs, as the `@Query`
     /// was: drawing the first frame without them would change `scopeKey` a
@@ -146,20 +149,18 @@ struct PaceChartCard: View {
     private var accounts: [AccountHeading] {
         if let accountsRead { return accountsRead }
         if let value = firstAccounts.value { return value }
-        let value = AccountHeading.all(in: ModelContext(modelContext.container))
+        let value = AccountHeading.all(in: ModelContext(modelContext.container)) ?? []
         firstAccounts.value = value
         return value
     }
 
-    /// Re-read the accounts off the main actor; assign only a change.
-    private func reloadAccounts() async {
-        let container = modelContext.container
-        let read = await RenderReadiness.task("pace-chart", priority: .userInitiated) {
-            AccountHeading.all(in: ModelContext(container))
-        }.value
-        guard !Task.isCancelled, read != accounts else { return }
+    /// What `AccountsReader` read: kept only when it differs from what is
+    /// shown, so an unchanged read redraws nothing.
+    private func accountsDidRead(_ read: [AccountHeading]) {
+        guard read != accounts else { return }
         accountsRead = read
     }
+
     /// Turn counts and date spans per account — the other half of what the
     /// separate Accounts card used to show, now folded into this card's
     /// per-account header.
@@ -1331,8 +1332,9 @@ struct PaceChartCard: View {
         // worth collapsing is the notification path below.
         .task(id: windowKey) { await runProjectionRefresh() }
         // Any account write, gated (#428): a rename, a plan, the signed-in
-        // login, a new account. Also once on appear, which costs a few rows.
-        .task(id: AccountList.shared.dashboardGeneration) { await reloadAccounts() }
+        // login, a new account. In a child, so a write re-runs its body and
+        // not this one; also once on appear, which costs a few rows.
+        .background { AccountsReader(onRead: accountsDidRead) }
         .onReceive(ViewRefreshGate.shared.engineRecomputes) { _ in
             scheduleProjectionRefresh()
         }
@@ -2024,5 +2026,36 @@ private struct PaceColumn: View {
                 .font(.system(size: 26, weight: .semibold, design: .rounded))
                 .foregroundStyle(.tertiary)
         }
+    }
+}
+
+/// Reads the pace card's accounts off the main actor whenever
+/// `AccountList.dashboardGeneration` moves, and hands them up (#428).
+///
+/// A view of its own, drawing nothing, because reading the generation in a
+/// `body` makes that body depend on it: in the card's, every poll (each one
+/// rewrites its account's row) re-ran the whole card. Here it re-runs this. Newest read wins (`DashboardReadLedger`); a read is never
+/// dropped just because a newer write arrived while it ran.
+private struct AccountsReader: View {
+    let onRead: ([AccountHeading]) -> Void
+
+    @Environment(\.modelContext) private var modelContext
+    /// Never read in `body`.
+    @State private var reads = DashboardReadLedger<UInt64>()
+
+    var body: some View {
+        let generation = AccountList.shared.dashboardGeneration
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: generation) {
+                guard let ticket = reads.begin(generation) else { return }
+                let container = modelContext.container
+                // Nil: the fetch failed, so keep the accounts on screen.
+                guard let read = await RenderReadiness.task("pace-chart", priority: .userInitiated, operation: {
+                    AccountHeading.all(in: ModelContext(container))
+                }).value, reads.land(ticket, sameView: { _, _ in true }) else { return }
+                onRead(read)
+            }
     }
 }

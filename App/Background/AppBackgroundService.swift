@@ -57,9 +57,10 @@ final class AppBackgroundService {
     let engine: UsageIntelligenceEngine
     /// Observer for `.pacerScanCycleDidComplete` that drives `engine.recompute`.
     private var engineRecomputeObserver: NSObjectProtocol?
-    /// The latest model-palette read, off the main thread; the next one waits
-    /// for it (`refreshModelPalette`).
-    private var paletteRefresh: Task<Void, Never>?
+    /// A model-palette read is running off the main thread, and another is
+    /// wanted after it (`refreshModelPalette`).
+    private var paletteReadRunning = false
+    private var paletteReadPending = false
     /// Coalesce engine recomputes — the JSONL scan path posts `samplesChanged`
     /// many times a minute, and refitting is cheap but not free, so we refit at
     /// most this often. The next scan after the interval picks up everything
@@ -753,19 +754,37 @@ final class AppBackgroundService {
     /// not narrow the columns (AGENTS.md). The palette is a locked global, so
     /// nothing about it needs the main actor.
     ///
-    /// Each refresh waits for the one before it, so an older read can never
-    /// land after a newer one and drop a model the newer one saw.
+    /// One read at a time, and at most one more after it however many scans
+    /// asked meanwhile: a burst of scan cycles would otherwise queue a
+    /// whole-table read each. One read at a time also keeps an older read
+    /// from landing after a newer one and dropping a model it saw.
+    /// `pacerRefreshModelPalette` tells the views that baked colours when one
+    /// changed (`PacerModelPaletteSignal`).
     private func refreshModelPalette() {
+        guard !paletteReadRunning else {
+            paletteReadPending = true
+            return
+        }
+        paletteReadRunning = true
         let container = self.container
-        let previous = paletteRefresh
-        paletteRefresh = Task.detached(priority: .utility) {
-            await previous?.value
+        Task { @MainActor [weak self] in
+            repeat {
+                self?.paletteReadPending = false
+                await Self.readModelPalette(from: container)
+            } while self?.paletteReadPending == true
+            self?.paletteReadRunning = false
+        }
+    }
+
+    /// The palette read itself, on a context of its own off the main actor.
+    private nonisolated static func readModelPalette(from container: ModelContainer) async {
+        await Task.detached(priority: .utility) {
             let context = ModelContext(container)
             var desc = FetchDescriptor<DailyAggregate>()
             desc.propertiesToFetch = [\.model]
             guard let rows = try? context.fetch(desc) else { return }
             pacerRefreshModelPalette(observed: Array(Set(rows.map(\.model))))
-        }
+        }.value
     }
 
     /// Throttled engine refit. Posts `.pacerEngineDidRecompute` after a real

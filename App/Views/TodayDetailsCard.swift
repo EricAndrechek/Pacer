@@ -20,19 +20,20 @@ struct TodayDetailsCard: View {
     /// every pass before; it reads this now.
     @Environment(\.modelContext) private var modelContext
     @State private var totals = Totals(rows: [])
-    /// The key `totals` was read for; nil until the first read.
-    @State private var loaded: DashboardRollupKey?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
 
     init(scopeAccountId: String? = nil) {
         self.scopeAccountId = scopeAccountId
     }
 
-    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> Totals {
-        Totals(rows: RollupRows.daily(in: context, account: key.account, from: key.day, through: key.day))
+    /// Nil when the read failed.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> Totals? {
+        RollupRows.daily(in: context, account: key.account, from: key.day, through: key.day)
+            .map { Totals(rows: $0) }
     }
 
-    private func apply(_ next: Totals, for key: DashboardRollupKey) {
-        loaded = key
+    private func apply(_ next: Totals) {
         // A read that moved nothing drawn redraws nothing.
         if next != totals { totals = next }
     }
@@ -66,16 +67,22 @@ struct TodayDetailsCard: View {
         }
         // The first frame draws the day, as the `@Query` did.
         .onAppear {
-            guard loaded == nil else { return }
-            apply(key.loadNow(modelContext.container, Self.derive), for: key)
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            // A failed read keeps what is shown (nothing yet), and the task
+            // below tries again.
+            guard let next = key.loadNow(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
         // Every input is in the key: the scope, the day and the gated write
-        // signal.
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
         .task(id: key) {
-            guard key != loaded else { return }
-            let next = await key.load(modelContext.container, Self.derive)
-            guard !Task.isCancelled else { return }
-            apply(next, for: key)
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
     }
 }

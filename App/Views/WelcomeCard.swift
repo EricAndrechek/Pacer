@@ -82,8 +82,10 @@ final class FirstDataProbe {
                     RollupRows.hasAnyData(in: ModelContext(container))
                 }.value
                 guard let self else { return }
-                if self.hasAnyData != found { self.hasAnyData = found }
-                if found { return }
+                // Nil: the read failed; keep the answer and ask again after
+                // the next write.
+                if let found, self.hasAnyData != found { self.hasAnyData = found }
+                if found == true { return }
                 // A write that landed during the read: read again rather than
                 // wait for the next one, which may be a while.
                 if Self.writes != before { continue }

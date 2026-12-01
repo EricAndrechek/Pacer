@@ -73,14 +73,15 @@ public struct AccountHeading: Sendable, Equatable, Identifiable, AccountListOrde
         switcherSlot = account.switcherSlot
     }
 
-    /// Every account in `context`'s store, in store order. Empty when the
-    /// store cannot answer (a schema without `Account`). For a view that names
-    /// the accounts of the container it is hosted in: call it off the main
-    /// actor on a context of its own, except for a first frame.
-    public static func all(in context: ModelContext) -> [AccountHeading] {
+    /// Every account in `context`'s store, in store order; empty for a schema
+    /// without `Account`. Nil when the fetch failed, so a view keeps the
+    /// accounts it shows rather than drawing none. For a view that names the
+    /// accounts of the container it is hosted in: call it off the main actor
+    /// on a context of its own, except for a first frame.
+    public static func all(in context: ModelContext) -> [AccountHeading]? {
         let names = Set(context.container.schema.entities.map(\.name))
         guard names.contains(Schema.entityName(for: Account.self)) else { return [] }
-        return ((try? context.fetch(FetchDescriptor<Account>())) ?? []).map(AccountHeading.init)
+        return (try? context.fetch(FetchDescriptor<Account>()))?.map(AccountHeading.init)
     }
 }
 
@@ -173,9 +174,15 @@ public final class AccountList {
     /// Bumped by `start` and `stop`, so a read that straddles one is dropped.
     @ObservationIgnored private var epoch: UInt64 = 0
 
+    /// The gate the dashboard's copy goes through: the app's when nil, a
+    /// test's own otherwise.
+    @ObservationIgnored private let gate: ViewRefreshGate?
+
     /// `center` is the default one in the app; a test passes its own so it can
-    /// post without reaching anything else listening.
-    init(center: NotificationCenter) {
+    /// post without reaching anything else listening, and a gate of its own to
+    /// drive the displays.
+    init(center: NotificationCenter, gate: ViewRefreshGate? = nil) {
+        self.gate = gate
         // `queue: nil`: the block runs on the posting thread. A writer on the
         // poller or the scan actor must not wait for the main thread to take
         // the note (`queue: .main` would make it), so off main it only hops.
@@ -216,7 +223,7 @@ public final class AccountList {
     /// read on `dashboardGeneration`.
     func noteWrite() {
         generation &+= 1
-        ViewRefreshGate.shared.offer(.accountList) { [weak self] _ in
+        (gate ?? ViewRefreshGate.shared).offer(.accountList) { [weak self] _ in
             self?.dashboardGeneration &+= 1
             self?.refresh()
         }

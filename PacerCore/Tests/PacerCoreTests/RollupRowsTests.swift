@@ -53,15 +53,15 @@ struct RollupRowsTests {
         try Self.seed(ModelContext(container))
         let rows = RollupRows.daily(in: ModelContext(container), account: nil,
                                     from: "2026-11-29", through: "2026-11-30")
-        #expect(rows.map(\.id) == ["2026-11-29|a", "2026-11-30|a", "2026-11-30|b"])
-        #expect(rows.map(\.totalCostUSD) == [2, 4, 3])
+        #expect(rows?.map(\.id) == ["2026-11-29|a", "2026-11-30|a", "2026-11-30|b"])
+        #expect(rows?.map(\.totalCostUSD) == [2, 4, 3])
         // No upper bound: everything from the first day on.
         let since = RollupRows.daily(in: ModelContext(container), account: nil, from: "2026-11-30")
-        #expect(since.map(\.id) == ["2026-11-30|a", "2026-11-30|b", "2026-12-01|a"])
+        #expect(since?.map(\.id) == ["2026-11-30|a", "2026-11-30|b", "2026-12-01|a"])
         // One day is a range of one.
         let today = RollupRows.daily(in: ModelContext(container), account: nil,
                                      from: "2026-12-01", through: "2026-12-01")
-        #expect(today.map(\.id) == ["2026-12-01|a"])
+        #expect(today?.map(\.id) == ["2026-12-01|a"])
     }
 
     @Test func oneAccountReadsOnlyItsOwnRows() throws {
@@ -69,34 +69,40 @@ struct RollupRowsTests {
         try Self.seed(ModelContext(container))
         let work = RollupRows.daily(in: ModelContext(container), account: "work",
                                     from: "2026-11-01", through: "2026-12-31")
-        #expect(work.map(\.id) == ["2026-11-30|a", "2026-12-01|a"])
-        #expect(work.map(\.totalCostUSD) == [0.5, 0.25])
+        #expect(work?.map(\.id) == ["2026-11-30|a", "2026-12-01|a"])
+        #expect(work?.map(\.totalCostUSD) == [0.5, 0.25])
+        // No end date, as the 30-day chart and the week card read a scoped
+        // account: everything of its own from the first day on.
+        let since = RollupRows.daily(in: ModelContext(container), account: "work", from: "2026-12-01")
+        #expect(since?.map(\.id) == ["2026-12-01|a"])
+        let home = RollupRows.daily(in: ModelContext(container), account: "home", from: "2026-11-01")
+        #expect(home?.map(\.totalCostUSD) == [9])
         // An account with no rows is empty, never the global table.
         let none = RollupRows.daily(in: ModelContext(container), account: "nobody",
                                     from: "2026-11-01", through: "2026-12-31")
-        #expect(none.isEmpty)
+        #expect(none == [])
     }
 
     @Test func hourlyReadsOneDayForTheScopeInHourOrder() throws {
         let container = try Self.makeContainer()
         try Self.seed(ModelContext(container))
         let all = RollupRows.hourly(in: ModelContext(container), account: nil, date: "2026-11-30")
-        #expect(all.map(\.id) == ["2026-11-30|3|a", "2026-11-30|9|a", "2026-11-30|9|b"])
+        #expect(all?.map(\.id) == ["2026-11-30|3|a", "2026-11-30|9|a", "2026-11-30|9|b"])
         let work = RollupRows.hourly(in: ModelContext(container), account: "work", date: "2026-11-30")
-        #expect(work.map(\.id) == ["2026-11-30|10|a"])
-        #expect(work.first?.totalCostUSD == 2)
+        #expect(work?.map(\.id) == ["2026-11-30|10|a"])
+        #expect(work?.first?.totalCostUSD == 2)
     }
 
     @Test func hasAnyDataAnswersForEitherKindOfRow() throws {
         let empty = try Self.makeContainer()
-        #expect(!RollupRows.hasAnyData(in: ModelContext(empty)))
+        #expect(RollupRows.hasAnyData(in: ModelContext(empty)) == false)
 
         let limitsOnly = try Self.makeContainer()
         let context = ModelContext(limitsOnly)
         context.insert(RateLimitSample(sampledAt: Date(), window: "five_hour", usedPercentage: 1,
                                        resetsAt: nil, source: "oauth", accountId: "work"))
         try context.save()
-        #expect(RollupRows.hasAnyData(in: ModelContext(limitsOnly)))
+        #expect(RollupRows.hasAnyData(in: ModelContext(limitsOnly)) == true)
     }
 
     /// The pace card's accounts, read from the container it is hosted in:
@@ -110,7 +116,7 @@ struct RollupRowsTests {
             isActive: true, firstSeenAt: now, lastSeenAt: now, subscriptionType: "max",
             emailAddress: "dev@acme.example"))
         try context.save()
-        let entries = AccountHeading.all(in: ModelContext(container))
+        let entries = try #require(AccountHeading.all(in: ModelContext(container)))
         #expect(entries.count == 1)
         let entry = try #require(entries.first)
         #expect(entry.id == "org-work")
@@ -122,6 +128,6 @@ struct RollupRowsTests {
         // A schema without accounts answers empty rather than failing.
         let bare = try ModelContainer(for: DailyAggregate.self,
                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        #expect(AccountHeading.all(in: ModelContext(bare)).isEmpty)
+        #expect(AccountHeading.all(in: ModelContext(bare)) == [])
     }
 }

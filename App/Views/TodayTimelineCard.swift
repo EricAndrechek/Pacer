@@ -31,8 +31,8 @@ struct TodayTimelineCard: View {
     /// sum-by-hour over the prebuilt rollup.
     @Environment(\.modelContext) private var modelContext
     @State private var cached = Cached()
-    /// The key `cached` was read for; nil until the first read.
-    @State private var loaded: DashboardRollupKey?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
 
     private struct Cached: Sendable, Equatable {
         /// All 24 hours, quiet ones as empty bars, each with its breakdown
@@ -44,10 +44,13 @@ struct TodayTimelineCard: View {
         var totalTokens: Int64 = 0
     }
 
-    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> Cached {
+    /// Nil when the read failed.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> Cached? {
         // Sum across models per hour. Each row is one (today, hour, model)
         // bucket pre-applied with the user's current cost mode.
-        let rows = RollupRows.hourly(in: context, account: key.account, date: key.day)
+        guard let rows = RollupRows.hourly(in: context, account: key.account, date: key.day) else {
+            return nil
+        }
         var builder = PacerChartBucketBuilder()
         var total: Int64 = 0
         for row in rows {
@@ -102,18 +105,22 @@ struct TodayTimelineCard: View {
         }
         // The first frame draws the hours, as the `@Query` did.
         .onAppear {
-            guard loaded == nil else { return }
-            self.cached = key.loadNow(modelContext.container, Self.derive)
-            loaded = key
-        }
-        // Every input is in the key: the scope (#141), the day and the gated
-        // write signal.
-        .task(id: key) {
-            guard key != loaded else { return }
-            let next = await key.load(modelContext.container, Self.derive)
-            guard !Task.isCancelled else { return }
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            // A failed read keeps what is shown (nothing yet), and the task
+            // below tries again.
+            guard let next = key.loadNow(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
             if next != self.cached { self.cached = next }
-            loaded = key
+        }
+        // Every input is in the key: the scope, the day and the gated write
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
+        .task(id: key) {
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            if next != self.cached { self.cached = next }
         }
     }
 

@@ -23,8 +23,8 @@ struct AdvisorBadges: View {
     /// dashboard, so its five queries re-ran on every scan cycle's save.
     @Environment(\.modelContext) private var modelContext
     @State private var cachedHints: [UsageHints.Hint] = []
-    /// The key `cachedHints` was read for; nil until the first read.
-    @State private var loaded: DashboardRollupKey?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
 
     /// Engine-sourced notices (yesterday was one of your highest days; you're
     /// on your heaviest pace in weeks). Counting statements against the
@@ -45,12 +45,13 @@ struct AdvisorBadges: View {
         self.scopeAccountId = scopeAccountId
     }
 
+    /// Nil when the read failed.
     private nonisolated static func derive(
         _ context: ModelContext, _ key: DashboardRollupKey
-    ) -> [UsageHints.Hint] {
-        let week = RollupRows.daily(
+    ) -> [UsageHints.Hint]? {
+        guard let week = RollupRows.daily(
             in: context, account: key.account,
-            from: DashboardRollupKey.date(daysBack: 6, from: Date()), through: key.day)
+            from: DashboardRollupKey.date(daysBack: 6, from: Date()), through: key.day) else { return nil }
         return UsageHints.compute(
             todayByModel: week.filter { $0.date == key.day }.map(toTotals),
             thisWeekByModel: week.map(toTotals)
@@ -61,8 +62,7 @@ struct AdvisorBadges: View {
         UsageHints.ModelTotals(model: row.model, costUSD: row.totalCostUSD, tokens: row.tokens)
     }
 
-    private func apply(_ hints: [UsageHints.Hint], for key: DashboardRollupKey) {
-        loaded = key
+    private func apply(_ hints: [UsageHints.Hint]) {
         // A read that moved nothing drawn redraws nothing.
         if hints != cachedHints { cachedHints = hints }
     }
@@ -87,20 +87,27 @@ struct AdvisorBadges: View {
             }
             RateLimitSourceChip(limitAccountId: scope.limitAccountId)
         }
-        // The first frame shows the hints, as the `@Query`s did.
+        // The first frame draws the hints, as the `@Query` did.
         .onAppear {
-            guard loaded == nil else { return }
-            apply(key.loadNow(modelContext.container, Self.derive), for: key)
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            // A failed read keeps what is shown (nothing yet), and the task
+            // below tries again.
+            guard let next = key.loadNow(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
-        // Every input is in the key: the scope (without it the hints kept
-        // describing the previous account until an unrelated scan cycle
-        // fired), the day and the gated write signal.
+        // Every input is in the key: the scope, the day and the gated write
+        // signal. A read is dropped only when a newer one landed or the scope
+        // or day moved on, never because a newer write arrived (a burst of
+        // scans faster than a read would otherwise keep the card where it was).
         .task(id: key) {
-            guard key != loaded else { return }
-            let next = await key.load(modelContext.container, Self.derive)
-            guard !Task.isCancelled else { return }
-            apply(next, for: key)
+            guard let ticket = reads.begin(key) else { return }
+            guard let next = await key.load(modelContext.container, Self.derive),
+                  reads.land(ticket) else { return }
+            apply(next)
         }
+        // The engine's notices are the scope's own fit's, so they follow it
+        // too.
         .onChange(of: scope.accountId) { _, _ in
             Task { await refreshEngineHints() }
         }

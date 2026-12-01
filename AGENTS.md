@@ -1119,8 +1119,12 @@ stale surface.
 table, asleep or not (#428: a day with the displays off still logged 634 s of
 asleep main-thread CPU, 95% of it right after a store save). The
 Dashboard tab holds none: its rollup cards read off the main actor on
-`DashboardRollupKey` (scope, day, `SampleWriteSignal.dashboardGeneration`) and
-the pace card reads its accounts on `AccountList.dashboardGeneration`. A new
+`DashboardRollupKey` (scope, day, `SampleWriteSignal.dashboardGeneration`),
+showing the newest read for the current scope and day (`DashboardReadLedger`;
+never drop a read just because a newer write arrived), and the pace card reads
+its accounts on `AccountList.dashboardGeneration` in a child view, so a poll
+re-runs that child and not the card. A view that bakes `pacerModelColor` into
+rows it keeps rebuilds them on `PacerModelPaletteSignal`. A new
 card on that tab does the same; History, Projects, Models and Settings still
 hold `@Query`s and cost only while their tab is open.
 
