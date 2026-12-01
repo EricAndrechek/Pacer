@@ -18,69 +18,42 @@ struct DailyCostChartCard: View {
     /// at the parent (DashboardView), so each surface can decide whether to
     /// open the day modal locally or stay quiet.
     let onDayTap: ((String) -> Void)?
+    /// The account the chart counts; nil for every account. Passed in by
+    /// `DashboardView`, which reads the scope in its `body`.
+    let scopeAccountId: String?
 
     init(scopeAccountId: String? = nil, onDayTap: ((String) -> Void)? = nil) {
         self.onDayTap = onDayTap
-        // Scope the @Query to the chart's display window. Card renders
-        // exactly 30 days; the prior unbounded query materialized every
-        // DailyAggregate row (730+ on a 2-year DB) just so refreshDerived
-        // could `.suffix(30)` after grouping. With the predicate the
-        // fetch is 30 × N_models rows (~150 typical), using the
-        // existing `(date)` index for a range scan.
-        let cutoffString = TokenSample.formatDate(
-            Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-        )
-        _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
-            sort: \DailyAggregate.date,
-            order: .reverse
-        )
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedAggregates = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= cutoffString && $0.accountId == acct
-            },
-            sort: \AccountDailyAggregate.date,
-            order: .reverse
-        )
+        self.scopeAccountId = scopeAccountId
     }
 
-    @Query private var globalAggregates: [DailyAggregate]
-    /// The same rollup sliced to one account. Which of the two is
-    /// rendered is the scope switch; the card's layout does not change.
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
-
-    /// What the card renders: every account, or one. Both queries are
-    /// live, so switching is a re-read rather than a recompute.
-    private var aggregates: [DailyRow] {
-        scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
-    }
-    /// Singleton-row probe — fires once per scan cycle. Drives the
-    /// `Derived` cache refresh so the bucketing runs at most once per
-    /// cycle instead of on every body render.
-    @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
-    private var scanMeta: [ClaudeCodeMeta]
-
+    /// Read off the main actor on the gated write signal, the scope and the
+    /// day, not through `@Query` (#428; `DashboardRollupKey`).
+    @Environment(\.modelContext) private var modelContext
     @State private var cachedDerived = Derived()
+    /// The key `cachedDerived` was read for; nil until the first read.
+    @State private var loaded: DashboardRollupKey?
 
     /// The bars and the header's total. Each bucket carries its breakdown
     /// and top models, built here, so hovering a bar reads precomputed
     /// numbers and never re-sums the rows.
-    private struct Derived {
+    private struct Derived: Sendable, Equatable {
         var buckets: [PacerChartBucket] = []
         var totalCost: Double = 0
     }
 
-    private func refreshDerived() {
+    /// The chart's window: from 30 days back, about 150 rows on the `(date)`
+    /// index.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> Derived {
+        let rows = RollupRows.daily(
+            in: context, account: key.account,
+            from: DashboardRollupKey.date(daysBack: 30, from: Date()))
         var builder = PacerChartBucketBuilder()
-        for row in aggregates {
+        for row in rows {
             builder.add(row.date, row.costBreakdown, model: row.model)
         }
         let buckets = builder.buckets(last: 30)
-        cachedDerived = Derived(
+        return Derived(
             buckets: buckets,
             // The chart's days, not every row fetched: the header total is
             // the last 30 bars' sum.
@@ -89,6 +62,7 @@ struct DailyCostChartCard: View {
     }
 
     var body: some View {
+        let key = DashboardRollupKey(account: scopeAccountId)
         // Read here as well as inside `PacerCard`'s stored closures (#140).
         let d = cachedDerived
         PacerCard("Last 30 days", trailing: {
@@ -113,12 +87,21 @@ struct DailyCostChartCard: View {
                     .accessibilityHint(onDayTap != nil ? "Click a bar to drill into that day" : "")
             }
         }
-        .onAppear { refreshDerived() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshDerived() }
-        // The scope is a refresh trigger like any other. Without it the cache
-        // holds the previous account's numbers until the *next scan cycle*
-        // happens to fire — which on an idle machine is seven to ten seconds,
-        // and looks exactly like a very slow render rather than a stale one.
-        .onChange(of: scope.accountId) { _, _ in refreshDerived() }
+        // The first frame draws the bars, as the `@Query` did.
+        .onAppear {
+            guard loaded == nil else { return }
+            cachedDerived = key.loadNow(modelContext.container, Self.derive)
+            loaded = key
+        }
+        // Every input is in the key: the scope (a switch with Claude Code
+        // quiet must still follow it), the day and the gated write signal.
+        .task(id: key) {
+            guard key != loaded else { return }
+            let next = await key.load(modelContext.container, Self.derive)
+            guard !Task.isCancelled else { return }
+            // A read that moved nothing drawn redraws nothing.
+            if next != cachedDerived { cachedDerived = next }
+            loaded = key
+        }
     }
 }

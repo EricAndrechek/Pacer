@@ -15,50 +15,26 @@ struct TodayTimelineCard: View {
     /// Optional click handler — clicking any hour drills into today's
     /// day modal. Wired by DashboardView; nil for any other surface.
     let onTodayTap: (() -> Void)?
+    /// The account the timeline counts; nil for every account. Passed in by
+    /// `DashboardView`, which reads the scope in its `body`.
+    let scopeAccountId: String?
 
     init(onTodayTap: (() -> Void)? = nil, scopeAccountId: String? = nil) {
         self.onTodayTap = onTodayTap
-        let today = TokenSample.formatDate(Date())
-        // Today-scoped `HourlyAggregate` rows are at most 24 × N_models
-        // — typically <100. Previously this card queried every
-        // `TokenSample` for today (often 3000+) and re-walked them on
-        // every scan tick to bucket by hour, calling
-        // `effectiveCostUSD(mode:)` per row. The recomputer applies
-        // cost mode once at write time, so the read path here is just
-        // sum-by-hour over the prebuilt rollup.
-        _globalHourly = Query(
-            filter: #Predicate<HourlyAggregate> { $0.date == today }
-        )
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedHourly = Query(
-            filter: #Predicate<AccountHourlyAggregate> {
-                $0.date == today && $0.accountId == acct
-            }
-        )
+        self.scopeAccountId = scopeAccountId
     }
 
-    @Query private var globalHourly: [HourlyAggregate]
-    @Query private var scopedHourly: [AccountHourlyAggregate]
-    @State private var scope = UsageScope.shared
-
-    /// Every account, or one. Both queries are live, so switching is a
-    /// re-read rather than a recompute.
-    private var hourlyRows: [HourlyRow] {
-        scope.isAll
-            ? globalHourly.map(\.hourlyRow)
-            : scopedHourly.map(\.hourlyRow)
-    }
-    @Query(TodayTimelineCard.scanMetaProbe) private var scanMeta: [ClaudeCodeMeta]
+    /// Today's `HourlyAggregate` rows (at most 24 × N models, typically under
+    /// 100), read off the main actor on the gated write signal, the scope
+    /// and the day, not through `@Query` (#428; `DashboardRollupKey`). The
+    /// recomputer applies the cost mode at write time, so this is a
+    /// sum-by-hour over the prebuilt rollup.
+    @Environment(\.modelContext) private var modelContext
     @State private var cached = Cached()
+    /// The key `cached` was read for; nil until the first read.
+    @State private var loaded: DashboardRollupKey?
 
-    private static let scanMetaProbe: FetchDescriptor<ClaudeCodeMeta> = {
-        let key = ClaudeCodeMetaKey.lastIncrementalScanAt
-        return FetchDescriptor<ClaudeCodeMeta>(
-            predicate: #Predicate<ClaudeCodeMeta> { $0.key == key }
-        )
-    }()
-
-    private struct Cached {
+    private struct Cached: Sendable, Equatable {
         /// All 24 hours, quiet ones as empty bars, each with its breakdown
         /// and top models precomputed for the hover card.
         var buckets: [PacerChartBucket] = PacerChartBucket.allHourKeys.map {
@@ -68,14 +44,13 @@ struct TodayTimelineCard: View {
         var totalTokens: Int64 = 0
     }
 
-    @MainActor
-    private func refreshCache() {
-        // Sum across models per hour. Each HourlyAggregate row is one
-        // (today, hour, model) bucket pre-applied with the user's
-        // current cost mode, so we just add them up.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> Cached {
+        // Sum across models per hour. Each row is one (today, hour, model)
+        // bucket pre-applied with the user's current cost mode.
+        let rows = RollupRows.hourly(in: context, account: key.account, date: key.day)
         var builder = PacerChartBucketBuilder()
         var total: Int64 = 0
-        for row in hourlyRows {
+        for row in rows {
             builder.add(PacerChartBucket.hourKey(row.hour), row.costBreakdown, model: row.model)
             total += row.tokens.all
         }
@@ -85,7 +60,7 @@ struct TodayTimelineCard: View {
         let peak = buckets.filter { $0.total > 0 }.max { a, b in
             a.total != b.total ? a.total < b.total : a.id < b.id
         }
-        cached = Cached(
+        return Cached(
             buckets: buckets,
             peakHour: peak.flatMap { Int($0.id) },
             totalTokens: total
@@ -93,6 +68,7 @@ struct TodayTimelineCard: View {
     }
 
     var body: some View {
+        let key = DashboardRollupKey(account: scopeAccountId)
         // Read here as well as inside `PacerCard`'s stored closures, so a
         // refresh redraws this view, not only the card it hands them to
         // (#140; AGENTS.md, "SwiftUI state and data flow").
@@ -124,12 +100,21 @@ struct TodayTimelineCard: View {
                 .accessibilityHint(onTodayTap != nil ? "Opens today's detailed breakdown" : "")
             }
         }
-        .onAppear { refreshCache() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshCache() }
-        // The scope is an input to the cache like the data is: without this
-        // the card kept the previous account after a switch until a scan
-        // ingested something, which on an idle machine may be never (#141).
-        .onChange(of: scope.accountId) { _, _ in refreshCache() }
+        // The first frame draws the hours, as the `@Query` did.
+        .onAppear {
+            guard loaded == nil else { return }
+            self.cached = key.loadNow(modelContext.container, Self.derive)
+            loaded = key
+        }
+        // Every input is in the key: the scope (#141), the day and the gated
+        // write signal.
+        .task(id: key) {
+            guard key != loaded else { return }
+            let next = await key.load(modelContext.container, Self.derive)
+            guard !Task.isCancelled else { return }
+            if next != self.cached { self.cached = next }
+            loaded = key
+        }
     }
 
     /// Wrapper that builds a Date for hour-of-day h on today, then

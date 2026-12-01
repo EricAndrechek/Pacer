@@ -120,8 +120,46 @@ struct PaceChartCard: View {
     /// it here means the card has no account-dependent query at all, needs no
     /// identity change, and keeps its layout.
 
-    /// For naming whose windows these are. Two rows, so the query is free.
-    @Query private var accounts: [Account]
+    /// For naming whose windows these are, and which to draw under "all
+    /// accounts".
+    ///
+    /// **Not a `@Query` (#428).** The poller rewrites an account's row (its
+    /// latest readings) on every poll, and a `@Query<Account>` re-fetched on
+    /// the main thread and re-ran this whole card for each one, while every
+    /// display slept too: about 680 invalidations of the card per poll, and
+    /// polls land about every 45 s. Now the rows are read off the main actor
+    /// when `AccountList.dashboardGeneration` moves (any account write, held
+    /// while every display sleeps and delivered once on wake), and assigned
+    /// only when something this card shows changed, which a poll never does.
+    /// Read from this card's own container, not `AccountList`'s, because a
+    /// render draws it against fixtures of its own.
+    @State private var accountsRead: [AccountHeading]?
+    /// The first frame's accounts, read while the body runs, as the `@Query`
+    /// was: drawing the first frame without them would change `scopeKey` a
+    /// frame later and load the series twice. The same shape, and the same
+    /// reason, as `firstRenderMemo`; nothing displays it.
+    private final class FirstAccountsMemo {
+        var value: [AccountHeading]?
+    }
+    @State private var firstAccounts = FirstAccountsMemo()
+
+    private var accounts: [AccountHeading] {
+        if let accountsRead { return accountsRead }
+        if let value = firstAccounts.value { return value }
+        let value = AccountHeading.all(in: ModelContext(modelContext.container))
+        firstAccounts.value = value
+        return value
+    }
+
+    /// Re-read the accounts off the main actor; assign only a change.
+    private func reloadAccounts() async {
+        let container = modelContext.container
+        let read = await RenderReadiness.task("pace-chart", priority: .userInitiated) {
+            AccountHeading.all(in: ModelContext(container))
+        }.value
+        guard !Task.isCancelled, read != accounts else { return }
+        accountsRead = read
+    }
     /// Turn counts and date spans per account — the other half of what the
     /// separate Accounts card used to show, now folded into this card's
     /// per-account header.
@@ -1292,6 +1330,9 @@ struct PaceChartCard: View {
         // missing from anything that captures at a fixed settle. The burst
         // worth collapsing is the notification path below.
         .task(id: windowKey) { await runProjectionRefresh() }
+        // Any account write, gated (#428): a rename, a plan, the signed-in
+        // login, a new account. Also once on appear, which costs a few rows.
+        .task(id: AccountList.shared.dashboardGeneration) { await reloadAccounts() }
         .onReceive(ViewRefreshGate.shared.engineRecomputes) { _ in
             scheduleProjectionRefresh()
         }
@@ -1391,7 +1432,7 @@ struct PaceChartCard: View {
         return out
     }
 
-    private func account(_ id: String?) -> Account? {
+    private func account(_ id: String?) -> AccountHeading? {
         guard let id else { return nil }
         return accounts.first { $0.id == id }
     }

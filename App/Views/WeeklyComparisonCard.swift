@@ -15,55 +15,24 @@ import PacerUI
 /// We pull a 14-day predicate from SwiftData; the in-view group is
 /// over ≤70 rows (14 × ~5 models/day) so it stays sub-millisecond.
 struct WeeklyComparisonCard: View {
-    @Query private var globalAggregates: [DailyAggregate]
-    /// The same rollup sliced to one account. Which of the two is
-    /// rendered is the scope switch; the card's layout does not change.
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
+    /// The account the card counts; nil for every account. Passed in by
+    /// `DashboardView`, which reads the scope in its `body`.
+    let scopeAccountId: String?
 
-    /// What the card renders: every account, or one. Both queries are
-    /// live, so switching is a re-read rather than a recompute.
-    private var aggregates: [DailyRow] {
-        scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
-    }
-    @Query(WeeklyComparisonCard.scanMetaProbe) private var scanMeta: [ClaudeCodeMeta]
-
-    /// Cached totals refreshed on scan-meta tick. Per AGENTS.md, every
-    /// derived value heavier than O(N=10) belongs behind a @State
-    /// cache — the in-body group-by used to run on every body pass.
+    /// Both weeks' totals, read off the main actor on the gated write signal,
+    /// the scope and the day, not through `@Query` (#428;
+    /// `DashboardRollupKey`). The body only reads them.
+    @Environment(\.modelContext) private var modelContext
     @State private var cachedThisWeek = WeekTotals()
     @State private var cachedLastWeek = WeekTotals()
+    /// The key the totals were read for; nil until the first read.
+    @State private var loaded: DashboardRollupKey?
 
     init(scopeAccountId: String? = nil) {
-        // 14-day window covering this week + last week. Predicate is
-        // anchored on the date string format (`YYYY-MM-DD`) so it
-        // sorts/compares lexicographically and uses the existing
-        // `[\.date]` index on DailyAggregate.
-        let now = Date()
-        let cal = Calendar.current
-        let lowerBound = cal.date(byAdding: .day, value: -13, to: now) ?? now
-        let lowerStr = TokenSample.formatDate(lowerBound)
-        _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date >= lowerStr }
-        )
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedAggregates = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= lowerStr && $0.accountId == acct
-            }
-        )
+        self.scopeAccountId = scopeAccountId
     }
 
-    private static let scanMetaProbe: FetchDescriptor<ClaudeCodeMeta> = {
-        let key = ClaudeCodeMetaKey.lastIncrementalScanAt
-        return FetchDescriptor<ClaudeCodeMeta>(
-            predicate: #Predicate<ClaudeCodeMeta> { $0.key == key }
-        )
-    }()
-
-    private struct WeekTotals {
+    private struct WeekTotals: Sendable, Equatable {
         var cost: Double = 0
         var tokens = TokenBreakdown.zero
         /// The week's cost by priced part, with each part's tokens (#225),
@@ -86,24 +55,20 @@ struct WeeklyComparisonCard: View {
         }
     }
 
-    /// Refresh the @State caches from the @Query rows. Called on
-    /// .onAppear and every scan-meta tick. The in-body view code only
-    /// reads `cachedThisWeek` / `cachedLastWeek` — never iterates
-    /// `aggregates` directly.
-    private func refreshCache() {
+    /// Both weeks from the 14-day window (≤70 rows, on the `(date)` index).
+    /// Anchored on the date string format (`YYYY-MM-DD`), which sorts and
+    /// compares lexicographically.
+    private nonisolated static func derive(
+        _ context: ModelContext, _ key: DashboardRollupKey
+    ) -> (this: WeekTotals, last: WeekTotals) {
         let now = Date()
-        let cal = Calendar.current
         let todayStr = TokenSample.formatDate(now)
-        let weekAgoStr = TokenSample.formatDate(
-            cal.date(byAdding: .day, value: -6, to: now) ?? now
-        )
-        let twoWeeksAgoStr = TokenSample.formatDate(
-            cal.date(byAdding: .day, value: -13, to: now) ?? now
-        )
+        let weekAgoStr = DashboardRollupKey.date(daysBack: 6, from: now)
+        let twoWeeksAgoStr = DashboardRollupKey.date(daysBack: 13, from: now)
 
         var this = WeekTotals()
         var last = WeekTotals()
-        for row in aggregates {
+        for row in RollupRows.daily(in: context, account: key.account, from: twoWeeksAgoStr) {
             let bucket: WeekTotalsKeyPath
             if row.date >= weekAgoStr && row.date <= todayStr {
                 bucket = .thisWeek
@@ -123,13 +88,20 @@ struct WeeklyComparisonCard: View {
             case .lastWeek: add(to: &last)
             }
         }
-        cachedThisWeek = this
-        cachedLastWeek = last
+        return (this, last)
     }
 
-    private enum WeekTotalsKeyPath { case thisWeek, lastWeek }
+    private func apply(_ weeks: (this: WeekTotals, last: WeekTotals), for key: DashboardRollupKey) {
+        loaded = key
+        // A read that moved nothing drawn redraws nothing.
+        if weeks.this != cachedThisWeek { cachedThisWeek = weeks.this }
+        if weeks.last != cachedLastWeek { cachedLastWeek = weeks.last }
+    }
+
+    private enum WeekTotalsKeyPath: Sendable { case thisWeek, lastWeek }
 
     var body: some View {
+        let key = DashboardRollupKey(account: scopeAccountId)
         // Read here as well as inside `PacerCard`'s stored closure (#140).
         let _ = (cachedThisWeek, cachedLastWeek)
         PacerCard("This week") {
@@ -141,12 +113,19 @@ struct WeeklyComparisonCard: View {
                 content(thisWeek: cachedThisWeek, lastWeek: cachedLastWeek)
             }
         }
-        .onAppear { refreshCache() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshCache() }
-        // The scope is an input to the cache like the data is: without this
-        // the card kept the previous account after a switch until a scan
-        // ingested something, which on an idle machine may be never (#141).
-        .onChange(of: scope.accountId) { _, _ in refreshCache() }
+        // The first frame draws the weeks, as the `@Query` did.
+        .onAppear {
+            guard loaded == nil else { return }
+            apply(key.loadNow(modelContext.container, Self.derive), for: key)
+        }
+        // Every input is in the key: the scope (#141), the day and the gated
+        // write signal.
+        .task(id: key) {
+            guard key != loaded else { return }
+            let next = await key.load(modelContext.container, Self.derive)
+            guard !Task.isCancelled else { return }
+            apply(next, for: key)
+        }
     }
 
     @ViewBuilder

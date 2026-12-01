@@ -132,6 +132,9 @@ struct AccountListTests {
             seen.append(list.generation)
         }
         #expect(seen == [1, 2, 3, 4, 5])
+        // The pace card's key (#428). No display has been reported in a test
+        // process, so the gate passes each one straight through.
+        #expect(list.dashboardGeneration == 5)
         // Five posts while a read runs coalesce; what is published is read
         // after the last of them.
         await list.settled()

@@ -12,46 +12,22 @@ import PacerUI
 /// card, reading the same rows; but they are different periods, and the
 /// owner chose two cards.
 struct MonthOutlookCard: View {
+    /// The account the card counts; nil for every account. Passed in by
+    /// `DashboardView`, which reads the scope in its `body`.
+    let scopeAccountId: String?
+
     init(scopeAccountId: String? = nil) {
-        // From the 1st of the month, captured here: ContentView's
-        // `.id(dayKey)` rebuilds the page at midnight, so a new month gets a
-        // new lower bound. Until it does, `refreshDerived` keeps only the
-        // current month's rows, so the card is right either way. ≤ 31 days ×
-        // N models, on the `(date)` index.
-        let now = Date()
-        let firstOfMonth = Calendar.current.dateInterval(of: .month, for: now)?.start ?? now
-        let lower = TokenSample.formatDate(firstOfMonth)
-        _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date >= lower }
-        )
-        // Taken as a parameter rather than read from `UsageScope` here, so a
-        // scope change re-runs this initialiser: a `@Query` predicate is
-        // captured once at init.
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedAggregates = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= lower && $0.accountId == acct
-            }
-        )
+        self.scopeAccountId = scopeAccountId
     }
 
-    @Query private var globalAggregates: [DailyAggregate]
-    /// The same rollup sliced to one account. Which of the two is
-    /// rendered is the scope switch; the card's layout does not change.
-    @Query private var scopedAggregates: [AccountDailyAggregate]
     @State private var scope = UsageScope.shared
 
-    /// What the card renders: every account, or one. Both queries are
-    /// live, so switching is a re-read rather than a recompute.
-    private var aggregates: [DailyRow] {
-        scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
-    }
-    /// Singleton-row probe — fires once per scan cycle, the "data changed"
-    /// signal the cached totals refresh on.
-    @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
-    private var scanMeta: [ClaudeCodeMeta]
+    /// The month so far, read off the main actor on the gated write signal,
+    /// the scope and the day, not through `@Query` (#428;
+    /// `DashboardRollupKey`).
+    @Environment(\.modelContext) private var modelContext
+    /// The key `cached` was read for; nil until the first read.
+    @State private var loaded: DashboardRollupKey?
 
     @Environment(\.usageEngines) private var engines
 
@@ -67,7 +43,7 @@ struct MonthOutlookCard: View {
     /// the pace hint divides by), read at each refresh and nowhere else. The
     /// refresh is keyed on the day (`PacerToday`), so the month rolls over at
     /// midnight even before `ContentView`'s `.id(dayKey)` rebuilds the page.
-    struct MonthTotals: Equatable {
+    struct MonthTotals: Equatable, Sendable {
         var breakdown = CostBreakdown.zero
         var activeDays = 0
         var dayOfMonth = 1
@@ -79,22 +55,32 @@ struct MonthOutlookCard: View {
         var daysLeft: Int { max(0, daysInMonth - dayOfMonth) }
     }
 
-    private func refreshDerived() {
+    /// From the 1st of the month, on the `(date)` index: ≤ 31 days × N
+    /// models.
+    private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> MonthTotals {
         let now = Date()
         let cal = Calendar.current
         let today = TokenSample.formatDate(now)
         let monthStart = TokenSample.formatDate(cal.dateInterval(of: .month, for: now)?.start ?? now)
         var month = MonthTotals()
         var monthDays = Set<String>()
-        for row in aggregates where row.date >= monthStart && row.date <= today {
+        for row in RollupRows.daily(in: context, account: key.account, from: monthStart, through: today) {
             month.breakdown += row.costBreakdown
             monthDays.insert(row.date)
         }
         month.activeDays = monthDays.count
         month.dayOfMonth = cal.component(.day, from: now)
         month.daysInMonth = cal.range(of: .day, in: .month, for: now)?.count ?? 30
-        month.name = Self.monthName.string(from: now)
-        cached = month
+        return month
+    }
+
+    private func apply(_ read: MonthTotals, for key: DashboardRollupKey) {
+        loaded = key
+        var month = read
+        // Named here: the formatter is the main actor's.
+        month.name = Self.monthName.string(from: Date())
+        // A read that moved nothing drawn redraws nothing.
+        if month != cached { cached = month }
     }
 
     private func refreshProjection() async {
@@ -113,18 +99,24 @@ struct MonthOutlookCard: View {
         // Read here, not only inside `PacerCard`'s stored closures (#140).
         let month = cached
         let projection = self.projection
-        // Read in body so a new day is a tracked input (see `MonthTotals`).
-        let day = PacerToday.shared.key
+        // The day is in the key, so the month, its days left and the pace
+        // hint's day roll over at midnight (see `MonthTotals`).
+        let key = DashboardRollupKey(account: scopeAccountId)
+        let day = key.day
         PacerMonthSummary(monthModel(month, projection: projection))
-            .onAppear { refreshDerived() }
-            .onChange(of: scanMeta.first?.value) { _, _ in refreshDerived() }
-            // The clock: the month, its days left and the pace hint's day.
-            .onChange(of: day) { _, _ in refreshDerived() }
-            // The scope is an input to the cache like the data is: without
-            // this the card kept the previous account after a switch until a
-            // scan ingested something, which on an idle machine may be never
-            // (#141).
-            .onChange(of: scope.accountId) { _, _ in refreshDerived() }
+            // The first frame draws the month, as the `@Query` did.
+            .onAppear {
+                guard loaded == nil else { return }
+                apply(key.loadNow(modelContext.container, Self.derive), for: key)
+            }
+            // Every input is in the key: the scope (#141), the day and the
+            // gated write signal.
+            .task(id: key) {
+                guard key != loaded else { return }
+                let next = await key.load(modelContext.container, Self.derive)
+                guard !Task.isCancelled else { return }
+                apply(next, for: key)
+            }
             // Keyed on the scope for the same reason: the month-end projection
             // is that account's engine's, and kept the old one's until a
             // refit. And on the day: a new month is a new question.
