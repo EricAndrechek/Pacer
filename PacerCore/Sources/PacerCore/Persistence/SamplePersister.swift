@@ -1084,15 +1084,23 @@ public final class SamplePersister {
     ///
     /// This is the ONE place Pacer removes raw rows, and it is not retention:
     /// nothing observed is lost, because the row kept and the rows dropped
-    /// describe the same turn. Which one is kept follows the same
-    /// `supersedes` rule the live path uses — most complete, then largest
-    /// output — so this is correct even for pairs that aren't identical, such
-    /// as a partial streamed copy that survived alongside its finished one.
+    /// describe the same turn, and the raw archive, which it never touches,
+    /// keeps its one copy of it. Which one is kept is the copy
+    /// `ParsedUsageEntry.isKept` picks (rule 7), as far as a stored row can
+    /// show it: the most output (no row stores the completeness flag
+    /// `supersedes` prefers first, and a partial streamed copy is by
+    /// definition the one with less output), then the earliest, then the
+    /// lowest row id, where `isKept` compares file paths no row stores. So
+    /// this is correct even for pairs that aren't identical, such as a partial
+    /// streamed copy that survived alongside its finished one.
+    /// `StoreDuplicates` and the archive's reconcile follow the same copy.
     ///
     /// Deliberately NOT predicate-driven: an `IN` over the duplicated keys is
     /// the shape that crashes SwiftData's expression compiler (AGENTS.md
-    /// bug list), so both passes walk and filter in memory. It runs once,
-    /// gated on a meta version, so the two walks cost nothing ongoing.
+    /// bug list), so both passes walk and filter in memory. It runs once per
+    /// meta version, and again at most once a day while the archive's hourly
+    /// check finds a duplicate (#487), so on a healthy store the two walks
+    /// cost nothing ongoing.
     @discardableResult
     public func repairDuplicateSamples() throws -> Int {
         // Pass 1: which keys appear more than once. Two Sets rather than a

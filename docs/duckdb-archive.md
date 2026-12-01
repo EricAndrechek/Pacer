@@ -277,12 +277,14 @@ failure triggers never converged.
   (1,025,217), so beside an account a NULL is a recorded nil and compared. A
   key the archive holds with more output than the store is counted, not
   re-appended: no append could win.
-- **Store duplicates.** The store can hold one key twice (residue until
-  `repairDuplicateSamples` runs). At equal output only the first store row in
-  the walk's order (`sampledAt`, then row id) is compared: the one the repair
-  keeps. Comparing both re-appended whichever differed from the archive's
-  copy, every pass, forever. A later row with more output is still an
-  upgrade.
+- **Store duplicates.** The store can hold one key twice: residue from
+  before its dedup guard, or a row that outlived the repair or came after it.
+  The repair ran once per version, so until #487 such a row stayed for good,
+  and failed the hourly check every hour (below). At equal output only the
+  first store row in the walk's order (`sampledAt`, then row id) is compared:
+  the one the repair keeps. Comparing both re-appended whichever differed
+  from the archive's copy, every pass, forever. A later row with more output
+  is still an upgrade.
 - **Restoring the store from a backup now rolls the archive back.** Store
   wins (`RawArchive`'s contract), and the reconcile now acts on it at equal
   output: a restored row with the same output but its pre-patch input, cache,
@@ -317,6 +319,42 @@ failure triggers never converged.
   from 69 to 323 s for the same pass on a loaded Mac.
 - `ArchiveImporter` and `IngestParityTests` are untouched: the collapse orders
   archive rows, which are written from the store, not transcript lines.
+
+### Update 2026-12-01 — a store duplicate is counted once (#487)
+
+The hourly check compares the archive, which holds one copy of each turn,
+with the store's hourly rollup, which counts every row. A key the store held
+on two rows read as an archive gap, every hour, and each failure set
+`needsFullReconcile`: a full pass (69–323 s on a real 1.2M-row store) that
+cannot remove a store row. Nothing re-ran the repair that could.
+
+- **The check counts each turn once.** When the sums disagree, the store's
+  extra rows before today are counted (`StoreDuplicates`): every row of a
+  key but the one `repairDuplicateSamples` keeps (most output, then the
+  earliest, then the lowest row id), taken off the store's side. One SQL
+  statement on a read-only connection of its own; the duplicated keys come
+  from the `dedupKey` index alone. On a copy of a real 1.26M-row store it
+  costs 0.15 s of CPU (0.3 s warm, 2 s with the file cache cold), and only a
+  failing check runs it. A duplicate alone then passes: the verdict is
+  `ok|…|store-duplicates=N`, the counter `data.archive_integrity.store_duplicates`,
+  and no full reconcile. Whatever is left is still a mismatch, which names
+  `store-duplicates N` and still widens the next reconcile.
+- **The check asks for the repair.** The scan runs it again on its next
+  cycle, at most once a local day. The day is kept beside the repair's
+  version in `duplicate_repair_version` (`1|2026-12-01`), so a relaunch keeps
+  the bound. A request on a day it already ran is dropped; the next day's
+  check asks again.
+- **The kept copy.** `repairDuplicateSamples` keeps the copy
+  `ParsedUsageEntry.isKept` picks (rule 7), as far as a row can show it: no
+  row stores the completeness flag or the file path, so most output stands
+  for "finished", and the row id for the path. The reconcile already follows
+  that copy. The raw archive is never touched: it holds one copy of the turn.
+- **On real data.** A copy of the maintainer's store (1,263,502 rows, no
+  duplicate key) with one duplicate inserted, 31 days old at equal output:
+  the check reported `ok` with `store-duplicates=1` and asked for the repair;
+  the repair cycle (two full walks, 62 s) removed the inserted row and kept
+  the original; the hourly bucket matched its samples, and the next check
+  passed with nothing to count.
 
 ## The bug the gate found (this one DID ship)
 
