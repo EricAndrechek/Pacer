@@ -1106,12 +1106,23 @@ only paused state: a locked screen, a hidden or unfocused window, another
 monitor, Sidecar all keep updating. A view in the dashboard window reloads on
 `ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
 `RateLimitWriteSignal.dashboardGeneration`, `LiveMeterBoard.dashboardValues`
-(`dashboardReadout`), and puts `await ViewRefreshGate.shared.untilAwake()`
+(`dashboardReadout`), `SampleWriteSignal.dashboardGeneration`,
+`AccountList.dashboardGeneration`, and puts `await ViewRefreshGate.shared.untilAwake()`
 after the sleep in its clock loop. The menu bar, widgets, alerts, the API/CLI
 snapshot and anything in the data path use the raw notification, `generation`
 and `values`, which never wait. Using a raw signal in a dashboard view is never
 wrong, only wasted work while asleep; a gated one outside the window would be a
 stale surface.
+
+**The gate cannot hold SwiftData.** A `@Query`, or a model object read in
+`body`, re-runs its view on the main thread after every save that touches the
+table, asleep or not (#428: a day with the displays off still logged 634 s of
+asleep main-thread CPU, 95% of it right after a store save). The
+Dashboard tab holds none: its rollup cards read off the main actor on
+`DashboardRollupKey` (scope, day, `SampleWriteSignal.dashboardGeneration`) and
+the pace card reads its accounts on `AccountList.dashboardGeneration`. A new
+card on that tab does the same; History, Projects, Models and Settings still
+hold `@Query`s and cost only while their tab is open.
 
 ### Long-lived hosts key on every input their `init` captures
 

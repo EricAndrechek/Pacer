@@ -48,3 +48,99 @@ struct SampleWriteSignalTests {
         #expect(signal.generation == 1)
     }
 }
+
+/// `SampleWriteSignal.dashboardGeneration` is what the dashboard's rollup
+/// cards key their reads on in place of `@Query` (#428). It must follow the
+/// gate: every samples cycle while any display is awake, none while every
+/// display sleeps, and exactly one on wake when a held cycle wrote samples,
+/// so a card is never left stale and never reads for nobody.
+@Suite("Sample write signal, dashboard copy")
+@MainActor
+struct SampleWriteSignalDashboardTests {
+
+    /// A gate and a signal on their own center, with displays the test drives.
+    @MainActor
+    private final class Rig {
+        let center = NotificationCenter()
+        var allAsleep = false
+        private(set) var gate: ViewRefreshGate!
+        private(set) var signal: SampleWriteSignal!
+
+        init() {
+            gate = ViewRefreshGate(center: center,
+                                   allDisplaysAsleep: { [unowned self] in self.allAsleep },
+                                   log: { _ in })
+            signal = SampleWriteSignal(center: center)
+        }
+
+        func post(_ summary: ScanCycleSummary?) {
+            center.post(name: .pacerScanCycleDidComplete, object: summary)
+        }
+
+        func sleep() {
+            allAsleep = true
+            gate.displaysReported(asleep: true)
+        }
+
+        func wake() {
+            allAsleep = false
+            gate.displaysReported(asleep: false)
+        }
+    }
+
+    @Test func awakeItMovesWithEverySamplesCycle() {
+        let rig = Rig()
+        rig.gate.displaysReported(asleep: false)
+        rig.post(ScanCycleSummary(samplesChanged: true))
+        rig.post(ScanCycleSummary(samplesChanged: true))
+        #expect(rig.signal.generation == 2)
+        #expect(rig.signal.dashboardGeneration == 2)
+    }
+
+    @Test func aPollOrARebucketingLeavesItLikeTheRawOne() {
+        let rig = Rig()
+        rig.gate.displaysReported(asleep: false)
+        rig.post(ScanCycleSummary(rateLimitsChanged: true, rateLimitAccountId: "orgA"))
+        rig.post(ScanCycleSummary(projectAttributionChanged: true))
+        #expect(rig.signal.dashboardGeneration == 0)
+        // No summary: counts, as the raw one does.
+        rig.post(nil)
+        #expect(rig.signal.dashboardGeneration == 1)
+    }
+
+    @Test func asleepItHoldsAndWakeMovesItOnce() {
+        let rig = Rig()
+        rig.sleep()
+        for _ in 0..<5 { rig.post(ScanCycleSummary(samplesChanged: true)) }
+        rig.post(ScanCycleSummary(rateLimitsChanged: true))
+        // The raw one keeps counting: the menu bar and alerts never wait.
+        #expect(rig.signal.generation == 5)
+        #expect(rig.signal.dashboardGeneration == 0)
+
+        rig.wake()
+        #expect(rig.signal.dashboardGeneration == 1)
+        // A second wake report delivers nothing new.
+        rig.gate.displaysReported(asleep: false)
+        #expect(rig.signal.dashboardGeneration == 1)
+    }
+
+    /// A night of polls and nothing else changed no rollup: the wake must not
+    /// send every card to the store for nothing.
+    @Test func aWakeAfterOnlyPollsLeavesIt() {
+        let rig = Rig()
+        rig.sleep()
+        rig.post(ScanCycleSummary(rateLimitsChanged: true, rateLimitAccountId: "orgA"))
+        rig.post(ScanCycleSummary(rateLimitsChanged: true, rateLimitAccountId: "orgB"))
+        rig.wake()
+        #expect(rig.signal.dashboardGeneration == 0)
+    }
+
+    @Test func nothingMovesItOnceQuitHasBegun() {
+        let rig = Rig()
+        rig.gate.displaysReported(asleep: false)
+        rig.gate.beginTermination()
+        rig.post(ScanCycleSummary(samplesChanged: true))
+        #expect(rig.signal.generation == 1)
+        #expect(rig.signal.dashboardGeneration == 0)
+    }
+}
