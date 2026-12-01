@@ -1,0 +1,70 @@
+name: Link check
+
+# Checks the links in every tracked Markdown file and the site's sources
+# (#477). Pull requests fail on a broken link; the weekly run on main never
+# fails (a failed scheduled run emails the owner) and instead opens or updates
+# one issue. Config and exclusions, each with its reason: lychee.toml.
+# No artifacts and no cache, on purpose: lychee's report goes to a file on the
+# runner and into the issue.
+
+on:
+  pull_request:
+    paths:
+      - '**/*.md'
+      - 'site/src/**'
+      - 'lychee.toml'
+      - '.github/workflows/link-check.yml'
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: link-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check links
+        id: lychee
+        uses: lycheeverse/lychee-action@v2
+        with:
+          # Pull requests fail on a broken link; the scheduled run reports
+          # through the issue below and never fails the job.
+          fail: ${{ github.event_name != 'schedule' }}
+          jobSummary: true
+          args: >-
+            --config lychee.toml
+            --no-progress
+            '**/*.md'
+            'site/src/**/*.md'
+            'site/src/**/*.mdx'
+            'site/src/**/*.astro'
+        env:
+          # Authenticated github.com requests, so they are not rate-limited.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Open or update the broken-links issue
+        if: github.event_name == 'schedule' && steps.lychee.outputs.exit_code != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TITLE: Broken links found by the weekly check
+        run: |
+          set -euo pipefail
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" \
+            --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file lychee/out.md
+          else
+            gh issue create --title "$TITLE" --body-file lychee/out.md
+          fi
