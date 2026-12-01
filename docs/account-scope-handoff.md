@@ -530,9 +530,11 @@ signed-in credential.
 in its own `claude-swap` keychain items. The `-<suffix>` items on the
 maintainer's machine are old per-profile credentials from session mode, last
 written months ago. So after a cswap switch, no source offers the old token
-and its lane keeps the `.keychain` label until the token expires. Don't
-relabel it `.held` to tidy that up: cswap still polls that token, and `.held`
-is outside `sharesBudgetWithSwitcher`.
+and its lane keeps the `.keychain` label until the token expires. (Since #170
+Pacer reads cswap's `claude-swap` items as parked logins, and since #494
+`sharesBudgetWithSwitcher` goes by the token, not the label: a token found in
+the keychain or among the parked logins stands aside for cswap whatever its
+lane is labelled.)
 
 **The config file is rewritten about every 5–15 s** with a few sessions open,
 because Claude Code writes the whole file on nearly every action, and every

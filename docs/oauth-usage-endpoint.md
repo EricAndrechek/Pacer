@@ -137,9 +137,10 @@ The arrangement, in `SwitcherUsageCache` + `OAuthPoller`:
   with a single token that means no readings at all. One probe per fifteen
   minutes is well under budget.
 
-Only the credential cswap actually swaps is affected — Claude Code's keychain
-entry and the parked `Claude Code-credentials-<suffix>` ones. Desktop tokens for
-the same account are separate credentials with separate budgets and are left
-alone (`sharesBudgetWithSwitcher`); an early version marked every lane of the
-account and collapsed the multi-token stagger that makes the fast cadence
-possible.
+Only the tokens cswap may poll with are affected: those a discovery found in
+Claude Code's keychain entry or among the parked logins (cswap's own
+`claude-swap` copies and the `Claude Code-credentials-<suffix>` items), judged by
+the token whatever its lane's label (#494). Desktop tokens for the same account
+are separate credentials with separate budgets and are left alone
+(`sharesBudgetWithSwitcher`); an early version marked every lane of the account
+and collapsed the multi-token stagger that makes the fast cadence possible.
