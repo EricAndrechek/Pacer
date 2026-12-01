@@ -355,6 +355,14 @@ public actor OAuthPoller: TokenPoolTesting {
     /// label is where its token was first seen, and seeded from the pool it can
     /// be `.held` or `.override` while the keychain holds the same token.
     private var switcherReadableTokens: Set<String> = []
+    /// Whether the last discovery read the switcher's saved logins and got a
+    /// usable token from them (`ParkedCredentialStore.switcherLoginsRead`).
+    /// When it did not (the setting is off, the read failed, or it found
+    /// nothing usable), `switcherReadableTokens` may be missing a token cswap
+    /// polls with, so `sharesBudgetWithSwitcher` trusts the label too (#494),
+    /// as it does when the keychain read gave no token (`liveKeychainToken`).
+    private var switcherLoginsRead = false
+    private let readSwitcherLoginsOutcome: @Sendable () -> Bool
     /// Most recent activity time seen by the loop, cached so status
     /// publishes can report active/idle without another probe.
     private var lastActivityAt: Date?
@@ -428,7 +436,11 @@ public actor OAuthPoller: TokenPoolTesting {
         counters: @escaping @Sendable (String, Int) -> Void = { TelemetryCounters.add($0, $1) },
         /// The default reads nothing in a test process, as `switcherCache`'s does.
         activeClients: @escaping @Sendable () -> AccountClients
-            = { PacerPreferences.isTestProcess ? .empty : AccountClientsStore.current }
+            = { PacerPreferences.isTestProcess ? .empty : AccountClientsStore.current },
+        /// What the parked read made of the switcher's saved logins. In a test
+        /// process nothing reads them (`OAuthClient.defaultParkedCredentials`).
+        switcherLoginsRead: @escaping @Sendable () -> Bool
+            = { PacerPreferences.isTestProcess ? false : ParkedCredentialStore.shared.switcherLoginsRead }
     ) {
         self.signedInCredential = signedInCredential
         self.client = client
@@ -442,6 +454,7 @@ public actor OAuthPoller: TokenPoolTesting {
         self.random = random
         self.counters = counters
         self.activeClients = activeClients
+        self.readSwitcherLoginsOutcome = switcherLoginsRead
     }
 
     /// Add to one of the poller's counters (`counters`).
@@ -1225,7 +1238,7 @@ public actor OAuthPoller: TokenPoolTesting {
     ) {
         let hold = Self.switcherHold(for: reading)
         for i in lanes.indices
-        where lanes[i].accountKey == key && Self.sharesBudgetWithSwitcher(lanes[i].source) {
+        where lanes[i].accountKey == key && sharesBudgetWithSwitcher(lanes[i]) {
             // Backwards: when cswap last spent this token's budget. Kept apart
             // from `lastPolledAt`, which stays Pacer's own poll — the scheduler
             // needs both, and folding them together is what let a stuck cswap
@@ -1293,12 +1306,15 @@ public actor OAuthPoller: TokenPoolTesting {
         }
     }
 
-    /// Whether a lane holds the same credential cswap polls.
+    /// Whether a lane holds a credential cswap may poll with: by its token,
+    /// whatever its label (#494). The one test for both standing aside
+    /// (`noteSwitcherActivity`) and the vouch guard (`park403`, #482).
     ///
     /// The budget is per token, so only the tokens cswap actually uses are
-    /// affected — and cswap swaps Claude Code's credential, nothing else. A
-    /// Claude Desktop token for the same account is a *different* credential
-    /// with its own budget and is untouched by anything cswap does.
+    /// affected — and cswap swaps Claude Code's credential and keeps saved
+    /// copies of the others, nothing else. A Claude Desktop token for the
+    /// same account is a *different* credential with its own budget and is
+    /// untouched by anything cswap does.
     ///
     /// Getting this wrong is not theoretical: the first version marked every
     /// lane of the account, which stamped all five of the work account's
@@ -1307,7 +1323,40 @@ public actor OAuthPoller: TokenPoolTesting {
     /// together — so an account with five tokens refreshed at the same rate as
     /// one with a single token. Exactly the multi-token spreading this was
     /// supposed to preserve.
-    private static func sharesBudgetWithSwitcher(_ source: CredentialCandidate.Source) -> Bool {
+    ///
+    /// **By token, not label.** A lane's label is where its token was first
+    /// seen. Seeded from the pool after a relaunch, or kept while its account
+    /// was rotated away and back, cswap's token can sit in a `.held` or
+    /// `.override` lane, which the label test never held back: Pacer and cswap
+    /// then both polled it and collided on its rate limit. And a `.keychain`
+    /// lane can hold a token cswap no longer uses (one Claude Code has since
+    /// replaced), which the label test held back for nothing.
+    /// `switcherReadableTokens` holds every token a discovery this launch
+    /// found where cswap keeps its logins: Claude Code's keychain item (so
+    /// the live token too) and the parked logins.
+    ///
+    /// **Unless a source cswap's tokens live in could not be read.** Then the
+    /// token test can miss one cswap polls with, and a `.keychain` or
+    /// `.parked` label is the best evidence left, so it is trusted as well:
+    /// - cswap's saved logins (the setting is off, the read failed, or it gave
+    ///   nothing usable: `switcherLoginsRead`). The token cswap switched away
+    ///   from, still valid for hours and still polled by cswap, is then in no
+    ///   source Pacer reads, and after a relaunch only its label says so.
+    /// - Claude Code's keychain item (the last discovery got no token from
+    ///   it: `liveKeychainToken` nil). cswap's live token is then in no
+    ///   source Pacer reads either, and a lane seeded from the pool holds it
+    ///   under its label.
+    private func sharesBudgetWithSwitcher(_ lane: Lane) -> Bool {
+        let sourcesRead = switcherLoginsRead && liveKeychainToken != nil
+        return switcherReadableTokens.contains(lane.credential.accessToken)
+            || (!sourcesRead && Self.isSwitcherSource(lane.source))
+    }
+
+    /// Where cswap's tokens are found (`switcherReadableTokens`): Claude
+    /// Code's keychain item, the login it swaps in, and the parked logins,
+    /// its saved copies. For a discovery's candidates only, whose source is
+    /// where the token was just found; a lane is judged by its token.
+    private static func isSwitcherSource(_ source: CredentialCandidate.Source) -> Bool {
         switch source {
         case .keychain, .parked: return true
         case .desktop, .held, .override: return false
@@ -1461,9 +1510,11 @@ public actor OAuthPoller: TokenPoolTesting {
         mergeCandidates(candidates)
         // Kept across discoveries (a parked read that fails one time must not
         // forget cswap's copy), and only for tokens a lane still holds.
-        switcherReadableTokens.formUnion(candidates.filter { Self.sharesBudgetWithSwitcher($0.source) }
+        switcherReadableTokens.formUnion(candidates.filter { Self.isSwitcherSource($0.source) }
             .map(\.credential.accessToken))
         switcherReadableTokens.formIntersection(lanes.map(\.credential.accessToken))
+        // The parked read above has just run, so this is its outcome.
+        switcherLoginsRead = readSwitcherLoginsOutcome()
         if full { lastDiscoveryAt = now }
         lastEmptyPoolDiscoveryAt = now
         // Remember what the keychain holds *now*, so the attribution trail
@@ -1721,11 +1772,11 @@ public actor OAuthPoller: TokenPoolTesting {
     ///
     /// cswap's reading is of an *account*, not of a token: `usage.json` names
     /// the organization and nothing else (and the reading may not even be this
-    /// Mac's: see `noteSwitcherActivity`), and it is stamped on every
-    /// `.keychain` and `.parked` lane of that account. So it vouches only for
-    /// a refused lane whose token cswap cannot be polling with
-    /// (`switcherMayHoldRefusedToken` false, from `switcherMayRead`: by the
-    /// token, not only the label): otherwise it may be a reading of the
+    /// Mac's: see `noteSwitcherActivity`), and it is stamped on every lane of
+    /// that account whose token cswap may poll with. So it vouches only for a
+    /// refused lane whose token cswap cannot be polling with
+    /// (`switcherMayHoldRefusedToken` false, from `sharesBudgetWithSwitcher`:
+    /// by the token, not the label): otherwise it may be a reading of the
     /// refused token itself, which says nothing about another token. It is the
     /// same account's because both sides name it by the server's organization
     /// id (`organizationUuid` in cswap's file, the `anthropic-organization-id`
@@ -1752,8 +1803,8 @@ public actor OAuthPoller: TokenPoolTesting {
         case none
         /// No other lane, but the switcher has read the account since the
         /// streak began, and not with the refused token as far as Pacer can
-        /// tell (`switcherMayRead`): so no lane carries that reading, and cswap
-        /// polls the account with a token Pacer holds no lane for.
+        /// tell (`sharesBudgetWithSwitcher`): so no lane carries that reading,
+        /// and cswap polls the account with a token Pacer holds no lane for.
         case unstamped
         /// Every one of them is refused too: in a 403 streak, or parked.
         case refused
@@ -2082,17 +2133,6 @@ public actor OAuthPoller: TokenPoolTesting {
         }
     }
 
-    /// Whether the account switcher may be polling with this lane's token, so
-    /// a reading it took of the lane's account may be this token's own (#482).
-    /// By the token, not only its lane's label: the live keychain token, or
-    /// one a discovery found among the parked logins, whatever lane holds it.
-    private func switcherMayRead(_ lane: Lane) -> Bool {
-        let token = lane.credential.accessToken
-        return Self.sharesBudgetWithSwitcher(lane.source)
-            || token == liveKeychainToken
-            || switcherReadableTokens.contains(token)
-    }
-
     /// What `park403` did: parked the lane, or declined, with the reason and,
     /// for `no_sibling`, its case.
     private enum ParkAttempt: Equatable {
@@ -2122,7 +2162,7 @@ public actor OAuthPoller: TokenPoolTesting {
         let refusedToken = lanes[idx].credential.accessToken
         // The switcher's reading may be of this very token when it is one the
         // switcher polls with (`vouches`).
-        let switcherMayHoldIt = switcherMayRead(lanes[idx])
+        let switcherMayHoldIt = sharesBudgetWithSwitcher(lanes[idx])
         let evidence: [(index: Int, evidence: VouchEvidence)] = lanes.indices.compactMap { i in
             guard i != idx else { return nil }
             let l = lanes[i]

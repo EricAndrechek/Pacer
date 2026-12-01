@@ -160,6 +160,44 @@ struct ParkedCredentialStoreTests {
         #expect(store.switcherStatus() == .init(saved: 2, usable: 1, failure: nil))
     }
 
+    @Test("whether the last read got a usable token from the switcher's logins (#494)")
+    func switcherLoginsRead() {
+        let switcher = Self.item("claude-swap", "account-1-a@example.com", 100)
+        let profile = Self.item("Claude Code-credentials-1a2b3c4d", "me", 100)
+        func store(_ items: [ParkedCredentialStore.Item], enabled: Bool = true,
+                   read: @escaping @Sendable (ParkedCredentialStore.Item) -> ParkedCredentialStore.ReadOutcome)
+            -> ParkedCredentialStore {
+            ParkedCredentialStore(listItems: { items }, read: read, switcherEnabled: { enabled })
+        }
+        let live = store([switcher]) { _ in .data(Self.blob("live")) }
+        #expect(!live.switcherLoginsRead, "nothing read yet")
+        _ = live.credentials()
+        #expect(live.switcherLoginsRead)
+        // Only an expired token; the setting off; only a profile's token.
+        let expired = store([switcher]) { _ in .data(Self.blob("old", expires: Date(timeIntervalSince1970: 1_000))) }
+        _ = expired.credentials()
+        #expect(!expired.switcherLoginsRead)
+        let off = store([switcher, profile], enabled: false) { _ in .data(Self.blob("tok")) }
+        #expect(off.credentials().count == 1)
+        #expect(!off.switcherLoginsRead)
+        let profileOnly = store([profile]) { _ in .data(Self.blob("tok")) }
+        _ = profileOnly.credentials()
+        #expect(!profileOnly.switcherLoginsRead)
+        // A failed read, though the token it had is still offered.
+        let fail = Box(false)
+        let items = Box([switcher])
+        let failing = ParkedCredentialStore(
+            listItems: { items.value },
+            read: { _ in fail.value ? .failed("access denied") : .data(Self.blob("tok")) },
+            switcherEnabled: { true })
+        _ = failing.credentials()
+        #expect(failing.switcherLoginsRead)
+        fail.value = true
+        items.value = [Self.item("claude-swap", "account-1-a@example.com", 200)]
+        #expect(failing.credentials().map(\.accessToken) == ["tok"])
+        #expect(!failing.switcherLoginsRead)
+    }
+
     // MARK: - Locking (#413)
     //
     // A discovery lists the keychain and runs `security` per changed item, up
