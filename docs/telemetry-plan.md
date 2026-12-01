@@ -137,6 +137,8 @@ The hourly archive check (`ArchiveSync`) counts `data.archive_integrity.ok` / `.
 - `data.archive_integrity.input.<over|under|equal>[.eN]`, `.cache_read.…`, `.cc5m.…`, `.cc1h.…`: the same for input, cache-read and the two cache-creation tiers (5-minute, 1-hour), so a check that fails on rows and output equal names the field that differs (#433).
 - `data.archive_integrity.rollup_rows.<over|under|equal>[.eN]`: the rollup's count against the store's own samples for those days, so a rollup that disagrees with its samples, which the reconcile never reads, is told from an archive that is off. The count walks the (date, model) index over every row before today (O(rows): 0.24 s of CPU for 1.17M rows), on the scan actor, only on a failing check. While a scan cycle is part-way through, when a bulk rebuild has saved samples the rollups have not caught up with, it is not taken and the key is `data.archive_integrity.rollup_rows.mid_scan`.
 
+`data.archive_integrity.store_duplicates`: once per check that found the store holding a turn on more than one row (#487). Those rows are counted once, as the copy the duplicate repair keeps, before the comparison, so a check failing only on them counts `ok` and none of the keys above. The scan then re-runs the repair, at most once a day, counted in `data.duplicate_repair_run` (each run, including a new repair version's) and `data.duplicate_repair_removed` (rows removed).
+
 Until the per-field keys only `rows` and `output` were sent, so a mismatch only in input or cache tokens showed as `rows.equal` plus `output.equal`, as one Mac did on every check from 0.8.2 on. There is no rollup-against-samples key for tokens: it would sum every sample before today, where `rollup_rows` is an index count.
 
 ## PostHog

@@ -1307,6 +1307,21 @@ public final class ScanCoordinator {
         await watcher.requestScan()
     }
 
+    /// Ask the next cycle to run the duplicate repair again (#487).
+    ///
+    /// The archive's hourly check calls this when the store holds a dedup key
+    /// on more than one row. The cycle runs the repair if it has not run
+    /// today (`repairClock`'s local day), and drops the request otherwise: the
+    /// check asks again within the hour, and tomorrow's ask runs it.
+    public func requestDuplicateRepair() {
+        duplicateRepairRequested = true
+    }
+    private var duplicateRepairRequested = false
+    /// The clock the duplicate repair's once-a-day bound reads. Tests move it.
+    var repairClock: () -> Date = { Date() }
+    /// Duplicate repairs this coordinator has run, for tests.
+    private(set) var duplicateRepairRuns = 0
+
     /// Set by `stop()`, and never cleared: a stopped coordinator stays
     /// stopped, and `runForever` on one returns at once.
     private var stopRequested = false
@@ -2123,18 +2138,34 @@ public final class ScanCoordinator {
         }
 
         // Duplicate turns: the same billable turn stored under one dedup key
-        // more than once, inflating whatever day it lands on. Runs once ever,
-        // gated on a version, because it costs two full walks.
-        if try fetchMeta(ClaudeCodeMetaKey.duplicateRepairVersion)
-            != Self.currentDuplicateRepairVersion {
+        // more than once, inflating whatever day it lands on. Runs once per
+        // repair version, and again when the archive's hourly check finds a
+        // key stored twice (#487): a duplicate that survived the one run, or
+        // came after it, otherwise stayed for good. At most once a local day,
+        // kept beside the version so a relaunch keeps the bound: it costs two
+        // full walks, and the check asks every hour while a duplicate lasts.
+        let repairStamp = StoreDuplicates.RepairStamp(
+            stored: try fetchMeta(ClaudeCodeMetaKey.duplicateRepairVersion))
+        let repairDay = TokenSample.formatDate(repairClock())
+        let rerunAsked = duplicateRepairRequested
+        duplicateRepairRequested = false
+        let versionDue = repairStamp.version != Self.currentDuplicateRepairVersion
+        if versionDue || (rerunAsked && repairStamp.day != repairDay) {
             let removed = try activePersister.repairDuplicateSamples()
+            // Two walks' worth of key sets, just freed.
+            MemoryHygiene.relieve()
+            duplicateRepairRuns += 1
             TelemetryCounters.add("data.duplicate_repair_run")
             TelemetryCounters.add("data.duplicate_repair_removed", removed)
-            if removed > 0 {
+            if !versionDue {
+                log("integrity: the archive check found turns stored twice - re-ran the duplicate repair, "
+                    + "collapsed \(removed) duplicate turn(s); no further re-run today")
+            } else if removed > 0 {
                 log("integrity: collapsed \(removed) duplicate turn(s) — rebuilding affected buckets")
             }
             try writeMeta(ClaudeCodeMetaKey.duplicateRepairVersion,
-                          value: Self.currentDuplicateRepairVersion)
+                          value: StoreDuplicates.RepairStamp(
+                            version: Self.currentDuplicateRepairVersion, day: repairDay).stored)
         }
 
         // Path-canonicalization migration. Walks every TokenSample,
