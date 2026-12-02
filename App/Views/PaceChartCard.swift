@@ -1442,7 +1442,7 @@ struct PaceChartCard: View {
     /// "12,431 turns · 3 Jun – 9 Sep" — the same line the Accounts card drew.
     private func usageSummary(_ id: String?) -> String? {
         guard let id,
-              let t = accountTotals.totals.first(where: { $0.accountId == id }),
+              let t = accountTotals.dashboardTotals.first(where: { $0.accountId == id }),
               t.turns > 0
         else { return nil }
         var parts = ["\(t.turns.formatted()) turns"]
@@ -1495,7 +1495,7 @@ struct PaceChartCard: View {
             if let at = group.readingAt {
                 AccountAuthPause(
                     accountId: group.id, readingAt: at,
-                    lastTurnAt: accountTotals.totals.first { $0.accountId == group.id }?.lastTurnAt)
+                    lastTurnAt: accountTotals.dashboardTotals.first { $0.accountId == group.id }?.lastTurnAt)
             }
             Spacer(minLength: 0)
         }
@@ -1568,7 +1568,9 @@ private struct AccountAuthPause: View {
     var body: some View {
         // The shared minute schedule, held while every display sleeps (#428).
         PacerMinuteTimeline { now in
-            if TokenPoolStatus.shared.isAuthPaused(
+            // The pool's gated copy (#505): the poller republishes it on
+            // every poll.
+            if TokenPoolStatus.dashboard.isAuthPaused(
                 account: accountId, lastReadingAt: readingAt,
                 lastActivityAt: lastTurnAt, now: now) {
                 Text(AuthPause.label)

@@ -61,6 +61,11 @@ public enum ViewRefreshSignal: String, Sendable, CaseIterable {
     /// A widget timeline reload request (`WidgetReloadDeferral`). The one
     /// signal a quit delivers rather than drops (`deliveredAtQuit`).
     case widgetReload = "widget reload"
+    /// `TokenPoolStatus.publish`, mirrored into `TokenPoolStatus.dashboard`
+    /// (#505): the poller republishes the pool on every poll.
+    case tokenPool = "token pool"
+    /// `AccountTotalsStatus.publish`, mirrored as `dashboardTotals` (#505).
+    case accountTotals = "account totals"
 
     /// What `MainThreadTrail` calls the main-thread work this signal starts.
     var trailTag: StaticString {
@@ -72,6 +77,8 @@ public enum ViewRefreshSignal: String, Sendable, CaseIterable {
         case .accountList: return "account list"
         case .minuteTick: return "minute tick"
         case .widgetReload: return "widget reload"
+        case .tokenPool: return "token pool"
+        case .accountTotals: return "account totals"
         }
     }
 }

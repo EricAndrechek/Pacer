@@ -1120,9 +1120,15 @@ unfocused window, another monitor, Sidecar all keep updating. Gated:
   lands the label shows its
   pre-sleep readings, never a blank; estimates stand down an hour after
   their reading, so after a night that is what it shows for those
-  milliseconds. Opening the dropdown tells the gate someone is looking
-  (`someoneIsLooking()`, which delivers anything a missed wake left held),
-  and every opening re-reads both its halves. Their keys are built by
+  milliseconds. The dropdown draws only while the menu is open, plus once
+  as it closes (`MenuDropdownDrawing`, #505): its reads keep following the
+  gated keys while it is closed, so it opens on current data and is
+  measured from it, but a read landing or a wake delivering redraws
+  nothing. A value it draws is read in its own `body` and handed to the
+  drawn part, never read inside that part's closure, or it would redraw
+  past the `.equatable()`. Opening the menu tells the gate someone is
+  looking (`someoneIsLooking()`, which delivers anything a missed wake left
+  held), and every opening re-reads both its halves. Their keys are built by
   `MenuBarLabelFeed.UsageKey.current`, `MenuBarLabelFeed.LimitsKey.current`
   and `MenuDropdownFeed.LimitsKey.current`, so neither drifts back to a raw
   generation;
@@ -1139,9 +1145,11 @@ unfocused window, another monitor, Sidecar all keep updating. Gated:
 They key on `ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
 `RateLimitWriteSignal.dashboardGeneration`, `LiveMeterBoard.dashboardValues`
 (`dashboardReadout`), `SampleWriteSignal.dashboardGeneration`,
-`AccountList.dashboardGeneration` (the `dashboard…` names predate the menu bar
-joining), and a clock loop puts `await ViewRefreshGate.shared.untilAwake()`
-after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
+`AccountList.dashboardGeneration`, `AccountTotalsStatus.dashboardTotals` and
+`TokenPoolStatus.dashboard` (#505: the poller republishes the pool on every
+poll, which redrew the pace card's "auth paused" line all night; the
+`dashboard…` names predate the menu bar joining), and a clock loop puts
+`await ViewRefreshGate.shared.untilAwake()` after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
 the widget extension's store and anything else in the data path use the raw
 notification, `generation` and `values`, which never wait: agents gate on that
 snapshot overnight. A raw signal in a view is never wrong, only wasted work
@@ -1151,6 +1159,14 @@ A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked startin
 main-thread work in that stretch (`MainThreadTrail`): mark a new entry point
 that can start main-thread work, with a `StaticString`, so the next night's
 log names it.
+
+**An observer of `UserDefaults.didChangeNotification` on the App Group store
+reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
+toggle read). The notification fires on every write to the store, and the
+telemetry send budget writes it every ten seconds or so while sending, and
+hourly all night; a read back can be a synchronous `cfprefsd` round trip,
+which hung the app once from the main thread (PACER-1S). Mark it
+`defaults change` (#505).
 
 **The gate cannot hold SwiftData.** A `@Query`, or a model object read in
 `body`, re-runs its view on the main thread after every save that touches the

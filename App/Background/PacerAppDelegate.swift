@@ -95,6 +95,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusMenuUpdateItem: NSMenuItem?
     private var menuBarHostingView: SizingHostingView?
     private var menuBarPrefObserver: NSObjectProtocol?
+    private var menuBarChipsRead: CoalescedRead<Bool>?
     // Tracked at class scope so the observer block doesn't capture a
     // local `var` — Swift 6.3 strict-concurrency rejects the local-var
     // form because the @Sendable observer closure makes the capture
@@ -1149,18 +1150,23 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // changes (empty chip list ↔ at least one chip). Every other
         // chip-list change is handled by the SwiftUI label re-render.
         menuBarLastChipsEmpty = currentChipsAreEmpty()
+        // Every write to the store lands here, the telemetry send budget's
+        // included, so the chip list is read off the main thread
+        // (`CoalescedRead`, #505; PACER-1S).
+        let read = CoalescedRead(read: { Self.chipsAreEmpty() }, apply: { [weak self] nowEmpty in
+            guard let self, nowEmpty != self.menuBarLastChipsEmpty else { return }
+            self.menuBarLastChipsEmpty = nowEmpty
+            self.rebuildMenuBarForCurrentChips()
+        })
+        menuBarChipsRead = read
         menuBarPrefObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: PacerSettings.store,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                let nowEmpty = self.currentChipsAreEmpty()
-                if nowEmpty != self.menuBarLastChipsEmpty {
-                    self.menuBarLastChipsEmpty = nowEmpty
-                    self.rebuildMenuBarForCurrentChips()
-                }
+        ) { _ in
+            MainActor.assumeIsolated {
+                MainThreadTrail.mark("defaults change")
+                read.request()
             }
         }
     }
@@ -1169,7 +1175,9 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// should be torn down. `string(forKey:)` returns the registered
     /// default ("icon,five_hour_pct") for a never-set key, so a fresh
     /// install shows the item by default.
-    private func currentChipsAreEmpty() -> Bool {
+    private func currentChipsAreEmpty() -> Bool { Self.chipsAreEmpty() }
+
+    private nonisolated static func chipsAreEmpty() -> Bool {
         let raw = PacerSettings.store.string(forKey: PacerSettings.Key.menuBarChips) ?? ""
         return raw.split(separator: ",").isEmpty
     }
@@ -1337,7 +1345,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let contentController = NSHostingController(
             rootView: AnyView(
                 MenuBarKeyedContent {
-                    MenuStatusContent(feed: dropdownFeed)
+                    MenuStatusContent(feed: dropdownFeed, drawsOnlyWhileOpen: true)
                         .modelContainer(store.container)
                         .environment(\.usageEngine, store.engine)
                         .environment(\.usageEngines, store.engines)
@@ -1445,6 +1453,12 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// closed, and the wake's delivery of what every display slept through,
     /// #428) — keeps the drop-down tall enough for however many windows are in
     /// play.
+    /// The dropdown stops drawing until the next opening (`MenuDropdownDrawing`,
+    /// #505); its reads keep following the data meanwhile.
+    func menuDidClose(_ menu: NSMenu) {
+        StatusMenuOpening.shared.didClose()
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         MainThreadTrail.mark("menu open")
         // A display is on if the menu is opening. Should the wake have been

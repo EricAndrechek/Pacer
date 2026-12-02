@@ -200,11 +200,24 @@ public extension TokenPoolTesting {
 /// and the effective cadence here; the Settings "Tokens" section reads
 /// it. A weak `tester` lets the section route "Test" clicks back to the
 /// running poller.
+///
+/// **Two instances (#505).** `shared` is the pool as the poller publishes it,
+/// for anything that must never wait. `dashboard` is the same values as views
+/// draw them: every publish is copied over through `ViewRefreshGate`, at once
+/// while any display is awake, and once on wake while every display sleeps.
+/// The poller republishes on every poll, so a dashboard reading `shared`
+/// (the pace card's "auth paused" line, the source chip's stall reason, the
+/// Tokens settings) redrew all night for nobody.
 @MainActor
 @Observable
 public final class TokenPoolStatus {
 
-    public static let shared = TokenPoolStatus()
+    /// The pool as views draw it: `shared`'s values, held while every display
+    /// sleeps. Read-only: publish to `shared`, and its actions (`testLane`,
+    /// `renameAccount`, …) go to `shared`'s poller.
+    public static let dashboard = TokenPoolStatus(dashboardCopy: nil, gate: nil)
+
+    public static let shared = TokenPoolStatus(dashboardCopy: dashboard, gate: nil)
 
     public private(set) var lanes: [TokenLaneStatus] = []
     /// Every account the poller is tracking, for the Tokens switcher. Empty
@@ -227,7 +240,17 @@ public final class TokenPoolStatus {
     /// doesn't leak; nil ⇒ tests return `.unavailable`.
     public weak var tester: (any TokenPoolTesting)?
 
-    private init() {}
+    /// Where each publish is copied for views, and the gate it goes through
+    /// (the app's when nil). Nil on a copy itself.
+    @ObservationIgnored private let dashboardCopy: TokenPoolStatus?
+    @ObservationIgnored private let gate: ViewRefreshGate?
+
+    /// `dashboardCopy` receives every publish through `gate`: a test passes
+    /// its own pair.
+    init(dashboardCopy: TokenPoolStatus?, gate: ViewRefreshGate?) {
+        self.dashboardCopy = dashboardCopy
+        self.gate = gate
+    }
 
     /// The active account's id, if one has been established.
     public var activeAccountId: String? { accounts.first { $0.isActive }?.id }
@@ -245,33 +268,55 @@ public final class TokenPoolStatus {
         self.effectiveIntervalSeconds = effectiveIntervalSeconds
         self.lastUpdated = Date()
         self.hasLoaded = true
+        guard let copy = dashboardCopy else { return }
+        // The delivery copies whatever is current then, so a night of polls
+        // lands as the newest one.
+        (gate ?? ViewRefreshGate.shared).offer(.tokenPool) { [weak self] _ in
+            guard let self else { return }
+            copy.mirror(self)
+        }
+    }
+
+    /// Take `source`'s published values, as they are now.
+    private func mirror(_ source: TokenPoolStatus) {
+        lanes = source.lanes
+        accounts = source.accounts
+        isActive = source.isActive
+        effectiveIntervalSeconds = source.effectiveIntervalSeconds
+        lastUpdated = source.lastUpdated
+        hasLoaded = source.hasLoaded
+    }
+
+    /// The poller behind this pool: a dashboard copy asks `shared`'s.
+    private var poller: (any TokenPoolTesting)? {
+        tester ?? (self === Self.dashboard ? Self.shared.tester : nil)
     }
 
     public func testLane(id: String) async -> TokenTestResult {
-        await tester?.testLane(id: id) ?? .unavailable
+        await poller?.testLane(id: id) ?? .unavailable
     }
 
     public func testAdHoc(token: String) async -> TokenTestResult {
-        await tester?.testAdHoc(token: token) ?? .unavailable
+        await poller?.testAdHoc(token: token) ?? .unavailable
     }
 
     public func addManualToken(_ token: String) async -> TokenTestResult {
-        await tester?.addManualToken(token) ?? .unavailable
+        await poller?.addManualToken(token) ?? .unavailable
     }
 
     public func removeManualToken(id: String) async {
-        await tester?.removeManualToken(id: id)
+        await poller?.removeManualToken(id: id)
     }
 
     public func setActiveAccount(id: String) async {
-        await tester?.setActiveAccount(id: id)
+        await poller?.setActiveAccount(id: id)
     }
 
     public func renameAccount(id: String, to name: String) async {
-        await tester?.renameAccount(id: id, to: name)
+        await poller?.renameAccount(id: id, to: name)
     }
 
     public func rediscoverTokens() async {
-        await tester?.rediscoverTokens()
+        await poller?.rediscoverTokens()
     }
 }
