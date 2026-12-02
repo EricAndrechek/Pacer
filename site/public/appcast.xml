@@ -2183,5 +2183,69 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="LKtiOjvvQdHXU0sm7iiID2VNgWAmKD413YYBIrfzsZcAeCxl1iH6WCCA4cxMSeBKGNb2qLMhuq5G/Lh0+1KXDw==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.11</title>
+        <description><![CDATA[<p>Less work while your screens sleep, and clearer about refused accounts.</p>
+<h2>Quieter while your screens sleep</h2>
+<p>With every display asleep, Pacer kept redrawing things nobody could see: the dashboard's cards after each scan and usage check, the menu bar icon, its menu, widgets and every "3m ago" label. On one Mac that was about ten minutes of work a day. They now wait, and catch up the moment a display wakes. Usage is still recorded, and alerts and the <code class="notranslate">pacer</code> command still see the latest numbers.</p>
+<h2>Refused accounts</h2>
+<p>When Anthropic refuses an account's usage on every token and nothing on your Mac is using that account, Pacer now retries every few hours instead of every hour. It goes back to hourly as soon as anything uses the account. The dashboard now says the account is being refused, instead of blaming rate limits.</p>
+<h2>Account switchers</h2>
+<p>Pacer now recognises an account switcher's login by its token, not by where it found it, so after a relaunch the two no longer check the same login at once.</p>
+<h2>Fewer background checks</h2>
+<p>If Pacer's store ever holds two copies of one request, Pacer now removes the extra copy, at most once a day, instead of re-checking its whole archive every hour.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Wed, 02 Dec 2026 16:31:02 +0000</pubDate>
+        <sparkle:version>1796227705</sparkle:version>
+        <sparkle:shortVersionString>0.9.11</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.11/Pacer-0.9.11.dmg"
+            length="160697112"
+            type="application/octet-stream"
+            sparkle:edSignature="zASWc+JcSitvCm5Pbn4eZDBdcnC3otgsi3ynESW6qhMZc7m2Oqf/AtSj9Dnj3VCYokqgHTAxvCKvOZ9KT0UmCg==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.11/Pacer-0.9.11-from-0.9.10.delta"
+                sparkle:deltaFrom="1796140007"
+                length="5884314"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="rw3LdMvWsWKJCwnQiyhtUPg8/jhWCJJauiJZ5DTo/7Kj6GDEN9xft4O1RPnqa+EqZvEoJjNBu6x35//Dxt/VDg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.11/Pacer-0.9.11-from-0.9.9.delta"
+                sparkle:deltaFrom="1796050519"
+                length="5941114"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="L39X+X9lBfWOuSycsLxlo1A/zpbxb6dnMt0g2bYGj1dy/8LidQhbDuaOODcg8yKNq9IrA83q4aCu1hL6ygHxDg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.11/Pacer-0.9.11-from-0.9.8.delta"
+                sparkle:deltaFrom="1795960546"
+                length="5879522"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="35tiT+aONC/X5VVCIiAY3JfgQQS3SFYesgTbYAWvjnzKcgm0J3CwZdyQffprJaDxiCwB4JyhoJo8SffrValQDQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.11/Pacer-0.9.11-from-0.9.7.delta"
+                sparkle:deltaFrom="1795870866"
+                length="5987214"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="Gz3mtyGMcsHD8zmwolBbHdg6jvSQlujSauPy2GXtCNsqO2k6IYj6kERGp2hxbQPpRo5vjf62KVaQiG4hhqQtDg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.11/Pacer-0.9.11-from-0.9.6.delta"
+                sparkle:deltaFrom="1795783245"
+                length="6182774"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="cPEEibRyTDhMlFrfykCc5RtQO5Gav5PQJV0DtLumPBlAQmvkSDQuj0arehXabDD/rqQeBUganFGM9wIFRcjCAg==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
