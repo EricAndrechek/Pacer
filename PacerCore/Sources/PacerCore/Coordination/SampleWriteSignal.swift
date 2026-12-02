@@ -3,7 +3,8 @@ import Observation
 
 /// Bumped once for every scan cycle that wrote turns or their rollups: the
 /// "read again" trigger for an always-mounted view that shows today's spend,
-/// today's tokens or the newest turn's model (the menu-bar label).
+/// today's tokens or the newest turn's model (the menu-bar label, through
+/// `dashboardGeneration`).
 ///
 /// The source is the scan notification (`pacerScanCycleDidComplete` with
 /// `samplesChanged`), which every writer of `TokenSample` and the daily
@@ -51,7 +52,9 @@ public final class SampleWriteSignal {
     /// gate can hold that: on a day with every display asleep, the dashboard's
     /// rollup cards still rebuilt after each scan cycle's save, and those
     /// saves were followed by about two fifths of the main thread's asleep
-    /// CPU. The menu bar and alerts keep `generation`, which never waits.
+    /// CPU. Since #428 the menu bar's label and dropdown key on this too:
+    /// nobody can see them either while every display sleeps. Alerts keep
+    /// `generation`, which never waits.
     public private(set) var dashboardGeneration: UInt64 = 0
 
     /// Registered once and never removed: the blocks hold the signal weakly,

@@ -39,6 +39,12 @@ import PacerCore
 /// Per-kind intervals reflect how "live" each widget actually needs
 /// to feel — see `Throttler.minimumInterval`.
 ///
+/// **Held while every display sleeps (#428).** Each request goes through a
+/// `WidgetReloadDeferral` before its throttle: while any display is awake it
+/// passes straight through; while every display sleeps, when no widget can be
+/// seen, the kinds are held and each is asked once on wake. Only the "draw
+/// again" waits: the store the extension reads is written on time.
+///
 /// **What is asked against what is granted (#318).** Every reload this sends
 /// is logged (`[Widgets] reload requested: PaceGauges`), and the extension
 /// records every timeline macOS actually asks it for in the App Group's
@@ -57,6 +63,10 @@ final class WidgetRefreshCoordinator {
     /// One throttler per kind. Keyed by the widget's `kind` string so
     /// lookup is a single dictionary access on the hot path.
     private var throttlers: [String: Throttler] = [:]
+    /// In front of the throttlers: holds requests while every display sleeps.
+    private lazy var deferral = WidgetReloadDeferral { [weak self] kind in
+        self?.throttlers[kind]?.request()
+    }
     /// When each reload in the last hour was sent, for the hourly summary.
     private var recentRequests: [Date] = []
     private var summaryTask: Task<Void, Never>?
@@ -145,6 +155,7 @@ final class WidgetRefreshCoordinator {
     ///     display name (LiveSession). DailyChart is keyed by
     ///     (date, model) not project, so it skips this signal.
     private func handle(_ summary: ScanCycleSummary) {
+        MainThreadTrail.mark("widget reload")
         if summary.samplesChanged {
             request(kind: WidgetKinds.liveSession)
             request(kind: WidgetKinds.todayCost)
@@ -162,7 +173,7 @@ final class WidgetRefreshCoordinator {
     }
 
     private func request(kind: String) {
-        throttlers[kind]?.request()
+        deferral.request(kind)
     }
 
     // MARK: - Requested against granted

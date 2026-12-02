@@ -17,10 +17,15 @@ import Foundation
 //   monitor, under a translucent terminal or on a Sidecar iPad is being looked
 //   at. Asleep must be confirmed by asking CoreGraphics about every online
 //   display, and anything unclear counts as awake.
-// - **Only the dashboard window's refresh signals.** The data path never waits:
-//   scanning, polling, persistence, the forecast engine, the local API and the
-//   CLI, widget reloads, notifications and the menu-bar label all keep running
-//   on the raw signals, which this does not touch.
+// - **Only what is drawn on a display.** The dashboard window's refresh
+//   signals; the menu bar's label and dropdown (#428: a time profile with
+//   every display asleep put more than half the main thread's time in the
+//   status item laying itself out again after the label redrew, for a menu
+//   bar nobody could see); and the requests that ask WidgetKit to reload a
+//   widget's timeline, which only says "draw again". The data path never
+//   waits: scanning, polling, persistence, the forecast engine, the local API
+//   and the CLI's snapshot, notifications, and the store the widget extension
+//   reads all keep running on the raw signals, which this does not touch.
 //
 // It coalesces at the source rather than in each view. While every display is
 // asleep it remembers which signals fired (and, for a scan cycle, the union of
@@ -36,7 +41,8 @@ import Foundation
 // The window stays up, drawn as it was; nobody looks at a dashboard
 // that is about to go, and its refreshes would only slow the quit.
 
-/// A dashboard refresh signal the gate can hold while every display sleeps.
+/// A refresh signal of something drawn on a display, which the gate can hold
+/// while every display sleeps.
 public enum ViewRefreshSignal: String, Sendable, CaseIterable {
     /// `pacerScanCycleDidComplete`, relayed as `pacerViewScanCycleDidComplete`.
     case scanCycle = "scan cycle"
@@ -52,19 +58,37 @@ public enum ViewRefreshSignal: String, Sendable, CaseIterable {
     /// A dashboard view's own minute (or faster) clock loop, through
     /// `ViewRefreshGate.untilAwake()`.
     case minuteTick = "minute tick"
+    /// A widget timeline reload request (`WidgetReloadDeferral`). The one
+    /// signal a quit delivers rather than drops (`deliveredAtQuit`).
+    case widgetReload = "widget reload"
+
+    /// What `MainThreadTrail` calls the main-thread work this signal starts.
+    var trailTag: StaticString {
+        switch self {
+        case .scanCycle: return "scan cycle"
+        case .engineRecompute: return "engine recompute"
+        case .rateLimitWrite: return "rate-limit write"
+        case .liveMeter: return "live meter"
+        case .accountList: return "account list"
+        case .minuteTick: return "minute tick"
+        case .widgetReload: return "widget reload"
+        }
+    }
 }
 
 public extension Notification.Name {
-    /// `pacerScanCycleDidComplete` for dashboard views: delivered at once
-    /// while any display is awake, held while every display sleeps and then
-    /// delivered once with the union of what changed. `object` is the
-    /// original `ScanCycleSummary` (or nil) when passed straight through, and
-    /// the merged summary after a hold. Data-path consumers (widgets, the
-    /// API, alerts, the menu bar) keep observing the raw name.
+    /// `pacerScanCycleDidComplete` for views (the dashboard window, the menu
+    /// bar's label and dropdown): delivered at once while any display is
+    /// awake, held while every display sleeps and then delivered once with
+    /// the union of what changed. `object` is the original
+    /// `ScanCycleSummary` (or nil) when passed straight through, and the
+    /// merged summary after a hold. Data-path consumers (the widget reload
+    /// queue's own trigger, the API, alerts, the live meter) keep observing
+    /// the raw name.
     static let pacerViewScanCycleDidComplete = Notification.Name(
         "com.ericandrechek.pacer.view.scanCycleDidComplete")
 
-    /// `pacerEngineDidRecompute` for dashboard views, gated the same way.
+    /// `pacerEngineDidRecompute` for views, gated the same way.
     static let pacerViewEngineDidRecompute = Notification.Name(
         "com.ericandrechek.pacer.view.engineDidRecompute")
 }
@@ -172,8 +196,10 @@ public struct ViewRefreshCoalescer: Sendable, Equatable {
     }
 }
 
-/// Holds the dashboard window's refresh signals while every display is asleep
-/// and delivers each once on wake. See the comment at the top of this file.
+/// Holds the refresh signals of what is drawn on a display (the dashboard
+/// window, the menu bar's label and dropdown, widget reload requests) while
+/// every display is asleep, and delivers each once on wake. See the comment
+/// at the top of this file.
 ///
 /// Fed by `MainThreadStallWatchdog`, which owns display-sleep detection
 /// (`screensDidSleep`/`screensDidWake`, plus a seed at launch and a recheck on
@@ -250,15 +276,15 @@ public final class ViewRefreshGate {
     /// True once quit has begun (`beginTermination`).
     public var isTerminating: Bool { coalescer.isTerminating }
 
-    /// The dashboard's view of the scan notification. Use in place of
+    /// The views' copy of the scan notification. Use in place of
     /// `NotificationCenter.default.publisher(for: .pacerScanCycleDidComplete)`
-    /// in a view of the dashboard window; going through `shared` also makes
+    /// in a view (the dashboard window, the menu bar); going through `shared` also makes
     /// sure the relay exists before the first post.
     public var scanCycles: NotificationCenter.Publisher {
         center.publisher(for: .pacerViewScanCycleDidComplete)
     }
 
-    /// The dashboard's view of `pacerEngineDidRecompute`.
+    /// The views' copy of `pacerEngineDidRecompute`.
     public var engineRecomputes: NotificationCenter.Publisher {
         center.publisher(for: .pacerViewEngineDidRecompute)
     }
@@ -272,6 +298,7 @@ public final class ViewRefreshGate {
     /// and run once on wake with the merged summary (scan cycles) or nil.
     public func offer(_ signal: ViewRefreshSignal, summary: ScanCycleSummary? = nil,
                       deliver: @escaping @MainActor (ScanCycleSummary?) -> Void) {
+        MainThreadTrail.mark(signal.trailTag)
         // Quit has begun: never delivered, so nothing to keep.
         guard !coalescer.isTerminating else { return }
         // A display that woke without telling us (a new one, Sidecar, a wake
@@ -286,17 +313,26 @@ public final class ViewRefreshGate {
 
     /// Quit has begun (`TerminationGate`, #475): from now on no dashboard
     /// refresh is delivered, asleep or awake, and the clock loops waiting in
-    /// `untilAwake()` stay there. What was held for a wake is dropped. The
+    /// `untilAwake()` stay there. What was held for a wake is dropped, but
+    /// for held widget reloads, which are sent now (`deliveredAtQuit`). The
     /// window is left as it is, drawn from what it last showed.
     public func beginTermination() {
         guard !coalescer.isTerminating else { return }
         let wasHolding = coalescer.isHolding
+        let atQuit = Self.deliveredAtQuit.compactMap { deliveries[$0] }
         coalescer.beginTermination()
         deliveries.removeAll()
         recheck?.cancel()
         recheck = nil
         log("quit began — dashboard refreshes stop" + (wasHolding ? " (they were held: displays asleep)" : ""))
+        for deliver in atQuit { deliver(nil) }
     }
+
+    /// Held signals a quit still delivers. A view refresh dies with the
+    /// window, but a widget outlives the app: the reloads held through a
+    /// night would otherwise leave every widget on the timeline it had when
+    /// the displays slept until WidgetKit next asks on its own.
+    static let deliveredAtQuit: [ViewRefreshSignal] = [.widgetReload]
 
     /// Returns at once while any display is awake; while every display
     /// sleeps, suspends until one wakes. For a dashboard view's clock loop,
@@ -340,6 +376,17 @@ public final class ViewRefreshGate {
         }
     }
 
+    /// Someone is using Pacer (the status menu is opening): a display is on,
+    /// whatever was or was not reported. Anything held is delivered now, so
+    /// a wake the main thread missed can never leave what they open stale.
+    /// The next sleep report holds again.
+    public func someoneIsLooking() {
+        guard !coalescer.isTerminating else { return }
+        recheck?.cancel()
+        recheck = nil
+        setDisplays(.awake)
+    }
+
     /// Something about the displays changed (one added or removed, Sidecar
     /// connected, a reconfiguration): decide again from what CoreGraphics says.
     public func displaysMayHaveChanged() {
@@ -378,6 +425,7 @@ public final class ViewRefreshGate {
         }
         // Delivered before anything else runs on main, so the first frame
         // after wake is drawn from current state.
+        MainThreadTrail.mark("wake delivery")
         let ticks = waiters.count
         var names: [String] = []
         for signal in flush.signals {

@@ -45,7 +45,7 @@ public final class MenuDropdownFeed {
     /// Everything the limits read depends on but the clients themselves,
     /// which `loadLimits` takes beside it.
     public struct LimitsKey: Hashable, Sendable {
-        /// `RateLimitWriteSignal.generation`.
+        /// `RateLimitWriteSignal.dashboardGeneration`: the gated copy (#428).
         public var writes: UInt64
         /// `UsageScope.accountId` and `.activeAccountId`, resolved in the read
         /// the way the label resolves them (`resolveLimitAccountId`), with the
@@ -68,6 +68,18 @@ public final class MenuDropdownFeed {
             self.active = active
             self.clients = clients
             self.opening = opening
+        }
+
+        /// The key as of now, with `writes` from `rateLimits`' gated
+        /// generation (`MenuBarLabelFeed.UsageKey.current` says why). The
+        /// dropdown is current whenever it opens all the same: the opening
+        /// is part of the key, and opening it needs an awake display, whose
+        /// wake has already delivered everything held.
+        @MainActor
+        public static func current(scope: String?, active: String?, clients: Int, opening: Int,
+                                   rateLimits: RateLimitWriteSignal = .shared) -> LimitsKey {
+            LimitsKey(writes: rateLimits.dashboardGeneration, scope: scope, active: active,
+                      clients: clients, opening: opening)
         }
     }
 

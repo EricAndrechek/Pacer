@@ -119,8 +119,10 @@ public enum PacerReadAge {
 
     /// The one schedule every age label, countdown and the hover beside each
     /// is drawn on: the moment the view appears, then each whole minute of
-    /// the wall clock. Use it as `TimelineView(PacerReadAge.Schedule())` and
-    /// pass the context's date as `now`.
+    /// the wall clock. The app's views draw on it through
+    /// `PacerMinuteTimeline`, which holds it while every display sleeps
+    /// (#428); a `TimelineView(PacerReadAge.Schedule())` runs on SwiftUI's
+    /// clock, which nothing can hold.
     public struct Schedule: TimelineSchedule {
         public init() {}
 
@@ -140,7 +142,9 @@ public enum PacerReadAge {
     }
 }
 
-/// A label whose words include an age, drawn on `PacerReadAge.Schedule`, with
+/// A label whose words include an age, drawn on `PacerReadAge.Schedule`
+/// (through `PacerMinuteTimeline`, which holds it while every display
+/// sleeps), with
 /// its hover built on the same instant: "read 3m ago", "last sample 3m ago",
 /// "Last activity 3m ago — Opus 4.7."
 ///
@@ -158,9 +162,10 @@ public struct PacerAgeLabel: View {
     }
 
     public var body: some View {
-        TimelineView(PacerReadAge.Schedule()) { context in
-            content(PacerReadAge.text(at, now: context.date))
-                .modifier(PacerOptionalHelp(text: help?(context.date)))
+        // The shared schedule, held while every display sleeps (#428).
+        PacerMinuteTimeline { date in
+            content(PacerReadAge.text(at, now: date))
+                .modifier(PacerOptionalHelp(text: help?(date)))
         }
     }
 }

@@ -1321,7 +1321,9 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Custom-view item: pace rows + today's totals. NSHostingController
         // is retained on the delegate, so the view stays mounted between
         // opens and follows its read keys while the menu is closed: when the
-        // user opens the menu, the numbers are already current. It reads
+        // user opens the menu, the numbers are already current. The keys are
+        // the gated signals (#428): while every display sleeps they hold, and
+        // the wake delivers them before the menu can be opened. It reads
         // nothing on the main thread (#408): its feed reads off it.
         //
         // The feed is made here, outside `MenuBarKeyedContent`, so a rebuild
@@ -1440,9 +1442,15 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// the menu was built would otherwise render into a too-short frame and clip
     /// its lower rows. Re-reading `fittingSize` here — after SwiftUI has laid the
     /// current window set out (its reads follow every write while the menu is
-    /// closed) — keeps the drop-down tall enough for however many windows are in
+    /// closed, and the wake's delivery of what every display slept through,
+    /// #428) — keeps the drop-down tall enough for however many windows are in
     /// play.
     func menuWillOpen(_ menu: NSMenu) {
+        MainThreadTrail.mark("menu open")
+        // A display is on if the menu is opening. Should the wake have been
+        // missed, this delivers what every display slept through now, before
+        // the opening below re-reads both halves of the dropdown (#428).
+        ViewRefreshGate.shared.someoneIsLooking()
         StatusMenuOpening.shared.willOpen()
         TelemetryCounters.add("ui.menu.open")
         Analytics.capture(.menubarOpened())
@@ -1650,6 +1658,10 @@ final class SizingHostingView: NSHostingView<AnyView> {
     private var lastReportedSize: NSSize = .zero
 
     override var intrinsicContentSize: NSSize {
+        // AppKit asks for this as it lays the status item out again after
+        // the label changed, the main thread's biggest cost on a sleeping
+        // Mac before #428; marked so a stall line can say so.
+        MainThreadTrail.mark("status item layout")
         let size = super.intrinsicContentSize
         // SwiftUI sometimes returns `noIntrinsicMetric` (-1) during
         // early layout; skip those — there's nothing useful to size to.

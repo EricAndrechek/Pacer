@@ -238,6 +238,7 @@ public final class TokenPoolStatus {
         isActive: Bool,
         effectiveIntervalSeconds: TimeInterval?
     ) {
+        MainThreadTrail.mark("token pool")
         self.lanes = lanes
         self.accounts = accounts
         self.isActive = isActive
