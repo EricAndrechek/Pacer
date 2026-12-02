@@ -1449,21 +1449,24 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return menu
     }
 
-    /// NSMenuDelegate — just before the status menu drops, re-measure the
-    /// SwiftUI content item's height. `NSMenuItem.view` is sized once at attach
-    /// time (`buildStatusMenu`), so a scoped per-model window discovered *after*
-    /// the menu was built would otherwise render into a too-short frame and clip
-    /// its lower rows. Re-reading `fittingSize` here — after SwiftUI has laid the
-    /// current window set out (its reads follow every write while the menu is
-    /// closed, and the wake's delivery of what every display slept through,
-    /// #428) — keeps the drop-down tall enough for however many windows are in
-    /// play.
-    /// The dropdown stops drawing until the next opening (`MenuDropdownDrawing`,
-    /// #505); its reads keep following the data meanwhile.
+    /// The dropdown stops drawing its values until the next opening
+    /// (`MenuDropdownDrawing`, #505); its reads keep following the data
+    /// meanwhile, and a change of its size is still drawn.
     func menuDidClose(_ menu: NSMenu) {
         StatusMenuOpening.shared.didClose()
     }
 
+    /// NSMenuDelegate — just before the status menu drops, re-measure the
+    /// SwiftUI content item's height. `NSMenuItem.view` is sized once at attach
+    /// time (`buildStatusMenu`), so a scoped per-model window discovered *after*
+    /// the menu was built would otherwise render into a too-short frame and clip
+    /// its lower rows. Re-reading `fittingSize` here keeps the drop-down tall
+    /// enough for however many windows are in play: its reads follow every
+    /// write while the menu is closed (and the wake's delivery of what every
+    /// display slept through, #428), and a closed pass that changes its size
+    /// is drawn even though one that only moves a number is not
+    /// (`MenuDropdownDrawing`, #505), so the layout measured here has the
+    /// current shape whether or not SwiftUI has applied the opening yet.
     func menuWillOpen(_ menu: NSMenu) {
         MainThreadTrail.mark("menu open")
         // A display is on if the menu is opening. Should the wake have been

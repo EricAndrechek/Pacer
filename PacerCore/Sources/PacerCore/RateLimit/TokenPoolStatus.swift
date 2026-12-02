@@ -250,7 +250,11 @@ public final class TokenPoolStatus {
     init(dashboardCopy: TokenPoolStatus?, gate: ViewRefreshGate?) {
         self.dashboardCopy = dashboardCopy
         self.gate = gate
+        dashboardCopy?.source = self
     }
+
+    /// The pool a copy mirrors, whose poller its actions go to.
+    @ObservationIgnored private weak var source: TokenPoolStatus?
 
     /// The active account's id, if one has been established.
     public var activeAccountId: String? { accounts.first { $0.isActive }?.id }
@@ -287,9 +291,10 @@ public final class TokenPoolStatus {
         hasLoaded = source.hasLoaded
     }
 
-    /// The poller behind this pool: a dashboard copy asks `shared`'s.
+    /// The poller behind this pool: a dashboard copy asks its source's (the
+    /// app's copy names `shared` even before `shared` has been touched).
     private var poller: (any TokenPoolTesting)? {
-        tester ?? (self === Self.dashboard ? Self.shared.tester : nil)
+        tester ?? (source ?? (self === Self.dashboard ? Self.shared : nil))?.tester
     }
 
     public func testLane(id: String) async -> TokenTestResult {

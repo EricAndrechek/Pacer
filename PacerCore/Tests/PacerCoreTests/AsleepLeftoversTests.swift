@@ -179,3 +179,133 @@ struct CoalescedReadTests {
         #expect(onMain.value == 2)
     }
 }
+
+/// Review fix-ups for #505: the closed dropdown still draws a change of size,
+/// a copy's actions reach the poller, a change made while Usage data was off
+/// is never sent, and a write landing mid-read is read again.
+@MainActor
+@Suite("Asleep leftovers, review")
+struct AsleepLeftoversReviewTests {
+
+    private func block(_ id: String, header: Bool = true, windows: [String] = ["five_hour", "seven_day"],
+                       caption: Bool = false) -> MenuDropdownDrawing.Block {
+        .init(id: id, header: header, windows: windows, caption: caption)
+    }
+
+    /// The menu is measured as it opens, from whatever was last drawn: a
+    /// closed pass that changes the size must be drawn, one that only moves
+    /// a number must not.
+    @Test func aClosedDropdownRedrawsOnlyForAChangeOfSize() {
+        let base = [block("work")]
+        let closed = MenuDropdownDrawing(isOpen: false, opening: 3, layout: base)
+        // Same shape: skipped, however many reads land.
+        #expect(MenuDropdownDrawing(isOpen: false, opening: 3, layout: [block("work")]) == closed)
+        // A new account block.
+        #expect(MenuDropdownDrawing(isOpen: false, opening: 3,
+                                    layout: base + [block("personal")]) != closed)
+        // A new window row.
+        #expect(MenuDropdownDrawing(isOpen: false, opening: 3,
+                                    layout: [block("work", windows: ["five_hour", "seven_day", "model|fable|"])])
+                != closed)
+        // A caption line appears.
+        #expect(MenuDropdownDrawing(isOpen: false, opening: 3, layout: [block("work", caption: true)]) != closed)
+        // The name line appears.
+        #expect(MenuDropdownDrawing(isOpen: false, opening: 3, layout: [block("work", header: false)]) != closed)
+        // Before the first read: the launch layout differs from the read one,
+        // so the first opening is measured from the read data.
+        let launch = MenuDropdownDrawing(isOpen: false, opening: 0, layout: [block("scope", header: false)])
+        #expect(MenuDropdownDrawing(isOpen: false, opening: 0, layout: [block("scope", header: false,
+                                    windows: ["seven_day"])]) != launch)
+    }
+
+    final class Poller: TokenPoolTesting, @unchecked Sendable {
+        let lock = NSLock()
+        private var _calls: [String] = []
+        var calls: [String] { lock.withLock { _calls } }
+        private func note(_ s: String) { lock.withLock { _calls.append(s) } }
+        func testLane(id: String) async -> TokenTestResult { note("test \(id)"); return .unavailable }
+        func testAdHoc(token: String) async -> TokenTestResult { note("adhoc"); return .unavailable }
+        func addManualToken(_ token: String) async -> TokenTestResult { note("add"); return .unavailable }
+        func removeManualToken(id: String) async { note("remove \(id)") }
+        func setActiveAccount(id: String) async { note("activate \(id)") }
+        func renameAccount(id: String, to name: String) async { note("rename \(id) \(name)") }
+        func rediscoverTokens() async { note("rediscover") }
+    }
+
+    @Test func aDashboardCopysActionsReachItsSourcesPoller() async {
+        let copy = TokenPoolStatus(dashboardCopy: nil, gate: nil)
+        let pool = TokenPoolStatus(dashboardCopy: copy, gate: nil)
+        let poller = Poller()
+        pool.tester = poller
+        _ = await copy.testLane(id: "lane-1")
+        await copy.renameAccount(id: "orgA", to: "work")
+        await copy.setActiveAccount(id: "orgA")
+        await copy.removeManualToken(id: "lane-2")
+        await copy.rediscoverTokens()
+        #expect(poller.calls == ["test lane-1", "rename orgA work", "activate orgA",
+                                 "remove lane-2", "rediscover"])
+    }
+
+    @Test func aSettingChangedWhileUsageDataWasOffIsNeverSent() {
+        guard let watched = AnalyticsSettings.watched.first else {
+            Issue.record("no watched settings")
+            return
+        }
+        let before = [watched.key: "0"], after = [watched.key: "1"]
+        // Changed while off, read while off.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: false, usageIsOn: false).isEmpty)
+        // Changed while off, then Usage data turned on before the read.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: false, usageIsOn: true).isEmpty)
+        // Turned off before the read.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: true, usageIsOn: false).isEmpty)
+        // On throughout: sent, as before.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: true, usageIsOn: true).count == 1)
+    }
+
+    final class Source: @unchecked Sendable {
+        let lock = NSLock()
+        private var _value = 1
+        private var _blockFirst = true
+        let proceed = DispatchSemaphore(value: 0)
+        private var _started = false
+        var started: Bool { lock.withLock { _started } }
+        var value: Int {
+            get { lock.withLock { _value } }
+            set { lock.withLock { _value = newValue } }
+        }
+        /// The first read takes its value, then waits: a write lands mid-read.
+        func read() -> Int {
+            let v = value
+            let block = lock.withLock { () -> Bool in defer { _blockFirst = false }; return _blockFirst }
+            if block {
+                lock.withLock { _started = true }
+                proceed.wait()
+            }
+            return v
+        }
+    }
+
+    @Test func aWriteLandingMidReadIsReadAgain() async {
+        let source = Source()
+        var applied: [Int] = []
+        let read = CoalescedRead(read: { source.read() }, apply: { applied.append($0) })
+        read.request()
+        // Wait for the first read to have taken its value.
+        for _ in 0..<400 where !source.started {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(source.started)
+        source.value = 2
+        read.request()
+        source.proceed.signal()
+        for _ in 0..<400 {
+            if read.reads == 2 { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(applied == [1, 2])
+    }
+}

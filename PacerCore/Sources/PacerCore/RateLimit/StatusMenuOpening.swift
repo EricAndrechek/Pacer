@@ -26,31 +26,61 @@ public final class StatusMenuOpening {
 }
 
 /// When the dropdown draws (#505): every pass while the menu is open, one
-/// pass as it closes, and none while it is closed.
+/// pass as it closes, and while it is closed only a pass that changes its
+/// size.
 ///
 /// The dropdown is kept mounted between openings so its reads follow the
-/// data: when the menu opens, its feed and forecasts are current and the
-/// menu is measured from them at once. But each read that landed while it
-/// was closed also redrew its bars and captions and laid it out again, for a
-/// menu nobody could see, and on a wake after hours asleep that was part of
-/// a one-second main-thread stall. So the drawn part sits behind
-/// `.equatable()` on this value: two closed passes of the same opening are
-/// equal and SwiftUI skips them, while the reads (`.task(id:)` outside it)
-/// keep running. Opening is a new value, so the menu draws from current data
-/// before it is measured.
+/// data. Each read that landed while it was closed used to redraw its bars
+/// and captions and lay it out again, for a menu nobody could see; on a wake
+/// after hours asleep that was part of a one-second main-thread stall. So
+/// the drawn part sits behind `.equatable()` on this value, and SwiftUI skips
+/// the closed passes this calls equal, while the reads (`.task(id:)` outside
+/// it) keep running.
+///
+/// **What it may not skip is a change of size.** `menuWillOpen` measures the
+/// dropdown (`fittingSize`) in the same turn as it opens it, and nothing
+/// guarantees SwiftUI has applied the opening by then, so the measured
+/// layout must already have the right shape: a closed pass whose `layout`
+/// moved (a block, a window row or a caption line appeared or went) is
+/// drawn. The first open after launch is measured from the read data, not
+/// the empty pre-read layout. The numbers themselves are drawn at the
+/// opening; they never change a size (the width is fixed and every row is
+/// one line).
 public struct MenuDropdownDrawing: Equatable, Sendable {
-    public let isOpen: Bool
-    public let opening: Int
 
-    public init(isOpen: Bool, opening: Int) {
-        self.isOpen = isOpen
-        self.opening = opening
+    /// What decides one account block's height.
+    public struct Block: Equatable, Sendable {
+        public let id: String
+        /// The name line is shown.
+        public let header: Bool
+        /// One row per window, in order.
+        public let windows: [String]
+        /// The caption line under the rows is shown.
+        public let caption: Bool
+
+        public init(id: String, header: Bool, windows: [String], caption: Bool) {
+            self.id = id
+            self.header = header
+            self.windows = windows
+            self.caption = caption
+        }
     }
 
-    /// Equal, so not drawn again, only while closed and still the same
-    /// closing. The pass that closes it is drawn once, in its closed form
-    /// (no clocks running), and then it holds.
+    public let isOpen: Bool
+    public let opening: Int
+    /// Everything that sets the dropdown's size, block by block.
+    public let layout: [Block]
+
+    public init(isOpen: Bool, opening: Int, layout: [Block] = []) {
+        self.isOpen = isOpen
+        self.opening = opening
+        self.layout = layout
+    }
+
+    /// Equal, so not drawn again, only while closed, still the same closing,
+    /// and the same size. The pass that closes it is drawn once, in its
+    /// closed form (no clocks running).
     public static func == (a: Self, b: Self) -> Bool {
-        !a.isOpen && !b.isOpen && a.opening == b.opening
+        !a.isOpen && !b.isOpen && a.opening == b.opening && a.layout == b.layout
     }
 }

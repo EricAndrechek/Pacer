@@ -21,7 +21,9 @@ final class AnalyticsUsage {
     /// What the next dashboard open is attributed to; reset after use.
     var nextDashboardTrigger: AnalyticsEvent.DashboardTrigger = .launch
     private var settingsSnapshot: [String: String] = [:]
-    private var settingsRead: CoalescedRead<[String: String]>?
+    private var settingsRead: CoalescedRead<([String: String], Bool)>?
+    /// Whether Usage data was on when `settingsSnapshot` was taken.
+    private var settingsUsage = false
     private var settingsObserver: NSObjectProtocol?
 
     static let lastVersionKey = "pacer.analytics.lastVersion"
@@ -128,10 +130,13 @@ final class AnalyticsUsage {
         guard settingsObserver == nil else { return }
         let store = PacerPreferences.store
         settingsSnapshot = AnalyticsSettings.snapshot(store)
+        settingsUsage = TelemetryController.analyticsAllowed
         // UserDefaults is documented thread-safe; it just isn't marked Sendable.
         nonisolated(unsafe) let readStore = store
-        let read = CoalescedRead(read: { AnalyticsSettings.snapshot(readStore) },
-                                 apply: { [weak self] now in self?.settingsDidChange(now) })
+        // The toggle is read with the keys, so a diff knows whether Usage
+        // data was on at both ends of it.
+        let read = CoalescedRead(read: { (AnalyticsSettings.snapshot(readStore), TelemetryController.analyticsAllowed) },
+                                 apply: { [weak self] read in self?.settingsDidChange(read.0, usage: read.1) })
         settingsRead = read
         // No queue, and a hop (#456): defaults post this on the writer's
         // thread, and the poller and the telemetry budget write off main;
@@ -146,9 +151,11 @@ final class AnalyticsUsage {
         }
     }
 
-    private func settingsDidChange(_ now: [String: String]) {
+    private func settingsDidChange(_ now: [String: String], usage: Bool) {
+        defer { settingsUsage = usage }
         guard now != settingsSnapshot else { return }
-        let events = AnalyticsSettings.changes(from: settingsSnapshot, to: now)
+        let events = AnalyticsSettings.changesToSend(from: settingsSnapshot, to: now,
+                                                     usageWasOn: settingsUsage, usageIsOn: usage)
         settingsSnapshot = now
         for event in events { Analytics.capture(event) }
     }

@@ -1010,9 +1010,16 @@ struct MenuStatusContent: View {
         let todayEOD = self.todayEOD
         let pacePercentile = self.pacePercentile
         let pending = pricePending.pending(in: feed.today?.today.map(\.model) ?? [])
-        // Drawn only while the menu is open, plus once as it closes; the
-        // reads below keep running while it is closed (`MenuDropdownDrawing`).
-        return DrawnDropdown(drawing: MenuDropdownDrawing(isOpen: isOpen, opening: opening)) {
+        // Drawn while the menu is open, once as it closes, and while closed
+        // only when its size changes (`MenuDropdownDrawing`): the menu is
+        // measured as it opens, from whatever was last drawn. The reads below
+        // keep running while it is closed.
+        let layout = blocks.map { block in
+            MenuDropdownDrawing.Block(
+                id: block.id, header: block.name != nil, windows: block.windows.map(\.key),
+                caption: Self.showsCaption(Self.rows(block, now: now), forecasts[block.id] ?? [:], now: now))
+        }
+        return DrawnDropdown(drawing: MenuDropdownDrawing(isOpen: isOpen, opening: opening, layout: layout)) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                     accountBlock(block, forecasts: forecasts[block.id] ?? [:], now: now, live: isOpen)
@@ -1065,7 +1072,7 @@ struct MenuStatusContent: View {
     @ViewBuilder
     private func accountBlock(_ block: Block, forecasts: [String: WindowForecast],
                               now: Date, live: Bool) -> some View {
-        let rows = block.windows.map { Row(window: $0, fuel: $0.fuelRow(now: now)) }
+        let rows = Self.rows(block, now: now)
         VStack(alignment: .leading, spacing: 5) {
             if let name = block.name {
                 header(block, name: name)
@@ -1077,7 +1084,7 @@ struct MenuStatusContent: View {
             // menu's height (measured then) holds while it stays open; what
             // it says follows the shared minute schedule, held while every
             // display sleeps (#428).
-            if !AccountCaption.facts(Self.captionWindows(rows, forecasts, at: now), now: now).isEmpty {
+            if Self.showsCaption(rows, forecasts, now: now) {
                 Group {
                     if live {
                         PacerMinuteTimeline { tick in
@@ -1092,6 +1099,17 @@ struct MenuStatusContent: View {
                 .padding(.top, 1)
             }
         }
+    }
+
+    /// A block's rows as drawn at `now`.
+    private static func rows(_ block: Block, now: Date) -> [Row] {
+        block.windows.map { Row(window: $0, fuel: $0.fuelRow(now: now)) }
+    }
+
+    /// Whether the block has a caption line: one decision for the drawing and
+    /// for the layout signature that decides when a closed menu redraws.
+    private static func showsCaption(_ rows: [Row], _ forecasts: [String: WindowForecast], now: Date) -> Bool {
+        !AccountCaption.facts(captionWindows(rows, forecasts, at: now), now: now).isEmpty
     }
 
     private static func caption(_ rows: [Row], _ forecasts: [String: WindowForecast], at: Date) -> some View {
