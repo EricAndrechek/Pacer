@@ -350,14 +350,14 @@ struct StoreDuplicateRepairTests {
     }
 
     @ScanActor
-    @Test("a quit stops the repair part-way: stop returns, nothing is deleted or stamped, the request stays")
+    @Test("a quit stops the repair part-way: stop returns, nothing is deleted or stamped, the request stays",
+          .timeLimit(.minutes(1)))
     func stopMidRepair() async throws {
         let root = try Self.emptyRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         // Enough rows for several of the repair's checks (one per 256): its
         // two walks over 602 rows check at rows 0, 256, 512, 768 and 1,024.
         let container = try Self.duplicatedStore(others: 600)
-        let checksInAFullRun = (2 * 602 + 255) / 256
         var now = Self.dayB
         let scan = Self.coordinator(container, root: root) { now }
         _ = try await scan.runOnce()
@@ -366,27 +366,28 @@ struct StoreDuplicateRepairTests {
         // The quit arrives while the repair holds the actor: `stop()` is
         // called from elsewhere, and the repair's next check sees it.
         let checks = Mutex(0)
-        let stopping = Mutex<Task<(Bool, Duration), Never>?>(nil)
+        let stopped = Mutex<(drained: Bool, took: Duration)?>(nil)
         scan.duplicateRepairStopCheckHook = {
             guard checks.withLock({ $0 += 1; return $0 }) == 2 else { return }
-            stopping.withLock {
-                $0 = Task.detached {
-                    let clock = ContinuousClock()
-                    let started = clock.now
-                    let drained = await scan.stop()
-                    return (drained, clock.now - started)
-                }
+            Task.detached {
+                let clock = ContinuousClock()
+                let started = clock.now
+                let drained = await scan.stop()
+                stopped.withLock { $0 = (drained, clock.now - started) }
             }
             Self.waitForStop(scan)
         }
         scan.requestDuplicateRepair()
         await #expect(throws: ScanCoordinator.ScanStopped.self) { try await scan.runOnce() }
-        let (drained, took) = await try #require(stopping.withLock { $0 }).value
+        // Waited for with a cancellable sleep, not on the task: a `stop()`
+        // that never returns then fails on the time limit instead of hanging.
+        while stopped.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let (drained, took) = try #require(stopped.withLock { $0 })
         #expect(drained)
         // Progress, not time: the stop landed at the check it arrived at,
-        // part-way through the first walk. Time is only a backstop for a hang.
+        // the second of five, part-way through the first walk. Time is only a
+        // backstop; a `stop()` that never returns fails on the time limit.
         #expect(checks.withLock { $0 } == 2, "stopped at the check the quit arrived at, no further")
-        #expect(checks.withLock { $0 } < checksInAFullRun)
         #expect(took < .seconds(60))
         #expect(scan.duplicateRepairRuns == 0)
         #expect(scan.duplicateRepairRequested)
