@@ -817,6 +817,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `reopenInBackground`, which never activates, so whatever the owner is
     /// typing into keeps focus. Object: "close" or "reopen".
     private static func observeExternalWindowRequests() {
+        // lint:allow main-queue-observer posted by another process; its post never waits on this one
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.ericandrechek.pacer.dashboardWindow"),
             object: nil, queue: .main
@@ -956,6 +957,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+            // lint:allow main-queue-observer NSWindow posts these on main
             let observer = center.addObserver(forName: name, object: nil, queue: .main) { note in
                 let window = note.object as? NSWindow
                 Task { @MainActor in
@@ -1159,12 +1161,15 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.rebuildMenuBarForCurrentChips()
         })
         menuBarChipsRead = read
+        // No queue, and a hop (#456): defaults post this on the writer's
+        // thread, and the poller and the telemetry budget write off main;
+        // `queue: .main` made each such write wait until main ran this.
         menuBarPrefObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: PacerSettings.store,
-            queue: .main
+            queue: nil
         ) { _ in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 MainThreadTrail.mark("defaults change")
                 read.request()
             }

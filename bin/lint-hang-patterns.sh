@@ -46,6 +46,15 @@
 #                         memory pressure: the OAuthPoller's per-poll writes did
 #                         exactly that (PACER-19, #413, #429). Do the work on the
 #                         caller's actor and hop only the finished value.
+#   main-queue-observer   `addObserver(… queue: .main …)` for a name not on the
+#                         `main_posted` list below. Foundation's `post` waits
+#                         until a main-queue observer has run, so a post from
+#                         off main holds its thread until main is free: the
+#                         poller's account switch waited on main through
+#                         `PacerAccountChange` and every App Group defaults
+#                         write (#456). Observe with `queue: nil` and hop with
+#                         `Task { @MainActor in … }`. A name goes on the list
+#                         only once every post of it is on main.
 #
 # It is a grep, not a compiler: it reads the source line by line and knows
 # nothing about actors. That is the point — it is fast enough for every push
@@ -135,8 +144,36 @@ func h() async {
     }
     let after = try? context.fetch(FetchDescriptor<Foo>())
 }
+func obs() {
+    center.addObserver(forName: .pacerScanCycleDidComplete, object: nil, queue: .main) { _ in }
+    center.addObserver(forName: PacerAccountChange.didActivate, object: nil, queue: .main) { _ in }
+    center.addObserver(
+        forName: UserDefaults.didChangeNotification, object: store,
+        queue: .main
+    ) { _ in }
+    center.addObserver(forName: UserDefaults.didChangeNotification, object: store, queue: nil) { _ in }
+    // lint:allow main-queue-observer posted by another process, never waits on this one
+    DistributedNotificationCenter.default().addObserver(forName: x, object: nil, queue: .main) { _ in }
+    monitor.start(queue: .main)
+}
+func reach() {
+    // lint:allow main-queue-observer covers the next call only
+    center.addObserver(forName: X.a, object: nil, queue: .main) { _ in }
+    center.addObserver(forName: X.b, object: nil, queue: .main) { _ in }
+    center.addObserver(forName: X.c, object: nil, queue: nil) { _ in }
+    monitor.start(queue: .main)
+    center.addObserver(forName: X.d, object: nil, queue: nil, using: make(queue: .main))
+    center.addObserver(
+        // what is observed
+        forName: X.e,
+        // whose posts
+        object: nil,
+        // and where the block runs
+        queue: .main
+    ) { _ in }
+}
 SWIFT
-    expected=$'4 formatter-in-body\n8 formatter-in-body\n9 fetch-in-body\n13 formatter-in-body\n17 un-sync\n19 un-sync\n26 main-sync\n27 smappservice-status\n28 allow-without-reason\n28 stderr-write\n31 terminate-call\n37 store-in-main-hop\n38 store-in-main-hop\n40 store-in-main-hop\n49 store-in-main-hop\n50 store-in-main-hop\n51 store-in-main-hop\n51 main-sync\n54 store-in-main-hop\n57 store-in-main-hop'
+    expected=$'4 formatter-in-body\n8 formatter-in-body\n9 fetch-in-body\n13 formatter-in-body\n17 un-sync\n19 un-sync\n26 main-sync\n27 smappservice-status\n28 allow-without-reason\n28 stderr-write\n31 terminate-call\n37 store-in-main-hop\n38 store-in-main-hop\n40 store-in-main-hop\n49 store-in-main-hop\n50 store-in-main-hop\n51 store-in-main-hop\n51 main-sync\n54 store-in-main-hop\n57 store-in-main-hop\n63 main-queue-observer\n66 main-queue-observer\n76 main-queue-observer\n86 main-queue-observer'
     actual=$(bin/lint-hang-patterns.sh "$dir/Fixture.swift" 2>/dev/null \
         | sed -nE 's/^[^:]+:([0-9]+): \[([a-z-]+)\].*/\1 \2/p' || true)
     if [[ "$actual" == "$expected" ]]; then
@@ -209,10 +246,14 @@ function allowed(rule, line, prev) {
     return (line ~ ("lint:allow " rule "[ \t]+[^ \t]")) || (prev ~ ("lint:allow " rule "[ \t]+[^ \t]"))
 }
 
-function report(rule, msg,    key) {
-    key = rule "\t" FILENAME "\t" trim($0)
+function report(rule, msg) { report_at(rule, msg, FNR, trim($0)) }
+
+# A finding on an earlier line of the file: a call that spans lines is
+# judged where it closes and reported where its offending argument is.
+function report_at(rule, msg, ln, text,    key) {
+    key = rule "\t" FILENAME "\t" text
     if (key in base) { base_hit[key] = 1; suppressed++; return }
-    printf "%s:%d: [%s] %s\n    %s\n", FILENAME, FNR, rule, msg, trim($0)
+    printf "%s:%d: [%s] %s\n    %s\n", FILENAME, ln, rule, msg, text
     findings++
 }
 
@@ -229,10 +270,20 @@ BEGIN {
     # A hop to the main actor: its body is the first `{` from here on.
     main_hop = "MainActor\\.(run|assumeIsolated)([ \t]*[({]|[ \t]*$)|DispatchQueue\\.main\\.(async|asyncAfter|sync)([ \t]*[({]|[ \t]*$)|Task(\\.detached)?[ \t]*(\\([^)]*\\))?[ \t]*\\{[ \t]*@MainActor"
     store_work = "ModelContext[ \t]*\\(|\\.mainContext([^A-Za-z]|$)|\\.(fetch|fetchCount|save)[ \t]*\\("
+    # Names every post of which is on the main thread, so a `queue: .main`
+    # observer of them never makes a poster wait (#456). Checked by hand:
+    # AppKit\047s window, view, app and workspace notifications and the
+    # calendar day change come from main; postScanCycleSummary is
+    # @MainActor; the view-scan signal is re-posted from a main observer;
+    # the others are posted from views, main-actor services or a main hop.
+    # Add a name only after checking every post of it.
+    obs_marker = "lint:allow main-queue-observer[ \t]+[^ \t]"
+    main_posted = "^(\\.pacer(ScanCycleDidComplete|ViewScanCycleDidComplete|RequestImmediateScan|OpenMainWindow|HotkeyToggleWindow|EngineDidRecompute|APIServerSettingsChanged)|\\.NSCalendarDayChanged|NS(Workspace|Window|Application|View)\\.[A-Za-z]+Notification)$"
 }
 
 FNR == 1 {
     in_block = 0; in_multi = 0; depth = 0; builder_depth = -1; nwrap = 0; nhop = 0; hop_pending = 0; prev = ""
+    obs_open = 0
     mounted = (FILENAME ~ always_mounted)
     is_cli = (FILENAME ~ /^PacerCore\/Sources\/PacerPace\//)
     is_login_wrapper = (FILENAME ~ /LoginItemController\.swift$/)
@@ -253,6 +304,7 @@ FNR == 1 {
     if (raw ~ /^[ \t]*\/\*/ && raw !~ /\*\//) { in_block = 1; prev = raw; next }
     # Whole-line comments carry markers, never code.
     if (raw ~ /^[ \t]*\/\//) {
+        if (obs_open && raw ~ obs_marker) obs_allowed = 1
         if (raw ~ /lint:allow [a-z-]+[ \t]*$/) report("allow-without-reason", "a lint:allow marker needs a reason after the rule")
         prev = raw; next
     }
@@ -334,6 +386,41 @@ FNR == 1 {
     # terminate-call
     if (c ~ /(NSApp|NSApplication\.shared)\.terminate[ \t]*\(/ && !allowed("terminate-call", raw, prev))
         report("terminate-call", "NSApp.terminate inside a main-queue block or main-actor Task never gets its .terminateLater reply. Call it from an AppKit action or CFRunLoopPerformBlock, and say which")
+
+    # main-queue-observer. Followed from `addObserver(` to its closing
+    # parenthesis, across lines (comment lines are skipped above), reading
+    # only the arguments of the call itself: a `queue: .main` given to anything else,
+    # or inside a nested call, belongs to something else. Judged when the call
+    # closes, reported on the `queue:` line. Allowed by a marker on the line
+    # directly above the call or on one of its own lines, nowhere else.
+    from = 1; closed_now = 0
+    if (!obs_open && match(c, /addObserver[ \t]*\(/)) {
+        obs_open = 1; obs_depth = 0; obs_args = ""; obs_qline = 0; obs_qtext = ""
+        obs_allowed = (prev ~ obs_marker)
+        from = RSTART
+    }
+    if (obs_open) {
+        if (raw ~ obs_marker) obs_allowed = 1
+        seg = ""
+        for (i = from; i <= length(c); i++) {
+            ch = substr(c, i, 1)
+            if (ch == "(") { obs_depth++; if (obs_depth == 1) continue }
+            else if (ch == ")") { obs_depth--; if (obs_depth == 0) { closed_now = 1; break } }
+            if (obs_depth == 1) seg = seg ch
+        }
+        obs_args = obs_args seg " "
+        if (!obs_qline && seg ~ /queue:[ \t]*(OperationQueue)?\.main([^A-Za-z]|$)/) { obs_qline = FNR; obs_qtext = trim($0) }
+        if (closed_now) {
+            obs_open = 0
+            name = ""; rest = obs_args
+            while (match(rest, /forName:[ \t]*[A-Za-z_.][A-Za-z0-9_.]*/)) {
+                name = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+            }
+            sub(/^forName:[ \t]*/, "", name)
+            if (obs_qline && name !~ main_posted && !obs_allowed)
+                report_at("main-queue-observer", "observer queued on .main: a post from off the main thread waits until main has run it (#456). Observe with queue: nil and hop with Task { @MainActor in … }, or put the name on main_posted once every post of it is on main", obs_qline, obs_qtext)
+        }
+    }
 
     prev = raw
 }
