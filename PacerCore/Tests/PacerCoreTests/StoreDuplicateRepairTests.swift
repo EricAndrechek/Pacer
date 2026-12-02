@@ -342,8 +342,13 @@ struct StoreDuplicateRepairTests {
     }
 
     @ScanActor
+    // The limit is only there to fail a `stop()` that never returns, so it is
+    // far above any wait for the actor: the suite's scan-actor tests all queue
+    // on one global actor, and on a loaded 3-core CI runner this test waited
+    // two minutes for it before its first line ran, while a one-minute limit
+    // was already counting. Run, it takes well under a second.
     @Test("a quit stops the repair part-way: stop returns, nothing is deleted or stamped, the request stays",
-          .timeLimit(.minutes(1)))
+          .timeLimit(.minutes(20)))
     func stopMidRepair() async throws {
         let root = try Self.emptyRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -375,11 +380,10 @@ struct StoreDuplicateRepairTests {
         #expect(try Self.stamp(container) == ScanCoordinator.currentDuplicateRepairVersion)
 
         // The rest of the quit: with no pass in flight, `stop()` has nothing
-        // to wait for. The time limit fails one that never returns.
-        let clock = ContinuousClock()
-        let started = clock.now
+        // to wait for, and says it drained. No clock: how long it waits for
+        // the shared actor depends on the machine; the time limit fails one
+        // that never returns.
         #expect(await scan.stop())
-        #expect(clock.now - started < .seconds(20))
 
         // The next launch: its archive check asks again, and once warmed up
         // the repair runs, the day unstamped.
