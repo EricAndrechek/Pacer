@@ -58,10 +58,13 @@ final class AnalyticsController {
         Analytics.install(PostHogAnalyticsSink(client: client))
         client.resume()
         lastUsage = TelemetryController.analyticsAllowed
+        // No queue, and a hop (#456): defaults post this on the writer's
+        // thread, and the poller and the telemetry budget write off main;
+        // `queue: .main` made each such write wait until main ran this.
         observer = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: PacerPreferences.store, queue: .main
+            forName: UserDefaults.didChangeNotification, object: PacerPreferences.store, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.syncWithToggle() }
+            Task { @MainActor in self?.syncWithToggle() }
         }
         Log.write("Telemetry", "analytics started · usage=\(TelemetryController.analyticsAllowed)")
     }

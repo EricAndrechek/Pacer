@@ -123,10 +123,13 @@ final class AnalyticsUsage {
         guard settingsObserver == nil else { return }
         let store = PacerPreferences.store
         settingsSnapshot = AnalyticsSettings.snapshot(store)
+        // No queue, and a hop (#456): defaults post this on the writer's
+        // thread, and the poller and the telemetry budget write off main;
+        // `queue: .main` made each such write wait until main ran this.
         settingsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: store, queue: .main
+            forName: UserDefaults.didChangeNotification, object: store, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.settingsDidChange() }
+            Task { @MainActor in self?.settingsDidChange() }
         }
     }
 

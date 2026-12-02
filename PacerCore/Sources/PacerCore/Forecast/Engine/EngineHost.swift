@@ -153,12 +153,16 @@ public final class EngineHost {
         }
     }
 
+    /// Observed with no queue, and hopped to the main actor, never with
+    /// `queue: .main` (#456): the poller posts `didActivate` on its own queue,
+    /// and `post` waits until a main-queue observer has run, so a switch, the
+    /// moment main is busiest, held the poller and every lane behind it.
     private func observeActivations() {
         activationObserver = NotificationCenter.default.addObserver(
-            forName: PacerAccountChange.didActivate, object: nil, queue: .main
+            forName: PacerAccountChange.didActivate, object: nil, queue: nil
         ) { [weak self] note in
-            guard let change = PacerAccountChange(note) else { return }
-            MainActor.assumeIsolated { self?.activeAccountDidChange(to: change.activeAccountId) }
+            guard let id = PacerAccountChange(note)?.activeAccountId else { return }
+            Task { @MainActor in self?.activeAccountDidChange(to: id) }
         }
     }
 
