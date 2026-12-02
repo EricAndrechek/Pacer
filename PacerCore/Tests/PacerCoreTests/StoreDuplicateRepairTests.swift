@@ -341,18 +341,22 @@ struct StoreDuplicateRepairTests {
         #expect(try Self.rows(container, "m1:r1") == 1)
     }
 
-    /// Spins until `stop()` has been asked for, or a few seconds pass.
+    /// Spins until `stop()` has been asked for. The deadline only keeps a
+    /// hang from holding the suite: a loaded Mac can take seconds to start
+    /// the task that asks.
     nonisolated static func waitForStop(_ scan: ScanCoordinator) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(60)
         while !scan.stopRequested, Date() < deadline { usleep(1_000) }
     }
 
     @ScanActor
-    @Test("a quit stops the repair part-way: stop returns, nothing is deleted or stamped, the request stays")
+    @Test("a quit stops the repair part-way: stop returns, nothing is deleted or stamped, the request stays",
+          .timeLimit(.minutes(1)))
     func stopMidRepair() async throws {
         let root = try Self.emptyRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        // Enough rows for several of the repair's checks (one per 256).
+        // Enough rows for several of the repair's checks (one per 256): its
+        // two walks over 602 rows check at rows 0, 256, 512, 768 and 1,024.
         let container = try Self.duplicatedStore(others: 600)
         var now = Self.dayB
         let scan = Self.coordinator(container, root: root) { now }
@@ -362,25 +366,36 @@ struct StoreDuplicateRepairTests {
         // The quit arrives while the repair holds the actor: `stop()` is
         // called from elsewhere, and the repair's next check sees it.
         let checks = Mutex(0)
-        let stopping = Mutex<Task<(Bool, Duration), Never>?>(nil)
+        // A Sendable box rather than a captured `Mutex`: the detached task is
+        // created inside the ScanActor-isolated hook, and older compilers (the
+        // CI runners' Swift) reject sending a closure that captures the hook's
+        // local `Mutex` as a data race. A Sendable class is fine on both.
+        final class StopResult: Sendable {
+            let value = Mutex<(drained: Bool, took: Duration)?>(nil)
+        }
+        let stopped = StopResult()
         scan.duplicateRepairStopCheckHook = {
             guard checks.withLock({ $0 += 1; return $0 }) == 2 else { return }
-            stopping.withLock {
-                $0 = Task.detached {
-                    let clock = ContinuousClock()
-                    let started = clock.now
-                    let drained = await scan.stop()
-                    return (drained, clock.now - started)
-                }
+            Task.detached {
+                let clock = ContinuousClock()
+                let started = clock.now
+                let drained = await scan.stop()
+                stopped.value.withLock { $0 = (drained, clock.now - started) }
             }
             Self.waitForStop(scan)
         }
         scan.requestDuplicateRepair()
         await #expect(throws: ScanCoordinator.ScanStopped.self) { try await scan.runOnce() }
-        let (drained, took) = await try #require(stopping.withLock { $0 }).value
+        // Waited for with a cancellable sleep, not on the task: a `stop()`
+        // that never returns then fails on the time limit instead of hanging.
+        while stopped.value.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let (drained, took) = try #require(stopped.value.withLock { $0 })
         #expect(drained)
-        #expect(took < .seconds(5))
-        #expect(checks.withLock { $0 } == 2, "stopped at the check after the quit, no further")
+        // Progress, not time: the stop landed at the check it arrived at,
+        // the second of five, part-way through the first walk. Time is only a
+        // backstop; a `stop()` that never returns fails on the time limit.
+        #expect(checks.withLock { $0 } == 2, "stopped at the check the quit arrived at, no further")
+        #expect(took < .seconds(60))
         #expect(scan.duplicateRepairRuns == 0)
         #expect(scan.duplicateRepairRequested)
         #expect(try Self.rows(container, "m1:r1") == 2)
