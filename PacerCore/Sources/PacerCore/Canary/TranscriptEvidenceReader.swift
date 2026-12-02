@@ -25,6 +25,9 @@ public enum TranscriptEvidenceReader {
         public var compactions = 0
         public var recaps = 0
         public var desktop = false
+        /// A `derived-from` line names a session other than this one: a fork,
+        /// whose saved counters start from its parent's (#509).
+        public var derived = false
 
         public init() {}
 
@@ -45,6 +48,11 @@ public enum TranscriptEvidenceReader {
         let requestId: String?
         let entrypoint: String?
         let message: Message?
+        /// `derived-from` lines only: the sessions this one came from, and
+        /// itself. Field names only; nothing of their content is read.
+        let sessions: [Origin]?
+
+        struct Origin: Decodable { let id: String?, via: String? }
 
         struct Message: Decodable {
             let id: String?
@@ -56,6 +64,7 @@ public enum TranscriptEvidenceReader {
     private static let requestNeedle = Data(#""type":"api-request""#.utf8)
     private static let answerNeedle = Data(#""requestRef":""#.utf8)
     private static let subtypeNeedle = Data(#""subtype":""#.utf8)
+    private static let derivedNeedle = Data(#""type":"derived-from""#.utf8)
     private static let desktopNeedle = Data(#""entrypoint":"claude-desktop""#.utf8)
 
     /// One transcript and how much of it to read.
@@ -80,8 +89,11 @@ public enum TranscriptEvidenceReader {
     ) -> Scan {
         var scan = Scan()
         for part in parts {
+            // Lineage is the session's own: a subagent file's `derived-from`
+            // must not mark its parent.
+            let main = part.url.lastPathComponent == "\(sessionId).jsonl"
             forEachLine(of: part.url, upTo: part.upTo) { line in
-                take(line, sessionId: sessionId, window: window, into: &scan)
+                take(line, sessionId: sessionId, window: window, main: main, into: &scan)
             }
         }
         return scan
@@ -95,10 +107,11 @@ public enum TranscriptEvidenceReader {
     }
 
     static func take(_ line: Data, sessionId: String, window: ClosedRange<Date>?,
-                     into scan: inout Scan) {
+                     main: Bool = true, into scan: inout Scan) {
         let answers = line.range(of: answerNeedle) != nil
         if !scan.desktop, line.range(of: desktopNeedle) != nil { scan.desktop = true }
         guard answers
+                || line.range(of: derivedNeedle) != nil
                 || line.range(of: requestNeedle) != nil
                 || line.range(of: subtypeNeedle) != nil,
               let raw = try? decoder.decode(Line.self, from: line)
@@ -115,6 +128,20 @@ public enum TranscriptEvidenceReader {
             // A resume can carry another session's log lines into this file.
             guard let id = raw.id, raw.sessionId == nil || raw.sessionId == sessionId else { return }
             scan.logged.insert(id)
+        case "derived-from":
+            // Only a fork inherits its parent's counters. On one real Mac's
+            // `derived-from` entries, by `via` (naming its own id / another):
+            //   resume 27 / 22, compact 35 / 21, fork 0 / 42,
+            //   subprocess 0 / 37, launch (type unknown) 0 / 14,
+            // and every session measured inflated (1.15x-10.8x) had a `fork`
+            // entry. A resume or compaction naming a prior id must keep its
+            // token check: an under-count there has to stay visible.
+            guard main else { return }
+            if raw.sessions?.contains(where: {
+                $0.via == "fork" && $0.id.map { !$0.isEmpty && $0 != sessionId } ?? false
+            }) == true {
+                scan.derived = true
+            }
         case "system":
             guard raw.subtype == "compact_boundary" || raw.subtype == "away_summary" else { return }
             if let window {
