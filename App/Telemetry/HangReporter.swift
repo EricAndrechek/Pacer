@@ -143,18 +143,25 @@ enum HangReporter {
         var tags = HangMacState.tags(load: .current(), pressure: MemoryPressure.shared.level,
                                      displaysAsleep: HangReportPolicy.displaysAsleepNow())
         tags["hang.phase"] = phase(hang)
+        // Idle main thread (#507): the process was not scheduled, so one issue
+        // for all of them instead of one per set of system frames.
+        let frames = threads.first?.stacktrace?.frames.map {
+            HangFingerprint.Frame(function: $0.function,
+                                  address: $0.instructionAddress.flatMap(HangStackSummary.address),
+                                  image: $0.package, inApp: $0.inApp?.boolValue)
+        } ?? []
+        let idle = HangIdleMain.isIdle(frames: frames)
+        tags[HangIdleMain.tagKey] = idle ? HangIdleMain.idleTag : HangIdleMain.busyTag
         event.tags = tags
         // Sentry groups by the in-app frames; a hang spent wholly in system
         // code has only the entry point there, so those are split by what the
         // run loop was running (#437). It decides from Sentry's in-app marks
         // before naming any frame, then names only Pacer's entry point and
         // the system-library frames it keys on (`package` is the image path).
-        if let frames = threads.first?.stacktrace?.frames {
-            event.fingerprint = HangFingerprint.fingerprint(frames: frames.map {
-                HangFingerprint.Frame(function: $0.function,
-                                      address: $0.instructionAddress.flatMap(HangStackSummary.address),
-                                      image: $0.package, inApp: $0.inApp?.boolValue)
-            })
+        if idle {
+            event.fingerprint = HangIdleMain.fingerprint
+        } else if !frames.isEmpty {
+            event.fingerprint = HangFingerprint.fingerprint(frames: frames)
         }
         SentrySDK.capture(event: event)
     }
