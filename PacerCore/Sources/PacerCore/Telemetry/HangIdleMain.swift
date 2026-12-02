@@ -33,23 +33,46 @@ public enum HangIdleMain {
         }
         guard machMessageRun.contains(machFrames), index + 1 < names.count,
               let service = names[index], core(service) == "CFRunLoopServiceMachPort",
-              let run = names[index + 1], core(run).hasPrefix("CFRunLoopRun") else { return false }
+              let run = names[index + 1], core(run) == "CFRunLoopRun" else { return false }
         return true
     }
 
     /// The same decision over Sentry's frames (outermost caller first, the
     /// running frame last). In-process frames carry addresses, not names, so
-    /// only the innermost few are resolved through `symbolName`.
+    /// names come from `symbolName`.
+    ///
+    /// Idle needs the whole stack to agree, not just its top: a nested run
+    /// loop waiting in a mode `HangWatch` does not observe (a synchronous
+    /// AppleEvent, a message-port reply) has the same idle top with Pacer's
+    /// own frames, or a second `__CFRunLoopRun`, below. Those keep their real
+    /// grouping (`HangFingerprint`), so exactly one `__CFRunLoopRun` and no
+    /// in-app frame but the entry point.
     public static func isIdle(frames: [HangFingerprint.Frame],
                               symbolName: (UInt) -> String? = HangStackSummary.symbolName(at:)) -> Bool {
-        let window = machMessageRun.upperBound + 2
-        let names: [String?] = frames.reversed().prefix(window).enumerated().map { offset, frame in
+        func name(_ index: Int) -> String? {
+            let frame = frames[index]
             if let function = frame.function, !function.isEmpty { return function }
             guard let address = frame.address, address > 0 else { return nil }
             // A return address is one past the call; see `HangFingerprint`.
-            return symbolName(offset == 0 ? address : address - 1)
+            return symbolName(index == frames.count - 1 ? address : address - 1)
         }
-        return isIdle(innermostFirst: names)
+        let window = machMessageRun.upperBound + 2
+        let top: [String?] = frames.indices.reversed().prefix(window).map(name)
+        guard isIdle(innermostFirst: top) else { return false }
+        for index in frames.indices {
+            if HangFingerprint.isInApp(frames[index]) {
+                if !HangFingerprint.isEntryPoint(name(index)) { return false }
+            }
+        }
+        // Run-loop frames are CoreFoundation's: only those (or unattributed
+        // ones) are named for the count.
+        var loops = 0
+        for index in frames.indices {
+            let image = HangFingerprint.imageName(frames[index].image)
+            guard image == nil || image == "CoreFoundation" else { continue }
+            if let n = name(index), core(n) == "CFRunLoopRun" { loops += 1 }
+        }
+        return loops == 1
     }
 
     /// Leading underscores and a compiler clone suffix are not part of the name.

@@ -64,4 +64,26 @@ struct HangIdleMainTests {
         #expect(HangIdleMain.isIdle(frames: frames, symbolName: { names[$0] }))
         #expect(!HangIdleMain.isIdle(frames: frames, symbolName: { _ in nil }))
     }
+
+    private func stack(_ innermostFirst: [String], inApp: Set<String> = []) -> [HangFingerprint.Frame] {
+        innermostFirst.reversed().map { HangFingerprint.Frame(function: $0, inApp: inApp.contains($0)) }
+    }
+
+    @Test func plainIdleStackWithOnlyTheEntryPointIsIdle() {
+        let names = idleTop.compactMap { $0 }
+        #expect(HangIdleMain.isIdle(frames: stack(names, inApp: ["main"])))
+    }
+
+    @Test func nestedRunLoopIsNotIdle() {
+        let names = ["mach_msg2_trap", "mach_msg", "__CFRunLoopServiceMachPort", "__CFRunLoopRun",
+                     "CFRunLoopRunSpecific", "AEProcessMessage", "__CFRunLoopDoSource0", "__CFRunLoopRun",
+                     "CFRunLoopRunSpecific", "main"]
+        #expect(!HangIdleMain.isIdle(frames: stack(names, inApp: ["main"])))
+    }
+
+    @Test func idleTopWithAPacerFrameBelowIsNotIdle() {
+        let names = ["mach_msg2_trap", "mach_msg", "__CFRunLoopServiceMachPort", "__CFRunLoopRun",
+                     "CFRunLoopRunSpecific", "$s5Pacer11SomeHandler4sendyyF", "main"]
+        #expect(!HangIdleMain.isIdle(frames: stack(names, inApp: ["main", "$s5Pacer11SomeHandler4sendyyF"])))
+    }
 }
