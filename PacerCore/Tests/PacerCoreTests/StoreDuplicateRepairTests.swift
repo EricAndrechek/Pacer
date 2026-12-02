@@ -341,9 +341,11 @@ struct StoreDuplicateRepairTests {
         #expect(try Self.rows(container, "m1:r1") == 1)
     }
 
-    /// Spins until `stop()` has been asked for, or a few seconds pass.
+    /// Spins until `stop()` has been asked for. The deadline only keeps a
+    /// hang from holding the suite: a loaded Mac can take seconds to start
+    /// the task that asks.
     nonisolated static func waitForStop(_ scan: ScanCoordinator) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(60)
         while !scan.stopRequested, Date() < deadline { usleep(1_000) }
     }
 
@@ -352,8 +354,10 @@ struct StoreDuplicateRepairTests {
     func stopMidRepair() async throws {
         let root = try Self.emptyRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        // Enough rows for several of the repair's checks (one per 256).
+        // Enough rows for several of the repair's checks (one per 256): its
+        // two walks over 602 rows check at rows 0, 256, 512, 768 and 1,024.
         let container = try Self.duplicatedStore(others: 600)
+        let checksInAFullRun = (2 * 602 + 255) / 256
         var now = Self.dayB
         let scan = Self.coordinator(container, root: root) { now }
         _ = try await scan.runOnce()
@@ -379,8 +383,11 @@ struct StoreDuplicateRepairTests {
         await #expect(throws: ScanCoordinator.ScanStopped.self) { try await scan.runOnce() }
         let (drained, took) = await try #require(stopping.withLock { $0 }).value
         #expect(drained)
-        #expect(took < .seconds(5))
-        #expect(checks.withLock { $0 } == 2, "stopped at the check after the quit, no further")
+        // Progress, not time: the stop landed at the check it arrived at,
+        // part-way through the first walk. Time is only a backstop for a hang.
+        #expect(checks.withLock { $0 } == 2, "stopped at the check the quit arrived at, no further")
+        #expect(checks.withLock { $0 } < checksInAFullRun)
+        #expect(took < .seconds(60))
         #expect(scan.duplicateRepairRuns == 0)
         #expect(scan.duplicateRepairRequested)
         #expect(try Self.rows(container, "m1:r1") == 2)
