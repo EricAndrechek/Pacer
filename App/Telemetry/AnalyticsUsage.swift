@@ -133,10 +133,13 @@ final class AnalyticsUsage {
         let read = CoalescedRead(read: { AnalyticsSettings.snapshot(readStore) },
                                  apply: { [weak self] now in self?.settingsDidChange(now) })
         settingsRead = read
+        // No queue, and a hop (#456): defaults post this on the writer's
+        // thread, and the poller and the telemetry budget write off main;
+        // `queue: .main` made each such write wait until main ran this.
         settingsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: store, queue: .main
+            forName: UserDefaults.didChangeNotification, object: store, queue: nil
         ) { _ in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 MainThreadTrail.mark("defaults change")
                 read.request()
             }

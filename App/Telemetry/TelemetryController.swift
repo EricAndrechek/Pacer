@@ -307,10 +307,13 @@ final class TelemetryController {
         // The crash/performance toggle (and the migration hold): end the
         // session when it goes off, start one when it comes back on.
         let store = PacerPreferences.store
+        // No queue, and a hop (#456): defaults post this on the writer's
+        // thread, and the poller and the telemetry budget write off main;
+        // `queue: .main` made each such write wait until main ran this.
         observers.append(NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: store, queue: .main
+            forName: UserDefaults.didChangeNotification, object: store, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.togglesMayHaveChanged() }
+            Task { @MainActor in self?.togglesMayHaveChanged() }
         })
     }
 

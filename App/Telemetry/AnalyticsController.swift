@@ -64,10 +64,13 @@ final class AnalyticsController {
         let read = CoalescedRead(read: { TelemetryController.analyticsAllowed },
                                  apply: { [weak self] on in self?.syncWithToggle(on) })
         toggleRead = read
+        // No queue, and a hop (#456): defaults post this on the writer's
+        // thread, and the poller and the telemetry budget write off main;
+        // `queue: .main` made each such write wait until main ran this.
         observer = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: PacerPreferences.store, queue: .main
+            forName: UserDefaults.didChangeNotification, object: PacerPreferences.store, queue: nil
         ) { _ in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 MainThreadTrail.mark("defaults change")
                 read.request()
             }
