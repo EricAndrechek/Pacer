@@ -2100,14 +2100,16 @@ public final class ScanCoordinator {
         // samples, as a missing bucket is; a bucket that gained turns since
         // the read is rebuilt to what it holds now.
         let stale = activePersister.consumeStaleBuckets()
-        let staleCount = stale.daily.count + stale.project.count + stale.hourly.count
+        let staleCount = stale.daily.count + stale.project.count + stale.hourly.count + stale.sessions.count
         if staleCount > 0 {
             activePersister.addDirtyPairs(stale.daily)
             activePersister.addDirtyProjectDates(stale.project)
             activePersister.addDirtyHourBuckets(stale.hourly)
+            activePersister.addDirtySessionIds(stale.sessions, reason: .stale)
             TelemetryCounters.add("data.stale_rollups_rebuilt", staleCount)
             log("integrity: \(stale.daily.count) daily, \(stale.project.count) project, "
-                + "\(stale.hourly.count) hourly bucket(s) disagree with their samples - rebuilding")
+                + "\(stale.hourly.count) hourly, \(stale.sessions.count) session bucket(s) "
+                + "disagree with their samples - rebuilding")
         }
 
         let recoveryPairs = activePersister.consumeMissingAggregatePairs()
@@ -2171,15 +2173,29 @@ public final class ScanCoordinator {
         // sample-driven aggregate dirty so the recomputers rebuild
         // them. After the cycle's terminal save we write the new
         // version to ClaudeCodeMeta so this only fires once per bump.
+        //
+        // A cost-mode change takes the same path (#405). The mode is read once
+        // at launch, so the rollups built before a change stay priced the old
+        // way until a rebuild; the daily integrity check then found most
+        // closed buckets "stale" at once. The mode the rollups were built
+        // under is recorded beside the version, and a different one at launch
+        // rebuilds everything here, deliberately. A store that predates the
+        // record takes the current mode as its own, rebuilding nothing.
         let storedCostVersion = try fetchMeta(ClaudeCodeMetaKey.costRecomputeVersion)
-        let needsCostRebuild = (storedCostVersion != Self.currentCostRecomputeVersion)
+        let storedCostMode = try fetchMeta(ClaudeCodeMetaKey.rollupCostMode)
+        let costModeChanged = storedCostMode.map { $0 != configuration.costMode.rawValue } ?? false
+        let needsCostRebuild = (storedCostVersion != Self.currentCostRecomputeVersion) || costModeChanged
         if needsCostRebuild {
             if !rebuilding {
                 rebuilding = true
                 rebuildStep(.preparing)
             }
             try activePersister.markEverySampleDirty()
-            log("integrity: cost recompute version bumped to \(Self.currentCostRecomputeVersion) — rebuilding every aggregate")
+            if costModeChanged, let storedCostMode {
+                log("integrity: cost mode changed from \(storedCostMode) to \(configuration.costMode.rawValue) — rebuilding every aggregate")
+            } else {
+                log("integrity: cost recompute version bumped to \(Self.currentCostRecomputeVersion) — rebuilding every aggregate")
+            }
         }
 
         // Duplicate turns: the same billable turn stored under one dedup key
@@ -2688,6 +2704,11 @@ public final class ScanCoordinator {
                     value: ISO8601DateFormatter.shared.string(from: started)
                 )
             }
+        }
+        // With the version, and on a cycle that did no other work too: a store
+        // that predates the record gets it on its first cycle.
+        if storedCostMode != configuration.costMode.rawValue {
+            try writeMeta(ClaudeCodeMetaKey.rollupCostMode, value: configuration.costMode.rawValue)
         }
         // SwiftData's save still fires notifications even when we
         // didn't write any meta keys (cursor updates also dirty the

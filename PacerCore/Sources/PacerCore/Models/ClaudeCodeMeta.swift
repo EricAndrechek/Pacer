@@ -91,6 +91,11 @@ public enum ClaudeCodeMetaKey {
     /// stuck with $0 project costs even after upgrading, because the
     /// scan only touches "dirty" buckets.
     public static let costRecomputeVersion = "cost_recompute_version"
+    /// The cost mode the rollups were last built under (`CostMode.rawValue`).
+    /// A launch under another mode rebuilds every rollup, as a
+    /// `costRecomputeVersion` bump does (#405). See
+    /// `ScanCoordinator.runScanCycle`.
+    public static let rollupCostMode = "rollup_cost_mode"
 
     /// Version of the project-path canonicalization rules applied to
     /// existing TokenSample rows. When this mismatches the running
