@@ -1262,8 +1262,15 @@ public final class ScanCoordinator {
         // reads it between rows. That repair holds the actor for its whole
         // walk (62 s on a real 1.26M-row store, #487), so a flag set only
         // once the actor was free would reach it after it had finished.
-        stopSignal.withLock { $0 = true }
+        raiseStopFlag()
         return await stopOnActor()
+    }
+
+    /// `stop()`'s first step, on its own: what a pass holding the actor sees
+    /// of a quit before `stop()` can run there. Tests raise it from inside
+    /// such a pass, where waiting on a task that calls `stop()` could starve.
+    nonisolated func raiseStopFlag() {
+        stopSignal.withLock { $0 = true }
     }
 
     private func stopOnActor() async -> Bool {
