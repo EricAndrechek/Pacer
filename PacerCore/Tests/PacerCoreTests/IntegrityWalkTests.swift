@@ -68,7 +68,8 @@ import Testing
         #expect(!persister.consumeIntegrityCheck(), "an index seeds no integrity check")
         #expect(persister.consumeMissingHourBuckets().isEmpty)
 
-        let stored = try StoredBuckets.read(from: c)
+        // The daily read sums closed days; that is what marks the check done.
+        let stored = try StoredBuckets.read(from: c, totalsBefore: "9999-12-31")
         #expect(stored.rows == 4)
         try persister.checkIntegrity(against: stored)
         #expect(persister.consumeIntegrityCheck())
