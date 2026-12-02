@@ -51,6 +51,15 @@ public struct DateHourModelTriple: Hashable, Sendable {
 /// integrity check, compared against the rollup tables by
 /// `SamplePersister.checkIntegrity(against:)` (#388).
 ///
+/// The daily read also sums each closed day's buckets, and each session whose
+/// turns all fall on closed days (#405). Presence alone missed a rollup row
+/// that exists but no longer adds up: a quit between a batch save of turns
+/// and the save of their rollups leaves an existing bucket short, and a
+/// bucket that had closed before that cycle is never rebuilt by the
+/// closed-bucket verifier. Today's buckets are left out: they are still being
+/// written while the read runs, and the verifier rebuilds them once they
+/// close. A dedup rebuild's walk notes presence only.
+///
 /// Plain values, so the read can run off the scan actor and be handed over.
 public struct StoredBuckets: Sendable {
     public var daily: Set<DateModelPair> = []
@@ -59,6 +68,55 @@ public struct StoredBuckets: Sendable {
     public var sessions: Set<String> = []
     /// Samples read.
     public var rows = 0
+
+    /// One bucket's samples summed: what its rollup row must hold.
+    public struct Totals: Equatable, Sendable {
+        public var rows = 0
+        public var tokens = TokenBreakdown()
+        public var costUSD = 0.0
+
+        public init(rows: Int = 0, tokens: TokenBreakdown = TokenBreakdown(), costUSD: Double = 0) {
+            self.rows = rows
+            self.tokens = tokens
+            self.costUSD = costUSD
+        }
+
+        mutating func add(_ tokens: TokenBreakdown, costUSD: Double) {
+            rows += 1
+            self.tokens.add(tokens)
+            self.costUSD += costUSD
+        }
+    }
+
+    /// What the costs were summed with. They are compared only while it is
+    /// still what the rollups are priced with: a price change since the read
+    /// rebuilds the buckets it touches (`reconcilePriceLedger`), and a
+    /// cost-mode change, which takes a relaunch, rebuilds every bucket
+    /// (`ClaudeCodeMetaKey.rollupCostMode`).
+    public struct CostBasis: Equatable, Sendable {
+        public var mode: CostMode
+        public var generation: UInt64
+
+        public init(mode: CostMode, generation: UInt64) {
+            self.mode = mode
+            self.generation = generation
+        }
+    }
+
+    /// Per-bucket sums for buckets dated before `totalsBefore`; empty when
+    /// `totalsBefore` is nil.
+    public var dailyTotals: [DateModelPair: Totals] = [:]
+    public var projectTotals: [ProjectDatePair: Totals] = [:]
+    public var hourlyTotals: [DateHourModelTriple: Totals] = [:]
+    /// Sessions whose every turn is dated before `totalsBefore`, summed.
+    public var sessionTotals: [String: Totals] = [:]
+    /// Sessions with a turn on or after `totalsBefore`: still being written,
+    /// so not compared.
+    public var openSessions: Set<String> = []
+    /// The first day left out of the totals, or nil when nothing was summed.
+    public var totalsBefore: String?
+    /// nil when costs were not summed, or no longer compare.
+    public var costBasis: CostBasis?
 
     public init() {}
 
@@ -72,31 +130,83 @@ public struct StoredBuckets: Sendable {
         if let sessionId, !sessionId.isEmpty { sessions.insert(sessionId) }
     }
 
+    /// `note`, and the sample's tokens and cost into its buckets' totals.
+    mutating func note<S: AggregatableSample>(_ sample: S, date: String, hour: Int,
+                                              pricing: Pricing?) {
+        note(date: date, model: sample.model, projectPath: sample.projectPath,
+             sessionId: sample.sessionId, hour: hour)
+        guard let totalsBefore else { return }
+        let session = sample.sessionId.flatMap { $0.isEmpty ? nil : $0 }
+        guard date < totalsBefore else {
+            if let session { openSessions.insert(session) }
+            return
+        }
+        let tokens = sample.breakdown
+        // The recomputers' own per-sample cost: one function prices every
+        // path, so a bucket's cost can't depend on which one built it.
+        let cost = pricing.map {
+            CostCalculator.sampleCost(sample, mode: $0.mode, snapshot: $0.snapshot).components.total
+        } ?? 0
+        dailyTotals[DateModelPair(date: date, model: sample.model), default: Totals()]
+            .add(tokens, costUSD: cost)
+        projectTotals[ProjectDatePair(
+            projectPath: sample.projectPath ?? ProjectDailyAggregate.unknownProjectPath, date: date),
+                      default: Totals()].add(tokens, costUSD: cost)
+        hourlyTotals[DateHourModelTriple(date: date, hour: hour, model: sample.model),
+                     default: Totals()].add(tokens, costUSD: cost)
+        if let session { sessionTotals[session, default: Totals()].add(tokens, costUSD: cost) }
+    }
+
+    /// The prices to sum each sample's cost with.
+    public struct Pricing: Sendable {
+        public var mode: CostMode
+        public var snapshot: PricingTable.Snapshot
+        public var generation: UInt64
+
+        public init(mode: CostMode, snapshot: PricingTable.Snapshot, generation: UInt64) {
+            self.mode = mode
+            self.snapshot = snapshot
+            self.generation = generation
+        }
+    }
+
     /// Every saved sample's buckets. Straight from SQLite when the store is a
     /// file — one pass on a connection of its own, so it holds nothing the
     /// main thread's reads wait on — and paged through SwiftData when it
     /// isn't, or when the file surprises the raw reader.
+    ///
+    /// With `totalsBefore`, buckets dated before it are summed too, their
+    /// costs with `pricing` (tokens only without it).
     public static func read(from container: ModelContainer,
-                            pageSize: Int = ModelWalk.pageSize) throws -> StoredBuckets {
-        var buckets = StoredBuckets()
+                            pageSize: Int = ModelWalk.pageSize,
+                            totalsBefore: String? = nil,
+                            pricing: Pricing? = nil) throws -> StoredBuckets {
+        func empty() -> StoredBuckets {
+            var buckets = StoredBuckets()
+            buckets.totalsBefore = totalsBefore
+            buckets.costBasis = pricing.map { CostBasis(mode: $0.mode, generation: $0.generation) }
+            return buckets
+        }
+        var buckets = empty()
         if let url = RawSampleReader.storeURL(of: container),
            RawSampleReader.forEach(storeURL: url, { row in
-               buckets.note(date: row.date, model: row.model, projectPath: row.projectPath,
-                            sessionId: row.sessionId, hour: row.localHour)
+               buckets.note(row, date: row.date, hour: row.localHour, pricing: pricing)
            }) {
             return buckets
         }
         // What a read that stopped early noted is real; start over anyway, so
         // `rows` counts each sample once.
-        buckets = StoredBuckets()
+        buckets = empty()
         var descriptor = FetchDescriptor<TokenSample>()
-        descriptor.propertiesToFetch = [\.date, \.model, \.projectPath, \.sessionId,
-                                        \.sampledAt, \.localHour]
+        if totalsBefore == nil {
+            descriptor.propertiesToFetch = [\.date, \.model, \.projectPath, \.sessionId,
+                                            \.sampledAt, \.localHour]
+        }
         try ModelWalk.forEach(descriptor, in: container, pageSize: pageSize) { s in
-            buckets.note(date: s.date, model: s.model, projectPath: s.projectPath,
-                         sessionId: s.sessionId,
+            buckets.note(s, date: s.date,
                          hour: s.localHour >= 0
-                            ? s.localHour : Calendar.current.component(.hour, from: s.sampledAt))
+                            ? s.localHour : Calendar.current.component(.hour, from: s.sampledAt),
+                         pricing: pricing)
         }
         return buckets
     }
@@ -267,6 +377,13 @@ public final class SamplePersister {
     /// lifetime like the `missing*` sets, but it drives deletion rather than
     /// recompute.
     private var strandedHourBuckets: Set<DateHourModelTriple>
+    /// Rollup rows whose totals disagree with their samples (#405): found by
+    /// the daily read's sums, drained like the `missing*` sets and marked for
+    /// a rebuild from samples, never deleted.
+    private var staleAggregatePairs: Set<DateModelPair> = []
+    private var staleProjectAggregatePairs: Set<ProjectDatePair> = []
+    private var staleHourBuckets: Set<DateHourModelTriple> = []
+    private var staleSessionIds: Set<String> = []
     /// Session ids with TokenSamples but no matching `SessionInfo` row
     /// at persister-init time. Same one-shot recovery path as the other
     /// missing-* sets. Bootstrap for users upgrading from a build that
@@ -324,6 +441,8 @@ public final class SamplePersister {
         case alias
         /// A price it was costed at changed (#217).
         case reprice
+        /// Totals that disagree with its samples, found by the daily read (#405).
+        case stale
     }
 
     public private(set) var stats: Stats
@@ -877,9 +996,37 @@ public final class SamplePersister {
         return out
     }
 
-    /// Set when the integrity sets were filled — by a walk of the store or
-    /// by `checkIntegrity` — and the coordinator hasn't been told yet. It
-    /// records the check as done when it drains them.
+    /// Rollup rows that exist but whose totals disagree with their samples,
+    /// drained once per check (#405). The caller marks them for a rebuild.
+    public func consumeStaleBuckets() -> (daily: Set<DateModelPair>, project: Set<ProjectDatePair>,
+                                         hourly: Set<DateHourModelTriple>, sessions: Set<String>) {
+        defer {
+            staleAggregatePairs = []
+            staleProjectAggregatePairs = []
+            staleHourBuckets = []
+            staleSessionIds = []
+        }
+        return (staleAggregatePairs, staleProjectAggregatePairs, staleHourBuckets, staleSessionIds)
+    }
+
+    /// Whether a rollup row holds `totals`: tokens and, where the row counts
+    /// them, samples exactly; cost to within float summation. The rollup's
+    /// cost is the same per-sample costs added in another order (the fast
+    /// path adds each new turn to the stored total), so it can differ in the
+    /// last bits; a turn the row lacks moves it by far more.
+    static func rollup(tokens: TokenBreakdown, costUSD: Double, sampleCount: Int?,
+                       matches totals: StoredBuckets.Totals, compareCost: Bool) -> Bool {
+        guard tokens == totals.tokens else { return false }
+        if let sampleCount, sampleCount != totals.rows { return false }
+        guard compareCost else { return true }
+        return abs(costUSD - totals.costUSD)
+            <= 1e-6 + 1e-9 * max(abs(costUSD), abs(totals.costUSD))
+    }
+
+    /// Set when the daily check ran — `checkIntegrity` against the daily
+    /// read's sums — and the coordinator hasn't been told yet. It records the
+    /// check as done when it drains this. A dedup rebuild's walk fills the
+    /// presence sets only and leaves it unset, so the read still runs (#405).
     public private(set) var integrityCheckUnreported = false
 
     public func consumeIntegrityCheck() -> Bool {
@@ -1629,28 +1776,69 @@ public final class SamplePersister {
         // (per (date, model) and per (project, date)) but still slim
         // the fetch — `DailyAggregate` carries 10+ numeric columns
         // we don't need here.
+        //
+        // Where the read summed a bucket (closed days, the daily read only),
+        // the row's totals are compared too (#405). A closed day's daily or
+        // project row with no samples behind it at all (a quit after an alias
+        // rewrite moved them away, before the old row was rebuilt) is stale
+        // as well: marked for a rebuild, which removes the empty bucket
+        // through the recomputer. Hourly rows with no samples are stranded,
+        // below, on every day.
+        let compareCost = stored.costBasis != nil
+        let closedBefore = stored.totalsBefore
+        let sums = closedBefore != nil
+        func stale(_ tokens: TokenBreakdown, _ cost: Double, _ count: Int?,
+                   _ totals: StoredBuckets.Totals?, date: String?) -> Bool {
+            guard let totals else {
+                guard let date, let closedBefore else { return false }
+                return date < closedBefore
+            }
+            return !Self.rollup(tokens: tokens, costUSD: cost, sampleCount: count,
+                                matches: totals, compareCost: compareCost)
+        }
         var aggDesc = FetchDescriptor<DailyAggregate>()
-        aggDesc.propertiesToFetch = [\.date, \.model]
+        aggDesc.propertiesToFetch = sums
+            ? [\.date, \.model, \.inputTokens, \.outputTokens, \.cacheReadTokens,
+               \.cacheCreation5mTokens, \.cacheCreation1hTokens, \.totalCostUSD]
+            : [\.date, \.model]
         var aggregatePairs: Set<DateModelPair> = []
         for agg in try context.fetch(aggDesc) {
-            aggregatePairs.insert(DateModelPair(date: agg.date, model: agg.model))
+            let pair = DateModelPair(date: agg.date, model: agg.model)
+            aggregatePairs.insert(pair)
+            if sums, stale(agg.tokens, agg.totalCostUSD, nil, stored.dailyTotals[pair], date: agg.date) {
+                staleAggregatePairs.insert(pair)
+            }
         }
         missingAggregatePairs.formUnion(stored.daily.subtracting(aggregatePairs))
 
         var projAggDesc = FetchDescriptor<ProjectDailyAggregate>()
-        projAggDesc.propertiesToFetch = [\.projectPath, \.date]
+        projAggDesc.propertiesToFetch = sums
+            ? [\.projectPath, \.date, \.inputTokens, \.outputTokens, \.cacheReadTokens,
+               \.cacheCreation5mTokens, \.cacheCreation1hTokens, \.totalCostUSD]
+            : [\.projectPath, \.date]
         var projectAggregatePairs: Set<ProjectDatePair> = []
         for agg in try context.fetch(projAggDesc) {
-            projectAggregatePairs.insert(ProjectDatePair(projectPath: agg.projectPath, date: agg.date))
+            let pair = ProjectDatePair(projectPath: agg.projectPath, date: agg.date)
+            projectAggregatePairs.insert(pair)
+            if sums, stale(agg.tokens, agg.totalCostUSD, nil, stored.projectTotals[pair], date: agg.date) {
+                staleProjectAggregatePairs.insert(pair)
+            }
         }
         missingProjectAggregatePairs.formUnion(stored.project.subtracting(projectAggregatePairs))
 
         var hourAggDesc = FetchDescriptor<HourlyAggregate>()
-        hourAggDesc.propertiesToFetch = [\.date, \.hour, \.model]
+        hourAggDesc.propertiesToFetch = sums
+            ? [\.date, \.hour, \.model, \.inputTokens, \.outputTokens, \.cacheReadTokens,
+               \.cacheCreation5mTokens, \.cacheCreation1hTokens, \.totalCostUSD, \.sampleCount]
+            : [\.date, \.hour, \.model]
         var hourAggregateTriples: Set<DateHourModelTriple> = []
         for agg in try context.fetch(hourAggDesc) {
-            hourAggregateTriples.insert(DateHourModelTriple(
-                date: agg.date, hour: agg.hour, model: agg.model))
+            let triple = DateHourModelTriple(date: agg.date, hour: agg.hour, model: agg.model)
+            hourAggregateTriples.insert(triple)
+            if sums, stale(agg.tokens, agg.totalCostUSD, agg.sampleCount, stored.hourlyTotals[triple],
+                           date: nil) {
+                staleHourBuckets.insert(triple)
+            }
         }
         missingHourBuckets.formUnion(stored.hourly.subtracting(hourAggregateTriples))
         // …and the other direction: hourly rows with no samples behind them.
@@ -1681,11 +1869,36 @@ public final class SamplePersister {
         // Both sets are already in hand here, so detecting them is free.
         strandedHourBuckets.formUnion(hourAggregateTriples.subtracting(stored.hourly))
 
+        // Sessions are saved in the same cycle as the other rollups, so the
+        // same quit leaves them short. One whose rows and samples all end
+        // before the summed days do is compared; one still being written is
+        // not, by either side (a turn the read saw today, or a row that says
+        // it was seen today). A closed row with no samples left is stale.
         var sessDesc = FetchDescriptor<SessionInfo>()
-        sessDesc.propertiesToFetch = [\.sessionId]
+        sessDesc.propertiesToFetch = sums
+            ? [\.sessionId, \.lastSeenAt, \.cumulativeInputTokens, \.cumulativeOutputTokens,
+               \.cumulativeCacheReadTokens, \.cumulativeCacheCreation5mTokens,
+               \.cumulativeCacheCreation1hTokens, \.cumulativeCostUSD]
+            : [\.sessionId]
         var sessionRowIds: Set<String> = []
-        for s in try context.fetch(sessDesc) { sessionRowIds.insert(s.sessionId) }
+        for s in try context.fetch(sessDesc) {
+            sessionRowIds.insert(s.sessionId)
+            guard let closedBefore, !stored.openSessions.contains(s.sessionId) else { continue }
+            let lastSeen = TokenSample.formatDate(s.lastSeenAt)
+            guard lastSeen < closedBefore else { continue }
+            let tokens = TokenBreakdown(
+                inputTokens: s.cumulativeInputTokens, outputTokens: s.cumulativeOutputTokens,
+                cacheReadTokens: s.cumulativeCacheReadTokens,
+                cacheCreation5mTokens: s.cumulativeCacheCreation5mTokens,
+                cacheCreation1hTokens: s.cumulativeCacheCreation1hTokens)
+            if stale(tokens, s.cumulativeCostUSD, nil, stored.sessionTotals[s.sessionId], date: lastSeen) {
+                staleSessionIds.insert(s.sessionId)
+            }
+        }
         missingSessionIds.formUnion(stored.sessions.subtracting(sessionRowIds))
-        integrityCheckUnreported = true
+        // Only a check that compared totals is the daily one: a dedup
+        // rebuild's walk compares presence only, and must leave the daily
+        // read due, or the totals would wait another day (#405).
+        if sums { integrityCheckUnreported = true }
     }
 }

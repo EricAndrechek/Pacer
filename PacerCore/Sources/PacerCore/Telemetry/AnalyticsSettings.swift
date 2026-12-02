@@ -116,6 +116,17 @@ public enum AnalyticsSettings {
         }
     }
 
+    /// The events a diff may send: none unless Usage data was on when `old`
+    /// was taken and is on as `new` is (#505). The two snapshots are read off
+    /// the main thread, coalesced, so one diff can span a setting changed
+    /// while Usage data was off and the toggle turned back on; without this
+    /// the change made while it was off would be sent then.
+    public static func changesToSend(from old: [String: String], to new: [String: String],
+                                     usageWasOn: Bool, usageIsOn: Bool) -> [AnalyticsEvent] {
+        guard usageWasOn, usageIsOn else { return [] }
+        return changes(from: old, to: new)
+    }
+
     /// The value as it may be sent, or nil for key-only.
     public static func sendable(_ raw: String?, policy: Values) -> String? {
         switch policy {

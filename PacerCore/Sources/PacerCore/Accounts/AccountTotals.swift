@@ -169,18 +169,31 @@ public final class AccountTotalsStore {
 @MainActor
 @Observable
 public final class AccountTotalsStatus {
-    public static let shared = AccountTotalsStatus()
+    public static let shared = AccountTotalsStatus(gate: nil)
 
     public private(set) var totals: [AccountTotals] = []
     /// nil until the first computation lands, so a view can tell "no
     /// accounts" apart from "not measured yet" and avoid claiming $0.
     public private(set) var computedAt: Date?
 
-    private init() {}
+    /// `totals` as views draw them (#505): the same, except that while every
+    /// display sleeps a publish is held and copied over once on wake
+    /// (`ViewRefreshGate`). A publish every ten minutes redrew the whole pace
+    /// card, which reads it, for nobody.
+    public private(set) var dashboardTotals: [AccountTotals] = []
+
+    /// The gate the copy goes through: the app's when nil.
+    @ObservationIgnored private let gate: ViewRefreshGate?
+
+    init(gate: ViewRefreshGate?) { self.gate = gate }
 
     public func publish(_ totals: [AccountTotals], at date: Date = Date()) {
         self.totals = totals
         self.computedAt = date
+        (gate ?? ViewRefreshGate.shared).offer(.accountTotals) { [weak self] _ in
+            guard let self, self.dashboardTotals != self.totals else { return }
+            self.dashboardTotals = self.totals
+        }
     }
 
     /// Accounts only, in spend order. The unattributed bucket is a caveat

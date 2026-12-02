@@ -488,19 +488,16 @@ struct MenuBarCard: View {
         .onChange(of: UsageScope.shared.activeAccountId) { _, _ in loadWindows() }
         // Keep `enabledOrder` in sync if another surface (CLI, another
         // Settings window) writes to the store while we're open.
-        .onReceive(NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification,
-            object: PacerSettings.store
-        )) { _ in
-            let fresh = PacerSettings.menuBarChipItems()
-            if fresh != enabledOrder {
-                enabledOrder = fresh
+        .onAppGroupDefaultsChange(read: {
+            (PacerSettings.menuBarChipItems(), PacerSettings.menuBarRingWindowKeys())
+        }, apply: { fresh in
+            if fresh.0 != enabledOrder {
+                enabledOrder = fresh.0
             }
-            let freshRings = PacerSettings.menuBarRingWindowKeys()
-            if freshRings != ringOrder {
-                ringOrder = freshRings
+            if fresh.1 != ringOrder {
+                ringOrder = fresh.1
             }
-        }
+        })
     }
 
     private var enabledList: some View {
@@ -1106,15 +1103,13 @@ private struct ThresholdSubsection: View {
         .onAppear { reload() }
         // Re-pull when the App Group store changes so two Settings
         // panels (or a CLI write) stay in sync.
-        .onReceive(NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification,
-            object: PacerSettings.store
-        )) { _ in
-            let fresh = PacerSettings.thresholds(forWindow: window)
+        .onAppGroupDefaultsChange(read: { [window = self.window] in
+            PacerSettings.thresholds(forWindow: window)
+        }, apply: { fresh in
             if fresh != thresholds {
                 thresholds = fresh
             }
-        }
+        })
     }
 
     private func reload() {
@@ -2098,7 +2093,8 @@ private struct CopyableCommand: View {
 /// account, expiry, health, and when each last polled; plus an inline
 /// "add a token" field.
 private struct TokensCard: View {
-    @State private var pool = TokenPoolStatus.shared
+    /// The pool's gated copy (#505); actions still reach the poller.
+    @State private var pool = TokenPoolStatus.dashboard
     @State private var draft: String = ""
     @State private var adding = false
     @State private var addResult: TokenTestResult?
@@ -3261,3 +3257,43 @@ private struct CommandLineCard: View {
 
 // (No "About" card here — App menu → "About Pacer" opens the native
 // NSPanel with logo, version, and credits.)
+
+// MARK: - App Group defaults changes
+
+private extension View {
+    /// Re-read what this view shows from the App Group defaults after each
+    /// write to the store, off the main thread and coalesced, applying the
+    /// answer on the main actor (AGENTS.md, "An observer of
+    /// `UserDefaults.didChangeNotification`…", #505).
+    ///
+    /// The notification fires on every write to the store, the telemetry
+    /// send budget's included, and on the writer's thread: reading keys there
+    /// and setting `@State` from it was a read per write on whatever thread
+    /// wrote, and a read back can be a `cfprefsd` round trip (PACER-1S).
+    func onAppGroupDefaultsChange<Value: Sendable>(
+        read: @escaping @Sendable () -> Value,
+        apply: @escaping @MainActor (Value) -> Void
+    ) -> some View {
+        modifier(AppGroupDefaultsChange(read: read, apply: apply))
+    }
+}
+
+private struct AppGroupDefaultsChange<Value: Sendable>: ViewModifier {
+    let read: @Sendable () -> Value
+    let apply: @MainActor (Value) -> Void
+    @State private var coalesced: CoalescedRead<Value>?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if coalesced == nil { coalesced = CoalescedRead(read: read, apply: apply) }
+            }
+            // `receive(on:)` hops without making the writer wait for main.
+            .onReceive(NotificationCenter.default
+                .publisher(for: UserDefaults.didChangeNotification, object: PacerSettings.store)
+                .receive(on: DispatchQueue.main)) { _ in
+                    MainThreadTrail.mark("defaults change")
+                    coalesced?.request()
+                }
+    }
+}

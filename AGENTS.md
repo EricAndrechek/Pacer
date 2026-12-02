@@ -1120,9 +1120,15 @@ unfocused window, another monitor, Sidecar all keep updating. Gated:
   lands the label shows its
   pre-sleep readings, never a blank; estimates stand down an hour after
   their reading, so after a night that is what it shows for those
-  milliseconds. Opening the dropdown tells the gate someone is looking
-  (`someoneIsLooking()`, which delivers anything a missed wake left held),
-  and every opening re-reads both its halves. Their keys are built by
+  milliseconds. The dropdown draws only while the menu is open, plus once
+  as it closes (`MenuDropdownDrawing`, #505): its reads keep following the
+  gated keys while it is closed, so it opens on current data and is
+  measured from it, but a read landing or a wake delivering redraws
+  nothing. A value it draws is read in its own `body` and handed to the
+  drawn part, never read inside that part's closure, or it would redraw
+  past the `.equatable()`. Opening the menu tells the gate someone is
+  looking (`someoneIsLooking()`, which delivers anything a missed wake left
+  held), and every opening re-reads both its halves. Their keys are built by
   `MenuBarLabelFeed.UsageKey.current`, `MenuBarLabelFeed.LimitsKey.current`
   and `MenuDropdownFeed.LimitsKey.current`, so neither drifts back to a raw
   generation;
@@ -1139,9 +1145,11 @@ unfocused window, another monitor, Sidecar all keep updating. Gated:
 They key on `ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
 `RateLimitWriteSignal.dashboardGeneration`, `LiveMeterBoard.dashboardValues`
 (`dashboardReadout`), `SampleWriteSignal.dashboardGeneration`,
-`AccountList.dashboardGeneration` (the `dashboard…` names predate the menu bar
-joining), and a clock loop puts `await ViewRefreshGate.shared.untilAwake()`
-after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
+`AccountList.dashboardGeneration`, `AccountTotalsStatus.dashboardTotals` and
+`TokenPoolStatus.dashboard` (#505: the poller republishes the pool on every
+poll, which redrew the pace card's "auth paused" line all night; the
+`dashboard…` names predate the menu bar joining), and a clock loop puts
+`await ViewRefreshGate.shared.untilAwake()` after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
 the widget extension's store and anything else in the data path use the raw
 notification, `generation` and `values`, which never wait: agents gate on that
 snapshot overnight. A raw signal in a view is never wrong, only wasted work
@@ -1151,6 +1159,14 @@ A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked startin
 main-thread work in that stretch (`MainThreadTrail`): mark a new entry point
 that can start main-thread work, with a `StaticString`, so the next night's
 log names it.
+
+**An observer of `UserDefaults.didChangeNotification` on the App Group store
+reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
+toggle read). The notification fires on every write to the store, and the
+telemetry send budget writes it every ten seconds or so while sending, and
+hourly all night; a read back can be a synchronous `cfprefsd` round trip,
+which hung the app once from the main thread (PACER-1S). Mark it
+`defaults change` (#505).
 
 **The gate cannot hold SwiftData.** A `@Query`, or a model object read in
 `body`, re-runs its view on the main thread after every save that touches the
@@ -1413,7 +1429,7 @@ add a new rollup following the template. The full set of touchpoints:
 
 1. **`@Model` type** in `PacerCore/Sources/PacerCore/Models/`, named `Z<NNN><Name>` (the section above) — `@Attribute(.unique)` PK string `"date|model|..."`, `#Index` for every column used in a predicate or sort, columns mirror the rollup's metric needs (tokens, totalCostUSD, sampleCount). Register in `PacerStore.makeModelContainer()`'s schema list.
 2. **Dirty-set in `SamplePersister`** — `dirtyXBuckets: Set<...Triple>` populated by `insert(_:)`, also from `markEverySampleDirty()` (cost-recompute version bump), cleared in `clearDirtyPairs()`. Add `addDirtyXBuckets(_:)` for external folding.
-3. **Recovery drain** — the bucket in `StoredBuckets` (filled by a dedup rebuild's walk and by the daily background read, #388), and `missingXBuckets: Set<...>` computed in `checkIntegrity(against:)` as `stored.x.subtracting(existingRollupXBuckets)`. `consumeMissingXBuckets()` returns and clears; the coordinator marks what it returns for a rebuild, never deletes on it (the samples may be older than the rollups).
+3. **Recovery drain** — the bucket in `StoredBuckets` (filled by a dedup rebuild's walk and by the daily background read, #388), and `missingXBuckets: Set<...>` computed in `checkIntegrity(against:)` as `stored.x.subtracting(existingRollupXBuckets)`. `consumeMissingXBuckets()` returns and clears; the coordinator marks what it returns for a rebuild, never deletes on it (the samples may be older than the rollups). If the rollup holds sums, give `StoredBuckets` its per-bucket totals too and compare them in `checkIntegrity` (`consumeStaleBuckets`, #405): presence alone misses a row left short by a quit between a batch save and the rollup save.
 4. **Recomputer** in `PacerCore/Sources/PacerCore/Persistence/` — `@MainActor` class with per-pair path, plus a sister `@ModelActor` worker for the bulk path above the 64-pair threshold. Cost mode + `PricingTable` threaded through both paths; per-entry cost summation, never sum-tokens-then-price: a request's price depends on its own timestamp (the rate in effect then) and its own prompt size (the tier), so a day's tokens have no single price (see the comment in `AggregateRecomputer`).
 5. **Wire into `ScanCoordinator.runScanCycle`** — drain the missing set into the dirty set, log the recovery line, run the recomputer in the existing sequence, include its stats in `ScanReport` and `cycleDidWork`, add to `formatReport`.
 6. **Tests** in `PacerCoreTests/` — single insert→dirty, clearDirty, recomputer single-bucket, multi-bucket, multi-model-within-bucket, upsert-on-second-pass, missing-bucket-bootstrap. Float-cost expects need an epsilon (`abs(actual - expected) < 1e-9`).
