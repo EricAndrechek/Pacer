@@ -21,6 +21,9 @@ final class AnalyticsUsage {
     /// What the next dashboard open is attributed to; reset after use.
     var nextDashboardTrigger: AnalyticsEvent.DashboardTrigger = .launch
     private var settingsSnapshot: [String: String] = [:]
+    private var settingsRead: CoalescedRead<([String: String], Bool)>?
+    /// Whether Usage data was on when `settingsSnapshot` was taken.
+    private var settingsUsage = false
     private var settingsObserver: NSObjectProtocol?
 
     static let lastVersionKey = "pacer.analytics.lastVersion"
@@ -119,21 +122,37 @@ final class AnalyticsUsage {
     /// One observer for every setting and card control (`AnalyticsSettings`
     /// lists the keys and which values may be sent). Defaults changes are
     /// rare and the diff reads ~40 keys, so this costs nothing measurable.
+    ///
+    /// The notification fires on every write to the store, the send budget's
+    /// included, so the keys are read off the main thread (`CoalescedRead`,
+    /// #505) and only the diff runs here.
     private func startSettingsWatch() {
         guard settingsObserver == nil else { return }
         let store = PacerPreferences.store
         settingsSnapshot = AnalyticsSettings.snapshot(store)
+        settingsUsage = TelemetryController.analyticsAllowed
+        // UserDefaults is documented thread-safe; it just isn't marked Sendable.
+        nonisolated(unsafe) let readStore = store
+        // The toggle is read with the keys, so a diff knows whether Usage
+        // data was on at both ends of it.
+        let read = CoalescedRead(read: { (AnalyticsSettings.snapshot(readStore), TelemetryController.analyticsAllowed) },
+                                 apply: { [weak self] read in self?.settingsDidChange(read.0, usage: read.1) })
+        settingsRead = read
         settingsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: store, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.settingsDidChange() }
+        ) { _ in
+            MainActor.assumeIsolated {
+                MainThreadTrail.mark("defaults change")
+                read.request()
+            }
         }
     }
 
-    private func settingsDidChange() {
-        let now = AnalyticsSettings.snapshot(PacerPreferences.store)
+    private func settingsDidChange(_ now: [String: String], usage: Bool) {
+        defer { settingsUsage = usage }
         guard now != settingsSnapshot else { return }
-        let events = AnalyticsSettings.changes(from: settingsSnapshot, to: now)
+        let events = AnalyticsSettings.changesToSend(from: settingsSnapshot, to: now,
+                                                     usageWasOn: settingsUsage, usageIsOn: usage)
         settingsSnapshot = now
         for event in events { Analytics.capture(event) }
     }

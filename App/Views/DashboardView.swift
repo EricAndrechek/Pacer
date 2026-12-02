@@ -242,7 +242,8 @@ struct RateLimitSourceChip: View {
     /// endpoint was answering 429 and the poller was backing off (#142).
     private func stallReason() -> String {
         let now = Date()
-        let lanes = TokenPoolStatus.shared.lanes.filter {
+        // The pool's gated copy (#505), like every other read in this window.
+        let lanes = TokenPoolStatus.dashboard.lanes.filter {
             limitAccountId == nil || $0.accountKey == limitAccountId
         }
         switch LaneStallCause.decide(lanes: lanes, now: now) {
