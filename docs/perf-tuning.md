@@ -99,6 +99,7 @@ prose rationale together.
 | 16 | `23aff7d6` | PaceChartCard body no longer walks the history: PaceSeriesPrep built off main once per reload and once per minute, assigned with its data; liveKey on whole shown % | Debug body 100–150 ms → lookups; forecast passes ~110/h → refits + whole-point moves |
 | 17 | #428 | Dashboard tab holds no `@Query`: rollup cards read off main on `DashboardRollupKey` (gated `SampleWriteSignal.dashboardGeneration`), pace card's accounts on `AccountList.dashboardGeneration`, welcome probe stops at the first data, model palette read off main and only on scans | see "Main-thread work while every display sleeps" (to be measured on the installed build) |
 | 18 | #428 (2nd pass) | Menu bar label and dropdown key on the gated signals (`…UsageKey.current`, `…LimitsKey.current`, `LiveMeterBoard.dashboardValues`, gated engine recomputes); widget reload requests held for the wake (`WidgetReloadDeferral`); every `TimelineView` on `PacerMinuteTimeline` / `PacerFifteenSecondTimeline` (`PacerViewClock`, gated); stall lines name what ran (`MainThreadTrail`) | asleep: status item re-layout was 46-58% of main-thread CPU in two time profiles; to be measured on the installed build |
+| 19 | #505 | `TokenPoolStatus.dashboard` and `AccountTotalsStatus.dashboardTotals` (gated copies); the closed dropdown draws nothing (`MenuDropdownDrawing`, its reads keep running); App Group defaults observers read off main (`CoalescedRead`) | asleep after #506: 2-15 stalls/h, 0.1-0.3 s CPU/h; `token pool` was 9 of ~30 asleep stalls |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
@@ -333,12 +334,43 @@ line now ends ` · ran: …`, the `MainThreadTrail` marks inside it.
 **How to check:** after a night asleep, the asleep rate and summed CPU against
 140/h and 14.3 s/h, and the ` · ran:` tags of what is left.
 
-**Still running while asleep:** dashboard views that read an observable the
-gate does not mirror: `AccountAuthPause` reads `TokenPoolStatus` (republished
-on every poll's lane change) and the pace card reads `AccountTotalsStatus`
-(every 10 minutes); the midnight `.id(dayKey)` rebuild; the forecast engine,
-alerts, the live meter's rebuilds and the API snapshot (data path, on
-purpose).
+**Still running while asleep:** the midnight `.id(dayKey)` rebuild; the
+forecast engine, alerts, the live meter's rebuilds and the API snapshot (data
+path, on purpose). The token pool and account totals were mirrored in #505.
+
+### After #506 (2026-12-02, #505)
+
+The installed #506 cut the asleep stalls from about 321 an hour and 28 s of
+CPU to 2-15 an hour and 0.1-0.3 s. What was left, by the ` · ran:` tags:
+
+- `token pool`, 9 of about 30 asleep stalls: `AccountAuthPause` read
+  `TokenPoolStatus.shared`, republished on every poll. Now
+  `TokenPoolStatus.dashboard`, a copy delivered through the gate (Settings'
+  Tokens card and the source chip read it too). The pace card's
+  `AccountTotalsStatus` read got `dashboardTotals` the same way.
+- `alerts`: the data path, kept.
+- An hourly stall of about 120-190 ms CPU a second or two after each
+  `[Memory]` line, once tagged `menu bar label`, otherwise untagged. The
+  hourly memory gauge is a telemetry send, its budget writes the App Group
+  defaults, and every `didChangeNotification` observer of that store then
+  ran on the main thread: the analytics settings watch read about forty keys
+  there, the analytics toggle and the menu-bar chip check one each (reads
+  that can be `cfprefsd` round trips, PACER-1S), and SwiftUI's `@AppStorage`
+  in the label re-ran its body (cheap: its drawn value had not changed, so
+  the status item did not lay out). The reads now run off the main thread
+  (`CoalescedRead`), and each observer marks `defaults change`, so the next
+  night's log says whether that was all of it. A profile could not confirm
+  it: the Mac's load average was over 100 at the next hour mark.
+- On wake after 4 h 15 m: one 1,162 ms stall (341 ms CPU) tagged
+  `status item layout, menu bar label, menu dropdown`, with the dropdown
+  closed. The dropdown now draws only while the menu is open (and once as
+  it closes); its reads keep following the gated keys, so it opens current
+  and is measured from current data. The label and status item still update
+  on wake, as they must. Measured on the second #428 profile, a label
+  redraw that moves a number costs about ten times the dropdown's body,
+  almost all of it the status item's `_updateReplicants` (46-58% of asleep
+  main-thread samples against 4-6% for the dropdown), so most of that wake
+  stall was the label's own update, which stays.
 
 ## Open work (deferred from the autonomous loop)
 

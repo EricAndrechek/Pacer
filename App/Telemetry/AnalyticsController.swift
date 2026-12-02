@@ -23,6 +23,7 @@ final class AnalyticsController {
 
     private(set) var client: PostHogClient?
     private var observer: NSObjectProtocol?
+    private var toggleRead: CoalescedRead<Bool>?
     private var lastUsage: Bool?
 
     var isRunning: Bool { client != nil }
@@ -58,10 +59,18 @@ final class AnalyticsController {
         Analytics.install(PostHogAnalyticsSink(client: client))
         client.resume()
         lastUsage = TelemetryController.analyticsAllowed
+        // Every write to the store lands here, the send budget's included:
+        // the toggle is read off main (`CoalescedRead`, #505; PACER-1S).
+        let read = CoalescedRead(read: { TelemetryController.analyticsAllowed },
+                                 apply: { [weak self] on in self?.syncWithToggle(on) })
+        toggleRead = read
         observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: PacerPreferences.store, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.syncWithToggle() }
+        ) { _ in
+            MainActor.assumeIsolated {
+                MainThreadTrail.mark("defaults change")
+                read.request()
+            }
         }
         Log.write("Telemetry", "analytics started · usage=\(TelemetryController.analyticsAllowed)")
     }
@@ -75,8 +84,7 @@ final class AnalyticsController {
     }
 
     /// Turned off: nothing already queued may leave.
-    private func syncWithToggle() {
-        let on = TelemetryController.analyticsAllowed
+    private func syncWithToggle(_ on: Bool) {
         guard on != lastUsage else { return }
         lastUsage = on
         if !on { client?.discardAll() }

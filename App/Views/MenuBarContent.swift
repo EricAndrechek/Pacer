@@ -670,18 +670,6 @@ private struct MenuBarLabelContent: View, Equatable {
     }
 }
 
-/// Counts the status menu's openings, for the dropdown to read in its body.
-///
-/// Bumped by `PacerAppDelegate.menuWillOpen`, before it re-measures the
-/// dropdown. See `MenuStatusContent.body`.
-@MainActor
-@Observable
-final class StatusMenuOpening {
-    static let shared = StatusMenuOpening()
-    private(set) var count = 0
-    func willOpen() { count &+= 1 }
-}
-
 /// The "data" portion of the status-bar NSMenu: one block per account, one
 /// fuel bar per window, then today's totals. Hosted in a single
 /// `NSMenuItem.view` (see `PacerAppDelegate.buildStatusMenu`) so the action
@@ -968,10 +956,16 @@ struct MenuStatusContent: View {
     /// `body` (`todayKey`, `limitsKey`), so a scope switch reaches the reads
     /// without anything captured here. `feed` is the app's, which outlives
     /// this view (see `feed`); nil makes one, for a render.
-    init(scope: UsageScope = .shared, feed: MenuDropdownFeed? = nil) {
+    init(scope: UsageScope = .shared, feed: MenuDropdownFeed? = nil, drawsOnlyWhileOpen: Bool = false) {
         menuScope = scope
         _feed = State(initialValue: feed ?? MenuDropdownFeed())
+        self.drawsOnlyWhileOpen = drawsOnlyWhileOpen
     }
+
+    /// The app's menu draws only while it is open (`MenuDropdownDrawing`,
+    /// #505); its reads keep following the data either way. A render, which
+    /// has no menu to open, draws every pass.
+    private let drawsOnlyWhileOpen: Bool
 
     /// Today's spend for the scope; nil until the first read lands.
     private var todayCost: Double? { feed.today?.costUSD }
@@ -990,8 +984,9 @@ struct MenuStatusContent: View {
         // captions are judged against the clock at the moment the menu
         // drops, not at the last poll or save. The host is kept between
         // opens and nothing else here moves with the clock.
-        let _ = StatusMenuOpening.shared.count
-        MainThreadTrail.mark("menu dropdown")
+        let opening = StatusMenuOpening.shared.count
+        let isOpen = !drawsOnlyWhileOpen || StatusMenuOpening.shared.isOpen
+        MainThreadTrail.mark("menu dropdown reads")
         let now = PacerClock.now
         // Read here, so a change to any part re-runs `body` and restarts the
         // read keyed on it (the opening is part of `limitsKey`, so each open
@@ -1007,29 +1002,42 @@ struct MenuStatusContent: View {
             })
         }
         let engineKey = plans.map(\.key).joined(separator: "|") + "#\(engineTick)"
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                accountBlock(block, now: now)
-                    .padding(.top, index == 0 ? 0 : 12)
+        // Everything the drawn part shows is read here, in this body, and
+        // handed in as plain values: a read inside its closure would belong
+        // to it and redraw it past the `.equatable()` (AGENTS.md, "A read
+        // belongs to whichever body executes it").
+        let forecasts = self.forecasts
+        let todayEOD = self.todayEOD
+        let pacePercentile = self.pacePercentile
+        let pending = pricePending.pending(in: feed.today?.today.map(\.model) ?? [])
+        // Drawn only while the menu is open, plus once as it closes; the
+        // reads below keep running while it is closed (`MenuDropdownDrawing`).
+        return DrawnDropdown(drawing: MenuDropdownDrawing(isOpen: isOpen, opening: opening)) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                    accountBlock(block, forecasts: forecasts[block.id] ?? [:], now: now, live: isOpen)
+                        .padding(.top, index == 0 ? 0 : 12)
+                }
+                // Native NSMenu items don't have inset separators; ours
+                // here is a SwiftUI Divider that runs the content width —
+                // close enough that the eye doesn't catch it as "off."
+                Divider()
+                    .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 4) {
+                    // "—" only before the first read lands, which the delegate
+                    // starts when it builds the menu: never a "$0.00" that is
+                    // really "not read yet".
+                    todayValueRow(label: "Today", value: todayCost.map(pacerCost) ?? "—",
+                                  tooltip: todayCost.map(pacerCostExact),
+                                  pricePending: pending)
+                    outlookRow(spendSoFar: todayCost ?? 0, todayEOD: todayEOD, pacePercentile: pacePercentile)
+                }
             }
-            // Native NSMenu items don't have inset separators; ours
-            // here is a SwiftUI Divider that runs the content width —
-            // close enough that the eye doesn't catch it as "off."
-            Divider()
-                .padding(.vertical, 8)
-            VStack(alignment: .leading, spacing: 4) {
-                // "—" only before the first read lands, which the delegate
-                // starts when it builds the menu: never a "$0.00" that is
-                // really "not read yet".
-                todayValueRow(label: "Today", value: todayCost.map(pacerCost) ?? "—",
-                              tooltip: todayCost.map(pacerCostExact),
-                              pricePending: pricePending.pending(in: feed.today?.today.map(\.model) ?? []))
-                outlookRow(spendSoFar: todayCost ?? 0)
-            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(width: Self.popoverWidth, alignment: .leading)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(width: Self.popoverWidth, alignment: .leading)
+        .equatable()
         // No fetch on the main thread: each load reads on a fresh context in
         // a detached task and assigns its values in one turn (#408).
         .task(id: todayKey) {
@@ -1051,10 +1059,13 @@ struct MenuStatusContent: View {
 
     // MARK: - An account's block
 
+    /// `live`: the menu is open, so the caption follows the minute clock.
+    /// Closed, it is drawn once at `now` and holds, with no clock to redraw
+    /// it.
     @ViewBuilder
-    private func accountBlock(_ block: Block, now: Date) -> some View {
+    private func accountBlock(_ block: Block, forecasts: [String: WindowForecast],
+                              now: Date, live: Bool) -> some View {
         let rows = block.windows.map { Row(window: $0, fuel: $0.fuelRow(now: now)) }
-        let forecasts = self.forecasts[block.id] ?? [:]
         VStack(alignment: .leading, spacing: 5) {
             if let name = block.name {
                 header(block, name: name)
@@ -1067,20 +1078,29 @@ struct MenuStatusContent: View {
             // it says follows the shared minute schedule, held while every
             // display sleeps (#428).
             if !AccountCaption.facts(Self.captionWindows(rows, forecasts, at: now), now: now).isEmpty {
-                PacerMinuteTimeline { tick in
-                    // The schedule's entry can predate this opening when the
-                    // menu was closed between minutes.
-                    let at = max(tick, now)
-                    let text = AccountCaption.text(Self.captionWindows(rows, forecasts, at: at), now: at)
-                    Text(text.isEmpty ? " " : text)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                Group {
+                    if live {
+                        PacerMinuteTimeline { tick in
+                            // The schedule's entry can predate this opening
+                            // when the menu was closed between minutes.
+                            Self.caption(rows, forecasts, at: max(tick, now))
+                        }
+                    } else {
+                        Self.caption(rows, forecasts, at: now)
+                    }
                 }
                 .padding(.top, 1)
             }
         }
+    }
+
+    private static func caption(_ rows: [Row], _ forecasts: [String: WindowForecast], at: Date) -> some View {
+        let text = AccountCaption.text(captionWindows(rows, forecasts, at: at), now: at)
+        return Text(text.isEmpty ? " " : text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 
     /// The caption's inputs: each window with a number, its running cycle's
@@ -1195,7 +1215,8 @@ struct MenuStatusContent: View {
     /// Fixed Outlook row, same language as the dashboard's Today tile:
     /// "≈$650 by tonight" once the range is actionable, the pace phrase
     /// before that, an em dash while warming up (constant row count).
-    @ViewBuilder private func outlookRow(spendSoFar: Double) -> some View {
+    @ViewBuilder private func outlookRow(spendSoFar: Double, todayEOD: Estimate?,
+                                         pacePercentile: Double?) -> some View {
         let value: String = {
             if let e = todayEOD, IntelligenceFormatting.rangeIsActionable(e, spendSoFar: spendSoFar) {
                 return "≈\(IntelligenceFormatting.approxCost(e.value)) by tonight"
@@ -1252,6 +1273,30 @@ struct MenuStatusContent: View {
                     .pacerToolTip(tooltip ?? value)
             }
         }
+    }
+}
+
+/// The dropdown's drawn part behind `MenuDropdownDrawing`'s equality (#505):
+/// skipped while the menu is closed. Every value it shows comes in through
+/// `content`, built from reads in `MenuStatusContent.body`.
+private struct DrawnDropdown<Content: View>: View, Equatable {
+    // `nonisolated` so the `==` `EquatableView` calls off the main actor can
+    // read it (the `PillBody` pattern); `MenuDropdownDrawing` is `Sendable`.
+    nonisolated let drawing: MenuDropdownDrawing
+    let content: () -> Content
+
+    init(drawing: MenuDropdownDrawing, @ViewBuilder content: @escaping () -> Content) {
+        self.drawing = drawing
+        self.content = content
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.drawing == rhs.drawing
+    }
+
+    var body: some View {
+        MainThreadTrail.mark("menu dropdown")
+        return content()
     }
 }
 

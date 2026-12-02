@@ -2098,7 +2098,8 @@ private struct CopyableCommand: View {
 /// account, expiry, health, and when each last polled; plus an inline
 /// "add a token" field.
 private struct TokensCard: View {
-    @State private var pool = TokenPoolStatus.shared
+    /// The pool's gated copy (#505); actions still reach the poller.
+    @State private var pool = TokenPoolStatus.dashboard
     @State private var draft: String = ""
     @State private var adding = false
     @State private var addResult: TokenTestResult?
