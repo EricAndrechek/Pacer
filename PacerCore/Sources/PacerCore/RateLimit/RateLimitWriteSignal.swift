@@ -32,13 +32,15 @@ public final class RateLimitWriteSignal {
     /// reload is cheap where a missed one is a stale screen.
     public private(set) var generation: UInt64 = 0
 
-    /// `generation` as the dashboard window sees it: bumped with it while any
-    /// display is awake, and held while every display sleeps, then bumped
-    /// once on wake (`ViewRefreshGate`, #407). The key for dashboard views'
-    /// reloads. The menu bar, alerts and the API keep `generation`, which
-    /// never waits. Read the ledger and `historyGeneration` inside the reload
-    /// as before: they are always current, so the one reload on wake catches
-    /// up on everything held.
+    /// `generation` as views see it: bumped with it while any display is
+    /// awake, and held while every display sleeps, then bumped once on wake
+    /// (`ViewRefreshGate`, #407). The key for the reloads of the dashboard
+    /// window's views and, since #428, the menu bar's label and dropdown,
+    /// which nobody can see either while every display sleeps. Alerts, the
+    /// live meter and the API keep `generation`, which never waits. Read the
+    /// ledger and `historyGeneration` inside the reload as before: they are
+    /// always current, so the one reload on wake catches up on everything
+    /// held.
     public private(set) var dashboardGeneration: UInt64 = 0
 
     /// Bumped when rows land that are *older* than rows already written:
@@ -61,7 +63,15 @@ public final class RateLimitWriteSignal {
     /// `generation` and reads this inside the reload.
     @ObservationIgnored private var ledger = RateLimitWriteLedger()
 
-    private init() {}
+    /// The gate `dashboardGeneration` goes through: the app's when nil, a
+    /// test's own otherwise.
+    @ObservationIgnored private let gate: ViewRefreshGate?
+
+    private init() { gate = nil }
+
+    /// A signal of its own, through `gate`: for tests, which drive the
+    /// displays without touching the app's gate.
+    init(gate: ViewRefreshGate) { self.gate = gate }
 
     /// Record a write of rate-limit rows. `sampledAt` is the newest row in the
     /// write, when there is one; `account` is whose rows they are.
@@ -69,7 +79,7 @@ public final class RateLimitWriteSignal {
         generation &+= 1
         ledger.record(generation, account: account)
         if let sampledAt, newest.map({ sampledAt > $0 }) ?? true { newest = sampledAt }
-        ViewRefreshGate.shared.offer(.rateLimitWrite) { [weak self] _ in
+        (gate ?? ViewRefreshGate.shared).offer(.rateLimitWrite) { [weak self] _ in
             self?.dashboardGeneration &+= 1
         }
     }

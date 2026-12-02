@@ -156,9 +156,12 @@ struct RateLimitSourceChip: View {
     /// when the active login wrote: a chip scoped to the other account, or a
     /// stalled poller (the case the warning is for), never reloaded (#142).
     ///
-    /// The age is clock-driven, so the content re-runs every 30 s as well.
-    /// Otherwise "3m ago" and the 15-minute warning froze until the next
-    /// write, and a stall never turned the chip yellow.
+    /// The age is clock-driven: the line is drawn on the shared minute
+    /// schedule, so "3m ago" and the 15-minute warning follow the clock
+    /// between writes, and a stall turns the chip yellow. (A 30 s
+    /// `TimelineView` around it re-ran the content twice a minute for
+    /// nothing once the line had its own schedule, and kept doing so on a
+    /// sleeping Mac, #428.)
     ///
     /// `latest` and `owner` are read here and handed to the timeline's
     /// content, rather than read inside the closure `TimelineView` stores and
@@ -167,10 +170,8 @@ struct RateLimitSourceChip: View {
         let key = RefreshKey(account: limitAccountId,
                              generation: RateLimitWriteSignal.shared.dashboardGeneration)
         let latest = self.latest, owner = self.owner
-        TimelineView(.periodic(from: .now, by: 30)) { _ in
-            HStack(spacing: 0) { content(latest: latest, owner: owner) }
-        }
-        .task(id: key) { await refresh() }
+        HStack(spacing: 0) { content(latest: latest, owner: owner) }
+            .task(id: key) { await refresh() }
     }
 
     private struct RefreshKey: Equatable {
@@ -211,12 +212,13 @@ struct RateLimitSourceChip: View {
     @ViewBuilder private func content(latest: Sample?, owner: String?) -> some View {
         if let latest {
             // On the shared minute schedule: the age, and whether it has gone
-            // stale, change with every other age on screen.
-            TimelineView(PacerReadAge.Schedule()) { context in
+            // stale, change with every other age on screen. Held while every
+            // display sleeps (`PacerMinuteTimeline`, #428).
+            PacerMinuteTimeline { now in
                 // OAuth samples ought to arrive every 5 min; statusline samples
                 // are irregular by nature, so the staleness warning is
                 // oauth-only. See #3.
-                let elapsed = context.date.timeIntervalSince(latest.sampledAt)
+                let elapsed = now.timeIntervalSince(latest.sampledAt)
                 let isStaleOAuth = latest.source == RateLimitSource.oauth && elapsed > 15 * 60
                 let prefix = owner.map { "\($0) · via \(latest.source) ·" } ?? "via \(latest.source) ·"
                 HStack(spacing: 4) {
@@ -224,12 +226,12 @@ struct RateLimitSourceChip: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10))
                     }
-                    Text("\(prefix) \(PacerReadAge.text(latest.sampledAt, now: context.date))")
+                    Text("\(prefix) \(PacerReadAge.text(latest.sampledAt, now: now))")
                         .font(.system(size: 11))
                 }
                 .foregroundStyle(isStaleOAuth ? Color.yellow : .secondary)
                 .help(isStaleOAuth
-                    ? "No fresh data since \(PacerReadAge.string(latest.sampledAt, now: context.date)). \(stallReason())"
+                    ? "No fresh data since \(PacerReadAge.string(latest.sampledAt, now: now)). \(stallReason())"
                     : pacerRelativeExact(latest.sampledAt))
             }
         }

@@ -50,11 +50,13 @@ public final class LiveMeterBoard {
         didSet { offerToDashboard() }
     }
 
-    /// `values` as the dashboard window shows them: the same, except that
-    /// while every display is asleep a change is held and copied over once
-    /// on wake (`ViewRefreshGate`, #407). Each publish redraws the pace card's
-    /// charts and retitles the window, and nobody can see either then. The
-    /// menu bar, alerts and the API read `values`, which never waits.
+    /// `values` as views show them: the same, except that while every
+    /// display is asleep a change is held and copied over once on wake
+    /// (`ViewRefreshGate`, #407). Each publish redraws the pace card's charts,
+    /// retitles the window and redraws the menu bar's label and dropdown,
+    /// whose status item then lays itself out again (#428), and nobody can
+    /// see any of it then. Alerts and the API read `values`, which never
+    /// waits.
     public private(set) var dashboardValues: [String: [String: LiveMeterValue]] = [:]
 
     @ObservationIgnored private var container: ModelContainer?

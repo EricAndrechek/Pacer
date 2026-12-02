@@ -2136,8 +2136,9 @@ private struct TokensCard: View {
                     // judged against the clock, and the pool publishes only
                     // around a poll (5–10 minutes apart). The date goes into
                     // each row, so the rows see a changed input every tick.
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        groupedLanes(now: context.date)
+                    // Every 15 s, held while every display sleeps (#428).
+                    PacerFifteenSecondTimeline { now in
+                        groupedLanes(now: now)
                     }
                 }
                 addTokenRow

@@ -231,6 +231,7 @@ final class AlertMonitor {
     }
 
     private func judge(_ snapshot: LimitsSnapshot) async {
+        MainThreadTrail.mark("alerts")
         let coordinator = NotificationCoordinator.shared
         lastLabels = snapshot.labels
         lastScoped = snapshot.scoped.mapValues { rows in
@@ -388,6 +389,7 @@ final class AlertMonitor {
     }
 
     private func judge(_ s: CostsSnapshot, summary: Bool) async {
+        MainThreadTrail.mark("alerts")
         let coordinator = NotificationCoordinator.shared
 
         // Only on a rise, so the first sight of a day already over its

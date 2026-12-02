@@ -146,25 +146,32 @@ struct MenuBarLabel: View {
     ///   "today's cost" is worse than either answer, and the scope is a
     ///   deliberate choice the user made;
     /// - `SampleWriteSignal`, which moves on each scan cycle that wrote turns
-    ///   and on nothing else.
+    ///   and on nothing else. Its gated copy (`UsageKey.current`, #428): held
+    ///   while every display sleeps and moved once on wake.
     private var usageKey: MenuBarLabelFeed.UsageKey? {
         let items = chipItems
         let today = items.contains(.fixed(.todayCost)) || items.contains(.fixed(.todayTokens))
         let model = items.contains(.fixed(.activeModel))
         guard today || model else { return nil }
-        return MenuBarLabelFeed.UsageKey(
-            day: PacerToday.shared.key, account: menuScope.accountId,
-            writes: SampleWriteSignal.shared.generation, today: today, model: model)
+        return MenuBarLabelFeed.UsageKey.current(
+            day: PacerToday.shared.key, account: menuScope.accountId, today: today, model: model)
     }
 
-    /// What the windows read depends on: the write signal, whose limits
-    /// (through the observable scope, so a scope or login switch counts; the
-    /// store's active row is only the cold-start fallback, resolved in the
-    /// read), and the accounts chips are pinned to, so a chip added in Settings
-    /// shows at once rather than after the next poll.
+    /// What the windows read depends on: the write signal (its gated copy,
+    /// #428), whose limits (through the observable scope, so a scope or login
+    /// switch counts; the store's active row is only the cold-start fallback,
+    /// resolved in the read), and the accounts chips are pinned to, so a chip
+    /// added in Settings shows at once rather than after the next poll.
+    ///
+    /// **Why gated.** With every display asleep, each label redraw that moved
+    /// a drawn number or the label's width made AppKit lay out and rasterize
+    /// the status item again for every menu bar (`NSStatusItem
+    /// _updateReplicants`): more than half the main thread's time in a time
+    /// profile of a sleeping Mac, for a menu bar nobody could see. Held, the
+    /// label redraws once on wake, delivered before anything else runs on the
+    /// main thread, so it is current the moment a display lights up.
     private var limitsKey: MenuBarLabelFeed.LimitsKey {
-        MenuBarLabelFeed.LimitsKey(
-            writes: RateLimitWriteSignal.shared.generation,
+        MenuBarLabelFeed.LimitsKey.current(
             scope: menuScope.accountId, active: menuScope.activeAccountId,
             pinned: Set(chipItems.compactMap(\.pinnedAccountId)).sorted())
     }
@@ -212,14 +219,15 @@ struct MenuBarLabel: View {
     // MARK: - Derived state
 
     /// The windows of an account a chip names, each through its own live
-    /// values. Built in `body`, so a new live value redraws the chip.
+    /// values. Built in `body`, so a new live value redraws the chip. The
+    /// board's gated copy, like the keys (#428).
     private func pinnedWindows(_ id: String) -> [MenuBarWindowItem]? {
         guard let loaded = feed.limits.pinned[id] else { return nil }
         return MenuBarWindowSource.items(
             fiveHour: loaded.fixed.first { $0.window == RateLimitWindowName.fiveHour },
             sevenDay: loaded.fixed.first { $0.window == RateLimitWindowName.sevenDay },
             scoped: loaded.scoped,
-            live: LiveMeterBoard.shared.values[id] ?? [:])
+            live: LiveMeterBoard.shared.dashboardValues[id] ?? [:])
     }
 
     private var chipItems: [PacerSettings.MenuBarChipItem] {
@@ -250,7 +258,8 @@ struct MenuBarLabel: View {
     /// candidate set the icon driver picks from — each at its live value.
     /// The board is read here, inside `body`'s evaluation, so a new live
     /// value redraws the label; `Render`'s equality keeps that from
-    /// re-rasterizing the status item unless a drawn number moved.
+    /// re-rasterizing the status item unless a drawn number moved. Its gated
+    /// copy (`dashboardValues`, #428), for the reason `limitsKey` gives.
     ///
     /// The live values are those of the account whose readings these are
     /// (`Limits.account`, assigned in the same turn as the readings), or a
@@ -260,7 +269,7 @@ struct MenuBarLabel: View {
         let limits = feed.limits
         return MenuBarWindowSource.items(
             fiveHour: fiveHour, sevenDay: sevenDay, scoped: limits.windows.scoped,
-            live: limits.account.flatMap { LiveMeterBoard.shared.values[$0] } ?? [:])
+            live: limits.account.flatMap { LiveMeterBoard.shared.dashboardValues[$0] } ?? [:])
     }
 
     /// The window whose utilization drives the icon: the user's pick when it's
@@ -493,6 +502,7 @@ struct MenuBarLabel: View {
         // publish during the shutdown no longer redraws the label, and the
         // keys stay put, so neither load restarts. Same view, same identity:
         // the status item keeps what it showed until the process ends.
+        MainThreadTrail.mark("menu bar label")
         let pass = frozen.resolve(isTerminating: TerminationGate.shared.isTerminating) {
             // `self.`: the locals below share these names, and Swift 6.2 (Xcode 26)
             // resolves them to those locals here, a circular reference.
@@ -539,8 +549,12 @@ struct MenuBarLabel: View {
                 while !Task.isCancelled {
                     let next = PacerReadAge.nextChange(after: Date())
                     try? await Task.sleep(for: .seconds(max(0.05, next.timeIntervalSinceNow)))
+                    // Nobody can hover a menu bar while every display sleeps:
+                    // held, then one push at the real time on wake (#428).
+                    await ViewRefreshGate.shared.untilAwake()
                     // Quitting: the label is frozen, and so is its hover hint.
                     if Task.isCancelled || TerminationGate.shared.isTerminating { break }
+                    MainThreadTrail.mark("menu bar tooltip")
                     onTooltipChange?(tooltip(aged: true, now: max(next, Date())))
                 }
             }
@@ -729,27 +743,33 @@ struct MenuStatusContent: View {
     @Environment(\.modelContext) private var menuModelContext
 
     /// What the Today row's read depends on, each part read here so its change
-    /// re-runs the read: the local day, the spend scope and
-    /// `SampleWriteSignal`, which moves on each scan cycle that wrote turns.
+    /// re-runs the read: the local day, the spend scope,
+    /// `SampleWriteSignal`, which moves on each scan cycle that wrote turns
+    /// (its gated copy, like every write signal this view keys on, #428: the
+    /// dropdown redrew after every scan and poll while closed, and while
+    /// every display slept; a wake delivers what was held before anything
+    /// else runs), and the opening, so every open re-reads, as the blocks do.
+    /// The opening also tells the gate someone is looking
+    /// (`menuWillOpen`), which delivers anything still held.
     ///
     /// The scope is the window's. The menu bar is ambient, so an argument
     /// exists for it always showing every account — but two numbers on screen
     /// at once disagreeing about "today's cost" is worse than either answer,
     /// and the scope is a deliberate choice the user made.
     static func todayKey(scope: UsageScope) -> MenuBarLabelFeed.UsageKey {
-        MenuBarLabelFeed.UsageKey(
-            day: PacerToday.shared.key, account: scope.accountId,
-            writes: SampleWriteSignal.shared.generation, today: true, model: false)
+        MenuBarLabelFeed.UsageKey.current(
+            day: PacerToday.shared.key, account: scope.accountId, today: true, model: false,
+            opening: StatusMenuOpening.shared.count)
     }
 
-    /// What the blocks' read depends on: the rate-limit write signal; whose
-    /// limits, through the observable scope so a login switch under "All
-    /// accounts" counts (the store's active row is only the cold-start
-    /// fallback, resolved in the read); which clients are active, which moves
-    /// the grouping (#245); and the opening, so every open re-reads.
+    /// What the blocks' read depends on: the rate-limit write signal (gated,
+    /// see `todayKey`); whose limits, through the observable scope so a login
+    /// switch under "All accounts" counts (the store's active row is only the
+    /// cold-start fallback, resolved in the read); which clients are active,
+    /// which moves the grouping (#245); and the opening, so every open
+    /// re-reads.
     static func limitsKey(scope: UsageScope) -> MenuDropdownFeed.LimitsKey {
-        MenuDropdownFeed.LimitsKey(
-            writes: RateLimitWriteSignal.shared.generation,
+        MenuDropdownFeed.LimitsKey.current(
             scope: scope.accountId, active: scope.activeAccountId,
             clients: AccountClientsMonitor.shared.generation,
             opening: StatusMenuOpening.shared.count)
@@ -821,13 +841,14 @@ struct MenuStatusContent: View {
     /// An account's windows: 5h, 7d, then each scoped per-model window in the
     /// latest poll, in the dashboard's glued-heroes order, each at the live
     /// value of the account whose readings these are, so a scope switch never
-    /// pairs one login's reading with the other's estimate.
+    /// pairs one login's reading with the other's estimate. The board's gated
+    /// copy, like the keys (`todayKey`).
     private static func windows(_ readings: MenuBarWindowReadings, account: String?) -> [MenuBarWindowItem] {
         MenuBarWindowSource.items(
             fiveHour: readings.fixed.first { $0.window == RateLimitWindowName.fiveHour },
             sevenDay: readings.fixed.first { $0.window == RateLimitWindowName.sevenDay },
             scoped: readings.scoped,
-            live: account.flatMap { LiveMeterBoard.shared.values[$0] } ?? [:])
+            live: account.flatMap { LiveMeterBoard.shared.dashboardValues[$0] } ?? [:])
     }
 
     // MARK: - Forecasts
@@ -970,6 +991,7 @@ struct MenuStatusContent: View {
         // drops, not at the last poll or save. The host is kept between
         // opens and nothing else here moves with the clock.
         let _ = StatusMenuOpening.shared.count
+        MainThreadTrail.mark("menu dropdown")
         let now = PacerClock.now
         // Read here, so a change to any part re-runs `body` and restarts the
         // read keyed on it (the opening is part of `limitsKey`, so each open
@@ -1018,9 +1040,11 @@ struct MenuStatusContent: View {
                                   from: menuModelContext.container)
         }
         // Re-ask when the window set changes (a scoped window appears), a
-        // live value crosses a whole point, or the engine recomputes.
+        // live value crosses a whole point, or the engine recomputes. The
+        // gate's copy of the recompute, so a sleeping Mac does not ask the
+        // engine for a closed menu after every refit (#428).
         .task(id: engineKey) { await refreshEngine(plans) }
-        .onReceive(NotificationCenter.default.publisher(for: .pacerEngineDidRecompute)) { _ in
+        .onReceive(ViewRefreshGate.shared.engineRecomputes) { _ in
             engineTick &+= 1
         }
     }
@@ -1040,12 +1064,13 @@ struct MenuStatusContent: View {
             }
             // Whether the line is there is decided at the opening, so the
             // menu's height (measured then) holds while it stays open; what
-            // it says follows the shared minute schedule.
+            // it says follows the shared minute schedule, held while every
+            // display sleeps (#428).
             if !AccountCaption.facts(Self.captionWindows(rows, forecasts, at: now), now: now).isEmpty {
-                TimelineView(PacerReadAge.Schedule()) { context in
+                PacerMinuteTimeline { tick in
                     // The schedule's entry can predate this opening when the
                     // menu was closed between minutes.
-                    let at = max(context.date, now)
+                    let at = max(tick, now)
                     let text = AccountCaption.text(Self.captionWindows(rows, forecasts, at: at), now: at)
                     Text(text.isEmpty ? " " : text)
                         .font(.system(size: 10.5))

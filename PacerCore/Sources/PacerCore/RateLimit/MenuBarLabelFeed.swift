@@ -51,11 +51,14 @@ public struct MenuBarWindowReadings: Sendable, Equatable {
 /// writes:
 ///
 /// - **Usage** (today's spend and tokens, the newest turn's model), keyed on
-///   the local day, the spend scope and `SampleWriteSignal.generation`, and
-///   only when a chip shows one of them. The default chips show none.
+///   the local day, the spend scope and `SampleWriteSignal`, and only when a
+///   chip shows one of them. The default chips show none.
 /// - **Limits** (the windows the icon, the percent chips and the tooltip
-///   draw), keyed on `RateLimitWriteSignal.generation`, the scope, the active
-///   login and the accounts a chip is pinned to.
+///   draw), keyed on `RateLimitWriteSignal`, the scope, the active login and
+///   the accounts a chip is pinned to.
+///
+/// Both write signals are their gated copies (`dashboardGeneration`, #428):
+/// held while every display sleeps and moved once on wake.
 ///
 /// Every read runs on its own `ModelContext` in a detached task and hands back
 /// `Sendable` values, assigned in one main-actor turn, so a half's parts never
@@ -75,19 +78,41 @@ public final class MenuBarLabelFeed {
         /// The spend scope: nil is every account (`DailyAggregate`), an id
         /// that account's rows (`AccountDailyAggregate`, its own turns).
         public var account: String?
-        /// `SampleWriteSignal.generation`.
+        /// `SampleWriteSignal.dashboardGeneration`: the gated copy (#428).
         public var writes: UInt64
         /// A cost or tokens chip is shown.
         public var today: Bool
         /// The active-model chip is shown.
         public var model: Bool
+        /// How many times the status menu has opened, for the dropdown's
+        /// Today row, which re-reads on every opening like its blocks do
+        /// (`MenuDropdownFeed.LimitsKey.opening`). Always 0 for the label.
+        public var opening: Int
 
-        public init(day: String, account: String?, writes: UInt64, today: Bool, model: Bool) {
+        public init(day: String, account: String?, writes: UInt64, today: Bool, model: Bool,
+                    opening: Int = 0) {
             self.day = day
             self.account = account
             self.writes = writes
             self.today = today
             self.model = model
+            self.opening = opening
+        }
+
+        /// The key as of now, with `writes` from `samples`' gated generation.
+        ///
+        /// Gated, not raw, because nobody can see the menu bar while every
+        /// display sleeps (#428): a held night of scans is one read on wake,
+        /// delivered before anything else runs, rather than a redraw of the
+        /// status item after every scan. What the menu bar's label and
+        /// dropdown key on; build the key here so neither can drift back to
+        /// the raw generation.
+        @MainActor
+        public static func current(day: String, account: String?, today: Bool, model: Bool,
+                                   opening: Int = 0,
+                                   samples: SampleWriteSignal = .shared) -> UsageKey {
+            UsageKey(day: day, account: account, writes: samples.dashboardGeneration,
+                     today: today, model: model, opening: opening)
         }
     }
 
@@ -110,7 +135,7 @@ public final class MenuBarLabelFeed {
     // MARK: - Limits
 
     public struct LimitsKey: Hashable, Sendable {
-        /// `RateLimitWriteSignal.generation`.
+        /// `RateLimitWriteSignal.dashboardGeneration`: the gated copy (#428).
         public var writes: UInt64
         /// `UsageScope.accountId` and `.activeAccountId`, resolved in the read
         /// the way the dropdown resolves them (`resolveLimitAccountId`), with
@@ -125,6 +150,14 @@ public final class MenuBarLabelFeed {
             self.scope = scope
             self.active = active
             self.pinned = pinned
+        }
+
+        /// The key as of now, with `writes` from `rateLimits`' gated
+        /// generation, for the reason `UsageKey.current` gives.
+        @MainActor
+        public static func current(scope: String?, active: String?, pinned: [String],
+                                   rateLimits: RateLimitWriteSignal = .shared) -> LimitsKey {
+            LimitsKey(writes: rateLimits.dashboardGeneration, scope: scope, active: active, pinned: pinned)
         }
     }
 

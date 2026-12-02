@@ -98,6 +98,7 @@ prose rationale together.
 | 15 | `ba2abe1` | One-shot stale-cursor prune at startup | 1072→931 cursors, perm reduction |
 | 16 | `23aff7d6` | PaceChartCard body no longer walks the history: PaceSeriesPrep built off main once per reload and once per minute, assigned with its data; liveKey on whole shown % | Debug body 100–150 ms → lookups; forecast passes ~110/h → refits + whole-point moves |
 | 17 | #428 | Dashboard tab holds no `@Query`: rollup cards read off main on `DashboardRollupKey` (gated `SampleWriteSignal.dashboardGeneration`), pace card's accounts on `AccountList.dashboardGeneration`, welcome probe stops at the first data, model palette read off main and only on scans | see "Main-thread work while every display sleeps" (to be measured on the installed build) |
+| 18 | #428 (2nd pass) | Menu bar label and dropdown key on the gated signals (`…UsageKey.current`, `…LimitsKey.current`, `LiveMeterBoard.dashboardValues`, gated engine recomputes); widget reload requests held for the wake (`WidgetReloadDeferral`); every `TimelineView` on `PacerMinuteTimeline` / `PacerFifteenSecondTimeline` (`PacerViewClock`, gated); stall lines name what ran (`MainThreadTrail`) | asleep: status item re-layout was 46-58% of main-thread CPU in two time profiles; to be measured on the installed build |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
@@ -283,10 +284,61 @@ their `cpu` per hour after a night asleep, against the numbers above; the
 attribution script is the burst-to-save join described here. The hourly
 `[Memory]` line should not move.
 
-**Still running while asleep, on purpose or for later:** the menu bar's label
+**Still running while asleep after the first pass:** the menu bar's label
 and dropdown re-read on the raw signals (the dropdown even while closed, though
 it re-reads on every opening too); the minute `TimelineView`s; the midnight
 `.id(dayKey)` rebuild of the whole page; the forecast engine (data path).
+
+### Second pass (2026-12-01, #428)
+
+**Measured** on the installed first pass (`6957adf0`), every display asleep
+from 22:05Z: 248 asleep stall lines and 25.3 s of their CPU in 1.77 h (140 an
+hour, 14.3 s an hour), against 321 and 28 s before it. Two `xctrace --attach`
+Time Profiler runs while asleep (151 s and 201 s) split the main thread's CPU
+samples like this:
+
+| What | Run 1 (1,871 ms) | Run 2 (2,939 ms) |
+| --- | --- | --- |
+| `NSStatusItem _updateReplicants`: the status item laid out and rasterized again for each menu bar, after the label redrew on a poll or a live-meter publish | 58% | 46% |
+| other window layout and SwiftUI graph updates (dashboard minute ticks relaying out the window as "3m ago" became "4m ago", un-gated dashboard reads below) | 17% | 31% |
+| the dropdown's body, closed, on every scan and poll | 6% | 4% |
+| the label's body | 2% | 1% |
+| everything else (run loop, the poller's main-actor hops, alerts) | 17% | 17% |
+
+Widget reload lines preceded the most asleep stalls in the log, but in the
+profiles a reload is a few samples: LiveSession asks every 15 s, so it is the
+neighbour of nearly everything. Joining stalls to store saves (persistent
+history, read-only) put 40% after scan saves, 25% after poll saves and 22% on
+whole minutes.
+
+**Changed:** the label and dropdown key on the gated copies (the wake delivers
+them before anything else runs on main, so the label is current the moment a
+display lights, and the dropdown, which needs an awake display to open,
+whenever it opens); the label's tooltip push and every minute schedule wait
+in `untilAwake()` (`PacerViewClock`, one task per clock for the app, in place
+of a `TimelineView` per age; each tick publishes the app's clock's own
+reading, never a computed instant, so a pinned clock stays put; on wake it
+moves to the wake time, not the
+minute it slept through); widget reload requests are held and each kind asked
+once on wake or at quit (`WidgetReloadDeferral`; the store the extension reads
+is written on time); the source chip's redundant 30 s `TimelineView` is gone.
+Opening the status menu delivers anything a missed wake left held. After a
+night the label shows its pre-sleep readings until one detached read lands
+(about 3 ms on a warm, idle store, `AsleepSurfacesTests`; a paged-out store
+or busy cores make it longer). A synchronous read on wake was not added: it
+would be a main-thread fetch on an always-mounted surface at the moment the
+store is most likely paged out, the PACER-19 hang. Each stall
+line now ends ` · ran: …`, the `MainThreadTrail` marks inside it.
+
+**How to check:** after a night asleep, the asleep rate and summed CPU against
+140/h and 14.3 s/h, and the ` · ran:` tags of what is left.
+
+**Still running while asleep:** dashboard views that read an observable the
+gate does not mirror: `AccountAuthPause` reads `TokenPoolStatus` (republished
+on every poll's lane change) and the pace card reads `AccountTotalsStatus`
+(every 10 minutes); the midnight `.id(dayKey)` rebuild; the forecast engine,
+alerts, the live meter's rebuilds and the API snapshot (data path, on
+purpose).
 
 ## Open work (deferred from the autonomous loop)
 

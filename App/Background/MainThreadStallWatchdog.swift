@@ -87,16 +87,23 @@ final class MainThreadStallWatchdog {
         // lock, a fetch blocked on another context's write) or throttled.
         observer = RunLoopStallObserver(runLoop: CFRunLoopGetMain(), threshold: 0.1) { stall in
             // The observer fires on the main run loop, so this is the main actor.
-            let (asleep, holding) = MainActor.assumeIsolated {
-                (MainThreadStallWatchdog.shared.displaysAsleep, ViewRefreshGate.shared.isHolding)
+            // `ran` is what Pacer marked starting work in the stretch
+            // (`MainThreadTrail`, #428), oldest first: the cause, where the
+            // log line before a stall was only its neighbour.
+            let end = ProcessInfo.processInfo.systemUptime
+            let (asleep, holding, ran) = MainActor.assumeIsolated {
+                (MainThreadStallWatchdog.shared.displaysAsleep, ViewRefreshGate.shared.isHolding,
+                 MainThreadTrail.tags(from: end - stall.wall, to: end))
             }
             // ` · displays asleep` stays the prefix the asleep rate is counted
             // by (#407: it should fall towards the awake rate). ` · views live`
             // marks the rare stretch the system reported sleep but a display
-            // was still on, so the dashboard kept refreshing.
+            // was still on, so the dashboard kept refreshing. ` · ran: …` goes
+            // last, so neither prefix moves.
             Log.write("MainThread",
                       "stalled \(Int(stall.wall * 1000))ms (cpu \(Int(stall.cpu * 1000))ms)"
-                        + (asleep ? " · displays asleep" + (holding ? "" : " · views live") : ""))
+                        + (asleep ? " · displays asleep" + (holding ? "" : " · views live") : "")
+                        + (ran.isEmpty ? "" : " · ran: " + ran.joined(separator: ", ")))
             // The log keeps every stall over 100 ms; telemetry sends only the
             // ones a person would feel (250 ms and up). The rest are one
             // in-memory tally, drained into the daily check-in.

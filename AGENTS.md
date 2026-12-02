@@ -1093,26 +1093,64 @@ view must read it in `body`.
 Anything computed from `Date()` in `body` is only as fresh as the last redraw:
 "3m ago", "resets in 2 hr", a "live" chip, the roll into "awaiting a new
 cycle". On an idle machine that can be ten minutes (one poll), or never.
-Give it a tick: `TimelineView(.everyMinute)` around the text, a minute
-`@State` the body reads, or a trigger that fires when the user looks (the
-menu dropdown re-reads on every open). Pass the tick's date into a child
-rather than having it call `Date()`, or an unchanged child is skipped.
+Give it a tick: `PacerMinuteTimeline { now in … }` around the text (the
+shared minute schedule, held while every display sleeps; not a bare
+`TimelineView`, see below), a minute `@State` the body reads, or a trigger
+that fires when the user looks (the menu dropdown re-reads on every open).
+Pass the tick's date into a child rather than having it call `Date()`, or an
+unchanged child is skipped.
 
-### Dashboard views take the gated signals; everything else the raw ones
+### What is drawn on a display takes the gated signals; the data path the raw ones
 
-While **every** display is asleep, `ViewRefreshGate` holds the dashboard
-window's refresh signals and delivers each once on wake (#407). That is the
-only paused state: a locked screen, a hidden or unfocused window, another
-monitor, Sidecar all keep updating. A view in the dashboard window reloads on
-`ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
+While **every** display is asleep, `ViewRefreshGate` holds the refresh signals
+of everything that is only seen on a display and delivers each once on wake
+(#407, #428). That is the only paused state: a locked screen, a hidden or
+unfocused window, another monitor, Sidecar all keep updating. Gated:
+
+- **the dashboard window** (every tab, its sheets and its toolbar);
+- **the menu bar's label and dropdown** (#428). A time profile of a sleeping
+  Mac put more than half of the main thread's time in the status item laying
+  itself out and rasterizing again for every menu bar
+  (`NSStatusItem _updateReplicants`) after the label redrew on a poll or a
+  live-meter publish, for a menu bar nobody could see. The wake delivers
+  before anything else runs on the main thread: the label's live estimates
+  are copied then, and its readings re-read off the main thread in one
+  detached read (about 3 ms on a warm store in `AsleepSurfacesTests`; slower
+  if the store was paged out overnight or the cores are busy). Until it
+  lands the label shows its
+  pre-sleep readings, never a blank; estimates stand down an hour after
+  their reading, so after a night that is what it shows for those
+  milliseconds. Opening the dropdown tells the gate someone is looking
+  (`someoneIsLooking()`, which delivers anything a missed wake left held),
+  and every opening re-reads both its halves. Their keys are built by
+  `MenuBarLabelFeed.UsageKey.current`, `MenuBarLabelFeed.LimitsKey.current`
+  and `MenuDropdownFeed.LimitsKey.current`, so neither drifts back to a raw
+  generation;
+- **widget reload requests** (`WidgetReloadDeferral`): only the "draw again"
+  waits, never the store the widget extension reads, and a quit sends what
+  was held (`ViewRefreshGate.deliveredAtQuit`);
+- **the clocks every age and countdown is drawn on**: `PacerMinuteTimeline`
+  and `PacerFifteenSecondTimeline` (`PacerViewClock`), which on wake move once
+  to the wake time. Every value they publish is `PacerClock.now` as read at
+  the tick, never a computed instant, so the screenshots' pinned clock (#154)
+  draws nothing new. The app has no bare `TimelineView`: one runs on
+  SwiftUI's clock and cannot be held.
+
+They key on `ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
 `RateLimitWriteSignal.dashboardGeneration`, `LiveMeterBoard.dashboardValues`
 (`dashboardReadout`), `SampleWriteSignal.dashboardGeneration`,
-`AccountList.dashboardGeneration`, and puts `await ViewRefreshGate.shared.untilAwake()`
-after the sleep in its clock loop. The menu bar, widgets, alerts, the API/CLI
-snapshot and anything in the data path use the raw notification, `generation`
-and `values`, which never wait. Using a raw signal in a dashboard view is never
-wrong, only wasted work while asleep; a gated one outside the window would be a
-stale surface.
+`AccountList.dashboardGeneration` (the `dashboard…` names predate the menu bar
+joining), and a clock loop puts `await ViewRefreshGate.shared.untilAwake()`
+after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
+the widget extension's store and anything else in the data path use the raw
+notification, `generation` and `values`, which never wait: agents gate on that
+snapshot overnight. A raw signal in a view is never wrong, only wasted work
+while asleep; a gated one in the data path would be a stale alert or answer.
+
+A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked starting
+main-thread work in that stretch (`MainThreadTrail`): mark a new entry point
+that can start main-thread work, with a `StaticString`, so the next night's
+log names it.
 
 **The gate cannot hold SwiftData.** A `@Query`, or a model object read in
 `body`, re-runs its view on the main thread after every save that touches the

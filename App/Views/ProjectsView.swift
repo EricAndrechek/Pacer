@@ -1005,9 +1005,10 @@ private struct ProjectsContent: View {
                                             minWidth: 36, idealWidth: 70) { row in
                         // Judged against the clock, so it needs one: on an
                         // idle machine nothing else redraws the list, and
-                        // "2 min ago" stayed put.
-                        TimelineView(.everyMinute) { _ in
-                            Text(pacerRelative(row.extra.lastActive))
+                        // "2 min ago" stayed put. The shared minute clock,
+                        // held while every display sleeps (#428).
+                        PacerMinuteTimeline { now in
+                            Text(pacerRelative(row.extra.lastActive, now: now))
                                 .help(pacerRelativeExact(row.extra.lastActive))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)

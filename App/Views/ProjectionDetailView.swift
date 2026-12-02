@@ -889,9 +889,9 @@ struct ProjectionDetailView: View {
         ) {
             if let crossAt {
                 // Counts down on the shared minute schedule while the
-                // sheet stays open.
-                TimelineView(PacerReadAge.Schedule()) { context in
-                    Text("limit \(pacerRelative(crossAt, style: .short, now: context.date))")
+                // sheet stays open (held while every display sleeps, #428).
+                PacerMinuteTimeline { now in
+                    Text("limit \(pacerRelative(crossAt, style: .short, now: now))")
                         .help(pacerRelativeExact(crossAt))
                         .font(.system(size: 11)).foregroundStyle(.red.opacity(0.85))
                 }

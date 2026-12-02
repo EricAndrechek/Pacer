@@ -1566,10 +1566,11 @@ private struct AccountAuthPause: View {
     let lastTurnAt: Date?
 
     var body: some View {
-        TimelineView(PacerReadAge.Schedule()) { context in
+        // The shared minute schedule, held while every display sleeps (#428).
+        PacerMinuteTimeline { now in
             if TokenPoolStatus.shared.isAuthPaused(
                 account: accountId, lastReadingAt: readingAt,
-                lastActivityAt: lastTurnAt, now: context.date) {
+                lastActivityAt: lastTurnAt, now: now) {
                 Text(AuthPause.label)
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
@@ -1762,9 +1763,9 @@ private struct PaceColumn: View {
     @ViewBuilder
     private var forecastChipView: some View {
         if let used = column.usedPct, let outlook {
-            TimelineView(PacerReadAge.Schedule()) { context in
+            PacerMinuteTimeline { now in
                 if let chip = ForecastChip.make(outlook: outlook, endEstimate: endEstimate,
-                                                duration: duration, usedPct: used, now: context.date) {
+                                                duration: duration, usedPct: used, now: now) {
                     Chip(text: chip.text, tint: IntelligenceFormatting.color(chip.tint), size: .compact)
                         .fixedSize()
                         .help(chip.help)
@@ -2003,10 +2004,10 @@ private struct PaceColumn: View {
                 // The hover, "read 42% 3m ago · estimate 42.6%", is about
                 // the reading the caption below is about, on the same
                 // schedule, so the two always say the same age.
-                TimelineView(PacerReadAge.Schedule()) { context in
+                PacerMinuteTimeline { now in
                     PacerMeterValue(used, isEstimate: column.isEstimate, color: band.color)
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
-                        .help(column.readout.map { pacerMeterHelp($0, now: context.date) } ?? "")
+                        .help(column.readout.map { pacerMeterHelp($0, now: now) } ?? "")
                 }
                 Text("/")
                     .font(.system(size: 16))

@@ -144,9 +144,10 @@ public struct PacerSessionsTable: View {
                                     visibleByDefault: !showProject) { row in
                 // Judged against the clock, so it needs one: nothing else
                 // redraws an open detail on an idle machine, and "2 min ago"
-                // stayed "2 min ago".
-                TimelineView(.everyMinute) { _ in
-                    Text(pacerRelative(row.extra.lastSeenAt))
+                // stayed "2 min ago". The shared minute clock, held while
+                // every display sleeps (#428).
+                PacerMinuteTimeline { now in
+                    Text(pacerRelative(row.extra.lastSeenAt, now: now))
                         .help(pacerRelativeExact(row.extra.lastSeenAt))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
