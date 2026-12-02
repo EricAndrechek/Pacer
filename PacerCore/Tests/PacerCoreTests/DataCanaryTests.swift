@@ -296,6 +296,13 @@ struct DataCanaryEligibilityTests {
         #expect(skip(claude(duration: nil)) == .noTiming)
     }
 
+    @Test("an entry too old is history even when untimed: age is tested before timing (#509)")
+    func ancientUntimed() {
+        let weekAgo = now.addingTimeInterval(-8 * 86_400)
+        #expect(skip(claude(startedAt: weekAgo, duration: nil), nil) == .tooOld)
+        #expect(skip(claude(startedAt: nil, duration: nil), nil) == .noTiming)
+    }
+
     @Test("a session Pacer has no rows for has nothing to place, and is judged as nothing")
     func noSession() {
         #expect(skip(claude(), nil) == nil)
@@ -629,6 +636,22 @@ struct DataCanaryRunTests {
         #expect(second.bytesRead == 0)
     }
 
+    @Test("an ancient untimed config entry counts as too old, not as missing timing (#509)")
+    func ancientUntimedRun() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let ancientMs = Int(now.addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000)
+        let config = """
+        {"projects": {"/Users/someone/Code/old": {"lastSessionId": "77777777-aaaa-4bbb-8ccc-000000000007",
+          "lastTotalInputTokens": 1, "lastTotalOutputTokens": 1,
+          "lastTotalCacheCreationInputTokens": 1, "lastTotalCacheReadInputTokens": 1,
+          "lastStartTime": \(ancientMs)}}}
+        """
+        try Data(config.utf8).write(to: fixture.home.appendingPathComponent(".claude.json"))
+        let report = DataCanary.run(container: fixture.container, sources: fixture.sources, now: now)
+        #expect(report.skipped == [.tooOld: 1])
+    }
+
     @Test("a session judged once is not judged again")
     func ledger() throws {
         let fixture = try makeFixture()
@@ -835,6 +858,127 @@ struct DataCanaryTranscriptEvidenceTests {
             context: ModelContext(container))
         #expect(evidence == nil)
         #expect(!DataCanary.unchanged(file))
+    }
+
+    /// A fork's transcript: its own copy of the parent's turns, a marker
+    /// naming the parent, and an inherited counter set that reads as 1.15x.
+    private func forkRun(derivedLine: String?) throws -> (DataCanary.Report, SessionTotalsCanary.TranscriptEvidence?) {
+        let fm = FileManager.default
+        let home = try makeTempDirectory()
+        defer { try? fm.removeItem(at: home) }
+        let acme = home.appendingPathComponent(".claude/projects/-Users-someone-Code-acme")
+        try fm.createDirectory(at: acme, withIntermediateDirectories: true)
+        let container = try ModelContainer(
+            for: SessionInfo.self, JSONLFileCursor.self, TokenSample.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let t = f.string(from: start.addingTimeInterval(600))
+        var lines = [Self.request("q1", at: t), Self.answer("q1", message: "A", at: t)]
+        if let derivedLine { lines.insert(derivedLine, at: 0) }
+        let main = acme.appendingPathComponent("\(Self.id).jsonl")
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        try data.write(to: main)
+        try fm.setAttributes([.modificationDate: saved.addingTimeInterval(-120)], ofItemAtPath: main.path)
+        context.insert(JSONLFileCursor(path: main.standardizedFileURL.path,
+                                       byteOffset: Int64(data.count), lastSeenMtime: saved))
+        context.insert(TokenSample(
+            sampledAt: start.addingTimeInterval(600), date: "2026-01-15", model: "claude-opus-5-5",
+            inputTokens: 1, outputTokens: 5, cacheReadTokens: 0,
+            cacheCreation5mTokens: 0, cacheCreation1hTokens: 0, dedupKey: "m-A:r-A", sessionId: Self.id))
+        // Pacer holds the fork's 100k; Claude Code's counters hold parent + fork, 115k.
+        let p = pacer(output: 100_000)
+        context.insert(SessionInfo(
+            sessionId: Self.id, firstSeenAt: p.firstSeenAt, lastSeenAt: p.lastSeenAt,
+            projectPath: "/Users/someone/Code/acme", ccVersion: "2.1.334",
+            cumulativeInputTokens: p.inputTokens, cumulativeOutputTokens: p.outputTokens,
+            cumulativeCacheReadTokens: p.cacheReadTokens,
+            cumulativeCacheCreation5mTokens: p.cacheWriteTokens, cumulativeCacheCreation1hTokens: 0))
+        try context.save()
+        let config = """
+        {"projects": {"/Users/someone/Code/acme": {"lastSessionId": "\(Self.id)",
+          "lastTotalInputTokens": 50000, "lastTotalOutputTokens": 124000,
+          "lastTotalCacheCreationInputTokens": 200000, "lastTotalCacheReadInputTokens": 3000000,
+          "lastModelUsage": {"claude-opus-5-5": {"outputTokens": 115000},
+                             "claude-haiku-5-5": {"outputTokens": 9000}},
+          "lastStartTime": \(Int(start.timeIntervalSince1970 * 1000)),
+          "lastDuration": \(Int(saved.timeIntervalSince(start) * 1000))}}}
+        """
+        try Data(config.utf8).write(to: home.appendingPathComponent(".claude.json"))
+        let roots = try ClaudePathResolver(environment: [:], homeDirectory: home).resolve()
+        let sources = DataCanary.Sources(
+            configFiles: ClaudeSessionTotalsReader.configFiles(roots: roots, homeLayout: true,
+                                                               homeDirectory: home),
+            roots: roots)
+        let report = DataCanary.run(container: container, sources: sources, now: now)
+        return (report, report.checked.first?.evidence)
+    }
+
+    private static let parent = "99999999-aaaa-4bbb-8ccc-000000000009"
+    private static func derivedFrom(_ ids: [String], via: String = "fork") -> String {
+        let list = ids.map { #"{"type":"x","id":"\#($0)","via":"\#(via)"}"# }.joined(separator: ",")
+        return #"{"type":"derived-from","v":1,"sessionId":"\#(id)","sessions":[\#(list)]}"#
+    }
+
+    @Test("a fork's inherited counters: requests judged, tokens skipped, no output mismatch (#509)")
+    func fork() throws {
+        let (report, evidence) = try forkRun(derivedLine: Self.derivedFrom([Self.id, Self.parent]))
+        #expect(evidence?.derived == true)
+        let session = try #require(report.checked.first)
+        #expect(Set(session.comparison.ratios.keys) == [.requests])
+        #expect(session.comparison.matched)
+    }
+
+    @Test("the same numbers in a session that is not a fork still flag as output")
+    func notAFork() throws {
+        for line in [nil, Self.derivedFrom([Self.id])] {
+            let (report, evidence) = try forkRun(derivedLine: line)
+            #expect(evidence?.derived == false)
+            let session = try #require(report.checked.first)
+            #expect(session.comparison.mismatches.map(\.kind) == [.output])
+        }
+    }
+
+    @Test("only a fork marks derived: a self-only list or another via naming another id does not")
+    func derivedOnlyForFork() {
+        func derived(_ line: String, main: Bool = true) -> Bool {
+            var scan = TranscriptEvidenceReader.Scan()
+            TranscriptEvidenceReader.take(Data(line.utf8), sessionId: Self.id, window: nil,
+                                          main: main, into: &scan)
+            return scan.derived
+        }
+        #expect(derived(Self.derivedFrom([Self.parent])))
+        #expect(!derived(Self.derivedFrom([Self.id])))
+        for via in ["resume", "compact", "subprocess", "launch", "something-new"] {
+            #expect(!derived(Self.derivedFrom([Self.parent], via: via)), "via \(via)")
+        }
+        // A subagent file's lineage is not the session's.
+        #expect(!derived(Self.derivedFrom([Self.parent]), main: false))
+    }
+
+    @Test("a subagent file's fork line does not mark the session derived when read")
+    func subagentFork() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let sub = dir.appendingPathComponent("agent-a1.jsonl")
+        try Data((Self.derivedFrom([Self.parent]) + "\n").utf8).write(to: sub)
+        try Data("\n".utf8).write(to: main)
+        #expect(!TranscriptEvidenceReader.read(files: [main, sub], sessionId: Self.id, window: nil).derived)
+        try Data((Self.derivedFrom([Self.parent]) + "\n").utf8).write(to: main)
+        #expect(TranscriptEvidenceReader.read(files: [main, sub], sessionId: Self.id, window: nil).derived)
+    }
+
+    @Test("a derived-from line that is malformed marks nothing")
+    func malformedDerived() {
+        var scan = TranscriptEvidenceReader.Scan()
+        for line in [#"{"type":"derived-from","sessions":"x"}"#, #"{"type":"derived-from"}"#,
+                     #"{"type":"derived-from","sessions":[{"id":"","via":"fork"}]}"#,
+                     "{\"type\":\"derived-from\""] {
+            TranscriptEvidenceReader.take(Data(line.utf8), sessionId: Self.id, window: nil, into: &scan)
+        }
+        #expect(!scan.derived)
     }
 
     @Test("a run finds an answered request with no row, where the span rules out tokens")

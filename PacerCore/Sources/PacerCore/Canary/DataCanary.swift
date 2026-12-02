@@ -132,8 +132,11 @@ public enum DataCanary {
         var candidates: [ClaudeSessionTotals] = []
         for totals in latest.values {
             if alreadyJudged.contains(totals.sessionId) { report.alreadyJudged += 1; continue }
-            guard let saved = totals.savedAt else { report.skipped[.noTiming, default: 0] += 1; continue }
-            guard saved >= oldest else { report.skipped[.tooOld, default: 0] += 1; continue }
+            // Age before timing: see `spanSkip`.
+            if let when = totals.savedAt ?? totals.startedAt, when < oldest {
+                report.skipped[.tooOld, default: 0] += 1; continue
+            }
+            guard totals.savedAt != nil else { report.skipped[.noTiming, default: 0] += 1; continue }
             candidates.append(totals)
         }
         guard !candidates.isEmpty else { return report }
@@ -176,7 +179,7 @@ public enum DataCanary {
                 continue
             }
             // On the final rollup: rows can have arrived since the first read.
-            let tokenSkip = SessionTotalsCanary.spanSkip(
+            var tokenSkip = SessionTotalsCanary.spanSkip(
                 claude: claude, pacer: pacer, now: now, policy: policy)
             let bytes = sessionFiles.reduce(Int64(0)) { $0 + $1.size }
             guard bytes <= policy.maxTranscriptBytes else {
@@ -196,6 +199,8 @@ public enum DataCanary {
                 report.skipped[.notFinished, default: 0] += 1
                 continue
             }
+            // A fork's counters start from its parent's: tokens do not compare.
+            if evidence.derived, tokenSkip == nil { tokenSkip = .derived }
             guard let comparison = SessionTotalsCanary.compare(
                 claude: claude, pacer: pacer ?? .nothing(during: claude), evidence: evidence,
                 judgeTokens: tokenSkip == nil, policy: policy) else {
@@ -240,7 +245,8 @@ public enum DataCanary {
             unansweredRequests: scan.unanswered,
             compactions: scan.compactions,
             recaps: scan.recaps,
-            desktop: scan.desktop)
+            desktop: scan.desktop,
+            derived: scan.derived)
     }
 
     /// Whether `file` still has the size and modification time it was found

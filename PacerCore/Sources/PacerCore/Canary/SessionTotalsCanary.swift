@@ -132,16 +132,21 @@ public enum SessionTotalsCanary {
         public var recaps: Int
         /// Claude Desktop wrote the session (`entrypoint` `claude-desktop`).
         public var desktop: Bool
+        /// A fork: its transcript names another session it derives from. Claude
+        /// Code's saved counters for it start from the parent's, which Pacer
+        /// files under the parent, so the token totals do not compare (#509).
+        public var derived: Bool
 
         public init(answeredRequests: Int = 0, missingRequests: Int? = 0,
                     unansweredRequests: Int = 0, compactions: Int = 0, recaps: Int = 0,
-                    desktop: Bool = false) {
+                    desktop: Bool = false, derived: Bool = false) {
             self.answeredRequests = answeredRequests
             self.missingRequests = missingRequests
             self.unansweredRequests = unansweredRequests
             self.compactions = compactions
             self.recaps = recaps
             self.desktop = desktop
+            self.derived = derived
         }
 
         public static let none = TranscriptEvidence()
@@ -251,6 +256,9 @@ public enum SessionTotalsCanary {
         /// This run had read `maxBytesPerRun` already: judged on a later run.
         case overBudget = "over_budget"
         case tooSmall = "too_small"
+        /// A fork: its counters inherit its parent's (`TranscriptEvidence.derived`).
+        /// The request check still runs.
+        case derived
 
         public static func < (a: SkipReason, b: SkipReason) -> Bool {
             allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
@@ -314,9 +322,12 @@ public enum SessionTotalsCanary {
         now: Date,
         policy: Policy = .standard
     ) -> SkipReason? {
-        guard let start = claude.startedAt, let saved = claude.savedAt else { return .noTiming }
+        // Age first: an entry too old to matter is history whether or not it
+        // is timed, and must not read as missing timing every day. A start with
+        // no duration still dates it.
         let oldest = now.addingTimeInterval(-policy.lookback)
-        if saved < oldest { return .tooOld }
+        if let when = claude.savedAt ?? claude.startedAt, when < oldest { return .tooOld }
+        guard let start = claude.startedAt, let saved = claude.savedAt else { return .noTiming }
         if let pacer {
             if pacer.firstSeenAt < oldest { return .tooOld }
             if pacer.firstSeenAt < start.addingTimeInterval(-policy.clockSlack) {
