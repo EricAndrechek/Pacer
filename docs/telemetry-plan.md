@@ -143,6 +143,10 @@ The hourly archive check (`ArchiveSync`) counts `data.archive_integrity.ok` / `.
 
 Until the per-field keys only `rows` and `output` were sent, so a mismatch only in input or cache tokens showed as `rows.equal` plus `output.equal`, as one Mac did on every check from 0.8.2 on. There is no rollup-against-samples key for tokens: it would sum every sample before today, where `rollup_rows` is an index count.
 
+## Rollup integrity (#405)
+The daily integrity check reads every sample in the background and compares the rollups with them (#388). It now compares each closed day's daily, hourly and project row's totals as well as its presence, and rebuilds a row whose tokens, sample count or cost (to within float summation) disagree with its samples.
+- `data.stale_rollups_rebuilt`: rows found stale and marked for a rebuild, summed over the three tables; counted once per check. Near zero on a healthy Mac: a quit between a cycle's batch save of turns and the save of their rollups (only cycles that insert 1,000 turns or more) is one way to raise it.
+
 ## PostHog
 
 **Client.** Our own, `App/Telemetry/PostHogClient.swift`: an on-disk queue
