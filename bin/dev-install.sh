@@ -129,7 +129,9 @@ esac
 # minutes, and a commit made meanwhile must not be recorded as what was
 # built. The same paths as the soak compares, which are everything that
 # ends up in the bundle.
-STAMP_PATHS=(App PacerCore Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt)
+# Tests are not in the app, so a test-only change must not count as "the
+# installed build differs from HEAD" (it blocked 0.9.12 on 2026-12-03).
+STAMP_PATHS=(App PacerCore ':(exclude)PacerCore/Tests' Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt)
 build_commit=""
 build_tree=""
 if git -C "${REPO_ROOT}" rev-parse HEAD >/dev/null 2>&1; then

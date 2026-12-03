@@ -599,7 +599,7 @@ cmd_soak() {
   else ok "Pacer is running (pid ${pid})"; fi
 
   [ -d "$app" ] || { bad "no ${app}"; return 1; }
-  local installed stamp="$HOME/Library/Logs/Pacer/installed-commit" code_paths="App PacerCore Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt"  # = STAMP_PATHS in bin/dev-install.sh
+  local installed stamp="$HOME/Library/Logs/Pacer/installed-commit" code_paths="App PacerCore :(exclude)PacerCore/Tests Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt"  # = STAMP_PATHS in bin/dev-install.sh (tests are not app code)
   installed="$(stat -f %m "$app")"
   # Is the code being tagged the code that soaked? `make install` records the
   # commit it built (bin/dev-install.sh). Compare content, not time: a squash
