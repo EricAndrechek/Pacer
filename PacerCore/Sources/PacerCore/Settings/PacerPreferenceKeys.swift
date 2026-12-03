@@ -252,6 +252,23 @@ public enum PacerPreferences {
         return UserDefaults(suiteName: PacerStore.appGroupIdentifier) ?? .standard
     }()
 
+    /// The app's own defaults, for state nothing else reads and nothing
+    /// should watch: unlike `store`, no view's `@AppStorage` and no
+    /// `didChangeNotification` observer is on it, so a write here redraws
+    /// nothing. The telemetry send budget's app-only counts live here (#505):
+    /// written every ten seconds or so while sending, on the App Group store
+    /// they re-ran every `@AppStorage` view (the menu bar label among them)
+    /// all night. Not for anything another process reads: the CLI's own
+    /// defaults are a different domain. In a test process, a private
+    /// per-process suite of its own, as `store` is.
+    nonisolated(unsafe) public static let privateStore: UserDefaults = {
+        if isTestProcess {
+            let suite = "pacer.testprocess.\(ProcessInfo.processInfo.processIdentifier).private"
+            return UserDefaults(suiteName: suite) ?? .standard
+        }
+        return .standard
+    }()
+
     /// Reads the user's cost-mode preference, mapping the string the
     /// Settings UI writes to a typed `CostMode`. Defaults to `.auto`
     /// when the key is absent or unrecognized — the app's

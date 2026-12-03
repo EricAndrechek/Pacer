@@ -1162,11 +1162,24 @@ log names it.
 
 **An observer of `UserDefaults.didChangeNotification` on the App Group store
 reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
-toggle read). The notification fires on every write to the store, and the
-telemetry send budget writes it every ten seconds or so while sending, and
-hourly all night; a read back can be a synchronous `cfprefsd` round trip,
-which hung the app once from the main thread (PACER-1S). Mark it
-`defaults change` (#505).
+toggle read). The notification fires on every write to the store, whatever
+the key; a read back can be a synchronous `cfprefsd` round trip, which hung
+the app once from the main thread (PACER-1S). Mark it `defaults change`
+(#505).
+
+**`@AppStorage` re-runs its view on every write to its store, not only to its
+key.** The menu bar label read its four settings that way, and the telemetry
+send budget wrote the App Group store every ten seconds or so while sending:
+on a night asleep that was 62 label passes and 18 status-item layouts in the
+stall log (#505). So:
+
+- an always-mounted view (the menu bar label, the dropdown) never reads the App
+  Group store with `@AppStorage`: it reads an observable that is assigned only
+  when its values change (`MenuBarLabelSettings`);
+- state nothing displays and only the app writes (the send budget's busy
+  counts) goes in `PacerPreferences.privateStore`, which no view and no
+  observer watches; state another process shares (the feedback count, with
+  the CLI) stays in the App Group store and is written rarely.
 
 **The gate cannot hold SwiftData.** A `@Query`, or a model object read in
 `body`, re-runs its view on the main thread after every save that touches the

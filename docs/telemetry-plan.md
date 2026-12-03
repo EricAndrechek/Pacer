@@ -554,7 +554,7 @@ This bounds what an honest Mac can send; it cannot stop someone replaying the
 DSN by hand (that needs Sentry's inbound filters or a relay).
 
 Per Mac, per UTC day (`TelemetryBudget`, PacerCore; constants in
-`TelemetryBudget.Limits`):
+`TelemetryBudget.Limits`; where each count is kept is under "State" below):
 
 | Kind | Release | Debug |
 | --- | --- | --- |
@@ -577,18 +577,28 @@ Debug is `#if DEBUG` (`build.config` debug).
   the CLI's `pacer feedback` POST, and
   `CrashReportForwardingService` (widget/CLI crash envelopes; these bypass the
   SDK's hooks, so they spend the crash budget directly).
-- **State**: App Group defaults, one dictionary (UTC day + counts), so a
-  relaunch loop cannot reset it. Checks are in memory; rare kinds persist at
-  once, metrics and transactions at most every 10 s and on quit.
+- **State**: two dictionaries (UTC day + counts), so a relaunch loop cannot
+  reset them (#505). The feedback count, which the CLI's `pacer feedback`
+  and the app's sheet share, is in the App Group defaults
+  (`pacer.telemetry.budget`). Every other count (errors, hangs, crashes,
+  MetricKit, transactions, metrics, analytics) is spent by the app alone and
+  kept in its own defaults (`PacerPreferences.privateStore`, the same key):
+  the busy ones persist every few seconds, and each write to the App Group
+  store re-ran every `@AppStorage` view and change observer in the app. On
+  the first launch after the upgrade the app carries today's counts over from
+  the App Group dictionary, writing its own store before it rewrites the old
+  one with the feedback count alone; the CLI leaves them for the app. Checks
+  are in memory; rare kinds persist at once, metrics and transactions at most
+  every 10 s and on quit.
 - **Counted**: each drop adds `telemetry.capped.<kind>` (and
   `telemetry.capped.metric.<name>`) to `TelemetryCounters`, so the next daily
   check-in shows capping.
 - **Never capped**: the daily check-in (`pacer.checkin` transaction,
   `checkin.*` metrics). Its counter metrics are one per name per day, far under
   any cap.
-- **Known gap**: the CLI and the app write the same defaults key without a
-  lock, so a feedback sent by the CLI at the instant the app persists can lose
-  one count. Harmless at five a day.
+- **Known gap**: the CLI and the app write the same App Group key (the
+  feedback count) without a lock, so a feedback sent by the CLI at the instant
+  the app persists can lose one count. Harmless at five a day.
 
 ## Toggle mapping (first release; superseded by "Two toggles")
 

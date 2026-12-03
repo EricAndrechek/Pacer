@@ -23,6 +23,7 @@ public final class CoalescedRead<Value: Sendable> {
     private var again = false
     /// Reads made so far, for tests.
     public private(set) var reads = 0
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(read: @escaping @Sendable () -> Value, apply: @escaping @MainActor (Value) -> Void) {
         self.read = read
@@ -42,7 +43,18 @@ public final class CoalescedRead<Value: Sendable> {
             if self.again {
                 self.again = false
                 self.request()
+            } else {
+                let waiters = self.idleWaiters
+                self.idleWaiters = []
+                for waiter in waiters { waiter.resume() }
             }
         }
+    }
+
+    /// Returns once no read is running or asked for: every request made so
+    /// far has been read and applied. At once when idle.
+    public func idle() async {
+        guard running else { return }
+        await withCheckedContinuation { idleWaiters.append($0) }
     }
 }
