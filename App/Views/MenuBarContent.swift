@@ -197,24 +197,28 @@ struct MenuBarLabel: View {
         menuScope = scope
     }
 
-    @AppStorage(PacerSettings.Key.menuBarChips, store: PacerSettings.store)
-    private var chipsRaw: String = "icon,five_hour_pct"
+    /// The four settings below, published only when one of them changes
+    /// (`MenuBarLabelSettings`). They were `@AppStorage`, which re-ran this
+    /// body on every write to the App Group store, whatever the key: the
+    /// telemetry send budget's every ten seconds while sending, all night with
+    /// the displays asleep, and a pass that found a clock-driven number moved
+    /// laid the status item out again for nobody.
+    private var settings: MenuBarLabelSettings.Values { MenuBarLabelSettings.shared.values }
 
-    @AppStorage(PacerSettings.Key.menuBarIconStyle, store: PacerSettings.store)
-    private var iconRaw: String = PacerSettings.MenuBarIconStyle.gaugeNeedle.rawValue
+    private var chipsRaw: String { settings.chips }
+
+    private var iconRaw: String { settings.iconStyle }
 
     /// Which window's utilization paints the single-glyph icon (gauge / ring /
     /// dot). Chosen explicitly; default is the 5-hour window's key. A scoped
     /// identity when the user picked a per-model window; falls back to the
     /// 5-hour window if that window vanishes. (A legacy "" still resolves to
     /// 5-hour.) Unused by the `.activityRings` style, which draws `ringWindowKeys`.
-    @AppStorage(PacerSettings.Key.menuBarIconDriver, store: PacerSettings.store)
-    private var iconDriverRaw: String = MenuBarWindows.defaultDriverKey
+    private var iconDriverRaw: String { settings.iconDriver }
 
     /// Ordered CSV of up to 3 window keys the `.activityRings` icon draws as
     /// concentric rings (outer → inner). Default is the fixed 5h+7d pair.
-    @AppStorage(PacerSettings.Key.menuBarRingWindows, store: PacerSettings.store)
-    private var ringWindowsRaw: String = "five_hour,seven_day"
+    private var ringWindowsRaw: String { settings.ringWindows }
 
     // MARK: - Derived state
 
@@ -231,7 +235,7 @@ struct MenuBarLabel: View {
     }
 
     private var chipItems: [PacerSettings.MenuBarChipItem] {
-        // Re-parse from the @AppStorage CSV so SwiftUI body-eval picks
+        // Re-parse from the settings CSV so SwiftUI body-eval picks
         // up changes immediately (PacerSettings.menuBarChipItems() reads
         // the same store but isn't reactive on its own). Unknown/empty
         // tokens skipped, duplicates collapsed, order preserved.
@@ -278,7 +282,7 @@ struct MenuBarLabel: View {
         MenuBarWindows.resolveDriver(key: iconDriverRaw, windows: windows)
     }
 
-    /// Ordered ring-window keys parsed from the @AppStorage CSV (reactive on
+    /// Ordered ring-window keys parsed from the settings CSV (reactive on
     /// body-eval, unlike `PacerSettings.menuBarRingWindowKeys()`). Deduped, cap
     /// at 3; resolution against `windows` (skipping vanished ones) happens in
     /// `MenuBarWindows.resolveRingWindows`.

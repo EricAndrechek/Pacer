@@ -13,8 +13,13 @@ import Synchronization
 /// stop someone replaying the DSN by hand. The numbers and their reasons are
 /// in `Limits`.
 ///
-/// **Cost**: a lock and a dictionary lookup per check. State is persisted in
-/// the App Group defaults (so a relaunch loop cannot reset it): at once for the
+/// **Cost**: a lock and a dictionary lookup per check. State is persisted (so
+/// a relaunch loop cannot reset it) in two places (#505). The feedback count,
+/// which the CLI shares with the app's sheet, stays in the App Group store
+/// (`sharedStore`); every other count, which only the app spends and the
+/// busy ones every few seconds, goes in the process's own defaults (`store`),
+/// because each write to the App Group store re-ran every `@AppStorage` view
+/// and every change observer. Written at once for the
 /// rare kinds (errors, hangs, crashes...), at most every `persistInterval`
 /// for the high-volume ones (metrics, transactions), and on `flush()`.
 ///
@@ -155,28 +160,59 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
 
     static let defaultsKey = "pacer.telemetry.budget"
 
+    /// The kinds every process on the Mac shares a count for: the CLI's
+    /// `pacer feedback` and the app's sheet spend the same five a day. They
+    /// live in `sharedStore`; everything else in `store`.
+    static let sharedKinds: Set<Kind> = [.feedback]
+
+    static func isShared(_ key: String) -> Bool {
+        sharedKinds.contains { key == $0.rawValue || key.hasPrefix($0.rawValue + ":") }
+    }
+
     private struct State {
         var limits: Limits
         var day = -1
         var counts: [String: Int] = [:]
         var loaded = false
+        /// Unsaved changes to the counts kept in `store`, and in `sharedStore`.
         var dirty = false
+        var dirtyShared = false
+        /// `sharedStore` still holds counts from before #505, when every kind
+        /// lived there: the next save writes them to `store` first and then
+        /// rewrites `sharedStore` with the shared kinds only.
+        var migrating = false
         var lastPersist = Date.distantPast
     }
 
     private let store: UserDefaults
+    /// The App Group store, for the shared kinds; nil keeps everything in
+    /// `store` (a test's one suite).
+    private let sharedStore: UserDefaults?
+    /// This process spends the app-only kinds (the app, not the CLI), so on
+    /// the first launch after #505 it takes their counts over from the App
+    /// Group store. Any other process leaves them there for the app, or
+    /// whichever started first would take the app's counts and its caps
+    /// would start again from zero that day.
+    private let carriesOverAppCounts: Bool
     private let now: @Sendable () -> Date
     private let persistInterval: TimeInterval
     private let state: Mutex<State>
     private let persistQueue = DispatchQueue(label: "pacer.telemetry-budget.persist", qos: .utility)
 
     /// The app's one budget. Release limits until `useLimits` says otherwise.
-    public static let shared = TelemetryBudget(store: PacerPreferences.store, limits: .release)
+    public static let shared = TelemetryBudget(
+        store: PacerPreferences.privateStore, sharedStore: PacerPreferences.store,
+        carriesOverAppCounts: Bundle.main.bundleIdentifier == appBundleIdentifier, limits: .release)
 
-    public init(store: UserDefaults, limits: Limits,
-                persistInterval: TimeInterval = 10,
+    /// The app's bundle identifier: only the app carries its counts over.
+    static let appBundleIdentifier = "com.ericandrechek.pacer"
+
+    public init(store: UserDefaults, sharedStore: UserDefaults? = nil, carriesOverAppCounts: Bool = true,
+                limits: Limits, persistInterval: TimeInterval = 10,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
+        self.sharedStore = sharedStore
+        self.carriesOverAppCounts = carriesOverAppCounts
         self.now = now
         self.persistInterval = persistInterval
         self.state = Mutex(State(limits: limits))
@@ -193,7 +229,7 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
             roll(&s)
             guard s.counts[key, default: 0] < s.limits.limit(for: kind) else { return (false, false) }
             s.counts[key, default: 0] += 1
-            s.dirty = true
+            markDirty(&s, key)
             let rare = kind != .metric && kind != .transaction && kind != .stall
             let due = now().timeIntervalSince(s.lastPersist) >= persistInterval
             return (true, rare || due)
@@ -216,7 +252,7 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
             roll(&s)
             guard let count = s.counts[key], count > 0 else { return false }
             s.counts[key] = count - 1
-            s.dirty = true
+            markDirty(&s, key)
             return true
         }
         if changed { save(waiting: false) }
@@ -280,26 +316,62 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
     /// whichever thread asks first (the first send can be the main thread's).
     public func preload() { state.withLock { roll(&$0) } }
 
-    /// The counts go to the App Group defaults on a queue of their own. A
+    /// The counts go to the defaults on a queue of their own. A
     /// `UserDefaults` write is a synchronous XPC round trip to `cfprefsd`,
     /// and a send is often made on the main thread: the stall watchdog's own
     /// metric reached here from main, so recording one stall caused another
     /// (Sentry PACER-1R). The queue keeps writes in order, so a waiting
     /// flush lands after every earlier one.
     private func save(waiting: Bool) {
-        let snapshot = state.withLock { s -> (Int, [String: Int])? in
-            guard s.dirty else { return nil }
+        let split = sharedStore != nil
+        let snapshot = state.withLock {
+            s -> (day: Int, own: [String: Int]?, shared: [String: Int]?, dropOthers: Bool)? in
+            let own = s.dirty || s.migrating || (!split && s.dirtyShared)
+            let shared = split && (s.dirtyShared || s.migrating)
+            guard own || shared else { return nil }
+            let dropOthers = s.migrating
             s.dirty = false
+            s.dirtyShared = false
+            s.migrating = false
             s.lastPersist = now()
-            return (s.day, s.counts)
+            let mine = split ? s.counts.filter { !Self.isShared($0.key) } : s.counts
+            return (s.day, own ? mine : nil, shared ? s.counts.filter { Self.isShared($0.key) } : nil, dropOthers)
         }
         // UserDefaults is documented thread-safe; the SDK just doesn't mark it Sendable.
         nonisolated(unsafe) let store = self.store
+        nonisolated(unsafe) let sharedStore = self.sharedStore
+        // One block, own store first: a carry-over from the App Group store
+        // writes the counts here before the old copy there is replaced, so a
+        // crash between the two leaves both holding today's counts, never
+        // neither (which would double the caps on the day of the upgrade).
         let write: @Sendable () -> Void = {
-            guard let (day, counts) = snapshot else { return }
-            store.set(["day": day, "counts": counts], forKey: Self.defaultsKey)
+            guard let snapshot else { return }
+            if let own = snapshot.own {
+                store.set(["day": snapshot.day, "counts": own], forKey: Self.defaultsKey)
+            }
+            if let shared = snapshot.shared, let sharedStore {
+                // Keys this process does not own stay as they are (the app's
+                // counts there before #505, until the app carries them over).
+                var counts = shared
+                if !snapshot.dropOthers,
+                   let current = Self.counts(sharedStore.dictionary(forKey: Self.defaultsKey), today: snapshot.day) {
+                    for (key, n) in current where !Self.isShared(key) { counts[key] = n }
+                }
+                sharedStore.set(["day": snapshot.day, "counts": counts], forKey: Self.defaultsKey)
+            }
         }
         if waiting { persistQueue.sync(execute: write) } else if snapshot != nil { persistQueue.async(execute: write) }
+    }
+
+    private func markDirty(_ s: inout State, _ key: String) {
+        if sharedStore != nil, Self.isShared(key) { s.dirtyShared = true } else { s.dirty = true }
+    }
+
+    /// The counts in a saved dictionary, if it is today's.
+    private static func counts(_ saved: [String: Any]?, today: Int) -> [String: Int]? {
+        guard let saved, let day = saved["day"] as? Int, day == today,
+              let counts = saved["counts"] as? [String: Int] else { return nil }
+        return counts
     }
 
     /// UTC day number; loads the persisted counts the first time and starts a
@@ -308,17 +380,33 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
         let today = Int(now().timeIntervalSince1970 / 86_400)
         if !s.loaded {
             s.loaded = true
-            if let saved = store.dictionary(forKey: Self.defaultsKey),
-               let day = saved["day"] as? Int, day == today,
-               let counts = saved["counts"] as? [String: Int] {
-                s.day = day
+            if let sharedStore {
+                let own = Self.counts(store.dictionary(forKey: Self.defaultsKey), today: today)
+                let shared = Self.counts(sharedStore.dictionary(forKey: Self.defaultsKey), today: today)
+                // The app's own counts from its own store; before #505 they
+                // were all in the App Group store, so on the first launch
+                // after the upgrade they come from there, once.
+                let carried = carriesOverAppCounts ? (own ?? shared) : own
+                var counts = (carried ?? [:]).filter { !Self.isShared($0.key) }
+                for (key, n) in shared ?? [:] where Self.isShared(key) { counts[key] = n }
+                if carriesOverAppCounts, let shared, shared.keys.contains(where: { !Self.isShared($0) }) {
+                    s.migrating = true
+                }
+                if own != nil || shared != nil {
+                    s.day = today
+                    s.counts = counts
+                }
+            } else if let counts = Self.counts(store.dictionary(forKey: Self.defaultsKey), today: today) {
+                s.day = today
                 s.counts = counts
             }
         }
         if s.day != today {
+            let hadShared = s.counts.keys.contains(where: Self.isShared)
             s.day = today
             s.counts = [:]
             s.dirty = true
+            if hadShared { s.dirtyShared = true }
         }
     }
 }

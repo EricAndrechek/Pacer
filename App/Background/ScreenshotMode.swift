@@ -238,6 +238,9 @@ enum ScreenshotMode {
             "icon,five_hour_pct,seven_day_pct,scoped_pct:weekly_scoped|Fable|",
             forKey: PacerSettings.Key.menuBarChips
         )
+        // The label reads its settings through a watch that lands a moment
+        // later; the shot must not race it (every `capture` reloads too).
+        MenuBarLabelSettings.shared.reloadNow()
 
         // Iterating on the window scenes alone: skips the minutes of view
         // renders around them.
@@ -1252,6 +1255,12 @@ enum ScreenshotMode {
             decorated = framed
         }
         let root = AnyView(decorated.padding(margin).preferredColorScheme(scheme))
+
+        // Scenes write the menu-bar settings they draw just before capturing;
+        // the label reads them through a watch that lands a moment later
+        // (`MenuBarLabelSettings`), so read them now, before anything is
+        // measured at the old size.
+        MenuBarLabelSettings.shared.reloadNow()
 
         // Always size from the SwiftUI ideal size — accounts for the
         // titlebar and any intrinsic (nil) dimension without per-scene math.

@@ -100,6 +100,7 @@ prose rationale together.
 | 17 | #428 | Dashboard tab holds no `@Query`: rollup cards read off main on `DashboardRollupKey` (gated `SampleWriteSignal.dashboardGeneration`), pace card's accounts on `AccountList.dashboardGeneration`, welcome probe stops at the first data, model palette read off main and only on scans | see "Main-thread work while every display sleeps" (to be measured on the installed build) |
 | 18 | #428 (2nd pass) | Menu bar label and dropdown key on the gated signals (`…UsageKey.current`, `…LimitsKey.current`, `LiveMeterBoard.dashboardValues`, gated engine recomputes); widget reload requests held for the wake (`WidgetReloadDeferral`); every `TimelineView` on `PacerMinuteTimeline` / `PacerFifteenSecondTimeline` (`PacerViewClock`, gated); stall lines name what ran (`MainThreadTrail`) | asleep: status item re-layout was 46-58% of main-thread CPU in two time profiles; to be measured on the installed build |
 | 19 | #505 | `TokenPoolStatus.dashboard` and `AccountTotalsStatus.dashboardTotals` (gated copies); the closed dropdown draws nothing (`MenuDropdownDrawing`, its reads keep running); App Group defaults observers read off main (`CoalescedRead`) | asleep after #506: 2-15 stalls/h, 0.1-0.3 s CPU/h; `token pool` was 9 of ~30 asleep stalls |
+| 20 | #505 (3rd pass) | The menu bar label reads `MenuBarLabelSettings` (assigned only on a real change) instead of `@AppStorage`; the telemetry send budget's app-only counts persist in `PacerPreferences.privateStore` (feedback, shared with the CLI, stays in the App Group store) | the night of 2026-12-02: 62 asleep `menu bar label` stalls (48 right after `defaults change`), 18 `status item layout`, against 2 and 1 the night before |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
@@ -580,3 +581,31 @@ DailyAggregate, RateLimitSample), check it against AGENTS.md
 "Performance — invariants and patterns" before reviewing other things.
 The `@Query` refresh fanout is now Pacer's biggest remaining
 sensitivity surface.
+
+
+### A settings write that changes nothing (2026-12-03, #505)
+
+The first night on `36b4acf1` (#508, #510) had more asleep stalls than the
+night before: 3-54 an hour and 0.2-1.3 s of CPU, against 2-15 and 0.1-0.3 s.
+By tag: `menu bar label` 62 (2.1 s of CPU), `defaults change` 57, `status item
+layout` 18, `alerts` 50 (6 ms each), `token pool` 11 (12 ms) and `widget
+reload` 12 (10 ms). The last three are the cheap marks they look like: a held
+delivery, an assignment nothing watches while asleep, a request the gate
+holds; their stalls' wall time is the starved process, not work.
+
+The chain: a write to the App Group store, mostly the telemetry send budget
+persisting its counts (every ten seconds or so while anything is sent,
+including the stall metric itself), re-ran the menu bar label's body, because
+its four settings were `@AppStorage` on that store and SwiftUI re-runs an
+`@AppStorage` view on any write to its store. Most passes changed nothing
+drawn; the ones that found a clock-driven number moved laid the status item
+out again. #505's observer marks (`defaults change`) are what made it visible;
+the night before, the same passes ran untagged and cheaper.
+
+Fixed at both ends: the label reads `MenuBarLabelSettings`, re-read off main
+after a write and assigned only when one of its four values changes, and the
+budget writes its app-only counts to `PacerPreferences.privateStore`, which
+nothing watches (the feedback count, shared with the CLI, stays in the App
+Group store and changes a few times a day at most), so the dashboard's own
+`@AppStorage` cards (`NowStrip`, `PerModelTodayCard`) stop re-running every
+ten seconds too.

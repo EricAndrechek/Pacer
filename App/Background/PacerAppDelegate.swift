@@ -1145,7 +1145,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Subscribes to App Group `UserDefaults` changes so toggling every
     /// chip off (or back on) adds/removes the icon without a relaunch.
     /// Per-chip reordering and content changes are handled reactively
-    /// inside `MenuBarLabel` via `@AppStorage` — no rebuild needed.
+    /// inside `MenuBarLabel` via `MenuBarLabelSettings` — no rebuild needed.
     private func installMenuBar() {
         rebuildMenuBarForCurrentChips()
         // Only rebuild when the "is the item present at all" answer

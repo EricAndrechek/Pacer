@@ -86,13 +86,14 @@ export PACER_INGEST_OUT="$RUN" PACER_ISOLATED_DEFAULTS=1
 # #336). Only the ones this run's processes made go afterwards: a plist that
 # was already there, or whose process is still running, is somebody else's.
 PREFS="$HOME/Library/Preferences"
-test_prefs() { ls "$PREFS" 2>/dev/null | grep -E '^pacer\.testprocess\.[0-9]+\.plist$' || true; }
+# Two per process: the App Group stand-in and `PacerPreferences.privateStore`'s.
+test_prefs() { ls "$PREFS" 2>/dev/null | grep -E '^pacer\.testprocess\.[0-9]+(\.private)?\.plist$' || true; }
 PREFS_BEFORE="$(test_prefs)"
 sweep_test_prefs() {
   local f pid
   for f in $(test_prefs); do
     printf '%s\n' "$PREFS_BEFORE" | grep -qxF "$f" && continue
-    pid="${f#pacer.testprocess.}"; pid="${pid%.plist}"
+    pid="${f#pacer.testprocess.}"; pid="${pid%.plist}"; pid="${pid%.private}"
     kill -0 "$pid" 2>/dev/null && continue
     rm -f "$PREFS/$f"
   done
