@@ -95,12 +95,7 @@ enum AccountAssignMode {
     /// Returns nil — not `.open` — when the input is unparseable.
     private static func parseBound(_ raw: String) -> Bound? {
         if raw == "-" || raw.isEmpty { return .open }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: raw) { return .at(d) }
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: raw) { return .at(d) }
-        return nil
+        return ISO8601Timestamp.parse(raw).map { .at($0) }
     }
 
     private static func describe(_ date: Date?) -> String {
