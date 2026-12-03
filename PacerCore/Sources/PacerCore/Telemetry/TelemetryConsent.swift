@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What each Settings → Privacy toggle allows, and the one-time migration
 /// from the first telemetry release's meaning of the toggles.
@@ -48,7 +49,38 @@ public enum TelemetryConsent {
         store.removeObject(forKey: PacerPreferenceKeys.telemetryPerformanceHeld)
     }
 
-    /// Read on every send (toggles apply at once).
+    /// The toggles as Settings last wrote them in this process (#505), read on
+    /// the main thread from the store it wrote through, right after the write.
+    /// Sends run on other threads, and on macOS 15 a read there could still
+    /// find a value from before a write on the main thread had returned: a
+    /// toggle turned off could have let a send through.
+    private static let written = Mutex<State?>(nil)
+
+    /// Settings calls this right after it writes either toggle.
+    public static func noteToggleWritten(store: UserDefaults) {
+        let now = state(store: store)
+        written.withLock { $0 = now }
+    }
+
+    /// What a send checks, erring on privacy: allowed only if the store
+    /// allows it and, once Settings has written the toggles in this process,
+    /// what it wrote does too. A toggle turned off in Settings stops sends at
+    /// once even where the store read lags; one turned off from outside
+    /// (`defaults write`) is honoured at once too. A toggle turned on from
+    /// outside waits for a relaunch or the next change in Settings, and one
+    /// turned on in Settings for the store read to catch up.
+    public static func current(store: UserDefaults) -> State {
+        let stored = state(store: store)
+        guard let w = written.withLock({ $0 }) else { return stored }
+        return State(crashes: stored.crashes && w.crashes,
+                     performance: stored.performance && w.performance,
+                     usage: stored.usage && w.usage)
+    }
+
+    /// For tests: forget what was written.
+    static func resetWritten() { written.withLock { $0 = nil } }
+
+    /// Read from the store alone (toggles apply at once).
     public static func state(store: UserDefaults) -> State {
         let crashes = PacerPreferences.telemetryCrashReportsEnabled(from: store)
         let held = store.bool(forKey: PacerPreferenceKeys.telemetryPerformanceHeld)

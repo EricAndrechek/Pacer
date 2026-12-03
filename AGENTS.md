@@ -286,7 +286,11 @@ promise). Read this before adding any signal.
   rebuilds, refits, passes, downloads. Every send is under a per-Mac daily cap
   (`TelemetryBudget`, applied in the Sentry hooks; "Send caps" in the plan): a new
   send path that bypasses the hooks must call `TelemetryBudget.shared.take`.
-- **Toggles are read on every send**, not at start. Respect that in new sinks.
+- **Toggles are read on every send**, not at start, through
+  `TelemetryConsent.current`: the store's value ANDed with what Settings
+  recorded as it wrote it (`noteToggleWritten`, on main), because on macOS 15
+  a read on a send's thread could still find the value from before the
+  write. Off in either is off. Respect that in new sinks.
 - **The widget and the CLI** report through the App Group: the CLI appends to
   `CLIRunLog`, the widget adds `ms=` to `WidgetRefreshLog`, and the app forwards
   their macOS crash reports (`CrashReportForwarder`). Do not give them the SDK.
@@ -1175,7 +1179,11 @@ stall log (#505). So:
 
 - an always-mounted view (the menu bar label, the dropdown) never reads the App
   Group store with `@AppStorage`: it reads an observable that is assigned only
-  when its values change (`MenuBarLabelSettings`);
+  when its values change (`MenuBarLabelSettings`). Its writer says so after
+  writing (`MenuBarLabelSettings.settingsWritten()`), which reads the keys
+  on the main thread from the store just written; the store's notification
+  is only a fallback, read off main, because on macOS 15 a read on another
+  thread could still find the old value after the write had returned;
 - state nothing displays and only the app writes (the send budget's busy
   counts) goes in `PacerPreferences.privateStore`, which no view and no
   observer watches; state another process shares (the feedback count, with

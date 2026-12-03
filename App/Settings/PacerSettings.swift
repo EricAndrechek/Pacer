@@ -248,6 +248,7 @@ public enum PacerSettings {
         let unique = chips.filter { seen.insert($0).inserted }
         let csv = unique.map(\.rawValue).joined(separator: ",")
         store.set(csv, forKey: Key.menuBarChips)
+        MenuBarLabelSettings.settingsWritten()
     }
 
     /// Read the ordered chip list as `MenuBarChipItem`s — the full vocabulary,
@@ -265,6 +266,8 @@ public enum PacerSettings {
         var seen = Set<String>()
         let unique = items.filter { seen.insert($0.id).inserted }
         store.set(MenuBarChipItem.serializeList(unique), forKey: Key.menuBarChips)
+        // The label hears it from here, not only from the store (#505).
+        MenuBarLabelSettings.settingsWritten()
     }
 
     /// The ordered activity-ring window keys (outer → inner), deduped and capped
@@ -283,6 +286,7 @@ public enum PacerSettings {
     /// at 3. Order is meaningful (outer → inner).
     public static func setMenuBarRingWindowKeys(_ keys: [String]) {
         store.set(normalizedRingKeys(keys).joined(separator: ","), forKey: Key.menuBarRingWindows)
+        MenuBarLabelSettings.settingsWritten()
     }
 
     /// Dedupe (preserving order), drop empties, cap at `maxRingWindows`.

@@ -87,6 +87,10 @@ final class AnalyticsController {
     }
 
     /// Turned off: nothing already queued may leave.
+    /// Settings changed a toggle: apply it now, from the toggle as written
+    /// (`TelemetryConsent.current`), not from an off-main read (#505).
+    func toggleWritten() { syncWithToggle(TelemetryController.analyticsAllowed) }
+
     private func syncWithToggle(_ on: Bool) {
         guard on != lastUsage else { return }
         lastUsage = on

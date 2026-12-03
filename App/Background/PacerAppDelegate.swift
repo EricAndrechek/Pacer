@@ -65,7 +65,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var storeOpenTask: Task<Void, Never>?
 
     /// Observer lifecycle note: every `NSObjectProtocol` we stash on
-    /// this delegate (`windowObservers`, `menuBarPrefObserver`) is added
+    /// this delegate (`windowObservers`) is added
     /// once in `applicationDidFinishLaunching` / `installMenuBar`. The
     /// delegate itself is process-lived (created by SwiftUI at app
     /// launch, destroyed only when the process exits), so explicit
@@ -94,8 +94,6 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusMenuVersionItem: NSMenuItem?
     private var statusMenuUpdateItem: NSMenuItem?
     private var menuBarHostingView: SizingHostingView?
-    private var menuBarPrefObserver: NSObjectProtocol?
-    private var menuBarChipsRead: CoalescedRead<Bool>?
     // Tracked at class scope so the observer block doesn't capture a
     // local `var` — Swift 6.3 strict-concurrency rejects the local-var
     // form because the @Sendable observer closure makes the capture
@@ -1142,7 +1140,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Menu bar (custom NSStatusItem)
 
     /// Bring up the status item if the user has any chips configured.
-    /// Subscribes to App Group `UserDefaults` changes so toggling every
+    /// Follows the chip list (`MenuBarLabelSettings`) so toggling every
     /// chip off (or back on) adds/removes the icon without a relaunch.
     /// Per-chip reordering and content changes are handled reactively
     /// inside `MenuBarLabel` via `MenuBarLabelSettings` — no rebuild needed.
@@ -1152,26 +1150,26 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // changes (empty chip list ↔ at least one chip). Every other
         // chip-list change is handled by the SwiftUI label re-render.
         menuBarLastChipsEmpty = currentChipsAreEmpty()
-        // Every write to the store lands here, the telemetry send budget's
-        // included, so the chip list is read off the main thread
-        // (`CoalescedRead`, #505; PACER-1S).
-        let read = CoalescedRead(read: { Self.chipsAreEmpty() }, apply: { [weak self] nowEmpty in
-            guard let self, nowEmpty != self.menuBarLastChipsEmpty else { return }
-            self.menuBarLastChipsEmpty = nowEmpty
-            self.rebuildMenuBarForCurrentChips()
-        })
-        menuBarChipsRead = read
-        // No queue, and a hop (#456): defaults post this on the writer's
-        // thread, and the poller and the telemetry budget write off main;
-        // `queue: .main` made each such write wait until main ran this.
-        menuBarPrefObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: PacerSettings.store,
-            queue: nil
-        ) { _ in
-            Task { @MainActor in
-                MainThreadTrail.mark("defaults change")
-                read.request()
+        // Follows the label's own settings (`MenuBarLabelSettings`), which
+        // Settings updates directly when it writes them: an off-main read of
+        // the store after its notification could, on macOS 15, still find
+        // the chips as they were, and the item would have stayed (or stayed
+        // gone) until the next write (#505).
+        followMenuBarChips()
+    }
+
+    private func followMenuBarChips() {
+        withObservationTracking {
+            _ = MenuBarLabelSettings.shared.values.chips
+        } onChange: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let nowEmpty = Self.chipsAreEmpty(MenuBarLabelSettings.shared.values.chips)
+                if nowEmpty != self.menuBarLastChipsEmpty {
+                    self.menuBarLastChipsEmpty = nowEmpty
+                    self.rebuildMenuBarForCurrentChips()
+                }
+                self.followMenuBarChips()
             }
         }
     }
@@ -1180,11 +1178,12 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// should be torn down. `string(forKey:)` returns the registered
     /// default ("icon,five_hour_pct") for a never-set key, so a fresh
     /// install shows the item by default.
-    private func currentChipsAreEmpty() -> Bool { Self.chipsAreEmpty() }
+    private func currentChipsAreEmpty() -> Bool {
+        Self.chipsAreEmpty(MenuBarLabelSettings.shared.values.chips)
+    }
 
-    private nonisolated static func chipsAreEmpty() -> Bool {
-        let raw = PacerSettings.store.string(forKey: PacerSettings.Key.menuBarChips) ?? ""
-        return raw.split(separator: ",").isEmpty
+    private nonisolated static func chipsAreEmpty(_ raw: String) -> Bool {
+        raw.split(separator: ",").isEmpty
     }
 
     private func rebuildMenuBarForCurrentChips() {

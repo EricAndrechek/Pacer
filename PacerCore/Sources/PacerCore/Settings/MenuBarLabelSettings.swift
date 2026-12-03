@@ -13,11 +13,19 @@ import Observation
 /// and each one that found a clock-driven number moved laid the status item
 /// out again (`status item layout`), the cost #428 gated everywhere else.
 ///
-/// Here the keys are read off the main thread after each write to the store
-/// (`CoalescedRead`), and `values` is assigned only when they differ, so a
-/// write that changes none of them publishes nothing and redraws nothing. A
-/// real change (Settings' Menu bar card, the only writer of these keys)
-/// reaches the label within one read.
+/// `values` is assigned only when the four keys differ from it, so a read
+/// that finds none of them changed publishes nothing and redraws nothing.
+///
+/// **Two ways a change gets here.** The writer says so: Settings' Menu bar
+/// card, the only writer of these keys, calls `settingsWritten()` once its
+/// write has returned, and that reads the keys at once, on the main thread,
+/// from the same `UserDefaults` instance the write went through. And, as a
+/// fallback for any other writer, the store's `didChangeNotification`, which
+/// reads them off the main thread (`CoalescedRead`): it fires on every write
+/// to the store, the busy ones included, and nearly all of those change none
+/// of these keys. On macOS 15 that off-main read could still find the old
+/// value after the write had returned (CI's macos-15 runner, repeatedly; never
+/// macOS 26), which is why a writer must not leave it to the fallback.
 @MainActor
 @Observable
 public final class MenuBarLabelSettings {
@@ -68,6 +76,8 @@ public final class MenuBarLabelSettings {
 
     @ObservationIgnored private var read: CoalescedRead<Values>?
     @ObservationIgnored private var observer: NSObjectProtocol?
+    /// The store writers write through: the direct path reads it on main.
+    @ObservationIgnored private var store: UserDefaults?
 
     public init(values: Values) {
         self.values = values
@@ -82,6 +92,24 @@ public final class MenuBarLabelSettings {
         return true
     }
 
+    /// A writer of these keys says it has written: read them now, on the main
+    /// thread, from the store it wrote through, and publish if they changed.
+    /// Four keys, only when someone changes a setting. Call it after the
+    /// write has returned.
+    public func noteChanged() {
+        guard let store else { return }
+        apply(Values.read(store))
+    }
+
+    /// `noteChanged()` on the app's, from any thread.
+    public nonisolated static func settingsWritten() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { shared.noteChanged() }
+        } else {
+            Task { @MainActor in shared.noteChanged() }
+        }
+    }
+
     /// Read `store` now, on the calling thread: for a render that has just
     /// written the settings it draws and cannot wait for the watch.
     public func reloadNow(from store: UserDefaults = PacerPreferences.store) {
@@ -89,26 +117,23 @@ public final class MenuBarLabelSettings {
     }
 
     /// Follow every write to `store`, reading the keys off the main thread.
-    func watch(_ store: UserDefaults) {
+    /// `offMainRead` stands in for that read in a test.
+    func watch(_ store: UserDefaults, offMainRead: (@Sendable () -> Values)? = nil) {
         guard observer == nil else { return }
+        self.store = store
         // UserDefaults is documented thread-safe; it just isn't marked Sendable.
         nonisolated(unsafe) let readStore = store
-        let read = CoalescedRead(read: { Values.read(readStore) },
+        let read = CoalescedRead(read: offMainRead ?? { Values.read(readStore) },
                                  apply: { [weak self] new in self?.apply(new) })
         self.read = read
         // No queue, and a hop (#456): defaults post this on the writer's
         // thread, and `queue: .main` would make each writer wait for main.
-        // A write made on the main thread is handled there at once (its read
-        // still runs off main), which is also what lets a test know exactly
-        // when the read it caused has landed (`settled()`).
+        // Always a hop, even from the main thread: the read then starts after
+        // a main-thread write has returned, not from inside it (see above).
         observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: store, queue: nil
         ) { _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { Self.storeDidChange(read) }
-            } else {
-                Task { @MainActor in Self.storeDidChange(read) }
-            }
+            Task { @MainActor in Self.storeDidChange(read) }
         }
     }
 

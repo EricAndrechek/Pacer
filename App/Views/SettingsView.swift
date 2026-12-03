@@ -486,6 +486,14 @@ struct MenuBarCard: View {
         // switch posts no scan, so the picker kept the old login's windows
         // until the next poll landed.
         .onChange(of: UsageScope.shared.activeAccountId) { _, _ in loadWindows() }
+        // This card is the only writer of the label's four settings: it tells
+        // the label once each write has landed, rather than leaving it to the
+        // store's notification, which on macOS 15 could start a read that
+        // still found the old value (#505).
+        .onChange(of: chipsRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
+        .onChange(of: iconRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
+        .onChange(of: iconDriverRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
+        .onChange(of: ringWindowsRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
         // Keep `enabledOrder` in sync if another surface (CLI, another
         // Settings window) writes to the store while we're open.
         .onAppGroupDefaultsChange(read: {
@@ -2771,6 +2779,13 @@ private struct TelemetryCard: View {
         Binding(get: { binding.wrappedValue }, set: { on in
             binding.wrappedValue = on
             TelemetryConsent.userChangedToggle(store: PacerSettings.store)
+            // Read back here, on main, from the store just written: sends on
+            // other threads then see a toggle turned off at once, and the
+            // session and PostHog link follow without waiting for the store's
+            // notification (#505).
+            TelemetryConsent.noteToggleWritten(store: PacerSettings.store)
+            TelemetryController.shared.togglesWritten()
+            AnalyticsController.shared.toggleWritten()
         })
     }
 }
