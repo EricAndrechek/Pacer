@@ -827,28 +827,12 @@ struct ToolbarFreshness: View {
         return candidates.compactMap { $0 }.max()
     }
 
-    /// Two formatters, built once.
-    ///
-    /// This runs on every store save — `@Query` re-evaluates the outer body
-    /// each time, even though `.equatable()` correctly stops the render there.
-    /// Constructing `ISO8601DateFormatter` is expensive, and this was building
-    /// TWO per call, several times a second under load. Apple documents
-    /// `ISO8601DateFormatter` parsing as thread-safe, which is the same reason
-    /// `JSONLParser` holds its decoders statically.
-    nonisolated(unsafe) private static let fractionalParser: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    nonisolated(unsafe) private static let plainParser: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
+    /// This runs on every store save, so the parse must be cheap, and it runs
+    /// on the main thread, so it must not touch ICU's time-zone names:
+    /// `ISO8601DateFormatter`'s first use loaded them for over 2 s (PACER-3A).
     private func parseScanMeta() -> Date? {
         guard let raw = lastScanAt else { return nil }
-        return Self.fractionalParser.date(from: raw) ?? Self.plainParser.date(from: raw)
+        return ISO8601Timestamp.parse(raw)
     }
 
     private func freshness(now: Date) -> FreshnessPulse.Freshness {
