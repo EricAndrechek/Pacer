@@ -239,6 +239,21 @@ struct JSONLIngestBench {
             }
             return lines
         }
+        let decoder = JSONDecoder()
+        var stamps: [String] = []
+        for file in files {
+            _ = try TranscriptLineReader.read(file.url, from: 0, lines: .turnCandidates) { line in
+                if let stamp = (try? decoder.decode(RawJSONLine.self, from: Data(bytes: line.baseAddress!, count: line.count)))?.timestamp {
+                    stamps.append(stamp)
+                }
+            }
+        }
+        try Self.stage("timestamps: formatter", bytes: bytes) {
+            stamps.reduce(0) { $0 + (JSONLLineParser.parseTimestampWithFormatter($1) == nil ? 0 : 1) }
+        }
+        try Self.stage("timestamps: direct", bytes: bytes) {
+            stamps.reduce(0) { $0 + (JSONLLineParser.parseTimestampForImport($1) == nil ? 0 : 1) }
+        }
         try Self.stage("new: filter + decode", bytes: bytes) {
             var entries = 0
             for file in files {
@@ -278,6 +293,27 @@ struct JSONLIngestBench {
         print("[diff] filter: kept \(kept) of \(lines) lines, \(keptBytes / 1_000_000) of \(allBytes / 1_000_000) MB; "
               + "lines with entries \(entryLines), of them skipped \(lost)")
         #expect(lost == 0)
+    }
+
+    /// Every timestamp on every line that can be a turn: read directly where
+    /// it has Claude Code's shape, it is the formatter's `Date` to the bit.
+    @Test func everyTimestampReadsAsTheFormatterReadsIt() throws {
+        var stamps = 0, direct = 0, differ = 0
+        for file in Self.transcripts(Self.root) {
+            _ = try TranscriptLineReader.read(file.url, from: 0, lines: .turnCandidates) { line in
+                guard let raw = try? JSONDecoder().decode(
+                    RawJSONLine.self, from: Data(bytes: line.baseAddress!, count: line.count)),
+                      let stamp = raw.timestamp else { return }
+                stamps += 1
+                guard let read = JSONLLineParser.claudeCodeTimestamp(stamp) else { return }
+                direct += 1
+                let formatter = JSONLLineParser.parseTimestampWithFormatter(stamp)
+                if read.timeIntervalSinceReferenceDate.bitPattern
+                    != formatter?.timeIntervalSinceReferenceDate.bitPattern { differ += 1 }
+            }
+        }
+        print("[diff] timestamps: \(stamps), read directly \(direct), differing from the formatter \(differ)")
+        #expect(differ == 0)
     }
 
     /// The scanner against the reference: the same entries, every field (the

@@ -53,7 +53,7 @@ if ! swift build "${FLAGS[@]}" --build-tests > "$OUT/build.log" 2>&1; then
 fi
 case "${PACER_JSONL_BENCH_ONLY:-}" in
   stages) FILTER="JSONLIngestBench/stages" ;;
-  diff) FILTER="JSONLIngestBench/(scannerMatchesTheReference|everySkippedLineMakesNoEntry)" ;;
+  diff) FILTER="JSONLIngestBench/(scannerMatchesTheReference|everySkippedLineMakesNoEntry|everyTimestampReadsAsTheFormatterReadsIt)" ;;
   *) FILTER="JSONLIngestBench" ;;
 esac
 PACER_JSONL_BENCH_DIR="$DIR" PACER_ISOLATED_DEFAULTS=1 \
