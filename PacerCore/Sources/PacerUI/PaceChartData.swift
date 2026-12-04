@@ -127,10 +127,21 @@ public extension PaceChartView.Data {
             .filter { $0.time >= cycleStart && $0.time <= now }
             .sorted { $0.time < $1.time }
             .map { Point(time: $0.time, value: $0.value) }
-        points = decimate(points, to: plotPointCap)
+        // Gaps are found on the raw readings and each run decimated on its
+        // own, so a gap's edges survive and decimation can't invent a gap
+        // between two kept points (#423).
+        let runs = Point.runs(of: Point.markingGaps(points))
+        let total = max(1, runs.reduce(0) { $0 + $1.count })
+        points = runs.flatMap {
+            decimate($0, to: max(4, plotPointCap * $0.count / total))
+        }
         let tailTime = min(now, resetsAt)
         if points.last?.time != tailTime {
-            points.append(Point(time: tailTime, value: latestUsed))
+            // The tail is where the line reaches "now". If the last reading
+            // is a gap old, the tail starts a run of its own: no line is
+            // drawn from the reading to now.
+            let gap = points.last.map { ReadingCoverage.isGap(from: $0.time, to: tailTime) } ?? false
+            points.append(Point(time: tailTime, value: latestUsed, gapBefore: gap))
         }
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: duration,
