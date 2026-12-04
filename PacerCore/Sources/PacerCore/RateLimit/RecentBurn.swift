@@ -117,6 +117,27 @@ public enum RecentBurn {
         return fromTicks(cycle)
     }
 
+    /// How long the readings behind the newest have been continuous (#427):
+    /// the span of `ReadingCoverage.continuousRun` over the readings within
+    /// the same reach `percentPerHour` reads, newest minus oldest. Right after
+    /// a resume that is the span of the post-gap readings (0 for one reading);
+    /// after an unbroken stretch it is the reach itself. A consumer that sees
+    /// `recent_burn` absent and a small `sample_age` cannot tell a resumed
+    /// account from a quiet one; this says which, and how soon a rate comes
+    /// (`ReadingCoverage.minRateSpan`). Nil with no reading in reach.
+    public static func coverageSeconds(
+        readings: [Reading],
+        now: Date = Date(),
+        duration: TimeInterval,
+        lookback: TimeInterval = defaultLookback
+    ) -> TimeInterval? {
+        let cutoff = now.addingTimeInterval(-lookbackLimit(duration: duration, lookback: lookback))
+        let sorted = ascending(readings.filter { $0.at >= cutoff })
+        let run = ReadingCoverage.continuousRun(sorted, at: \.at)
+        guard let first = run.first, let last = run.last else { return nil }
+        return last.at.timeIntervalSince(first.at)
+    }
+
     /// `readings` oldest first. Ties by percent: two lanes landing in the same
     /// instant are not a drop, and within a cycle the higher of them is the
     /// later state.
