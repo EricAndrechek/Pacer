@@ -6,7 +6,9 @@ import SwiftData
 /// The six-hourly read of an account's history keeps its generation, and with
 /// it every model trained and backtest made on it, only when nothing that
 /// work was made from changed; anything else, and a day, starts a new one
-/// (`ArenaHistoryCache`, `ArenaRebuildReason`).
+/// (`ArenaHistoryCache`, `ArenaRebuildReason`). All of it is history reuse,
+/// switched on here (`ArenaHistoryReuse`); `HistoryReuseSwitchTests` covers
+/// the switch and what the cache does with it off.
 @Suite("Arena history: generations", .serialized)
 struct HistoryGenerationTests {
     typealias Fx = RuntimeEngineTests
@@ -30,10 +32,11 @@ struct HistoryGenerationTests {
         var current: Int { lock.withLock { minutes } }
     }
 
-    static func cache(_ container: ModelContainer, inputs: Inputs = Inputs(), offset: Offset = Offset())
-        -> ArenaHistoryCache {
+    static func cache(_ container: ModelContainer, inputs: Inputs = Inputs(), offset: Offset = Offset(),
+                      reuse: @escaping @Sendable () -> Bool = { true }) -> ArenaHistoryCache {
         ArenaHistoryCache(container: container, pricing: PricingTable.Snapshot(pricingByModel: [:]),
-                          inputs: { _ in inputs.current }, tzOffsetMin: { _ in offset.current })
+                          inputs: { _ in inputs.current }, tzOffsetMin: { _ in offset.current },
+                          historyReuse: reuse)
     }
 
     /// Five-hour polls of the live cycle, every ten minutes over `from...to`.
@@ -91,7 +94,8 @@ struct HistoryGenerationTests {
         #expect(trainer.trainings == 1)
         // What the generation carries on with is what an extension would hold.
         let extended = ArenaHistoryBuilder.extend(first, container: container, account: Self.account,
-                                                  now: later.builtThrough, pricing: PricingTable.Snapshot(pricingByModel: [:]))
+                                                  now: later.builtThrough, pricing: PricingTable.Snapshot(pricingByModel: [:]),
+                                                  reuse: true)
         #expect(later.store.meters == extended.store.meters)
         #expect(later.spend == extended.spend)
     }
@@ -174,7 +178,7 @@ struct HistoryGenerationTests {
                                               pricing: pricing, tzOffsetMin: 345)
         try Self.poll(container, from: Self.now.addingTimeInterval(60), to: Self.now.addingTimeInterval(60))
         let next = ArenaHistoryBuilder.extend(first, container: container, account: Self.account,
-                                              now: Self.now.addingTimeInterval(300), pricing: pricing)
+                                              now: Self.now.addingTimeInterval(300), pricing: pricing, reuse: true)
         #expect(next.generation == first.generation)
         #expect(next.tzOffsetMin == 345 && next.store.tzOffsetMin == 345)
         let limits = ArenaHistoryBuilder.readLimits(container: container, account: Self.account,
@@ -243,7 +247,7 @@ struct HistoryGenerationTests {
             t = Self.now.addingTimeInterval(Double(step) * 300)
             if step % 2 == 0 { try Self.poll(container, from: t.addingTimeInterval(-60), to: t.addingTimeInterval(-60)) }
             built = ArenaHistoryBuilder.extend(built, container: container, account: Self.account, now: t,
-                                               pricing: pricing)
+                                               pricing: pricing, reuse: true)
         }
         let fresh = ArenaHistoryBuilder.build(container: container, account: Self.account, now: t,
                                               pricing: pricing, tzOffsetMin: -240)

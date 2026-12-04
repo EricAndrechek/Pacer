@@ -470,6 +470,25 @@ often a read finds late data decides how often that is: on the owner's store,
 turns written more than ten minutes after a later one fell in 13 of 40 active
 six-hour spells over the last week, never more than an hour late.
 
+**Ships switched off** (owner, 2026-12-04). All of the above (the reuse
+decision, `ThinEnd`, a generation keeping its UTC offset) is behind
+`ArenaHistoryReuse`, off in releases: its effect on forecast accuracy is
+measured against `forecast.band_coverage`, first sent by 0.9.14, so the fleet
+runs some days without it first. Off, the history is built exactly as before:
+every six-hourly read is a new generation (counted as
+`arena.history.retrained.disabled`), extensions thin on from their last row
+and take the device's offset at the time. To run it on one Mac early:
+
+```sh
+defaults write com.ericandrechek.pacer arena.historyReuse -bool YES
+```
+
+It is read at each full read of a history (launch, the grader's full read,
+every six hours), so it takes effect at the next one; `defaults delete
+com.ericandrechek.pacer arena.historyReuse` goes back to the release default.
+Once the baseline is in, a release turns it on for everyone by changing
+`ArenaHistoryReuse.releaseDefault` (and its pin in `HistoryReuseSwitchTests`).
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

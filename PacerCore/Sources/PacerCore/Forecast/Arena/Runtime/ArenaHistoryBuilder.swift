@@ -475,14 +475,23 @@ public enum ArenaHistoryBuilder {
                           dataStart: ArenaTime.millis(since), generationMemo: generationMemo)
     }
 
-    /// `built` moved on to `now`: new live rows appended (thinned on from
-    /// where the last thinning left off), the open spend bucket and
-    /// everything after it re-read, under the same start and UTC offset. Rows
+    /// `built` moved on to `now`: new live rows appended, the open spend
+    /// bucket and everything after it re-read, under the same start. Rows
     /// that arrive late with an old timestamp are not seen until the next
     /// full build.
+    ///
+    /// - Parameters:
+    ///   - reuse: whether `built`'s generation is kept under history reuse
+    ///     (`ArenaHistoryReuse`, decided at its full read). On, the rows are
+    ///     thinned on from where the last thinning left off, and the UTC
+    ///     offset stays the generation's. Off, as before it: thinned on from
+    ///     the last row, and the store takes `tzOffsetMin`.
+    ///   - tzOffsetMin: with `reuse` off, the offset the store takes (nil:
+    ///     the device's at `now`).
     public static func extend(_ built: Built, container: ModelContainer, account: String, now: Date,
                               depthDays: Int = depthDays, mode: CostMode? = nil,
-                              pricing: PricingTable.Snapshot? = nil, pace: () -> Void = {}) -> Built {
+                              pricing: PricingTable.Snapshot? = nil, reuse: Bool, tzOffsetMin: Int? = nil,
+                              pace: () -> Void = {}) -> Built {
         guard now > built.builtThrough else { return built }
         // Live rows from a little before the last build, so a row written in
         // the same second as the build is not missed; duplicates drop below.
@@ -492,7 +501,8 @@ public enum ArenaHistoryBuilder {
                                after: ArenaTime.date(openBucket(built) - 1), through: now,
                                pricing: pricing ?? Self.pricing(container: container),
                                mode: mode ?? PacerPreferences.costMode(), pace: pace)
-        return extended(built, account: account, now: now, fresh: fresh, reread: reread)
+        return extended(built, account: account, now: now, fresh: fresh, reread: reread, reuse: reuse,
+                        tzOffsetMin: tzOffsetMin)
     }
 
     /// The spend bucket `built`'s last read left open: it and everything
@@ -504,7 +514,7 @@ public enum ArenaHistoryBuilder {
     /// `extend` from rows already read: limit rows (only those after each
     /// meter's newest are taken) and the spend from `openBucket(built)` on.
     static func extended(_ built: Built, account: String, now: Date, fresh: LimitRows,
-                         reread: [ArenaSpendRow]) -> Built {
+                         reread: [ArenaSpendRow], reuse: Bool, tzOffsetMin: Int? = nil) -> Built {
         guard now > built.builtThrough else { return built }
         // The start stays where the full build put it, so memo keys (which
         // name it) and backtest lattices hold until the next full build; the
@@ -522,7 +532,23 @@ public enum ArenaHistoryBuilder {
             guard !newer.isEmpty else { continue }
             ledger.add(id, newer)
             var out = old
-            ends[id] = thinOn(&out, end: ends[id], newer: newer)
+            if reuse {
+                ends[id] = thinOn(&out, end: ends[id], newer: newer)
+            } else {
+                // Without history reuse, as before it (#536): on from the
+                // last row, which stays, with the keepalive counted from it.
+                // The rows a generation is made from then are the rows it was
+                // made from before, so its forecasts are the baseline reuse is
+                // measured against (`ArenaHistoryReuse`). No `ThinEnd` holds
+                // for this, and none is needed: such a history is never
+                // carried on (`ArenaHistoryCache.built`).
+                ends[id] = nil
+                if let prev = out.last {
+                    _ = thinTail(newer[...], previous: prev, lastKept: prev.tEvent, into: &out)
+                } else {
+                    out = thin(newer)
+                }
+            }
             meters[id] = out
         }
         meters = meters.mapValues { rows in rows.filter { $0.tEvent >= sinceMs } }
@@ -530,11 +556,14 @@ public enum ArenaHistoryBuilder {
         let open = openBucket(built)
         let kept = built.spend.filter { $0.tEvent < open && $0.tEvent >= sinceMs }
         let spend = kept + reread.filter { $0.tEvent >= open }
-        // The generation's memo and offset go on with it
-        // (`ArenaHistoryStore.generationMemo`, `Built.tzOffsetMin`).
+        // The generation's memo goes on with it (`ArenaHistoryStore
+        // .generationMemo`), and under reuse its offset too (`Built
+        // .tzOffsetMin`). Without, the store takes the device's offset at
+        // each extension, as it did before reuse.
+        let offset = reuse ? built.tzOffsetMin : (tzOffsetMin ?? deviceOffsetMin(at: now))
         return Built(store: makeStore(account: account, meters: meters, spend: spend, since: since,
-                                      tzOffsetMin: built.tzOffsetMin, generationMemo: built.store.generationMemo),
-                     builtThrough: now, generation: built.generation, tzOffsetMin: built.tzOffsetMin,
+                                      tzOffsetMin: offset, generationMemo: built.store.generationMemo),
+                     builtThrough: now, generation: built.generation, tzOffsetMin: offset,
                      ledger: ledger, thinEnds: ends)
     }
 
@@ -651,6 +680,10 @@ public enum ArenaRebuildReason: String, Sendable, CaseIterable {
     case models
     /// The generation is a day old (`ArenaHistoryCache.generationCeiling`).
     case ceiling
+    /// History reuse is off (`ArenaHistoryReuse`), for this read or for the
+    /// generation it replaces: every six-hourly read is a new generation, as
+    /// before reuse. What the fleet counts while it ships off.
+    case disabled
 }
 
 /// Everything besides the store's rows that the arena models' memoized work
@@ -712,7 +745,8 @@ extension ArenaHistoryBuilder {
     /// (nil: the device's at `now`), so whatever was made from `old` is what
     /// a fresh build would make (`ArenaHistoryCache`). Then the build is
     /// `old` moved on to `now` from this read; otherwise a new build over the
-    /// usual depth, from the same rows.
+    /// usual depth, from the same rows. Only under history reuse
+    /// (`ArenaHistoryReuse`): `old` must have been extended under it.
     static func rebuild(_ old: Built, container: ModelContainer, account: String, now: Date,
                         depthDays: Int = depthDays, mode: CostMode? = nil, pricing: PricingTable.Snapshot? = nil,
                         tzOffsetMin: Int? = nil, pace: () -> Void = {}) -> (reason: ArenaRebuildReason?, built: Built) {
@@ -733,7 +767,7 @@ extension ArenaHistoryBuilder {
         }
         let open = openBucket(old)
         return (nil, extended(old, account: account, now: now, fresh: limits,
-                              reread: spendRows(turns.filter { $0.at >= open })))
+                              reread: spendRows(turns.filter { $0.at >= open }), reuse: true))
     }
 
     /// What differs between `old` and the rows read again over its span,
@@ -795,6 +829,13 @@ extension ArenaHistoryBuilder {
 /// UTC offset is checked on every use, not only at that read: a generation
 /// keeps the offset it began with, and one that differs from the device's
 /// (travel, a daylight-saving change) is replaced at once.
+///
+/// All of that is history reuse, behind `ArenaHistoryReuse` (off in
+/// releases until its effect is measured). Off, the cache does what it did
+/// before reuse: every six-hourly read is a new generation, extensions thin
+/// on from their last row and take the device's offset at the time, and a
+/// moved offset waits for that read. The switch is read at each full read,
+/// and a generation's extensions follow what it was read under.
 public actor ArenaHistoryCache {
     public static let fullRebuildInterval: TimeInterval = 6 * 3600
     /// The longest a generation lives, whatever the reads say: the backstop
@@ -810,13 +851,19 @@ public actor ArenaHistoryCache {
     private let pace: @Sendable () -> Void
     private let inputs: @Sendable (String) -> ArenaRebuildInputs
     private let tzOffsetMin: @Sendable (Date) -> Int
+    private let historyReuse: @Sendable () -> Bool
     private struct Entry {
         var built: ArenaHistoryBuilder.Built
         /// When it was last read in full.
         var fullAt: Date
         /// When its generation began.
         var generationAt: Date
+        /// Empty without reuse: nothing compares them then.
         var inputs: ArenaRebuildInputs
+        /// Whether history reuse was on at the read that began or last kept
+        /// this generation: how its extensions carry it on, and whether the
+        /// next six-hourly read may keep it.
+        var reuse: Bool
     }
     private var entries: [String: Entry] = [:]
     /// What each six-hourly read, and each move of the UTC offset, decided
@@ -834,20 +881,25 @@ public actor ArenaHistoryCache {
     ///   - inputs: an account's inputs besides its rows (`ArenaRebuildInputs`).
     ///   - tzOffsetMin: the device's UTC offset at an instant, in minutes
     ///     (tests move it).
+    ///   - historyReuse: whether history reuse is on (`ArenaHistoryReuse`),
+    ///     asked at each full read.
     public init(container: ModelContainer, pricing: PricingTable.Snapshot? = nil,
                 pace: @escaping @Sendable () -> Void = {},
                 inputs: @escaping @Sendable (String) -> ArenaRebuildInputs = { _ in ArenaRebuildInputs() },
-                tzOffsetMin: @escaping @Sendable (Date) -> Int = { ArenaHistoryBuilder.deviceOffsetMin(at: $0) }) {
+                tzOffsetMin: @escaping @Sendable (Date) -> Int = { ArenaHistoryBuilder.deviceOffsetMin(at: $0) },
+                historyReuse: @escaping @Sendable () -> Bool = { ArenaHistoryReuse.isEnabled() }) {
         self.container = container; self.pricing = pricing; self.pace = pace; self.inputs = inputs
-        self.tzOffsetMin = tzOffsetMin
+        self.tzOffsetMin = tzOffsetMin; self.historyReuse = historyReuse
     }
 
     /// `account`'s history known at `now`.
     public func built(account: String, now: Date = Date()) -> ArenaHistoryBuilder.Built {
         let offset = tzOffsetMin(now)
         guard var e = entries[account] else {
+            let reuse = historyReuse()
             let fresh = fullBuild(account: account, now: now, tzOffsetMin: offset)
-            entries[account] = Entry(built: fresh, fullAt: now, generationAt: now, inputs: inputs(account))
+            entries[account] = Entry(built: fresh, fullAt: now, generationAt: now,
+                                     inputs: reuse ? inputs(account) : ArenaRebuildInputs(), reuse: reuse)
             MemoryHygiene.relieve(minimumInterval: MemoryHygiene.recurringReliefInterval)
             return fresh
         }
@@ -857,18 +909,31 @@ public actor ArenaHistoryCache {
         // six-hourly read, a move was never seen there, since every
         // extension in between had already stamped the new offset on the
         // store, and the old work stayed in use for up to a day (#544 review).
-        if e.built.tzOffsetMin != offset {
+        // Without reuse a generation lives six hours, and extensions stamp
+        // the device's offset as they always did.
+        if e.reuse, e.built.tzOffsetMin != offset {
             let next = fullBuild(account: account, now: now, tzOffsetMin: offset)
             settle(account: account, now: now, reason: .timezone, next: next, generationAt: e.generationAt,
-                   inputs: inputs(account))
+                   inputs: inputs(account), reuse: true)
             return next
         }
         if now.timeIntervalSince(e.fullAt) < Self.fullRebuildInterval {
             if now.timeIntervalSince(e.built.builtThrough) < Self.reuseInterval { return e.built }
             e.built = ArenaHistoryBuilder.extend(e.built, container: container, account: account, now: now,
-                                                 pricing: pricing, pace: pace)
+                                                 pricing: pricing, reuse: e.reuse, tzOffsetMin: offset, pace: pace)
             entries[account] = e
             return e.built
+        }
+        // The switch, once per six-hourly read. Off for this read, or for the
+        // generation it replaces (whose extensions did not thin as a build
+        // does, so it cannot be carried on): a new generation, as every read
+        // made before reuse.
+        let reuse = historyReuse()
+        guard reuse, e.reuse else {
+            let next = fullBuild(account: account, now: now, tzOffsetMin: offset)
+            settle(account: account, now: now, reason: .disabled, next: next, generationAt: e.generationAt,
+                   inputs: reuse ? inputs(account) : ArenaRebuildInputs(), reuse: reuse)
+            return next
         }
         let current = inputs(account)
         let next: ArenaHistoryBuilder.Built
@@ -883,7 +948,8 @@ public actor ArenaHistoryCache {
             (reason, next) = ArenaHistoryBuilder.rebuild(e.built, container: container, account: account, now: now,
                                                          pricing: pricing, tzOffsetMin: offset, pace: pace)
         }
-        settle(account: account, now: now, reason: reason, next: next, generationAt: e.generationAt, inputs: current)
+        settle(account: account, now: now, reason: reason, next: next, generationAt: e.generationAt, inputs: current,
+               reuse: true)
         return next
     }
 
@@ -895,15 +961,16 @@ public actor ArenaHistoryCache {
     /// Keeps `next`, read in full at `now`: a new generation when there is a
     /// reason, else the one that began at `generationAt` carried on.
     private func settle(account: String, now: Date, reason: ArenaRebuildReason?, next: ArenaHistoryBuilder.Built,
-                        generationAt: Date, inputs current: ArenaRebuildInputs) {
+                        generationAt: Date, inputs current: ArenaRebuildInputs, reuse: Bool) {
         decisions.record(reason)
         if let reason {
             TelemetryCounters.add("arena.history.retrained.\(reason.rawValue)")
-            entries[account] = Entry(built: next, fullAt: now, generationAt: now, inputs: current)
+            entries[account] = Entry(built: next, fullAt: now, generationAt: now, inputs: current, reuse: reuse)
             Log.write("Arena", "history …\(account.suffix(4)): new generation (\(reason.rawValue))")
         } else {
             TelemetryCounters.add("arena.history.reused")
-            entries[account] = Entry(built: next, fullAt: now, generationAt: generationAt, inputs: current)
+            entries[account] = Entry(built: next, fullAt: now, generationAt: generationAt, inputs: current,
+                                     reuse: reuse)
         }
         MemoryHygiene.relieve(minimumInterval: MemoryHygiene.recurringReliefInterval)
     }
@@ -913,10 +980,11 @@ public actor ArenaHistoryCache {
     }
 
     /// Hand the cache a history built elsewhere (the scorer's full read): a
-    /// new generation.
+    /// new generation, under the switch as it is now (a full read).
     public func install(_ built: ArenaHistoryBuilder.Built, account: String) {
+        let reuse = historyReuse()
         entries[account] = Entry(built: built, fullAt: built.builtThrough, generationAt: built.builtThrough,
-                                 inputs: inputs(account))
+                                 inputs: reuse ? inputs(account) : ArenaRebuildInputs(), reuse: reuse)
     }
 
     public func forget(account: String) { entries[account] = nil }

@@ -143,12 +143,14 @@ struct RuntimeRawSpendReaderTests {
             ctx.insert(s)
             try ctx.save()
         }
-        let a2 = ArenaHistoryBuilder.extend(a, container: file, account: Self.account, now: later, mode: .auto,
-                                            pricing: Self.pricing)
-        let b2 = ArenaHistoryBuilder.extend(b, container: memory, account: Self.account, now: later, mode: .auto,
-                                            pricing: Self.pricing)
-        #expect(a2.store.spend == b2.store.spend)
-        #expect(a2.store.meters == b2.store.meters)
+        for reuse in [false, true] {
+            let a2 = ArenaHistoryBuilder.extend(a, container: file, account: Self.account, now: later, mode: .auto,
+                                                pricing: Self.pricing, reuse: reuse)
+            let b2 = ArenaHistoryBuilder.extend(b, container: memory, account: Self.account, now: later, mode: .auto,
+                                                pricing: Self.pricing, reuse: reuse)
+            #expect(a2.store.spend == b2.store.spend)
+            #expect(a2.store.meters == b2.store.meters)
+        }
     }
 
     /// The order turns arrive in changes nothing: the bucket sums are made in

@@ -46,8 +46,11 @@ struct RuntimeCPUBudgetFixTests {
 
     /// The live lane's shape: a build, then an extension and a forecast every
     /// five minutes for an hour, all in one 72 h bucket. One training, not one
-    /// per refit; a full rebuild (a new generation) trains again.
-    @Test func aBucketIsTrainedOncePerGenerationNotOncePerRefit() throws {
+    /// per refit; a full rebuild (a new generation) trains again. With
+    /// history reuse or without (`ArenaHistoryReuse`): an extension carries
+    /// the generation's memo either way.
+    @Test(arguments: [false, true])
+    func aBucketIsTrainedOncePerGenerationNotOncePerRefit(reuse: Bool) throws {
         let container = try PacerStore.makeInMemoryContainer()
         let spec = Self.spec()
         let log = Log()
@@ -62,7 +65,8 @@ struct RuntimeCPUBudgetFixTests {
         #expect(trainedFirst >= 1, "\(log.lines)")
         for i in 1...12 {
             built = ArenaHistoryBuilder.extend(built, container: container, account: Self.account,
-                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute))
+                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute),
+                                               reuse: reuse)
             try Self.forecast(built, spec: spec, log: log)
         }
         #expect(log.trained == trainedFirst, "an extension retrained a held bucket: \(log.lines)")
@@ -92,7 +96,8 @@ struct RuntimeCPUBudgetFixTests {
         try Self.forecast(built, spec: spec, log: log)
         for i in 1...12 {
             built = ArenaHistoryBuilder.extend(built, container: container, account: Self.account,
-                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute))
+                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute),
+                                               reuse: ArenaHistoryReuse.isEnabled())
             if !keep {
                 let s = built.store
                 built = .init(store: ArenaHistoryStore(meters: s.meters, spend: s.spend, tzOffsetMin: s.tzOffsetMin,

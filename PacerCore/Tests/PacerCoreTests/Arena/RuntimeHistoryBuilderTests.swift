@@ -237,12 +237,16 @@ struct RuntimeHistoryBuilderTests {
         Self.turn(ctx, at: Self.now.addingTimeInterval(1), model: "claude-opus-5-5")
         Self.turn(ctx, at: Self.now.addingTimeInterval(400), model: "claude-opus-5-5")
         try ctx.save()
-        let next = ArenaHistoryBuilder.extend(built, container: c, account: Self.account, now: later,
-                                              mode: .calculate, pricing: pricing)
         let fresh = ArenaHistoryBuilder.build(container: c, account: Self.account, now: later,
                                               mode: .calculate, pricing: pricing)
-        #expect(next.store.meters == fresh.store.meters)
-        #expect(next.store.spend == fresh.store.spend)
-        #expect(next.builtThrough == later)
+        // With history reuse or without (`ArenaHistoryReuse`): one extension
+        // ending on a change keeps what a build does either way.
+        for reuse in [false, true] {
+            let next = ArenaHistoryBuilder.extend(built, container: c, account: Self.account, now: later,
+                                                  mode: .calculate, pricing: pricing, reuse: reuse)
+            #expect(next.store.meters == fresh.store.meters)
+            #expect(next.store.spend == fresh.store.spend)
+            #expect(next.builtThrough == later)
+        }
     }
 }
