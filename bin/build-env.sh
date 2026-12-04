@@ -64,12 +64,12 @@ cas_dir() {
 # 8-core Mac its first `make verify` took 10.8 s instead of 35.6 s, 64 of 64
 # compiles replayed. Diagnostics still name the real files.
 #
-# Off by default, because it makes every edit dearer. With the cache on, the
-# Swift driver gives up incremental builds: a change in one file recompiles
-# its whole module, since every compile's key covers all the module's sources.
-# A one-line PacerCore change then took 15.7 s instead of 7.9 s, an App change
-# 10.0 s instead of 5.1 s. So it pays in a worktree built once and not edited
-# (a PR review, a batch's integration build), not in one an agent iterates in.
+# Off by default, because it makes every new edit dearer. With the cache on, a
+# change to one file recompiled its whole module: a one-line PacerCore change
+# took 15.7-16.6 s instead of 7.7 s, an App change 9.4-10.0 s instead of
+# 5.1 s. (An edit the store had already seen replayed in 4-6 s.) So it pays in
+# a worktree built once and not edited (a PR review, a batch's integration
+# build), not in one an agent iterates in.
 #
 # The shared part needs Xcode 27: Swift 6.3 (Xcode 26) crashes compiling
 # PacerCore with the worktree mapped (bad_optional_access in the type

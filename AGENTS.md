@@ -791,8 +791,8 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   the worktree's own path out of the keys, so a fresh worktree replays what any
   other compiled: 10.8 s instead of 35.6 s on an 8-core Mac. Use it to verify a
   PR review or a batch's integration worktree. Not where you edit: with the
-  cache on, Swift drops incremental builds, so every edit recompiles its whole
-  module (a one-line PacerCore change took 15.7 s instead of 7.9 s). A key is a
+  cache on, a new edit recompiles its whole module (a one-line PacerCore change
+  took 16 s instead of 7.7 s, an App change 10 s instead of 5.1 s). A key is a
   hash of every input's contents, so a hit is never stale, and diagnostics name
   the real files; a cached build's binaries name their sources `/^worktree/…` in
   trap messages and debug info, so don't debug or ship one (`make app` and
