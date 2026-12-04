@@ -56,7 +56,8 @@ make_package() {
      "$REPO/PacerCore/Tests/PacerCoreTests/IngestParityProbe.swift" \
      "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveMigrationTests.swift" \
      "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveReconcileTests.swift" \
-     "$REPO/PacerCore/Tests/PacerCoreTests/ArchiveRestoreReaderTests.swift" "$pkg/Tests/IngestParity/"
+     "$REPO/PacerCore/Tests/PacerCoreTests/ArchiveRestoreReaderTests.swift" \
+     "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveObservationTests.swift" "$pkg/Tests/IngestParity/"
   cat > "$pkg/Package.swift" <<EOF
 // swift-tools-version: 6.0
 import PackageDescription
@@ -85,7 +86,7 @@ if [ "${1:-}" = "--fixtures" ]; then
   # pipefail (set above): a failing test fails this script, whatever the
   # filter shows.
   PACER_ISOLATED_DEFAULTS=1 swift test --package-path "$PKG" \
-    --filter 'IngestParityTests|RawArchiveMigrationTests|RawArchiveReconcileTests|ArchiveRestoreReaderTests' 2>&1 \
+    --filter 'IngestParityTests|RawArchiveMigrationTests|RawArchiveReconcileTests|ArchiveRestoreReaderTests|RawArchiveObservationTests' 2>&1 \
     | grep -E "error:|✘|􀢄|Expectation failed|recorded an issue|passed after|failed after|Test run"
   exit 0
 fi

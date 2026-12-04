@@ -91,12 +91,14 @@ struct ArchiveRestoreTests {
     static func archived(_ key: String?, day: Int, minute: Int = 0, hour: Int = 9,
                          model: String = opus, _ tokens: TokenBreakdown, cost: Double,
                          session: String = "s1", cwd: String = "/tmp/acme",
-                         account: String? = nil, speed: String? = nil, geo: String? = nil) -> RestoredTurn {
+                         account: String? = nil, speed: String? = nil, geo: String? = nil,
+                         thinking: Int? = nil, root: String? = nil, entrypoint: String? = nil) -> RestoredTurn {
         RestoredTurn(
             sampledAt: at(day, minute), date: String(format: "2026-05-%02d", day), localHour: hour, model: model,
             breakdown: tokens, sourceCostUSD: cost, dedupKey: key, sessionId: session,
             originalProjectPath: cwd, ccVersion: "2.1.0", accountId: account,
-            speed: speed, inferenceGeo: geo)
+            speed: speed, inferenceGeo: geo, thinkingTokens: thinking, rootPath: root,
+            entrypoint: entrypoint)
     }
 
     static func transcript(_ key: String?, day: Int, minute: Int = 0, _ tokens: TokenBreakdown,
@@ -195,7 +197,7 @@ struct ArchiveRestoreTests {
         #expect(m3.date == "2026-05-11" && m3.localHour == 14)
         #expect(m3.projectPath == "/tmp/globex" && m3.originalProjectPath == "/tmp/globex")
         #expect(m3.accountId == nil)       // not recorded: unattributed, never guessed
-        #expect(m3.thinkingTokens == nil)  // the archive doesn't carry it
+        #expect(m3.thinkingTokens == nil)  // archived as not reported
         let m5 = try #require(rows.first { $0.dedupKey == "m5:r5" })
         #expect(m5.accountId == "acct-b" && m5.speed == "fast" && m5.inferenceGeo == "us")
         #expect(m5.date == "2026-05-13")
@@ -258,6 +260,46 @@ struct ArchiveRestoreTests {
         let after = await Self.recount(container, account: "acct-a")
         #expect(after.turns == 2)
         #expect(after.counts > primed.counts)  // counted from every row, not folded
+    }
+
+    /// What the archive carries since #543 comes back too: a turn's thinking
+    /// tokens, and a Claude Desktop agent-mode turn counted under the agent
+    /// project, by the root its transcript was read under, as the scan
+    /// counted it, rather than under its sandbox `cwd`.
+    @MainActor
+    @Test func aRestoredTurnKeepsItsThinkingTokensAndItsAgentProject() async throws {
+        let container = try PacerStore.makeInMemoryContainer()
+        let (resolver, root) = try Self.isolatedResolver()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agentRoot = "/Users/u/Library/Application Support/Claude/local-agent-mode-sessions/"
+            + "user/org/local_abc/.claude"
+        let archive = StubArchive([
+            Self.archived("m1:r1", day: 10, Self.b(10, 100, 1_000, 0, 0), cost: 1.00,
+                          thinking: 40, root: "/Users/u/.claude", entrypoint: "cli"),
+            Self.archived("m2:r2", day: 10, minute: 5, Self.b(20, 200, 0, 0, 0), cost: 2.00,
+                          cwd: "/sessions/quiet-otter", thinking: 0, root: agentRoot,
+                          entrypoint: "local-agent"),
+            // Archived before #543: no root, no thinking.
+            Self.archived("m3:r3", day: 10, minute: 9, Self.b(30, 300, 0, 0, 0), cost: 3.00,
+                          cwd: "/sessions/old-otter"),
+        ])
+
+        try await Self.launch(container, archive: archive, resolver: resolver)
+
+        let rows = try Self.samples(container)
+        #expect(rows.count == 3)
+        let m1 = try #require(rows.first { $0.dedupKey == "m1:r1" })
+        #expect(m1.thinkingTokens == 40 && m1.projectPath == "/tmp/acme")
+        let m2 = try #require(rows.first { $0.dedupKey == "m2:r2" })
+        #expect(m2.thinkingTokens == 0)
+        #expect(m2.projectPath == DesktopSessionDirectory.agentProjectPath)
+        #expect(m2.originalProjectPath == "/sessions/quiet-otter")
+        let m3 = try #require(rows.first { $0.dedupKey == "m3:r3" })
+        #expect(m3.thinkingTokens == nil && m3.projectPath == "/sessions/old-otter")
+
+        let projects = try ModelContext(container).fetch(FetchDescriptor<ProjectDailyAggregate>())
+        let agent = try #require(projects.first { $0.projectPath == DesktopSessionDirectory.agentProjectPath })
+        #expect(agent.outputTokens == 200 && abs(agent.totalCostUSD - 2.00) < 1e-9)
     }
 
     /// The next launch's check finds every day whole, reads no turn, and

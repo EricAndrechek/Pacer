@@ -245,7 +245,8 @@ struct IngestHarness {
                                      ?? ScanCoordinator.Configuration().saveBatchSize,
                                  bulkImporter: importer,
                                  archiveRestore: restore,
-                                 desktopSessions: DesktopSessionDirectory(dataDirectories: desktopDirs)),
+                                 desktopSessions: DesktopSessionDirectory(dataDirectories: desktopDirs),
+                                 observationLedger: Self.observationLedger),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": claudeDir.path]),
             homeDirectory: home)
 
@@ -331,9 +332,19 @@ struct IngestHarness {
     /// archive's own actor (#527).
     @ArchiveActor
     static func archivePass(container: ModelContainer, archiveURL: URL) {
-        ArchiveSync(container: container, archiveURL: archiveURL).syncNewTurns()
+        ArchiveSync(container: container, archiveURL: archiveURL,
+                    observationLedger: observationLedger).syncNewTurns()
+        print("[ingest] observation ledger: "
+              + (observationLedger.map { "\($0.count) entr(y/ies) left after the archive pass" } ?? "off"))
     }
     #endif
+
+    /// The run's ledger, as the app's `.shared` (#543): the cycle records each
+    /// stored turn's line observations, the archive pass archives them.
+    /// `PACER_INGEST_OBSERVATIONS=0` runs without one, as a build before #543
+    /// archived: the control for what the columns cost.
+    static let observationLedger: ArchiveObservationLedger? =
+        env["PACER_INGEST_OBSERVATIONS"] == "0" ? nil : ArchiveObservationLedger()
 
     static var cyclePriority: TaskPriority {
         env["PACER_INGEST_PRIORITY"] == "userInitiated" ? .userInitiated : ScanCoordinator.loopPriority

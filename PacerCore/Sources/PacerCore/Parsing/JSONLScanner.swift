@@ -62,6 +62,9 @@ public actor JSONLScanner {
         let rootPath: String?
         /// The root's fixed project, if it has one (`ResolvedRoot`).
         let fixedProjectPath: String?
+        /// The root itself, for the file's kind (#222), worked out only when
+        /// the file is opened.
+        let root: ClaudePathResolver.ResolvedRoot?
     }
 
     public init() {}
@@ -184,6 +187,7 @@ public actor JSONLScanner {
                 // Drift check on the first usage-bearing line of this read
                 // only: one extra JSON parse per file per pass, not per line.
                 var checkedUsageFields = false
+                let fileKind = c.root?.fileKind(forFile: c.path)
                 try readNewLines(
                     from: c.url,
                     startingAt: startOffset
@@ -192,7 +196,7 @@ public actor JSONLScanner {
                     // fell back to another model (#218).
                     for entry in JSONLLineParser.parseAll(
                         line: lineData, aliases: aliases, rootPath: c.rootPath,
-                        fixedProjectPath: c.fixedProjectPath
+                        fixedProjectPath: c.fixedProjectPath, fileKind: fileKind
                     ) {
                         entriesParsed += 1
                         kept.offer(entry, from: c.path)
@@ -291,7 +295,8 @@ public actor JSONLScanner {
                 mtime: mtime,
                 cursor: cursors[path],
                 rootPath: root?.root.path,
-                fixedProjectPath: root?.fixedProjectPath
+                fixedProjectPath: root?.fixedProjectPath,
+                root: root
             ))
         }
         return out
@@ -343,7 +348,8 @@ public actor JSONLScanner {
                     // spans for any root no activation has claimed, so the
                     // ordinary case needs no branch here.
                     rootPath: root.root.path,
-                    fixedProjectPath: root.fixedProjectPath
+                    fixedProjectPath: root.fixedProjectPath,
+                    root: root
                 ))
             }
         }

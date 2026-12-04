@@ -114,6 +114,7 @@ struct ArchiveImporter: BulkTranscriptImporter {
             + projectsDirectories.map {
                 "WHEN starts_with(fname, \(quoted($0 + "/"))) THEN replace(fname, \(quoted($0 + "/")), '/')"
             }.joined(separator: " ") + " ELSE fname END"
+        let observedSQL = Self.observedSQL
         return """
         WITH lines AS (
             SELECT json AS j, filename AS fname FROM read_ndjson_objects([\(sources)],
@@ -142,7 +143,16 @@ struct ArchiveImporter: BulkTranscriptImporter {
                                  '$.message.usage.cache_creation.ephemeral_1h_input_tokens',
                                  '$.message.usage.cache_creation_input_tokens',
                                  '$.costUSD', '$.isApiErrorMessage', '$.message.usage.iterations',
-                                 '$.message.usage.output_tokens_details.thinking_tokens']) AS x,
+                                 '$.message.usage.output_tokens_details.thinking_tokens',
+                                 '$.message.usage.service_tier',
+                                 '$.message.usage.server_tool_use.web_search_requests',
+                                 '$.message.usage.server_tool_use.web_fetch_requests',
+                                 '$.message.diagnostics.cache_miss_reason.type',
+                                 '$.isSidechain', '$.agentId', '$.requestedModel', '$.advisorModel',
+                                 '$.effort', '$.perTurnEffort', '$.promptCacheRequested',
+                                 '$.sessionKind', '$.gitBranch', '$.attributionAgent',
+                                 '$.attributionSkill', '$.attributionPlugin',
+                                 '$.attributionMcpServer', '$.attributionMcpTool']) AS x,
                 fname
             FROM lines
         ),
@@ -171,6 +181,7 @@ struct ArchiveImporter: BulkTranscriptImporter {
             -- Only multi-call responses need the per-iteration split (#218);
             -- everything else stays on the top-level fields, as before.
             CASE WHEN json_array_length(x[9]) > 1 THEN CAST(x[9] AS VARCHAR) END AS iterations,
+            \(observedSQL) AS observed,
             fname
         FROM parsed
         WHERE s[1] = 'assistant'
@@ -218,9 +229,66 @@ struct ArchiveImporter: BulkTranscriptImporter {
                explicit_5m, explicit_1h, summed_cc, source_cost,
                message_id, request_id, session_id, cwd, cc_version,
                is_complete, api_error, entrypoint, fname,
-               speed, inference_geo, iterations, thinking_tokens
+               speed, inference_geo, iterations, thinking_tokens, observed
         FROM ranked WHERE rn = 1
         """
+    }
+
+    /// The line's archive-only observations (#543), as one JSON array in the
+    /// order `observedFields` reads it, typed as the line parser decodes them:
+    /// a value of another JSON type than the field's reads NULL, as the Swift
+    /// decode drops it (`RawJSONLine`). The file's kind isn't in it: the
+    /// reader works that out once per file (`ResolvedRoot.fileKind`).
+    ///
+    /// One column, not one per field: the result is materialized whole before
+    /// a row is read, at a 16-byte slot per value however short or NULL, so 22
+    /// more columns would have added about 260 MB to it on a 750k-row tree,
+    /// against an import that already needs about 1 GB. And the values repeat
+    /// turn after turn, so the reader decodes each distinct array once.
+    static let observedSQL: String = {
+        func text(_ i: Int) -> String { "CASE WHEN json_type(x[\(i)]) = 'VARCHAR' THEN x[\(i)]->>'$' END" }
+        func int(_ i: Int) -> String {
+            "CASE WHEN json_type(x[\(i)]) IN ('UBIGINT', 'BIGINT') THEN TRY_CAST(x[\(i)] AS BIGINT) END"
+        }
+        func bool(_ i: Int) -> String { "CASE WHEN json_type(x[\(i)]) = 'BOOLEAN' THEN CAST(x[\(i)] AS BOOLEAN) END" }
+        let parts: [String] = [
+            "s[9]",                                                  // stopReason
+            text(11),                                                // serviceTier
+            int(12),                                                 // webSearchRequests
+            int(13),                                                 // webFetchRequests
+            "CASE WHEN json_type(x[9]) = 'ARRAY' THEN json_array_length(x[9]) END",  // iterationCount
+            // iterationType: a single call's own; a split response's calls
+            // get theirs in `JSONLLineParser.expand`.
+            "CASE WHEN json_type(x[9]) = 'ARRAY' AND json_array_length(x[9]) = 1"
+                + " AND json_type(x[9], '$[0].type') = 'VARCHAR' THEN x[9]->>'$[0].type' END",
+            text(14),                                                // cacheMissReason
+            bool(15),                                                // isSidechain
+            text(16),                                                // agentId
+            bool(8),                                                 // isApiError
+            text(17), text(18), text(19), text(20), text(21), text(22), text(23),
+            text(24), text(25), text(26), text(27), text(28),
+        ]
+        return "json_array(" + parts.joined(separator: ", ") + ")"
+    }()
+
+    /// `observedSQL`'s array, decoded. Nil for anything but an array of the
+    /// expected length.
+    static func observedFields(_ json: String, fileKind: String?) -> LineObservations.Fields? {
+        guard let array = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [Any],
+              array.count == 22 else { return nil }
+        func text(_ i: Int) -> String? { array[i] as? String }
+        func int(_ i: Int) -> Int? { (array[i] as? NSNumber)?.intValue }
+        func bool(_ i: Int) -> Bool? { (array[i] as? NSNumber)?.boolValue }
+        return LineObservations.Fields(
+            stopReason: text(0), serviceTier: text(1),
+            webSearchRequests: int(2), webFetchRequests: int(3),
+            iterationCount: int(4), iterationType: text(5), cacheMissReason: text(6),
+            isSidechain: bool(7), agentId: text(8), isApiError: bool(9),
+            requestedModel: text(10), advisorModel: text(11), effort: text(12),
+            perTurnEffort: text(13), promptCacheRequested: text(14), sessionKind: text(15),
+            gitBranch: text(16), attributionAgent: text(17), attributionSkill: text(18),
+            attributionPlugin: text(19), attributionMcpServer: text(20),
+            attributionMcpTool: text(21), fileKind: fileKind)
     }
 
     /// Import every transcript under `roots` (each root being a `projects/`
@@ -271,6 +339,10 @@ struct ArchiveImporter: BulkTranscriptImporter {
         // aliases are fixed for the import, so one answer per (root, cwd)
         // is the same answer.
         var projectByRootAndCwd: [String: [String: String?]] = [:]
+        // Each file's kind, and each distinct observation array decoded once
+        // per kind: they repeat turn after turn (#543).
+        var kindByFile: [String: String?] = [:]
+        var observedByKind: [String: [String: LineObservations]] = [:]
 
         // Vectorized read. The row-at-a-time accessors are deprecated and
         // allocate per value; at ~150k rows × 17 columns that difference is
@@ -292,6 +364,7 @@ struct ArchiveImporter: BulkTranscriptImporter {
             let entrypoint = Column(chunk, 16), fileName = Column(chunk, 17)
             let speed = Column(chunk, 18), inferenceGeo = Column(chunk, 19)
             let iterations = Column(chunk, 20), thinking = Column(chunk, 21)
+            let observedColumn = Column(chunk, 22)
 
             for row in 0..<rows {
                 guard let timestampText = ts.string(row),
@@ -326,6 +399,22 @@ struct ArchiveImporter: BulkTranscriptImporter {
                     return found
                 }()
 
+                let fileKind: String? = {
+                    if let known = kindByFile[file] { return known }
+                    let kind = root?.fileKind(forFile: file)
+                    kindByFile[file] = .some(kind)
+                    return kind
+                }()
+                let observed: LineObservations = {
+                    guard let json = observedColumn.string(row) else { return .none }
+                    let kindKey = fileKind ?? ""
+                    if let known = observedByKind[kindKey]?[json] { return known }
+                    let decoded = Self.observedFields(json, fileKind: fileKind)
+                        .map(LineObservations.init) ?? .none
+                    observedByKind[kindKey, default: [:]][json] = decoded
+                    return decoded
+                }()
+
                 let base = ParsedUsageEntry(
                     timestamp: timestamp,
                     model: modelName,
@@ -357,7 +446,8 @@ struct ArchiveImporter: BulkTranscriptImporter {
                     isComplete: complete.bool(row),
                     speed: speed.string(row),
                     inferenceGeo: inferenceGeo.string(row),
-                    thinkingTokens: thinking.optionalInt64(row).map(Int.init))
+                    thinkingTokens: thinking.optionalInt64(row).map(Int.init),
+                    observed: observed)
                 // The same per-iteration split the line parser makes, by the
                 // same code, so the two ingest paths agree.
                 for entry in JSONLLineParser.expand(base, iterationsJSON: iterations.string(row)) {

@@ -313,6 +313,11 @@ public final class ScanCoordinator {
         /// hourly price checks, the Sentry report) unless a test passes its
         /// own.
         public var onUnpricedModels: @Sendable (UnpricedModels.State) -> Void
+        /// Where each stored turn's archive-only observations go, for the
+        /// raw archive's writer to pick up (#543). The app passes
+        /// `ArchiveObservationLedger.shared`, which `ArchiveSync` reads; nil
+        /// (tests, the widget, diagnostic runs) records nothing.
+        public var observationLedger: ArchiveObservationLedger?
 
         public init(
             costMode: CostMode = .auto,
@@ -325,8 +330,10 @@ public final class ScanCoordinator {
             desktopSessions: DesktopSessionDirectory? = .shared,
             loginMarker: DefaultLoginMarkerPublisher = DefaultLoginMarkerPublisher(),
             onFirstCycleEnded: (@Sendable () -> Void)? = nil,
-            onUnpricedModels: @escaping @Sendable (UnpricedModels.State) -> Void = { UnpricedModels.publish($0) }
+            onUnpricedModels: @escaping @Sendable (UnpricedModels.State) -> Void = { UnpricedModels.publish($0) },
+            observationLedger: ArchiveObservationLedger? = nil
         ) {
+            self.observationLedger = observationLedger
             self.costMode = costMode
             self.watcherMode = watcherMode
             self.probeStatsCache = probeStatsCache
@@ -3211,9 +3218,11 @@ public final class ScanCoordinator {
             ? nil
             : storeConfig?.url.deletingLastPathComponent().appending(
                 path: DedupIndex.fileName)
-        return try SamplePersister(context: context,
-                                   saveBatchSize: configuration.saveBatchSize,
-                                   indexURL: indexURL)
+        let persister = try SamplePersister(context: context,
+                                            saveBatchSize: configuration.saveBatchSize,
+                                            indexURL: indexURL)
+        persister.observationLedger = configuration.observationLedger
+        return persister
     }
 
     /// How often the samples are read for the integrity check. Daily: the

@@ -51,12 +51,19 @@ struct IngestParityTests {
         } ?? ""
         // Typed pieces, joined: as one long `+` chain of interpolated
         // literals Xcode 16's type checker times out (macOS 15 CI).
+        // The archive-only fields (#543): a subagent's own id, and per-line
+        // values that differ between copies of one message, so a path that
+        // kept another copy's would show.
+        let agentJSON: String = sidechain ? "\"agentId\":\"agent-\(id)\"," : ""
         let parts: [String] = [
-            "{\"type\":\"assistant\",\"timestamp\":\"\(ts)\",\(requestJSON)",
+            "{\"type\":\"assistant\",\"timestamp\":\"\(ts)\",\(requestJSON)\(agentJSON)",
+            "\"perTurnEffort\":\"e-\(ts)\",\"gitBranch\":\"b-\(session)\",",
             "\"sessionId\":\"\(session)\",\"isSidechain\":\(sidechain),\"cwd\":\"/tmp/acme\",",
             "\"version\":\"2.1.0\",\"message\":{\"id\":\"m-\(id)\",\"model\":\"\(opus)\",",
             "\"stop_reason\":\(stopJSON),\"usage\":{\"input_tokens\":10,\"output_tokens\":\(output),",
-            "\"cache_read_input_tokens\":1000\(iterationsJSON)\(detailsJSON)}}}",
+            "\"cache_read_input_tokens\":1000,\"service_tier\":\"standard\",",
+            "\"server_tool_use\":{\"web_search_requests\":\(output % 3),\"web_fetch_requests\":0}",
+            "\(iterationsJSON)\(detailsJSON)}}}",
         ]
         return parts.joined()
     }
@@ -190,6 +197,9 @@ struct IngestParityTests {
         var session: String { fields[11] }
         /// "-" when the line did not report thinking tokens.
         var thinking: String { fields[18] }
+        /// What the ledger holds for the turn for the archive (#543), "-" for
+        /// nothing.
+        var observed: String { fields[19] }
     }
 
     struct Outcome {
@@ -206,10 +216,12 @@ struct IngestParityTests {
         let container = try PacerStore.makeInMemoryContainer()
         try await seed(container)
         let home = root.appendingPathComponent("home", isDirectory: true)
+        let ledger = ArchiveObservationLedger()
         let coordinator = ScanCoordinator(
             container: container,
             configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false,
-                                 bulkImporter: importer, desktopSessions: nil),
+                                 bulkImporter: importer, desktopSessions: nil,
+                                 observationLedger: ledger),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]),
             homeDirectory: home)
         let report = try await coordinator.runOnce()
@@ -226,6 +238,12 @@ struct IngestParityTests {
             f += [s.sessionId ?? "-", s.projectPath ?? "-", s.originalProjectPath ?? "-"]
             f += [s.ccVersion ?? "-", s.accountId ?? "-", s.speed ?? "-", s.inferenceGeo ?? "-"]
             f += [s.thinkingTokens.map { String($0) } ?? "-"]
+            let observed = ledger.observations(for: ArchiveObservationLedger.key(
+                dedupKey: s.dedupKey, sampledAt: s.sampledAt, model: s.model, breakdown: s.breakdown))
+            f += [observed.map { o in
+                "\(o.rootPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "-") "
+                    + "\(o.entrypoint ?? "-") \(o.line.fields)"
+            } ?? "-"]
             rows.append(Row(fields: f))
         }
         var rollups: [String] = []
@@ -298,6 +316,31 @@ struct IngestParityTests {
         // Two seeded rows, twelve new (A, C, D, E, F#0, F, G#0, G, H, I, J,
         // and the keyless K), one repair (B), nothing else touched.
         #expect(outcome.rows.count == 14)
+        // The archive's observations (#543) are the kept copy's own line's:
+        // C's and D's kept copies are the subagent's, so they say so; B's
+        // repaired row records the finished line; each call of F has its own
+        // type, and only the final call carries the response's tool counts.
+        // Z, stored before and untouched, has nothing recorded.
+        func observed(_ key: String) throws -> String { try row(key).observed }
+        #expect(try observed("m-C:r-C").contains(#"fileKind: Optional("subagent")"#))
+        #expect(try observed("m-C:r-C").contains(#"agentId: Optional("agent-C")"#))
+        #expect(try observed("m-C:r-C").contains(#"isSidechain: Optional(true)"#))
+        #expect(try observed("m-D:r-D").contains(#"stopReason: Optional("tool_use")"#))
+        #expect(try observed("m-D:r-D").contains(#"agentId: Optional("agent-D")"#))
+        #expect(try observed("m-B:r-B").contains(#"fileKind: Optional("main")"#))
+        #expect(try observed("m-B:r-B").contains(#"perTurnEffort: Optional("e-2026-03-01T10:05:00.000Z")"#))
+        #expect(try observed("m-B:r-B").contains(#"stopReason: Optional("end_turn")"#))
+        #expect(try observed("m-B:r-B").contains(#"gitBranch: Optional("b-s-main")"#))
+        #expect(try observed("m-I:r-I").contains(#"gitBranch: Optional("b-s-resumed")"#))
+        #expect(try observed("m-F:r-F#0").contains(#"iterationType: Optional("message")"#))
+        #expect(try observed("m-F:r-F#0").contains("webSearchRequests: nil"))
+        #expect(try observed("m-F:r-F").contains(#"iterationType: Optional("fallback_message")"#))
+        // F's kept final call is the 50-output line: 50 % 3 = 2 searches.
+        #expect(try observed("m-F:r-F").contains("webSearchRequests: Optional(2)"))
+        #expect(try observed("m-F:r-F").contains("iterationCount: Optional(2)"))
+        #expect(try observed("m-A:r-A").hasPrefix("pacer-parity-"))
+        #expect(try observed("m-Z:r-Z") == "-")
+
         #expect(outcome.stats.inserted == 12)
         #expect(outcome.stats.upgradedFromPartial == 1)
         #expect(outcome.stats.patchedPricingDetail == 0)

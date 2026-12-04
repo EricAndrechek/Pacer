@@ -115,6 +115,33 @@ struct ArchiveRestoreReaderTests {
         #expect(try reader.recordedAccounts(onDates: [day]) == ["m1:r1": "acct-a", "m2:r2": "acct-a"])
     }
 
+    /// What a restore can now give back (#543): thinking tokens, and the root
+    /// and client the turn was attributed by. The kept copy's, as for every
+    /// other field.
+    @Test("reads back thinking tokens, the root and the entrypoint the kept copy recorded")
+    func readsTheObservedAttribution() throws {
+        let url = try Self.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let at = Self.yesterday(5)
+        let agentRoot = "/Users/u/Library/Application Support/Claude/local-agent-mode-sessions/u/o/local_a/.claude"
+        do {
+            let archive = try RawArchive(url: url)
+            var partial = Self.row("m1:r1", Self.b(10, 1, 900, 0, 0), at: at)
+            partial.thinkingTokens = 1
+            partial.observations = ArchiveObservations(rootPath: "/elsewhere", entrypoint: "cli")
+            var finished = Self.row("m1:r1", Self.b(10, 289, 900, 0, 0), at: at)
+            finished.thinkingTokens = 120
+            finished.observations = ArchiveObservations(
+                rootPath: agentRoot, entrypoint: "local-agent",
+                line: LineObservations(.init(stopReason: "end_turn")))
+            try archive.append([partial, finished])
+        }
+        let turn = try #require(try Self.allTurns(ArchiveRestoreReader(url: url),
+                                                  [TokenSample.formatDate(at)]).first)
+        #expect(turn.breakdown.outputTokens == 289)
+        #expect(turn.thinkingTokens == 120 && turn.rootPath == agentRoot && turn.entrypoint == "local-agent")
+    }
+
     @Test("a micros value reads back as an instant that archives as the same value")
     func microsRoundTrip() {
         var generator = SystemRandomNumberGenerator()
@@ -170,6 +197,8 @@ struct ArchiveRestoreReaderTests {
         #expect(ArchiveRow.micros(turn.sampledAt) == 1_790_000_000_123_456)
         #expect(turn.accountId == nil && turn.speed == nil && turn.inferenceGeo == nil)
         #expect(turn.detailRecorded == false)
+        // Nor the columns #543 added: not recorded.
+        #expect(turn.thinkingTokens == nil && turn.rootPath == nil && turn.entrypoint == nil)
 
         #expect(try Self.sha(url) == before)
         #expect(!FileManager.default.fileExists(atPath: url.path + ".wal"))
@@ -188,13 +217,14 @@ struct ArchiveRestoreReaderTests {
         // This build's own record reads fine.
         #expect(try ArchiveRestoreReader(url: url).dayCounts().count == 1)
 
-        Self.exec(url, ["UPDATE archive_meta SET value = '3' WHERE key = 'schema_version'"])
-        #expect(throws: ArchiveRestoreError.newerSchema(found: 3, known: RawArchive.schemaVersion)) {
+        let newer = RawArchive.schemaVersion + 1
+        Self.exec(url, ["UPDATE archive_meta SET value = '\(newer)' WHERE key = 'schema_version'"])
+        #expect(throws: ArchiveRestoreError.newerSchema(found: newer, known: RawArchive.schemaVersion)) {
             try ArchiveRestoreReader(url: url).dayCounts()
         }
         // A downgraded writer keeps the newer record rather than lowering it.
         do { _ = try RawArchive(url: url) }
-        #expect(throws: ArchiveRestoreError.newerSchema(found: 3, known: RawArchive.schemaVersion)) {
+        #expect(throws: ArchiveRestoreError.newerSchema(found: newer, known: RawArchive.schemaVersion)) {
             try ArchiveRestoreReader(url: url).dayCounts()
         }
     }

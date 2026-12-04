@@ -49,7 +49,8 @@ public enum JSONLLineParser {
         line: Data,
         aliases: [String: String] = [:],
         rootPath: String? = nil,
-        fixedProjectPath: String? = nil
+        fixedProjectPath: String? = nil,
+        fileKind: String? = nil
     ) -> [ParsedUsageEntry] {
         guard !line.isEmpty else { return [] }
         guard let raw = try? decoder.decode(RawJSONLine.self, from: line) else {
@@ -59,9 +60,41 @@ public enum JSONLLineParser {
             return []
         }
         guard let entry = entry(from: raw, aliases: aliases, rootPath: rootPath,
-                                fixedProjectPath: fixedProjectPath)
+                                fixedProjectPath: fixedProjectPath, fileKind: fileKind)
         else { return [] }
         return expand(entry, iterations: raw.message?.usage?.iterations)
+    }
+
+    /// The line's archive-only observations (#543), as written. A single-call
+    /// `iterations` array names its one call's `type` here; a split response
+    /// gets each call's own in `expand`.
+    static func observations(from raw: RawJSONLine, fileKind: String?) -> LineObservations {
+        let usage = raw.message?.usage
+        let calls = usage?.iterations
+        return LineObservations(.init(
+            stopReason: raw.message?.stop_reason,
+            serviceTier: usage?.service_tier,
+            webSearchRequests: usage?.webSearchRequests,
+            webFetchRequests: usage?.webFetchRequests,
+            iterationCount: usage?.iterationCount,
+            iterationType: usage?.iterationCount == 1 && calls?.count == 1 ? calls?.first?.type : nil,
+            cacheMissReason: raw.message?.cacheMissReason,
+            isSidechain: raw.isSidechain,
+            agentId: raw.agentId,
+            isApiError: raw.isApiErrorMessage,
+            requestedModel: raw.requestedModel,
+            advisorModel: raw.advisorModel,
+            effort: raw.effort,
+            perTurnEffort: raw.perTurnEffort,
+            promptCacheRequested: raw.promptCacheRequested,
+            sessionKind: raw.sessionKind,
+            gitBranch: raw.gitBranch,
+            attributionAgent: raw.attributionAgent,
+            attributionSkill: raw.attributionSkill,
+            attributionPlugin: raw.attributionPlugin,
+            attributionMcpServer: raw.attributionMcpServer,
+            attributionMcpTool: raw.attributionMcpTool,
+            fileKind: fileKind))
     }
 
     /// Parse one JSONL line into its final entry, or nil. Pure function — no
@@ -100,7 +133,8 @@ public enum JSONLLineParser {
         from raw: RawJSONLine,
         aliases: [String: String] = [:],
         rootPath: String? = nil,
-        fixedProjectPath: String? = nil
+        fixedProjectPath: String? = nil,
+        fileKind: String? = nil
     ) -> ParsedUsageEntry? {
         guard raw.type == "assistant" else { return nil }
         guard let model = raw.message?.model, !model.isEmpty else { return nil }
@@ -147,7 +181,8 @@ public enum JSONLLineParser {
             isComplete: raw.message?.stop_reason != nil,
             speed: usage?.speed,
             inferenceGeo: usage?.inference_geo,
-            thinkingTokens: usage?.thinking_tokens
+            thinkingTokens: usage?.thinking_tokens,
+            observed: observations(from: raw, fileKind: fileKind)
         )
     }
 
@@ -201,7 +236,18 @@ public enum JSONLLineParser {
                 isIterationPart: true,
                 // The top-level usage describes the final call only (see
                 // above), so only that call can own its thinking tokens.
-                thinkingTokens: isLast ? base.thinkingTokens : nil))
+                thinkingTokens: isLast ? base.thinkingTokens : nil,
+                // Each call's own `type`. The server tool counts are the
+                // response's, like its stored cost: the final call carries
+                // them, so no sum over the calls counts them twice. The rest
+                // describe the line, and every call keeps them.
+                observed: base.observed.with {
+                    $0.iterationType = it.type
+                    if !isLast {
+                        $0.webSearchRequests = nil
+                        $0.webFetchRequests = nil
+                    }
+                }))
         }
         return out.isEmpty ? [base] : out
     }
