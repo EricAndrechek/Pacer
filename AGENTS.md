@@ -763,6 +763,19 @@ at `~/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite`.
 Both survive `make uninstall`; only `make clean-data` removes them
 (and it prompts).
 
+### Building on a shared Mac
+
+The owner works on this Mac while agents build (agent builds once took its load
+average to 132, #532). So `make test`, `verify`, `app`, `test-ingest-parity`,
+`ingest-harness` and `upgrade-matrix` run under `taskpolicy -b` (background QoS:
+they yield CPU and I/O to his apps), and, while the 1-minute load average is
+above the core count, with `-j`/`-jobs` set to half the cores
+(`bin/build-env.sh`). `PACER_FOREGROUND=1 make …` opts out. CI (`CI` set) and
+`make install` are unaffected. A bare `swift build`/`swift test` is not wrapped:
+prefix it with `taskpolicy -b`. `.sourcekit-lsp/config.json` caps SourceKit-LSP's
+background indexing at a quarter of the cores; it cannot exclude `.worktrees/`,
+so open one worktree per editor window, not the main checkout over all of them.
+
 ### When `make install` is wrong
 
 - **Pure PacerCore work** (parser, persister, calculator) — `make test`
