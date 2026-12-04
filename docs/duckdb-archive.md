@@ -426,6 +426,112 @@ pass walked the 30-day window, about 0.5 GB of store reads every half hour.
   (#335), and reading them through a connection of its own, as
   `RawSampleReader` does, is the next step if it shows again.
 
+### Update 2026-12-04 — `turn` keeps every observation a line carries (#543, #222)
+
+A turn restored from the archive alone (#526) came back without what the
+archive never recorded: thinking tokens, and the project of a Claude Desktop
+agent-mode turn. And every per-turn field the line parser read and dropped
+(stop reason, service tier, web searches, subagent, effort, attribution) was
+gone with the transcript, so an analysis that needed one had to go back to
+raw JSONL that Claude Code deletes after 30 days. `turn` now keeps all of
+them: 26 nullable columns after `inference_geo`, appended by `migrate()` as
+#352's were (`RawArchive.addedColumns`), `archive_meta.schema_version` 3.
+#222 proposed the same fields as a `request` table. `turn` already holds one
+row per deduplicated API response, which is that table, so they are its
+columns; the name stays, and #275's tables (`turn_start`, …) will sit beside
+it.
+
+**The rule: observations, never what Pacer works out from them.** Each column
+holds the line's own value, as written: no mapping, no default, nothing
+derived. A value in a JSON type other than the field's reads NULL, as the
+Swift decode drops it (and never the turn: rule 6). NULL is "not recorded" on
+every row archived before #543, and "the line didn't carry it" since. The
+Desktop agent-mode project is the case that shows why. The archive keeps the
+data root the transcript was read under (`root_path`, the session's sandboxed
+`…/local-agent-mode-sessions/…/local_<id>/.claude`), not
+`Claude Desktop (agent)`. A restore applies today's rule to it
+(`DesktopSessionDirectory.isAgentSessionRoot`), as the scan applies
+`ResolvedRoot.fixedProjectPath` to a live root.
+
+| column | from | notes |
+| --- | --- | --- |
+| `thinking_tokens` | `TokenSample.thinkingTokens` (`usage.output_tokens_details.thinking_tokens`) | the store's own field (#362), written from the store |
+| `root_path` | the data root the transcript was read under | decides a pinned profile's account and a Desktop agent turn's project |
+| `entrypoint` | `entrypoint` | `cli`, `claude-desktop`, `sdk-cli`, `local-agent` |
+| `file_kind` | where the transcript sits under `projects/` | `main`, `subagent`, `workflow` (`subagents/workflows/<run>/`); NULL for another layout. The path itself is not kept (#222) |
+| `stop_reason` | `message.stop_reason` | NULL on a mid-stream copy |
+| `service_tier` | `usage.service_tier` | |
+| `web_search_requests`, `web_fetch_requests` | `usage.server_tool_use` | the response's: on the final call of a split response only |
+| `iteration_count` | length of `usage.iterations` | |
+| `iteration_type` | each call's `usage.iterations[].type` | `message`, `fallback_message` (#218) |
+| `cache_miss_reason` | `message.diagnostics.cache_miss_reason.type` | |
+| `is_sidechain`, `agent_id` | `isSidechain`, `agentId` | |
+| `is_api_error` | `isApiErrorMessage`, as written | |
+| `requested_model`, `advisor_model` | `requestedModel`, `advisorModel` | |
+| `effort`, `per_turn_effort` | `effort`, `perTurnEffort` | equal wherever both are written on a real tree; the second is on a few turns the first is not |
+| `prompt_cache_requested` | `promptCacheRequested` | `5m`, `1h` |
+| `session_kind` | `sessionKind` | `bg` |
+| `git_branch` | `gitBranch` | |
+| `attribution_agent`, `_skill`, `_plugin`, `_mcp_server`, `_mcp_tool` | `attributionAgent`, … | which subagent type, skill, plugin or MCP tool the turn served |
+
+**How they reach the archive, with no store column.** The archive is written
+from the store, and the store keeps none of the line fields. So the parser
+carries them on `ParsedUsageEntry.observed` (`LineObservations`), both ingest
+paths fill them (the bulk importer as one JSON array column, decoded once per
+distinct value), and the persister records each turn it inserts or rewrites
+(an upgrade to the finished copy, a re-read's pricing patch) into
+`ArchiveObservationLedger.shared`. `ArchiveSync` looks each row up as it
+appends it and lets the entry go once the append succeeds. Keyed by turn as
+the archive is (dedup key, else microsecond, model and tokens), hashed.
+
+- **What it can't carry.** The ledger is in memory. A turn stored but not
+  archived when the app ends (a crash; a quit waits for a queued sync) is
+  archived with its line fields NULL. Holding them durably would take
+  columns in the store, a schema change, and this doesn't make one.
+- **The collapse never drops a recorded value.** A turn rewritten at equal
+  output is re-appended and the collapse keeps the new copy. When the ledger
+  no longer holds that turn (the app restarted since the rewrite), the
+  re-append takes the archived copy's observations, which describe the same
+  finished line (`RawArchive.recordedObservations`). An upgrade from a
+  mid-stream copy takes the finished line's from the ledger, or NULL.
+- **Bounded.** An entry no append takes (a turn a rebuild re-reads that the
+  archive already holds) is dropped after 36 hours, hourly; past 500k
+  entries the oldest turns go first. The values themselves are shared: equal
+  `LineObservations` are one interned box, so a full scan's 705k kept
+  entries carry a pointer each, not 300 bytes.
+- **The reconcile doesn't compare them.** Its fingerprint is the store's
+  rewritable fields (#433); thinking tokens and the line fields are not
+  rewritten on their own, and comparing them would read every row archived
+  before #543 as changed.
+- **Not backfilled**, like #352's: the store has thinking tokens for older
+  rows but no line fields, and nothing has them once the transcript is gone.
+
+**Left in the transcript (#221), deliberately.** Message text, prompts, tool
+inputs and outputs (`message.content`, `wireToolInputs`, `wireIngestContext`),
+file contents, `stop_sequence`, and paths beyond the raw `cwd` and the data
+root. Also: line and request ids (`uuid`, `parentUuid`, `requestRef`,
+`serverClassifierRequest`; `message.id` and `requestId` are already in
+`dedup_key`), which are unique per row and don't compress; UI and timing fields
+(`thinkingDurationMs`, `toolInputStreamMs`, `thinkingDisplay`, `apiBlockIndex`,
+`madeBy`, `dataFlowOn`, `staysIfReplyIsCut`); `slug` and the snake-case
+`session_id` (the session again); `userType` (constant);
+`message.input_transformations` (a list of dropped thinking blocks); and the
+API-error fields (`apiError*`, `quotaLimits`), whose lines are
+`<synthetic>` and never stored. `usage.fallback_credit` and
+`message.stop_details` were null on every line of a real tree.
+
+**For #275** (`turn_start`, `tool_call`, `agent`, `prompt_snapshot`): on a real
+tree, subagent transcripts sit at `<project>/<session>/subagents/agent-<id>.jsonl`
+with an `agent-<id>.meta.json` beside each (8,762 of them), and workflow runs one
+level down at `subagents/workflows/wf_<id>/agent-<id>.jsonl` (with their own
+`meta.json`). The assistant lines already carry `agentId` and
+`attributionAgent` (the agent type), and `attributionMcpServer` /
+`attributionMcpTool` name the MCP tool a turn served, so `tool_call`'s
+`mcp_server` can come from the line rather than parsing the tool name.
+`wireToolInputs` holds tool inputs verbatim: only sizes may come from it.
+
+SIZE_TBD
+
 ## The bug the gate found (this one DID ship)
 
 Claude Code appends the same assistant message to the transcript several times
@@ -624,9 +730,13 @@ transcripts by hand, removes nothing Pacer has already read.
   Until #526 the archive was read only by the round-trip check, and history
   older than the oldest transcript survived only there or in a backup.
 - **What Pacer never stored.** A transcript carries more than a turn's
-  tokens: tool calls and result sizes, prompts, main or subagent, what
-  started a turn. None of it reaches the store, so it goes with the
-  transcript. Keeping it is #221.
+  tokens. Since #543 the raw archive keeps every per-turn number, label and
+  short id a line carries (stop reason, service tier, web searches, subagent,
+  effort, which skill or MCP tool, main or subagent transcript; the list is in
+  [the #543 update](#update-2026-12-04--turn-keeps-every-observation-a-line-carries-543-222)).
+  Tool calls and their sizes, prompts and what started a turn are not per-turn
+  fields of a usage line; they go with the transcript (#275 for their sizes,
+  #221 for the text).
 
 ### Which passes read transcripts
 
@@ -755,12 +865,17 @@ restored from an older backup gets back the turns archived after it.
   tokens, as a count: the n-th archived copy is taken when the store holds
   fewer than n. Never within a tolerance: a real archive holds keyless turns
   half a millisecond apart with equal tokens, and a 1 ms window dropped one.
-- **What a restore can't give back.** `thinking_tokens` (not archived: nil,
-  "not reported"). An account for a turn archived before #352 (NULL there is
-  "not recorded", so the turn is unattributed, never guessed). The project of
-  a Claude Desktop agent-mode turn whose transcript is gone: the archive has
-  only its sandbox `cwd`, so it comes back under that rather than
-  `Claude Desktop (agent)`. User aliases, which lived in the lost store.
+- **What a restore can't give back.** For a turn archived before #543:
+  `thinking_tokens` (nil, "not reported"), and the project of a Claude
+  Desktop agent-mode turn whose transcript is gone (the archive has only its
+  sandbox `cwd`, so it comes back under that rather than
+  `Claude Desktop (agent)`). Since #543 both come back: thinking tokens from
+  `thinking_tokens`, and the agent project from the archived `root_path`, by
+  the scan's own rule. An account for a turn archived before #352 (NULL there
+  is "not recorded", so the turn is unattributed, never guessed). User
+  aliases, which lived in the lost store. The line fields #543 added
+  (below) are archive-only: the store has no column for them, so a restore
+  leaves them where they are.
 - **Safety.** The archive is opened read-only (`access_mode=READ_ONLY`): no
   table created, no column added, no duplicate collapsed, so a restore can't
   change it. Never a second handle beside the writer: each read opens the

@@ -86,13 +86,26 @@ public struct RestoredTurn: Sendable, Equatable {
     /// Same reading as `ArchivedTurn.Recorded`: a row with an account, or with
     /// either value set, was written with those columns.
     public var detailRecorded: Bool
+    /// `TokenSample.thinkingTokens` as archived (#543). Nil is "not reported"
+    /// on a row written since, and "not recorded" on one written before: the
+    /// store reads both as nil.
+    public var thinkingTokens: Int?
+    /// The data root the turn's transcript was read under, and the client
+    /// that wrote it (#543): what the scan attributes a turn by, archived as
+    /// observed. Nil on rows archived before, or without them.
+    public var rootPath: String?
+    public var entrypoint: String?
 
     public init(sampledAt: Date, date: String, localHour: Int, model: String,
                 breakdown: TokenBreakdown, sourceCostUSD: Double? = nil,
                 dedupKey: String?, sessionId: String? = nil,
                 originalProjectPath: String? = nil, ccVersion: String? = nil,
                 accountId: String? = nil, speed: String? = nil, inferenceGeo: String? = nil,
-                detailRecorded: Bool? = nil) {
+                detailRecorded: Bool? = nil, thinkingTokens: Int? = nil,
+                rootPath: String? = nil, entrypoint: String? = nil) {
+        self.thinkingTokens = thinkingTokens
+        self.rootPath = rootPath
+        self.entrypoint = entrypoint
         self.sampledAt = sampledAt
         self.date = date
         self.localHour = localHour
@@ -268,6 +281,12 @@ enum ArchiveRestore {
         let started = Date()
         var outcome = Outcome()
         var projects: [String: String] = [:]
+        // A Claude Desktop agent-mode turn counts under one fixed project, by
+        // the root its transcript was read under (#543): the scan's rule
+        // (`ResolvedRoot.fixedProjectPath`), applied to the archived root.
+        let agentProject = ProjectPathCanonicalizer.canonicalize(
+            DesktopSessionDirectory.agentProjectPath, aliases: aliases)
+        var agentRoots: [String: Bool] = [:]
         try source.turns(onDates: plan.days) { _, turns in
             if shouldStop() { throw ScanCoordinator.ScanStopped() }
             for turn in turns {
@@ -275,8 +294,14 @@ enum ArchiveRestore {
                 // never holds one, but a restore can't be the way one gets in.
                 guard turn.model != "<synthetic>" else { continue }
                 outcome.read += 1
+                let isAgent = turn.rootPath.map { root in
+                    if let known = agentRoots[root] { return known }
+                    let answer = DesktopSessionDirectory.isAgentSessionRoot(root)
+                    agentRoots[root] = answer
+                    return answer
+                } ?? false
                 // One canonicalization per distinct cwd, not per turn.
-                let project = turn.originalProjectPath.map { cwd in
+                let project = isAgent ? agentProject : turn.originalProjectPath.map { cwd in
                     if let known = projects[cwd] { return known }
                     let canonical = ProjectPathCanonicalizer.canonicalize(cwd, aliases: aliases)
                     projects[cwd] = canonical

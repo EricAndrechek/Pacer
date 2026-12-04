@@ -206,7 +206,10 @@ final class AppBackgroundService {
                 // back on launch (#526): read-only, and only for days the
                 // check finds short. See `ArchiveRestore`.
                 archiveRestore: ArchiveRestoreReader(url: Self.archiveURL()),
-                onFirstCycleEnded: { gate.mark(.firstScan) }),
+                onFirstCycleEnded: { gate.mark(.firstScan) },
+                // What each stored turn's line said that the store doesn't
+                // keep, handed to `ArchiveSync` for the raw archive (#543).
+                observationLedger: .shared),
             oauthClient: oauthClient,
             oauthPoolStore: KeychainTokenPoolStore()
         )
@@ -672,7 +675,8 @@ final class AppBackgroundService {
                 // Handed on, never awaited: the scan may be mid-cycle.
                 requestDuplicateRepair: { [weak self] in
                     Task { @MainActor [weak self] in await self?.coordinator?.requestDuplicateRepair() }
-                })
+                },
+                observationLedger: .shared)
         }
         archiveSync?.syncNewTurns()
     }
