@@ -3656,6 +3656,9 @@ public final class ScanCoordinator {
                 // already gone before we see it — reporting a number here
                 // would be inventing one.
                 duplicatesDropped: 0),
+            // No `tailHash`: the importer never held the bytes. The first
+            // read from one of these resumes unchecked, as every cursor did
+            // before the check, and leaves a hash behind.
             updatedCursors: imported.fileMarks.mapValues {
                 JSONLScanner.CursorState(byteOffset: $0.size, lastSeenMtime: $0.mtime)
             })
@@ -3673,7 +3676,8 @@ public final class ScanCoordinator {
         for row in rows {
             out[row.path] = JSONLScanner.CursorState(
                 byteOffset: row.byteOffset,
-                lastSeenMtime: row.lastSeenMtime
+                lastSeenMtime: row.lastSeenMtime,
+                tailHash: row.tailHash
             )
         }
         cursorsCache = out
@@ -3717,11 +3721,13 @@ public final class ScanCoordinator {
             if let existing {
                 existing.byteOffset = state.byteOffset
                 existing.lastSeenMtime = state.lastSeenMtime
+                existing.tailHash = state.tailHash
             } else {
                 context.insert(JSONLFileCursor(
                     path: pathLocal,
                     byteOffset: state.byteOffset,
-                    lastSeenMtime: state.lastSeenMtime
+                    lastSeenMtime: state.lastSeenMtime,
+                    tailHash: state.tailHash
                 ))
             }
             // Mirror into cache so the next cycle's `loadCursorsCached`
