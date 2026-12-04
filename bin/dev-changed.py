@@ -114,9 +114,13 @@ def changed_files(argv: list[str]) -> tuple[list[str] | None, str]:
     mb = git("merge-base", base, "HEAD")
     if not mb:
         return None, base
-    files = set(git("diff", "--name-only", mb[0]) or [])    # commits + working tree
-    files |= set(git("ls-files", "--others", "--exclude-standard") or [])
-    return sorted(files), base
+    # Commits and working tree against the merge base; a rename as both of its
+    # paths. If git cannot answer, the answer is "everything", never "nothing".
+    diff = git("diff", "--name-only", "--no-renames", mb[0])
+    untracked = git("ls-files", "--others", "--exclude-standard")
+    if diff is None or untracked is None:
+        return None, base
+    return sorted(set(diff) | set(untracked)), base
 
 
 def build(files: list[str]) -> str:

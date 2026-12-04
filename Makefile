@@ -129,8 +129,8 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 	@# domain is removed), so they are swept here, whatever the result (#336).
 	@# The full output goes to a log, and a failing run names its failing tests:
 	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
-	@# FILTER is taken raw ($(value …)): a pattern may hold characters make
-	@# would expand. test-changed hands its pattern over in PACER_TEST_FILTER.
+	@# FILTER is read unexpanded (make's value function): a pattern may hold
+	@# characters make would expand. test-changed passes PACER_TEST_FILTER.
 	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; \
 		filter='$(value FILTER)'; filter="$${filter:-$${PACER_TEST_FILTER:-}}"; \
 		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
