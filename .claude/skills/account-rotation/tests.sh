@@ -23,7 +23,8 @@ cat >"$T/bin/cswap" <<'FAKE'
 #!/bin/bash
 iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%S.123456+00:00; }
 case "$1" in
-  status) echo "Status: Account-$FAKE_ACT (x@y [org])";;
+  status) echo "Status: Account-$FAKE_ACT (x@y [org])"
+          [ -n "${FAKE_FOREIGN:-}" ] && echo "  live credential belongs to another account — a switch repairs it";;
   switch) echo "$2" >>"$FAKE_DIR/switched"; echo "Switched to Account-$2";;
   list)
     now=$(date -u +%s)
@@ -71,7 +72,7 @@ t() {
   [ -n "$last" ] && printf '%s\n' "$last" >"$d/state/last_switch"
   [ -n "${NO5SEED:-}" ] && printf '%s %s %s\n' $NO5SEED >"$d/state/no5.since"
   [ -n "${NO5RAW:-}" ] && printf '%b' "$NO5RAW" >"$d/state/no5.since"
-  out=$(PATH="$T/bin:$PATH" FAKE_DIR=$T FAKE_ACT=$act FAKE_ACCTS=$accts \
+  out=$(PATH="$T/bin:$PATH" FAKE_DIR=$T FAKE_ACT=$act FAKE_ACCTS=$accts FAKE_FOREIGN=${FOREIGN:-} \
         ROTATE_CONF=$d/conf ROTATE_STATE=$d/state PACER_API=${API:-http://127.0.0.1:1} \
         BURN_OVERRIDE=${BURN:-} BURN7_OVERRIDE=${BURN7:-} "$ROT" dry 2>&1)
   line=$(printf '%s\n' "$out" | grep -E '^[0-9:]{8} (WOULD SWITCH|HOLD|no switch:|WARN)' | tail -1)
@@ -239,6 +240,21 @@ NO5T=900 NO5RAW="garbage\nacc3acc0 notanumber $NOW\nacc3acc0 $(( NOW - 1200 )) $
   1 "1:97:100:40:ok 3:null:-:67:ok $SPENT" 'EARLY=0'
 NO5T=900 NO5RAW="acc3acc0 $(( NOW - 1200 ))\n" t "10n'''''' the old two-field record is ignored" '^[0-9:]{8} HOLD 1 at 97%' \
   1 "1:97:100:40:ok 3:null:-:67:ok $SPENT" 'EARLY=0'
+# A stale ~/.claude.json writer (a Claude desktop-app session starting) can move
+# cswap's marker to another account while the live credential stays put; cswap
+# then says "live credential belongs to another account". Repair, don't adopt.
+# The last-switch record says the controller was on 2; the marker says 1 (79%).
+FOREIGN=1 t "10p marker moved under a live credential: repair, decide on 2" '^[0-9:]{8} no switch: 2 at 0%' \
+  1 "1:null:-:79:ok 2:null:-:40:ok 4:null:-:0:ok" "" "$(( NOW - 3600 )) 1 - - 2" \
+  'WOULD REPAIR → 2: the marker says 1, but the live credential is not its'
+FOREIGN=1 t "10p' the same with no record of the account it was on: hold" \
+  '^[0-9:]{8} WARN the live credential is not active account 1.s and the account it belongs to is unknown; holding' \
+  1 "1:null:-:79:ok 2:null:-:40:ok 4:null:-:0:ok"
+FOREIGN=1 t "10p'' marker already on the recorded account, credential moved: hold" \
+  '^[0-9:]{8} WARN the live credential is not active account 2.s' \
+  2 "1:null:-:79:ok 2:null:-:40:ok 4:null:-:0:ok" "" "$(( NOW - 3600 )) 1 - - 2"
+t "10p''' no foreign credential: the marker stands" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:79:ok 2:null:-:40:ok 4:null:-:0:ok" "" "$(( NOW - 3600 )) 1 - - 2"
 # A leading zero in a config number is decimal, not octal ("value too great for base").
 AUTO=1 t "10o WEEK_RELEASE_1=08 / WEEK_MAX_1=09: read as 8 and 9" 'WOULD SWITCH → 2 .*\[7-day: 1 at 92%' \
   1 "1:null:-:92:ok:2000 2:null:-:10:ok" 'WEEK_MAX_1=09 WEEK_RELEASE_1=08' "" ' 1: 5h none 7d 92% \(lim 9\)'
@@ -419,6 +435,21 @@ if printf '%s\n' "$hbw" | grep -qE '"active": "acc3acc0", "holding": false, "tar
   pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "heartbeat never lists the active account" "$hbw"
 else
   fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "heartbeat never lists the active account" "${hbw:-<none>}"
+fi
+
+# A repair switch that cswap could not attribute may restore an older token;
+# its warning is an earlier line of the switch output, not the last one.
+rs=$(bash -c "$(sed -n '/^RISKY_SWITCH=/p;/^risky_switch()/p' "$ROT")"'
+  r=""
+  risky_switch "$(printf "Backed up nothing\nThe live credential was previously identified as another account'"'"'s; it was kept in a safety copy.\nSwitched from account 1 to 2")" && r+=K
+  risky_switch "$(printf "The live credential does not match a managed account; it was kept in a safety copy.\nSwitched from account 1 to 2")" && r+=A
+  risky_switch "$(printf "Credential ownership mismatch detected. The live credential was preserved.\nSwitched from account 1 to 2")" && r+=M
+  risky_switch "$(printf "Wrote target credentials\nSwitched from account 1 to 2")" && r+=N
+  echo "[$r]"')
+if [ "$rs" = "[KA]" ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "repair: risky cswap switch output detected" "$rs"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s want [KA], got: %s\n' "repair: risky cswap switch output detected" "${rs:-<none>}"
 fi
 
 if [ -e "$T/switched" ]; then

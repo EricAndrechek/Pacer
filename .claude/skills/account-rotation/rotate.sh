@@ -305,8 +305,9 @@ idle_key() {  # id room
 # MIN_SWITCH_GAP, unless its 5h window has reset since (fresh room is a reason
 # to go back; anything else is churn).
 left_slot=""; left_at=0; left_reset=-; left_u5=-
-if [ -f "$LASTFILE" ]; then read -r left_at left_slot left_reset left_u5 _ <"$LASTFILE" 2>/dev/null || true; fi
+if [ -f "$LASTFILE" ]; then read -r left_at left_slot left_reset left_u5 left_to _ <"$LASTFILE" 2>/dev/null || true; fi
 [[ $left_at =~ ^[0-9]+$ ]] || { left_at=0; left_slot=""; }
+[[ ${left_to:-} =~ ^[0-9]+$ ]] || left_to=""
 [[ $left_reset =~ ^[0-9]+$ ]] || left_reset=-
 [[ $left_u5 =~ ^[0-9]+$ ]] || left_u5=-
 just_left() {  # slot
@@ -321,7 +322,7 @@ just_left() {  # slot
 # Record leaving slot $1 for $2, in memory and on disk.
 note_left() {
   local fid=${ID[$1]:-} t; t=$(date +%s)
-  left_slot=$1; left_at=$t; left_reset=-; left_u5=-
+  left_slot=$1; left_at=$t; left_reset=-; left_u5=-; left_to=$2
   if [ -n "$fid" ]; then
     [ "$(left5 "$fid")" != - ] && [ -n "${RESET_AT[$fid]:-}" ] && left_reset=${RESET_AT[$fid]}
     left_u5=$(eff5 "$fid")
@@ -363,7 +364,14 @@ gap_warn_due() {
   [ $(( $1 - missing_since )) -ge "$GAP_WARN_SECS" ] && [ $(( $1 - gap_said )) -ge 600 ] || return 1
   gap_said=$1
 }
-last_status=0; hold_since=0; hold_said=0; hold_burn=0; rsv_err=0
+last_status=0; hold_since=0; hold_said=0; hold_burn=0; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
+declare -A REPAIR_STOPPED=()
+# cswap's own word for a live credential that is not the marked account's.
+foreign_credential() { cswap status 2>/dev/null | grep -q 'live credential belongs to another account'; }
+# cswap's words for a switch that could not tell whose the live credential was
+# (switcher.py: "known-foreign" and "alien"); see REPAIR below.
+RISKY_SWITCH='previously identified as another account|does not match a managed account'
+risky_switch() { printf '%s\n' "$1" | grep -qE "$RISKY_SWITCH"; }
 # Accounts with no 5h limit at all (see below), from the last fresh cswap read.
 cswap_fresh=0
 declare -A NO5=() NO5_SINCE=() NO5_SEEN=() PREV_STAT=() LEXP_SAID=() BAD_SINCE=() BAD_SAID=() STALE_SAID=()
@@ -476,6 +484,54 @@ while :; do
   act=$(active_slot)
   [ -n "$act" ] || act=$CACT
   [ -n "$act" ] && [ -n "${ID[$act]:-}" ] || { say "WARN active account unreadable; holding"; [ "$DRY" = 1 ] && exit 1; sleep 60; continue; }
+  # cswap names the active account from ~/.claude.json, and a process holding a
+  # stale copy of that file can write it back: a Claude desktop-app session
+  # did, each time one started (2026-12-03 23:48Z, 12-04 11:21Z, 11:32Z). The
+  # live credential, which is what bills, never moved, and cswap says so. That
+  # is no switch to adopt: repair it with a switch back to the account this
+  # controller was on, at most every 5 min, and decide on that account
+  # meanwhile. Not knowing which account that was, hold.
+  #
+  # The switch is cswap's own remedy for this state (its #489): when it can
+  # tell the live credential is the known account's, it never writes it into
+  # the marked account's backup, and if the live token is newer (Claude Code
+  # rotated it meanwhile) it advances the known account's backup to it before
+  # restoring. When it cannot tell ("previously identified as another
+  # account", "does not match a managed account") it keeps the live token only
+  # in a safety copy and restores the known account's backup, which may be the
+  # consumed predecessor: the next refresh can then fail. So after such a
+  # switch, stop repairing that account, say so as an ERROR, and check its
+  # login on the next read.
+  foreign_now=0
+  if [ -n "$repair_check" ]; then
+    rst=${STAT[${ID[$repair_check]:-}]:-?}
+    if [ "$rst" = ok ]; then say "REPAIR check: slot $repair_check's login still reads ok"
+    else say "ERROR REPAIR check: slot $repair_check's login reads $rst after a switch that may have restored an older token; cswap kept the newer one in a safety copy"; fi
+    repair_check=""
+  fi
+  if foreign_credential; then
+    foreign_now=1; known=${last_set:-$left_to}
+    if [ -n "$known" ] && [ "$known" != "$act" ] && [ -n "${ID[$known]:-}" ]; then
+      if [ "$DRY" = 1 ]; then
+        say "WOULD REPAIR → $known: the marker says $act, but the live credential is not its"
+      elif [ -z "${REPAIR_STOPPED[$known]:-}" ] && [ $(( now - repair_at )) -ge 300 ]; then
+        full=$(cswap switch "$known" 2>&1 | grep -v 'newer version' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g')
+        repair_at=$now
+        if risky_switch "$full"; then
+          REPAIR_STOPPED[$known]=1; repair_check=$known
+          say "ERROR REPAIR → $known: cswap could not tell whose the live credential was, so it may have restored an older token for slot $known (newer one in its safety copy); no more repairs for slot $known. cswap: $(printf '%s' "$full" | grep -m1 -E "$RISKY_SWITCH" | cut -c1-160)"
+        else
+          say "REPAIR → $known: the marker said $act, but the live credential is not its (a stale ~/.claude.json writer, such as a Claude desktop-app session) $(printf '%s\n' "$full" | tail -1)"
+        fi
+      fi
+      act=$known
+    else
+      # Unknown, or the marker already names the account this controller was
+      # on: then it is the credential that moved, to an account nothing names.
+      [ $(( now - foreign_said )) -ge 600 ] && { foreign_said=$now; say "WARN the live credential is not active account $act's and the account it belongs to is unknown; holding (cswap switch <slot> repairs it)"; }
+      [ "$DRY" = 1 ] && exit 1; sleep 60; continue
+    fi
+  fi
   actid=${ID[$act]}
   # An account with a 7d reading and no 5h one, from cswap or a Pacer reading
   # under an hour old, has no 5h limit: Anthropic dropped the 5h window for
@@ -787,7 +843,10 @@ while :; do
       STALE_SAID[$s]=1
     done
   fi
-  hb_act=$(active_slot); write_heartbeat "${ID[${hb_act:-$act}]:-$actid}"
+  # The marker can be wrong (see REPAIR above): then the account this loop
+  # decided on is the active one.
+  if [ "$foreign_now" = 1 ]; then hb_act=${last_set:-$act}; else hb_act=$(active_slot); fi
+  write_heartbeat "${ID[${hb_act:-$act}]:-$actid}"
   [ "$DRY" = 1 ] && exit 0
   sleep 60
 done
