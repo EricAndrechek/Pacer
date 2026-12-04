@@ -32,6 +32,12 @@ LOG_ERR        := $(LOG_DIR)/Pacer.err.log
 STORE_DIR      := $(HOME)/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer
 LEGACY_STORE   := $(HOME)/Library/Group Containers/group.com.ericandrechek.pacer
 
+# Heavy local targets run at background QoS (`taskpolicy -b`) and, while the
+# Mac is busy, with half the cores (#532). PACER_FOREGROUND=1 opts out; CI is
+# untouched; install is the owner's own build and never uses these.
+# See bin/build-env.sh.
+BG := $(shell bin/build-env.sh prefix)
+
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
 .PHONY: help build vendor fetch-weights prune verify test app install uninstall reinstall \
@@ -69,7 +75,8 @@ verify: vendor  ## Verification build (no signing, no install) — fastest sanit
 	@xcodegen generate
 	@# pipefail: the grep below always succeeds, so without it a failed build
 	@# exited 0 and `make verify` passed code that does not compile.
-	@set -o pipefail; xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
 		-derivedDataPath "$(REPO_ROOT)/Build" \
 		CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
@@ -114,7 +121,7 @@ test:  ## Run the PacerCore unit + ground-truth tests.
 	@# domain is removed), so they are swept here, whatever the result (#336).
 	@# The full output goes to a log, and a failing run names its failing tests:
 	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
-	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; cd PacerCore && PACER_ISOLATED_DEFAULTS=1 swift test >"$$log" 2>&1; \
+	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(BG) swift test $$(../bin/build-env.sh swift-jobs) >"$$log" 2>&1; \
 		status=$$?; tail -3 "$$log"; \
 		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
 			grep -E "✘ Test .*(recorded an issue|failed after)|error: -\[|Test Case .* failed" "$$log" | head -40; fi; \
@@ -125,17 +132,17 @@ lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash
 	@bin/lint-hang-patterns.sh
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
-	@bin/dev-ingest-parity.sh --fixtures
+	@$(BG) bin/dev-ingest-parity.sh --fixtures
 
 ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \
 		PACER_INGEST_CONFIG="$(or $(CONFIG),release)" \
-		bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
+		$(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
 
 upgrade-matrix: vendor  ## Skipped releases: open each of the last LAST=5 releases' stores (or TAGS="v0.8.0 …") with this tree in one step; rows, totals, verify-data, archive and a quiet second launch must hold. CLAUDE=<frozen claude dir> required; STORE=<a real store copy> optional; stores cached in CACHE= (outside the repo). No app launch. See bin/upgrade-matrix.sh.
 	@PACER_MATRIX_CLAUDE_DIR="$(CLAUDE)" PACER_MATRIX_TAGS="$(TAGS)" PACER_MATRIX_LAST="$(LAST)" \
 		PACER_MATRIX_CACHE="$(CACHE)" PACER_MATRIX_OUT="$(OUT)" PACER_MATRIX_STORE="$(STORE)" \
-		bin/upgrade-matrix.sh
+		$(BG) bin/upgrade-matrix.sh
 
 verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — only run it with the machine owner's explicit go-ahead, for that run. See AGENTS.md "Never take over the machine".
 	@bin/verify-menubar-tooltip.sh
@@ -148,7 +155,8 @@ screenshots: verify  ## README screenshots: real window, synthetic data. CI → 
 
 app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
 	@xcodegen generate
-	@set -o pipefail; xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
 		-derivedDataPath "$(REPO_ROOT)/Build" \
 		-allowProvisioningUpdates \
