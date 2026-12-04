@@ -129,8 +129,16 @@ struct LogAsyncTests {
         let stream = try #require(fopen("/dev/null", "w"))
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("pacer-no-such-dir-\(UUID().uuidString)/x.log").path
-        // freopen closes the stream whether or not the open succeeds.
+        let fd = fileno(stream)
         #expect(!Log.redirect(stream, appendingTo: path))
+        // A failed redirect leaves the stream's fd open and where it was: the
+        // next open() must not be handed that number.
+        #expect(fileno(stream) == fd)
+        #expect(fcntl(fd, F_GETFD) != -1)
+        let probe = open("/dev/null", O_RDONLY)
+        defer { close(probe) }
+        #expect(probe != fd)
+        fclose(stream)
     }
 
     @Test("flush waits for lines already queued")

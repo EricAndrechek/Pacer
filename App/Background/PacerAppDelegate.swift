@@ -418,7 +418,9 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Append future stderr writes (including PacerCore.Log output) to
     /// `~/Library/Logs/Pacer/Pacer.err.log`. Best-effort: if directory
-    /// creation or freopen fails, stderr stays where it was (typically
+    /// creation or opening the file fails, stderr stays exactly where it was
+    /// (the file is opened first and only then dup2'd onto fd 2, so a failure
+    /// never closes fd 2) (typically
     /// /dev/null when launched by Finder/launchd, or the controlling
     /// terminal when launched from `open -a` in a shell). We don't
     /// surface failures because logging is supportive infrastructure
@@ -441,8 +443,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         let logURL = logsDir.appendingPathComponent("Pacer.err.log")
         rotateIfLarge(at: logURL, threshold: 5 * 1024 * 1024)
-        // freopen("...", "a", stderr) replaces the underlying fd of
-        // stderr without changing FILE* identity, so `Log` (write(2) on
+        // Opening the file and dup2'ing it onto stderr's fd replaces the
+        // underlying fd without changing FILE* identity, so `Log` (write(2) on
         // fd 2) and anything that prints to `stderr` through stdio (system
         // frameworks: Core Data's checkpoint lines) both end up in the
         // file. Line-buffered, so the stdio lines land when they happen

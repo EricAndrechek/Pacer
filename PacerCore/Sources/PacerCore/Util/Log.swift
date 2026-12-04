@@ -152,7 +152,15 @@ public enum Log {
     /// right after a checkpoint that wrote up to 4 MB on the same thread.
     @discardableResult
     public static func redirect(_ stream: UnsafeMutablePointer<FILE>, appendingTo path: String) -> Bool {
-        guard path.withCString({ freopen($0, "a", stream) }) != nil else { return false }
+        // Open first, then dup2 onto the stream's fd. `freopen` closes the
+        // stream's fd before it opens, so a failed open left fd 2 free and the
+        // next `open()` in the process (Sentry's files) got it: every later
+        // `Log.write` landed in that file. A failed open here changes nothing.
+        let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        guard fd >= 0 else { return false }
+        defer { if fd != fileno(stream) { close(fd) } }
+        fflush(stream)
+        guard dup2(fd, fileno(stream)) >= 0 else { return false }
         setvbuf(stream, nil, _IOLBF, 0)
         return true
     }
