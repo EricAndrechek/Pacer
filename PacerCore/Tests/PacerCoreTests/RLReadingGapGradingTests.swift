@@ -235,6 +235,110 @@ struct RLReadingGapGradingTests {
         #expect(try Self.ungradedRows(container, cycles).isEmpty)
     }
 
+    // MARK: A window the account no longer has
+
+    /// A five-hour cycle `index` windows after `start`, read every 5 minutes
+    /// and climbing 2 points an hour, with no reading inside `gap` (hours
+    /// into the cycle) and none after `stop`.
+    static func fiveHour(_ index: Int, gap: ClosedRange<Double>? = nil, stop: Double = 5) -> BurnTrajectory.Cycle {
+        let s = start.addingTimeInterval(Double(index) * 5 * 3600)
+        var samples: [BurnTrajectory.Sample] = []
+        for k in 0...60 {
+            let h = Double(k) / 12
+            if let gap, gap.contains(h), h != gap.lowerBound, h != gap.upperBound { continue }
+            if h > stop { break }
+            samples.append(.init(at: s.addingTimeInterval(h * 3600), usedPercentage: (h * 2).rounded()))
+        }
+        return .init(samples: samples, cycleStart: s, resetsAt: s.addingTimeInterval(5 * 3600))
+    }
+
+    /// An account whose five-hour window went away (#366) after two
+    /// completed cycles, the second unread from 0.5 h to 2 h (cut 0.25 is
+    /// 1.25 h), and whose polls since carry only the weekly window. Rows
+    /// graded before the rule sit at cuts 0.25 and 0.55 of both.
+    static func seededWithoutFiveHour() throws -> (ModelContainer, [BurnTrajectory.Cycle]) {
+        let container = try PacerStore.makeInMemoryContainer()
+        let ctx = ModelContext(container)
+        ctx.insert(Account(id: account, organizationId: account, displayName: "A", isActive: true,
+                           firstSeenAt: start.addingTimeInterval(-86400), lastSeenAt: now))
+        let five = [fiveHour(0), fiveHour(1, gap: 0.5...2), fiveHour(2, stop: 1)]
+        for c in five {
+            for s in c.samples {
+                ctx.insert(RateLimitSample(sampledAt: s.at, window: "five_hour", usedPercentage: s.usedPercentage,
+                                           resetsAt: c.resetsAt, source: "oauth", accountId: account))
+            }
+        }
+        for s in cycle(0, stop: 48).samples {
+            ctx.insert(RateLimitSample(sampledAt: s.at, window: "seven_day", usedPercentage: s.usedPercentage,
+                                       resetsAt: start.addingTimeInterval(week), source: "oauth", accountId: account))
+        }
+        let surface = EngineScope.account(account).qualify(EngineSelfEval.rlSurface("five_hour"))
+        for c in five.prefix(2) {
+            for method in ["linear-recent", "arena-model"] {
+                for cf in [0.25, 0.55] {
+                    ctx.insert(EngineEvalOutcome(surface: surface, method: method, bucket: EngineSelfEval.rlBucket(cf),
+                                                 periodKey: EngineSelfEval.periodKeyRL(c.resetsAt), predicted: 40,
+                                                 truth: c.final, recordedAt: start, inputs: "m0", reading: 1))
+                }
+            }
+        }
+        try ctx.save()
+        return (container, Array(five.prefix(2)))
+    }
+
+    /// Nothing fits, grades or ranks a window the account no longer has, but
+    /// its record is what it ranks on if it comes back: the pass takes its
+    /// rows at cuts nobody read out all the same, and grades nothing there.
+    @Test func aWindowTheAccountNoLongerHasLosesItsUngradedRowsToo() async throws {
+        let (container, five) = try Self.seededWithoutFiveHour()
+        let engine = UsageIntelligenceEngine(modelContainer: container)
+        await engine.adopt(scope: .account(Self.account))
+        _ = await engine.backfillRateLimitRecordIfNeeded(now: Self.start.addingTimeInterval(48 * 3600),
+                                                         calendar: Self.utc, pause: .zero)
+        await engine.settleRecordCleanup()
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<EngineEvalOutcome>())
+            .filter { $0.surface.hasPrefix(EngineSelfEval.rlSurface("five_hour")) }
+        func has(_ c: BurnTrajectory.Cycle, _ method: String, _ cf: Double) -> Bool {
+            rows.contains { $0.periodKey == EngineSelfEval.periodKeyRL(c.resetsAt) && $0.method == method
+                && $0.bucket == EngineSelfEval.rlBucket(cf) }
+        }
+        for method in ["linear-recent", "arena-model"] {
+            #expect(has(five[0], method, 0.25) && has(five[0], method, 0.55))
+            #expect(!has(five[1], method, 0.25))                  // inside the gap
+            #expect(has(five[1], method, 0.55))                   // read again by then
+        }
+        // Not graded: the window is not fitted, so its rows stay as they were.
+        #expect(rows.count == 6)
+        #expect(rows.allSatisfy { $0.inputs == "m0" })
+    }
+
+    /// The windows a build leaves out, with their series: the fixed one the
+    /// latest poll no longer carries and a scoped limit it no longer names.
+    @Test func windowsGoneAreTheSeriesTheFitLeavesOut() {
+        let t = Self.start
+        let rate: [EngineFeatures.RateRow] = [
+            .init(window: "five_hour", at: t, usedPercentage: 3, resetsAt: t.addingTimeInterval(3600)),
+            .init(window: "five_hour", at: t.addingTimeInterval(60), usedPercentage: 4, resetsAt: nil),
+            .init(window: "seven_day", at: t.addingTimeInterval(7200), usedPercentage: 9, resetsAt: t.addingTimeInterval(Self.week)),
+        ]
+        func scoped(_ identity: String, _ at: TimeInterval, latest: Bool) -> EngineFeatures.ScopedRow {
+            .init(identity: identity, group: "weekly", label: identity, modelId: "m", modelDisplayName: nil, surface: nil,
+                  at: t.addingTimeInterval(at), usedPercentage: 5, resetsAt: t.addingTimeInterval(Self.week),
+                  inLatestBatch: latest, isActive: false)
+        }
+        let rows = [scoped("weekly|gone|", 0, latest: false), scoped("weekly|live|", 7200, latest: true)]
+        let present = EngineFeatures.presentFixedWindows(rate) + EngineFeatures.scopedWindows(rows)
+        #expect(present.map(\.key) == ["seven_day", "weekly|live|"])
+        let gone = EngineFeatures.windowsGone(rate: rate, scoped: rows, present: present)
+        #expect(gone.map { $0.window.key } == ["five_hour", "weekly|gone|"])
+        #expect(gone.map { $0.samples.count } == [1, 1])        // a reading with no reset has no cycle
+        #expect(gone.last?.window.duration == Self.week)
+        #expect(EngineFeatures.windowsGone(rate: rate, scoped: rows,
+                                           present: WindowSpec.fixedWindows + EngineFeatures.scopedSpecs(
+                                            rows, identities: ["weekly|gone|", "weekly|live|"])).isEmpty)
+    }
+
     /// A pass cut short (a quit, a crash, a relaunch) leaves its marker
     /// unsaved, the way an earlier build's marker is: the next launch runs it
     /// again and takes out what the first one did not get to.
