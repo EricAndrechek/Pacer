@@ -44,7 +44,10 @@ through the harness's ports (`baselines.py`):
   and Chronos-Bolt, TimesFM 2.5, Moirai 2, TiRex, Toto) on issue #271's
   cumulative-burn formulation, one uv project per family. The Moirai and Toto
   environments pin old PyTorch / Lightning releases with published
-  vulnerabilities, so their `pyproject.toml` and `uv.lock` are kept as
+  vulnerabilities, and the root, Chronos, TimesFM and TiRex environments carry a
+  `filelock` with 25 advisories (2026-12-04), so all six environments'
+  (`foundation/`, `chronos/`, `timesfm/`, `tirex/`, `moirai/`, `toto/`)
+  `pyproject.toml` and `uv.lock` are kept as
   `*.frozen`: an exact record of what was run, which GitHub's dependency graph
   (and Dependabot) does not treat as a live dependency. To re-run one, copy the
   directory somewhere private, drop the `.frozen` suffixes and `uv sync`;
