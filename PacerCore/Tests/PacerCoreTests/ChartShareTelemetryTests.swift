@@ -68,7 +68,9 @@ struct ChartShareTelemetryTests {
 }
 
 @MainActor
-@Suite("Share destination reporter lifetime")
+// Serialized: both tests read the process-wide in-flight set, so running them
+// in parallel lets one test's reporter skew the other's count.
+@Suite("Share destination reporter lifetime", .serialized)
 struct ShareDestinationReporterTests {
 
     final class Captured { var events: [AnalyticsEvent] = [] }
@@ -97,7 +99,12 @@ struct ShareDestinationReporterTests {
         let before = ShareDestinationReporter.inFlightCount
         let got = Captured()
         _ = ShareDestinationReporter.begin(chart: .sevenDay, timeout: .milliseconds(20)) { got.events.append($0) }
-        try await Task.sleep(for: .milliseconds(300))
+        // Wait for the timeout to fire, up to a generous deadline: a loaded CI
+        // runner can hold the main actor far longer than the 20 ms timeout.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while got.events.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         #expect(got.events.count == 1)
         #expect(ShareDestinationReporter.inFlightCount == before)
     }
