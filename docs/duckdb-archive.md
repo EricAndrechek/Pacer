@@ -733,6 +733,14 @@ restored from an older backup gets back the turns archived after it.
   filed under another date than the archive's, after a rebuild in another
   time zone) is remembered with the archive's count then
   (`archive_restore_checked`), so it isn't read again while that count holds.
+  The store's count is the rollup's, so a date flagged and then found whole
+  by key has rollups behind its samples. A quit part-way through a restore
+  leaves exactly that: turns committed by batch saves, their rollups not yet
+  built, and the clean quit writes the dedup index, so the next launch gets
+  no integrity check for free. So a turn the restore finds already stored
+  still marks its day, hour, project and session buckets for the cycle's
+  rebuild, and the record is written by that cycle after its rollups, never
+  ahead of them: a quit in between leaves the date to be checked again.
 - **The restore, for short dates only, after the transcripts.** The cycle
   reads its transcripts first (all of them on a first launch), then offers
   each short date's archived turns to the persister

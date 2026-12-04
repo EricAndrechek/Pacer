@@ -553,6 +553,177 @@ struct ArchiveRestoreTests {
         #expect(daily.reduce(0) { $0 + $1.outputTokens } == 30)
     }
 
+    /// The same quit on a store FILE, which the in-memory test above can't
+    /// see. The turns the pass saved in batches have no rollups (those come
+    /// later in the cycle), and the clean quit writes the dedup index, so the
+    /// next launch loads it and gets no free integrity check; with the daily
+    /// check not due, nothing else marks those buckets. Its restore finds the
+    /// turns stored by key, and has to mark their buckets for a rebuild
+    /// anyway: a day short in the rollups and whole by key has stale
+    /// rollups. Before that fix the 10th ended this with no rollup rows at
+    /// all, and was recorded as checked, so no later launch looked again.
+    @MainActor
+    @Test func aQuitMidRestoreOnAStoreFileLeavesNoDayWithoutRollups() async throws {
+        let dir = URL(fileURLWithPath: TestSandbox.path)
+            .appendingPathComponent("pacer-restore-disk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let container = try PacerStore.makeModelContainer(at: dir.appendingPathComponent("pacer.sqlite"))
+        let (resolver, root) = try Self.isolatedResolver()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func coordinator(_ archive: StubArchive?, saveBatchSize: Int = 1_000) -> ScanCoordinator {
+            ScanCoordinator(
+                container: container,
+                configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false,
+                                     saveBatchSize: saveBatchSize,
+                                     bulkImporter: StubTranscripts([]), archiveRestore: archive),
+                resolver: resolver)
+        }
+        let turns = [
+            Self.archived("a", day: 10, Self.b(1, 10, 0, 0, 0), cost: 0.1),
+            Self.archived("b", day: 10, minute: 5, hour: 11, Self.b(2, 20, 0, 0, 0), cost: 0.2,
+                          session: "s2", cwd: "/tmp/globex"),
+            Self.archived("c", day: 11, Self.b(3, 30, 0, 0, 0), cost: 0.3),
+        ]
+
+        // Launch 0: an ordinary first launch; the daily integrity check just ran.
+        let seed = ModelContext(container)
+        seed.insert(ClaudeCodeMeta(key: ClaudeCodeMetaKey.lastIntegrityWalkAt,
+                                   value: String(Date().timeIntervalSince1970)))
+        try seed.save()
+        let zero = coordinator(nil)
+        try await zero.runOnce()
+        await zero.stop()
+
+        // Launch 1: every insert saved as it lands, and a quit after the 10th.
+        let quitting = StubArchive(turns)
+        let one = coordinator(quitting, saveBatchSize: 1)
+        quitting.afterDay = { _ in one.raiseStopFlag() }
+        await #expect(throws: ScanCoordinator.ScanStopped.self) { try await one.runOnce() }
+        await one.stop()
+        #expect(quitting.daysRead == ["2026-05-10"])
+        #expect(try Self.samples(container).map(\.dedupKey) == ["a", "b"])
+        #expect(try ModelContext(container).fetch(FetchDescriptor<HourlyAggregate>()).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(DedupIndex.fileName).path))
+
+        // Launch 2: two cycles.
+        let next = StubArchive(turns)
+        let two = coordinator(next)
+        let report = try await two.runOnce()
+        try await two.runOnce()
+        await two.stop()
+        #expect(next.daysRead == ["2026-05-10", "2026-05-11"])
+        #expect(report.persisterStats.inserted == 1)
+
+        let context = ModelContext(container)
+        let daily = try context.fetch(FetchDescriptor<DailyAggregate>())
+        #expect(daily.first { $0.date == "2026-05-10" }?.outputTokens == 30)
+        #expect(daily.first { $0.date == "2026-05-11" }?.outputTokens == 30)
+        let hourly = try context.fetch(FetchDescriptor<HourlyAggregate>())
+        #expect(hourly.filter { $0.date == "2026-05-10" }.map(\.sampleCount).sorted() == [1, 1])
+        #expect(hourly.reduce(0) { $0 + $1.sampleCount } == 3)
+        let projects = try context.fetch(FetchDescriptor<ProjectDailyAggregate>())
+        #expect(projects.first { $0.projectPath == "/tmp/globex" && $0.date == "2026-05-10" }?
+            .outputTokens == 20)
+        #expect(projects.filter { $0.date == "2026-05-10" }.reduce(0) { $0 + $1.outputTokens } == 30)
+        let sessions = try context.fetch(FetchDescriptor<SessionInfo>())
+        #expect(sessions.first { $0.sessionId == "s2" }?.cumulativeOutputTokens == 20)
+        #expect(sessions.first { $0.sessionId == "s1" }?.cumulativeOutputTokens == 40)
+
+        // Launch 3: every day whole, nothing read.
+        let third = StubArchive(turns)
+        let three = coordinator(third)
+        try await three.runOnce()
+        await three.stop()
+        #expect(third.turnsCalls == 0)
+    }
+
+    /// A quit after the restore and before the rollups (the cycle's longest
+    /// stretch on a real store): the record of days found whole is written
+    /// with the rollups, never ahead of them, so the next launch reads the
+    /// days again and builds them.
+    @ScanActor
+    @Test func aQuitBeforeTheRollupsLeavesTheDaysToCheckAgain() async throws {
+        let dir = URL(fileURLWithPath: TestSandbox.path)
+            .appendingPathComponent("pacer-restore-disk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let container = try PacerStore.makeModelContainer(at: dir.appendingPathComponent("pacer.sqlite"))
+        let (resolver, root) = try Self.isolatedResolver()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func coordinator(_ archive: StubArchive?, saveBatchSize: Int = 1_000) -> ScanCoordinator {
+            ScanCoordinator(
+                container: container,
+                configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false,
+                                     saveBatchSize: saveBatchSize,
+                                     bulkImporter: StubTranscripts([]), archiveRestore: archive),
+                resolver: resolver)
+        }
+        let turns = [
+            Self.archived("a", day: 10, Self.b(1, 10, 0, 0, 0), cost: 0.1),
+            Self.archived("b", day: 11, Self.b(2, 20, 0, 0, 0), cost: 0.2),
+        ]
+        let seed = ModelContext(container)
+        seed.insert(ClaudeCodeMeta(key: ClaudeCodeMetaKey.lastIntegrityWalkAt,
+                                   value: String(Date().timeIntervalSince1970)))
+        try seed.save()
+        let zero = coordinator(nil)
+        try await zero.runOnce()
+        await zero.stop()
+
+        let first = StubArchive(turns)
+        let one = coordinator(first, saveBatchSize: 1)
+        one.beforeRecomputeHook = { throw ScanCoordinator.ScanStopped() }
+        await #expect(throws: ScanCoordinator.ScanStopped.self) { try await one.runOnce() }
+        await one.stop()
+        #expect(try Self.samples(container).count == 2)
+        let recorded = try ModelContext(container).fetch(FetchDescriptor<ClaudeCodeMeta>())
+            .first { $0.key == ClaudeCodeMetaKey.archiveRestoreChecked }?.value ?? ""
+        #expect(recorded.isEmpty)
+
+        let again = StubArchive(turns)
+        let two = coordinator(again)
+        try await two.runOnce()
+        await two.stop()
+        #expect(again.daysRead == ["2026-05-10", "2026-05-11"])
+        let daily = try ModelContext(container).fetch(FetchDescriptor<DailyAggregate>())
+        #expect(daily.reduce(0) { $0 + $1.outputTokens } == 30)
+        let hourly = try ModelContext(container).fetch(FetchDescriptor<HourlyAggregate>())
+        #expect(hourly.reduce(0) { $0 + $1.sampleCount } == 2)
+    }
+
+    /// A cycle that throws after the check handed the persister the
+    /// archive's recorded accounts, and before the restore (here, in its
+    /// transcript read), lets go of them all the same. Left on the
+    /// long-lived persister, they attributed every later re-read by them.
+    @ScanActor
+    @Test func aCycleThatThrowsBeforeTheRestoreLetsGoOfTheRecordedAccounts() async throws {
+        let container = try PacerStore.makeInMemoryContainer()
+        let (resolver, root) = try Self.isolatedResolver()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = StubArchive([
+            Self.archived("K", day: 10, Self.b(1, 10, 0, 0, 0), cost: 0.1, account: "acct-a"),
+            Self.archived("L", day: 11, Self.b(1, 20, 0, 0, 0), cost: 0.2, account: "acct-b"),
+        ])
+        let coordinator = ScanCoordinator(
+            container: container,
+            configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false,
+                                 bulkImporter: StubTranscripts([]), archiveRestore: archive),
+            resolver: resolver)
+        struct ReadFailed: Error {}
+        final class Seen { var held = -1 }
+        let seen = Seen()
+        coordinator.afterTranscriptReadHook = {
+            seen.held = coordinator.persisterForTesting?.archivedAccountCount ?? -1
+            throw ReadFailed()
+        }
+        await #expect(throws: ReadFailed.self) { try await coordinator.runOnce() }
+        #expect(archive.accountsCalls == 1)
+        #expect(seen.held == 2, "a first launch re-reads history, so the accounts were handed over")
+        #expect(archive.turnsCalls == 0)
+        #expect(coordinator.persisterForTesting?.archivedAccountCount == 0)
+    }
+
     /// Rule 2 holds on this path too.
     @MainActor
     @Test func aSyntheticTurnIsNeverRestored() async throws {

@@ -443,6 +443,9 @@ public final class SamplePersister {
         case reprice
         /// Totals that disagree with its samples, found by the daily read (#405).
         case stale
+        /// A turn the archive restore found already stored, on a day the
+        /// launch check flagged as short in the rollups (#526).
+        case restore
     }
 
     public private(set) var stats: Stats
@@ -903,6 +906,9 @@ public final class SamplePersister {
         keylessOffered = [:]
     }
 
+    /// The recorded accounts it holds, for tests that check a cycle let go.
+    var archivedAccountCount: Int { archivedAccounts.count }
+
     /// A keyless turn as the archive identifies it: model, instant to the
     /// microsecond (what `sampled_at` keeps), tokens.
     private struct KeylessIdentity: Hashable {
@@ -948,7 +954,10 @@ public final class SamplePersister {
             let k = DedupIndex.Key(key)
             hashed = k
             if let bestSoFar = bestOutputByKey[k] {
-                guard turn.breakdown.outputTokens > bestSoFar else { return .alreadyStored }
+                guard turn.breakdown.outputTokens > bestSoFar else {
+                    markForRebuild(alreadyStored: turn, projectPath: projectPath)
+                    return .alreadyStored
+                }
                 pendingUpgrades[key] = entry
                 if turn.detailRecorded {
                     upgradesKeepingStoredDetail.remove(key)
@@ -965,6 +974,7 @@ public final class SamplePersister {
                 micros: Self.micros(turn.sampledAt), model: turn.model, breakdown: turn.breakdown)
             keylessOffered[identity, default: 0] += 1
             if try storedTwins(of: identity, near: turn.sampledAt) >= keylessOffered[identity, default: 0] {
+                markForRebuild(alreadyStored: turn, projectPath: projectPath)
                 return .alreadyStored
             }
         }
@@ -976,6 +986,46 @@ public final class SamplePersister {
             ?? attributedAccount(for: entry, at: turn.sampledAt, hashedKey: hashed)
         try track(inserted: sample)
         return .inserted
+    }
+
+    /// A turn the store already holds, on a day the launch check flagged:
+    /// its buckets are rebuilt from the samples all the same.
+    ///
+    /// The check counts the store's side from the hourly rollup, so a day it
+    /// flags that turns out whole by key has rollups behind its samples by
+    /// definition. The real case: a quit part-way through a restore, after
+    /// batch saves committed the day's turns and before the cycle built
+    /// their rollups. A clean quit then writes the dedup index, so the next
+    /// launch loads it and gets no free integrity check, and the daily one
+    /// can be most of a day off. Left unmarked, that launch recorded the
+    /// day as checked with no rollups at all, History lacked it until the
+    /// daily read, and `ArchiveSync`'s hourly check, seeing more archived
+    /// turns than rollup rows, asked for a full reconcile every half hour.
+    ///
+    /// Marked as a recovery drain marks (`addDirty*`): polluted, so each
+    /// bucket is rebuilt from its samples rather than added to. Four set
+    /// inserts per turn; the rebuild is only the flagged days' buckets. They
+    /// are the archived turn's, which are the stored row's whenever a restore
+    /// inserted it (the archived date, hour and project). A transcript copy
+    /// filed under another date (a rebuild in another time zone) is the one
+    /// way they differ, and rebuilding a bucket from its samples is right
+    /// whatever it holds.
+    private func markForRebuild(alreadyStored turn: RestoredTurn, projectPath: String?) {
+        let pair = DateModelPair(date: turn.date, model: turn.model)
+        dirtyPairs.insert(pair)
+        pollutedDailyPairs.insert(pair)
+        let hour = turn.localHour >= 0 ? turn.localHour : Self.localHour(of: turn.sampledAt)
+        let hourBucket = DateHourModelTriple(date: turn.date, hour: hour, model: turn.model)
+        dirtyHourBuckets.insert(hourBucket)
+        pollutedHourBuckets.insert(hourBucket)
+        let projectPair = ProjectDatePair(
+            projectPath: projectPath ?? ProjectDailyAggregate.unknownProjectPath, date: turn.date)
+        dirtyProjectDates.insert(projectPair)
+        pollutedProjectPairs.insert(projectPair)
+        if let sid = turn.sessionId, !sid.isEmpty {
+            dirtySessionIds.insert(sid)
+            polluteSession(sid, .restore)
+        }
     }
 
     /// Stored keyless rows with this identity. Looked up on the `sampledAt`
