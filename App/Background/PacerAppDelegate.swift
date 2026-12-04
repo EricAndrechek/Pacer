@@ -686,6 +686,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // instant, and that is the anchor `make record-relaunch` lines the
         // video up against.
         Log.write("Lifecycle", "terminating")
+        // An unsent feedback message is written before anything can hang.
+        FeedbackWindow.shared.flushDraft()
         // Before anything that can hang: from here on, an end that is not
         // clean (stuck shutdown killed by `make install` or logout) is still
         // a quit, never a crash to relaunch from (#412).

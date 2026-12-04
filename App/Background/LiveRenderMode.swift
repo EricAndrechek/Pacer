@@ -132,6 +132,7 @@ enum LiveRenderMode {
                 }
                 all.append(("failed", .dark, window(FeedbackView(kind: .problem, phase: failed, onClose: {}))))
                 all.append(("filled", .dark, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
+                all.append(("restored", .dark, window(FeedbackView(restoredSample: true, onClose: {}))))
                 all.append(("sent", .dark, window(FeedbackView(phase: .sent, onClose: {}))))
                 all.append(("idea-light", .light, window(FeedbackView(kind: .idea, onClose: {}))))
                 all.append(("filled-light", .light, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
