@@ -21,4 +21,18 @@ public enum TestSandbox {
 
     /// `NSTemporaryDirectory()`'s shape: a path with a trailing slash.
     public static let path: String = root.path + "/"
+
+    /// What removes a root at exit, on `url`: everything under it, read-only
+    /// and unreadable directories included, never through a symlink. For the
+    /// sandbox's own tests.
+    public static func removeTree(_ url: URL) {
+        pacer_test_sandbox_remove_tree(url.path)
+    }
+
+    /// The sweep each test process runs over the shared temp dir at start, on
+    /// `base`: every `pacer-tests-<pid>-…` directory whose creating process
+    /// has exited goes. For the sandbox's own tests.
+    public static func sweep(_ base: URL) {
+        pacer_test_sandbox_sweep(base.path)
+    }
 }
