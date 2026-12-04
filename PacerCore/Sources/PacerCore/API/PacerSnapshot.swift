@@ -137,6 +137,13 @@ public struct PacerSnapshotPayload: Codable, Sendable {
             /// two readings landed in the window, which is the honest answer
             /// on an account with one token polled every five minutes.
             public let recentBurnPercentPerHour: Double?
+            /// How long this window has been read without a gap (#427): the
+            /// span of `ReadingCoverage.continuousRun` behind the current
+            /// reading, capped by how far back the burn reads. Under
+            /// `ReadingCoverage.minRateSpan` there is no measured rate yet,
+            /// which is what tells an account just back from a gap from one
+            /// that is quiet. `nil` with no reading in reach.
+            public let readingCoverageSeconds: Int?
             /// The server's raw severity word for a scoped window (also an
             /// OPEN set; `nil` for the fixed blocks). Kept verbatim so a
             /// consumer can act on an urgency hint before the percentage is
@@ -186,6 +193,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                         limitEtaAt: Date? = nil, limitEtaInSeconds: Int? = nil,
                         burnPercentPerHour: Double? = nil,
                         recentBurnPercentPerHour: Double? = nil,
+                        readingCoverageSeconds: Int? = nil,
                         isActive: Bool? = nil, severity: String? = nil,
                         sampledAt: Date? = nil, sampleAgeSeconds: Int? = nil,
                         livePercentage: Double? = nil, liveAsOf: Date? = nil,
@@ -205,6 +213,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                 self.limitEtaInSeconds = limitEtaInSeconds
                 self.burnPercentPerHour = burnPercentPerHour
                 self.recentBurnPercentPerHour = recentBurnPercentPerHour
+                self.readingCoverageSeconds = readingCoverageSeconds
                 self.isActive = isActive
                 self.severity = severity
                 self.sampledAt = sampledAt
@@ -365,6 +374,7 @@ public extension PacerSnapshotPayload.Limits.Window {
             limitEtaAt: etaAt, limitEtaInSeconds: etaSeconds,
             burnPercentPerHour: burnPercentPerHour,
             recentBurnPercentPerHour: recentBurnPercentPerHour,
+            readingCoverageSeconds: readingCoverageSeconds,
             isActive: isActive, severity: severity,
             sampledAt: sampledAt,
             sampleAgeSeconds: sampledAt.map { PacerSnapshotPayload.seconds(from: $0, until: now) }
@@ -638,10 +648,10 @@ public enum PacerSnapshotBuilder {
                              label: WindowSpec.fixed(.fiveHour).displayName,
                              group: fiveHourGroup,
                              outlook: outlook?.fiveHour,
-                             recentBurn: recentBurn(context: context, account: limitAccount,
-                                                    window: fiveHourKey,
-                                                    duration: WindowSpec.fixed(.fiveHour).duration,
-                                                    now: now),
+                             burn: burn(context: context, account: limitAccount,
+                                        window: fiveHourKey,
+                                        duration: WindowSpec.fixed(.fiveHour).duration,
+                                        now: now),
                              live: live[fiveHourKey],
                              now: now),
             sevenDay: window(sevenDaySample,
@@ -649,10 +659,10 @@ public enum PacerSnapshotBuilder {
                              label: WindowSpec.fixed(.sevenDay).displayName,
                              group: sevenDayGroup,
                              outlook: outlook?.sevenDay,
-                             recentBurn: recentBurn(context: context, account: limitAccount,
-                                                    window: sevenDayKey,
-                                                    duration: WindowSpec.fixed(.sevenDay).duration,
-                                                    now: now),
+                             burn: burn(context: context, account: limitAccount,
+                                        window: sevenDayKey,
+                                        duration: WindowSpec.fixed(.sevenDay).duration,
+                                        now: now),
                              live: live[sevenDayKey],
                              now: now),
             scoped: scopedRows.map { row in
@@ -661,7 +671,7 @@ public enum PacerSnapshotBuilder {
                        sampledAt: row.sampledAt,
                        isActive: row.isActive, severity: row.severity,
                        outlook: scopedOutlooks[row.identity],
-                       recentBurn: RecentBurn.percentPerHour(
+                       burn: BurnReading(
                            readings: scopedBurns[row.identity] ?? [],
                            now: now,
                            duration: WindowSpec.scopedDuration(group: row.group)),
@@ -713,12 +723,25 @@ public enum PacerSnapshotBuilder {
     /// of each on an account polled every 25 s, short of even the half hour,
     /// while a weekly window's last tick is often hours back. Read through
     /// `RecentBurnHistory`, which keeps the older part between builds.
-    private static func recentBurn(context: ModelContext, account: String?, window: String,
-                                   duration: TimeInterval, now: Date) -> Double? {
-        RecentBurn.percentPerHour(
+    private static func burn(context: ModelContext, account: String?, window: String,
+                             duration: TimeInterval, now: Date) -> BurnReading {
+        BurnReading(
             readings: RecentBurnHistory.shared.fixed(context: context, account: account, window: window,
                                                      duration: duration, now: now),
             now: now, duration: duration)
+    }
+
+    /// A window's measured burn and how long it has been read without a gap
+    /// (#427), both from the one set of readings.
+    private struct BurnReading {
+        let recentBurn: Double?
+        let coverage: Int?
+
+        init(readings: [RecentBurn.Reading], now: Date, duration: TimeInterval) {
+            recentBurn = RecentBurn.percentPerHour(readings: readings, now: now, duration: duration)
+            coverage = RecentBurn.coverageSeconds(readings: readings, now: now, duration: duration)
+                .map { Int($0.rounded()) }
+        }
     }
 
     /// Every scoped window's readings for its burn, by identity, back to the
@@ -737,7 +760,7 @@ public enum PacerSnapshotBuilder {
         _ sample: RateLimitSample?,
         identity: String, label: String, group: String,
         outlook: EngineSnapshot.WindowOutlook?,
-        recentBurn: Double?,
+        burn: BurnReading,
         live: LiveMeterValue?,
         now: Date
     ) -> PacerSnapshotPayload.Limits.Window? {
@@ -745,7 +768,7 @@ public enum PacerSnapshotBuilder {
         return window(identity: identity, label: label, group: group,
                       usedPercent: sample.usedPercentage, resetsAt: sample.resetsAt,
                       sampledAt: sample.sampledAt,
-                      outlook: outlook, recentBurn: recentBurn, live: live, now: now)
+                      outlook: outlook, burn: burn, live: live, now: now)
     }
 
     /// Assemble one window's live usage plus the engine's projection — but only
@@ -758,7 +781,7 @@ public enum PacerSnapshotBuilder {
         sampledAt: Date? = nil,
         isActive: Bool? = nil, severity: String? = nil,
         outlook: EngineSnapshot.WindowOutlook?,
-        recentBurn: Double?,
+        burn readingBurn: BurnReading,
         live: LiveMeterValue? = nil,
         now: Date
     ) -> PacerSnapshotPayload.Limits.Window {
@@ -791,7 +814,8 @@ public enum PacerSnapshotBuilder {
             limitEtaAt: crossingAt,
             limitEtaInSeconds: crossingAt.map { PacerSnapshotPayload.seconds(from: now, until: $0) },
             burnPercentPerHour: burn,
-            recentBurnPercentPerHour: recentBurn,
+            recentBurnPercentPerHour: readingBurn.recentBurn,
+            readingCoverageSeconds: readingBurn.coverage,
             isActive: isActive,
             severity: severity,
             sampledAt: sampledAt,

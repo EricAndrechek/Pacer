@@ -27,6 +27,9 @@ struct PaceRow: Equatable, Sendable {
     /// The live value as Pacer shows it (#318), when it is an estimate: to
     /// one decimal, whole part `percent`. Nil when it is the reading.
     var estimate: Double? = nil
+    /// How long the window has been read without a gap, in seconds, as Pacer
+    /// wrote it (#427). Nil from a Pacer that does not serve it.
+    var coverage: String? = nil
 
     /// The number is Pacer's estimate, not Anthropic's reading.
     var isEstimate: Bool { estimate != nil }
@@ -470,6 +473,15 @@ enum PaceFormat {
     }
 
     static func human(_ seconds: Int) -> String { human(String(seconds)) }
+
+    /// `read for 4 min` while the readings since the last gap span less than
+    /// `ReadingCoverage.minRateSpan`, when no rate is measured yet (#427);
+    /// empty once they span that or when Pacer did not say.
+    static func coverageNote(_ seconds: String?) -> String {
+        guard let seconds, let s = integer(seconds), s >= 0,
+              TimeInterval(s) < ReadingCoverage.minRateSpan else { return "" }
+        return s < 60 ? " · read for under 1 min" : " · read for \(s / 60) min"
+    }
 
     nonisolated(unsafe) private static let clockFormatter: DateFormatter = {
         let f = DateFormatter()
