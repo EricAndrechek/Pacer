@@ -92,7 +92,11 @@ Commit it all, then open the PR.
   waiting up to 15 min for Workers Builds · the legacy gh-pages mirror is
   byte-identical to it while on · enclosure length matches the asset · EdDSA
   signature validates against the app's embedded `SUPublicEDKey` · each delta
-  update is an asset at its stated length and its signature validates). One
+  update is an asset at its stated length and its signature validates). It
+  then fast-forwards the main checkout and runs `make install` there, so the
+  owner's Mac runs the release (labelled as it) or the next candidate (soak
+  starts) instead of a stale "0.9.12+N"; it skips with a message if main is
+  dirty or another install runs (`SHIP_NO_INSTALL=1` opts out). One
   notification when it's done. `bin/ship.sh preflight` fails while the site
   does not serve main's `site/public/appcast.xml`: never tag past that.
 - **The site's feed did not update** (`verify`: "does not advertise"): Macs on

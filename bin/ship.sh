@@ -40,6 +40,8 @@ MIRROR_APPCAST_URL="https://ericandrechek.github.io/Pacer/appcast.xml"
 MIRROR_PRICES_URL="https://ericandrechek.github.io/Pacer/price-history.json"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+# shellcheck source=app-code-paths.sh
+source "$REPO_ROOT/bin/app-code-paths.sh"
 
 # ---- pretty output -------------------------------------------------------
 if [ -t 1 ]; then B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; D=$'\033[2m'; X=$'\033[0m'
@@ -599,7 +601,7 @@ cmd_soak() {
   else ok "Pacer is running (pid ${pid})"; fi
 
   [ -d "$app" ] || { bad "no ${app}"; return 1; }
-  local installed stamp="$HOME/Library/Logs/Pacer/installed-commit" code_paths="App PacerCore :(exclude)PacerCore/Tests Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt"  # = STAMP_PATHS in bin/dev-install.sh (tests are not app code)
+  local installed stamp="$HOME/Library/Logs/Pacer/installed-commit" code_paths="${APP_CODE_PATHS[*]}"  # bin/app-code-paths.sh, the same as the install stamp
   installed="$(stat -f %m "$app")"
   # Is the code being tagged the code that soaked? `make install` records the
   # commit it built (bin/dev-install.sh). Compare content, not time: a squash
@@ -704,7 +706,43 @@ cmd_release() {
     || die "Release run ${rconclusion:-ended without a conclusion} — $(gh run view "$run_id" --json url --jq .url)"
   ok "Release workflow succeeded"
   echo
-  cmd_verify "$version"
+  cmd_verify "$version" || return $?
+  install_latest_on_mac "$tag"
+}
+
+# The release ends by putting the latest main on the owner's Mac, so it always
+# runs either the release or the next candidate (whose soak starts now), and
+# its label says which: never a stale "0.9.12+14" that is really 0.9.13.
+# Never fails the release: it is already published. Skips, with a message, on
+# SHIP_NO_INSTALL=1, another install running, or a main checkout that is not
+# clean; never stashes or discards. SHIP_DRY_RUN=1 prints the decision only.
+install_latest_on_mac() {
+  local tag="$1" main_dir branch
+  if [ "${SHIP_NO_INSTALL:-}" = 1 ]; then info "Skipping the install on this Mac (SHIP_NO_INSTALL=1)"; return 0; fi
+  if pgrep -f dev-install.sh >/dev/null 2>&1; then warn "another install is running: not installing ${tag}'s successor now; run \`make install\` from main when it ends"; return 0; fi
+  # The main checkout is the first entry of the worktree list, wherever this runs.
+  main_dir="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+  [ -n "$main_dir" ] || { warn "cannot find the main checkout: skipping the install"; return 0; }
+  branch="$(git -C "$main_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ "$branch" != main ]; then warn "the main checkout is on '${branch}', not main: skipping the install (run \`make install\` from main)"; return 0; fi
+  if [ -n "$(git -C "$main_dir" status --porcelain --untracked-files=no)" ]; then
+    warn "the main checkout has uncommitted changes: skipping the install (nothing stashed or discarded); run \`make install\` from main when it is clean"; return 0
+  fi
+  info "Updating the main checkout and installing on this Mac"
+  git -C "$main_dir" fetch -q origin || { warn "fetch failed: skipping the install"; return 0; }
+  git -C "$main_dir" merge --ff-only -q origin/main || { warn "main cannot fast-forward to origin/main: skipping the install"; return 0; }
+  local case_
+  if git -C "$main_dir" diff --quiet "$tag" HEAD -- "${APP_CODE_PATHS[@]}"; then
+    case_="main has no app-code change since ${tag}: this Mac gets the release itself (it will read ${tag#v})"
+  else
+    case_="main has app-code changes since ${tag}: this Mac gets the next candidate, and its soak starts now"
+  fi
+  info "$case_"
+  if [ "${SHIP_DRY_RUN:-}" = 1 ]; then info "SHIP_DRY_RUN=1: would run \`make install\` in ${main_dir}"; return 0; fi
+  # dev-install.sh quits and relaunches Pacer itself; this never opens it.
+  if ( cd "$main_dir" && make install ); then ok "installed on this Mac"
+  else warn "make install failed: the release is published; run \`make install\` from main by hand"; fi
+  return 0
 }
 
 cmd_verify() {
