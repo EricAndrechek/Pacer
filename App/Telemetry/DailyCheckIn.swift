@@ -559,6 +559,18 @@ final class DailyCheckIn {
             let archive = StorageInspector.fileAllocatedSize(container.appendingPathComponent("raw-archive.duckdb"))
             a["env.archive_mb_bucket"] = .int(TelemetryBands.megabytesBucket(bytes: archive))
         }
+        // Banded storage fields (`StorageTelemetry`), from the walk above; the
+        // archive counts with its write-ahead log, as the database does.
+        var archiveTotal: Int64?
+        if let container = try? PacerStore.sharedContainerURL() {
+            let archive = container.appendingPathComponent("raw-archive.duckdb")
+            archiveTotal = StorageInspector.fileAllocatedSize(archive)
+                + StorageInspector.fileAllocatedSize(URL(fileURLWithPath: archive.path + ".wal"))
+        }
+        let roots = (try? ClaudePathResolver().resolve())?.map(\.root) ?? []
+        a.merge(StorageTelemetry.attributes(
+            snapshot: snapshot, archiveBytes: archiveTotal,
+            retentionDays: StorageTelemetry.cleanupPeriodDays(configRoots: roots))) { _, new in new }
         return a
     }
 

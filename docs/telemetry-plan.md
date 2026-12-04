@@ -912,6 +912,27 @@ if they rarely do, download them only when cheaper models leave room to improve.
 13. **Environment**: macOS, Mac model and architecture, RAM, free disk, store size and row
     counts, archive size, transcript file count, both config dirs present, `CLAUDE_CONFIG_DIR`
     set, time-zone offset (day-boundary bugs).
+    **Storage bands (owner request, 2026-12-04):** `daily_checkin` carries eight `storage.*` fields,
+    each a fixed band word, never an exact number (`StorageTelemetry`; computed off the main actor from
+    the one stat-only walk `StorageInspector` makes for Settings → Storage, plus two small settings
+    files):
+    - `storage.claude_retention_band`: Claude Code's `cleanupPeriodDays`, read-only from each config
+      root's `settings.local.json` over `settings.json` (longest across roots; project-level files are
+      not read): `unset` (absent or malformed: Claude's 30-day default), `le30`, `31_90`, `91_365`,
+      `gt365` ("keep forever").
+    - `storage.transcript_count_band` (`*.jsonl` files): `lt100`, `100_1k`, `1k_5k`, `5k_20k`, `gt20k`.
+    - `storage.transcript_size_band` (their total): `lt1gb`, `1_5gb`, `5_20gb`, `20_50gb`, `gt50gb`.
+    - `storage.transcript_avg_size_band` (total over count; absent with no files): `lt100kb`,
+      `100kb_1mb`, `1_5mb`, `5_20mb`, `gt20mb`.
+    - `storage.transcript_max_size_band` (largest file; absent with no files): `lt1mb`, `1_10mb`,
+      `10_50mb`, `50_200mb`, `gt200mb`.
+    - `storage.database_size_band` (`pacer.sqlite` + WAL/SHM) and `storage.archive_size_band`
+      (`raw-archive.duckdb` + WAL; absent without one): `lt10mb`, `10_100mb`, `100mb_1gb`, `1_5gb`, `gt5gb`.
+    - `storage.logs_size_band` (Pacer's logs): `lt1mb`, `1_10mb`, `10_100mb`, `100mb_1gb`, `gt1gb`.
+
+    Sizes are allocated bytes. No paths, project or file names. They sit beside the older power-of-two
+    `env.store_mb_bucket`, `env.archive_mb_bucket` and `env.transcript_files_bucket`. Counts and sizes in
+    bands are none of the README's "prompts, projects, files, accounts or costs", so Privacy is unchanged.
 14. **Lifecycle**: launched at login or by hand, uptime, restarts per day, unclean exits, Sparkle
     check/install failures, time from a release to each Mac running it. `lifecycle.update_result` is one of `no_update`, `found`, `available` (found and left on the server until the install moment, after 0.9.5, #470: see "Install the newest release once"), `download_failed`, `will_install`, `ready_to_install` (downloaded, waiting for a quiet moment), `idle_install` (relaunched to install at one), `error_<domain>_<code>`. `lifecycle.update_result_hours` is how long that result has stood, in whole hours (a `found` or `ready_to_install` days old is an update stuck waiting; with `lifecycle.sparkle_last_check_hours` it separates "checked and found nothing new" from "has not looked"). `lifecycle.update_error` is why it failed, with `download_failed` and with an `error_<domain>_<code>` result whose error has an underlying one: `error_<domain tail>_<code>`, then `:` and the same for the underlying error (e.g. `error_nsurlerrordomain_-1009:error_kcfstreamerrordomain_-2`; `error_sparkle_2001:error_nsurlerrordomain_-1009` is an appcast fetch that found the Mac offline, which Sparkle reports with the same 2001 as a failed download). Through 0.9.2 the separator was `/`, which made the pair one 40+ character token that `TelemetryScrubber` redacts as a likely credential, so a pair arrived as `<redacted>`. Domain tail and code only, never a description; cleared by any later result without an error (#406). `lifecycle.update_delta` (`true`/`false`, only with an install result: `ready_to_install`, `will_install`, `idle_install`) is whether the installed update was a Sparkle delta; Sparkle falls back to the full DMG without reporting a failure, and the item it hands `willInstallUpdate` is the one actually installed, so a fallback reads `false`. Cleared by any later result without one.
 15. **Energy**: process CPU seconds per hour and while idle (the 0 % idle invariant, fleet-wide).
