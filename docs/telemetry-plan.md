@@ -231,7 +231,7 @@ frame or forecast):
 | `export_used` | after a successful export | `flavor`: `daily_totals_csv`, `daily_by_model_csv`, `project_totals_csv`, `chart_image_copy`, `chart_image_save`, `chart_image_share` |
 | `report_problem_opened` | Send Feedback window opened (named for its old title, "Report a Problem", so the series carries on) | `from`: `help_menu`, `status_menu`, `settings`, `sidebar` |
 | `feedback_sent` | Send Feedback window: accepted by the site's endpoint, or handed to Open GitHub Issue | `kind`: `idea`, `problem`, `other`; `via`: `site`, `github`. Never the text, the email or the files |
-| `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports, hours send the key alone; tokens, hosts and paths are not watched |
+| `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports, hours and the extra Desktop folder list send the key alone; tokens, hosts and paths are not watched. Also `open_at_login` (`true`/`false`, sent by the Startup toggle itself: it is a login item, not a defaults key) |
 | `menubar_opened` | `menuWillOpen` | — |
 | `menubar_item_clicked` | status menu items | `item`: `open_pacer`, `settings`, `report_problem` (Send Feedback…), `install_update` (Update to … — Restart), `quit` |
 | `menubar_context_action` | defined, not fired: the status item has no right-click menu today | `item` |
@@ -912,6 +912,18 @@ if they rarely do, download them only when cheaper models leave room to improve.
 13. **Environment**: macOS, Mac model and architecture, RAM, free disk, store size and row
     counts, archive size, transcript file count, both config dirs present, `CLAUDE_CONFIG_DIR`
     set, time-zone offset (day-boundary bugs).
+    **Settings audit (2026-12-04).** Every `PacerPreferenceKeys` entry and Settings control was compared with
+    `AnalyticsSettings.watched`. Added: `open_at_login` (event from the Startup toggle), `desktop_extra_data_dirs`
+    (key only), and the sort field and direction of the project and day detail sheets (controls
+    `project_detail_*` and `day_detail_*`: identifier-shaped sort names, bool `descending`). `daily_checkin`
+    also gains `settings.alert_source`, `settings.time_range` (fixed sets, else `default`),
+    `settings.notify_daily_cost_on`, `_reset_on`, `_global_reset_on`, `_burn_rate_on`, `_daily_summary_on`
+    and `settings.crash_relaunch_on` (bools; the last is the app's own `crashRelaunch.disabled` default,
+    no UI). Left out on purpose: `apiToken`, `oauthTokenOverride` (secrets), `apiBindHost` (a host; even
+    "loopback or not" is derived from it), `alertMutes` (window keys), `desktopRememberedInstalls` (paths),
+    `installFirstSeen`, price and appcast check times and migration flags (bookkeeping, not choices), and
+    the legacy single-threshold and `menuBarStyle` keys (migration only).
+
     **Storage bands (owner request, 2026-12-04):** `daily_checkin` carries eight `storage.*` fields,
     each a fixed band word, never an exact number (`StorageTelemetry`; computed off the main actor from
     the one stat-only walk `StorageInspector` makes for Settings → Storage, plus two small settings

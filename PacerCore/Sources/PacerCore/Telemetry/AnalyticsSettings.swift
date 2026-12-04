@@ -41,7 +41,7 @@ public enum AnalyticsSettings {
         public let values: Values
     }
 
-    static let timeRanges: Set<String> = ["7d", "30d", "90d", "1y", "all"]
+    public static let timeRanges: Set<String> = ["7d", "30d", "90d", "1y", "all"]
     public static let iconStyles: Set<String> = ["gauge_needle", "ring_fill", "dot", "activity_rings"]
     public static let builtInChips: Set<String> = [
         "icon", "five_hour_pct", "seven_day_pct", "today_cost", "today_tokens", "active_model",
@@ -79,6 +79,8 @@ public enum AnalyticsSettings {
             s(K.telemetryUsageData, "usage_data", .bool),
             s(K.apiEnabled, "api_server", .bool),
             s(K.apiPort, "api_port", .none),
+            // Key only: the value is a list of folder paths.
+            s(K.desktopExtraDataDirectories, "desktop_extra_data_dirs", .none),
             c("pacer.history.range", "history", "range", .fixed(timeRanges)),
             c("pacer.history.topDaysSort", "history_top_days", "sort", .identifier),
             c("pacer.heatmap.metric", "heatmap", "metric", .fixed(["cost", "tokens", "sessions"])),
@@ -90,6 +92,22 @@ public enum AnalyticsSettings {
             c("pacer.projects.topSort", "projects_top", "sort", .identifier),
             c(K.projectsSort, "projects", "sort", .identifier),
             c("pacer.todayByModel.sortField", "today_by_model", "sort", .identifier),
+            c("pacer.projectDetail.modelShareSort", "project_detail_model_share", "sort", .identifier),
+            c("pacer.projectDetail.modelShareSortDescending", "project_detail_model_share", "descending", .bool),
+            c("pacer.projectDetail.modelsSort", "project_detail_models", "sort", .identifier),
+            c("pacer.projectDetail.modelsSortDescending", "project_detail_models", "descending", .bool),
+            c("pacer.projectDetail.subprojectsSort", "project_detail_subprojects", "sort", .identifier),
+            c("pacer.projectDetail.subprojectsSortDescending", "project_detail_subprojects", "descending", .bool),
+            c("pacer.projectDetail.sessionsSortField", "project_detail_sessions", "sort", .identifier),
+            c("pacer.projectDetail.sessionsSortDescending", "project_detail_sessions", "descending", .bool),
+            c("pacer.dayDetail.modelShareSort", "day_detail_model_share", "sort", .identifier),
+            c("pacer.dayDetail.modelShareSortDescending", "day_detail_model_share", "descending", .bool),
+            c("pacer.dayDetail.modelsSort", "day_detail_models", "sort", .identifier),
+            c("pacer.dayDetail.modelsSortDescending", "day_detail_models", "descending", .bool),
+            c("pacer.dayDetail.projectsSort", "day_detail_projects", "sort", .identifier),
+            c("pacer.dayDetail.projectsSortDescending", "day_detail_projects", "descending", .bool),
+            c("pacer.dayDetail.sessionsSort", "day_detail_sessions", "sort", .identifier),
+            c("pacer.dayDetail.sessionsSortDescending", "day_detail_sessions", "descending", .bool),
             c(UsageScope.key, "toolbar", "account_scope", .presence),
         ]
     }()
