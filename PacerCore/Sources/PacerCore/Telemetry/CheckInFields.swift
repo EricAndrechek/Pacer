@@ -23,6 +23,21 @@ public enum CheckInFields {
         return flags.isEmpty || flags.contains(false)
     }
 
+    /// A server string (plan tier, subscription type) cut to a safe, short
+    /// metric-key alphabet: lowercased, anything but letters, digits and `_`
+    /// as `_`, at most 40 characters.
+    public static func sanitized(_ raw: String) -> String {
+        let allowed = raw.lowercased().map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" }
+        return String(String(allowed).prefix(40))
+    }
+
+    /// An account's plan as telemetry labels it (`plan` on the forecast
+    /// metrics and the allowance events): its sanitized rate-limit tier, or
+    /// `unknown`.
+    public static func planTier(_ rateLimitTier: String?) -> String {
+        sanitized(rateLimitTier ?? "unknown")
+    }
+
     // MARK: - Install date
 
     /// The day this install was first seen, "YYYY-MM-DD" in local time.

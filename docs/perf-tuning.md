@@ -548,7 +548,7 @@ Two Core Data behaviours behind the numbers, visible with
   (`PostSaveMaintenance: incremental_vacuum with freelist_count - 33579 and
   pages_to_free 6715`). Moving pages to shrink the file wrote about 4× the
   bytes it freed. It is SQLite-level work, so persistent history never sees
-  it: a lead for #174's bursts.
+  it. It was not #174's bursts: those were never there (next section).
 - **Index fan-out.** A commit that adds one row to each of `ZTOKENSAMPLE`,
   `ZUSAGELIMITSAMPLE` and `ZRATELIMITSAMPLE` writes 102 KB to the WAL: every
   index on those tables dirties a page. Seven `StoreIndexRepair` indexes had
@@ -557,6 +557,49 @@ Two Core Data behaviours behind the numbers, visible with
   commit from 131.5 KB to 102.1 KB (2,000 commits on a copy). The drop is
   once per store that has them, and costs about 11 MB plus the
   post-save vacuum of the freed pages (114 MB in the first launch measured).
+
+## Store writes: steady, never in bursts (2026-12-04, #174)
+
+The log showed "bursts" of exactly 44–45 `WAL checkpoint … Log size: ~1000`
+lines, about 180 MB each, every 1–5 hours (39 in 60 hours). There were none.
+Core Data prints those lines through stdio's `stderr`, which `freopen` onto
+the log file had left fully buffered: every "burst" in the log is exactly
+4,096 bytes and ends mid-line (37 of 42 in one log; the other five sit at a
+quit, where `exit` flushed what was left), placed after whichever `Log` line
+(written with `write(2)`, unbuffered) came before the flush. The checkpoints
+behind them ran one every few minutes. `Log.redirect` makes the stream
+line-buffered, so each line lands when it is written.
+
+What the store actually writes, measured on the owner's Mac while sessions
+were active (four accounts, a 1.6 GB store), by polling the WAL index in
+`pacer.sqlite-shm` read-only and mapping each new frame's page to its table
+with `dbstat` on a clone, and with a File Activity trace attached to the app:
+
+- **About 420 WAL frames a minute** (1.7 MB, about 2.5 GB a day) in about 20
+  commits a minute (15 minutes, 6,157 frames). By b-tree: `TokenSample` and
+  its seven indexes 24%, persistent history (`ATRANSACTION`, six indexes,
+  and `ACHANGE`) 21%, the rollups 17%, the poll's rows 10%, newly allocated
+  pages and their pointer map 14%, `Z_PRIMARYKEY` (Core Data's separate id
+  transaction) 4%, cursors 3.5%, meta 3%. By writer (the trace): the scan cycle's saves 63% (its rows
+  are committed by `StatsCacheProbe`'s save when the probe runs), the
+  poller's `writePoll` 22%, `writeLaneMeta` 7%, engine snapshot exports 6%.
+- **A checkpoint writes each page once.** `checkpointed: 1000` counts
+  frames; one such checkpoint wrote 211 pages (0.86 MB) to the database
+  file, and another WAL of 981 frames held 190 distinct pages. The same
+  pages are appended commit after commit: `Z_PRIMARYKEY` 41 times, and the
+  last page of each of the seven history b-trees 26 times, in that one WAL.
+
+Nothing here is one bad writer: it is a page per index per commit, plus
+history on every commit. The levers all trade something (fewer commits means
+staler data; dropping persistent history is not something SwiftData offers;
+`TokenSample`'s single-column `accountId` index is a prefix of
+`(accountId, sampledAt)` but dropping it is a schema change).
+
+The one real burst the trace found is not in the store: the arena grader's
+archive reads (`RawLimitReader.archivedScopedRows` / `archivedRateRows`,
+`ORDER BY ZSAMPLEDAT` over a table indexed only on `accountId`) sorted in
+SQLite temp files, 36 MB written in 1.7 s for one account per pass. #544
+reads the archive once a day per account instead of every pass.
 
 ## Known correctness items
 

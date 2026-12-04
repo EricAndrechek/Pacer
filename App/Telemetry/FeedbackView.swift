@@ -12,6 +12,13 @@ import UniformTypeIdentifiers
 final class FeedbackWindow {
     static let shared = FeedbackWindow()
     private var window: NSWindow?
+    /// The open window's draft, so the quit path can write it (`flushDraft`).
+    private var draft: FeedbackDraftStore?
+
+    /// Writes what is typed right now. Called from `applicationShouldTerminate`:
+    /// the view's own debounce may not have fired, and `.onDisappear` is not
+    /// delivered to a window that is still open when the process ends.
+    func flushDraft() { draft?.flush() }
 
     func show(from source: AnalyticsEvent.ReportProblemSource) {
         // The counter and the event keep their "report a problem" names, so
@@ -23,7 +30,9 @@ final class FeedbackWindow {
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let host = NSHostingController(rootView: FeedbackView(onClose: { [weak self] in
+        let draft = FeedbackDraftStore()
+        self.draft = draft
+        let host = NSHostingController(rootView: FeedbackView(draft: draft, onClose: { [weak self] in
             self?.window?.close()
         }))
         let window = NSWindow(contentViewController: host)
@@ -36,6 +45,12 @@ final class FeedbackWindow {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        // The close button, ⌘W and a programmatic close all post this, which
+        // `.onDisappear` does not reliably do for an AppKit-hosted view.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                                               queue: .main) { [weak draft] _ in
+            MainActor.assumeIsolated { draft?.flush() }
+        }
         window.center()
         self.window = window
         // A user-initiated command, like About: activating is what brings the
@@ -86,6 +101,8 @@ struct FeedbackView: View {
     }
 
     let onClose: () -> Void
+    /// Where the unsent text is kept as it is typed; nil for a diagnostic render.
+    private let draft: FeedbackDraftStore?
     /// A diagnostic render's filled-in window: a message, the window picture
     /// and a file, none of them real.
     private let isSample: Bool
@@ -98,6 +115,8 @@ struct FeedbackView: View {
     /// three passes of a dozen patterns per keystroke.
     @State private var redaction = FeedbackRedactor.redact("")
     @State private var email = ""
+    /// The window opened with a saved message in it; says so until discarded.
+    @State private var restored = false
     @State private var includeWindow = false
     /// The dashboard is on screen, so there is a window to picture. Refreshed
     /// when any window opens, closes, hides or comes forward.
@@ -109,9 +128,23 @@ struct FeedbackView: View {
     /// `phase` other than `.editing` and `sample` are for a diagnostic render,
     /// which draws the failure, sent and filled-in states without a send.
     init(kind: FeedbackKind = .idea, phase: Phase = .editing, sample: Bool = false,
+         draft: FeedbackDraftStore? = nil, restoredSample: Bool = false,
          onClose: @escaping () -> Void) {
         self.onClose = onClose
-        isSample = sample
+        self.draft = draft
+        isSample = sample || restoredSample
+        if restoredSample {
+            // A diagnostic render of the note: a message that came back.
+            let text = "The weekly chart goes back to Monday when I switch accounts."
+            _message = State(initialValue: text)
+            _redaction = State(initialValue: FeedbackRedactor.redact(text))
+            _restored = State(initialValue: true)
+        } else if let draft, draft.hasRestoredDraft {
+            _message = State(initialValue: draft.restoredMessage)
+            _redaction = State(initialValue: FeedbackRedactor.redact(draft.restoredMessage))
+            _email = State(initialValue: draft.restoredEmail)
+            _restored = State(initialValue: true)
+        }
         _kind = State(initialValue: kind)
         _phase = State(initialValue: phase)
         if sample {
@@ -156,7 +189,12 @@ struct FeedbackView: View {
             editorFocused = true
             refreshDashboardOpen()
         }
-        .onChange(of: message) { _, new in redaction = FeedbackRedactor.redact(new) }
+        .onChange(of: message) { _, new in
+            redaction = FeedbackRedactor.redact(new)
+            draft?.update(message: new, email: email)
+        }
+        .onChange(of: email) { _, new in draft?.update(message: message, email: new) }
+        .onDisappear { draft?.flush() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
             // After the close, which this notification comes just before.
             DispatchQueue.main.async { refreshDashboardOpen() }
@@ -216,6 +254,15 @@ struct FeedbackView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             composer
+            if restored && phase != .sent {
+                HStack(spacing: 6) {
+                    Label(FeedbackCopy.restored, systemImage: "arrow.counterclockwise")
+                    Button(FeedbackCopy.discardDraft) { discardDraft() }
+                        .buttonStyle(.link)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
             if let note = currentNote {
                 // A send that did not go through is a warning; a limit or an
                 // unfinished email is only a note.
@@ -378,6 +425,16 @@ struct FeedbackView: View {
         }
     }
 
+    private func discardDraft() {
+        draft?.clear()
+        message = ""
+        email = ""
+        restored = false
+        // The edits above reach the store through `.onChange`; clear again
+        // after they have, so the discard is what is left.
+        DispatchQueue.main.async { draft?.clear() }
+    }
+
     private func refreshDashboardOpen() {
         guard !isSample else { dashboardOpen = true; return }
         dashboardOpen = Self.dashboardWindow() != nil
@@ -457,6 +514,9 @@ struct FeedbackView: View {
             case .sent:
                 Telemetry.breadcrumb("feedback", "feedback sent")
                 Analytics.capture(.feedbackSent(kind: kind, via: .site))
+                // Only a send the server took clears the draft; every other
+                // outcome below leaves it for the next try.
+                draft?.clear()
                 phase = .sent
             case .refused, .rateLimited, .failed:
                 // Only what the server kept, or rate-limited, spends one of

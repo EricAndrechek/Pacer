@@ -1060,72 +1060,18 @@ private struct ProjectsContent: View {
 
     /// Horizontal filter bar: "All" + one chip per collection (with its
     /// rolled-up total). Selecting a chip scopes the donut + table to that
-    /// collection. This is where collections live now — inline in Projects,
-    /// not a separate tab.
-    @ViewBuilder
+    /// collection. The control is shared with History (`PacerCollectionFilterBar`).
     private var collectionFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if cachedCollectionRollups.isEmpty {
-                    Text("Collections")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Button(action: onNewCollection) {
-                        Label("Group projects…", systemImage: "plus.circle")
-                    }
-                    .pacerDenseControl()
-                    .buttonStyle(.borderless)
-                    .help("Roll up related projects into a collection you can filter by, right here.")
-                } else {
-                    filterChip(id: "", label: "All", hue: .secondary, cost: nil)
-                    ForEach(cachedCollectionRollups) { r in
-                        filterChip(
-                            id: r.id,
-                            label: r.name,
-                            hue: pacerCollectionColor(seed: r.colorSeed, hex: r.colorHex),
-                            cost: r.totals.cost
-                        )
-                    }
-                    Divider().frame(height: 16).padding(.horizontal, 2)
-                    Button(action: onNewCollection) {
-                        Image(systemName: "plus")
-                    }
-                    .pacerDenseControl().buttonStyle(.borderless).help("New collection")
-                    Button("Manage", action: onManageCollections)
-                        .pacerDenseControl().buttonStyle(.borderless)
-                }
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
-    private func filterChip(id: String, label: String, hue: Color, cost: Double?) -> some View {
-        let active = collectionFilter == id
-        return Button {
-            collectionFilterBinding.wrappedValue = active ? "" : id
-        } label: {
-            HStack(spacing: 5) {
-                if !id.isEmpty {
-                    Circle().fill(hue).frame(width: 7, height: 7)
-                }
-                Text(label)
-                    .font(.system(size: 12, weight: active ? .semibold : .regular))
-                if let cost {
-                    Text(pacerCost(cost))
-                        .font(.system(size: 11)).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule().fill(active ? hue.opacity(0.20) : Color.primary.opacity(0.06))
-            )
-            .overlay(
-                Capsule().stroke(active ? hue.opacity(0.55) : Color.clear, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
+        PacerCollectionFilterBar(
+            chips: cachedCollectionRollups.map {
+                .init(id: $0.id, name: $0.name,
+                      hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex),
+                      cost: $0.totals.cost)
+            },
+            selection: collectionFilter,
+            onSelect: { collectionFilterBinding.wrappedValue = $0 },
+            onNew: onNewCollection,
+            onManage: onManageCollections)
     }
 
     /// When a collection is scoped, a slim summary: hue + name + totals +

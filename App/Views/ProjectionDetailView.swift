@@ -654,6 +654,13 @@ struct ProjectionDetailView: View {
     /// Operates on filteredActuals to match the zoomed x-domain.
     @ChartContentBuilder private var actualMarks: some ChartContent {
         ForEach(filteredRuns) { run in
+            // A lone reading between two gaps (#423): a one-point line draws
+            // nothing, so it is a mark.
+            if run.points.count == 1, let only = run.points.first, only.time != (live ?? filteredActuals.last)?.time {
+                PointMark(x: .value("t", only.time), y: .value("pct", only.value))
+                    .foregroundStyle(run.color)
+                    .symbolSize(24)
+            }
             ForEach(run.points) { p in
                 LineMark(x: .value("t", p.time), y: .value("pct", p.value),
                          series: .value("s", "actual-\(run.id)"))
@@ -701,17 +708,21 @@ struct ProjectionDetailView: View {
         buildRuns(from: filteredActuals)
     }
 
-    private func buildRuns(from pts: [PaceChartView.Data.Point]) -> [BandRun] {
+    /// Band runs never span a gap in the readings (#423): the line is split
+    /// at each `gapBefore` first and nothing is drawn across it.
+    private func buildRuns(from all: [PaceChartView.Data.Point]) -> [BandRun] {
         var runs: [BandRun] = []
-        var i = 0
-        while i < pts.count {
-            let c = bandColor(at: pts[i])
-            var j = i + 1
-            while j < pts.count, bandColor(at: pts[j]) == c { j += 1 }
-            // Overlap one point so adjacent runs connect without gaps.
-            let upper = min(j + 1, pts.count)
-            runs.append(BandRun(id: runs.count, points: Array(pts[i..<upper]), color: c))
-            i = j
+        for pts in PaceChartView.Data.Point.runs(of: all) {
+            var i = 0
+            while i < pts.count {
+                let c = bandColor(at: pts[i])
+                var j = i + 1
+                while j < pts.count, bandColor(at: pts[j]) == c { j += 1 }
+                // Overlap one point so adjacent runs connect without gaps.
+                let upper = min(j + 1, pts.count)
+                runs.append(BandRun(id: runs.count, points: Array(pts[i..<upper]), color: c))
+                i = j
+            }
         }
         return runs
     }

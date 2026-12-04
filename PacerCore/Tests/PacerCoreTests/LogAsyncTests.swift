@@ -103,6 +103,44 @@ struct LogAsyncTests {
         #expect(try Data(contentsOf: url) == payload)
     }
 
+    /// The app reopens stderr onto the log file, and system frameworks print
+    /// to it through stdio. Left fully buffered (what `freopen` gives a
+    /// regular file), Core Data's checkpoint lines reached the file 4 KiB at
+    /// a time and read as bursts of 44 checkpoints that never happened
+    /// (#174). Each line has to be in the file once it ends, after what the
+    /// file already held.
+    @Test("a redirected stream writes each line when it ends, after what the file held")
+    func redirectedStreamIsLineBuffered() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pacer-log-redirect-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("earlier\n".utf8).write(to: url)
+        let stream = try #require(fopen("/dev/null", "w"))
+        defer { fclose(stream) }
+        #expect(Log.redirect(stream, appendingTo: url.path))
+        let line = "CoreData: debug: WAL checkpoint: Database did checkpoint. Log size: 1034\n"
+        fputs(line, stream)
+        // No fflush: a fully buffered stream would still be holding the line.
+        #expect(try String(contentsOf: url, encoding: .utf8) == "earlier\n" + line)
+    }
+
+    @Test("a redirect to a path that cannot be opened says so")
+    func redirectToMissingDirectoryFails() throws {
+        let stream = try #require(fopen("/dev/null", "w"))
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pacer-no-such-dir-\(UUID().uuidString)/x.log").path
+        let fd = fileno(stream)
+        #expect(!Log.redirect(stream, appendingTo: path))
+        // A failed redirect leaves the stream's fd open and where it was: the
+        // next open() must not be handed that number.
+        #expect(fileno(stream) == fd)
+        #expect(fcntl(fd, F_GETFD) != -1)
+        let probe = open("/dev/null", O_RDONLY)
+        defer { close(probe) }
+        #expect(probe != fd)
+        fclose(stream)
+    }
+
     @Test("flush waits for lines already queued")
     func flushDrains() {
         let c = Collector(blocked: false)

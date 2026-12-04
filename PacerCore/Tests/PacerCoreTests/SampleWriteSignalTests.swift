@@ -144,3 +144,25 @@ struct SampleWriteSignalDashboardTests {
         #expect(rig.signal.dashboardGeneration == 0)
     }
 }
+
+/// A project merge writes no samples, so `dashboardGeneration` stays put; a
+/// collection-scoped History read must still reload (#200).
+@Suite("Sample write signal, attribution copy")
+@MainActor
+struct SampleWriteSignalAttributionTests {
+
+    @Test func aMergeWithNoSamplesMovesOnlyTheAttributionGeneration() {
+        let center = NotificationCenter()
+        let gate = ViewRefreshGate(center: center, allDisplaysAsleep: { false }, log: { _ in })
+        let signal = SampleWriteSignal(center: center)
+        _ = gate
+        center.post(name: .pacerScanCycleDidComplete,
+                    object: ScanCycleSummary(projectAttributionChanged: true))
+        #expect(signal.dashboardGeneration == 0)
+        #expect(signal.attributionDashboardGeneration == 1)
+        // Samples alone leave it.
+        center.post(name: .pacerScanCycleDidComplete, object: ScanCycleSummary(samplesChanged: true))
+        #expect(signal.dashboardGeneration == 1)
+        #expect(signal.attributionDashboardGeneration == 1)
+    }
+}

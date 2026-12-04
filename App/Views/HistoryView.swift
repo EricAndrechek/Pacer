@@ -36,7 +36,9 @@ struct HistoryView: View {
     var body: some View {
         // Read in this body and captured below, not read inside
         // `PageScaffold`'s stored content closure. See `ProjectsView.body`
-        // (#140).
+        // (#140). The collections, their selection and the writes the scoped
+        // read follows are read by `HistoryCards` instead, so a save that
+        // touches the collections table re-runs only that child, not the page.
         let range = self.range, scopeAccountId = scope.accountId
         PageScaffold(
             "History",
@@ -52,18 +54,135 @@ struct HistoryView: View {
                 .labelsHidden()
             }
         ) {
-            LifetimeSummaryCard(range: range)
-            HeatmapCard(scopeAccountId: scopeAccountId) { dayKey in
-                Log.write("Navigation", "open day \(dayKey)")
-                modalRoot = .day(date: dayKey)
-            }
-            MonthlyChartCard(scopeAccountId: scopeAccountId)
-            TopDaysCard(range: range) { dayKey in
+            HistoryCards(range: range, scopeAccountId: scopeAccountId) { dayKey in
                 Log.write("Navigation", "open day \(dayKey)")
                 modalRoot = .day(date: dayKey)
             }
         }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
+    }
+}
+
+/// The page's cards and the collection lens over them (#200). Split from
+/// `HistoryView` so the `@Query` on collections and the scoped read's state
+/// belong to the view that draws from them.
+private struct HistoryCards: View {
+    let range: TimeRange
+    let scopeAccountId: String?
+    let openDay: (String) -> Void
+
+    /// The collection scope is the Projects tab's: one selection, so the two
+    /// pages are always looking through the same lens. Read in `body`.
+    @State private var page = ProjectsPageState.shared
+    @Query(sort: [SortDescriptor(\ProjectCollection.sortOrder, order: .reverse)])
+    private var collections: [ProjectCollection]
+    @Environment(\.modelContext) private var modelContext
+    @State private var collectionsSheet: ProjectsView.CollectionsSheetRequest?
+    /// The scoped read. Shown only while its key matches what is selected.
+    @State private var collectionData: CollectionHistoryData?
+
+    /// What one scoped read has to cover: the longest window any card shows
+    /// (the monthly chart's 13 months, the heatmap's 52 weeks), or all time
+    /// when the range is. A range inside it needs no new read.
+    private static let windowDays = 400
+
+    private static func windowSince(_ range: TimeRange) -> Date? {
+        guard let since = range.since else { return nil }
+        let floor = Calendar.current.date(byAdding: .day, value: -windowDays, to: PacerClock.now)
+        return floor.map { min($0, since) } ?? since
+    }
+
+    /// Every input the scoped read is built from; any change re-runs it
+    /// (`.task(id:)`), including a write (`SampleWriteSignal`), a project
+    /// re-attribution that wrote no samples (a merge) and an edit to the
+    /// collections (their members and rules decide the projects). With All
+    /// selected nothing is read, so the key is constant: the writes are not
+    /// even looked at, and a scan cycle does not re-run this body.
+    private struct LoadKey: Hashable {
+        var collectionId: String
+        var accountId: String?
+        var since: String?
+        var writes: UInt64
+        var attributions: UInt64
+        var collections: [String]
+    }
+
+    private func makeLoadKey(filter: String, windowKey: String?) -> LoadKey {
+        guard !filter.isEmpty else {
+            return LoadKey(
+                collectionId: "", accountId: scopeAccountId, since: windowKey,
+                writes: 0, attributions: 0, collections: [])
+        }
+        let signal = SampleWriteSignal.shared
+        return LoadKey(
+            collectionId: filter, accountId: scopeAccountId, since: windowKey,
+            writes: signal.dashboardGeneration,
+            attributions: signal.attributionDashboardGeneration,
+            collections: collections.map {
+                "\($0.id)|\($0.includePaths)|\($0.rules)|\($0.excludePaths)|\($0.childCollectionIDs)"
+            })
+    }
+
+    var body: some View {
+        // A collection deleted while selected falls back to All.
+        let selected = page.collectionFilter
+        let filter = collections.contains { $0.id == selected } ? selected : ""
+        let windowSince = Self.windowSince(range)
+        let windowKey = windowSince.map(TokenSample.formatDate)
+        let scopeAccountId = self.scopeAccountId
+        let loadKey = makeLoadKey(filter: filter, windowKey: windowKey)
+        // Only a read built for exactly this selection is drawn; an earlier
+        // collection's or account's, landing late, is not.
+        let data = collectionData.flatMap {
+            $0.key == .init(collectionId: filter, accountId: scopeAccountId, since: windowKey) ? $0 : nil
+        }
+        let chips: [PacerCollectionFilterBar.Chip] = collections.map {
+            .init(id: $0.id, name: $0.name,
+                  hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex), cost: nil)
+        }
+        let range = self.range
+        let openDay = self.openDay
+        Group {
+            PacerCollectionFilterBar(
+                chips: chips, selection: filter,
+                onSelect: { page.collectionFilter = $0 },
+                onNew: { collectionsSheet = .init(mode: .new) },
+                onManage: { collectionsSheet = .init(mode: .manage) })
+            if !filter.isEmpty && data == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+            } else {
+                LifetimeSummaryCard(range: range, collection: data)
+                HeatmapCard(scopeAccountId: scopeAccountId, collection: data) { openDay($0) }
+                MonthlyChartCard(scopeAccountId: scopeAccountId, collection: data)
+                TopDaysCard(range: range, collection: data) { openDay($0) }
+            }
+        }
+        .task(id: loadKey) {
+            guard !filter.isEmpty else {
+                // Already nil with All selected, and a write to a state that
+                // does not change still costs a body pass.
+                if collectionData != nil { collectionData = nil }
+                return
+            }
+            let container = modelContext.container
+            let accountId = scopeAccountId
+            // Its own context, off the main actor: a lifetime of project-day
+            // rows each decode a split by model.
+            let loaded = await RenderReadiness.task("history.collection", priority: .utility) {
+                CollectionHistory.load(
+                    container: container, collectionId: filter,
+                    accountId: accountId, since: windowSince)
+            }.value
+            guard !Task.isCancelled else { return }
+            collectionData = loaded
+        }
+        .sheet(item: $collectionsSheet) { request in
+            switch request.mode {
+            case .manage:        CollectionsManager()
+            case .new:           CollectionsManager(startNew: true)
+            case .edit(let id):  CollectionsManager(editCollectionID: id)
+            }
+        }
     }
 }
 
@@ -84,6 +203,7 @@ struct HistoryView: View {
 private struct LifetimeSummaryCard: View {
     @State private var scope = UsageScope.shared
     let range: TimeRange
+    let collection: CollectionHistoryData?
 
     var body: some View {
         // The `.id()` value is prefixed per-card so it can't collide
@@ -92,8 +212,8 @@ private struct LifetimeSummaryCard: View {
         // card and TopDaysContent (which also re-init on range change)
         // as the same view and dropped one — the bottom of the page
         // was just empty space where TopDays should have rendered.
-        LifetimeSummaryContent(range: range, scopeAccountId: scope.accountId)
-            .id("lifetime-summary-\(range.rawValue)-\(scope.accountId ?? "all")")
+        LifetimeSummaryContent(range: range, scopeAccountId: scope.accountId, collection: collection)
+            .id("lifetime-summary-\(range.rawValue)-\(scope.accountId ?? "all")-\(collection?.key.collectionId ?? "")")
     }
 }
 
@@ -105,6 +225,8 @@ private struct LifetimeSummaryContent: View {
     /// this one counting the old range or account.
     private let since: Date?
     private let scopeAccountId: String?
+    /// A collection's rows, when History is scoped to one (#200).
+    private let collection: CollectionHistoryData?
 
     @Query private var globalAggregates: [DailyAggregate]
     @Query private var scopedAggregates: [AccountDailyAggregate]
@@ -136,18 +258,34 @@ private struct LifetimeSummaryContent: View {
     /// Every account, or one. Both queries are live, so switching is a
     /// re-read rather than a recompute.
     private var aggregates: [DailyRow] {
-        scope.isAll
+        if let collection {
+            // The one read covers the longest window; this range is a slice.
+            guard let since else { return collection.rows }
+            let cutoff = TokenSample.formatDate(since)
+            return collection.rows.filter { $0.date >= cutoff }
+        }
+        return scope.isAll
             ? globalAggregates.map(\.dailyRow)
             : scopedAggregates.map(\.dailyRow)
     }
 
-    init(range: TimeRange, scopeAccountId: String? = nil) {
+    init(range: TimeRange, scopeAccountId: String? = nil, collection: CollectionHistoryData? = nil) {
         self.range = range
         self.since = range.since
         self.scopeAccountId = scopeAccountId
+        self.collection = collection
         let acct = scopeAccountId ?? UsageScope.noAccountSentinel
         let noDate = UsageScope.noDateSentinel
-        if let since = range.since {
+        if collection != nil {
+            // Scoped to a collection, both account tables are unread: match
+            // nothing rather than keep them live on every save.
+            _globalAggregates = Query(
+                filter: #Predicate<DailyAggregate> { $0.date == noDate },
+                sort: \DailyAggregate.date, order: .reverse)
+            _scopedAggregates = Query(
+                filter: #Predicate<AccountDailyAggregate> { $0.date == noDate },
+                sort: \AccountDailyAggregate.date, order: .reverse)
+        } else if let since = range.since {
             let cutoffString = TokenSample.formatDate(since)
             _globalAggregates = Query(
                 filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
@@ -200,10 +338,13 @@ private struct LifetimeSummaryContent: View {
         var count = 0
         var tokens: Int64 = 0
         var cost = 0.0
+        /// Which read of a collection this was built from.
+        var serial: UUID?
     }
 
     private var rowsFingerprint: RowsFingerprint {
         var f = RowsFingerprint()
+        f.serial = collection?.serial
         for row in aggregates {
             f.count += 1
             f.tokens += row.tokens.all
@@ -302,6 +443,7 @@ private struct LifetimeSummaryContent: View {
         }
         .onChange(of: fingerprint) { _, _ in refreshSummary() }
         .onChange(of: scanMeta.first?.value) { _, _ in refreshCounts(force: false) }
+        .onChange(of: collection?.serial) { _, _ in refreshCounts(force: true) }
         // A merge can fold one project into another without changing how
         // many project-day rows there are, so it re-reads regardless.
         .onReceive(ViewRefreshGate.shared.scanCycles) { note in
@@ -315,6 +457,16 @@ private struct LifetimeSummaryContent: View {
     /// project-day rows moved, or when `force`. A project new to the range
     /// always brings a project-day row with it.
     private func refreshCounts(force: Bool) {
+        if let collection {
+            // From the collection's own read: its sessions and the projects with
+            // a day in the range. No rollup walk, so nothing to load off-main.
+            let start = RangeActivityCounts.dayStart(since)
+            let cutoff = since.map(TokenSample.formatDate)
+            counts.sessions = collection.sessions.filter { start == nil || $0.lastSeenAt >= start! }.count
+            counts.projects = Set(collection.projectDays
+                .filter { cutoff == nil || $0.date >= cutoff! }.map(\.path)).count
+            return
+        }
         counts.sessions = RangeActivityCounts.sessions(
             modelContext, since: since, accountId: scopeAccountId)
         let days = RangeActivityCounts.projectDays(
@@ -361,26 +513,35 @@ private struct MonthlyChartCard: View {
     @State private var scope = UsageScope.shared
     @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
     private var scanMeta: [ClaudeCodeMeta]
+    /// A collection's rows, when History is scoped to one (#200).
+    private let collection: CollectionHistoryData?
+    private let cutoffString: String
 
     private var aggregates: [DailyRow] {
-        scope.isAll
+        if let collection { return collection.rows.filter { $0.date >= cutoffString } }
+        return scope.isAll
             ? globalAggregates.map(\.dailyRow)
             : scopedAggregates.map(\.dailyRow)
     }
 
-    init(scopeAccountId: String? = nil) {
+    init(scopeAccountId: String? = nil, collection: CollectionHistoryData? = nil) {
+        self.collection = collection
         let cutoffString = TokenSample.formatDate(
             Calendar.current.date(byAdding: .month, value: -13, to: Date()) ?? .distantPast
         )
+        self.cutoffString = cutoffString
+        // Scoped to a collection the account tables are unread: no date sorts
+        // after this, so the cutoff selects nothing.
+        let queryCutoff = collection == nil ? cutoffString : "9999-12-31"
         _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
+            filter: #Predicate<DailyAggregate> { $0.date >= queryCutoff },
             sort: \DailyAggregate.date,
             order: .reverse
         )
         let acct = scopeAccountId ?? UsageScope.noAccountSentinel
         _scopedAggregates = Query(
             filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= cutoffString && $0.accountId == acct
+                $0.date >= queryCutoff && $0.accountId == acct
             },
             sort: \AccountDailyAggregate.date,
             order: .reverse
@@ -438,6 +599,8 @@ private struct MonthlyChartCard: View {
         // happens to fire — which on an idle machine is seven to ten seconds,
         // and looks exactly like a very slow render rather than a stale one.
         .onChange(of: scope.accountId) { _, _ in refreshMonthly() }
+        // A collection's read lands after the card is built, with no scan tick.
+        .onChange(of: collection?.serial) { _, _ in refreshMonthly() }
     }
 }
 
@@ -451,6 +614,7 @@ private struct MonthlyChartCard: View {
 private struct TopDaysCard: View {
     @State private var scope = UsageScope.shared
     let range: TimeRange
+    let collection: CollectionHistoryData?
     let onDayTap: (String) -> Void
 
     @AppStorage("pacer.history.topDaysSort", store: PacerSettings.store)
@@ -469,6 +633,7 @@ private struct TopDaysCard: View {
         TopDaysContent(
             range: range,
             scopeAccountId: scope.accountId,
+            collection: collection,
             sort: sort,
             descending: descending,
             onDayTap: onDayTap,
@@ -477,7 +642,7 @@ private struct TopDaysCard: View {
                 descending = new.descending
             }
         )
-        .id("top-days-\(range.rawValue)-\(scope.accountId ?? "all")")
+        .id("top-days-\(range.rawValue)-\(scope.accountId ?? "all")-\(collection?.key.collectionId ?? "")")
     }
 }
 
@@ -487,6 +652,9 @@ private struct TopDaysContent: View {
     let descending: Bool
     let onDayTap: (String) -> Void
     let onSort: (PacerUsageSort) -> Void
+    /// A collection's rows, when History is scoped to one (#200).
+    private let collection: CollectionHistoryData?
+    private let sinceKey: String?
 
     @Query private var globalAggregates: [DailyAggregate]
     @Query private var scopedAggregates: [AccountDailyAggregate]
@@ -495,7 +663,11 @@ private struct TopDaysContent: View {
     /// Every account, or one. Both queries are live, so switching is a
     /// re-read rather than a recompute.
     private var aggregates: [DailyRow] {
-        scope.isAll
+        if let collection {
+            guard let sinceKey else { return collection.rows }
+            return collection.rows.filter { $0.date >= sinceKey }
+        }
+        return scope.isAll
             ? globalAggregates.map(\.dailyRow)
             : scopedAggregates.map(\.dailyRow)
     }
@@ -503,6 +675,7 @@ private struct TopDaysContent: View {
     init(
         range: TimeRange,
         scopeAccountId: String? = nil,
+        collection: CollectionHistoryData? = nil,
         sort: TopDaysSort,
         descending: Bool,
         onDayTap: @escaping (String) -> Void,
@@ -513,9 +686,19 @@ private struct TopDaysContent: View {
         self.descending = descending
         self.onDayTap = onDayTap
         self.onSort = onSort
+        self.collection = collection
+        self.sinceKey = range.since.map(TokenSample.formatDate)
         let acct = scopeAccountId ?? UsageScope.noAccountSentinel
         let noDate = UsageScope.noDateSentinel
-        if let since = range.since {
+        if collection != nil {
+            // Scoped to a collection, both account tables are unread.
+            _globalAggregates = Query(
+                filter: #Predicate<DailyAggregate> { $0.date == noDate },
+                sort: \DailyAggregate.date, order: .reverse)
+            _scopedAggregates = Query(
+                filter: #Predicate<AccountDailyAggregate> { $0.date == noDate },
+                sort: \AccountDailyAggregate.date, order: .reverse)
+        } else if let since = range.since {
             let cutoffString = TokenSample.formatDate(since)
             _globalAggregates = Query(
                 filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
