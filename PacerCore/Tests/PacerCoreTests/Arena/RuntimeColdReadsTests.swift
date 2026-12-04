@@ -309,6 +309,26 @@ struct RuntimeColdReadsTests {
         #expect(Date().timeIntervalSince(began) <= ArenaRecordScorer.networkRecheck + 1)
     }
 
+    /// The calibration layer's network answers survive a warning (making
+    /// them again is forward passes over evicted weights) and go at critical.
+    @Test func theCalibrationCacheOutlastsAWarning() throws {
+        typealias E = RuntimeEngineTests
+        let container = try E.seeded()
+        let pressure = MemoryPressure()
+        let rt = ArenaRuntime(container: container, roster: ArenaRoster(registry: []), weights: { _ in nil },
+                              config: E.noSleep(), progress: ArenaScoringProgressBoard(), pressure: pressure,
+                              onRecordLanded: { _, _ in }, onLiveLanded: { _ in })
+        let key = FMCalCutCache.Key(tag: "cold-reads-test|\(UUID().uuidString)", context: [1, 2, 3])
+        FMCalCutCache.shared.put(key, FMCalCutCache.Entry(lv: [0.5], rows: [[1]]))
+        pressure.set(.warning)
+        #expect(FMCalCutCache.shared.get(key) != nil)
+        pressure.set(.normal)
+        pressure.set(.critical)
+        #expect(FMCalCutCache.shared.get(key) == nil)
+        pressure.set(.normal)
+        _ = rt
+    }
+
     @Test func aHeldRoundSaysWhy() {
         var r = ArenaLiveForecaster.Round()
         r.held = 2

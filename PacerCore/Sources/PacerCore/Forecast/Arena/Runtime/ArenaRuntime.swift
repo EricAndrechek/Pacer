@@ -116,10 +116,18 @@ final class ArenaLaneUrgency: @unchecked Sendable {
 
 /// Drops what the arena keeps that can be made again when macOS reports
 /// memory pressure (`MemoryPressure`): the runners' forecast memos (up to 24 MB
-/// in a pass, 16 MB an account live), the calibration layer's network cache and
-/// the networks' kept scratch buffers (`FMScratch`).
+/// in a pass, 16 MB an account live) and the networks' kept scratch buffers
+/// (`FMScratch`); at critical, the calibration layer's network cache too.
 /// On a Mac short of memory those pages were what got compressed and swapped,
 /// and touching them again is a page-in on whatever thread asks.
+///
+/// **Why the calibration cache stays at warning.** It is the cheapest thing
+/// here to keep and the dearest to make again: at most 4096 answers of a few
+/// kilobytes (about 17 MB full), and each answer is a network's forward pass
+/// over a past cut, 32 to a batch. Warnings come every half hour on a busy
+/// Mac; dropping it at each one made the next round run up to 128 forward
+/// passes again, each reading back weights the same pressure had evicted
+/// (`ArenaColdReads`). It is keyed by content, so what it holds stays right.
 final class ArenaMemoryRelief: @unchecked Sendable {
     private let pressure: MemoryPressure
     private var listener: UUID?
@@ -128,7 +136,7 @@ final class ArenaMemoryRelief: @unchecked Sendable {
         self.pressure = pressure
         listener = pressure.listen { level in
             guard level > .normal else { return }
-            FMCalCutCache.shared.removeAll()
+            if level == .critical { FMCalCutCache.shared.removeAll() }
             FMScratch.release()
             FMSeries.storeSeriesCache.removeAll()
             memo.removeAll()
