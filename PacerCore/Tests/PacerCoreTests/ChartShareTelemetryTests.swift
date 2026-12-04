@@ -1,0 +1,67 @@
+import Foundation
+import Testing
+@testable import PacerCore
+
+@Suite("Chart share telemetry")
+struct ChartShareTelemetryTests {
+
+    @Test("known service titles map to their token, anything else to other")
+    func serviceMapping() {
+        typealias S = AnalyticsEvent.ShareService
+        #expect(S(title: "Messages") == .messages)
+        #expect(S(title: " AirDrop ") == .airdrop)
+        #expect(S(title: "Add to Notes") == .notes)
+        #expect(S(title: "Copy Link") == .copyLink)
+        #expect(S(title: "X") == .x)
+        #expect(S(title: "Slack") == .slack)
+        #expect(S(title: "Bob's Secret App") == .other)
+        #expect(S(title: "Nachrichten") == .other)
+        #expect(S(title: nil) == .other)
+        #expect(S(title: "") == .other)
+    }
+
+    @Test("once a day per chart")
+    func dailyDedup() throws {
+        let suite = "share-gate-\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let morning = Date(timeIntervalSince1970: 1_800_000_000)
+        let evening = morning.addingTimeInterval(3_600)
+        let tomorrow = morning.addingTimeInterval(86_400)
+        func take(_ c: AnalyticsEvent.ShareChart, _ d: Date) -> Bool {
+            ChartShareShownGate.take(c, now: d, calendar: cal, store: store)
+        }
+        #expect(take(.fiveHour, morning))
+        #expect(!take(.fiveHour, evening))
+        #expect(take(.sevenDay, evening))
+        #expect(take(.fiveHour, tomorrow))
+        #expect(!take(.fiveHour, tomorrow))
+    }
+
+    @Test("payloads hold only allow-listed values")
+    func payloads() {
+        let charts = Set(AnalyticsEvent.ShareChart.allCases.map(\.rawValue))
+        let services = Set(AnalyticsEvent.ShareService.allCases.map(\.rawValue))
+        let outcomes = Set(AnalyticsEvent.ShareOutcome.allCases.map(\.rawValue))
+        for chart in AnalyticsEvent.ShareChart.allCases {
+            let shown = AnalyticsEvent.chartShareShown(chart: chart)
+            #expect(shown.name == "chart_share_shown")
+            #expect(Set(shown.properties.keys) == ["chart"])
+            for service in AnalyticsEvent.ShareService.allCases {
+                for outcome in AnalyticsEvent.ShareOutcome.allCases {
+                    let e = AnalyticsEvent.chartImageShared(service: service, outcome: outcome, chart: chart)
+                    #expect(e.name == "chart_image_shared")
+                    #expect(Set(e.properties.keys) == ["service", "outcome", "chart"])
+                    guard case .string(let s)? = e.properties["service"],
+                          case .string(let o)? = e.properties["outcome"],
+                          case .string(let c)? = e.properties["chart"] else {
+                        Issue.record("non-string property"); continue
+                    }
+                    #expect(services.contains(s) && outcomes.contains(o) && charts.contains(c))
+                }
+            }
+        }
+    }
+}

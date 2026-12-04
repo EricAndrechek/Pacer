@@ -93,6 +93,59 @@ extension AnalyticsEvent {
         AnalyticsEvent(.exportUsed, properties: ["flavor": .string(flavor.rawValue)])
     }
 
+    // MARK: - Chart sharing
+
+    /// The chart a share control belongs to. A closed set: add a case when a
+    /// new chart gets a share control (#34), never pass a title.
+    public enum ShareChart: String, Sendable, CaseIterable {
+        case fiveHour = "five_hour", sevenDay = "seven_day", scoped, other
+    }
+
+    /// Where the macOS share picker sent an image. Only services listed here
+    /// are named; any other app or extension is `other`, whatever it calls
+    /// itself.
+    public enum ShareService: String, Sendable, CaseIterable {
+        case messages, mail, airdrop, notes, reminders, photos
+        case copyLink = "copy_link", x, slack, discord, linkedin, other
+
+        /// Matched on the service's English title, case-insensitively. A
+        /// localized or unknown title is `other`: the title itself never
+        /// leaves the Mac.
+        public init(title: String?) {
+            let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            self = Self.titles[t] ?? .other
+        }
+
+        static let titles: [String: ShareService] = [
+            "messages": .messages, "mail": .mail, "airdrop": .airdrop,
+            "notes": .notes, "add to notes": .notes,
+            "reminders": .reminders, "add to reminders": .reminders,
+            "photos": .photos, "add to photos": .photos,
+            "copy link": .copyLink,
+            "x": .x, "twitter": .x, "post on x": .x,
+            "slack": .slack, "discord": .discord, "linkedin": .linkedin,
+        ]
+    }
+
+    public enum ShareOutcome: String, Sendable, CaseIterable { case shared, failed, cancelled }
+
+    /// The share control was shown. Sent at most once a day per chart
+    /// (`ChartShareShownGate`), so share rates can be read per chart.
+    public static func chartShareShown(chart: ShareChart) -> AnalyticsEvent {
+        AnalyticsEvent(.chartShareShown, properties: ["chart": .string(chart.rawValue)])
+    }
+
+    /// What the system share picker did with a chart image. Nothing about the
+    /// image itself is recorded.
+    public static func chartImageShared(service: ShareService, outcome: ShareOutcome,
+                                        chart: ShareChart) -> AnalyticsEvent {
+        AnalyticsEvent(.chartImageShared, properties: [
+            "service": .string(service.rawValue),
+            "outcome": .string(outcome.rawValue),
+            "chart": .string(chart.rawValue),
+        ])
+    }
+
     /// Where the Send Feedback window was opened from.
     public enum ReportProblemSource: String, Sendable, CaseIterable {
         case helpMenu = "help_menu", statusMenu = "status_menu", settings, sidebar

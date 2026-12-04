@@ -12,6 +12,8 @@ import PacerCore
 /// merely opening the popover stays cheap.
 struct ChartShareSheet: View {
     let fileName: String
+    /// Which chart this is, for the share telemetry only.
+    let chart: AnalyticsEvent.ShareChart
     let makeCard: (ColorScheme) -> AnyView
 
     @Environment(\.colorScheme) private var scheme
@@ -83,7 +85,7 @@ struct ChartShareSheet: View {
     private func shareImage() {
         guard let image = ChartImageRenderer.nsImage(for: card) else { return }
         Analytics.capture(.exportUsed(.chartImageShare))
-        shareAnchor.present([image])
+        shareAnchor.present([image], chart: chart)
     }
 }
 
@@ -98,12 +100,55 @@ struct ChartShareSheet: View {
 /// main-actor callbacks.
 final class ShareAnchorBox {
     weak var view: NSView?
+    /// Held here because the picker keeps only a weak reference to its delegate.
+    private var reporter: ShareDestinationReporter?
+    private var picker: NSSharingServicePicker?
 
     @MainActor
-    func present(_ items: [Any]) {
+    func present(_ items: [Any], chart: AnalyticsEvent.ShareChart) {
         guard let view, !items.isEmpty else { return }
         let picker = NSSharingServicePicker(items: items)
+        let reporter = ShareDestinationReporter(chart: chart)
+        picker.delegate = reporter
+        self.picker = picker
+        self.reporter = reporter
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+    }
+}
+
+/// Reports where the system share picker sent the image, as
+/// `chart_image_shared`: the service as an allow-listed token
+/// (`AnalyticsEvent.ShareService`, anything unlisted is `other`), the outcome,
+/// and the chart. Nothing about the image or the recipient is read.
+final class ShareDestinationReporter: NSObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
+    private let chart: AnalyticsEvent.ShareChart
+    private var service = AnalyticsEvent.ShareService.other
+    private var reported = false
+
+    init(chart: AnalyticsEvent.ShareChart) { self.chart = chart }
+
+    private func report(_ outcome: AnalyticsEvent.ShareOutcome) {
+        // A service can answer both didShare and a later failure callback.
+        guard !reported else { return }
+        reported = true
+        Analytics.capture(.chartImageShared(service: service, outcome: outcome, chart: chart))
+    }
+
+    func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        guard let service else { report(.cancelled); return }
+        self.service = AnalyticsEvent.ShareService(title: service.title)
+        service.delegate = self
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        report(.shared)
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        // Closing a service's own window is a cancel, not a failure.
+        let cancelled = (error as NSError).domain == NSCocoaErrorDomain
+            && (error as NSError).code == NSUserCancelledError
+        report(cancelled ? .cancelled : .failed)
     }
 }
 

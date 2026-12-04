@@ -41,6 +41,8 @@ public enum AnalyticsEventName: String, Sendable, CaseIterable {
     case detailOpened = "detail_opened"
     case controlChanged = "control_changed"
     case exportUsed = "export_used"
+    case chartShareShown = "chart_share_shown"
+    case chartImageShared = "chart_image_shared"
     /// The Send Feedback window opened. Named for the window's old title,
     /// "Report a Problem", and kept so its series (and the PostHog insight on
     /// it) carries on.
