@@ -716,10 +716,11 @@ struct MenuStatusContent: View {
     ///
     /// The app's feed is made by `PacerAppDelegate`, which reads it when it
     /// builds the menu, and is handed in, so it outlives this view:
-    /// `MenuBarKeyedContent` rebuilds the view on a scope switch and at
-    /// midnight, and the dropdown keeps showing the last values until the new
-    /// key's read lands, a few milliseconds later, rather than "$0.00" or
-    /// empty bars in between. A render makes its own.
+    /// `MenuBarKeyedContent` rebuilds the view on a scope switch (not at
+    /// midnight, #519: the day is a read key in `body`), and the dropdown
+    /// keeps showing the last values until the new key's read lands, a few
+    /// milliseconds later, rather than "$0.00" or empty bars in between. A
+    /// render makes its own.
     @State private var feed: MenuDropdownFeed
     /// Models with no price yet: a Today total that includes one carries the
     /// mark. Read in `body`, and the dropdown re-runs `body` on every open.
@@ -920,23 +921,31 @@ struct MenuStatusContent: View {
         let asked = plans.map { plan in
             (plan: plan, engine: plan.block == Self.scopeBlock ? limitsEngine : host.engine(forAccount: plan.account))
         }
+        let askedFor = MenuDropdownEngineScope(day: PacerToday.shared.key, scope: menuScope.accountId)
         // Off the main actor — `burnOutlook` runs `DiurnalBurnModel.fit`, and a
         // launch-time profile found it doing exactly that on the main thread
         // from here. See `askEngine`.
         let computed = await askEngine {
-            () -> (forecasts: [String: [String: WindowForecast]], eod: Estimate, pace: Estimate) in
+            () -> (forecasts: [String: [String: WindowForecast]], eod: Estimate, pace: Estimate, fittedAt: Date?) in
             var out: [String: [String: WindowForecast]] = [:]
             for entry in asked {
                 out[entry.plan.block] = await Self.forecasts(from: entry.engine, windows: entry.plan.windows)
             }
-            return (out, await engine.ask(.projectedCost(.today)), await engine.ask(.pace))
+            return (out, await engine.ask(.projectedCost(.today)), await engine.ask(.pace),
+                    await engine.fittedAt())
         }
-        // No scope check: a scope switch rebuilds this view
-        // (`MenuBarKeyedContent`), so an old account's answer lands in state
-        // nothing shows. A newer request is already queued behind this one.
+        // A scope switch rebuilds this view (`MenuBarKeyedContent`), so an old
+        // account's answer lands in state nothing shows. The day does not
+        // (#519): an answer asked before midnight is dropped here, and the
+        // new day's ask is already queued behind this one.
+        guard askedFor.stillWanted(now: MenuDropdownEngineScope(
+            day: PacerToday.shared.key, scope: menuScope.accountId)) else { return }
         forecasts = computed.forecasts
-        todayEOD = computed.eod
-        pacePercentile = computed.pace.isInsufficient ? nil : computed.pace.value
+        // Today's only from today's fit: until the engine refits after
+        // midnight these are yesterday's, under today's weekday name ("—").
+        let today = askedFor.todayAnswersFit(fittedAt: computed.fittedAt)
+        todayEOD = today ? computed.eod : nil
+        pacePercentile = today && !computed.pace.isInsufficient ? computed.pace.value : nil
     }
 
     private nonisolated static func forecasts(
@@ -1005,7 +1014,10 @@ struct MenuStatusContent: View {
                 EnginePlan.Window(key: $0.key, isScoped: $0.isScoped, live: $0.readout?.live)
             })
         }
-        let engineKey = plans.map(\.key).joined(separator: "|") + "#\(engineTick)"
+        // The day is part of the ask (#519): the Outlook row's estimate and
+        // the pace are today's, and the view is not rebuilt at midnight.
+        let engineScope = MenuDropdownEngineScope(day: PacerToday.shared.key, scope: menuScope.accountId)
+        let engineKey = plans.map(\.key).joined(separator: "|") + "#\(engineTick)@\(engineScope.day)"
         // Everything the drawn part shows is read here, in this body, and
         // handed in as plain values: a read inside its closure would belong
         // to it and redraw it past the `.equatable()` (AGENTS.md, "A read
@@ -1063,6 +1075,15 @@ struct MenuStatusContent: View {
         // gate's copy of the recompute, so a sleeping Mac does not ask the
         // engine for a closed menu after every refit (#428).
         .task(id: engineKey) { await refreshEngine(plans) }
+        // Yesterday's end-of-day estimate and pace are no answer for today:
+        // "—" until answers from a fit made today land, at the engine's first
+        // refit after midnight (`todayAnswersFit`). The menu is not drawn for
+        // it while closed (its size does not change).
+        .onChange(of: engineScope.day) { _, _ in
+            // `self.`: the body's locals of the same names are plain copies.
+            self.todayEOD = nil
+            self.pacePercentile = nil
+        }
         .onReceive(ViewRefreshGate.shared.engineRecomputes) { _ in
             engineTick &+= 1
         }

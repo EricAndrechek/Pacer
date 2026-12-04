@@ -112,3 +112,9 @@ Vendor/ForecastWeights/
 screenshots/live*/
 screenshots/preview/
 screenshots/recordings/
+
+# Private research data: real usage snapshots, the arena's salt, store copies,
+# agent transcripts (research/ARCHIVE.md). Lives only in the main checkout;
+# never list it in .worktreeinclude. The folder also ignores itself with its
+# own `.gitignore`.
+research/private/

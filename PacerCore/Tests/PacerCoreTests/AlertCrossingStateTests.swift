@@ -42,7 +42,7 @@ struct AlertCrossingStateTests {
         var state = AlertCrossingState()
         _ = state.advance("a|five_hour", percent: 50, resetsAt: reset, sampledAt: at(0))
         #expect(state.advance("a|five_hour", percent: 95, resetsAt: reset, sampledAt: at(1))
-                == .init(previousPercent: 50, previousResetsAt: reset))
+                == .init(previousPercent: 50, previousResetsAt: reset, previousAt: at(0), at: at(1)))
         // The same reading again, and an older one folded back from the
         // archive: neither is new, so neither is judged.
         #expect(state.advance("a|five_hour", percent: 95, resetsAt: reset, sampledAt: at(1)) == nil)

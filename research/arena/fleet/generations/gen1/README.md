@@ -11,6 +11,7 @@ model is not confounded with the niche.
 | [`plan.toml`](plan.toml) | the plan the launcher ran (`arena fleet launch --gen gen1 --plan …`): agents, models, effort, turn and budget caps, eval budget |
 | [`agents.toml`](agents.toml) | what each agent did: turns, the run's API-equivalent cost, arena-eval calls, how it ended, the models it handed back (read by `arena.provenance.agents(1)`) |
 | [`SUMMARIES.md`](SUMMARIES.md) | one paragraph per agent: approach and findings, from its own notes, in relative terms |
+| [`SCORES.md`](SCORES.md) | the leaderboard-tier scores of the ports every agent was handed (meter, split and next-start rows; spend and token rows left out) |
 
 The 43 models are in [`../../../models/`](../../../models) as `g1-*`, attributed
 in `models/PROVENANCE.toml`.
