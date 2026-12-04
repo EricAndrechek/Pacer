@@ -96,6 +96,9 @@ struct FeedbackView: View {
         let filename: String
         let contentType: String
         let data: Data
+        /// Where it was picked from, so a draft can pick it up again; nil for
+        /// a diagnostic render's.
+        var url: URL?
         /// Credentials taken out of a text or JSON file.
         let removed: Int
     }
@@ -123,6 +126,8 @@ struct FeedbackView: View {
     @State private var dashboardOpen = false
     @State private var files: [PickedFile] = []
     @State private var filesNote: String?
+    /// The saved files are read once, after the window opens.
+    @State private var restoredFilesLoaded = false
     @FocusState private var editorFocused: Bool
 
     /// `phase` other than `.editing` and `sample` are for a diagnostic render,
@@ -138,14 +143,19 @@ struct FeedbackView: View {
             let text = "The weekly chart goes back to Monday when I switch accounts."
             _message = State(initialValue: text)
             _redaction = State(initialValue: FeedbackRedactor.redact(text))
+            _includeWindow = State(initialValue: true)
+            _files = State(initialValue: [PickedFile(filename: "Pacer.err.log", contentType: "text/plain",
+                                                     data: Data("log".utf8), removed: 0)])
+            _restoredFilesLoaded = State(initialValue: true)
             _restored = State(initialValue: true)
         } else if let draft, draft.hasRestoredDraft {
             _message = State(initialValue: draft.restoredMessage)
             _redaction = State(initialValue: FeedbackRedactor.redact(draft.restoredMessage))
             _email = State(initialValue: draft.restoredEmail)
+            _includeWindow = State(initialValue: draft.restoredIncludeWindow)
             _restored = State(initialValue: true)
         }
-        _kind = State(initialValue: kind)
+        _kind = State(initialValue: draft?.hasRestoredDraft == true ? draft!.restoredKind : kind)
         _phase = State(initialValue: phase)
         if sample {
             let text = "The weekly chart goes back to Monday when I switch accounts. Token: sk-ant-api03-\(String(repeating: "a", count: 40))"
@@ -189,11 +199,15 @@ struct FeedbackView: View {
             editorFocused = true
             refreshDashboardOpen()
         }
+        .task { await loadRestoredFiles() }
         .onChange(of: message) { _, new in
             redaction = FeedbackRedactor.redact(new)
-            draft?.update(message: new, email: email)
+            saveDraft()
         }
-        .onChange(of: email) { _, new in draft?.update(message: message, email: new) }
+        .onChange(of: email) { saveDraft() }
+        .onChange(of: kind) { saveDraft() }
+        .onChange(of: includeWindow) { saveDraft() }
+        .onChange(of: files) { saveDraft() }
         .onDisappear { draft?.flush() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
             // After the close, which this notification comes just before.
@@ -257,8 +271,11 @@ struct FeedbackView: View {
             if restored && phase != .sent {
                 HStack(spacing: 6) {
                     Label(FeedbackCopy.restored, systemImage: "arrow.counterclockwise")
+                    // Bordered, like the other inline actions that are
+                    // plainly buttons (`DesktopCredentialPrompt`).
                     Button(FeedbackCopy.discardDraft) { discardDraft() }
-                        .buttonStyle(.link)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -425,10 +442,41 @@ struct FeedbackView: View {
         }
     }
 
+    /// Hands the store the form as it is; a send in flight or done keeps it
+    /// out, so a late edit cannot bring a sent report back.
+    private func saveDraft() {
+        guard restoredFilesLoaded, phase != .sent else { return }
+        draft?.update(.init(message: message, email: email, kind: kind,
+                            files: files.compactMap(\.url), includeWindow: includeWindow))
+    }
+
+    /// Reads the files a draft had attached, off the main thread. One that
+    /// moved, was deleted or no longer passes the file rules is dropped, and
+    /// the window says how many.
+    private func loadRestoredFiles() async {
+        guard !restoredFilesLoaded else { return }
+        guard let draft, !draft.restoredFiles.isEmpty || draft.droppedFileCount > 0 else {
+            restoredFilesLoaded = true
+            return
+        }
+        let urls = Array(draft.restoredFiles.prefix(FeedbackSubmission.maxAttachments))
+        let picked = await Task.detached(priority: .userInitiated) { Self.read(urls) }.value
+        files = picked
+        let gone = draft.droppedFileCount + (urls.count - picked.count)
+        filesNote = FeedbackCopy.filesGone(gone)
+        restoredFilesLoaded = true
+        // Written now: the drop is what is kept, not the stale paths.
+        saveDraft()
+    }
+
     private func discardDraft() {
         draft?.clear()
         message = ""
         email = ""
+        files = []
+        filesNote = nil
+        includeWindow = false
+        restoredFilesLoaded = true
         restored = false
         // The edits above reach the store through `.onChange`; clear again
         // after they have, so the discard is what is left.
@@ -476,7 +524,7 @@ struct FeedbackView: View {
                 removed = clean.removed
             }
             return PickedFile(filename: FeedbackSubmission.cleanFilename(url.lastPathComponent),
-                              contentType: type, data: data, removed: removed)
+                              contentType: type, data: data, url: url, removed: removed)
         }
     }
 

@@ -54,6 +54,10 @@ public enum FeedbackCopy {
     /// Shown when the window opens with an unsent message from before.
     public static let restored = "Restored your unsent message."
     public static let discardDraft = "Discard"
+    /// A restored file that has moved or been deleted since.
+    public static func filesGone(_ count: Int) -> String? {
+        count > 0 ? (count == 1 ? "1 attached file is gone." : "\(count) attached files are gone.") : nil
+    }
     public static let sentTitle = "Thank you"
     public static let sentDetail = "Sent to the developer."
 

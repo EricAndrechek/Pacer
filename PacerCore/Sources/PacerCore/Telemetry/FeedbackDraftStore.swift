@@ -1,7 +1,13 @@
 import Foundation
 
-/// The Send Feedback window's unsent message and email, kept so a restart, a
-/// crash or a stray close never costs someone what they typed.
+/// The Send Feedback window's unsent form (message, email, kind, attached
+/// files and the window-picture choice), kept so a restart, a crash or a stray
+/// close never costs someone what they set up.
+///
+/// Attached files are kept as their paths and read again on restore (the app
+/// is not sandboxed); one that has moved or been deleted is dropped and counted
+/// in `droppedFileCount`. The window picture is only a choice: it is drawn from
+/// the live dashboard at the click, so there is no image to keep.
 ///
 /// Local only: nothing here is read by telemetry, and nothing leaves the Mac
 /// unless the person clicks Send (`FeedbackSubmission`). Lives in
@@ -16,20 +22,53 @@ import Foundation
 public final class FeedbackDraftStore {
     public static let messageKey = "feedback.draft.message"
     public static let emailKey = "feedback.draft.email"
+    public static let kindKey = "feedback.draft.kind"
+    public static let filesKey = "feedback.draft.files"
+    public static let includeWindowKey = "feedback.draft.includeWindow"
+
+    /// Everything the form holds that is worth keeping.
+    public struct Snapshot: Equatable, Sendable {
+        public var message: String
+        public var email: String
+        public var kind: FeedbackKind
+        public var files: [URL]
+        public var includeWindow: Bool
+
+        public init(message: String = "", email: String = "", kind: FeedbackKind = .idea,
+                    files: [URL] = [], includeWindow: Bool = false) {
+            self.message = message
+            self.email = email
+            self.kind = kind
+            self.files = files
+            self.includeWindow = includeWindow
+        }
+
+        /// The kind alone is not a draft: it always has one.
+        var isEmpty: Bool {
+            message.isEmpty && email.isEmpty && files.isEmpty && !includeWindow
+        }
+    }
 
     private let store: UserDefaults
     private let debounce: Duration
-    private var pending: (message: String, email: String)?
+    private var pending: Snapshot?
     private var timer: Task<Void, Never>?
 
     /// What was saved before this instance, for the window to prefill.
     public let restoredMessage: String
     public let restoredEmail: String
+    public let restoredKind: FeedbackKind
+    /// Saved files that still exist, in the order they were attached.
+    public let restoredFiles: [URL]
+    /// Saved files that were gone or moved, so the window can say so.
+    public let droppedFileCount: Int
+    public let restoredIncludeWindow: Bool
     /// How many times the store was written; the debounce's test hook.
     public private(set) var writeCount = 0
 
     public var hasRestoredDraft: Bool {
         !restoredMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !restoredEmail.isEmpty
+            || !restoredFiles.isEmpty || droppedFileCount > 0 || restoredIncludeWindow
     }
 
     public init(store: UserDefaults = PacerPreferences.privateStore,
@@ -38,11 +77,23 @@ public final class FeedbackDraftStore {
         self.debounce = debounce
         restoredMessage = store.string(forKey: Self.messageKey) ?? ""
         restoredEmail = store.string(forKey: Self.emailKey) ?? ""
+        restoredKind = store.string(forKey: Self.kindKey).flatMap(FeedbackKind.init(rawValue:)) ?? .idea
+        let saved = store.stringArray(forKey: Self.filesKey) ?? []
+        var found: [URL] = []
+        for path in saved {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                found.append(URL(fileURLWithPath: path))
+            }
+        }
+        restoredFiles = found
+        droppedFileCount = saved.count - found.count
+        restoredIncludeWindow = store.bool(forKey: Self.includeWindowKey)
     }
 
-    /// Records the current text; written after `debounce` of quiet.
-    public func update(message: String, email: String) {
-        pending = (message, email)
+    /// Records the current form; written after `debounce` of quiet.
+    public func update(_ snapshot: Snapshot) {
+        pending = snapshot
         timer?.cancel()
         let wait = debounce
         timer = Task { [weak self] in
@@ -60,7 +111,7 @@ public final class FeedbackDraftStore {
         timer = nil
         guard let pending else { return }
         self.pending = nil
-        write(message: pending.message, email: pending.email)
+        write(pending)
     }
 
     /// Forgets the draft: after a successful send, or when it is discarded.
@@ -68,19 +119,26 @@ public final class FeedbackDraftStore {
         timer?.cancel()
         timer = nil
         pending = nil
-        store.removeObject(forKey: Self.messageKey)
-        store.removeObject(forKey: Self.emailKey)
+        removeAll()
     }
 
-    private func write(message: String, email: String) {
+    private func removeAll() {
+        for key in [Self.messageKey, Self.emailKey, Self.kindKey, Self.filesKey, Self.includeWindowKey] {
+            store.removeObject(forKey: key)
+        }
+    }
+
+    private func write(_ draft: Snapshot) {
         writeCount += 1
-        // An emptied box is no draft, not an empty one to restore.
-        if message.isEmpty && email.isEmpty {
-            store.removeObject(forKey: Self.messageKey)
-            store.removeObject(forKey: Self.emailKey)
+        // An emptied form is no draft, not an empty one to restore.
+        if draft.isEmpty {
+            removeAll()
         } else {
-            store.set(message, forKey: Self.messageKey)
-            store.set(email, forKey: Self.emailKey)
+            store.set(draft.message, forKey: Self.messageKey)
+            store.set(draft.email, forKey: Self.emailKey)
+            store.set(draft.kind.rawValue, forKey: Self.kindKey)
+            store.set(draft.files.map(\.path), forKey: Self.filesKey)
+            store.set(draft.includeWindow, forKey: Self.includeWindowKey)
         }
     }
 }
