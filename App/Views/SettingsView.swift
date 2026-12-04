@@ -3007,32 +3007,32 @@ private struct ClaudeSkillCard: View {
                 }
 
                 if hasCopy || !plugin.isInstalled {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 8)
-                    if hasCopy {
-                        Button("Reveal") { reveal() }
-                            .pacerDenseControl()
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 8)
+                        if hasCopy {
+                            Button("Reveal") { reveal() }
+                                .pacerDenseControl()
+                        }
+                        if case .removeCopy(let files) = offer {
+                            Button("Remove Copy…") { removal = .init(confirming: files) }
+                                .pacerDenseControl()
+                        } else if hasCopy {
+                            // Removing the copy under an import would leave the
+                            // import broken (#132): the lines go first.
+                            Button("Remove") { perform { try $0.uninstall() } }
+                                .pacerDenseControl()
+                                .disabled(busy || !references.isEmpty)
+                                .help(references.isEmpty ? ""
+                                      : "Delete the lines in ~/.claude/CLAUDE.md that point at it first.")
+                        }
+                        // Copying beside an installed plugin would load the skill twice.
+                        if !plugin.isInstalled {
+                            Button(primaryLabel) { perform { try $0.install() } }
+                                .pacerDenseControl()
+                                .keyboardShortcut(.defaultAction)
+                                .disabled(busy || installer == nil || status?.state == .upToDate)
+                        }
                     }
-                    if case .removeCopy(let files) = offer {
-                        Button("Remove Copy…") { removal = .init(confirming: files) }
-                            .pacerDenseControl()
-                    } else if hasCopy {
-                        // Removing the copy under an import would leave the
-                        // import broken (#132): the lines go first.
-                        Button("Remove") { perform { try $0.uninstall() } }
-                            .pacerDenseControl()
-                            .disabled(busy || !references.isEmpty)
-                            .help(references.isEmpty ? ""
-                                  : "Delete the lines in ~/.claude/CLAUDE.md that point at it first.")
-                    }
-                    // Copying beside an installed plugin would load the skill twice.
-                    if !plugin.isInstalled {
-                        Button(primaryLabel) { perform { try $0.install() } }
-                            .pacerDenseControl()
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(busy || installer == nil || status?.state == .upToDate)
-                    }
-                }
                 }
             }
         }, footer: {

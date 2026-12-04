@@ -286,6 +286,5 @@ record-relaunch:
 ##        make render-live SCOPES=all
 ##        make render-live PAGES=menu,pace
 ##        make render-live UNPRICED=claude-opus-4-7   (draw that model as price pending)
-##        make render-live RENDER_APP=Build/Build/Products/Debug/Pacer.app   (a branch's `make app` build, uninstalled)
 render-live:
-	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_UNPRICED="$(UNPRICED)" PACER_RENDER_APP="$(RENDER_APP)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
+	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_UNPRICED="$(UNPRICED)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
