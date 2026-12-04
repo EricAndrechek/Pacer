@@ -881,7 +881,8 @@ public final class SamplePersister {
     /// unattributed, where the archive kept the account the store attributed
     /// it to at the time. That recorded answer outranks a trail that never
     /// saw the turn happen. Claude Desktop's own records still come first,
-    /// as they do for any turn.
+    /// as they do for any turn. It is the account as archived: a correction
+    /// the store made later never reached the archive (#547).
     private var archivedAccounts: [DedupIndex.Key: String] = [:]
 
     /// Hand over the archive's recorded accounts before a cycle that re-reads

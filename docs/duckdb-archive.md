@@ -769,6 +769,17 @@ restored from an older backup gets back the turns archived after it.
   a Claude Desktop agent-mode turn whose transcript is gone: the archive has
   only its sandbox `cwd`, so it comes back under that rather than
   `Claude Desktop (agent)`. User aliases, which lived in the lost store.
+- **An account corrected after the turn was archived.** `account_id` is the
+  attribution at archive time, and the archive holds append-only
+  observations: a later restamp in the store (the trail correcting a refuted
+  account, Claude Desktop's session records, `make reassign-account`) is not
+  written to it, and the reconcile's fingerprint leaves the account out, so
+  the row is never re-appended either. A restore gives back the account the
+  turn had when it was archived, and on a cycle that re-reads every
+  transcript the archive's recorded account outranks the trail, so a
+  corrected turn goes back to its old account. Only a store loss shows it:
+  while the store lasts, it holds the correction. #547 proposes an
+  append-only correction table the restore applies last.
 - **Safety.** The archive is opened read-only (`access_mode=READ_ONLY`): no
   table created, no column added, no duplicate collapsed, so a restore can't
   change it. Never a second handle beside the writer: each read opens the
