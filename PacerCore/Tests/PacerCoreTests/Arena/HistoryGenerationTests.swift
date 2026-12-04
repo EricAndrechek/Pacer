@@ -22,9 +22,18 @@ struct HistoryGenerationTests {
         var current: ArenaRebuildInputs { lock.withLock { value } }
     }
 
-    static func cache(_ container: ModelContainer, inputs: Inputs = Inputs()) -> ArenaHistoryCache {
+    /// The device's UTC offset, which a test moves.
+    final class Offset: @unchecked Sendable {
+        let lock = NSLock()
+        var minutes = -240
+        func set(_ m: Int) { lock.withLock { minutes = m } }
+        var current: Int { lock.withLock { minutes } }
+    }
+
+    static func cache(_ container: ModelContainer, inputs: Inputs = Inputs(), offset: Offset = Offset())
+        -> ArenaHistoryCache {
         ArenaHistoryCache(container: container, pricing: PricingTable.Snapshot(pricingByModel: [:]),
-                          inputs: { _ in inputs.current })
+                          inputs: { _ in inputs.current }, tzOffsetMin: { _ in offset.current })
     }
 
     /// Five-hour polls of the live cycle, every ten minutes over `from...to`.
@@ -153,20 +162,98 @@ struct HistoryGenerationTests {
         #expect(later.generation != first.generation)
     }
 
+    /// An extension keeps the offset its generation began with, whatever the
+    /// device says by then, so the generation's work and its store agree; a
+    /// read under another offset is a new generation.
     @Test func anotherTimeZoneIsANewGeneration() throws {
         let container = try Fx.seeded()
+        let pricing = PricingTable.Snapshot(pricingByModel: [:])
+        // UTC+5:45, which no machine running this is likely to be in, so the
+        // extension below cannot take the device's by accident.
         let first = ArenaHistoryBuilder.build(container: container, account: Self.account, now: Self.now,
-                                              pricing: PricingTable.Snapshot(pricingByModel: [:]))
-        let moved = ArenaHistoryBuilder.Built(
-            store: ArenaHistoryStore(meters: first.store.meters, spend: first.store.spend,
-                                     tzOffsetMin: (first.store.tzOffsetMin ?? 0) + 60, dataStart: first.store.dataStart),
-            builtThrough: first.builtThrough, generation: first.generation, ledger: first.ledger)
+                                              pricing: pricing, tzOffsetMin: 345)
+        try Self.poll(container, from: Self.now.addingTimeInterval(60), to: Self.now.addingTimeInterval(60))
+        let next = ArenaHistoryBuilder.extend(first, container: container, account: Self.account,
+                                              now: Self.now.addingTimeInterval(300), pricing: pricing)
+        #expect(next.generation == first.generation)
+        #expect(next.tzOffsetMin == 345 && next.store.tzOffsetMin == 345)
         let limits = ArenaHistoryBuilder.readLimits(container: container, account: Self.account,
                                                     since: ArenaTime.date(first.store.dataStart))
-        #expect(ArenaHistoryBuilder.difference(first, limits: limits, turns: [], account: Self.account,
-                                               now: Self.now) == nil)
-        #expect(ArenaHistoryBuilder.difference(moved, limits: limits, turns: [], account: Self.account,
-                                               now: Self.now) == .timezone)
+        #expect(ArenaHistoryBuilder.difference(next, limits: limits, turns: [], account: Self.account,
+                                               tzOffsetMin: 345) == nil)
+        #expect(ArenaHistoryBuilder.difference(next, limits: limits, turns: [], account: Self.account,
+                                               tzOffsetMin: 285) == .timezone)
+    }
+
+    /// The device moves from UTC−4 to UTC−5 (the end of daylight saving) five
+    /// minutes after a build. The live lane's next use is an extension, not
+    /// the six-hourly read: it starts a new generation there and then, under
+    /// the new offset, and the old generation's training is not used again.
+    /// Before, every extension stamped the new offset on the store, so by the
+    /// six-hourly read the store agreed with the clock and the generation
+    /// made under −4 was kept for up to a day.
+    @Test func aMovedOffsetStartsANewGenerationAtTheNextUse() async throws {
+        let container = try Fx.seeded()
+        let offset = Offset()
+        let cache = Self.cache(container, offset: offset)
+        let trainer = Trainer()
+        let first = await cache.built(account: Self.account, now: Self.now)
+        #expect(first.tzOffsetMin == -240 && first.store.tzOffsetMin == -240)
+        try trainer.state(first.store)
+
+        offset.set(-300)
+        try Self.poll(container, from: Self.now.addingTimeInterval(60), to: Self.now.addingTimeInterval(60))
+        let moved = await cache.built(account: Self.account, now: Self.now.addingTimeInterval(300))
+        #expect(cache.decisions.count(.timezone) == 1)
+        #expect(moved.generation != first.generation)
+        #expect(moved.tzOffsetMin == -300 && moved.store.tzOffsetMin == -300)
+        #expect(moved.store.generationMemo !== first.store.generationMemo)
+        try trainer.state(moved.store)
+        #expect(trainer.trainings == 2)
+
+        // Six hours after the first build: the new generation, extended; the
+        // move is not counted again and nothing was reused across it.
+        let read = await cache.built(account: Self.account, now: Self.now.addingTimeInterval(Self.sixHours + 60))
+        #expect(cache.decisions.count(.timezone) == 1)
+        #expect(cache.decisions.reused == 0)
+        #expect(read.generation == moved.generation && read.generation != first.generation)
+        #expect(read.store.tzOffsetMin == -300)
+        // And its own six-hourly read keeps it: the offset has not moved since.
+        let own = await cache.built(account: Self.account,
+                                    now: Self.now.addingTimeInterval(300 + Self.sixHours + 60))
+        #expect(cache.decisions.reused == 1)
+        #expect(cache.decisions.count(.timezone) == 1)
+        #expect(own.generation == moved.generation)
+        try trainer.state(own.store)
+        #expect(trainer.trainings == 2)
+    }
+
+    /// The live lane extends every refit, for a day per generation. However
+    /// the extensions fall, the meters are what one build of the same rows
+    /// thins them to: no row kept only because an extension ended on it, and
+    /// the hourly keepalive counted from the rows the rule kept.
+    @Test func extensionsThinAsOneBuildOfTheSameRows() throws {
+        let container = try Fx.seeded()
+        let pricing = PricingTable.Snapshot(pricingByModel: [:])
+        var built = ArenaHistoryBuilder.build(container: container, account: Self.account, now: Self.now,
+                                              pricing: pricing, tzOffsetMin: -240)
+        // Six hours of flat polls every ten minutes, extended every five.
+        var t = Self.now
+        for step in 1...72 {
+            t = Self.now.addingTimeInterval(Double(step) * 300)
+            if step % 2 == 0 { try Self.poll(container, from: t.addingTimeInterval(-60), to: t.addingTimeInterval(-60)) }
+            built = ArenaHistoryBuilder.extend(built, container: container, account: Self.account, now: t,
+                                               pricing: pricing)
+        }
+        let fresh = ArenaHistoryBuilder.build(container: container, account: Self.account, now: t,
+                                              pricing: pricing, tzOffsetMin: -240)
+        #expect(built.store.dataStart <= fresh.store.dataStart)
+        #expect(built.store.meters == fresh.store.meters)
+        #expect(built.thinEnds == fresh.thinEnds)
+        // Flat for six hours: the first poll (a change), five keepalives and
+        // the last, not one row per extension.
+        let five = try #require(built.store.meters[ArenaMeterID(account: Self.account, windowKind: "five_hour")])
+        #expect(five.filter { $0.tEvent > ArenaTime.millis(Self.now) }.count == 7)
     }
 
     /// Each input besides the rows starts a new generation when it moves.

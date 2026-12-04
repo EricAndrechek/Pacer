@@ -1866,6 +1866,8 @@ private struct DesktopCredentialsCard: View {
     private func setExtraFolders(_ folders: [String]) {
         PacerSettings.store.set(folders, forKey: PacerSettings.Key.desktopExtraDataDirectories)
         extraFolders = folders
+        // The key holds paths, so the settings watch does not read it.
+        Analytics.capture(.desktopExtraDataDirsChanged(configured: !folders.isEmpty))
     }
 
     private func addFolder() {

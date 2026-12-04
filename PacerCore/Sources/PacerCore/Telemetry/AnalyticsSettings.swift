@@ -79,8 +79,9 @@ public enum AnalyticsSettings {
             s(K.telemetryUsageData, "usage_data", .bool),
             s(K.apiEnabled, "api_server", .bool),
             s(K.apiPort, "api_port", .none),
-            // Key only: the value is a list of folder paths.
-            s(K.desktopExtraDataDirectories, "desktop_extra_data_dirs", .none),
+            // Not `desktopExtraDataDirectories`: its value is a list of folder
+            // paths. The Desktop card sends whether any are set from its own
+            // add and remove actions (`AnalyticsEvent.desktopExtraDataDirsChanged`).
             c("pacer.history.range", "history", "range", .fixed(timeRanges)),
             c("pacer.history.topDaysSort", "history_top_days", "sort", .identifier),
             c("pacer.heatmap.metric", "heatmap", "metric", .fixed(["cost", "tokens", "sessions"])),

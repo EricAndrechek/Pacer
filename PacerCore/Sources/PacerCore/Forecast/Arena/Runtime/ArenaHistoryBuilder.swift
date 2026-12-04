@@ -35,6 +35,13 @@ public enum ArenaHistoryBuilder {
     public static let cycleChangeMillis: Millis = 30 * ArenaTime.minute
     /// `SPEND_BUCKET_MS`.
     public static let spendBucketMillis: Millis = 5 * ArenaTime.minute
+    /// Scoped rows this close to the newest are the latest poll's
+    /// (`readLimits`, the grader's `ReadMark`).
+    static let latestBatchTolerance: TimeInterval = 2
+
+    /// The device's UTC offset at `date`, in minutes: what the app's
+    /// histories carry (`Built.tzOffsetMin`).
+    public static func deviceOffsetMin(at date: Date) -> Int { TimeZone.current.secondsFromGMT(for: date) / 60 }
 
     // MARK: - Naming
 
@@ -64,19 +71,55 @@ public enum ArenaHistoryBuilder {
     /// `cli_portfix.thin` over one meter's readings in event order: keep the
     /// first and last, every change of value, state or cycle (a reset 30 min
     /// or more from the previous row's), and at least one every hour.
-    public static func thin(_ rows: [ArenaReading]) -> [ArenaReading] {
-        guard rows.count > 2 else { return rows }
-        var out = [rows[0]]
+    public static func thin(_ rows: [ArenaReading]) -> [ArenaReading] { thinned(rows).rows }
+
+    /// Where a thinning left off: enough to carry it on over rows read later
+    /// exactly as one thinning of every row would (`extended`).
+    struct ThinEnd: Sendable, Equatable {
+        /// When the rule last kept a row (the first row counts; a last row
+        /// kept only for being last does not): the hourly keepalive runs
+        /// from here.
+        var lastKept: Millis
+        /// Whether the last row is there only for being last. A thinning of
+        /// more rows does not keep it, so an extension drops it.
+        var endOnly: Bool
+    }
+
+    /// `kept`, a thinning that left off at `end`, carried on over `newer` (all
+    /// after it) to what one thinning of every row gives: the old last row
+    /// goes if only being last kept it, and the keepalive runs from the
+    /// rule's last keep, not from that row. Restarting from each extension's
+    /// last row instead kept one more row per extension that a fresh build
+    /// drops, and a generation lives a day of them (#544 review).
+    static func thinOn(_ kept: inout [ArenaReading], end: ThinEnd?, newer: [ArenaReading]) -> ThinEnd? {
+        guard !newer.isEmpty else { return end }
+        guard let prev = kept.last else {
+            let fresh = thinned(newer)
+            kept = fresh.rows
+            return fresh.end
+        }
+        let e = end ?? ThinEnd(lastKept: prev.tEvent, endOnly: false)
+        if e.endOnly { kept.removeLast() }
+        return thinTail(newer[...], previous: prev, lastKept: e.lastKept, into: &kept)
+    }
+
+    /// `thin`, and where it left off (nil for no rows).
+    static func thinned(_ rows: [ArenaReading]) -> (rows: [ArenaReading], end: ThinEnd?) {
+        guard let first = rows.first else { return ([], nil) }
+        var out = [first]
         out.reserveCapacity(rows.count / 4 + 2)
-        thinTail(rows.dropFirst(), previous: rows[0], into: &out)
-        return out
+        let end = thinTail(rows.dropFirst(), previous: first, lastKept: first.tEvent, into: &out)
+        return (out, end)
     }
 
     /// The thinning loop over `rows`, continuing after `previous` (the raw row
-    /// before them, which is also the last one kept). Always keeps the last.
-    static func thinTail(_ rows: ArraySlice<ArenaReading>, previous: ArenaReading, into out: inout [ArenaReading]) {
+    /// before them), the rule having last kept a row at `lastKept`. Always
+    /// keeps the last, and says whether that was the only reason.
+    static func thinTail(_ rows: ArraySlice<ArenaReading>, previous: ArenaReading, lastKept: Millis,
+                         into out: inout [ArenaReading]) -> ThinEnd {
         var prev = previous
-        var lastKept = previous.tEvent
+        var kept = lastKept
+        var endOnly = false
         let lastIndex = rows.indices.last
         for i in rows.indices {
             let r = rows[i]
@@ -85,13 +128,17 @@ public enum ArenaHistoryBuilder {
             let changed = (r.utilPct ?? -1) != (prev.utilPct ?? -1)
                 || r.active != prev.active
                 || abs((r.resetsAt ?? -1) - (prev.resetsAt ?? -1)) >= cycleChangeMillis
-                || r.tEvent - lastKept >= keepaliveMillis
-            if changed || i == lastIndex {
+                || r.tEvent - kept >= keepaliveMillis
+            if changed {
                 out.append(r)
-                lastKept = r.tEvent
+                kept = r.tEvent
+            } else if i == lastIndex {
+                out.append(r)
+                endOnly = true
             }
             prev = r
         }
+        return ThinEnd(lastKept: kept, endOnly: endOnly)
     }
 
     // MARK: - Meters
@@ -155,7 +202,7 @@ public enum ArenaHistoryBuilder {
         // identities still reported get a window (`EngineFeatures.scopedWindows`).
         var stamped = liveScoped
         if let newest = liveScoped.map(\.at).max() {
-            let cutoff = newest.addingTimeInterval(-2)
+            let cutoff = newest.addingTimeInterval(-latestBatchTolerance)
             stamped = liveScoped.map { r in
                 .init(identity: r.identity, group: r.group, label: r.label, modelId: r.modelId,
                       modelDisplayName: r.modelDisplayName, surface: r.surface, at: r.at,
@@ -345,13 +392,27 @@ public enum ArenaHistoryBuilder {
         public let builtThrough: Date
         /// Which full build this is; an extension keeps it. A runner's memo
         /// is good for as long as it holds (`ArenaLiveForecaster`): an
-        /// extension only appends rows after every earlier cut, and keeps
-        /// the history's start, so a child forecast made at a past cut is
-        /// still the one it would make now.
+        /// extension keeps the history's start and the generation's offset,
+        /// and only appends rows after every earlier cut, so a child forecast
+        /// made at a past cut is still the one it would make now. The one
+        /// exception is the row the last one ended on, when only being last
+        /// kept it (`ThinEnd`): it repeats the reading the rule last kept,
+        /// and a thinning of the longer series drops it, so a cut that saw it
+        /// saw one repeat more.
         public let generation: UUID
+        /// The device's UTC offset in minutes when the generation began, which
+        /// its store carries for as long as it lives (`ArenaHistoryStore
+        /// .tzOffsetMin`): the models read local time from it, so what they
+        /// trained and backtested was made under this one. An extension keeps
+        /// it; the cache starts a new generation as soon as the device's
+        /// differs (`ArenaHistoryCache.built`).
+        public let tzOffsetMin: Int
         /// What it has taken in of each meter's raw readings (`MeterLedger`):
         /// how a later rebuild tells whether any reading before it changed.
         var ledger = MeterLedger()
+        /// Where each meter's thinning left off, so an extension thins on
+        /// exactly as a build of the whole span would (`ThinEnd`).
+        var thinEnds: [ArenaMeterID: ThinEnd] = [:]
         /// The store's own rows: a build used to keep its thinned rows as
         /// well as the store's sorted copy of them, two copies of every
         /// account's 120 days for as long as the history was cached.
@@ -359,52 +420,66 @@ public enum ArenaHistoryBuilder {
         var spend: [ArenaSpendRow] { store.spend.values.first ?? [] }
     }
 
-    /// `account`'s history from `now - depthDays` to `now`.
+    /// `account`'s history from `now - depthDays` to `now`, under the UTC
+    /// offset `tzOffsetMin` (nil: the device's at `now`).
     public static func build(container: ModelContainer, account: String, now: Date,
                              depthDays: Int = depthDays, mode: CostMode? = nil,
-                             pricing: PricingTable.Snapshot? = nil, pace: () -> Void = {}) -> Built {
+                             pricing: PricingTable.Snapshot? = nil, tzOffsetMin: Int? = nil,
+                             pace: () -> Void = {}) -> Built {
         let since = now.addingTimeInterval(-Double(depthDays) * 86400)
         return build(container: container, account: account, now: now,
                      limits: readLimits(container: container, account: account, since: since),
-                     depthDays: depthDays, mode: mode, pricing: pricing, pace: pace)
+                     depthDays: depthDays, mode: mode, pricing: pricing, tzOffsetMin: tzOffsetMin, pace: pace)
     }
 
     /// The same, from limit rows the caller already read (the scorer reads
     /// them once for both the history and the cycles it scores).
     public static func build(container: ModelContainer, account: String, now: Date, limits: LimitRows,
                              depthDays: Int = depthDays, mode: CostMode? = nil,
-                             pricing: PricingTable.Snapshot? = nil, pace: () -> Void = {}) -> Built {
+                             pricing: PricingTable.Snapshot? = nil, tzOffsetMin: Int? = nil,
+                             pace: () -> Void = {}) -> Built {
         let since = now.addingTimeInterval(-Double(depthDays) * 86400)
         let turns = readTurns(container: container, account: account, after: since, through: now,
                               pricing: pricing ?? Self.pricing(container: container),
                               mode: mode ?? PacerPreferences.costMode(), pace: pace)
-        return make(account: account, now: now, since: since, limits: limits, turns: turns)
+        return make(account: account, now: now, since: since, limits: limits, turns: turns,
+                    tzOffsetMin: tzOffsetMin)
     }
 
     /// A build from rows already read: limits at or after `since`, turns after it.
-    static func make(account: String, now: Date, since: Date, limits: LimitRows, turns: [Turn]) -> Built {
+    static func make(account: String, now: Date, since: Date, limits: LimitRows, turns: [Turn],
+                     tzOffsetMin: Int? = nil) -> Built {
         let sinceMs = ArenaTime.millis(since)
-        let raw = rawMeters(account: account, rows: limits)
+        let offset = tzOffsetMin ?? deviceOffsetMin(at: now)
         // Thinned, then cut at the start, as it always was; the ledger takes
         // every raw reading from the start.
-        let meters = raw.mapValues { thin(dedupedInOrder($0)).filter { $0.tEvent >= sinceMs } }
+        var meters: [ArenaMeterID: [ArenaReading]] = [:]
+        var ends: [ArenaMeterID: ThinEnd] = [:]
         var ledger = MeterLedger()
-        for (id, rows) in raw { ledger.add(id, dedupedInOrder(rows).filter { $0.tEvent >= sinceMs }) }
-        let store = makeStore(account: account, meters: meters, spend: spendRows(turns), now: now, since: since)
-        return Built(store: store, builtThrough: now, generation: UUID(), ledger: ledger)
+        for (id, rows) in rawMeters(account: account, rows: limits) {
+            let ordered = dedupedInOrder(rows)
+            let (kept, end) = thinned(ordered)
+            meters[id] = kept.filter { $0.tEvent >= sinceMs }
+            ends[id] = end
+            ledger.add(id, ordered.filter { $0.tEvent >= sinceMs })
+        }
+        let store = makeStore(account: account, meters: meters, spend: spendRows(turns), since: since,
+                              tzOffsetMin: offset)
+        return Built(store: store, builtThrough: now, generation: UUID(), tzOffsetMin: offset, ledger: ledger,
+                     thinEnds: ends)
     }
 
     static func makeStore(account: String, meters: [ArenaMeterID: [ArenaReading]], spend: [ArenaSpendRow],
-                          now: Date, since: Date, generationMemo: ArenaMemo = ArenaMemo()) -> ArenaHistoryStore {
-        ArenaHistoryStore(meters: meters, spend: spend.isEmpty ? [:] : [account: spend],
-                          tzOffsetMin: TimeZone.current.secondsFromGMT(for: now) / 60,
+                          since: Date, tzOffsetMin: Int, generationMemo: ArenaMemo = ArenaMemo()) -> ArenaHistoryStore {
+        ArenaHistoryStore(meters: meters, spend: spend.isEmpty ? [:] : [account: spend], tzOffsetMin: tzOffsetMin,
                           dataStart: ArenaTime.millis(since), generationMemo: generationMemo)
     }
 
-    /// `built` moved on to `now`: new live rows appended (thinned on from the
-    /// last kept row), the open spend bucket and everything after it re-read,
-    /// and rows older than the depth dropped. Rows that arrive late with an
-    /// old timestamp are not seen until the next full build.
+    /// `built` moved on to `now`: new live rows appended (thinned on from
+    /// where the last thinning left off), the open spend bucket and
+    /// everything after it re-read, under the same start and UTC offset. Rows
+    /// that arrive late with an old timestamp are not seen until the next
+    /// full build.
     public static func extend(_ built: Built, container: ModelContainer, account: String, now: Date,
                               depthDays: Int = depthDays, mode: CostMode? = nil,
                               pricing: PricingTable.Snapshot? = nil, pace: () -> Void = {}) -> Built {
@@ -439,6 +514,7 @@ public enum ArenaHistoryBuilder {
         let freshMeters = rawMeters(account: account, rows: fresh)
         var meters = built.meters
         var ledger = built.ledger
+        var ends = built.thinEnds
         for (id, rows) in freshMeters {
             let old = meters[id] ?? []
             let lastT = old.last?.tEvent ?? .min
@@ -446,11 +522,7 @@ public enum ArenaHistoryBuilder {
             guard !newer.isEmpty else { continue }
             ledger.add(id, newer)
             var out = old
-            if let prev = old.last {
-                thinTail(newer[...], previous: prev, into: &out)
-            } else {
-                out = thin(newer)
-            }
+            ends[id] = thinOn(&out, end: ends[id], newer: newer)
             meters[id] = out
         }
         meters = meters.mapValues { rows in rows.filter { $0.tEvent >= sinceMs } }
@@ -458,10 +530,12 @@ public enum ArenaHistoryBuilder {
         let open = openBucket(built)
         let kept = built.spend.filter { $0.tEvent < open && $0.tEvent >= sinceMs }
         let spend = kept + reread.filter { $0.tEvent >= open }
-        // The generation's memo goes on with it (`ArenaHistoryStore.generationMemo`).
-        return Built(store: makeStore(account: account, meters: meters, spend: spend, now: now, since: since,
-                                      generationMemo: built.store.generationMemo),
-                     builtThrough: now, generation: built.generation, ledger: ledger)
+        // The generation's memo and offset go on with it
+        // (`ArenaHistoryStore.generationMemo`, `Built.tzOffsetMin`).
+        return Built(store: makeStore(account: account, meters: meters, spend: spend, since: since,
+                                      tzOffsetMin: built.tzOffsetMin, generationMemo: built.store.generationMemo),
+                     builtThrough: now, generation: built.generation, tzOffsetMin: built.tzOffsetMin,
+                     ledger: ledger, thinEnds: ends)
     }
 
     /// The live tables only (new rows never land in the archive).
@@ -634,37 +708,39 @@ extension ArenaHistoryBuilder {
     /// `old`'s account read again over `old`'s whole span (its start to
     /// `now`), and why that read cannot carry on `old`'s generation, if it
     /// cannot. Nil: every reading and every closed spend bucket up to `old`'s
-    /// end is exactly what `old` holds, and its device offset is the same, so
-    /// whatever was made from `old` is what a fresh build would make
-    /// (`ArenaHistoryCache`). Then `carried` is `old` moved on to `now` from
-    /// this read; otherwise `fresh` is a new build over the usual depth, from
-    /// the same rows.
+    /// end is exactly what `old` holds, and its UTC offset is `tzOffsetMin`
+    /// (nil: the device's at `now`), so whatever was made from `old` is what
+    /// a fresh build would make (`ArenaHistoryCache`). Then the build is
+    /// `old` moved on to `now` from this read; otherwise a new build over the
+    /// usual depth, from the same rows.
     static func rebuild(_ old: Built, container: ModelContainer, account: String, now: Date,
                         depthDays: Int = depthDays, mode: CostMode? = nil, pricing: PricingTable.Snapshot? = nil,
-                        pace: () -> Void = {}) -> (reason: ArenaRebuildReason?, built: Built) {
+                        tzOffsetMin: Int? = nil, pace: () -> Void = {}) -> (reason: ArenaRebuildReason?, built: Built) {
+        let offset = tzOffsetMin ?? deviceOffsetMin(at: now)
         let start = ArenaTime.date(old.store.dataStart)
         let limits = readLimits(container: container, account: account, since: start)
         let turns = readTurns(container: container, account: account, after: start, through: now,
                               pricing: pricing ?? Self.pricing(container: container),
                               mode: mode ?? PacerPreferences.costMode(), pace: pace)
-        if let reason = difference(old, limits: limits, turns: turns, account: account, now: now) {
+        if let reason = difference(old, limits: limits, turns: turns, account: account, tzOffsetMin: offset) {
             let since = now.addingTimeInterval(-Double(depthDays) * 86400)
             let sinceMs = ArenaTime.millis(since)
             // The rows read, cut to the usual depth: one read for both.
             let recent = LimitRows(rate: limits.rate.filter { $0.at >= since },
                                    scoped: limits.scoped.filter { $0.at >= since })
             return (reason, make(account: account, now: now, since: since, limits: recent,
-                                 turns: turns.filter { $0.at > sinceMs }))
+                                 turns: turns.filter { $0.at > sinceMs }, tzOffsetMin: offset))
         }
         let open = openBucket(old)
         return (nil, extended(old, account: account, now: now, fresh: limits,
                               reread: spendRows(turns.filter { $0.at >= open })))
     }
 
-    /// What differs between `old` and the rows read again over its span.
+    /// What differs between `old` and the rows read again over its span,
+    /// under the UTC offset `tzOffsetMin`.
     static func difference(_ old: Built, limits: LimitRows, turns: [Turn], account: String,
-                           now: Date) -> ArenaRebuildReason? {
-        if old.store.tzOffsetMin != TimeZone.current.secondsFromGMT(for: now) / 60 { return .timezone }
+                           tzOffsetMin: Int) -> ArenaRebuildReason? {
+        if old.tzOffsetMin != tzOffsetMin { return .timezone }
         // Readings: each meter's, up to the newest `old` took of it or the
         // last read's end (less the two minutes an extension reads again),
         // whichever is later. A reading that arrived after the read that
@@ -715,7 +791,10 @@ extension ArenaHistoryBuilder {
 /// exactly what the generation holds, and none of its other inputs moved
 /// (`ArenaRebuildInputs`). Anything else starts a new one
 /// (`ArenaRebuildReason`), and so does a day (`generationCeiling`), however
-/// unchanged it looks: an input this misses can only cost that.
+/// unchanged it looks: an input this misses can only cost that. The device's
+/// UTC offset is checked on every use, not only at that read: a generation
+/// keeps the offset it began with, and one that differs from the device's
+/// (travel, a daylight-saving change) is replaced at once.
 public actor ArenaHistoryCache {
     public static let fullRebuildInterval: TimeInterval = 6 * 3600
     /// The longest a generation lives, whatever the reads say: the backstop
@@ -730,6 +809,7 @@ public actor ArenaHistoryCache {
     private let pricing: PricingTable.Snapshot?
     private let pace: @Sendable () -> Void
     private let inputs: @Sendable (String) -> ArenaRebuildInputs
+    private let tzOffsetMin: @Sendable (Date) -> Int
     private struct Entry {
         var built: ArenaHistoryBuilder.Built
         /// When it was last read in full.
@@ -739,7 +819,8 @@ public actor ArenaHistoryCache {
         var inputs: ArenaRebuildInputs
     }
     private var entries: [String: Entry] = [:]
-    /// What each six-hourly read decided (tests; the app counts them in telemetry).
+    /// What each six-hourly read, and each move of the UTC offset, decided
+    /// (tests; the app counts them in telemetry).
     nonisolated let decisions = ArenaRebuildTally()
     /// Its own background queue, not the shared cooperative pool: a full
     /// build reads and prices months of turns, synchronously, and pauses for
@@ -751,20 +832,36 @@ public actor ArenaHistoryCache {
     /// - Parameters:
     ///   - pace: called between the days a build reads (the arena's CPU budget).
     ///   - inputs: an account's inputs besides its rows (`ArenaRebuildInputs`).
+    ///   - tzOffsetMin: the device's UTC offset at an instant, in minutes
+    ///     (tests move it).
     public init(container: ModelContainer, pricing: PricingTable.Snapshot? = nil,
                 pace: @escaping @Sendable () -> Void = {},
-                inputs: @escaping @Sendable (String) -> ArenaRebuildInputs = { _ in ArenaRebuildInputs() }) {
+                inputs: @escaping @Sendable (String) -> ArenaRebuildInputs = { _ in ArenaRebuildInputs() },
+                tzOffsetMin: @escaping @Sendable (Date) -> Int = { ArenaHistoryBuilder.deviceOffsetMin(at: $0) }) {
         self.container = container; self.pricing = pricing; self.pace = pace; self.inputs = inputs
+        self.tzOffsetMin = tzOffsetMin
     }
 
     /// `account`'s history known at `now`.
     public func built(account: String, now: Date = Date()) -> ArenaHistoryBuilder.Built {
+        let offset = tzOffsetMin(now)
         guard var e = entries[account] else {
-            let fresh = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
-                                                  pace: pace)
+            let fresh = fullBuild(account: account, now: now, tzOffsetMin: offset)
             entries[account] = Entry(built: fresh, fullAt: now, generationAt: now, inputs: inputs(account))
             MemoryHygiene.relieve(minimumInterval: MemoryHygiene.recurringReliefInterval)
             return fresh
+        }
+        // Before anything else, extensions and reuse included: the models
+        // read local time from the offset, so a generation's trained states
+        // and backtests were made under its own. Checked only at the
+        // six-hourly read, a move was never seen there, since every
+        // extension in between had already stamped the new offset on the
+        // store, and the old work stayed in use for up to a day (#544 review).
+        if e.built.tzOffsetMin != offset {
+            let next = fullBuild(account: account, now: now, tzOffsetMin: offset)
+            settle(account: account, now: now, reason: .timezone, next: next, generationAt: e.generationAt,
+                   inputs: inputs(account))
+            return next
         }
         if now.timeIntervalSince(e.fullAt) < Self.fullRebuildInterval {
             if now.timeIntervalSince(e.built.builtThrough) < Self.reuseInterval { return e.built }
@@ -778,16 +875,27 @@ public actor ArenaHistoryCache {
         let reason: ArenaRebuildReason?
         if now.timeIntervalSince(e.generationAt) >= Self.generationCeiling {
             reason = .ceiling
-            next = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
-                                             pace: pace)
+            next = fullBuild(account: account, now: now, tzOffsetMin: offset)
         } else if let changed = current.change(from: e.inputs) {
             reason = changed
-            next = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
-                                             pace: pace)
+            next = fullBuild(account: account, now: now, tzOffsetMin: offset)
         } else {
             (reason, next) = ArenaHistoryBuilder.rebuild(e.built, container: container, account: account, now: now,
-                                                         pricing: pricing, pace: pace)
+                                                         pricing: pricing, tzOffsetMin: offset, pace: pace)
         }
+        settle(account: account, now: now, reason: reason, next: next, generationAt: e.generationAt, inputs: current)
+        return next
+    }
+
+    private func fullBuild(account: String, now: Date, tzOffsetMin: Int) -> ArenaHistoryBuilder.Built {
+        ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
+                                  tzOffsetMin: tzOffsetMin, pace: pace)
+    }
+
+    /// Keeps `next`, read in full at `now`: a new generation when there is a
+    /// reason, else the one that began at `generationAt` carried on.
+    private func settle(account: String, now: Date, reason: ArenaRebuildReason?, next: ArenaHistoryBuilder.Built,
+                        generationAt: Date, inputs current: ArenaRebuildInputs) {
         decisions.record(reason)
         if let reason {
             TelemetryCounters.add("arena.history.retrained.\(reason.rawValue)")
@@ -795,10 +903,9 @@ public actor ArenaHistoryCache {
             Log.write("Arena", "history …\(account.suffix(4)): new generation (\(reason.rawValue))")
         } else {
             TelemetryCounters.add("arena.history.reused")
-            entries[account] = Entry(built: next, fullAt: now, generationAt: e.generationAt, inputs: current)
+            entries[account] = Entry(built: next, fullAt: now, generationAt: generationAt, inputs: current)
         }
         MemoryHygiene.relieve(minimumInterval: MemoryHygiene.recurringReliefInterval)
-        return next
     }
 
     public func store(account: String, now: Date = Date()) -> ArenaHistoryStore {

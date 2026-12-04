@@ -655,6 +655,7 @@ public actor ArenaRecordScorer {
             }
             report.accountsRead += 1
             TelemetryCounters.add("arena.grader.ran.\(reason.rawValue)")
+            reads.ran(reason)
             // Taken before the read: a write that lands while it runs moves
             // the generation past these, and the next pass looks again.
             let writes = config.limitWrites?.generation(of: account)
@@ -1056,7 +1057,8 @@ public actor ArenaRecordScorer {
     /// the first time (`first`), when the grade inputs moved (`inputs`) or a
     /// day after the last (`ceiling`); otherwise older rows were rewritten
     /// (`rewrite`), a cycle another had followed reached its reset (`due`),
-    /// or the rows written since show a cycle not seen before (`new_cycle`).
+    /// or the rows written since show a cycle not seen before or a change in
+    /// the windows the latest poll reports (`new_cycle`).
     enum ReadReason: String, Sendable {
         case first, inputs, ceiling, rewrite, due
         case newCycle = "new_cycle"
@@ -1067,9 +1069,11 @@ public actor ArenaRecordScorer {
     ///
     /// A completed cycle is graded once another cycle has begun after it (a
     /// window's newest reset is never graded) and its own reset has passed
-    /// (`streams`, `BurnTrajectory.segment`). Rows written later can only make
-    /// a cycle gradable by showing a reset the series had not shown, which
-    /// begins a cycle and closes the one before; time can only do it by
+    /// (`streams`, `BurnTrajectory.segment`), in a window the latest poll
+    /// reports (`EngineFeatures.build`). Rows written later can only make a
+    /// cycle gradable by showing a reset the series had not shown, which
+    /// begins a cycle and closes the one before, or by bringing back a window
+    /// the poll the last read ended on did not report; time can only do it by
     /// passing the reset of a cycle already followed (`due`). Nothing else a
     /// pass reads decides it: the record's rows the engine deletes are ones
     /// the grader skips anyway (cuts in a gap, cycles past the depth), grade
@@ -1081,6 +1085,12 @@ public actor ArenaRecordScorer {
         /// scoped identity, `s|…`), to the minute, the way segmentation groups
         /// a cycle's readings.
         var resets: [String: Set<Int64>] = [:]
+        /// The windows the read's latest poll reports, the only ones a pass
+        /// grades: the fixed ones (`EngineFeatures.presentFixedWindows`) and
+        /// the scoped identities (`EngineFeatures.scopedWindows`). Nil for a
+        /// kind the read had no rows of, which says nothing about its windows.
+        var fixedWindows: Set<String>?
+        var scopedWindows: Set<String>?
         /// The soonest reset of a cycle another had followed, still ahead.
         var due: Date?
 
@@ -1094,6 +1104,16 @@ public actor ArenaRecordScorer {
             for r in rows.rate { add("r|" + r.window, r.resetsAt, r.at) }
             for r in rows.scoped { add("s|" + r.identity, r.resetsAt, r.at) }
             readThrough = newest
+            if !rows.rate.isEmpty {
+                fixedWindows = Set(EngineFeatures.presentFixedWindows(rows.rate).map(\.key))
+            }
+            // The latest poll as `ArenaHistoryBuilder.readLimits` stamps it,
+            // from the instants alone: the probe's rows carry no stamp.
+            if let last = rows.scoped.lazy.map(\.at).max() {
+                let cutoff = last.addingTimeInterval(-ArenaHistoryBuilder.latestBatchTolerance)
+                scopedWindows = Set(rows.scoped.lazy
+                    .filter { $0.at >= cutoff && EngineFeatures.isModelScoped($0) }.map(\.identity))
+            }
         }
 
         /// `BurnTrajectory.segment`'s grouping key, in minutes.
@@ -1153,6 +1173,13 @@ public actor ArenaRecordScorer {
         for (series, resets) in seen.resets where !resets.isSubset(of: mark.read.resets[series] ?? []) {
             return .read(.newCycle)
         }
+        // A pass grades only the latest poll's windows: one that drops out of
+        // a poll and comes back with a reset already seen shows nothing new
+        // above, and the cycles it finished meanwhile waited for its next
+        // cycle or the day's full pass (#544 review). Any change in the set
+        // reads again; a kind with no rows written since has not changed.
+        if let windows = seen.fixedWindows, windows != mark.read.fixedWindows { return .read(.newCycle) }
+        if let windows = seen.scopedWindows, windows != mark.read.scopedWindows { return .read(.newCycle) }
         if let t = seen.readThrough { next.read.readThrough = max(next.read.readThrough ?? t, t) }
         return .quiet(next, probed: true)
     }
@@ -1787,4 +1814,10 @@ final class ArenaStoreReads: @unchecked Sendable {
     var total: Int { lock.lock(); defer { lock.unlock() }; return counts.values.reduce(0, +) }
     /// Every read of the account's rows or record: all but the grade inputs.
     var history: Int { total - count(.gradeInputs) }
+    /// Why accounts were read, as `arena.grader.ran.<reason>` counts it.
+    private var reasons: [ArenaRecordScorer.ReadReason: Int] = [:]
+    func ran(_ reason: ArenaRecordScorer.ReadReason) { lock.lock(); reasons[reason, default: 0] += 1; lock.unlock() }
+    func count(_ reason: ArenaRecordScorer.ReadReason) -> Int {
+        lock.lock(); defer { lock.unlock() }; return reasons[reason] ?? 0
+    }
 }

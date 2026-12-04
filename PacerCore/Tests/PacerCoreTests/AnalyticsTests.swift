@@ -296,21 +296,21 @@ struct AnalyticsMappingTests {
         #expect(AnalyticsSettings.changes(from: AnalyticsSettings.snapshot(s), to: AnalyticsSettings.snapshot(s)).isEmpty)
     }
 
-    @Test("settings audit: no secret, host or alert-mute key is watched; ports, thresholds and path lists send the key alone")
+    @Test("settings audit: no secret, host, path or alert-mute key is watched; ports and thresholds send the key alone")
     func watchedAudit() {
         let keys = AnalyticsSettings.watched.map(\.key)
         #expect(Set(keys).count == keys.count)
         for secret in [PacerPreferenceKeys.apiToken, PacerPreferenceKeys.oauthTokenOverride,
-                       PacerPreferenceKeys.apiBindHost, PacerPreferenceKeys.alertMutes] {
+                       PacerPreferenceKeys.apiBindHost, PacerPreferenceKeys.alertMutes,
+                       PacerPreferenceKeys.desktopExtraDataDirectories, PacerPreferenceKeys.desktopRememberedInstalls] {
             #expect(!keys.contains(secret))
         }
-        for key in [PacerPreferenceKeys.apiPort, PacerPreferenceKeys.desktopExtraDataDirectories,
-                    PacerPreferenceKeys.dailyCostThresholdUSD] {
+        for key in [PacerPreferenceKeys.apiPort, PacerPreferenceKeys.dailyCostThresholdUSD] {
             #expect(AnalyticsSettings.watched.first { $0.key == key }?.values == AnalyticsSettings.Values.none)
         }
     }
 
-    @Test("settings audit: extra Desktop folders and detail-sheet sorts change without leaking paths")
+    @Test("settings audit: detail-sheet sorts change without leaking paths; extra Desktop folders are never read")
     func auditAdditions() throws {
         let holder = TestDefaults(prefix: "analytics-audit")
         defer { holder.cleanup() }
@@ -320,16 +320,25 @@ struct AnalyticsMappingTests {
         s.set("cost", forKey: "pacer.dayDetail.projectsSort")
         s.set(true, forKey: "pacer.dayDetail.projectsSortDescending")
         s.set("/Users/alice/x", forKey: "pacer.projectDetail.modelsSort")
-        let events = AnalyticsSettings.changes(from: before, to: AnalyticsSettings.snapshot(s))
-        #expect(events.count == 4)
-        let dirs = events.first { $0.properties["setting"] == .string("desktop_extra_data_dirs") }
-        #expect(dirs != nil && dirs?.properties["value"] == nil)
+        let after = AnalyticsSettings.snapshot(s)
+        #expect(after[PacerPreferenceKeys.desktopExtraDataDirectories] == nil)
+        let events = AnalyticsSettings.changes(from: before, to: after)
+        #expect(events.count == 3)
+        #expect(!events.contains { $0.properties["setting"] == .string("desktop_extra_data_dirs") })
         let sort = events.first { $0.properties["card"] == .string("day_detail_projects") && $0.properties["control"] == .string("sort") }
         #expect(sort?.properties["value"] == .string("cost"))
         let desc = events.first { $0.properties["control"] == .string("descending") }
         #expect(desc?.properties["value"] == .string("true"))
         #expect(events.first { $0.properties["card"] == .string("project_detail_models") }?.properties["value"] == .string("other"))
         #expect(!"\(events)".contains("alice"))
+    }
+
+    @Test("extra Desktop folders: the card sends whether any are set, never which")
+    func desktopExtraDirs() {
+        let on = AnalyticsEvent.desktopExtraDataDirsChanged(configured: true)
+        #expect(on.name == "setting_changed")
+        #expect(on.properties == ["setting": .string("desktop_extra_data_dirs"), "value": .string("true")])
+        #expect(AnalyticsEvent.desktopExtraDataDirsChanged(configured: false).properties["value"] == .string("false"))
     }
 
     @Test("menu bar chips: hidden when empty")

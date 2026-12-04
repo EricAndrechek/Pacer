@@ -450,9 +450,14 @@ to the last build's end is exactly what it holds (per-meter count and hash of
 the raw readings, `MeterLedger`; the buckets compared whole) and none of the
 other inputs moved (`ArenaRebuildInputs`: app build and model versions, model
 settings and `EngineParams`, price catalog and ledger and cost mode, plan,
-runnable models; and the device's time zone). Otherwise, and a day after the
-generation began (`generationCeiling`), a new one. Every reason is counted
-(`arena.history.retrained.<reason>`, `docs/telemetry-plan.md`).
+runnable models). Otherwise, and a day after the generation began
+(`generationCeiling`), a new one. The device's UTC offset is checked at every
+use, not at that read: a generation keeps the offset it began with
+(`Built.tzOffsetMin`), and a move (travel, daylight saving) is a new one at
+once. Every reason is counted (`arena.history.retrained.<reason>`,
+`docs/telemetry-plan.md`). Extensions thin on from where the last one left
+off (`ThinEnd`), so a generation's meters after a day of them are the rows one
+build of the same span keeps, not one more per extension.
 
 On a copy of the store, the busiest account (369 k turns in 120 days): a full
 build took 13.9 CPU s (43 s wall at background priority on a loaded Mac); the

@@ -56,6 +56,34 @@ struct RuntimeHistoryBuilderTests {
         }
     }
 
+    /// A thinning carried on from where it left off, however the rows are
+    /// split, is the one thinning of them all (what the live lane's
+    /// extensions do every refit, `ArenaHistoryBuilder.extended`).
+    @Test func thinningOnFromWhereItLeftOffIsOneThinning() {
+        var rows: [ArenaReading] = []
+        for m in 0..<400 {
+            switch m {
+            case 120..<130: rows.append(Self.reading(m, 12, active: false))         // idle
+            case 300...: rows.append(Self.reading(m, 30, reset: 99 + 45 * ArenaTime.minute))   // a new cycle
+            default: rows.append(Self.reading(m, Double(m / 90)))                    // flat stretches
+            }
+        }
+        let whole = ArenaHistoryBuilder.thinned(rows)
+        let splits: [[Int]] = [[], [1], [2], [5], [60, 61, 62], [100, 125, 190, 260, 399],
+                               Array(stride(from: 3, to: 400, by: 7)), Array(1..<400)]
+        for split in splits {
+            var kept: [ArenaReading] = []
+            var end: ArenaHistoryBuilder.ThinEnd?
+            var from = 0
+            for to in split + [rows.count] {
+                end = ArenaHistoryBuilder.thinOn(&kept, end: end, newer: Array(rows[from..<to]))
+                from = to
+            }
+            #expect(kept == whole.rows, "split \(split.prefix(6))")
+            #expect(end == whole.end)
+        }
+    }
+
     // MARK: Naming
 
     @Test func scopedCapsAreNamedAsTheExporterNamesThem() {

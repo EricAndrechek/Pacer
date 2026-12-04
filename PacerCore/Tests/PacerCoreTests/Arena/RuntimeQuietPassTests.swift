@@ -141,6 +141,77 @@ struct RuntimeQuietPassTests {
         #expect(due.outcomes > 0)
     }
 
+    /// A poll that reports the seven-day window alone, as an Ultra account's
+    /// do: the grader drops the five-hour window (`presentFixedWindows`).
+    static func sevenDayOnly(_ container: ModelContainer, at: Date) throws {
+        let ctx = ModelContext(container)
+        ctx.insert(RateLimitSample(sampledAt: at, window: "seven_day", usedPercentage: 30,
+                                   resetsAt: at.addingTimeInterval(5 * 86400), source: "oauth", accountId: account))
+        try ctx.save()
+    }
+
+    /// The five-hour window drops out of a poll just after its cycle ends,
+    /// and the next poll brings it back with the reset already seen. The pass
+    /// after reads (`new_cycle`) and grades the cycle that ended, rather than
+    /// leaving it for the window's next cycle or the day's full pass.
+    @Test func aWindowThatComesBackIsReadAndGraded() async throws {
+        let later = Self.liveReset.addingTimeInterval(3600)
+        let nextReset = Self.liveReset.addingTimeInterval(1800 + Fx.fiveHours)
+        let container = try Fx.seeded()
+        try Self.write(container, reset: Self.liveReset, from: Self.now.addingTimeInterval(600),
+                       to: Self.liveReset.addingTimeInterval(-600), pct: 40)
+        let writes = RateLimitWriteCounter()
+        let rt = Self.runtime(container, writes: writes)
+        _ = await rt.scorer.pass(accounts: [Self.account], now: Self.now)
+
+        // The next cycle begins, then a poll reports the seven-day window alone.
+        try Self.write(container, reset: nextReset, from: Self.liveReset.addingTimeInterval(1800), to: later)
+        try Self.sevenDayOnly(container, at: later.addingTimeInterval(60))
+        writes.note(account: Self.account)
+        let gone = await rt.scorer.pass(accounts: [Self.account], now: later.addingTimeInterval(120))
+        #expect(gone.accountsRead == 1)
+        #expect(gone.outcomes == 0)          // no five-hour window to grade the ended cycle in
+
+        // Back, with the reset it had: no reset the account had not shown.
+        try Self.write(container, reset: nextReset, from: later.addingTimeInterval(600),
+                       to: later.addingTimeInterval(600))
+        writes.note(account: Self.account)
+        let newCycles = rt.scorer.reads.count(.newCycle)
+        let back = await rt.scorer.pass(accounts: [Self.account], now: later.addingTimeInterval(700))
+        #expect(back.accountsRead == 1)
+        #expect(rt.scorer.reads.count(.newCycle) == newCycles + 1)
+        #expect(back.outcomes > 0)
+        let period = EngineSelfEval.periodKeyRL(Self.liveReset)
+        #expect(try Fx.arenaRows(container, method: Fx.peeker.name).contains { $0.periodKey == period })
+    }
+
+    /// The windows a read names are its latest poll's, as the grader builds
+    /// them: scoped identities only from the newest batch, account-wide twins
+    /// left out, and nothing said of a kind the read had no rows of.
+    @Test func aReadMarkNamesItsLatestPollsWindows() {
+        let t = Self.now
+        func scoped(_ identity: String, _ model: String?, at: Date) -> EngineFeatures.ScopedRow {
+            .init(identity: identity, group: "weekly", label: "x", modelId: model, modelDisplayName: nil, surface: nil,
+                  at: at, usedPercentage: 5, resetsAt: t.addingTimeInterval(86400), inLatestBatch: false,
+                  isActive: true)
+        }
+        let rows = ArenaHistoryBuilder.LimitRows(rate: [], scoped: [
+            scoped("weekly_scoped|a|", "a", at: t), scoped("weekly_scoped|b|", "b", at: t),
+            scoped("weekly_all||", nil, at: t.addingTimeInterval(60)),
+            scoped("weekly_scoped|a|", "a", at: t.addingTimeInterval(60)),
+        ])
+        let mark = ArenaRecordScorer.ReadMark(rows)
+        #expect(mark.scopedWindows == ["weekly_scoped|a|"])
+        #expect(mark.fixedWindows == nil)
+        let ultra = ArenaRecordScorer.ReadMark(ArenaHistoryBuilder.LimitRows(rate: [
+            .init(window: "five_hour", at: t, usedPercentage: 5, resetsAt: t.addingTimeInterval(3600)),
+            .init(window: "seven_day", at: t.addingTimeInterval(600), usedPercentage: 5,
+                  resetsAt: t.addingTimeInterval(86400)),
+        ], scoped: []))
+        #expect(ultra.fixedWindows == ["seven_day"])
+        #expect(ultra.scopedWindows == nil)
+    }
+
     @Test func rewrittenHistoryIsReadAgain() async throws {
         let container = try Fx.seeded()
         let writes = RateLimitWriteCounter()
