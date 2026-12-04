@@ -570,7 +570,7 @@ public final class SamplePersister {
 
     /// Claude Desktop's own record of which account each of its sessions ran
     /// under. Outranks the trail, which describes the CLI's login; see
-    /// `attributedAccount(for:at:)`. Nil attributes every turn by the trail.
+    /// `attributedAccount(for:at:hashedKey:)`. Nil attributes every turn by the trail.
     public var desktopSessions: DesktopSessionDirectory?
 
     /// How long to let the index lag before rewriting it.
@@ -742,6 +742,7 @@ public final class SamplePersister {
                 // updates immediately so a third copy compares against what
                 // we've decided to keep, not against what's still on disk.
                 pendingUpgrades[key] = entry
+                upgradesKeepingStoredDetail.remove(key)
                 bestOutputByKey[hashed] = entry.breakdown.outputTokens
                 stats.upgradedFromPartial += 1
                 return false
@@ -766,7 +767,18 @@ public final class SamplePersister {
         // pinned to its own `CLAUDE_CONFIG_DIR` is now separable, which is
         // the whole point: with two accounts live at once the timestamp
         // alone has two answers.
-        sample.accountId = attributedAccount(for: entry, at: sample.sampledAt)
+        sample.accountId = attributedAccount(
+            for: entry, at: sample.sampledAt,
+            hashedKey: entry.dedupKey.map { DedupIndex.Key($0) })
+        try track(inserted: sample)
+        return true
+    }
+
+    /// Everything an insert does after the row exists: the dedup index's
+    /// bookkeeping, every rollup bucket it dirties, the recomputers' pending
+    /// lists, and the batch save. One body for a parsed turn and a restored
+    /// one (`restore(_:projectPath:)`), so the two can't mark differently.
+    private func track(inserted sample: TokenSample) throws {
         context.insert(sample)
         if sample.sampledAt > indexWatermark { indexWatermark = sample.sampledAt }
         indexNeedsWrite = true
@@ -841,7 +853,153 @@ public final class SamplePersister {
             try context.save()
             pendingInsertCount = 0
         }
-        return true
+    }
+
+    // MARK: - Restoring from the raw archive (#526)
+
+    /// What `restore(_:projectPath:)` did with one archived turn.
+    public enum RestoreOutcome: Sendable, Equatable {
+        /// The store lacked it: inserted.
+        case inserted
+        /// The store holds it, with at least the archived output.
+        case alreadyStored
+        /// The store holds it with LESS output: the archived copy replaces
+        /// the stored one (rule 7), in `flush()`, as any upgrade does.
+        case upgraded
+    }
+
+    /// Accounts the raw archive recorded, by dedup key, for the turns a
+    /// restore is about to bring back (#526). Consulted by
+    /// `attributedAccount` only while it is non-empty.
+    ///
+    /// For a transcript turn the archive also holds, read in the same cycle:
+    /// a store rebuilt from transcripts attributes history by a trail that
+    /// begins at this launch, so every turn before it would come out
+    /// unattributed, where the archive kept the account the store attributed
+    /// it to at the time. That recorded answer outranks a trail that never
+    /// saw the turn happen. Claude Desktop's own records still come first,
+    /// as they do for any turn.
+    private var archivedAccounts: [DedupIndex.Key: String] = [:]
+
+    /// Hand over the archive's recorded accounts before a cycle that re-reads
+    /// history and restores from the archive. Account ids repeat across
+    /// hundreds of thousands of turns; each distinct one is stored once.
+    public func useArchivedAccounts(_ byKey: [String: String]) {
+        var interned: [String: String] = [:]
+        var out: [DedupIndex.Key: String] = [:]
+        out.reserveCapacity(byKey.count)
+        for (key, account) in byKey {
+            let shared = interned[account] ?? account
+            interned[account] = shared
+            out[DedupIndex.Key(key)] = shared
+        }
+        archivedAccounts = out
+    }
+
+    /// Done restoring: turns read after this are new, and the archive has
+    /// nothing to say about them.
+    public func endRestore() {
+        archivedAccounts = [:]
+        keylessOffered = [:]
+    }
+
+    /// A keyless turn as the archive identifies it: model, instant to the
+    /// microsecond (what `sampled_at` keeps), tokens.
+    private struct KeylessIdentity: Hashable {
+        let micros: Int64
+        let model: String
+        let breakdown: TokenBreakdown
+    }
+    /// Keyless archived turns offered this pass, by identity.
+    private var keylessOffered: [KeylessIdentity: Int] = [:]
+
+    /// Keys whose pending upgrade came from an archived copy written before
+    /// the archive recorded `speed` and `inference_geo` (#352): NULL there is
+    /// "not recorded", so `apply` keeps what the stored row says.
+    private var upgradesKeepingStoredDetail: Set<String> = []
+
+    /// Bring one turn back from the raw archive (#526), under the same
+    /// rules a parsed turn meets: the dedup map decides (rule 1), and a
+    /// stored copy with less output is replaced by the larger (rule 7).
+    ///
+    /// The row is the archived one, field for field: its own `date` and
+    /// `localHour` (stored at the original insert, so a restore on a Mac in
+    /// another time zone files the turn where it was filed), its account
+    /// when the archive recorded one, and `projectPath` as the caller
+    /// canonicalized it. `thinkingTokens` stays nil: the archive doesn't carry
+    /// it, and nil is "not reported".
+    ///
+    /// A turn without a dedup key can't be matched by key. It is matched by
+    /// what the archive keeps of it (model, microsecond, tokens), as a count:
+    /// the n-th archived copy of one is taken when the store holds fewer than
+    /// n. Two keyless turns a millisecond apart with equal tokens are two
+    /// turns (a real archive holds such pairs), so the instant is matched
+    /// exactly, never within a tolerance.
+    @discardableResult
+    public func restore(_ turn: RestoredTurn, projectPath: String?) throws -> RestoreOutcome {
+        try ensurePreloaded()
+        let entry = ParsedUsageEntry(
+            timestamp: turn.sampledAt, model: turn.model, breakdown: turn.breakdown,
+            storedCostUSD: turn.sourceCostUSD, dedupKey: turn.dedupKey, sessionId: turn.sessionId,
+            projectPath: projectPath, originalProjectPath: turn.originalProjectPath,
+            claudeCodeVersion: turn.ccVersion, speed: turn.speed, inferenceGeo: turn.inferenceGeo)
+        var hashed: DedupIndex.Key?
+        if let key = turn.dedupKey {
+            let k = DedupIndex.Key(key)
+            hashed = k
+            if let bestSoFar = bestOutputByKey[k] {
+                guard turn.breakdown.outputTokens > bestSoFar else { return .alreadyStored }
+                pendingUpgrades[key] = entry
+                if turn.detailRecorded {
+                    upgradesKeepingStoredDetail.remove(key)
+                } else {
+                    upgradesKeepingStoredDetail.insert(key)
+                }
+                bestOutputByKey[k] = turn.breakdown.outputTokens
+                stats.upgradedFromPartial += 1
+                return .upgraded
+            }
+            bestOutputByKey[k] = turn.breakdown.outputTokens
+        } else {
+            let identity = KeylessIdentity(
+                micros: Self.micros(turn.sampledAt), model: turn.model, breakdown: turn.breakdown)
+            keylessOffered[identity, default: 0] += 1
+            if try storedTwins(of: identity, near: turn.sampledAt) >= keylessOffered[identity, default: 0] {
+                return .alreadyStored
+            }
+        }
+        let sample = TokenSample(from: entry)
+        sample.date = turn.date
+        if turn.localHour >= 0 { sample.localHour = turn.localHour }
+        sample.thinkingTokens = nil
+        sample.accountId = turn.accountId
+            ?? attributedAccount(for: entry, at: turn.sampledAt, hashedKey: hashed)
+        try track(inserted: sample)
+        return .inserted
+    }
+
+    /// Stored keyless rows with this identity. Looked up on the `sampledAt`
+    /// index (a millisecond either side, then matched to the microsecond),
+    /// and the context's unsaved rows count, so a copy read from a transcript
+    /// earlier in the cycle, or restored earlier in this pass, is found.
+    private func storedTwins(of identity: KeylessIdentity, near instant: Date) throws -> Int {
+        let low = instant.addingTimeInterval(-0.001)
+        let high = instant.addingTimeInterval(0.001)
+        let model = identity.model
+        let candidates = try context.fetch(FetchDescriptor<TokenSample>(
+            predicate: #Predicate<TokenSample> {
+                $0.sampledAt >= low && $0.sampledAt <= high && $0.model == model
+            }))
+        return candidates.filter {
+            $0.dedupKey == nil && $0.breakdown == identity.breakdown
+                && Self.micros($0.sampledAt) == identity.micros
+        }.count
+    }
+
+    /// `sampled_at` as the archive keeps it: whole microseconds, truncated
+    /// (`ArchiveRow.micros` in the app, which writes it).
+    private static func micros(_ date: Date) -> Int64 {
+        Int64(date.timeIntervalSince1970 * 1_000_000)
     }
 
     /// Apply every upgrade collected this cycle in a single pass.
@@ -926,6 +1084,7 @@ public final class SamplePersister {
             }
         }
         pendingUpgrades.removeAll(keepingCapacity: false)
+        upgradesKeepingStoredDetail.removeAll()
     }
 
     /// Overwrite a stored row with the copy that supersedes it, and invalidate
@@ -945,8 +1104,14 @@ public final class SamplePersister {
         sample.cacheCreation5mTokens = entry.breakdown.cacheCreation5mTokens
         sample.cacheCreation1hTokens = entry.breakdown.cacheCreation1hTokens
         sample.sourceCostUSD = entry.storedCostUSD
-        sample.speed = entry.speed
-        sample.inferenceGeo = entry.inferenceGeo
+        // An archived copy from before #352 recorded neither; NULL there is
+        // "not recorded", and the stored row's markers stand (#526).
+        let keepsStoredDetail = sample.dedupKey
+            .map { upgradesKeepingStoredDetail.remove($0) != nil } ?? false
+        if !keepsStoredDetail {
+            sample.speed = entry.speed
+            sample.inferenceGeo = entry.inferenceGeo
+        }
         // The finished copy's value replaces the mid-stream one's (rule 7).
         sample.thinkingTokens = entry.thinkingTokens
 
@@ -1381,7 +1546,11 @@ public final class SamplePersister {
     /// that root sits under (#250), before anything else is asked: the root is
     /// as decisive as a pinned profile's, and unlike a session record it
     /// cannot be missing for a transcript that exists.
-    private func attributedAccount(for entry: ParsedUsageEntry, at instant: Date) -> String? {
+    ///
+    /// While a restore runs, the account the raw archive recorded for the turn
+    /// comes next (`archivedAccounts`, #526), ahead of the trail.
+    private func attributedAccount(for entry: ParsedUsageEntry, at instant: Date,
+                                   hashedKey: DedupIndex.Key?) -> String? {
         if let desktopSessions {
             if let org = desktopSessions.account(forAgentRoot: entry.rootPath) { return org }
             if entry.isFromDesktop {
@@ -1392,6 +1561,9 @@ public final class SamplePersister {
             }
         } else if entry.isFromDesktop {
             return nil
+        }
+        if !archivedAccounts.isEmpty, let hashedKey, let archived = archivedAccounts[hashedKey] {
+            return archived
         }
         return accountTrail.accountId(at: instant, rootPath: entry.rootPath)
     }

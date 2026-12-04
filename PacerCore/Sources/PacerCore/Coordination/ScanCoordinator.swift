@@ -289,6 +289,10 @@ public final class ScanCoordinator {
         /// widget extension and tests use) keeps every scan on
         /// `JSONLScanner`. See `BulkTranscriptImporter`.
         public var bulkImporter: BulkTranscriptImporter?
+        /// The raw archive, read back on launch for any turn it holds that
+        /// the store lacks (#526). `nil` (the default: tests, the widget,
+        /// diagnostic runs) never reads it. See `ArchiveRestore`.
+        public var archiveRestore: ArchiveRestoreSource?
         /// Claude Desktop's Claude Code session records, which say which
         /// account each Desktop session billed (#244). The process's shared
         /// reader by default, which reads nothing in tests; nil leaves
@@ -317,6 +321,7 @@ public final class ScanCoordinator {
             saveBatchSize: Int = 1_000,
             oauthPolling: OAuthPoller.Configuration = OAuthPoller.Configuration(),
             bulkImporter: BulkTranscriptImporter? = nil,
+            archiveRestore: ArchiveRestoreSource? = nil,
             desktopSessions: DesktopSessionDirectory? = .shared,
             loginMarker: DefaultLoginMarkerPublisher = DefaultLoginMarkerPublisher(),
             onFirstCycleEnded: (@Sendable () -> Void)? = nil,
@@ -328,6 +333,7 @@ public final class ScanCoordinator {
             self.saveBatchSize = saveBatchSize
             self.oauthPolling = oauthPolling
             self.bulkImporter = bulkImporter
+            self.archiveRestore = archiveRestore
             self.desktopSessions = desktopSessions
             self.loginMarker = loginMarker
             self.onFirstCycleEnded = onFirstCycleEnded
@@ -382,6 +388,10 @@ public final class ScanCoordinator {
         /// emit to the InsertSink. On steady-state writes this is the
         /// `887-file stat sweep + 1-line parse` cost.
         public var scanMs: Double = 0
+        /// The raw archive's launch check and restore (#526): the check, the
+        /// read of the dates it found short, and their inserts. Zero on every
+        /// cycle but a launch's first.
+        public var archiveRestoreMs: Double = 0
         /// `await watcher.consumeChangedPaths()` — drain the FSEvents
         /// path hints buffered on the watcher actor since the last
         /// cycle. Separated from `scanMs` because the cost is an actor
@@ -537,6 +547,10 @@ public final class ScanCoordinator {
     /// Lazily constructed on the first scan cycle so tests that never
     /// scan don't pay the preload cost.
     private var persister: SamplePersister?
+    /// Whether this coordinator (this launch) has run the archive check
+    /// (#526). Once: the archive is appended to from the store all along, so
+    /// what it can hold that the store lacks is decided by then.
+    private var archiveRestoreCheckDone = false
     /// Last time we emitted a routine "incremental scan" log line.
     /// Used to throttle logging — without it, a chatty Claude Code
     /// session generates ~1 log entry per second, multi-MB log files
@@ -2355,6 +2369,24 @@ public final class ScanCoordinator {
         phase.migrationMs = tickMs()
         let beforeStats = activePersister.stats
 
+        // Any turn the raw archive holds and the store lacks comes back
+        // (#526): a store lost, reset or restored from an old backup, rebuilt
+        // from whatever transcripts Claude Code has not deleted yet. Checked
+        // once a launch by counting turns per day on each side; only a day
+        // the archive holds more of is read, after the transcripts below, so
+        // a turn both hold keeps the transcript's copy unless the archive's
+        // has more output (rule 7).
+        var restorePlan: ArchiveRestore.Plan?
+        if !archiveRestoreCheckDone, let source = configuration.archiveRestore {
+            restorePlan = checkArchiveRestore(source: source, persister: activePersister,
+                                              rereadsHistory: isFullScan)
+            if restorePlan != nil {
+                if !rebuilding { rebuilding = true }
+                rebuildStep(.restoringFromArchive)
+            }
+            phase.archiveRestoreMs = tickMs()
+        }
+
         // The scanner's emit closure is @Sendable but we need to hop
         // back into MainActor land to touch SwiftData. The InsertSink
         // wraps this hop and surfaces the first error so we don't
@@ -2449,6 +2481,11 @@ public final class ScanCoordinator {
         // total wall-clock budget of the JSONL pipeline this cycle.
         phase.consumeChangedPathsMs = consumeMs
         phase.scanMs = tickMs()
+        if let plan = restorePlan, let source = configuration.archiveRestore {
+            rebuildStep(.restoringFromArchive)
+            try restoreFromArchive(plan, source: source, persister: activePersister, aliases: aliases)
+            phase.archiveRestoreMs += tickMs()
+        }
         try activePersister.flush()
         phase.flushMs = tickMs()
         // Pricing must be warm BEFORE anything recomputes a bucket. The
@@ -2853,7 +2890,8 @@ public final class ScanCoordinator {
         let p = r.phaseTimings
         let phases: [(String, TimeInterval)] = [
             ("auto_alias", p.autoAliasMs), ("meta_prep", p.metaPrepMs), ("migration", p.migrationMs),
-            ("consume_paths", p.consumeChangedPathsMs), ("scan", p.scanMs), ("flush", p.flushMs),
+            ("consume_paths", p.consumeChangedPathsMs), ("scan", p.scanMs),
+            ("archive_restore", p.archiveRestoreMs), ("flush", p.flushMs),
             ("save_cursors", p.saveCursorsMs), ("daily_rollup", p.dailyRecomputeMs),
             ("hourly_rollup", p.hourlyRecomputeMs), ("project_rollup", p.projectRecomputeMs),
             ("session_rollup", p.sessionRecomputeMs), ("probe", p.probeMs), ("save", p.saveMs),
@@ -3021,6 +3059,107 @@ public final class ScanCoordinator {
             .appendingPathExtension("done-\(stamp.replacingOccurrences(of: ":", with: "")).json")
         try? FileManager.default.moveItem(at: url, to: done)
         try? outcome.write(to: done.appendingPathExtension("result"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - Restoring from the raw archive (#526)
+
+    /// The launch's archive check. Returns what to restore, or nil: nothing
+    /// short, no archive, or one this build must not read (logged, and the
+    /// transcripts alone feed the store, as before the archive existed).
+    ///
+    /// `rereadsHistory`: this cycle reads every transcript again (a first
+    /// launch, a scan-version bump). Their turns are attributed then, and the
+    /// archive's recorded accounts are handed over first for the short days,
+    /// so a turn read back from a transcript keeps the account the store had
+    /// given it (`SamplePersister.useArchivedAccounts`).
+    private func checkArchiveRestore(source: ArchiveRestoreSource, persister: SamplePersister,
+                                     rereadsHistory: Bool) -> ArchiveRestore.Plan? {
+        archiveRestoreCheckDone = true
+        let stored = try? fetchMeta(ClaudeCodeMetaKey.archiveRestoreChecked)
+        let check: ArchiveRestore.Check
+        do {
+            check = try ArchiveRestore.check(
+                source: source, container: container, context: context,
+                checked: ArchiveRestore.decodeChecked(stored))
+        } catch {
+            logArchiveRestoreRefusal(error)
+            return nil
+        }
+        guard let plan = check.plan else {
+            // Dates no longer flagged leave the record.
+            let record = ArchiveRestore.encodeChecked(check.checked)
+            if (stored ?? "") != record { try? writeMeta(ClaudeCodeMetaKey.archiveRestoreChecked, value: record) }
+            if check.archiveDays > 0 {
+                log(String(format: "archive restore: the store holds every archived day "
+                           + "(%d day(s), %d turn(s) archived); checked in %.0f ms (archive %.0f, store %.0f)",
+                           check.archiveDays, check.archiveTurns,
+                           check.archiveMilliseconds + check.storeMilliseconds,
+                           check.archiveMilliseconds, check.storeMilliseconds))
+            }
+            return nil
+        }
+        log(String(format: "archive restore: %d day(s) short of the archive (%d turn(s) archived, "
+                   + "%d stored on them; checked in %.0f ms) - restoring them after the transcripts",
+                   plan.days.count, plan.archiveTurns, plan.storeTurns,
+                   check.archiveMilliseconds + check.storeMilliseconds))
+        if rereadsHistory {
+            do {
+                persister.useArchivedAccounts(try source.recordedAccounts(onDates: Set(plan.days)))
+            } catch {
+                // The turns are still worth reading; the transcripts' turns
+                // just keep what the trail gives them.
+                log("archive restore: recorded accounts unreadable (\(error)); restoring without them")
+            }
+        }
+        return plan
+    }
+
+    /// Put back the plan's days. A quit stops it between days with what it
+    /// inserted saved in batches; the next launch's check finds the rest. An
+    /// archive that fails part-way keeps what it gave: every row read was
+    /// whole, and the next launch checks again.
+    private func restoreFromArchive(_ plan: ArchiveRestore.Plan, source: ArchiveRestoreSource,
+                                    persister: SamplePersister, aliases: [String: String]) throws {
+        defer { persister.endRestore() }
+        do {
+            let outcome = try ArchiveRestore.run(
+                plan: plan, source: source, persister: persister, aliases: aliases,
+                shouldStop: { stopRequested || Task.isCancelled })
+            log(String(format: "archive restore: read %d archived turn(s) on %d day(s) in %.1f s: "
+                       + "%d restored, %d already stored, %d upgraded (more output than the store's copy)",
+                       outcome.read, plan.days.count, outcome.seconds,
+                       outcome.inserted, outcome.alreadyStored, outcome.upgraded))
+            TelemetryCounters.add("data.archive_restore.run")
+            TelemetryCounters.add("data.archive_restore.restored", outcome.inserted)
+            // TODO(#536): call `AccountTotalsStore.shared.invalidate()` here once
+            // account totals are counted incrementally by row id: an upgrade
+            // rewrites a row already counted. Not on this branch's base yet.
+            // Every day the pass went through now holds each of its archived
+            // turns by key. One still flagged by the count is flagged for
+            // something a key diff doesn't change; it isn't read again while
+            // the archive's count for it stands.
+            var record = plan.stillChecked
+            for (date, count) in plan.archiveCounts { record[date] = count }
+            try writeMeta(ClaudeCodeMetaKey.archiveRestoreChecked, value: ArchiveRestore.encodeChecked(record))
+        } catch let failure as ArchiveRestore.StoreWriteFailed {
+            throw failure.underlying
+        } catch is ScanStopped {
+            log("archive restore: stopped part-way for a quit; the next launch restores what is still short")
+            throw ScanStopped()
+        } catch {
+            logArchiveRestoreRefusal(error, partWay: true)
+        }
+    }
+
+    private func logArchiveRestoreRefusal(_ error: Error, partWay: Bool = false) {
+        if let refusal = error as? ArchiveRestoreError {
+            log("archive restore: not reading the archive: \(refusal)")
+            TelemetryCounters.add("data.archive_restore.refused.\(refusal.reason)")
+        } else {
+            log("archive restore: archive unreadable\(partWay ? " part-way; kept what it gave" : "") "
+                + "(\(error)); the transcripts feed the store")
+            TelemetryCounters.add("data.archive_restore.refused.unreadable")
+        }
     }
 
     private func makePersister() throws -> SamplePersister {
@@ -3864,7 +4003,7 @@ public final class ScanCoordinator {
             + Self.pollutionToken(r.persisterStats.sessionPollution)
         let base = "\(kind) files=\(r.scanProgress.filesScanned) skipped=\(r.scanProgress.filesSkipped) parsed=\(r.scanProgress.entriesParsed) inserted=\(r.persisterStats.inserted) dups=\(r.persisterStats.skippedAsDuplicate) upg=\(r.persisterStats.upgradedFromPartial) aggs=\(r.recomputeStats.aggregatesUpserted) hourAggs=\(r.hourlyRecomputeStats.aggregatesUpserted) projAggs=\(r.projectRecomputeStats.aggregatesUpserted) sess=\(r.sessionRecomputeStats.sessionsUpserted) fast=\(dailyFast)/\(dailyPairs) \(otherFast) ms=\(Int(r.durationSeconds * 1000))"
         let p = r.phaseTimings
-        let phases = "[autoA=\(Self.fmtMs(p.autoAliasMs)) prep=\(Self.fmtMs(p.metaPrepMs)) mig=\(Self.fmtMs(p.migrationMs)) consume=\(Self.fmtMs(p.consumeChangedPathsMs)) scan=\(Self.fmtMs(p.scanMs)) flush=\(Self.fmtMs(p.flushMs)) curs=\(Self.fmtMs(p.saveCursorsMs)) dailyR=\(Self.fmtMs(p.dailyRecomputeMs)) hourR=\(Self.fmtMs(p.hourlyRecomputeMs)) projR=\(Self.fmtMs(p.projectRecomputeMs)) sessR=\(Self.fmtMs(p.sessionRecomputeMs)) probe=\(Self.fmtMs(p.probeMs)) save=\(Self.fmtMs(p.saveMs)) notif=\(Self.fmtMs(p.notifMs))]"
+        let phases = "[autoA=\(Self.fmtMs(p.autoAliasMs)) prep=\(Self.fmtMs(p.metaPrepMs)) mig=\(Self.fmtMs(p.migrationMs)) consume=\(Self.fmtMs(p.consumeChangedPathsMs)) scan=\(Self.fmtMs(p.scanMs)) flush=\(Self.fmtMs(p.flushMs)) curs=\(Self.fmtMs(p.saveCursorsMs)) dailyR=\(Self.fmtMs(p.dailyRecomputeMs)) hourR=\(Self.fmtMs(p.hourlyRecomputeMs)) projR=\(Self.fmtMs(p.projectRecomputeMs)) sessR=\(Self.fmtMs(p.sessionRecomputeMs)) probe=\(Self.fmtMs(p.probeMs)) save=\(Self.fmtMs(p.saveMs)) notif=\(Self.fmtMs(p.notifMs))\(p.archiveRestoreMs > 0 ? " restore=\(Self.fmtMs(p.archiveRestoreMs))" : "")]"
         return "\(base) \(phases)"
     }
 
