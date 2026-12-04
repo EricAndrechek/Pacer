@@ -239,7 +239,7 @@ def tests(files: list[str]) -> str:
             return "ALL"
         if names:
             by_target.setdefault(p.relative_to(TEST_ROOT).parts[0], set()).update(names)
-    suites = set().union(*(SUITE.findall(text[p]) for p in test_files), set())
+    suites = set().union(*(SUITE.findall(text[p]) for p in test_files))
     chosen = set().union(*by_target.values()) if by_target else set()
     if len(chosen & suites) > MAX_FRACTION * len(suites):
         say(f"test-changed: {len(chosen & suites)} of {len(suites)} suites reached; running everything")
