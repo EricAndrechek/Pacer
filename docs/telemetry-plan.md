@@ -520,7 +520,7 @@ Every six hours each account's arena history is read again in full (`ArenaHistor
 - `arena.history.reused`: the generation carried on.
 - `arena.history.retrained.<reason>`: a new generation, so the models train again. `reason` is one of nine fixed words (`ArenaRebuildReason`): `late_data` (a reading or turn before the last build's end added, changed or removed), `catalog` (the same turns priced differently, or the price catalog, price ledger or cost mode changed), `windows` (a meter appeared or went away), `timezone`, `version` (app build or a model's version), `params` (a model's settings or `EngineParams`), `plan` (the account's plan tier), `models` (the models whose weights are on this Mac), `ceiling` (a day old).
 
-What to compare before and after a release that changes this: `forecast.error_pp` (median miss of the pick, per window kind and plan), `forecast.gap_to_best_pp`, the pick itself (the `model` attribute of those: the winner per window), `forecast.ranked_models` and `forecast.cycles`, all sent once a day and tagged with the release; and `engine.refit_ms` for refit counts. Band coverage is not sent today.
+What to compare before and after a release that changes this: `forecast.error_pp` (median miss of the pick, per window kind and plan), `forecast.gap_to_best_pp`, the pick itself (the `model` attribute of those: the winner per window), `forecast.ranked_models` and `forecast.cycles`, `forecast.band_coverage` per level (it should not move when trained models and backtests are reused), all sent once a day and tagged with the release; and `engine.refit_ms` for refit counts.
 
 ## Decisions already made (Eric, 2026-10-21)
 
@@ -851,6 +851,14 @@ person, account, project or path. Account ids are org ids, so never sent; plan t
    error (percentage points), the gap to the best model, how many models were ranked, cycles of
    history, and which models were well behind. Per account but labelled only by plan tier and an
    account number local to that Mac (1, 2, 3…). [model, window kind, plan tier]
+   `forecast.band_coverage` (gauge, 2026-12): the share of the pick's graded outcomes that fell
+   inside the band the engine showed, one series per nominal level, with `forecast.error_pp`'s
+   attributes (`model`, `window`, `plan`, `account_index`, `scope`) plus `level` (`80` or `50`).
+   Over the same cycles as `forecast.error_pp` (the ranking's span), at the cuts the bands are
+   made at (0.2–0.9 of the window), each outcome against the band calibrated on the model's
+   earlier cycles only, as it was shown then (`UsageIntelligenceEngine.bandCoverage`). Outcomes
+   with no band (too few residuals) are not counted, and a window with none sends nothing. A
+   ratio of our own forecasts: no usage, tokens or costs. [model, window kind, plan tier, level]
 5. **Accounts and plans**: number of accounts, count per plan tier (raw tier string, stable across
    the Max/Ultra renaming), Claude Desktop, cswap and pinned-profile counts. [tier]
 6. **Usage levels** (a new kind of data: see question 1): per window kind, yesterday's peak

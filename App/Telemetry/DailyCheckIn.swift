@@ -651,6 +651,15 @@ final class DailyCheckIn {
                 Telemetry.gauge("forecast.gap_to_best_pp", max(pick.miss - best, 0), attributes: attributes)
                 Telemetry.gauge("forecast.ranked_models", Double(ranked.count), attributes: attributes)
                 Telemetry.gauge("forecast.cycles", Double(board.spanCycles), attributes: attributes)
+                // How often the pick's band held the outcome, per level, over
+                // the same span; nothing for a window with no graded band.
+                let pickId = pick.id
+                let coverage = await askEngine { await engine.bandCoverage(windowKey: windowKey, method: pickId) }
+                for level in coverage {
+                    var withLevel = attributes
+                    withLevel["level"] = .string(level.levelName)
+                    Telemetry.gauge("forecast.band_coverage", level.share, attributes: withLevel)
+                }
             }
         }
     }
