@@ -12,7 +12,9 @@ import Synchronization
 // (`ArenaSpeedUp`, `ArenaWorkerPolicy`); never against heat or Low Power Mode.
 // Memory pressure holds the everyday rate to one worker at the everyday share
 // at `.warning`, and a speed-up to half its workers; `.critical` pauses
-// back-scoring either way (`ArenaMemoryHold`).
+// back-scoring either way (`ArenaMemoryHold`). Either level holds every model
+// that runs a pretrained network, whose weights each forward pass would read
+// back from disk (`ArenaColdReads`).
 //
 // The first launch's back-scoring is hours of CPU at a fifth of a core. Most
 // Macs that run Pacer sit plugged in and idle for long stretches (overnight,
@@ -131,6 +133,25 @@ public struct ArenaMemoryHold: Sendable, Equatable {
         level == .critical || (lastCritical.map { now - $0 < Self.calmSeconds } ?? false)
     }
 
+    /// No model that runs a pretrained network (`ArenaColdReads`): at warning
+    /// or critical, and for the calm after either.
+    ///
+    /// **Why at warning, when back-scoring goes on.** A network's weights are
+    /// memory-mapped, clean file-backed pages: the first thing macOS drops
+    /// when memory is short, and read back from disk in full on the network's
+    /// next forward pass (837 MB for Timestral-209M, 1.9 GB for the five the
+    /// app maps). On a Mac at `.warning` they are dropped between one model
+    /// and the next, so a round re-read gigabytes. On 2026-12-04 the installed
+    /// app read 574 GB from disk in 13 h 22 m on a Mac with about twenty
+    /// Claude Code sessions open, 18.9 million of those reads page-ins of
+    /// mapped files, and 88 GB of it in one hour under pressure. A fifth of a
+    /// core bounds the CPU, not the disk: one forward pass is seconds of CPU
+    /// and its whole file of reads. The CPU-only models (curve fits, the
+    /// learned meters, the analogs) are not held: they read nothing.
+    public func holdsNetworks(now: Double) -> Bool {
+        level > .normal || (lastPressure.map { now - $0 < Self.calmSeconds } ?? false)
+    }
+
     /// `floor` (one, or the half a speed-up is allowed at `.warning`) unless
     /// memory has been quiet: normal now, for the calm, then one more per
     /// step, up to `maxWorkers`.
@@ -184,6 +205,10 @@ public enum ArenaBudgetPolicy {
         public var lowMemory = false
         /// The QoS the scorer works at (`scorerQoS`).
         public var qos: qos_class_t = QOS_CLASS_BACKGROUND
+        /// Models that run a pretrained network may run (`ArenaColdReads`):
+        /// false under memory pressure and for the calm after it
+        /// (`ArenaMemoryHold.holdsNetworks`), unless the user sped it up.
+        public var networks = true
     }
 
     /// `spedUp`: the user asked for more (`ArenaSpeedUp`), which lifts the
@@ -222,13 +247,25 @@ public enum ArenaBudgetPolicy {
     /// runner it does not keep), and at `.critical` nothing at all, leaving
     /// what is in its cache to age out onto the engine's fits. The engine asks
     /// for the same; this holds whoever else asks to it.
+    ///
+    /// **Networks under pressure.** At `.warning` or `.critical`, and for the
+    /// calm after, no lane runs a model that runs a pretrained network
+    /// (`networks`, `ArenaMemoryHold.holdsNetworks`): their weights are the
+    /// pages macOS drops first, and each forward pass reads them back. The
+    /// pick of a window that is such a model keeps its cached line until it
+    /// ages out. Outside pressure the hour's cold reads bound how often
+    /// dropped weights are read back (`ArenaColdReads`).
     public static func decide(_ s: ArenaBudgetSignals, spedUp: Bool = false, hold: ArenaMemoryHold = ArenaMemoryHold(),
                               now: Double = 0, maxWorkers: Int = 1, shareRate: Double, fullRate: Double = 1)
         -> Decision {
         let lane: LiveLane = hold.level == .critical ? .none : hold.level == .warning ? .picksOnly : .all
+        // A speed-up is the user's own ask, for at most an hour, and goes on
+        // under a warning (above); its re-reads stay bounded by the hour's
+        // cold reads (`ArenaColdReads`).
+        let networks = spedUp || !hold.holdsNetworks(now: now)
         if hold.isPaused(now: now) {
             return Decision(mode: .paused, workers: 0, rate: shareRate, liveLane: lane,
-                            qos: scorerQoS(.paused, spedUp: false))
+                            qos: scorerQoS(.paused, spedUp: false), networks: false)
         }
         let warned = hold.level > .normal
         let workers = hold.workers(now: now, maxWorkers: maxWorkers, floor: spedUp ? max(1, maxWorkers / 2) : 1)
@@ -236,13 +273,13 @@ public enum ArenaBudgetPolicy {
         switch mode {
         case .cores(let n):
             return Decision(mode: mode, workers: n, rate: Double(n) * fullRate, liveLane: lane, spedUp: true,
-                            lowMemory: warned, qos: scorerQoS(mode, spedUp: true))
+                            lowMemory: warned, qos: scorerQoS(mode, spedUp: true), networks: networks)
         case .fullCore:
             return Decision(mode: mode, workers: 1, rate: fullRate, liveLane: lane, spedUp: spedUp,
-                            lowMemory: warned && spedUp, qos: scorerQoS(mode, spedUp: spedUp))
+                            lowMemory: warned && spedUp, qos: scorerQoS(mode, spedUp: spedUp), networks: networks)
         case .share, .paused:
             return Decision(mode: mode, workers: 1, rate: shareRate, liveLane: lane,
-                            qos: scorerQoS(mode, spedUp: false))
+                            qos: scorerQoS(mode, spedUp: false), networks: networks)
         }
     }
 
@@ -410,6 +447,16 @@ public final class ArenaBudgetGovernor: @unchecked Sendable {
         speedUp?.publish(ArenaPace(mode: next.mode, speedUpUntil: spedUp ? speedUp?.until : nil,
                                    lowMemory: next.lowMemory))
         budget.liveLane = next.liveLane
+        budget.coldReads.lowMemory = !next.networks
+        // Logged before the budget line, which a change of level also moves.
+        if (previous?.networks ?? true) != next.networks {
+            if next.networks {
+                log("networks resumed: memory calm for \(Int(ArenaMemoryHold.calmSeconds)) s")
+            } else {
+                log("networks held: low memory (\(level.name)); models that run a network wait")
+                TelemetryCounters.add("arena.networks_held.low_memory")
+            }
+        }
         if previous == nil || previous?.rate != next.rate || previous?.workers != next.workers
             || previous?.qos != next.qos {
             // The rate first: a worker let go must find the lower rate, and a

@@ -972,6 +972,27 @@ public actor ArenaRecordScorer {
     /// forecast it turned true during has not earned a row: a model may have
     /// swallowed the cancellation in a child and answered from less than it
     /// should, which is the one way a row could differ between worker counts.
+    /// Wait on this worker's thread, using no CPU, until `model` may run
+    /// (`ArenaColdReads`): at once for a model that runs no network or whose
+    /// networks are in memory; under memory pressure until it eases; for a
+    /// network macOS dropped, until the hour's cold reads cover reading it
+    /// back. Re-measured every few seconds, since the pages may come back
+    /// on their own. False when the pass stops first.
+    nonisolated func awaitNetworks(_ model: String, runner: ArenaRunner, stopped: () -> Bool) -> Bool {
+        while !stopped() {
+            if budget.coldReads.admit(model: model, runner: runner, weights: services.weights) == .run { return true }
+            var slept = 0.0
+            while slept < Self.networkRecheck, !stopped() {
+                usleep(useconds_t(ArenaCPUBudget.sleepStep * 1_000_000))
+                slept += ArenaCPUBudget.sleepStep
+            }
+        }
+        return false
+    }
+
+    /// How often a waiting worker measures the networks again, seconds.
+    static let networkRecheck = 5.0
+
     nonisolated func grade(_ job: ArenaScoringCrew.Job, runner: ArenaRunner, warm: inout Set<String>,
                            stopped: @Sendable () -> Bool) -> ArenaScoringCrew.Handback {
         var back = ArenaScoringCrew.Handback(stream: job.stream, account: job.account, surface: job.surface,
@@ -1000,6 +1021,12 @@ public actor ArenaRecordScorer {
             let busyStart = SuspendingClock.now
             for spec in models {
                 let k = Self.key(job.surface, spec.name, grading.bucket(grading.cuts[ci]), period)
+                // Before it starts its clocks: the wait is neither its CPU nor
+                // its time.
+                guard awaitNetworks(spec.name, runner: runner, stopped: stopped) else {
+                    back.abandoned = true
+                    return back
+                }
                 back.report.forecasts += 1
                 let modelStart = SuspendingClock.now
                 // CPU, not wall: the wall time is mostly the budget's sleeps.
@@ -1133,13 +1160,28 @@ public actor ArenaLiveForecaster {
     /// What one round of the lane did, for its log line.
     struct Round {
         var made = 0, picks = 0, skipped = 0, failed = 0
+        /// Network models not run, and why (`ArenaColdReads`): their cached
+        /// lines stay and the next refit asks again.
+        var held = 0
+        var heldFor: ArenaColdReads.Verdict?
         var cpu = 0.0
-        /// One line, only for a round that ran something: a round of skips
-        /// (a refit with no new reading) says nothing.
+        /// One line, only for a round that ran or held something: a round of
+        /// skips (a refit with no new reading) says nothing.
         func line(wall: TimeInterval) -> String? {
-            guard made + failed > 0 else { return nil }
-            return String(format: "live round: %d made (%d picks), %d skipped, %d failed, %.1f CPU s in %.1f s",
-                          made, picks, skipped, failed, cpu, wall)
+            guard made + failed + held > 0 else { return nil }
+            var text = String(format: "live round: %d made (%d picks), %d skipped, %d failed", made, picks, skipped,
+                              failed)
+            if held > 0 { text += ", \(held) held (\(Self.why(heldFor)))" }
+            return text + String(format: ", %.1f CPU s in %.1f s", cpu, wall)
+        }
+
+        static func why(_ v: ArenaColdReads.Verdict?) -> String {
+            switch v {
+            case .lowMemory: return "networks: low memory"
+            case .cold(let needed, let available):
+                return "networks: \(ArenaColdReads.mb(needed)) to read back, \(ArenaColdReads.mb(available)) left"
+            case .run, nil: return "networks"
+            }
         }
     }
 
@@ -1235,8 +1277,10 @@ public actor ArenaLiveForecaster {
         // Urgent only while the models run (see `drain`).
         budget.beginUrgent()
         var round = Round()
+        // Asked for by the user: runs whatever the network holds say
+        // (`ArenaColdReads`); what it reads back still counts.
         let any = make(request, models: request.models, cut: cut, asOf: ArenaTime.date(cutMs),
-                       runner: runner(account: account, built: built), urgent: true, round: &round)
+                       runner: runner(account: account, built: built), urgent: true, force: true, round: &round)
         budget.endUrgent()
         if any { await landed([account]) }
     }
@@ -1268,7 +1312,7 @@ public actor ArenaLiveForecaster {
     /// Make `models` of `r`, at the lane's urgency. Returns whether anything
     /// new landed.
     private func make(_ r: ArenaLiveRequest, models: [String], cut: ArenaHistory, asOf: Date, runner: ArenaRunner,
-                      urgent: Bool, round: inout Round) -> Bool {
+                      urgent: Bool, force: Bool = false, round: inout Round) -> Bool {
         let duration = TimeInterval(r.binding.target.windowMillis) / 1000
         var any = false
         urgency.set(urgent)
@@ -1278,6 +1322,17 @@ public actor ArenaLiveForecaster {
             let key = ArenaLiveCache.Key(account: r.binding.account, windowKey: r.binding.windowKey, model: model)
             if let e = cache.entry(key), Self.isCurrent(e, request: r, cut: asOf, duration: duration) {
                 round.skipped += 1
+                continue
+            }
+            // A network whose weights macOS dropped is read back whole by the
+            // forward pass: not under memory pressure, and only as often as
+            // the hour's cold reads allow (`ArenaColdReads`). The line in the
+            // cache stays and is drawn until it ages out.
+            let admitted = budget.coldReads.admit(model: model, runner: runner, weights: services.weights,
+                                                  force: force)
+            guard admitted == .run else {
+                round.held += 1
+                round.heldFor = admitted
                 continue
             }
             budget.mark()

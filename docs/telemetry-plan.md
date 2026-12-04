@@ -508,6 +508,7 @@ its line saying those carry no usage data was removed.
 `main_thread.stall_ms` gains `pressure`.
 Tallies: `memory.pressure.enter.{warning,critical}`, `memory.pressure.{warning,critical}_minutes`, `engine.refit.deferred_pressure`, `engine.refit.skipped_running`.
 Behaviour under pressure: at `.warning` the refit floor doubles and each refit asks the arena for the pick only; at `.critical` the floor is six times, live requests stop, record backfill waits and engines shed scoreboards. The grader follows the same levels (`ArenaMemoryHold`): `.warning` one worker at the everyday share, `.critical` no back-scoring.
+Network models (2026-12, `ArenaColdReads`): at `.warning` or `.critical`, and for the two-minute calm after, no lane runs a model that runs a pretrained network (their memory-mapped weights are what macOS drops first, and each forward pass reads them back); outside pressure, weights out of memory are read back only as far as a 3 GB bucket refilling 1 GB an hour allows. Tallies, once per hold (never per model or round): `arena.networks_held.low_memory`, `arena.networks_held.cold_read`.
 
 ## Decisions already made (Eric, 2026-10-21)
 

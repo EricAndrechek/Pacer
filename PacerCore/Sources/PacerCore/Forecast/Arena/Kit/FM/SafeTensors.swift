@@ -81,6 +81,34 @@ public final class SafeTensors: @unchecked Sendable {
         for p in widened.values { p.deallocate() }
     }
 
+    /// The bytes of `url` that are not in memory now: what running a network
+    /// on it would read back from disk (`ArenaColdReads`). `mincore(2)` on a
+    /// fresh read-only mapping, which reports the file's pages held in the
+    /// system's cache whichever process brought them in; mapping reads
+    /// nothing, and the mapping is gone before this returns. Nil when the
+    /// file can't be mapped (missing, empty).
+    ///
+    /// A whole forward pass touches every weight, so a network costs this
+    /// much disk every time it runs once macOS has dropped its pages, and
+    /// clean file-backed pages are the first it drops.
+    public static func coldBytes(file url: URL) -> UInt64? {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_size > 0 else { return nil }
+        let len = Int(st.st_size)
+        guard let p = mmap(nil, len, PROT_READ, MAP_PRIVATE, fd, 0), p != MAP_FAILED else { return nil }
+        defer { munmap(p, len) }
+        let page = Int(getpagesize())
+        var vec = [CChar](repeating: 0, count: (len + page - 1) / page)
+        let rc = vec.withUnsafeMutableBufferPointer { mincore(p, len, $0.baseAddress) }
+        guard rc == 0 else { return nil }
+        var cold = 0
+        for v in vec where Int32(v) & MINCORE_INCORE == 0 { cold += 1 }
+        return UInt64(min(len, cold * page))
+    }
+
     /// The tensor as float32, read in place when stored as float32 (and
     /// aligned), else widened once and kept. Valid while the reader lives.
     public func floats(_ name: String, shape expected: [Int]? = nil) throws -> UnsafePointer<Float> {

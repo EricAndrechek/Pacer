@@ -90,7 +90,13 @@ public final class ArenaCPUBudget: @unchecked Sendable {
     private var spentTotal = 0.0
     private var sleptTotal = 0.0
 
-    public init(rate: Double, burst: Double = 2, clock: Clock = .system) {
+    /// The other thing a model costs: the network weights it reads back from
+    /// disk (`ArenaColdReads`). Shared the same way, by every lane.
+    public let coldReads: ArenaColdReads
+
+    public init(rate: Double, burst: Double = 2, clock: Clock = .system,
+                coldReads: ArenaColdReads = ArenaColdReads()) {
+        self.coldReads = coldReads
         self.currentRate = Self.clampRate(rate)
         self.burst = max(0, burst)
         self.clock = clock
