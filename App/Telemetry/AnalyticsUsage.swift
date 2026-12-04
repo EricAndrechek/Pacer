@@ -65,7 +65,9 @@ final class AnalyticsUsage {
     nonisolated static func personProperties() -> Analytics.Properties {
         let store = PacerPreferences.store
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        let consent = TelemetryConsent.state(store: store)
+        // What sends see (`current`), so the `toggles.*` it reports cannot
+        // lag a toggle just written on macOS 15 (#505).
+        let consent = TelemetryConsent.current(store: store)
         let chips = store.string(forKey: PacerPreferenceKeys.menuBarChips) ?? ""
         return [
             "version": .string(AnalyticsController.appVersion),

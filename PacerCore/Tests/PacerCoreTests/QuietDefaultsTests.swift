@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import Testing
 @testable import PacerCore
 
@@ -43,11 +44,10 @@ struct QuietDefaultsTests {
         #expect(settings.values == changed)
     }
 
-    /// Through the store, as the app runs it: a write to some other key (the
-    /// budget's, the scope mirror's) reads the keys again and publishes
-    /// nothing; a write to a chip setting publishes once. Each step waits for
-    /// exactly the read the write caused (`settled`), no clock.
-    @Test func throughTheStoreOnlyARealChangePublishes() async {
+    /// The writer's own path, as Settings takes it: write, then say so. The
+    /// keys are read at once, on this thread, from the store just written, so
+    /// the assertions follow synchronously: no off-main read, no waiting.
+    @Test func aWriterThatSaysSoPublishesOnlyARealChange() {
         let store = defaultsBag.make(prefix: "label-settings")
         store.set("icon,five_hour_pct", forKey: PacerPreferenceKeys.menuBarChips)
         let settings = MenuBarLabelSettings(values: .read(store))
@@ -55,18 +55,76 @@ struct QuietDefaultsTests {
 
         store.set(["day": 1, "counts": ["metric": 3]], forKey: "pacer.telemetry.budget")
         store.set("org-x", forKey: "pacer.unrelated.key")
-        await settings.settled()
+        settings.noteChanged()
         #expect(settings.publishes == 0)
 
         store.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
-        await settings.settled()
+        settings.noteChanged()
         #expect(settings.values.chips == "icon,seven_day_pct")
         #expect(settings.publishes == 1)
 
         // The same value written again is no change.
         store.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
-        await settings.settled()
+        settings.noteChanged()
         #expect(settings.publishes == 1)
+    }
+
+    /// The fallback for any other writer: the store's notification starts an
+    /// off-main read after a hop through the main actor. What that read finds
+    /// is stood in for here, so the check is the handling, not whether a
+    /// read on another thread sees the write yet (on macOS 15 it may not).
+    @Test func theStoresNotificationStartsTheFallbackRead() async {
+        let store = defaultsBag.make(prefix: "label-settings")
+        let start = MenuBarLabelSettings.Values.fallback
+        var next = start
+        next.iconStyle = "ring_fill"
+        let found = Mutex(start)
+        let settings = MenuBarLabelSettings(values: start)
+        settings.watch(store, offMainRead: { found.withLock { $0 } })
+
+        // A write that changes nothing this reads: nothing published.
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store)
+        await Task { @MainActor in }.value
+        await settings.settled()
+        #expect(settings.publishes == 0)
+
+        found.withLock { $0 = next }
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store)
+        // The handler's hop is a main-actor job queued before this one.
+        await Task { @MainActor in }.value
+        await settings.settled()
+        #expect(settings.values == next)
+        #expect(settings.publishes == 1)
+    }
+
+    // MARK: - Toggles
+
+    /// Consent errs on privacy: a send needs the store AND, once Settings has
+    /// written the toggles, what it wrote. Off in either is off.
+    @Test func aSendNeedsTheStoreAndTheWrittenToggle() {
+        TelemetryConsent.resetWritten()
+        defer { TelemetryConsent.resetWritten() }
+        func store(usage: Bool) -> UserDefaults {
+            let s = defaultsBag.make(prefix: "consent")
+            s.set(usage, forKey: PacerPreferenceKeys.telemetryUsageData)
+            s.set(true, forKey: PacerPreferenceKeys.telemetryCrashReports)
+            return s
+        }
+        // Nothing written yet: the store decides.
+        #expect(TelemetryConsent.current(store: store(usage: true)).usage)
+        #expect(!TelemetryConsent.current(store: store(usage: false)).usage)
+
+        // Written on: an outside OFF (stored off) is honoured at once.
+        TelemetryConsent.noteToggleWritten(store: store(usage: true))
+        #expect(!TelemetryConsent.current(store: store(usage: false)).usage)
+        // Both on: allowed.
+        #expect(TelemetryConsent.current(store: store(usage: true)).usage)
+
+        // Written off: a store read that still says on (stale) is not enough.
+        TelemetryConsent.noteToggleWritten(store: store(usage: false))
+        #expect(!TelemetryConsent.current(store: store(usage: true)).usage)
+        // The other toggle is untouched.
+        #expect(TelemetryConsent.current(store: store(usage: true)).crashes)
     }
 
     // MARK: - The send budget

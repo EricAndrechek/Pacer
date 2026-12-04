@@ -277,18 +277,22 @@ final class TelemetryController {
 
     // MARK: - Toggles, read live
 
+    /// Each reads `TelemetryConsent.current`: the store's toggles ANDed with
+    /// what Settings last wrote in this process, so a toggle turned off, in
+    /// Settings or from outside, stops sends at once even where a read on a
+    /// send's thread lags the write (#505).
     nonisolated static var crashAllowed: Bool {
-        PacerPreferences.telemetryCrashReportsEnabled(from: PacerPreferences.store)
+        TelemetryConsent.current(store: PacerPreferences.store).crashes
     }
     /// Performance metrics and spans, sessions, forecast accuracy and the
     /// minimal check-in: the crash toggle, unless the migration holds them
     /// off for someone who had refused "usage data" before it meant PostHog.
     nonisolated static var performanceAllowed: Bool {
-        TelemetryConsent.state(store: PacerPreferences.store).performance
+        TelemetryConsent.current(store: PacerPreferences.store).performance
     }
     /// PostHog usage events ("Usage data").
     nonisolated static var analyticsAllowed: Bool {
-        TelemetryConsent.state(store: PacerPreferences.store).usage
+        TelemetryConsent.current(store: PacerPreferences.store).usage
     }
 
     // MARK: - Sessions: one per Mac per local day
@@ -324,6 +328,10 @@ final class TelemetryController {
     /// what changed. A write during a read asks for one more read, so the last
     /// change is never missed.
     private var toggleRead: (pending: Bool, again: Bool) = (false, false)
+    /// Settings changed a toggle: act on it now rather than waiting for the
+    /// store's notification (#505).
+    func togglesWritten() { togglesMayHaveChanged() }
+
     private func togglesMayHaveChanged() {
         guard !toggleRead.pending else { toggleRead.again = true; return }
         toggleRead = (true, false)
