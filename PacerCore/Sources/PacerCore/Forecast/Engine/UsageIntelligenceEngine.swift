@@ -647,7 +647,9 @@ public actor UsageIntelligenceEngine {
         // engine rows are graded again to fill it in.
         // v4: no grade where the readings do not show the meter (#424); the
         // rows graded there before are taken out (`dropUngradedRows`).
-        return "v4|\(EngineSelfEval.rlBucketVersion)|" + models.joined(separator: ",")
+        // v5: and out of the windows the account no longer has
+        // (`EngineFeatures.windowsGone`), which v4 did not visit.
+        return "v5|\(EngineSelfEval.rlBucketVersion)|" + models.joined(separator: ",")
     }
 
     /// Take out of the record, in memory and (in the background) the store,
@@ -740,18 +742,34 @@ public actor UsageIntelligenceEngine {
         recordBackfill = .running
         let started = SuspendingClock.now
 
-        let archived = fetchArchivedLimits()
-        let f = EngineFeatures.build(
-            now: now, calendar: calendar,
-            daily: fetchDaily(), hourly: fetchHourly(),
-            rate: Self.merged(fetchRate(now: now, since: .distantPast), archived.rate,
-                              key: { "\($0.window)|\($0.at.timeIntervalSince1970)" }, at: \.at),
-            lastArrivalAt: nil,
-            scoped: Self.merged(fetchScopedLimits(now: now, since: .distantPast), archived.scoped,
-                                key: { "\($0.identity)|\($0.at.timeIntervalSince1970)" }, at: \.at))
+        var added = 0, cycles = 0, batches = 0, ungraded = 0
+        let f: EngineFeatures
+        // Every reading the account has, live and archived: hundreds of
+        // thousands of rows on a busy one, so they go before the batches.
+        do {
+            let archived = fetchArchivedLimits()
+            let rate = Self.merged(fetchRate(now: now, since: .distantPast), archived.rate,
+                                   key: { "\($0.window)|\($0.at.timeIntervalSince1970)" }, at: \.at)
+            let scoped = Self.merged(fetchScopedLimits(now: now, since: .distantPast), archived.scoped,
+                                     key: { "\($0.identity)|\($0.at.timeIntervalSince1970)" }, at: \.at)
+            f = EngineFeatures.build(
+                now: now, calendar: calendar,
+                daily: fetchDaily(), hourly: fetchHourly(),
+                rate: rate, lastArrivalAt: nil, scoped: scoped)
+            // A window this account no longer has is not fitted, graded or
+            // ranked, but its record stays in the store and is what it ranks
+            // on if it comes back. Its rows at cuts nobody read go too
+            // (#424): v4 cleaned only the windows it fits, and every account
+            // on the owner's store had lost its five-hour window (#366)
+            // before v4 ran, which left 2,704 five-hour rows inside gaps.
+            for gone in EngineFeatures.windowsGone(rate: rate, scoped: scoped, present: f.windows) {
+                let (_, history) = BurnTrajectory.segment(samples: gone.samples, duration: gone.window.duration,
+                                                          now: now)
+                ungraded += dropUngradedRows(window: gone.window, completed: history.filter { $0.resetsAt <= now })
+            }
+        }
         try? await Task.sleep(for: pause)
 
-        var added = 0, cycles = 0, batches = 0, ungraded = 0
         for window in f.windows {
             guard let samples = f.rateLimit[window.key], !samples.isEmpty else { continue }
             let (_, history) = BurnTrajectory.segment(samples: samples, duration: window.duration, now: now)

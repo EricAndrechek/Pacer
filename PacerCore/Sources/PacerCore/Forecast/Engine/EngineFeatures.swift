@@ -218,6 +218,32 @@ struct EngineFeatures: Sendable {
         return WindowSpec.fixedWindows.filter { $0.key != RateLimitWindowName.fiveHour }
     }
 
+    /// The windows the readings hold a series for that `present` (a build's
+    /// `windows`) leaves out, each with its series, oldest first: a fixed
+    /// window the account no longer has (`presentFixedWindows`) and a scoped
+    /// limit the latest poll no longer names. Only the full-history record
+    /// pass asks (#424), so a refit never builds these.
+    static func windowsGone(rate: [RateRow], scoped: [ScopedRow], present: [WindowSpec])
+        -> [(window: WindowSpec, samples: [(at: Date, usedPercentage: Double, resetsAt: Date)])] {
+        let keys = Set(present.map(\.key))
+        var out: [(window: WindowSpec, samples: [(at: Date, usedPercentage: Double, resetsAt: Date)])] = []
+        for spec in WindowSpec.fixedWindows where !keys.contains(spec.key) {
+            let samples = rate.compactMap { r in
+                r.window == spec.key ? r.resetsAt.map { (at: r.at, usedPercentage: r.usedPercentage, resetsAt: $0) } : nil
+            }
+            if !samples.isEmpty { out.append((spec, samples.sorted { $0.at < $1.at })) }
+        }
+        let gone = scoped.filter { isModelScoped($0) && !keys.contains($0.identity) }
+        let byIdentity = Dictionary(grouping: gone, by: \.identity)
+        for spec in scopedSpecs(gone, identities: Set(byIdentity.keys)) {
+            let samples = (byIdentity[spec.key] ?? []).compactMap { s in
+                s.resetsAt.map { (at: s.at, usedPercentage: s.usedPercentage, resetsAt: $0) }
+            }
+            if !samples.isEmpty { out.append((spec, samples.sorted { $0.at < $1.at })) }
+        }
+        return out
+    }
+
     /// Resolve the scoped `WindowSpec` set from scoped rows: one spec per
     /// identity that (a) is present in the latest batch and (b) is genuinely
     /// model/surface-scoped (not an account-wide `session`/`weekly_all` row,
@@ -230,10 +256,16 @@ struct EngineFeatures: Sendable {
             .filter { $0.inLatestBatch && isModelScoped($0) }
             .map { $0.identity })
         guard !liveIdentities.isEmpty else { return [] }
-        let byIdentity = Dictionary(grouping: scoped.filter { liveIdentities.contains($0.identity) },
+        return scopedSpecs(scoped, identities: liveIdentities)
+    }
+
+    /// The spec of each of `identities` from its rows: named by the latest
+    /// batch's last row (else its last row), its duration from its resets.
+    static func scopedSpecs(_ scoped: [ScopedRow], identities: Set<String>) -> [WindowSpec] {
+        let byIdentity = Dictionary(grouping: scoped.filter { identities.contains($0.identity) },
                                     by: { $0.identity })
         var specs: [WindowSpec] = []
-        for identity in liveIdentities.sorted() {
+        for identity in identities.sorted() {
             guard let rows = byIdentity[identity], let latest = rows.filter({ $0.inLatestBatch }).last ?? rows.last
             else { continue }
             specs.append(WindowSpec.scoped(
