@@ -206,6 +206,22 @@
     {
       "model": "claude-opus-4-8",
       "effectiveFrom": "2026-05-28",
+      "effectiveTo": "2026-11-30",
+      "perMTok": {
+        "input": 5,
+        "output": 25,
+        "cacheWrite5m": 6.25,
+        "cacheWrite1h": 10,
+        "cacheRead": 0.5
+      },
+      "sourceURL": "https://platform.claude.com/docs/en/release-notes/overview",
+      "note": "Fast mode (research preview) $10/$50 (2x), until it was removed 2026-11-30 (release notes).",
+      "fastMultiplier": 2.0,
+      "regionalMultiplier": 1.1
+    },
+    {
+      "model": "claude-opus-4-8",
+      "effectiveFrom": "2026-11-30",
       "effectiveTo": null,
       "perMTok": {
         "input": 5,
@@ -215,8 +231,7 @@
         "cacheRead": 0.5
       },
       "sourceURL": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "note": "Fast mode (research preview) $10/$50 (2x).",
-      "fastMultiplier": 2.0,
+      "note": "Fast mode removed 2026-11-30 (release notes); requests with speed fast now error, so only standard rates apply.",
       "regionalMultiplier": 1.1
     },
     {
@@ -403,7 +418,7 @@
         "cacheRead": 0.5
       },
       "sourceURL": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "note": "Standard rates.",
+      "note": "Standard rates. Retires from the Claude API 2027-01-22 (release notes).",
       "regionalMultiplier": 1.1
     },
     {
@@ -433,7 +448,7 @@
         "cacheRead": 0.3
       },
       "sourceURL": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "note": "Standard rates. The 1h write (2x) predates its appearance in LiteLLM (2026-06-17).",
+      "note": "Standard rates. The 1h write (2x) predates its appearance in LiteLLM (2026-06-17). Retired from the Claude API 2026-11-30 (release notes).",
       "regionalMultiplier": 1.1
     },
     {
