@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import PacerTestSandbox
 import Testing
 @testable import PacerCore
 
@@ -10,7 +11,7 @@ import Testing
 // every cycle started there, and only there.
 
 private func fixtureRoot() throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-quiet-mark-\(UUID().uuidString)")
     let project = root.appendingPathComponent("projects/-Users-test-alpha")
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)

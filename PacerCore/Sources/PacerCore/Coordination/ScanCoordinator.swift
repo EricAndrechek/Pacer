@@ -3120,7 +3120,13 @@ public final class ScanCoordinator {
     /// whole, and the next launch checks again.
     private func restoreFromArchive(_ plan: ArchiveRestore.Plan, source: ArchiveRestoreSource,
                                     persister: SamplePersister, aliases: [String: String]) throws {
-        defer { persister.endRestore() }
+        defer {
+            persister.endRestore()
+            // Account totals are counted incrementally by row id: inserts are
+            // folded in, but an upgrade rewrites a row already counted, and a
+            // part-way stop leaves no outcome to tell. Count every row again.
+            AccountTotalsStore.shared.invalidate()
+        }
         do {
             let outcome = try ArchiveRestore.run(
                 plan: plan, source: source, persister: persister, aliases: aliases,
@@ -3131,9 +3137,6 @@ public final class ScanCoordinator {
                        outcome.inserted, outcome.alreadyStored, outcome.upgraded))
             TelemetryCounters.add("data.archive_restore.run")
             TelemetryCounters.add("data.archive_restore.restored", outcome.inserted)
-            // TODO(#536): call `AccountTotalsStore.shared.invalidate()` here once
-            // account totals are counted incrementally by row id: an upgrade
-            // rewrites a row already counted. Not on this branch's base yet.
             // Every day the pass went through now holds each of its archived
             // turns by key. One still flagged by the count is flagged for
             // something a key diff doesn't change; it isn't read again while

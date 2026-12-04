@@ -1,4 +1,5 @@
 import Foundation
+import PacerTestSandbox
 import Testing
 import SwiftData
 @testable import PacerCore
@@ -176,7 +177,7 @@ struct RuntimeQuietPassTests {
         }
         let writes = RateLimitWriteCounter()
         let rt = Self.runtime(container, writes: writes, roster: [Fx.peeker, pinned], weights: { _ in
-            arrived.lock.withLock { arrived.on } ? URL(fileURLWithPath: NSTemporaryDirectory()) : nil
+            arrived.lock.withLock { arrived.on } ? URL(fileURLWithPath: TestSandbox.path) : nil
         })
         _ = await rt.scorer.pass(accounts: [Self.account], now: Self.now)
         let full = rt.scorer.reads.count(.fullLimits)

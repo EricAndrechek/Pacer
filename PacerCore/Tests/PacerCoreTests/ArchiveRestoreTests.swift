@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import PacerTestSandbox
 import Testing
 @testable import PacerCore
 
@@ -110,7 +111,7 @@ struct ArchiveRestoreTests {
 
     /// An empty `projects/` tree: never the developer's real `~/.claude`.
     static func isolatedResolver() throws -> (ClaudePathResolver, URL) {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-restore-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("projects"), withIntermediateDirectories: true)
@@ -224,6 +225,39 @@ struct ArchiveRestoreTests {
         let sessions = try context.fetch(FetchDescriptor<SessionInfo>())
         let s2 = try #require(sessions.first { $0.sessionId == "s2" })
         #expect(s2.cumulativeOutputTokens == 302 && abs(s2.cumulativeCostUSD - 2.50) < 1e-9)
+    }
+
+    /// Account totals are counted incrementally by row id (#536); a restore
+    /// reports itself, so the next refresh counts every row again and the
+    /// restored turns are in the totals.
+    @ScanActor
+    static func recount(_ container: ModelContainer, account: String) -> (turns: Int, counts: Int) {
+        let store = AccountTotalsStore.shared
+        store.refreshIfNeeded(container: container, force: true)
+        return (store.snapshot().first { $0.accountId == account }?.turns ?? 0, store.exactCounts)
+    }
+
+    @MainActor
+    @Test func aRestoreMakesAccountTotalsCountTheRestoredRows() async throws {
+        let container = try PacerStore.makeInMemoryContainer()
+        let (resolver, root) = try Self.isolatedResolver()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let seed = ModelContext(container)
+        seed.insert(Account(id: "acct-a", organizationId: "acct-a", displayName: "a", isActive: true,
+                            firstSeenAt: Date(), lastSeenAt: Date(), latestPolledAt: Date()))
+        try seed.save()
+        let primed = await Self.recount(container, account: "acct-a")
+        #expect(primed.turns == 0)
+
+        let archive = StubArchive([
+            Self.archived("m1:r1", day: 10, Self.b(10, 100, 0, 0, 0), cost: 1, account: "acct-a"),
+            Self.archived("m2:r2", day: 11, Self.b(20, 200, 0, 0, 0), cost: 2, account: "acct-a"),
+        ])
+        try await Self.launch(container, archive: archive, resolver: resolver)
+
+        let after = await Self.recount(container, account: "acct-a")
+        #expect(after.turns == 2)
+        #expect(after.counts > primed.counts)  // counted from every row, not folded
     }
 
     /// The next launch's check finds every day whole, reads no turn, and

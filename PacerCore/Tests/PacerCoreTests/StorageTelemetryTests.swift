@@ -1,4 +1,5 @@
 import Foundation
+import PacerTestSandbox
 import Testing
 @testable import PacerCore
 
@@ -30,7 +31,7 @@ struct StorageTelemetryTests {
     @Test("the walk finds the oldest modification date")
     func oldestFromWalk() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("storage-age-\(UUID().uuidString)")
+        let dir = TestSandbox.root.appendingPathComponent("storage-age-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let old = Date(timeIntervalSince1970: 1_700_000_000)

@@ -3,6 +3,7 @@ import CDuckDB
 import CryptoKit
 import Foundation
 import SwiftData
+import PacerTestSandbox
 import Testing
 @testable import PacerCore
 
@@ -21,7 +22,7 @@ struct ArchiveRestoreReaderTests {
     static let opus = "claude-opus-5-5"
 
     static func tempURL() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-restore-reader-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("raw-archive.duckdb")
@@ -273,7 +274,7 @@ struct ArchiveRestoreReaderTests {
 
         // The store is lost; an empty one restores from the archive.
         let restored = try PacerStore.makeInMemoryContainer()
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-restore-tree-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("projects"),
                                                 withIntermediateDirectories: true)
