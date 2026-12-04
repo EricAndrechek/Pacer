@@ -530,7 +530,22 @@ level down at `subagents/workflows/wf_<id>/agent-<id>.jsonl` (with their own
 `mcp_server` can come from the line rather than parsing the tool name.
 `wireToolInputs` holds tool inputs verbatim: only sizes may come from it.
 
-SIZE_TBD
+**What they cost** (2026-12-04, measured). On a copy of the real archive
+(1,345,525 turns), adding the 26 columns took one 256 KiB block: rows archived
+before read NULL, which DuckDB stores as constant segments. Going forward,
+two days of real transcripts (69,816 turns) archived into a fresh archive
+with them and without them, then rewritten with only the base columns, all
+of them and only the new ones: the base is about 68 bytes a turn and the new
+columns about 8 more (+11%), most of it `thinking_tokens` (about 1.8 bytes),
+`agent_id` and `git_branch` (about 1.2 each); every label column is a few
+tenths of a byte. At that Mac's rate (about 35k turns a day) that is about
+0.3 MB a day. The file itself moves in 256 KiB blocks, so on 70k turns the
+two archives' sizes (6.30 and 6.57 MB) were within a block of each other.
+On the copy of the real archive and a backup of its store, a scan of
+transcripts frozen a few minutes later stored 298 new turns, and the next
+archive pass appended them with every field filled; 45 rows the live app had
+stored without a ledger behind them came with their thinking tokens and NULL
+line fields, and the hourly integrity check passed.
 
 ## The bug the gate found (this one DID ship)
 
