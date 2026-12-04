@@ -257,11 +257,32 @@ def tests(files: list[str]) -> str:
     )
 
 
+def use_cwd_checkout() -> None:
+    """Judge the checkout the command runs in, not the one holding this script.
+
+    A script from the main checkout run inside a linked worktree used to read
+    the main checkout's (unchanged) diff and answer NONE for a worktree full of
+    changes. When the two differ, the working directory's checkout wins, loudly.
+    """
+    global ROOT, TEST_ROOT, SOURCE_ROOT
+    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if out.returncode != 0 or not out.stdout.strip():
+        return
+    cwd_root = Path(out.stdout.strip()).resolve()
+    if cwd_root == ROOT:
+        return
+    say(f"dev-changed: using {cwd_root}, not {ROOT}")
+    ROOT = cwd_root
+    TEST_ROOT = ROOT / "PacerCore" / "Tests"
+    SOURCE_ROOT = ROOT / "PacerCore" / "Sources"
+
+
 def main(argv: list[str]) -> int:
     mode = argv[1] if len(argv) > 1 else ""
     if mode not in ("tests", "build"):
         say(__doc__ or "")
         return 64
+    use_cwd_checkout()
     files, base = changed_files(argv)
     if files is None:
         say(f"dev-changed: no merge base with {base}; assuming everything changed")

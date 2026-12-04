@@ -136,6 +136,24 @@ class Renames(Case):
         self.assertSelects(self.decide(), "Thing4MovedTests")
 
 
+class OtherCheckoutsScript(Case):
+    def test_main_checkouts_script_run_from_a_worktree(self) -> None:
+        # The script lives in the main checkout; the change is in the worktree.
+        main = self.wt.parent / "main"
+        script = main / "bin" / "dev-changed.py"
+        script.parent.mkdir()
+        script.write_text((HERE / "dev-changed.py").read_text())
+        write(self.wt, f"{TESTS}/FreshTests.swift",
+              "import Testing\n@Suite struct FreshTests { @Test func a() {} }\n")
+        r = subprocess.run(["python3", "-I", str(script), "tests"], cwd=self.wt,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("using", r.stderr)
+        self.assertIn(str(main), r.stderr)
+        self.assertNotIn(r.stdout.strip(), ("NONE", "ALL", ""))
+        self.assertIn("FreshTests", r.stdout)
+
+
 class Quiet(Case):
     def test_nothing_changed(self) -> None:
         files, _ = dc.changed_files(["tests"])
