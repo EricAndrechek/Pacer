@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Deterministic scanner ground truth.
 ///
@@ -69,7 +70,7 @@ private let sonnet = "claude-sonnet-4-20250514"
 /// file).
 private func makeFixtureRoot() throws -> (root: ClaudePathResolver.ResolvedRoot, cleanup: () -> Void) {
     let fm = FileManager.default
-    let base = fm.temporaryDirectory.appendingPathComponent("pacer-scanner-fixture-\(UUID().uuidString)")
+    let base = TestSandbox.root.appendingPathComponent("pacer-scanner-fixture-\(UUID().uuidString)")
     let projects = base.appendingPathComponent("projects")
     let proj = projects.appendingPathComponent("-tmp-pacer-fixture-proj")
     try fm.createDirectory(at: proj, withIntermediateDirectories: true)
@@ -207,7 +208,7 @@ private actor FixtureCollector {
 /// Getting that wrong silently under-counts output by ~63% (correctness rule
 /// §7) while every row count stays right.
 @Test func scannerKeepsFinishedCopyOfStreamedMessage() async throws {
-    let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+    let dir = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-stream-\(UUID().uuidString)", isDirectory: true)
     let projects = dir.appendingPathComponent("projects/proj", isDirectory: true)
     try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
@@ -334,7 +335,7 @@ private actor FixtureCostCollector {
 /// leave every token total as it was and keep only the finished copy's value.
 @Test func scannerKeepsTheFinishedCopysThinkingTokens() async throws {
     let fm = FileManager.default
-    let base = fm.temporaryDirectory.appendingPathComponent("pacer-thinking-fixture-\(UUID().uuidString)")
+    let base = TestSandbox.root.appendingPathComponent("pacer-thinking-fixture-\(UUID().uuidString)")
     let projects = base.appendingPathComponent("projects")
     let proj = projects.appendingPathComponent("-tmp-pacer-fixture-proj")
     try fm.createDirectory(at: proj, withIntermediateDirectories: true)
@@ -392,7 +393,7 @@ private actor ThinkingCollector {
 /// exactly; Claude Code's counters ran higher by the untranscribed calls.
 @Test func scannerCountsOnlyAssistantUsageInTheCurrentTranscriptShape() async throws {
     let fm = FileManager.default
-    let base = fm.temporaryDirectory.appendingPathComponent("pacer-shape-fixture-\(UUID().uuidString)")
+    let base = TestSandbox.root.appendingPathComponent("pacer-shape-fixture-\(UUID().uuidString)")
     let projects = base.appendingPathComponent("projects")
     let proj = projects.appendingPathComponent("-Users-someone-Code-acme")
     let subagents = proj.appendingPathComponent("s-acme/subagents")

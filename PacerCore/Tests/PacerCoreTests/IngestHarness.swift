@@ -4,6 +4,7 @@ import SQLite3
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// AGENTS.md rule 8 for branch work (#323): run the real ingest against real
 /// data, in this test process, with no app launch and no window.
@@ -82,8 +83,15 @@ struct IngestHarness {
 
     #if canImport(CDuckDB)
     static func bulkImporter() -> BulkTranscriptImporter? { ArchiveImporter() }
+    /// `PACER_INGEST_RESTORE=1`: the launch's archive restore (#526) reads
+    /// the archive copy (`PACER_INGEST_ARCHIVE`), read-only, as the app does.
+    static func archiveRestore() -> ArchiveRestoreSource? {
+        guard env["PACER_INGEST_RESTORE"] == "1", let archive = env["PACER_INGEST_ARCHIVE"] else { return nil }
+        return ArchiveRestoreReader(url: URL(fileURLWithPath: archive))
+    }
     #else
     static func bulkImporter() -> BulkTranscriptImporter? { nil }
+    static func archiveRestore() -> ArchiveRestoreSource? { nil }
     #endif
 
     func log(_ s: String) { print("[ingest] \(s)") }
@@ -93,7 +101,7 @@ struct IngestHarness {
         setvbuf(stdout, nil, _IOLBF, 0)
         let env = Self.env
         let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appendingPathComponent("pacer-ingest-\(UUID().uuidString)")
+        let scratch = TestSandbox.root.appendingPathComponent("pacer-ingest-\(UUID().uuidString)")
         try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: scratch) }
 
@@ -109,7 +117,10 @@ struct IngestHarness {
             }
             try #require(fm.fileExists(atPath: storeURL.path), "no store at \(storeURL.path)")
         } else {
-            storeURL = scratch.appendingPathComponent("pacer.sqlite")
+            // In the out dir when there is one, so a new store (a restore's,
+            // say) can be read after the run.
+            storeURL = (env["PACER_INGEST_OUT"].map(URL.init(fileURLWithPath:)) ?? scratch)
+                .appendingPathComponent("pacer.sqlite")
         }
         let existing = env["PACER_INGEST_STORE"] != nil
         let claudeDir: URL
@@ -129,6 +140,18 @@ struct IngestHarness {
         log("transcripts: \(env["PACER_INGEST_CLAUDE_DIR"] == nil ? "none" : claudeDir.path)")
         let importer = Self.bulkImporter()
         log("ingest: \(importer == nil ? "line parser (no DuckDB in this build; make ingest-harness has it)" : "DuckDB bulk importer")")
+        let restore = Self.archiveRestore()
+        if let restore {
+            log("archive restore: on, from the archive copy")
+            // The launch check's archive half, on its own: open read-only,
+            // GROUP BY date, close. The first is the cold one.
+            for i in 1...3 {
+                let t = Date()
+                let days = try restore.dayCounts().count
+                log(String(format: "archive check %d: %d day(s) in %.1f ms", i, days,
+                           Date().timeIntervalSince(t) * 1000))
+            }
+        }
 
         // Pricing from a fixed catalog and the bundled curated file, so two
         // runs (two builds) price identically whatever the network did.
@@ -201,6 +224,7 @@ struct IngestHarness {
                                  saveBatchSize: Int(env["PACER_INGEST_SAVE_BATCH"] ?? "")
                                      ?? ScanCoordinator.Configuration().saveBatchSize,
                                  bulkImporter: importer,
+                                 archiveRestore: restore,
                                  desktopSessions: DesktopSessionDirectory(dataDirectories: desktopDirs)),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": claudeDir.path]),
             homeDirectory: home)
@@ -215,8 +239,8 @@ struct IngestHarness {
                    report.wasFullScan ? "full" : "incremental", report.durationSeconds,
                    report.scanProgress.entriesParsed, report.scanProgress.filesScanned,
                    report.persisterStats.inserted, report.persisterStats.upgradedFromPartial))
-        log(String(format: "  parse %.0f · cursors %.0f · daily %.0f · hourly %.0f · project %.0f · session %.0f ms",
-                   p.scanMs, p.saveCursorsMs, p.dailyRecomputeMs, p.hourlyRecomputeMs,
+        log(String(format: "  parse %.0f · restore %.0f · cursors %.0f · daily %.0f · hourly %.0f · project %.0f · session %.0f ms",
+                   p.scanMs, p.archiveRestoreMs, p.saveCursorsMs, p.dailyRecomputeMs, p.hourlyRecomputeMs,
                    p.projectRecomputeMs, p.sessionRecomputeMs))
 
         #if canImport(CDuckDB)
@@ -224,7 +248,7 @@ struct IngestHarness {
             let url = URL(fileURLWithPath: archive)
             try #require(!url.resolvingSymlinksInPath().path.contains("/Group Containers/"), "an archive copy")
             _ = try await meter.phase("archive", into: &phases) {
-                ArchiveSync(container: container, archiveURL: url).syncNewTurns()
+                await Self.archivePass(container: container, archiveURL: url)
             }
         }
         #endif
@@ -273,6 +297,15 @@ struct IngestHarness {
         default: return []
         }
     }
+
+    #if canImport(CDuckDB)
+    /// One archive pass with a fresh sync, as a launch's first is, on the
+    /// archive's own actor (#527).
+    @ArchiveActor
+    static func archivePass(container: ModelContainer, archiveURL: URL) {
+        ArchiveSync(container: container, archiveURL: archiveURL).syncNewTurns()
+    }
+    #endif
 
     static var cyclePriority: TaskPriority {
         env["PACER_INGEST_PRIORITY"] == "userInitiated" ? .userInitiated : ScanCoordinator.loopPriority
@@ -533,7 +566,8 @@ final class WriteMeter: @unchecked Sendable {
     func split(_ p: ScanCoordinator.PhaseTimings, from start: Double) -> [PhaseRecord] {
         let order: [(String, Double)] = [
             ("autoAlias", p.autoAliasMs), ("metaPrep", p.metaPrepMs), ("migration", p.migrationMs),
-            ("scan", p.scanMs), ("flush", p.flushMs), ("cursors", p.saveCursorsMs),
+            ("scan", p.scanMs), ("restore", p.archiveRestoreMs), ("flush", p.flushMs),
+            ("cursors", p.saveCursorsMs),
             ("daily", p.dailyRecomputeMs), ("hourly", p.hourlyRecomputeMs),
             ("project", p.projectRecomputeMs), ("session", p.sessionRecomputeMs),
             ("probe", p.probeMs), ("save", p.saveMs), ("notify", p.notifMs),

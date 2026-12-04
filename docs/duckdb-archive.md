@@ -364,6 +364,68 @@ cannot remove a store row. Nothing re-ran the repair that could.
   the original; the hourly bucket matched its samples, and the next check
   passed with nothing to count.
 
+### Update 2026-12-04 — beside the scan, and only what changed (#527)
+
+The sync ran on `ScanActor`, and a reconcile is one synchronous stretch. A
+scan cycle that had suspended on its transcript read could not resume until
+the reconcile ended. On the owner's starved Mac that held cycles for 73 s to
+23 min while they parsed at most 137 entries: every cycle of that log whose
+time sat in its `scan` phase ended within seconds of an `[ArchiveSync]`
+reconcile or integrity line. No new turn was stored meanwhile. And every
+pass walked the 30-day window, about 0.5 GB of store reads every half hour.
+
+- **Its own actor.** `ArchiveSync` and the one DuckDB connection live on
+  `ArchiveActor`, a serial executor on a dispatch queue of its own (a pass
+  blocks its thread for minutes, which the cooperative pool should not lend).
+  Nothing in a pass holds the scan actor.
+- **No race with the scan, by two rules.** The reconcile's walk stops at the
+  watermark the forward path leaves (`through`). A row a cycle saves after
+  the forward fetch and newer than that watermark is the next forward pass's,
+  never rescued twice. And the hourly check compares only across a stretch no
+  cycle wrote in: `ScanCoordinator.quietMark(on:)`, per container, is nil
+  while a cycle is under way and counts cycles started. The check takes it
+  before the forward fetch and again after its last store read. If they
+  differ, the check waits for the next pass and records nothing, because a
+  cycle that saved in between leaves the rollups ahead of the archive, which
+  is lag and not divergence. Everything else is already safe from another
+  actor: no write moves a `TokenSample` along the walk's (`sampledAt`, row id)
+  order, so no row is visited twice (`ModelWalk`).
+- **Only the hours that changed.** The window is walked whole on a launch's
+  first reconcile, then once a day (`windowWalkInterval`). The passes between
+  compare each (date, local hour)'s rows and five token sums, archive
+  (`RawArchive.hourlyTotals`) against the store's `HourlyAggregate`. They walk
+  only the hours that differ, against an archive view widened by a day around
+  them (`viewMargin`). An added, upgraded or token-rewritten turn moves its
+  hour, and so does the current hour, which is walked every pass. A row
+  rewritten at equal tokens (cost, speed or region alone) moves nothing. The
+  daily walk finds it.
+- **A store duplicate split across two hours** (#487) is the one case where
+  walking part of a turn's rows changes the answer. At equal output the
+  reconcile follows the first store row, and that row may sit in an hour the
+  pass skips. So a changed-hours pass re-archives a rewrite only if the store
+  holds that key once (one indexed read after the walk). A duplicated key
+  waits for the daily walk.
+- **Measured on a copy of a real store and archive** (a counting SQLite VFS
+  in a throwaway probe, every `xRead` of the store and its WAL, cache hit or
+  not; then scan cycles requested every 2 s while a forced full reconcile
+  ran, at background priority on a Mac at load 10–50):
+
+  | | before (on `ScanActor`) | after |
+  | --- | --- | --- |
+  | a launch's first pass (window walk) | 596 MB | 449 MB (same walk, 470k rows) |
+  | each later pass, every 30 min | 246 MB, 247 MB | 0.3 MB, 0.0 MB (2 and 3 rows walked) |
+  | a day of passes | ~11.8 GB | ~0.5 GB (one window walk, plus one a launch) |
+  | cycles requested during a forced full pass | 1, waited 125.5 s (1.3 s of its own work) | 92, 93 and 67 in three runs; median 1.07, 0.89 and 0.54 s |
+
+  One cycle in the first "after" run took 266 s and ended seconds after
+  that pass did (its pass took 772 s at load ~28), with three more at
+  25–53 s. Its time was inside the cycle, not waiting for an actor. Two
+  further runs did not reproduce it (max 12.8 s and 1.9 s), and the full
+  pass's heap relief, timed in the third, took under a second. Left open:
+  the walk's page fetches share the container's coordinator with the scan
+  (#335), and reading them through a connection of its own, as
+  `RawSampleReader` does, is the next step if it shows again.
+
 ## The bug the gate found (this one DID ship)
 
 Claude Code appends the same assistant message to the transcript several times
@@ -552,13 +614,15 @@ transcripts by hand, removes nothing Pacer has already read.
   keeps the values it was stored with: "3" (the streamed-output fix) and "4"
   (speed, region, multi-call splits) left such rows as they were. They are
   kept, not repaired.
-- **A rebuild of a lost store.** If the store itself is gone (`make
-  clean-data`, a store that cannot be opened, a new Mac without a backup), the
-  first launch rebuilds it from transcripts alone. The raw archive
-  (`raw-archive.duckdb`, beside the store) holds every turn, but nothing
-  restores the store from it: `RawArchive.turns(onDate:)` is read only by the
-  round-trip check. History older than the oldest transcript then survives
-  only in the archive (queryable, not shown) or in a backup of the store.
+- **Not a lost store's history, since #526.** If the store itself is gone
+  (`make clean-data`, a store that cannot be opened, a new Mac with the
+  archive copied over), the first launch rebuilds it from the transcripts
+  still on disk and then puts back, from the raw archive
+  (`raw-archive.duckdb`, beside the store), every turn they no longer hold.
+  Every launch does the same for any turn the archive holds and the store
+  lacks. See [Restoring the store from the archive](#restoring-the-store-from-the-archive-526).
+  Until #526 the archive was read only by the round-trip check, and history
+  older than the oldest transcript survived only there or in a backup.
 - **What Pacer never stored.** A transcript carries more than a turn's
   tokens: tool calls and result sizes, prompts, main or subagent, what
   started a turn. None of it reaches the store, so it goes with the
@@ -576,6 +640,7 @@ transcripts by hand, removes nothing Pacer has already read.
 | duplicate repair, dedup index rebuild | their version, the hourly archive check, an index that disagrees | store |
 | schema change | a release that adds a model or column | store (migration; new rollups bootstrap from samples) |
 | archive append, reconcile, hourly check, full reconcile | after a cycle, every 30 min, hourly, after a failed check | store and archive |
+| archive restore (#526) | each launch's first cycle | archive and the hourly rollup's day counts; the short days' archived turns |
 | closed-bucket verify | each closed hour and day | store |
 | `make verify-data`, `make verify-archive` | by hand | store; store and archive |
 | `make ingest-harness`, `make test-ingest-parity`, cold-start probe | by hand, CI | a frozen copy or fixtures |
@@ -647,8 +712,95 @@ writes one.
   launch or a `currentScanVersion` bump does it, and the bump's history
   (`ScanCoordinator.currentScanVersion`) says why each one was worth it.
 - **What the bytes buy:** a repair that reaches old turns, and a rebuild
-  from scratch that reaches all of them. While the store lasts, deleting
-  transcripts costs Pacer no history.
+  from scratch that reaches all of them field for field. While the store or
+  the archive lasts, deleting transcripts costs Pacer no turn; a turn the
+  archive alone brings back lacks what the archive doesn't keep (below).
+
+### Restoring the store from the archive (#526)
+
+Since #526 the archive is read back. On every launch, any turn it holds that
+the store lacks, by dedup key, is put back into the store. An empty store
+(`make clean-data`, a store that could not be opened, a new Mac with the
+archive copied over) is the largest case, and a store rebuilt from 30 days
+of transcripts beside an archive holding a year the common one. A store
+restored from an older backup gets back the turns archived after it.
+
+- **The check, every launch.** Turns per local date on each side: the
+  archive's from one `GROUP BY` on `turn.date`, the store's from the hourly
+  rollup's `sampleCount`, on a read-only SQLite connection of its own. A date
+  where the archive holds more is short. A launch that finds none reads
+  nothing else. A date flagged that a pass then finds whole by key (a turn
+  filed under another date than the archive's, after a rebuild in another
+  time zone) is remembered with the archive's count then
+  (`archive_restore_checked`), so it isn't read again while that count holds.
+- **The restore, for short dates only, after the transcripts.** The cycle
+  reads its transcripts first (all of them on a first launch), then offers
+  each short date's archived turns to the persister
+  (`SamplePersister.restore`). A key the store holds stays as it is (rule 1)
+  unless the archived copy has more output (rule 7); the rest are inserted,
+  and their rollup buckets rebuilt by the cycle's recomputers like any
+  insert's. So a turn both hold keeps the transcript's copy, thinking tokens
+  and a Desktop agent's project included. On a cycle that re-reads every
+  transcript, the archive's recorded accounts are handed over first: a turn
+  read back from a transcript gets the account the store had given it, not
+  the trail's, which begins at this launch and would leave history
+  unattributed.
+- **The archive's own copy of each turn.** `RestoredTurn` is what
+  `ArchiveSync` wrote: one copy per key, the one the collapse keeps
+  (`collapseOrder`), with the archived `date` and `local_hour` (the turn stays
+  where it was filed, whatever this Mac's time zone), and `sampled_at` read
+  back so it archives as the same microsecond (`ArchiveRow.date(fromMicros:)`;
+  otherwise the reconcile would see every restored turn as rewritten and
+  append it again). A keyless turn is matched by model, microsecond and
+  tokens, as a count: the n-th archived copy is taken when the store holds
+  fewer than n. Never within a tolerance: a real archive holds keyless turns
+  half a millisecond apart with equal tokens, and a 1 ms window dropped one.
+- **What a restore can't give back.** `thinking_tokens` (not archived: nil,
+  "not reported"). An account for a turn archived before #352 (NULL there is
+  "not recorded", so the turn is unattributed, never guessed). The project of
+  a Claude Desktop agent-mode turn whose transcript is gone: the archive has
+  only its sandbox `cwd`, so it comes back under that rather than
+  `Claude Desktop (agent)`. User aliases, which lived in the lost store.
+- **Safety.** The archive is opened read-only (`access_mode=READ_ONLY`): no
+  table created, no column added, no duplicate collapsed, so a restore can't
+  change it. Never a second handle beside the writer: each read opens the
+  file and closes it before returning, and the restore runs inside the
+  launch's first scan cycle, before `ArchiveSync` (on `ArchiveActor` since
+  #527) first opens it, which it does only after a cycle has ended. A writer
+  open in this process refuses the read (`inUse`), and a writer opening waits
+  out a read in progress (a per-file lock in `RawArchive`). Its inserts are
+  the cycle's own, so `ScanCoordinator.quietMark(on:)` covers them like any
+  insert. An
+  archive whose recorded schema (`archive_meta.schema_version`, written by the
+  writer since #526) is newer than this build's, or whose `turn` has a column
+  this build doesn't know, is refused with a log line. Any refusal or read
+  error costs the restore, not the launch: the transcripts feed the store as
+  before. A quit stops it between dates, and the next launch's check finds
+  what is still short.
+- **Measured on copies of a real archive and store** (2026-12-04; 1,338,404
+  archived turns over 203 days; a debug build at utility priority on a
+  loaded Mac, so the times are an upper bound). Into an empty store, the
+  check took 0.28 s and the pass 163 s, every archived turn restored, and the
+  rollups 28 s more (1.45 GB peak resident, 5.8 GB written in batch saves).
+  Against a `.backup` of the live store, all 1,338,404 keys came back with
+  the same instant, date, hour, model, six token fields, stored cost,
+  session, `cwd` and version; 202 of 203 days matched in count and all six
+  totals, and their daily rollup costs to the cent and below. The other day
+  was today: 51 turns written after the archive copy's last sync.
+  `ArchiveSync`'s next pass appended nothing and its integrity check passed.
+  What differed is what the archive doesn't keep: thinking tokens (458,693
+  rows), the account of the 1,025,217 turns archived before #352 (the other
+  313,187 came back with theirs), speed and region on those turns (all `standard`,
+  `global` or `not_available`, so nothing priced differently), and 179,932
+  project paths after the second cycle's auto-aliases, the rest of the alias
+  table having gone with the store. On the live store the archive held no
+  turn it lacked, by key, and the launch check found every day whole in
+  16 ms (13 ms archive, 3 ms store), or 293 ms with the 6.6 MB WAL the live
+  archive carried, which a read-only open replays.
+- **What it counts can't see.** A date where the store lacks some turns and
+  holds as many the archive lacks reads as whole. Past the reconcile's 30-day
+  window the store holds none the archive lacks; within it, the hourly
+  integrity check compares the two sides' sums.
 
 ## chDB / ClickHouse: evaluated, rejected
 

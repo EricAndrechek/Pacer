@@ -755,6 +755,22 @@ Pacer back after a crash ("Relaunch after a crash", below).
 | `make verify` | Fastest "does this compile" — no signing, no install. |
 | `make test` | PacerCore Swift Testing run. |
 
+**Tests leave nothing on the machine.** Every test process (all three
+`PacerCore/Tests` targets, however it is run) gets a private temp root,
+`<user temp>/pacer-tests-<pid>-XXXXXX`, made by a C constructor in
+`PacerTestSandboxC` before any Swift runs and removed at exit; the next test
+process sweeps roots whose process died (`kill -9`, crash) or that are over a
+day old. Tests ask `TestSandbox.root` / `TestSandbox.path` for a scratch
+location. macOS ignores `$TMPDIR` in `FileManager.temporaryDirectory` and
+`NSTemporaryDirectory()`, so using either writes to the shared temp dir and
+leaves it there (thousands of dirs and stores before this); likewise
+`UserDefaults(suiteName:)` (`TestDefaults` puts its plists in the root).
+`TestSandboxLintTests` and `TestDefaultsLintTests` fail on those, and on
+Library, Caches and App Group paths. `make test` and `make test-ingest-parity`
+also run `bin/test-leak-guard.sh`, which compares the temp dir and
+`~/Library/Preferences` before and after and fails naming anything new. A
+throwaway package that reuses test files adds the `PacerTestSandbox` product.
+
 Logs at `~/Library/Logs/Pacer/Pacer.err.log` — read this directly
 when debugging. PacerCore.Log writes to stderr; the AppDelegate
 `freopen`s stderr to that file early in init so log lines survive

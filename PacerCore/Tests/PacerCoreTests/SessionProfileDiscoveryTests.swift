@@ -1,9 +1,10 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 private func makeHome() throws -> URL {
-    let home = URL(fileURLWithPath: NSTemporaryDirectory())
+    let home = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     return home

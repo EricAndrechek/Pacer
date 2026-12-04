@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The daily integrity walk compares what the samples fill against the rollup
 /// tables: a bucket with samples and no rollup row is rebuilt, an hourly row
@@ -34,7 +35,7 @@ import Testing
     }
 
     private func indexURL() -> URL {
-        URL(fileURLWithPath: NSTemporaryDirectory())
+        URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("dedup-\(UUID().uuidString).bin")
     }
 
@@ -130,7 +131,7 @@ import Testing
     /// reads in the background, and the next cycle rebuilds what it found.
     @ScanActor
     @Test func aDueWalkRunsAndRepairsWithAValidIndex() async throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-integrity-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

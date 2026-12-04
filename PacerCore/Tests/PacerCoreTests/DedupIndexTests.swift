@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The on-disk dedup index is a cache in front of the app's most load-bearing
 /// correctness rule, so these tests are mostly about it REFUSING to be used.
@@ -54,7 +55,7 @@ import Testing
     }
 
     @Test func survivesAFileRoundTrip() throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("dedup-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: url) }
         let original = index([("msg_a:req_1", 289)])
@@ -92,7 +93,7 @@ import Testing
     }
 
     @Test func missingFileIsSimplyNoIndex() {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("definitely-absent-\(UUID().uuidString).bin")
         #expect(DedupIndex.load(from: url) == nil)
     }
@@ -120,7 +121,7 @@ import Testing
                 dedupKey: "msg_\(i):req_\(i)", sessionId: "s"))
         }
         try scratch.save()
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("dedup-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -151,7 +152,7 @@ import Testing
     private func storeAndIndex() throws -> (ModelContainer, URL) {
         let container = try ModelContainer(for: Schema(PacerStore.allModelTypes),
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("dedup-\(UUID().uuidString).bin")
         return (container, url)
     }

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// How the machine's accounts are used decides how much of a cramped surface
 /// to spend on them. Costs add up; a 5-hour window does not — two accounts at
@@ -40,7 +41,7 @@ struct AccountParallelismTests {
     /// An empty directory, so the session-mode probe finds nothing and the
     /// tests are not at the mercy of whatever the developer has installed.
     private func emptyHome() throws -> URL {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

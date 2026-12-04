@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #250: Claude Desktop's agent mode (Cowork) runs Claude Code in a sandbox of
 // its own and keeps the transcripts inside Desktop's data folder, which Pacer
@@ -13,7 +14,7 @@ private let agentOrg = "22222222-2222-4222-8222-222222222222"
 private let desktopUser = "44444444-4444-4444-8444-444444444444"
 
 private func tempDirectory(_ label: String) throws -> URL {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory())
+    let url = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-\(label)-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url

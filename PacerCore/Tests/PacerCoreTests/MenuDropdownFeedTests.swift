@@ -3,6 +3,7 @@ import Observation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The menu's dropdown data source (#408). The dropdown is always mounted, and
 /// it held today's two `@Query`s and loaded its windows, the account list and
@@ -23,7 +24,7 @@ struct MenuDropdownFeedTests {
     /// Where `AccountParallelism` looks for session-mode profiles: empty, so
     /// a test never sees this Mac's own.
     static let home: URL = {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestSandbox.root
             .appendingPathComponent("MenuDropdownFeedTests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

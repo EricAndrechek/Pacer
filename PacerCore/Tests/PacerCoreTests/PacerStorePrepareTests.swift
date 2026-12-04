@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Two versions of one entity, the way a release changes a `@Model`: the same
 /// entity name ("Gadget"), with an optional column added. SwiftData names the
@@ -35,7 +36,7 @@ enum GadgetSchemaV2 {
 struct PacerStorePrepareTests {
 
     private func tempStoreURL() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-prepare-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent(PacerStore.storeFileName)

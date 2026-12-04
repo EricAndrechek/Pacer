@@ -133,7 +133,8 @@ public final class ArenaHistoryStore: Sendable {
     public let meters: [ArenaMeterID: [ArenaReading]]
     public let spend: [String: [ArenaSpendRow]]
     /// The device's UTC offset in minutes (the arena: the latest known turn's;
-    /// the app: the device clock's at `now`).
+    /// the app: the device clock's when the history's generation began,
+    /// `ArenaHistoryBuilder.Built.tzOffsetMin`).
     public let tzOffsetMin: Int?
     /// The earliest row anything may see (`SnapshotData.data_start`).
     public let dataStart: Millis

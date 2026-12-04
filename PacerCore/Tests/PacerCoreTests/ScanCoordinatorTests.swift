@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 private func makeInMemoryContainer() throws -> ModelContainer {
     let config = ModelConfiguration(isStoredInMemoryOnly: true)
@@ -32,7 +33,7 @@ private func makeFixtureRoot(
     withLines lines: [String],
     sessionId: String = "fixture-session"
 ) throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-fixture-\(UUID().uuidString)")
     let projectsDir = root.appendingPathComponent("projects/-tmp-fixture")
     try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

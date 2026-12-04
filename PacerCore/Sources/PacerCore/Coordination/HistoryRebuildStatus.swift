@@ -26,6 +26,7 @@ public final class HistoryRebuildStatus {
         case rebuildingHourly
         case rebuildingProjects
         case rebuildingSessions
+        case restoringFromArchive
 
         /// The tooltip. Terse: what is happening, not why.
         public var detail: String {
@@ -37,6 +38,7 @@ public final class HistoryRebuildStatus {
             case .rebuildingHourly: return "Updating history: rebuilding hourly totals"
             case .rebuildingProjects: return "Updating history: rebuilding projects"
             case .rebuildingSessions: return "Updating history: rebuilding sessions"
+            case .restoringFromArchive: return "Updating history: restoring from the archive"
             }
         }
     }

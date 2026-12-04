@@ -153,3 +153,52 @@ public struct RateLimitWriteLedger: Sendable, Equatable {
         max(byAccount[account] ?? 0, unattributed)
     }
 }
+
+/// The limit tables' writes as background readers count them: per account,
+/// and every rewrite of older rows, readable from any thread without a hop to
+/// the main actor (`RateLimitWriteSignal` is main-actor state for views).
+///
+/// The arena's grader reads it to skip a pass's store reads when an account
+/// has had no limit rows written since its last read (`ArenaRecordScorer`).
+/// The poller bumps it once its save has landed, so a reader that takes the
+/// generation before it reads can never record a write it did not see.
+public final class RateLimitWriteCounter: @unchecked Sendable {
+    public static let shared = RateLimitWriteCounter()
+
+    private let lock = NSLock()
+    private var ledger = RateLimitWriteLedger()
+    private var generation: UInt64 = 0
+    private var rewrites: UInt64 = 0
+
+    public init() {}
+
+    /// Rows were written for `account` (nil: for no account in particular,
+    /// which counts for every account).
+    public func note(account: String?) {
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        ledger.record(generation, account: account)
+    }
+
+    /// Rows older than ones already written landed (folded back from the
+    /// archive, adopted onto an account): every account's older history may
+    /// have moved, which an append-only reader cannot see.
+    public func noteHistoryRewritten() {
+        lock.lock(); defer { lock.unlock() }
+        rewrites &+= 1
+        generation &+= 1
+        ledger.record(generation, account: nil)
+    }
+
+    /// Moves on every write that may have touched `account`'s rows.
+    public func generation(of account: String) -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return ledger.generation(of: account)
+    }
+
+    /// Moves on every rewrite of older rows, any account's.
+    public var historyRewrites: UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return rewrites
+    }
+}
