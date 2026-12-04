@@ -685,7 +685,7 @@ same scenes on each SDK and diffing:
   shared App Group `YZXWMJ5VBY.com.ericandrechek.pacer`. The App Group
   lets the app and widgets share a single SwiftData container at
   `~/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite`.
-- Local PacerCore tests: `cd PacerCore && swift test`.
+- Local PacerCore tests: `make test` (all), `make test-changed` (what a change reaches).
 - Full build verification (no-sign): `xcodebuild ... CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build`
   (see README for the full invocation).
 - Local dev runs through Xcode with the user's own team selected.
@@ -708,13 +708,17 @@ Connect. `xcodebuild` resolves provisioning through Xcode's
 
 ## Build, test, and verification commands
 
-Fast inner loop while iterating on PacerCore:
+Fast inner loop while iterating on PacerCore (see "What to run for a change",
+below):
 ```sh
-cd PacerCore && swift build && swift test     # or: make test
+make test-changed                 # the suites your change reaches, plus a smoke set
+make test FILTER='CSVFieldTests'  # one suite you are iterating on
+make test                         # everything
 ```
 
 Verification build (regenerates Xcode project, unsigned compile-only):
 ```sh
+make verify-changed               # make verify, unless nothing the build reads changed
 make verify
 ```
 
@@ -752,8 +756,8 @@ Pacer back after a crash ("Relaunch after a crash", below).
 | `make logs-tail` | First check when something feels off — last 100 app log lines. |
 | `make status` | Full diagnostic snapshot (app present, app PID, store size, recent logs). |
 | `make reinstall` | When something feels wedged (uninstall + install). |
-| `make verify` | Fastest "does this compile" — no signing, no install. |
-| `make test` | PacerCore Swift Testing run. |
+| `make verify` | "Does every target compile": no signing, no install. `make verify-changed` skips it when only docs, tests or the site changed. |
+| `make test` | PacerCore Swift Testing run, all of it. `make test-changed` runs what a change reaches; `make test FILTER=…` one suite. |
 
 Logs at `~/Library/Logs/Pacer/Pacer.err.log` — read this directly
 when debugging. PacerCore.Log writes to stderr; the AppDelegate
@@ -762,6 +766,73 @@ non-terminal launches (Finder, SMAppService at-login). SwiftData store
 at `~/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite`.
 Both survive `make uninstall`; only `make clean-data` removes them
 (and it prompts).
+
+### Building on a shared Mac
+
+The owner works on this Mac while agents build (agent builds once took its load
+average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
+
+- **Priority.** `make test`, `verify`, `app`, `test-ingest-parity`,
+  `ingest-harness` and `upgrade-matrix` run under `taskpolicy -c utility`: the
+  scheduler serves his apps (default QoS and up) first, and a build gets the
+  cores they leave. Not `taskpolicy -b`: background QoS confines a process to
+  the 4 efficiency cores of his 14, so every agent's build queued for the same
+  four slow cores while the ten fast ones idled, and one `make verify` took 26
+  minutes (#533's first cut). While the 1-minute load average is above the core
+  count, `-j`/`-jobs` drop to half the cores. `PACER_FOREGROUND=1 make …` turns
+  both off; `PACER_BUILD_QOS=background` brings back `-b`. CI (`CI` set) and
+  `make install` are unaffected. A bare `swift build`/`swift test` is not
+  wrapped: use `make test FILTER=…`, or prefix it with `taskpolicy -c utility`.
+- **No index store** in `make verify`: a CLI build only writes it (about a
+  tenth of the compile time, and hundreds of megabytes of small files).
+- **A compilation cache for worktrees built once.** `PACER_BUILD_CACHE=1 make
+  verify` turns on Xcode's compilation cache with one store for every worktree
+  (`~/Library/Caches/Pacer-dev-builds`, at most about 10 GB) and, on Xcode 27, maps
+  the worktree's own path out of the keys, so a fresh worktree replays what any
+  other compiled: 10.8 s instead of 35.6 s on an 8-core Mac. Use it to verify a
+  PR review or a batch's integration worktree. Not where you edit: with the
+  cache on, a new edit recompiles its whole module (a one-line PacerCore change
+  took 16 s instead of 7.7 s, an App change 10 s instead of 5.1 s). A key is a
+  hash of every input's contents, so a hit is never stale, and diagnostics name
+  the real files; a cached build's binaries name their sources `/^worktree/…` in
+  trap messages and debug info, so don't debug or ship one (`make app` and
+  `make install` never use the cache). Xcode 26 reuses only within a worktree:
+  its compiler crashes with the mapping.
+- **Packages cloned, not downloaded.** A worktree's first `make verify` clones a
+  resolved `Build/SourcePackages` and `Package.resolved` from another worktree,
+  main first (`bin/dev-seed-packages.sh`): an APFS clone, no extra disk, where
+  resolving downloaded 3.7 GB again.
+- **SourceKit-LSP.** `.sourcekit-lsp/config.json` caps its background indexing
+  at a quarter of the cores; it cannot exclude `.worktrees/`, so open one
+  worktree per editor window, not the main checkout over all of them.
+
+`swift test` (SwiftPM) has no such cache: a fresh worktree's first test build
+compiles PacerCore and its tests from scratch (a cloned `PacerCore/.build` is
+keyed by the old paths, so it saves nothing).
+
+### What to run for a change
+
+| You changed | Run while you work |
+| --- | --- |
+| PacerCore tests only | `make test-changed`; `make test FILTER='<Suite>'` for the suite you are iterating on |
+| PacerCore sources | that, and `make verify-changed`: the app compiles PacerCore too, and recompiles only what a changed PacerCore interface touches |
+| App, Widgets, CLI, Relauncher, `project.yml` | `make verify-changed` |
+| docs, research, the site, CI config | nothing to build; both targets say so |
+
+Plus `make lint-hangs` for any Swift change. `make test-changed` runs the suites
+the change reaches (by the names its files declare, one level of users further,
+and tests that read changed repo files by path) plus a smoke set, and runs
+everything when it is unsure (`bin/dev-changed.py`). It is a heuristic for the
+inner loop, never the gate. `make verify-changed` builds every target whenever
+anything the build reads changed: in a worktree that has built once, Xcode's own
+incremental build already recompiles only what the change touches (the app
+recompiles only if PacerCore's interface changed), so per-target guessing would
+save little and could miss a break.
+
+What stays full: **one** `make test` + `make verify` (+ `make test-ingest-parity`
+when ingest changed) per batch, run by whoever assembles it on a quiet machine,
+never two full runs at once; and CI, which runs everything on both runners. A
+builder in a parallel batch never runs the full `make test`.
 
 ### When `make install` is wrong
 
@@ -1206,9 +1277,13 @@ hold `@Query`s and cost only while their tab is open.
 ### Long-lived hosts key on every input their `init` captures
 
 The menu bar's views are built once and kept, so a `@Query` predicate built
-in `init` keeps whatever it captured. `MenuBarKeyedContent` rebuilds them on
-the day *and* the scope. A static read (`UsageScope.storedAccountId`,
-any `UserDefaults` value) is not tracked by SwiftUI: read the observable.
+in `init` keeps whatever it captured. `MenuBarKeyedContent` rebuilds the
+dropdown on a scope switch, not at midnight (#519): a rebuild draws at once,
+closed or not, and the day change drew the closed menu with every display
+asleep. The day is a key read in `body` instead, and an engine answer asked
+before midnight is dropped when it lands (`MenuDropdownEngineScope`). A
+static read (`UsageScope.storedAccountId`, any `UserDefaults` value) is not
+tracked by SwiftUI: read the observable.
 
 ### An async answer checks it is still wanted
 

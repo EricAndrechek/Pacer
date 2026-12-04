@@ -2309,5 +2309,67 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="AWdG2YZO+7pPFJASsPPgw+jkAj18IfF8ndY3/6caPefn9Zmi1YtlQ0zmvHIriw+WL+euEEZgZmEVjvc3+Z4dCg==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.13</title>
+        <description><![CDATA[<p>Small fixes for the menu bar, the toolbar and Settings.</p>
+<h2>Quieter still while your screens sleep</h2>
+<p>The menu bar no longer redraws when Pacer saves something in the background that it doesn't show.</p>
+<h2>No pause at the first "updated" time</h2>
+<p>On some Macs, the first time the toolbar showed when Pacer last updated, the app paused for a couple of seconds while macOS loaded its time-zone names. It now reads that time without them.</p>
+<h2>Settings take effect at once</h2>
+<p>Menu bar settings now show up immediately on every version of macOS. Turning off crash reports or usage data now applies to the very next send.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Fri, 04 Dec 2026 18:49:38 +0000</pubDate>
+        <sparkle:version>1796408767</sparkle:version>
+        <sparkle:shortVersionString>0.9.13</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.13/Pacer-0.9.13.dmg"
+            length="160842003"
+            type="application/octet-stream"
+            sparkle:edSignature="c3g4IM5oF8m6fB7noLJXolJ++qMASC5QYjehuDRw5hGIHqDKQAuYb5jKsDQh2EVcFYcwamkhT71WSQ0VRfa6Cg==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.13/Pacer-0.9.13-from-0.9.12.delta"
+                sparkle:deltaFrom="1796319830"
+                length="4326782"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="oTLAxmrCN+t+Rte3IbYmvxsv3vnVBp6QDanXOujLaDD5Sj+MxUBNzmQ/WLiHiPGbvIG11m/XkUnrvQeUBJwGAA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.13/Pacer-0.9.13-from-0.9.11.delta"
+                sparkle:deltaFrom="1796227705"
+                length="5756442"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="sN8ilB/YJZeEmacILe3FVoHWjlNhDK2RUg8o4xVbja77RG29+GQMFX8XtKvkKwTGqTBb6fBjpE8H7tgpsRuZBA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.13/Pacer-0.9.13-from-0.9.10.delta"
+                sparkle:deltaFrom="1796140007"
+                length="6735554"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="t6tla/0pKNDMSy9MYMHg9F+rMUOC0P0WxHxsP1FWBIvgUa6vvep5SPvzP13c6UNsESBO4S5Zf7UhPQ4X4LeCDQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.13/Pacer-0.9.13-from-0.9.9.delta"
+                sparkle:deltaFrom="1796050519"
+                length="6806530"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="6xxM0Bm1189PhkJOR1DK2pxESLnkC7P9vud5xUi1trRlRargBI0H4yQykzuQpz4Aio9zNnwx2oaUckMv7NTjCQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.13/Pacer-0.9.13-from-0.9.8.delta"
+                sparkle:deltaFrom="1795960546"
+                length="6862746"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="O0TpdlW0YD1R/z/Pu9YnMA0rYcB2vI7Shtz2rZekWteb1xLtDZu+pBAuI53h4wbOKrAhtinkSnjeRTrNjoS8AQ==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>

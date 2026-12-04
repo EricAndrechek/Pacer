@@ -36,6 +36,17 @@ public struct AlertCrossingState: Codable, Equatable, Sendable {
     public struct Step: Equatable, Sendable {
         public let previousPercent: Double
         public let previousResetsAt: Date?
+        /// When the previous reading was taken, and when the new one was
+        /// (#422). Nil for an estimate's step, which is never a catch-up.
+        public let previousAt: Date?
+        public let at: Date?
+
+        /// Set when the new reading landed after a gap in coverage, so the
+        /// banner can say the climb happened while Pacer was not reading.
+        public var catchUp: RateLimitAlertRules.CatchUp? {
+            guard let previousAt, let at else { return nil }
+            return RateLimitAlertRules.CatchUp(previousPercent: previousPercent, previousAt: previousAt, at: at)
+        }
     }
 
     /// Record the newest reading for `key`.
@@ -54,7 +65,8 @@ public struct AlertCrossingState: Codable, Equatable, Sendable {
         if let previous, previous.sampledAt >= sampledAt { return nil }
         readings[key] = Reading(percent: percent, resetsAt: resetsAt, sampledAt: sampledAt)
         guard let previous else { return nil }
-        return Step(previousPercent: previous.percent, previousResetsAt: previous.resetsAt)
+        return Step(previousPercent: previous.percent, previousResetsAt: previous.resetsAt,
+                    previousAt: previous.sampledAt, at: sampledAt)
     }
 
     /// Record the newest live estimate for `key`, for the threshold alerts
@@ -78,7 +90,7 @@ public struct AlertCrossingState: Codable, Equatable, Sendable {
         all[key] = Reading(percent: live.percent, resetsAt: live.reading.resetsAt, sampledAt: live.asOf)
         estimates = all
         let last = previous.flatMap { $0.sampledAt > judged.sampledAt ? $0 : nil } ?? judged
-        return Step(previousPercent: last.percent, previousResetsAt: last.resetsAt)
+        return Step(previousPercent: last.percent, previousResetsAt: last.resetsAt, previousAt: nil, at: nil)
     }
 
     /// Record today's cost, and say whether it rose.

@@ -177,6 +177,20 @@ struct PacerMetricsTests {
         #expect(text.contains("# TYPE pacer_rate_limit_live_used_ratio gauge"))
     }
 
+    @Test func coverageIsAGaugeAndAbsentWhenUnknown() {
+        func text(_ coverage: Int?) -> String {
+            let five = PacerSnapshotPayload.Limits.Window(
+                identity: "five_hour", label: "5-hour", group: "session",
+                usedPercent: 42, resetsAt: nil, resetsInSeconds: 7200,
+                readingCoverageSeconds: coverage)
+            return PacerMetrics(snapshot: sampleSnapshot(limits: .init(fiveHour: five, sevenDay: nil)),
+                                version: "1.0", build: "1").prometheusText()
+        }
+        #expect(text(240).contains("pacer_rate_limit_coverage_seconds{window=\"five_hour\"} 240"))
+        #expect(text(240).contains("# TYPE pacer_rate_limit_coverage_seconds gauge"))
+        #expect(!text(nil).contains("pacer_rate_limit_coverage_seconds"))
+    }
+
     @Test func noLiveValueNoLiveSeries() {
         let text = PacerMetrics(snapshot: sampleSnapshot(), version: "1.0", build: "1").prometheusText()
         #expect(!text.contains("pacer_rate_limit_live_"))

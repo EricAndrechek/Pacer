@@ -175,6 +175,40 @@ struct QuietDefaultsTests {
         #expect(saved(group)?["feedback"] == 5)
     }
 
+    /// #514: the app loaded its count at launch; the CLI then spent some. The
+    /// app's next send counts them and does not write its own count over them.
+    @Test func theAppCountsWhatTheCLISpentSinceItLaunched() {
+        let group = defaultsBag.make(prefix: "budget-group")
+        let app = budget(own: defaultsBag.make(prefix: "budget-app"), group: group)
+        #expect(app.take(.feedback))          // 1, loaded and saved
+        app.flush()
+
+        let cli = budget(own: defaultsBag.make(prefix: "budget-cli"), group: group, app: false)
+        #expect(cli.take(.feedback))
+        #expect(cli.take(.feedback))          // 3 in the store
+        cli.flush()
+
+        #expect(app.take(.feedback))          // the app's 2nd, the store's 4th
+        app.flush()
+        #expect(saved(group)?["feedback"] == 4)
+        #expect(app.take(.feedback))          // 5
+        #expect(!app.take(.feedback))         // the cap holds across both
+        app.flush()
+        #expect(saved(group)?["feedback"] == 5)
+    }
+
+    /// A refund also starts from the shared count, not the launch-time one.
+    @Test func aRefundKeepsTheCLIsSends() {
+        let group = defaultsBag.make(prefix: "budget-group")
+        let app = budget(own: defaultsBag.make(prefix: "budget-app"), group: group)
+        #expect(app.take(.feedback))
+        app.flush()
+        let cli = budget(own: defaultsBag.make(prefix: "budget-cli"), group: group, app: false)
+        #expect(cli.take(.feedback)); cli.flush()
+        app.refund(.feedback); app.flush()
+        #expect(saved(group)?["feedback"] == 1)
+    }
+
     /// The first launch after the upgrade: today's counts come over from the
     /// App Group store, are written to the app's own store, and only then is
     /// the old copy replaced by the shared count alone.

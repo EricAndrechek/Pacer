@@ -250,7 +250,7 @@ final class AlertMonitor {
                 await coordinator.handleRateLimitUpdate(
                     window: window, account: account, accountLabel: label,
                     currentPct: latest.usedPercentage, previousPct: step.previousPercent,
-                    resetsAt: latest.resetsAt, context: context)
+                    resetsAt: latest.resetsAt, catchUp: step.catchUp, context: context)
                 await coordinator.handleRateLimitReset(
                     window: window, account: account, accountLabel: label,
                     currentPct: latest.usedPercentage, previousPct: step.previousPercent,
@@ -277,7 +277,7 @@ final class AlertMonitor {
                     identity: row.identity, account: account, accountLabel: accountLabel,
                     label: row.label, thresholds: scoped.thresholds,
                     currentPct: row.percent, previousPct: step.previousPercent,
-                    resetsAt: row.resetsAt, context: context)
+                    resetsAt: row.resetsAt, catchUp: step.catchUp, context: context)
                 await coordinator.handleRateLimitReset(
                     window: row.identity, account: account, accountLabel: accountLabel,
                     currentPct: row.percent, previousPct: step.previousPercent,
