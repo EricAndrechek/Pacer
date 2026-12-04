@@ -787,7 +787,7 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   tenth of the compile time, and hundreds of megabytes of small files).
 - **A compilation cache for worktrees built once.** `PACER_BUILD_CACHE=1 make
   verify` turns on Xcode's compilation cache with one store for every worktree
-  (`~/Library/Caches/Pacer-dev-builds`, capped at 20 GB) and, on Xcode 27, maps
+  (`~/Library/Caches/Pacer-dev-builds`, at most about 10 GB) and, on Xcode 27, maps
   the worktree's own path out of the keys, so a fresh worktree replays what any
   other compiled: 10.8 s instead of 35.6 s on an 8-core Mac. Use it to verify a
   PR review or a batch's integration worktree. Not where you edit: with the

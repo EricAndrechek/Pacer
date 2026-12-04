@@ -71,6 +71,11 @@ cas_dir() {
 # a worktree built once and not edited (a PR review, a batch's integration
 # build), not in one an agent iterates in.
 #
+# The store keeps two generations: once one passes COMPILATION_CACHE_LIMIT_SIZE
+# a new one starts and the one before goes (with a 300M cap, four full builds
+# left 1.1G and generations 3 and 4). One full build stores about 600 MB, so
+# the 5G cap holds several and bounds the folder near 10 GB.
+#
 # The shared part needs Xcode 27: Swift 6.3 (Xcode 26) crashes compiling
 # PacerCore with the worktree mapped (bad_optional_access in the type
 # checker), so there the cache maps only the SDK and toolchain and reuses
@@ -88,7 +93,7 @@ xcode_cache() { # <worktree>
   dir="$(cas_dir)"
   mkdir -p "$dir" 2>/dev/null || return
   echo "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=$dir" \
-       "COMPILATION_CACHE_LIMIT_SIZE=${PACER_BUILD_CACHE_LIMIT:-20G}" \
+       "COMPILATION_CACHE_LIMIT_SIZE=${PACER_BUILD_CACHE_LIMIT:-5G}" \
        "SWIFT_ENABLE_PREFIX_MAPPING=YES CLANG_ENABLE_PREFIX_MAPPING=YES"
   # The settings are passed as words, so a worktree path with a space in it
   # gets the same-worktree cache only.
