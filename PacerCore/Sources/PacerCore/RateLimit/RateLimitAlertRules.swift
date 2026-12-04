@@ -86,16 +86,19 @@ public enum RateLimitAlertRules {
 
         /// "40%, 2 days ago", the age counted to the new reading.
         var earlier: String {
-            let seconds = at.timeIntervalSince(previousAt)
-            let age: String
-            if seconds < 3600 {
-                age = "\(max(1, Int((seconds / 60).rounded()))) min ago"
-            } else if seconds < 48 * 3600 {
-                age = "\(Int((seconds / 3600).rounded())) hr ago"
-            } else {
-                age = "\(Int((seconds / 86400).rounded())) days ago"
-            }
-            return "\(Int(previousPercent.rounded()))%, \(age)"
+            "\(Int(previousPercent.rounded()))%, \(Self.age(at.timeIntervalSince(previousAt)))"
+        }
+
+        /// "45 min ago", "5 hr ago", "3 days ago". The unit is chosen from
+        /// the rounded number, so a count never reaches the next unit's
+        /// threshold: 59.5 minutes is "1 hr ago", not "60 min ago", and 47.5
+        /// hours "2 days ago", not "48 hr ago". Never less than a minute.
+        static func age(_ seconds: TimeInterval) -> String {
+            let minutes = max(1, Int((seconds / 60).rounded()))
+            if minutes < 60 { return "\(minutes) min ago" }
+            let hours = Int((seconds / 3600).rounded())
+            if hours < 48 { return "\(hours) hr ago" }
+            return "\(Int((seconds / 86400).rounded())) days ago"
         }
     }
 

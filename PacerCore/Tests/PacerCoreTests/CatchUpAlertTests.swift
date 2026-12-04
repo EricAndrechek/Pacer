@@ -58,4 +58,22 @@ struct CatchUpAlertTests {
                                                   estimated: true, catchUp: catchUp)
                 == "7-day usage is estimated at 99% (threshold 90%).")
     }
+
+    /// The unit follows the rounded count, so no count reaches the next
+    /// unit's threshold.
+    @Test func theAgeNeverReadsAsTheNextUnitsThreshold() {
+        typealias C = RateLimitAlertRules.CatchUp
+        #expect(C.age(10) == "1 min ago")
+        #expect(C.age(29) == "1 min ago")
+        #expect(C.age(59 * 60) == "59 min ago")
+        #expect(C.age(59 * 60 + 29) == "59 min ago")
+        #expect(C.age(59 * 60 + 30) == "1 hr ago")
+        #expect(C.age(3599) == "1 hr ago")
+        #expect(C.age(3600) == "1 hr ago")
+        #expect(C.age(90 * 60) == "2 hr ago")
+        #expect(C.age(47 * 3600 + 1799) == "47 hr ago")
+        #expect(C.age(47 * 3600 + 1800) == "2 days ago")
+        #expect(C.age(48 * 3600) == "2 days ago")
+        #expect(C.age(3 * 86400) == "3 days ago")
+    }
 }
