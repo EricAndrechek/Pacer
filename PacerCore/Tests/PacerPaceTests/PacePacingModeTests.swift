@@ -50,12 +50,12 @@ struct PacePacingModeTests {
     }
 
     static func heartbeat(_ box: PaceSandbox, holding: Bool = false, targets: [String] = ["acct-oth"],
-                          age: TimeInterval = 10) throws {
+                          active: String = "acct-mai", age: TimeInterval = 10) throws {
         let dir = box.dir.appendingPathComponent(".claude/pace")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let stamp = PaceFormat.utcStamp(Date().addingTimeInterval(-age))
         let list = targets.map { "\"\($0)\"" }.joined(separator: ", ")
-        try "{\"v\": 1, \"updatedAt\": \"\(stamp)\", \"active\": \"acct-mai\", \"holding\": \(holding), \"targets\": [\(list)]}\n"
+        try "{\"v\": 1, \"updatedAt\": \"\(stamp)\", \"active\": \"\(active)\", \"holding\": \(holding), \"targets\": [\(list)]}\n"
             .write(to: dir.appendingPathComponent("rotation.json"), atomically: true, encoding: .utf8)
     }
 
@@ -337,6 +337,100 @@ struct PacePacingModeTests {
             }
         })
         #expect(result.status == 20, "\(result.out)")
+    }
+
+    // MARK: - wait and a switch Pacer's data has not caught up with (#531)
+
+    /// Seen live (2026-11-25): a wait held a far-off pause for the
+    /// switcher, the switcher switched, and the wait's next look still found
+    /// the old login in Pacer's data while the heartbeat no longer offered a
+    /// target. It exited 20 on the old login's week; a gate a moment later
+    /// said GO.
+    @Test func aWaitThatSeesTheSwitchBeforePacersDataResumesOnTheNewLogin() throws {
+        let box = try PaceSandbox(metrics: Self.weekFull)
+        try Self.heartbeat(box)
+        let login = PaceLoginChangeTests.Login("acct-main0000")
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), onSleep: { n in
+            if n == 2 {
+                // The switch: the switcher has nothing left to move to, and
+                // the app has written the new login. Its data still has the
+                // old one.
+                try? Self.heartbeat(box, targets: [], active: "acct-oth")
+                login.set("acct-other000", changed: -1)
+            }
+            if n == 4 { try? box.setMetrics(Self.weekSwitched) }
+        }, nap: { _ in }, marker: login.read)
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(result.out)")
+        #expect(!result.out.contains("Checkpoint and stop"), "\(result.out)")
+        #expect(box.stateText.contains("\"status\": \"go\""))
+        #expect(box.stateText.contains("\"account\": \"acct-other000\""))
+    }
+
+    @Test func aWaitStartedJustAfterASwitchJudgesTheNewLogin() throws {
+        // No switcher: the login moved a second ago (by hand), and the data
+        // still names the old login, at its week's limit days from a reset.
+        let box = try PaceSandbox(metrics: Self.weekFull)
+        let login = PaceLoginChangeTests.Login("acct-other000", changed: -1)
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), onSleep: { n in
+            if n == 1 { try? box.setMetrics(Self.weekSwitched) }
+        }, nap: { _ in }, marker: login.read)
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: the login switched — waiting for Pacer's data to follow it"), "\(result.out)")
+        #expect(!result.out.contains("Checkpoint and stop"), "\(result.out)")
+        #expect(box.stateText.contains("\"account\": \"acct-other000\""))
+    }
+
+    @Test func aWaitLooksAgainForTheNewLoginAsAGateDoes() throws {
+        // Pacer's data follows the switch within the gate's few looks: no
+        // hold, no sleep, judged on the new login straight away.
+        let box = try PaceSandbox(metrics: Self.weekFull)
+        let login = PaceLoginChangeTests.Login("acct-other000", changed: -1)
+        var naps = 0, sleeps = 0
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), onSleep: { sleeps = $0 }, nap: { _ in
+            naps += 1
+            if naps == 3 { try? box.setMetrics(Self.weekSwitched) }
+        }, marker: login.read)
+        #expect(result.status == 0, "\(result.out)")
+        #expect(naps == 3)
+        #expect(sleeps == 0, "\(result.out)")
+        #expect(!result.out.contains("waiting for Pacer's data"), "\(result.out)")
+        #expect(box.stateText.contains("\"account\": \"acct-other000\""))
+    }
+
+    @Test func aWaitWhoseSwitcherHasSwitchedHoldsForPacersData() throws {
+        // The switcher switches, and Pacer has not noticed yet: no new login
+        // written down, the old one still in the data. The switch the wait
+        // was holding for is made, not called off.
+        let box = try PaceSandbox(metrics: Self.weekFull)
+        try Self.heartbeat(box)
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), onSleep: { n in
+            if n == 2 { try? Self.heartbeat(box, targets: [], active: "acct-oth") }
+            if n == 4 { try? box.setMetrics(Self.weekSwitched) }
+        }, nap: { _ in })
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(result.out)")
+    }
+
+    @Test func aSwitcherAlreadyOnAnotherLoginStartsNoHold() throws {
+        // A heartbeat that says it is elsewhere, with no switch this wait was
+        // told of, is judged as a gate judges it: nothing is coming.
+        let box = try PaceSandbox(metrics: Self.weekFull)
+        try Self.heartbeat(box, targets: [], active: "acct-oth")
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), nap: { _ in })
+        #expect(result.status == 20, "\(result.out)")
+    }
+
+    @Test func aLastingDisagreementWithTheLoginStillStops() throws {
+        // The login moved an hour ago and the data has not followed: not lag,
+        // so the wait judges what Pacer says, as a gate does.
+        let box = try PaceSandbox(metrics: Self.weekFullAlone)
+        let login = PaceLoginChangeTests.Login("acct-other000", changed: -3_600)
+        var naps = 0
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(),
+                             nap: { _ in naps += 1 }, marker: login.read)
+        #expect(result.status == 20, "\(result.out)")
+        #expect(naps == 0)
     }
 
     @Test func anInformedWaitStillPrintsTheNumbers() throws {

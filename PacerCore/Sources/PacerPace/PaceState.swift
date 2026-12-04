@@ -12,8 +12,34 @@ import Foundation
 /// between the 3rd and 4th quote on the line naming the key), not by a JSON
 /// decoder: a file someone edited by hand, or one cut short, still answers
 /// what it can.
+///
+/// **One verdict per model (#530).** An orchestrator whose fan-out runs two
+/// models gates once for each, in one session's file. The file kept one
+/// verdict, so the second gate took the first's away: Sonnet subagents read
+/// "last gate was for opus". So after the latest verdict, written as it
+/// always was, comes `"verdicts"`: each gated model's own verdict (keyed by
+/// `slotKey`), with every field and its own `updatedAt`, so each expires on
+/// its own clock. The latest verdict stays first and whole because a reader
+/// takes the first line naming a key: a `pacer` from before this reads the
+/// latest verdict exactly as before (a Sonnet reader after an Opus gate gets
+/// the refusal it always got), and a file such a `pacer` writes has no
+/// `"verdicts"`, which a reader here answers from the latest verdict alone.
 struct PaceStateFile {
     let path: String
+    /// One model's verdict's lines, when this reads that verdict rather than
+    /// the file's latest (`verdict(for:)`). Read once: a view of the file as
+    /// it was, where `self` re-reads the file on every field.
+    private let slotText: String?
+
+    init(path: String) {
+        self.path = path
+        slotText = nil
+    }
+
+    private init(path: String, slotText: String) {
+        self.path = path
+        self.slotText = slotText
+    }
 
     struct Verdict {
         let status: String
@@ -59,53 +85,175 @@ struct PaceStateFile {
         /// `expected`, `possible`, `none`), so a gate-only `status` can say
         /// what to wait for without a percentage.
         var switchOutlook = ""
+
+        /// Which of the file's verdicts this one is (#530).
+        var slotKey: String { PaceStateFile.slotKey(model: model, auto: modelAuto, accountFlag: accountFlag) }
+
+        /// Its members, one per line at `indent`, without commas.
+        func members(now: Date, indent: String) -> [String] {
+            let cap: String
+            switch self.cap {
+            case .safe: cap = "\"safe\""
+            case .value(let text): cap = text
+            }
+            return [
+                "\"status\": \"\(status)\"",
+                "\"tripWindow\": \"\(tripWindow)\"",
+                "\"model\": \"\(model)\"",
+                "\"cap\": \(cap)",
+                "\"eta\": \(eta)",
+                "\"window\": \"\(window)\"",
+                "\"autoModel\": \(modelAuto)",
+                "\"margin\": \(margin)",
+                "\"resumeHeadroom\": \(resumeHeadroom.map(String.init) ?? "\"auto\"")",
+                "\"usedPercent\": \(usedPercent ?? "null")",
+                "\"resetsInSeconds\": \(resetsIn ?? "null")",
+                "\"tripIdentity\": \"\(tripIdentity)\"",
+                "\"tripAccount\": \"\(tripAccount)\"",
+                "\"tripLimit\": \(tripLimit.map(PaceFormat.awkNumber) ?? "null")",
+                "\"goUntil\": \(goUntil.map { "\"\(PaceFormat.utcStamp($0))\"" } ?? "null")",
+                "\"account\": \"\(account)\"",
+                "\"accountFlag\": \"\(accountFlag)\"",
+                "\"login\": \"\(login)\"",
+                "\"followsLogin\": \(followsLogin)",
+                "\"switch\": \"\(switchOutlook)\"",
+                "\"note\": \"\(note)\"",
+                "\"updatedAt\": \"\(PaceFormat.utcStamp(now))\"",
+            ].map { indent + $0 }
+        }
     }
 
+    /// The key a verdict is kept under, and a caller looks one up by: the
+    /// model it was gated for (`auto` for one resolved from `auto`, which a
+    /// later `wait` or refresh resolves again), and an `--account` it was told
+    /// outright. Margins are not part of it: a reader asking for another
+    /// margin is refused, as it was.
+    static func slotKey(model: String, auto: Bool, accountFlag: String) -> String {
+        let base = auto ? "auto" : model
+        let key = accountFlag.isEmpty ? base : "\(base)@\(accountFlag)"
+        // A JSON key, and found again by its line: nothing that would end it.
+        return String(String.UnicodeScalarView(key.unicodeScalars.filter {
+            $0 != "\"" && $0 != "\\" && $0.value >= 0x20
+        }))
+    }
+
+    /// How long another model's verdict is kept once nothing re-gates it. A
+    /// verdict is stale long before; this only bounds the file of a named run
+    /// (never pruned) that gated many models over months.
+    static let verdictLifetime = sessionFileLifetime
+
     /// Written to a temporary file and renamed into place, so a reader never
-    /// sees half a verdict.
-    func write(_ v: Verdict, now: Date) {
+    /// sees half a verdict: the latest verdict as it always was, then every
+    /// model's (#530), this one replacing its own. `lockHeld` says the caller
+    /// already holds the lock beside the file (a refreshing `status`);
+    /// otherwise the write takes it briefly, so two writers merging other
+    /// models' verdicts at once do not drop one.
+    func write(_ v: Verdict, now: Date, lockHeld: Bool = false) {
         let url = URL(fileURLWithPath: path)
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let cap: String
-        switch v.cap {
-        case .safe: cap = "\"safe\""
-        case .value(let text): cap = text
+        let lock = lockHeld ? nil : PaceRefreshLock(path: lockPath)
+        // Brief: other holders are writers (milliseconds) or a refresh
+        // (seconds). Past that, write unlocked rather than not at all.
+        var tries = 0
+        while let lock, lock.acquire() == .held, tries < Self.writeLockTries {
+            usleep(20_000)
+            tries += 1
         }
-        let body = """
-        {
-          "status": "\(v.status)",
-          "tripWindow": "\(v.tripWindow)",
-          "model": "\(v.model)",
-          "cap": \(cap),
-          "eta": \(v.eta),
-          "window": "\(v.window)",
-          "autoModel": \(v.modelAuto),
-          "margin": \(v.margin),
-          "resumeHeadroom": \(v.resumeHeadroom.map(String.init) ?? "\"auto\""),
-          "usedPercent": \(v.usedPercent ?? "null"),
-          "resetsInSeconds": \(v.resetsIn ?? "null"),
-          "tripIdentity": "\(v.tripIdentity)",
-          "tripAccount": "\(v.tripAccount)",
-          "tripLimit": \(v.tripLimit.map(PaceFormat.awkNumber) ?? "null"),
-          "goUntil": \(v.goUntil.map { "\"\(PaceFormat.utcStamp($0))\"" } ?? "null"),
-          "account": "\(v.account)",
-          "accountFlag": "\(v.accountFlag)",
-          "login": "\(v.login)",
-          "followsLogin": \(v.followsLogin),
-          "switch": "\(v.switchOutlook)",
-          "note": "\(v.note)",
-          "updatedAt": "\(PaceFormat.utcStamp(now))"
-        }
+        defer { lock?.release() }
 
-        """
+        let existing = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        var slots = Self.slots(in: existing)
+        // The latest verdict is always one of the file's verdicts too, except
+        // in a file an older `pacer` wrote: keep that one as its own, so a
+        // gate for another model does not take it away.
+        if let latest = Self.latestMembers(in: existing) {
+            let view = PaceStateFile(path: path, slotText: latest.joined(separator: "\n"))
+            let key = Self.slotKey(model: view.quoted("model") ?? "", auto: view.bare("autoModel") == "true",
+                                   accountFlag: view.quoted("accountFlag") ?? "")
+            if !slots.contains(where: { $0.key == key }) { slots.insert((key, latest), at: 0) }
+        }
+        slots = slots
+            .filter { slot in
+                guard slot.key != v.slotKey else { return true }
+                guard let age = PaceStateFile(path: path, slotText: slot.lines.joined(separator: "\n"))
+                    .age(now: now) else { return true }
+                return TimeInterval(age) <= Self.verdictLifetime
+            }
+        let mine = v.members(now: now, indent: "      ")
+        if let index = slots.firstIndex(where: { $0.key == v.slotKey }) {
+            slots[index].lines = mine
+        } else {
+            slots.append((v.slotKey, mine))
+        }
+        var body = "{\n" + v.members(now: now, indent: "  ").joined(separator: ",\n") + ",\n"
+        body += "  \"verdicts\": {\n"
+        body += slots.map { "    \"\($0.key)\": {\n" + $0.lines.joined(separator: ",\n") + "\n    }" }
+            .joined(separator: ",\n")
+        body += "\n  }\n}\n"
         let tmp = "\(path).tmp.\(ProcessInfo.processInfo.processIdentifier)"
         guard (try? body.write(toFile: tmp, atomically: false, encoding: .utf8)) != nil else { return }
         // rename(2), like `mv`: replaces the old file in one step.
         if rename(tmp, path) != 0 { try? FileManager.default.removeItem(atPath: tmp) }
     }
 
-    var exists: Bool { FileManager.default.fileExists(atPath: path) }
+    /// 20 ms apart: about a second.
+    static let writeLockTries = 50
+
+    /// The section's opening line; everything before it is the latest verdict.
+    private static let verdictsOpening = "  \"verdicts\": {"
+
+    /// The per-model verdicts in `text`, in file order: each key and its
+    /// member lines without their commas. A section cut short keeps what it
+    /// has; a file without one (older `pacer`, or none) has none.
+    static func slots(in text: String) -> [(key: String, lines: [String])] {
+        var out: [(key: String, lines: [String])] = []
+        var inside = false
+        var open: (key: String, lines: [String])?
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !inside {
+                inside = line.hasPrefix(verdictsOpening)
+                continue
+            }
+            if var slot = open {
+                if line.hasPrefix("    }") {
+                    out.append(slot)
+                    open = nil
+                } else {
+                    slot.lines.append(String(line.hasSuffix(",") ? line.dropLast() : line))
+                    open = slot
+                }
+            } else if line.hasPrefix("    \""), line.hasSuffix("\": {") {
+                open = (String(line.dropFirst(5).dropLast(4)), [])
+            } else if line.hasPrefix("  }") {
+                break
+            }
+        }
+        if let open { out.append(open) }
+        return out
+    }
+
+    /// The latest verdict's member lines in `text`, indented as a per-model
+    /// verdict's and without their commas; nil when it has none.
+    static func latestMembers(in text: String) -> [String]? {
+        var out: [String] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix(verdictsOpening) { break }
+            guard line.hasPrefix("  \"") else { continue }
+            out.append("    " + (line.hasSuffix(",") ? line.dropLast() : line))
+        }
+        return out.contains { $0.contains("\"status\"") } ? out : nil
+    }
+
+    /// The verdict gated under `key` (#530), read as this reads the latest;
+    /// nil when the file keeps none for it.
+    func verdict(for key: String) -> PaceStateFile? {
+        guard slotText == nil, let text = try? String(contentsOfFile: path, encoding: .utf8),
+              let slot = Self.slots(in: text).last(where: { $0.key == key }) else { return nil }
+        return PaceStateFile(path: path, slotText: slot.lines.joined(separator: "\n"))
+    }
+
+    var exists: Bool { slotText != nil || FileManager.default.fileExists(atPath: path) }
 
     /// The part of a session id a default state file is named by: its first
     /// 8 characters, and only ones safe in a file name. Nil without an id.
@@ -143,7 +291,15 @@ struct PaceStateFile {
         }
     }
 
-    private var text: String? { try? String(contentsOfFile: path, encoding: .utf8) }
+    /// What a field is read from: one model's verdict, or the file up to its
+    /// per-model verdicts, so the latest verdict never answers with another
+    /// model's field.
+    private var text: String? {
+        if let slotText { return slotText }
+        guard let whole = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        guard let section = whole.range(of: "\n" + Self.verdictsOpening) else { return whole }
+        return String(whole[..<section.lowerBound])
+    }
 
     /// awk -F'"' '/"key"/ { print $4; exit }'
     func quoted(_ key: String) -> String? {
