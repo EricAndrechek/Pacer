@@ -66,4 +66,10 @@ public enum AnalyticsEventName: String, Sendable, CaseIterable {
     case arenaSpeedUp = "arena_speed_up"
     // Daily
     case dailyCheckin = "daily_checkin"
+    // Allowance detector (#227, #332): once a day, banded
+    case allowanceDay = "allowance_day"
+    case allowanceRatioDay = "allowance_ratio_day"
+    case allowanceAlarm = "allowance_alarm"
+    case allowanceEarlyReset = "allowance_early_reset"
+    case costRateDay = "cost_rate_day"
 }
