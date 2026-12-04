@@ -1841,6 +1841,10 @@ private struct PaceColumn: View {
             fileName: "pacer-\(slug.isEmpty ? "window" : slug)-pace.png")
     }
 
+    private var shareChart: AnalyticsEvent.ShareChart {
+        column.isScoped ? .scoped : (duration <= 6 * 3600 ? .fiveHour : .sevenDay)
+    }
+
     /// Hover-revealed share button + its preview popover.
     @ViewBuilder
     private func shareButton(chartData: PaceChartView.Data?) -> some View {
@@ -1854,9 +1858,14 @@ private struct PaceColumn: View {
             .buttonStyle(.plain)
             .help("Share this chart as an image")
             .opacity(hovering || sharing ? 1 : 0)
+            // Visible = the user hovered the card; once a day per chart kind.
+            .onChange(of: hovering) { _, nowHovering in
+                if nowHovering { ChartShareShownGate.report(shareChart) }
+            }
             .popover(isPresented: $sharing, arrowEdge: .bottom) {
                 ChartShareSheet(
                     fileName: payload.fileName,
+                    chart: shareChart,
                     makeCard: { scheme in AnyView(PaceShareCard(payload: payload, scheme: scheme)) }
                 )
                 .onAppear { Analytics.capture(.detailOpened(.chartShare)) }

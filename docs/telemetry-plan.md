@@ -229,6 +229,8 @@ frame or forecast):
 | `detail_opened` | modal root set or pushed; each sheet/popover appears | `which`: `day`, `project`, `session`, `projection` (prediction details / compare models), `alias_manager`, `alias_editor`, `collections_manager`, `collection_editor`, `bulk_merge`, `chart_share`; `pushed` |
 | `control_changed` | card controls (`AnalyticsSettings` watch list, plus the project budget toggle) | `card`, `control`, `value`: History/Models/Projects `range` (`7d`…`all`), Models `grouping`, heatmap `metric`, table `sort` columns, toolbar `account_scope` (`all` / `one`, never the id), `project_budget` `enabled` |
 | `export_used` | after a successful export | `flavor`: `daily_totals_csv`, `daily_by_model_csv`, `project_totals_csv`, `chart_image_copy`, `chart_image_save`, `chart_image_share` |
+| `chart_share_shown` | the first hover on a chart card that has a share control, at most once per chart per calendar day (`ChartShareShownGate`), so share rates can be computed per chart | `chart`: `five_hour`, `seven_day`, `scoped`, `other` |
+| `chart_image_shared` | the system share picker (Share…) finished: a service was chosen and shared or failed, or the picker was dismissed | `service`: `messages`, `mail`, `airdrop`, `notes`, `reminders`, `photos`, `copy_link`, `x`, `slack`, `discord`, `linkedin`, `other` (matched on the service's English title; any unlisted or localized title is `other`, the title never leaves the Mac); `outcome`: `shared`, `failed`, `cancelled`; `chart`: as above. Nothing about the image or the recipient. The card's footer is the fixed text `pacer.andrechek.com`; no other data about the image is recorded |
 | `report_problem_opened` | Send Feedback window opened (named for its old title, "Report a Problem", so the series carries on) | `from`: `help_menu`, `status_menu`, `settings`, `sidebar` |
 | `feedback_sent` | Send Feedback window: accepted by the site's endpoint, or handed to Open GitHub Issue | `kind`: `idea`, `problem`, `other`; `via`: `site`, `github`. Never the text, the email or the files |
 | `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports, hours send the key alone; tokens, hosts and paths are not watched |
@@ -266,6 +268,8 @@ keyboard layout.
 Privacy: region and language are as coarse as the GeoIP country PostHog
 already derives, and none of them is a prompt, project, file, account or cost,
 so the README's promise is unchanged and its "Privacy" section is not edited.
+
+The `chart_image_copy`, `chart_image_save` and `chart_image_share` names above are `flavor` values of `export_used`, not event names: query `export_used` filtered on `flavor`, not `chart_image_*` events. `chart_image_share` is the Share… click (before a service is chosen); `chart_image_shared` is the outcome.
 
 **Doors.** PacerCore code calls `Analytics.capture` (no-op until the app
 installs `PostHogAnalyticsSink`). The widget and the CLI never link PostHog:

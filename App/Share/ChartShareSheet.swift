@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import PacerCore
+import PacerUI
 
 /// The "share this chart" popover: a live preview of the exact image
 /// that will be produced, with Copy / Save / Share actions beneath it.
@@ -12,6 +13,8 @@ import PacerCore
 /// merely opening the popover stays cheap.
 struct ChartShareSheet: View {
     let fileName: String
+    /// Which chart this is, for the share telemetry only.
+    let chart: AnalyticsEvent.ShareChart
     let makeCard: (ColorScheme) -> AnyView
 
     @Environment(\.colorScheme) private var scheme
@@ -83,7 +86,7 @@ struct ChartShareSheet: View {
     private func shareImage() {
         guard let image = ChartImageRenderer.nsImage(for: card) else { return }
         Analytics.capture(.exportUsed(.chartImageShare))
-        shareAnchor.present([image])
+        shareAnchor.present([image], chart: chart)
     }
 }
 
@@ -99,11 +102,13 @@ struct ChartShareSheet: View {
 final class ShareAnchorBox {
     weak var view: NSView?
 
+    /// The reporter owns the picker and keeps itself alive until the service
+    /// answers (the picker's and service's delegates are weak, and the popover
+    /// holding this box can close first).
     @MainActor
-    func present(_ items: [Any]) {
+    func present(_ items: [Any], chart: AnalyticsEvent.ShareChart) {
         guard let view, !items.isEmpty else { return }
-        let picker = NSSharingServicePicker(items: items)
-        picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        ShareDestinationReporter.begin(chart: chart).present(items, relativeTo: view)
     }
 }
 
