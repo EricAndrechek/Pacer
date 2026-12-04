@@ -70,7 +70,9 @@ anywhere but its vendor.
 Pick the next item from #249 (urgent first). For each wave:
 - Gate first. Builders in their own `wt` worktrees off `main` (or a stacked branch),
   with the builder rules: no app launches, renders, installs or pushes; gate before each
-  `make`. Models by task (CLAUDE.md): Sonnet for precise specs, Opus for judgement.
+  `make`; `make test-changed` / `make verify-changed`, never the full `make test`
+  (AGENTS.md, "What to run for a change"). Models by task (CLAUDE.md): Sonnet for
+  precise specs, Opus for judgement.
 - Merge branches into one integration branch; full `make test` on a quiet machine,
   `make verify`, `make lint-hangs`, `make test-ingest-parity` when ingest changed,
   `make verify-data` when a stored number changed.
