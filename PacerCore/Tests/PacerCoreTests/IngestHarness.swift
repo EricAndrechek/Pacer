@@ -225,7 +225,7 @@ struct IngestHarness {
             let url = URL(fileURLWithPath: archive)
             try #require(!url.resolvingSymlinksInPath().path.contains("/Group Containers/"), "an archive copy")
             _ = try await meter.phase("archive", into: &phases) {
-                ArchiveSync(container: container, archiveURL: url).syncNewTurns()
+                await Self.archivePass(container: container, archiveURL: url)
             }
         }
         #endif
@@ -274,6 +274,15 @@ struct IngestHarness {
         default: return []
         }
     }
+
+    #if canImport(CDuckDB)
+    /// One archive pass with a fresh sync, as a launch's first is, on the
+    /// archive's own actor (#527).
+    @ArchiveActor
+    static func archivePass(container: ModelContainer, archiveURL: URL) {
+        ArchiveSync(container: container, archiveURL: archiveURL).syncNewTurns()
+    }
+    #endif
 
     static var cyclePriority: TaskPriority {
         env["PACER_INGEST_PRIORITY"] == "userInitiated" ? .userInitiated : ScanCoordinator.loopPriority

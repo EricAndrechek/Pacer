@@ -232,6 +232,65 @@ final class RawArchive {
         return t
     }
 
+    /// A bucket of turns by the local date and hour they were sampled in, as
+    /// the store's `HourlyAggregate` keys them.
+    struct HourKey: Hashable, Sendable {
+        var date: String
+        var hour: Int
+    }
+
+    /// Rows and token sums per (`date`, `local_hour`) from `sinceDate` on:
+    /// the archive's half of the reconcile's check for what changed (#527).
+    /// One columnar scan of seven columns over the window; the store's half is
+    /// its hourly rollup, a few thousand rows, where walking the window's
+    /// samples read about 0.5 GB of the store every pass.
+    func hourlyTotals(sinceDate: String) throws -> [HourKey: Totals] {
+        var result = duckdb_result()
+        let safe = sinceDate.replacingOccurrences(of: "'", with: "")
+        // Column order is what the reader below indexes. `CAST(... AS BIGINT)`
+        // as in `totals`: a HUGEINT sum has no Int64 vector to read.
+        let sql = """
+            SELECT date, local_hour, CAST(COUNT(*) AS BIGINT),
+                   CAST(COALESCE(SUM(input_tokens), 0) AS BIGINT),
+                   CAST(COALESCE(SUM(output_tokens), 0) AS BIGINT),
+                   CAST(COALESCE(SUM(cache_read), 0) AS BIGINT),
+                   CAST(COALESCE(SUM(cache_creation_5m), 0) AS BIGINT),
+                   CAST(COALESCE(SUM(cache_creation_1h), 0) AS BIGINT)
+            FROM turn WHERE date >= '\(safe)' GROUP BY date, local_hour
+            """
+        let ok = sql.withCString { duckdb_query(con, $0, &result) } == DuckDBSuccess
+        defer { duckdb_destroy_result(&result) }
+        guard ok else {
+            throw ArchiveError.queryFailed(
+                duckdb_result_error(&result).map { String(cString: $0) } ?? "unknown")
+        }
+        var out: [HourKey: Totals] = [:]
+        while let chunk = duckdb_fetch_chunk(result) {
+            defer { var c: duckdb_data_chunk? = chunk; duckdb_destroy_data_chunk(&c) }
+            let count = Int(duckdb_data_chunk_get_size(chunk))
+            guard count > 0 else { continue }
+            let vectors = (0..<8).map { duckdb_data_chunk_get_vector(chunk, UInt64($0)) }
+            let data = vectors.map { duckdb_vector_get_data($0) }
+            let validity = vectors.map { duckdb_vector_get_validity($0) }
+            func isNull(_ col: Int, _ row: Int) -> Bool {
+                guard let v = validity[col] else { return false }
+                return !duckdb_validity_row_is_valid(v, UInt64(row))
+            }
+            func int64(_ col: Int, _ row: Int) -> Int64 {
+                data[col]?.assumingMemoryBound(to: Int64.self)[row] ?? 0
+            }
+            for row in 0..<count {
+                guard let date = Self.text(data[0], row, isNull: isNull(0, row)), !isNull(1, row),
+                      let hour = data[1]?.assumingMemoryBound(to: Int32.self)[row]
+                else { continue }
+                out[HourKey(date: date, hour: Int(hour))] = Totals(
+                    rows: int64(2, row), input: int64(3, row), output: int64(4, row),
+                    cacheRead: int64(5, row), cc5m: int64(6, row), cc1h: int64(7, row))
+            }
+        }
+        return out
+    }
+
     /// Newest turn already archived, so the caller knows where to resume.
     func watermark() throws -> Date? {
         let micros = try scalar(
@@ -384,9 +443,24 @@ final class RawArchive {
     /// real 1.2M-row copy (the streaming result API is deprecated in 1.5).
     /// A `rowid` range is pushed into the scan: 15 ms a page.
     func reconcileView(since: Date?) throws -> [String: ArchivedTurn] {
-        let filter = since.map {
+        try reconcileView(filter: since.map {
             " AND sampled_at >= make_timestamp(\(ArchiveRow.micros($0)))"
-        } ?? ""
+        } ?? "")
+    }
+
+    /// The same view, of the turns sampled inside `spans` only: what a pass
+    /// that walks a few changed hours compares against (#527). One read in
+    /// `rowid` order whatever the number of spans, so a key archived in two
+    /// of them still resolves to the copy the collapse keeps.
+    func reconcileView(spans: [DateInterval]) throws -> [String: ArchivedTurn] {
+        guard !spans.isEmpty else { return [:] }
+        return try reconcileView(filter: " AND (" + spans.map {
+            "(sampled_at >= make_timestamp(\(ArchiveRow.micros($0.start)))"
+                + " AND sampled_at < make_timestamp(\(ArchiveRow.micros($0.end))))"
+        }.joined(separator: " OR ") + ")")
+    }
+
+    private func reconcileView(filter: String) throws -> [String: ArchivedTurn] {
         // Sized up front: growing a million-entry map doubles it, and the
         // old and new storage coexist while it does.
         var out: [String: ArchivedTurn] = [:]

@@ -513,13 +513,26 @@ public final class ScanCoordinator {
     private var rebuildStatusGeneration: UInt64 = 0
     /// This coordinator's key in `HistoryRebuildStatus`.
     nonisolated let rebuildStatusSource = UUID()
-    /// Cycles under way in this process, any coordinator. A cycle awaits its
-    /// bulk rollup workers, which lets other scan-actor work (the archive's
-    /// hourly check, #433) run in the middle of it, after the samples are
-    /// saved and before the rollups catch up.
-    private nonisolated static let cyclesInFlight = Mutex<Int>(0)
-    /// Whether a scan cycle is part-way through, so rollups may lag samples.
-    public nonisolated static var isCycleInFlight: Bool { cyclesInFlight.withLock { $0 > 0 } }
+    /// Cycles on each store, by container: how many are under way and how many
+    /// have started. A cycle saves its samples before its bulk rollup workers
+    /// catch up (#433), and the raw archive's sync runs on an actor of its own,
+    /// beside the scan (#527), so the archive's hourly check reads these to
+    /// compare only across a stretch no cycle wrote in.
+    private nonisolated static let cycleLedger = Mutex<[ObjectIdentifier: CycleCount]>([:])
+    private struct CycleCount {
+        var inFlight = 0
+        var started: UInt64 = 0
+    }
+    /// nil while a cycle is under way on `container`'s store, else how many
+    /// have started on it. Two equal marks mean no cycle wrote the store
+    /// between them. Keyed by container, not process-wide: tests run cycles
+    /// on stores of their own in parallel.
+    public nonisolated static func quietMark(on container: ModelContainer) -> UInt64? {
+        cycleLedger.withLock { ledger in
+            let count = ledger[ObjectIdentifier(container), default: CycleCount()]
+            return count.inFlight == 0 ? count.started : nil
+        }
+    }
     /// Long-lived persister so its in-memory dedup Set is built once.
     /// Lazily constructed on the first scan cycle so tests that never
     /// scan don't pay the preload cost.
@@ -1818,10 +1831,16 @@ public final class ScanCoordinator {
 
     private func runScanCycleUnserialized() async throws -> ScanReport {
         scanInFlight = true
-        Self.cyclesInFlight.withLock { $0 += 1 }
+        // Entries are never removed, so a mark taken before a cycle is still
+        // comparable after it. One per container a coordinator ever scanned.
+        let store = ObjectIdentifier(container)
+        Self.cycleLedger.withLock {
+            $0[store, default: CycleCount()].inFlight += 1
+            $0[store, default: CycleCount()].started += 1
+        }
         defer {
             scanInFlight = false
-            Self.cyclesInFlight.withLock { $0 -= 1 }
+            Self.cycleLedger.withLock { $0[store, default: CycleCount()].inFlight -= 1 }
         }
         let started = Date()
         var phase = PhaseTimings()

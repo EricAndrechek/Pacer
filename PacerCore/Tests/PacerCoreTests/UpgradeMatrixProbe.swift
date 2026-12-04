@@ -114,13 +114,22 @@ struct UpgradeMatrixProbe {
         if let archive = env["PACER_UPGRADE_MATRIX_ARCHIVE"] {
             let url = URL(fileURLWithPath: archive)
             try #require(!url.resolvingSymlinksInPath().path.contains("/Group Containers/"), "an archive copy")
-            ArchiveSync(container: container, archiveURL: url).syncNewTurns()
+            await Self.archivePass(container: container, archiveURL: url)
             log("archive: synced to \(url.lastPathComponent)")
         }
         #endif
         log(String(format: "produced in %.1f s", Date().timeIntervalSince(began)))
         log(try Self.totalsLine(storeURL))
     }
+
+    #if canImport(CDuckDB)
+    /// One archive pass with a fresh sync, as a launch's first is, on the
+    /// archive's own actor (#527).
+    @ArchiveActor
+    static func archivePass(container: ModelContainer, archiveURL: URL) {
+        ArchiveSync(container: container, archiveURL: archiveURL).syncNewTurns()
+    }
+    #endif
 
     /// One cycle off the actor, at a priority a busy build machine does not
     /// starve; the store it leaves does not depend on the priority.

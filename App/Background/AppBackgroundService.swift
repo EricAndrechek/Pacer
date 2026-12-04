@@ -271,11 +271,11 @@ final class AppBackgroundService {
             // starts after it (`ScanCoordinator.stop`).
             scanStopDrained = await coord.stop()
         }
-        // And for a sync already running or queued on the scan actor: it is
-        // synchronous there, so this hop runs after it, and any queued after
-        // this sees the flag. Bounded: a sync's 30-day reconcile is seconds
-        // of work, more on a starved Mac. Past the bound the quit goes on, and
-        // the sync may still be writing when the process ends. That costs
+        // And for a sync already running or queued on the archive actor: it
+        // is synchronous there, so this hop runs after it, and any queued
+        // after this sees the flag. Bounded: a sync's 30-day reconcile is
+        // seconds of work, minutes on a starved Mac. Past the bound the quit
+        // goes on, and the sync may still be writing when the process ends. That costs
         // nothing lasting: DuckDB replays its WAL on the next open and drops
         // what had not committed, and the next sync starts from the archive's
         // own watermark, so it appends whatever this one did not.
@@ -606,13 +606,13 @@ final class AppBackgroundService {
     /// Mirrors new turns into the raw archive. Created lazily on the first
     /// cycle that reports samples, so an install with nothing to archive never
     /// pays for opening DuckDB.
-    @ScanActor private var archiveSync: ArchiveSync?
+    @ArchiveActor private var archiveSync: ArchiveSync?
     /// Set by `stop()`: no archive sync runs after it (#475).
-    @ScanActor private var archiveClosed = false
+    @ArchiveActor private var archiveClosed = false
     /// The longest `stop()` waits for an archive sync already running (#475).
     static let archiveCloseBound: Duration = .seconds(10)
 
-    @ScanActor
+    @ArchiveActor
     private func closeArchive() {
         archiveClosed = true
     }
@@ -620,10 +620,12 @@ final class AppBackgroundService {
 
     /// Append new turns to the raw archive after any cycle that wrote samples.
     ///
-    /// Deliberately its own observer rather than a step inside the scan: the
-    /// archive is additive, nothing user-visible reads it, and a problem with
-    /// it must never be able to slow or break the scan that feeds everything
-    /// else. See `ArchiveSync`.
+    /// Deliberately its own observer rather than a step inside the scan, on
+    /// an actor of its own: the archive is additive, nothing user-visible
+    /// reads it, and a problem with it must never be able to slow or break
+    /// the scan that feeds everything else. On the scan actor its reconcile
+    /// held cycles for up to 23 minutes on a starved Mac (#527). See
+    /// `ArchiveSync`.
     /// One definition of where the archive lives, so a diagnostic can't end up
     /// pointed at a different file than the writer uses.
     static func archiveURL() -> URL {
@@ -642,19 +644,19 @@ final class AppBackgroundService {
         ) { [weak self] note in
             let samplesChanged = (note.object as? ScanCycleSummary)?.samplesChanged ?? false
             guard samplesChanged else { return }
-            // At the scan loop's priority, not the main queue's: it runs on
-            // the scan actor, and after an upgrade its reconcile is seconds of
-            // work that a higher priority would also lend the actor.
-            Task(priority: ScanCoordinator.loopPriority) { @ScanActor [weak self] in
+            // At the scan loop's priority, not the main queue's: after an
+            // upgrade its reconcile is minutes of work, which should not
+            // outrank the scan it runs beside.
+            Task(priority: ScanCoordinator.loopPriority) { @ArchiveActor [weak self] in
                 guard let self else { return }
                 self.syncArchive(archiveURL: archiveURL)
             }
         }
     }
 
-    /// Created and used entirely on `ScanActor` — `ArchiveSync` owns a DuckDB
-    /// connection, which is a C handle that must not cross actors.
-    @ScanActor
+    /// Created and used entirely on `ArchiveActor` — `ArchiveSync` owns a
+    /// DuckDB connection, which is a C handle that must not cross actors.
+    @ArchiveActor
     private func syncArchive(archiveURL: URL) {
         guard !archiveClosed else { return }
         if archiveSync == nil {
@@ -663,6 +665,7 @@ final class AppBackgroundService {
                 // A store duplicate the hourly check finds goes to the scan,
                 // the only thing that can repair the store (#487). Looked up
                 // when asked: a scan loop started again has a new coordinator.
+                // Handed on, never awaited: the scan may be mid-cycle.
                 requestDuplicateRepair: { [weak self] in
                     Task { @MainActor [weak self] in await self?.coordinator?.requestDuplicateRepair() }
                 })
