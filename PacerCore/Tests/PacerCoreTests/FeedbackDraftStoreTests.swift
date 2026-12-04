@@ -43,7 +43,14 @@ import Testing
         let draft = store(defaults, debounce: .milliseconds(80))
         for index in 0..<20 { draft.update(.init(message: String(repeating: "x", count: index + 1))) }
         #expect(draft.writeCount == 0)
-        try await Task.sleep(for: .milliseconds(400))
+        // Wait for the debounced write, up to a generous deadline: a loaded CI
+        // runner can delay the 80 ms timer far past any fixed sleep. Then give
+        // a straggler time to show up, so "exactly one" is really checked.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while draft.writeCount == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await Task.sleep(for: .milliseconds(300))
         #expect(draft.writeCount == 1)
         #expect(store(defaults).restoredMessage.count == 20)
     }
