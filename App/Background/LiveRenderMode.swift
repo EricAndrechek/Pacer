@@ -245,6 +245,25 @@ enum LiveRenderMode {
         }
     }
 
+    /// The collections to scope History and Projects to, from
+    /// `PACER_RENDER_COLLECTION` (make: `COLLECTION=`): `auto` for every
+    /// collection, or a comma-separated list of ids or names. Each is drawn in
+    /// addition to the unscoped pages, as `live-<page>-<scope>-<collection>`.
+    /// Process-local: `ProjectsPageState` is memory, so the running app's
+    /// selection is never touched.
+    static func collectionTargets(in context: ModelContext) -> [(label: String, id: String)] {
+        let raw = ProcessInfo.processInfo.environment["PACER_RENDER_COLLECTION"] ?? ""
+        guard !raw.isEmpty else { return [] }
+        let all = (try? context.fetch(FetchDescriptor<ProjectCollection>())) ?? []
+        let wanted = raw == "auto" ? all : raw.split(separator: ",").compactMap { token -> ProjectCollection? in
+            let t = token.trimmingCharacters(in: .whitespaces)
+            return all.first { $0.id == t || $0.name.caseInsensitiveCompare(t) == .orderedSame }
+        }
+        return wanted.map { c in
+            (String(c.name.lowercased().filter { $0.isLetter || $0.isNumber }), c.id)
+        }
+    }
+
     /// A read-only handle on the real store.
     static func container() throws -> ModelContainer {
         try ModelContainer(
@@ -264,6 +283,7 @@ enum LiveRenderMode {
         let context = ModelContext(container)
         let host = EngineHost(container: container)
         let targets = scopes(in: context)
+        let collectionTargets = collectionTargets(in: context)
         log("rendering \(targets.count) scope(s) → \(ScreenshotMode.outputDirectory.path)")
 
         // No scan runs here to publish the unpriced set, so take the one the
@@ -323,8 +343,23 @@ enum LiveRenderMode {
                     container: container, engines: host
                 ) { page.view }
             }
+
+            // The pages a collection scopes, once per collection (#200): History
+            // and Projects share the selection, so one assignment drives both.
+            for collection in collectionTargets {
+                ProjectsPageState.shared.collectionFilter = collection.id
+                for page in pages where page == .history || page == .projects {
+                    await OffscreenRenderer.render(
+                        name: "live-\(page.rawValue)-\(target.label)-\(collection.label)",
+                        width: page.width, scheme: .dark,
+                        container: container, engines: host
+                    ) { page.view }
+                }
+                ProjectsPageState.shared.collectionFilter = ""
+            }
         }
         UsageScope.shared.selectEphemeral(UsageScope.storedAccountId)
+        ProjectsPageState.shared.collectionFilter = ""
         UpdateStatus.shared.forced = nil
         log("done")
     }
