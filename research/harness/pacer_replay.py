@@ -424,6 +424,11 @@ class Partial:
     now: float
     cycle_start: float
     resets_at: float
+    # Port of PartialCycle.liveUsed (#318): the live meter's shown value at
+    # `now`, when there is one. Every model and the displayed value then start
+    # from it, as the app's forecasts do (`withLive`). None keeps the last
+    # reading, which is what every replay did before the live meter.
+    live_used: float | None = None
 
     def __post_init__(self) -> None:
         # Port of PartialCycle.init: a window opens at 0%, a reading, not a
@@ -440,6 +445,8 @@ class Partial:
 
     @property
     def used_now(self) -> float:
+        if self.live_used is not None:
+            return self.live_used
         return self.samples[-1][1] if self.samples else 0.0
 
 

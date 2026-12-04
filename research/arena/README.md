@@ -62,6 +62,10 @@ visible/<id>/                         the agents' train-only copy of a snapshot 
 `--snapshot` picks a snapshot by id; without it, `$ARENA_SNAPSHOT`, else the
 newest.
 
+The October 2026 rounds' own `ARENA_HOME` and fleet root are archived on the
+owner's Mac, gitignored, under `research/private/` (see
+[`../ARCHIVE.md`](../ARCHIVE.md)).
+
 ## Make a snapshot
 
 From Pacer's data (reads copies of the store and the Claude Code transcripts;
