@@ -36,7 +36,7 @@ struct RawArchiveObservationTests {
 
     /// One assistant line carrying every observed field.
     static func line(_ id: String, at: Date, output: Int64 = 666, input: Int64 = 2,
-                     stop: String? = "tool_use", agent: String = "a5316687bcab848fb") -> String {
+                     stop: String? = "tool_use", agent: String = "a0123456789abcdef") -> String {
         let stopJSON = stop.map { "\"\($0)\"" } ?? "null"
         let parts: [String] = [
             "{\"type\":\"assistant\",\"timestamp\":\"\(iso(at))\",\"requestId\":\"r-\(id)\",",
@@ -44,7 +44,7 @@ struct RawArchiveObservationTests {
             "\"isSidechain\":true,\"agentId\":\"\(agent)\",\"requestedModel\":\"\(opus)\",",
             "\"advisorModel\":\"claude-fable-5-2\",\"effort\":\"xhigh\",\"perTurnEffort\":\"high\",",
             "\"promptCacheRequested\":\"1h\",\"sessionKind\":\"bg\",\"gitBranch\":\"feat/acme\",",
-            "\"attributionAgent\":\"Explore\",\"attributionSkill\":\"coder-box\",",
+            "\"attributionAgent\":\"Explore\",\"attributionSkill\":\"acme-skill\",",
             "\"attributionPlugin\":\"globex\",\"attributionMcpServer\":\"acme-mcp\",",
             "\"attributionMcpTool\":\"list_things\",\"isApiErrorMessage\":false,",
             "\"message\":{\"id\":\"m-\(id)\",\"model\":\"\(opus)\",\"stop_reason\":\(stopJSON),",
@@ -131,8 +131,8 @@ struct RawArchiveObservationTests {
     /// The line's values, written out by hand, in `newColumns` order.
     static let everyValue: [String] = [
         "435", "/Users/u/.claude", "cli", "subagent", "tool_use", "priority", "3", "1", "1",
-        "message", "tools_changed", "true", "a5316687bcab848fb", "false", opus,
-        "claude-fable-5-2", "xhigh", "high", "1h", "bg", "feat/acme", "Explore", "coder-box",
+        "message", "tools_changed", "true", "a0123456789abcdef", "false", opus,
+        "claude-fable-5-2", "xhigh", "high", "1h", "bg", "feat/acme", "Explore", "acme-skill",
         "globex", "acme-mcp", "list_things",
     ]
 
