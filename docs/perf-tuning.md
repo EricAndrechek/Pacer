@@ -417,6 +417,38 @@ rows, new grade inputs, and a day without a full pass read everything again.
   surface (6 MB for the busiest five-hour surface), as `EngineEvalOutcome` has
   no index on `periodKey`.
 
+## Retraining the arena models every six hours (2026-12-04)
+
+About 31% of the owner's Mac's Pacer CPU was five live-forecast rounds a day
+of 45–80 minutes each (762–2,185 CPU s, at the arena's fifth of a core), one
+after each account's history was rebuilt: at launch and every six hours. A
+rebuild was a new generation (`ArenaHistoryBuilder.Built.generation`), which
+drops the learned meter models' trained states (`KitMLStateCache`, in
+`generationMemo`; `ml-gbm-quantile` logged 450–966 s for one training) and the
+live lane's runner with its calibration backtests. The same bucket, on the
+same rows, was trained up to four times a day.
+
+The six-hourly read stays (it is how late rows are found) but now decides:
+the generation carries on when every reading and every closed spend bucket up
+to the last build's end is exactly what it holds (per-meter count and hash of
+the raw readings, `MeterLedger`; the buckets compared whole) and none of the
+other inputs moved (`ArenaRebuildInputs`: app build and model versions, model
+settings and `EngineParams`, price catalog and ledger and cost mode, plan,
+runnable models; and the device's time zone). Otherwise, and a day after the
+generation began (`generationCeiling`), a new one. Every reason is counted
+(`arena.history.retrained.<reason>`, `docs/telemetry-plan.md`).
+
+On a copy of the store, the busiest account (369 k turns in 120 days): a full
+build took 13.9 CPU s (43 s wall at background priority on a loaded Mac); the
+six-hourly read that decides took 14.3 CPU s (40 s), as it reads what a build
+reads, and kept the generation on the unchanged store
+(`ArenaReadsProbe`). What it
+saves is the round after it: on a kept generation the live lane makes the same
+projections as any other refit (seconds), not the 45–80 minute retrain. How
+often a read finds late data decides how often that is: on the owner's store,
+turns written more than ten minutes after a later one fell in 13 of 40 active
+six-hour spells over the last week, never more than an hour late.
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

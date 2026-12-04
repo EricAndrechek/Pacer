@@ -515,6 +515,12 @@ The forecast grader's 15-minute pass reads an account only when something can ha
 - `arena.grader.ran.<reason>`: the account was read to grade. `reason` is one of six fixed words: `first` (the process's first pass), `inputs` (the grade inputs or the runnable models changed), `ceiling` (a day since its last full pass, the backstop), `rewrite` (older limit rows were folded back or adopted), `due` (a cycle another had followed reached its reset), `new_cycle` (the rows written since show a reset not seen before).
 No ids, counts of rows or times. Read beside `forecast.error_pp` and its `model` attribute (the pick) per release to see that skipping changed nothing it should not.
 
+## Arena history generations (2026-12)
+Every six hours each account's arena history is read again in full (`ArenaHistoryCache`). It keeps its generation, and with it every learned model trained and calibration backtest made on it, only when the read matches it exactly and no other input moved; a day after a generation began it starts a new one whatever the read says. Tallies, drained by the daily check-in as Sentry metrics, one per six-hourly read:
+- `arena.history.reused`: the generation carried on.
+- `arena.history.retrained.<reason>`: a new generation, so the models train again. `reason` is one of nine fixed words (`ArenaRebuildReason`): `late_data` (a reading or turn before the last build's end added, changed or removed), `catalog` (the same turns priced differently, or the price catalog, price ledger or cost mode changed), `windows` (a meter appeared or went away), `timezone`, `version` (app build or a model's version), `params` (a model's settings or `EngineParams`), `plan` (the account's plan tier), `models` (the models whose weights are on this Mac), `ceiling` (a day old).
+
+What to compare before and after a release that changes this: `forecast.error_pp` (median miss of the pick, per window kind and plan), `forecast.gap_to_best_pp`, the pick itself (the `model` attribute of those: the winner per window), `forecast.ranked_models` and `forecast.cycles`, all sent once a day and tagged with the release; and `engine.refit_ms` for refit counts. Band coverage is not sent today.
 
 ## Decisions already made (Eric, 2026-10-21)
 

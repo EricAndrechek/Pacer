@@ -222,7 +222,8 @@ public actor ArenaRecordScorer {
         /// The longest an account goes without a full pass (every cycle in
         /// depth re-planned from the whole history, the archive included),
         /// however quiet it looks: the backstop for a change nothing here
-        /// watches. A day.
+        /// watches. A day, the same ceiling the live history's generations
+        /// have (`ArenaHistoryCache.generationCeiling`).
         public var fullPassInterval: TimeInterval = 24 * 3600
         public var grading = EngineSelfEval.rlGrading
         /// What the pass's forecast memo keeps (`ArenaForecastMemo`, in
@@ -1608,7 +1609,8 @@ public final class ArenaRuntime: Sendable {
         self.speedUp = speedUp
         self.ensureWeights = ensureWeights
         self.weights = weights
-        self.presence = ArenaWeightsPresence(roster: roster, weights: weights)
+        let presence = ArenaWeightsPresence(roster: roster, weights: weights)
+        self.presence = presence
         // One thread per BLAS call, process-wide (only the arena uses BLAS),
         // from before the first live forecast: Accelerate otherwise spreads
         // each matrix product over every core, so a quarter of a core by the
@@ -1627,7 +1629,9 @@ public final class ArenaRuntime: Sendable {
         // The history pays like the rest but never waits for the urgent lane:
         // the live forecaster is often what it is building for, and waits on it.
         let history = ArenaHistoryCache(container: container, pricing: config.pricing,
-                                        pace: { budget.checkpoint(urgent: true, cancelled: { cancel.isSet }) })
+                                        pace: { budget.checkpoint(urgent: true, cancelled: { cancel.isSet }) },
+                                        inputs: Self.rebuildInputs(container: container, roster: roster,
+                                                                   pricing: config.pricing, presence: presence))
         self.history = history
         let gate = ArenaLogGate()
         // Every check a model makes for cancellation is also where it pays
@@ -1656,6 +1660,34 @@ public final class ArenaRuntime: Sendable {
     }
 
     deinit { scratchSweep.cancel() }
+
+    /// An account's inputs to its history's generation besides its rows
+    /// (`ArenaRebuildInputs`). The build, the models' code and settings and
+    /// `EngineParams` are fixed for the process; the prices, cost mode, plan
+    /// and weights are read each time (every six hours an account).
+    static func rebuildInputs(container: ModelContainer, roster: ArenaRoster, pricing: PricingTable.Snapshot?,
+                              presence: ArenaWeightsPresence) -> @Sendable (String) -> ArenaRebuildInputs {
+        let info = Bundle.main.infoDictionary
+        let build = "\(info?["CFBundleShortVersionString"] as? String ?? "0")(\(info?["CFBundleVersion"] as? String ?? "0"))"
+        let specs = roster.registry.sorted { $0.name < $1.name }
+        let version = ArenaRebuildInputs.digest(build + "|" + specs.map { "\($0.name)@\($0.version)" }.joined(separator: ","))
+        let params = ArenaRebuildInputs.digest(EngineParams.current.versionTag + "|" + specs.map { spec in
+            spec.name + ":" + spec.config.values.keys.sorted().map { "\($0)=\(spec.config.values[$0]!)" }
+                .joined(separator: ";")
+        }.joined(separator: ","))
+        return { account in
+            let context = ModelContext(container)
+            var d = FetchDescriptor<Account>(predicate: #Predicate { $0.id == account })
+            d.fetchLimit = 1
+            let row = (try? context.fetch(d))?.first
+            return ArenaRebuildInputs(
+                version: version, params: params,
+                catalog: ArenaRebuildInputs.catalog(pricing ?? ArenaHistoryBuilder.pricing(container: container),
+                                                    mode: PacerPreferences.costMode()),
+                plan: "\(row?.subscriptionType ?? "")|\(row?.rateLimitTier ?? "")",
+                models: roster.selectable.filter { presence.present($0) }.map(\.name).sorted().joined(separator: ","))
+        }
+    }
 
     /// What every engine adopts.
     public var link: ArenaEngineLink {

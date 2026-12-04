@@ -3,8 +3,8 @@ import Testing
 import SwiftData
 @testable import PacerCore
 
-/// What the grader's reads and the account totals cost on a COPY of a real
-/// store, before and after they were bounded.
+/// What the grader's reads, the account totals and the history's six-hourly
+/// read cost on a COPY of a real store, before and after they were bounded.
 /// Off unless `PACER_READS_PROBE_STORE` names the copy (never the live file):
 ///
 ///     sqlite3 <live pacer.sqlite> ".backup /tmp/copy/pacer.sqlite"
@@ -69,5 +69,22 @@ struct ArenaReadsProbe {
         Self.timed("totals: full count") { _ = totals.refreshIfNeeded(container: container, force: true) }
         Self.timed("totals: rows since") { _ = totals.refreshIfNeeded(container: container, force: true) }
         #expect(totals.snapshot() == AccountTotalsStore.compute(container: container))
+
+        // The six-hourly read of the busiest account: a fresh build, and the
+        // read that decides whether its generation carries on.
+        let busiest = try accounts.max { a, b in
+            let ctx = ModelContext(container)
+            return try ctx.fetchCount(FetchDescriptor<TokenSample>(predicate: #Predicate { $0.accountId == a }))
+                < ctx.fetchCount(FetchDescriptor<TokenSample>(predicate: #Predicate { $0.accountId == b }))
+        }
+        guard let busiest else { return }
+        let built = Self.timed("history: full build …\(busiest.suffix(4))") {
+            ArenaHistoryBuilder.build(container: container, account: busiest, now: now)
+        }
+        let (reason, carried) = Self.timed("history: six-hourly read …\(busiest.suffix(4))") {
+            ArenaHistoryBuilder.rebuild(built, container: container, account: busiest, now: now.addingTimeInterval(60))
+        }
+        print("PROBE six-hourly read verdict: \(reason?.rawValue ?? "reused"), generation kept: \(carried.generation == built.generation)")
+        #expect(reason == nil)
     }
 }
