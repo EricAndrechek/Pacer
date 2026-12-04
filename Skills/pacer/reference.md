@@ -195,15 +195,21 @@ skipped. Only per-model caps are filtered: by the model you name, or in a
 session by `auto`. A caller with no session id and no `--model` might be using
 anything, so every window binds it.
 
-**A verdict belongs to the model it was gated for.** The state file records it,
-and `status --model opus` refuses a verdict gated for something else (exit 3,
-re-gate) rather than letting an Opus wave inherit a Fable pause. So gate once
-per model your fan-out uses, and give each group its own run name:
+**A verdict belongs to the model it was gated for.** So gate once per model
+your fan-out uses:
 
 ```
-PACE_RUN=opus-wave  pacer gate --model opus
-PACE_RUN=fable-wave pacer gate --model fable
+pacer gate --model opus
+pacer gate --model fable
 ```
+
+The state file keeps each model's latest verdict, each with its own expiry, so
+`status --model opus` answers from the Opus gate and `status --model fable`
+from the Fable one, and a stale one is re-gated by its own settings. A model
+nobody gated is refused (exit 3, re-gate) rather than letting an Opus wave
+inherit a Fable pause. A `status` or `wait` with no `--model` reads the latest
+verdict. (An older `pacer` kept one verdict per file, so each model needed its
+own `PACE_RUN`; that still works.)
 
 ## Parameters and policy
 

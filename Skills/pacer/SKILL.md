@@ -143,7 +143,9 @@ session with no `--model`, `pacer` gates as `--model auto`: what the session
 runs. With several models in flight `auto` binds only the account-wide windows
 and says so, so **an orchestrator passes `--model` explicitly and tells each
 subagent its own**. A verdict belongs to the model it was gated for: gate once
-per model your fan-out uses, each with its own `PACE_RUN`.
+per model your fan-out uses (`pacer gate --model sonnet`, then
+`pacer gate --model opus`). The state file keeps each model's verdict, so
+`status --model sonnet` answers from the Sonnet gate.
 
 ## 5. Pacing modes, and answering the user
 

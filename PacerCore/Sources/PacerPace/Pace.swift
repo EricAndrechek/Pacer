@@ -338,7 +338,9 @@ public enum Pace {
                              (--no-refresh: never ask Pacer). So is one
                              gated before the login switched. A GO runs out
                              early when a window it binds is projected to
-                             reach its limit: `go (until 22:41Z)`
+                             reach its limit: `go (until 22:41Z)`. With
+                             --model, the verdict gated for that model: a
+                             fan-out of several models gates once for each
       wait  [--cap N]        block until the tripping window resets; 0=resume
                              20=beyond --max-wait (checkpoint & stop) 2=no Pacer.
                              A login switch resumes only onto a login with
@@ -417,6 +419,13 @@ final class PaceRun {
     /// The state file is this session's default one (#265), which `gate`
     /// may prune old siblings of; not one a caller named.
     private var stateIsSessionDefault = false
+    /// The verdict a `status` or `wait` that named its model answers from
+    /// (#530), fixed before resolving `auto` or inheriting a gate's settings
+    /// moves `model`. Nil: the file's latest verdict.
+    private var verdictKey: String?
+    /// This run holds the lock beside the state file (a refreshing `status`),
+    /// so its write must not wait for it.
+    private var holdingStateLock = false
     private var account: String
     private var cap: PaceRules.Cap = .safe
     /// Points below each window's safe limit to stop at (#263).
@@ -1081,7 +1090,24 @@ final class PaceRun {
             tripLimit: tripped?.limit, goUntil: lastGoUntil,
             account: judgedAccounts.joined(separator: ","), accountFlag: account,
             login: io.loginMarker()?.accountId ?? "", followsLogin: followsLogin,
-            switchOutlook: status == "paused" ? outlook.rawValue : ""), now: now)
+            switchOutlook: status == "paused" ? outlook.rawValue : ""), now: now, lockHeld: holdingStateLock)
+    }
+
+    /// The key of the verdict this caller asked for by naming its model
+    /// (#530), and any account it named: what a gate run with the same flags
+    /// keeps its verdict under. Nil when it named no model, which reads the
+    /// latest verdict, as it always did.
+    private func requestedVerdictKey() -> String? {
+        guard given.contains("model"), !model.isEmpty else { return nil }
+        return PaceStateFile.slotKey(model: model, auto: modelAuto || model == "auto", accountFlag: account)
+    }
+
+    /// The verdict this caller answers from: its model's own, where the file
+    /// keeps one (#530), else the latest. Read afresh on every call, since a
+    /// refresh rewrites the file.
+    private func callerVerdict() -> PaceStateFile {
+        let file = PaceStateFile(path: statePath)
+        return verdictKey.flatMap { file.verdict(for: $0) } ?? file
     }
 
     /// Said when the gate's data had not caught up with a login switch.
@@ -1455,16 +1481,19 @@ final class PaceRun {
     }
 
     private func cmdStatus() throws {
-        let state = PaceStateFile(path: statePath)
+        // A caller that names its model reads that model's verdict (#530):
+        // a fan-out of two models is gated once for each.
+        verdictKey = requestedVerdictKey()
         // Lanes run for 15-60 minutes and a verdict goes stale in 15, so a
         // lane that only reads went blind partway through (#266). A stale,
         // expired or missing verdict is re-gated here, by one reader for all
         // of them. Not one for another model or margin: re-gating that with
         // its own settings would give this caller the same refusal, and with
         // this caller's, would take the verdict away from its owner.
-        if !noRefresh, let stale = staleness(state) {
-            if case .missing = stale { refresh(stale) } else if mismatch(state) == nil { refresh(stale) }
+        if !noRefresh, let stale = staleness(callerVerdict()) {
+            if case .missing = stale { refresh(stale) } else if mismatch(callerVerdict()) == nil { refresh(stale) }
         }
+        let state = callerVerdict()
         guard state.exists else {
             io.out("pace: no state file (\(statePath)) — run 'gate' first.\n")
             throw PaceExit(code: 3)
@@ -1555,16 +1584,18 @@ final class PaceRun {
                 return
             case .acquired:
                 // Another reader may have re-gated while this one waited.
-                if staleness(PaceStateFile(path: statePath)) == nil { return }
+                if staleness(callerVerdict()) == nil { return }
+                holdingStateLock = true
                 regate(stale)
-                if staleness(PaceStateFile(path: statePath)) == nil {
+                holdingStateLock = false
+                if staleness(callerVerdict()) == nil {
                     io.err("pace: \(stale.reason) — re-gated.\n")
                 }
                 return
             case .held:
                 if attempt == Self.refreshNaps { return }
                 io.nap(0.1)
-                if staleness(PaceStateFile(path: statePath)) == nil {
+                if staleness(callerVerdict()) == nil {
                     io.err("pace: \(stale.reason) — another reader re-gated it.\n")
                     return
                 }
@@ -1575,7 +1606,7 @@ final class PaceRun {
     /// A gate by the stale verdict's own settings (a missing one's are this
     /// call's), its line unprinted: `status` answers from the file it writes.
     private func regate(_ stale: Staleness) {
-        if case .missing = stale { defaultModel() } else { inherit(from: PaceStateFile(path: statePath), force: true) }
+        if case .missing = stale { defaultModel() } else { inherit(from: callerVerdict(), force: true) }
         prepare()
         let shown = io
         io.out = { _ in }
@@ -1589,7 +1620,7 @@ final class PaceRun {
     /// limit alone and "resume" at once, so an orchestrator looped gate →
     /// pause → wait → resume → gate. Flags and PACE_MODEL still win.
     private func inheritFromGate() {
-        let state = PaceStateFile(path: statePath)
+        let state = callerVerdict()
         guard state.exists else { return }
         let taken = inherit(from: state, force: false)
         // Resolved after, not inside: a refresh adopts `auto` before the
@@ -1664,7 +1695,7 @@ final class PaceRun {
     /// release because the safe limit moved in between; one told another
     /// cap, margin, horizon or window is asking its own question.
     private func seededAnchor() -> PaceRules.Anchor? {
-        let state = PaceStateFile(path: statePath)
+        let state = callerVerdict()
         guard state.exists, state.quoted("status") == "paused",
               let identity = state.quoted("tripIdentity"), !identity.isEmpty,
               let limit = state.bare("tripLimit").flatMap(Double.init),
@@ -1707,6 +1738,8 @@ final class PaceRun {
     }
 
     private func cmdWait() throws {
+        // A wait for one model of a mixed fan-out takes that model's gate (#530).
+        verdictKey = requestedVerdictKey()
         inheritFromGate()
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
