@@ -24,15 +24,6 @@ struct HistoryView: View {
     /// Read here so a scope change re-runs the child initialisers — a
     /// `@Query` predicate is captured once at init.
     @State private var scope = UsageScope.shared
-    /// The collection scope is the Projects tab's: one selection, so the two
-    /// pages are always looking through the same lens (#200). Read in `body`.
-    @State private var page = ProjectsPageState.shared
-    @Query(sort: [SortDescriptor(\ProjectCollection.sortOrder, order: .reverse)])
-    private var collections: [ProjectCollection]
-    @Environment(\.modelContext) private var modelContext
-    @State private var collectionsSheet: ProjectsView.CollectionsSheetRequest?
-    /// The scoped read. Shown only while its key matches what is selected.
-    @State private var collectionData: CollectionHistoryData?
 
     @AppStorage("pacer.history.range", store: PacerSettings.store)
     private var rangeRaw: String = TimeRange.all.rawValue
@@ -42,53 +33,13 @@ struct HistoryView: View {
         Binding(get: { range }, set: { rangeRaw = $0.rawValue })
     }
 
-    /// What one scoped read has to cover: the longest window any card shows
-    /// (the monthly chart's 13 months, the heatmap's 52 weeks), or all time
-    /// when the range is. A range inside it needs no new read.
-    private static let windowDays = 400
-
-    private static func windowSince(_ range: TimeRange) -> Date? {
-        guard let since = range.since else { return nil }
-        let floor = Calendar.current.date(byAdding: .day, value: -windowDays, to: PacerClock.now)
-        return floor.map { min($0, since) } ?? since
-    }
-
-    /// Every input the scoped read is built from; any change re-runs it
-    /// (`.task(id:)`), including a write (`SampleWriteSignal`) and an edit to
-    /// the collections (their members and rules decide the projects).
-    private struct LoadKey: Hashable {
-        var collectionId: String
-        var accountId: String?
-        var since: String?
-        var writes: UInt64
-        var collections: [String]
-    }
-
     var body: some View {
         // Read in this body and captured below, not read inside
         // `PageScaffold`'s stored content closure. See `ProjectsView.body`
-        // (#140).
+        // (#140). The collections, their selection and the writes the scoped
+        // read follows are read by `HistoryCards` instead, so a save that
+        // touches the collections table re-runs only that child, not the page.
         let range = self.range, scopeAccountId = scope.accountId
-        // A collection deleted while selected falls back to All.
-        let selected = page.collectionFilter
-        let filter = collections.contains { $0.id == selected } ? selected : ""
-        let windowSince = Self.windowSince(range)
-        let windowKey = windowSince.map(TokenSample.formatDate)
-        let writes = SampleWriteSignal.shared.dashboardGeneration
-        let loadKey = LoadKey(
-            collectionId: filter, accountId: scopeAccountId, since: windowKey, writes: writes,
-            collections: collections.map {
-                "\($0.id)|\($0.includePaths)|\($0.rules)|\($0.excludePaths)|\($0.childCollectionIDs)"
-            })
-        // Only a read built for exactly this selection is drawn; an earlier
-        // collection's or account's, landing late, is not.
-        let data = collectionData.flatMap {
-            $0.key == .init(collectionId: filter, accountId: scopeAccountId, since: windowKey) ? $0 : nil
-        }
-        let chips: [PacerCollectionFilterBar.Chip] = collections.map {
-            .init(id: $0.id, name: $0.name,
-                  hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex), cost: nil)
-        }
         PageScaffold(
             "History",
             subtitle: "Totals, activity, and your most expensive days.",
@@ -103,6 +54,95 @@ struct HistoryView: View {
                 .labelsHidden()
             }
         ) {
+            HistoryCards(range: range, scopeAccountId: scopeAccountId) { dayKey in
+                Log.write("Navigation", "open day \(dayKey)")
+                modalRoot = .day(date: dayKey)
+            }
+        }
+        .pacerModalNavigation(modalRoot, root: $modalRoot)
+    }
+}
+
+/// The page's cards and the collection lens over them (#200). Split from
+/// `HistoryView` so the `@Query` on collections and the scoped read's state
+/// belong to the view that draws from them.
+private struct HistoryCards: View {
+    let range: TimeRange
+    let scopeAccountId: String?
+    let openDay: (String) -> Void
+
+    /// The collection scope is the Projects tab's: one selection, so the two
+    /// pages are always looking through the same lens. Read in `body`.
+    @State private var page = ProjectsPageState.shared
+    @Query(sort: [SortDescriptor(\ProjectCollection.sortOrder, order: .reverse)])
+    private var collections: [ProjectCollection]
+    @Environment(\.modelContext) private var modelContext
+    @State private var collectionsSheet: ProjectsView.CollectionsSheetRequest?
+    /// The scoped read. Shown only while its key matches what is selected.
+    @State private var collectionData: CollectionHistoryData?
+
+    /// What one scoped read has to cover: the longest window any card shows
+    /// (the monthly chart's 13 months, the heatmap's 52 weeks), or all time
+    /// when the range is. A range inside it needs no new read.
+    private static let windowDays = 400
+
+    private static func windowSince(_ range: TimeRange) -> Date? {
+        guard let since = range.since else { return nil }
+        let floor = Calendar.current.date(byAdding: .day, value: -windowDays, to: PacerClock.now)
+        return floor.map { min($0, since) } ?? since
+    }
+
+    /// Every input the scoped read is built from; any change re-runs it
+    /// (`.task(id:)`), including a write (`SampleWriteSignal`), a project
+    /// re-attribution that wrote no samples (a merge) and an edit to the
+    /// collections (their members and rules decide the projects). With All
+    /// selected nothing is read, so the key is constant: the writes are not
+    /// even looked at, and a scan cycle does not re-run this body.
+    private struct LoadKey: Hashable {
+        var collectionId: String
+        var accountId: String?
+        var since: String?
+        var writes: UInt64
+        var attributions: UInt64
+        var collections: [String]
+    }
+
+    private func makeLoadKey(filter: String, windowKey: String?) -> LoadKey {
+        guard !filter.isEmpty else {
+            return LoadKey(
+                collectionId: "", accountId: scopeAccountId, since: windowKey,
+                writes: 0, attributions: 0, collections: [])
+        }
+        let signal = SampleWriteSignal.shared
+        return LoadKey(
+            collectionId: filter, accountId: scopeAccountId, since: windowKey,
+            writes: signal.dashboardGeneration,
+            attributions: signal.attributionDashboardGeneration,
+            collections: collections.map {
+                "\($0.id)|\($0.includePaths)|\($0.rules)|\($0.excludePaths)|\($0.childCollectionIDs)"
+            })
+    }
+
+    var body: some View {
+        // A collection deleted while selected falls back to All.
+        let selected = page.collectionFilter
+        let filter = collections.contains { $0.id == selected } ? selected : ""
+        let windowSince = Self.windowSince(range)
+        let windowKey = windowSince.map(TokenSample.formatDate)
+        let scopeAccountId = self.scopeAccountId
+        let loadKey = makeLoadKey(filter: filter, windowKey: windowKey)
+        // Only a read built for exactly this selection is drawn; an earlier
+        // collection's or account's, landing late, is not.
+        let data = collectionData.flatMap {
+            $0.key == .init(collectionId: filter, accountId: scopeAccountId, since: windowKey) ? $0 : nil
+        }
+        let chips: [PacerCollectionFilterBar.Chip] = collections.map {
+            .init(id: $0.id, name: $0.name,
+                  hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex), cost: nil)
+        }
+        let range = self.range
+        let openDay = self.openDay
+        Group {
             PacerCollectionFilterBar(
                 chips: chips, selection: filter,
                 onSelect: { page.collectionFilter = $0 },
@@ -112,20 +152,18 @@ struct HistoryView: View {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 LifetimeSummaryCard(range: range, collection: data)
-                HeatmapCard(scopeAccountId: scopeAccountId, collection: data) { dayKey in
-                    Log.write("Navigation", "open day \(dayKey)")
-                    modalRoot = .day(date: dayKey)
-                }
+                HeatmapCard(scopeAccountId: scopeAccountId, collection: data) { openDay($0) }
                 MonthlyChartCard(scopeAccountId: scopeAccountId, collection: data)
-                TopDaysCard(range: range, collection: data) { dayKey in
-                    Log.write("Navigation", "open day \(dayKey)")
-                    modalRoot = .day(date: dayKey)
-                }
+                TopDaysCard(range: range, collection: data) { openDay($0) }
             }
         }
-        .pacerModalNavigation(modalRoot, root: $modalRoot)
         .task(id: loadKey) {
-            guard !filter.isEmpty else { collectionData = nil; return }
+            guard !filter.isEmpty else {
+                // Already nil with All selected, and a write to a state that
+                // does not change still costs a body pass.
+                if collectionData != nil { collectionData = nil }
+                return
+            }
             let container = modelContext.container
             let accountId = scopeAccountId
             // Its own context, off the main actor: a lifetime of project-day

@@ -57,6 +57,16 @@ public final class SampleWriteSignal {
     /// `generation`, which never waits.
     public private(set) var dashboardGeneration: UInt64 = 0
 
+    /// Bumped on every cycle that re-attributed turns to other projects (an
+    /// alias edit or merge, `ScanCycleSummary.projectAttributionChanged`), as
+    /// the dashboard window sees it: gated like `dashboardGeneration`, and
+    /// moved once on wake if any held cycle re-attributed. A merge writes no
+    /// samples, so `dashboardGeneration` does not move, yet it changes which
+    /// projects a collection holds and what a collection-scoped read returns
+    /// (History keys its read on this as well). A post without a summary
+    /// counts.
+    public private(set) var attributionDashboardGeneration: UInt64 = 0
+
     /// Registered once and never removed: the blocks hold the signal weakly,
     /// so they outlive a released instance as no-ops.
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
@@ -73,8 +83,12 @@ public final class SampleWriteSignal {
             },
             center.addObserver(forName: .pacerViewScanCycleDidComplete, object: nil, queue: .main) {
                 [weak self] note in
-                guard Self.wroteSamples(note) else { return }
-                MainActor.assumeIsolated { self?.dashboardGeneration &+= 1 }
+                let wrote = Self.wroteSamples(note), moved = Self.reattributed(note)
+                guard wrote || moved else { return }
+                MainActor.assumeIsolated {
+                    if wrote { self?.dashboardGeneration &+= 1 }
+                    if moved { self?.attributionDashboardGeneration &+= 1 }
+                }
             },
         ]
     }
@@ -83,6 +97,10 @@ public final class SampleWriteSignal {
     /// a night of scans is one bump; a post with no summary counts.
     private nonisolated static func wroteSamples(_ note: Notification) -> Bool {
         (note.object as? ScanCycleSummary)?.samplesChanged ?? true
+    }
+
+    private nonisolated static func reattributed(_ note: Notification) -> Bool {
+        (note.object as? ScanCycleSummary)?.projectAttributionChanged ?? true
     }
 
     /// Record a write of samples.
