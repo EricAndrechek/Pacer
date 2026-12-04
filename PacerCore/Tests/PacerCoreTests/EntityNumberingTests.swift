@@ -3,6 +3,7 @@ import SQLite3
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// A new `@Model` must never renumber the shipped ones (#387).
 ///
@@ -42,7 +43,7 @@ struct EntityNumberingTests {
 
     /// `Z_NAME → Z_ENT` of a fresh on-disk store with this build's schema.
     func numbering() throws -> [String: Int] {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("entity-numbering-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

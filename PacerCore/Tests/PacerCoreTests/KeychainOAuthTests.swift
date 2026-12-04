@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// All tests inject a closure for `rawReader` rather than touching the
 /// real keychain — Swift Testing runs in parallel and `SecItemCopyMatching`
@@ -214,7 +215,7 @@ import Testing
     }
 
     @Test func readCredentialsFileDataReturnsFirstReadable() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-cred-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

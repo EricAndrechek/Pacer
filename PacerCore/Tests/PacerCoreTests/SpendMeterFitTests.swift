@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // MARK: - NNLS
 
@@ -560,7 +561,7 @@ struct SpendMeterFitWorkerTests {
 
     @Test("an on-disk store reads the limit tables through sqlite and gets the same fit")
     func rawReadMatchesSwiftData() async throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("spend-fit-\(UUID().uuidString).sqlite")
         defer {
             for suffix in ["", "-wal", "-shm"] {

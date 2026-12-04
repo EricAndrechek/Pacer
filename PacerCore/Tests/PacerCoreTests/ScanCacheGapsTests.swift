@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Gaps around `SessionRollupCache` (#144) and the per-rollup fast-path log
 /// columns (#146).
@@ -240,7 +241,7 @@ private func makeGapsContainer() throws -> ModelContainer {
 }
 
 private func makeGapsFixtureRoot(lines: [String]) throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-gaps-\(UUID().uuidString)")
     let projectsDir = root.appendingPathComponent("projects/-tmp-fixture")
     try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

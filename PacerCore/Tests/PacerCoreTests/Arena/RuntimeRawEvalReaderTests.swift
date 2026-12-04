@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// `RawEvalReader` against SwiftData: rows go in through SwiftData into a
 /// store on disk and both reads must return the same set (the column names
@@ -10,7 +11,7 @@ import Testing
 struct RuntimeRawEvalReaderTests {
 
     static func store() throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(UUID().uuidString).sqlite")
+        let url = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("\(UUID().uuidString).sqlite")
         let container = try ModelContainer(for: EngineEvalOutcome.self, ClaudeCodeMeta.self,
                                            configurations: ModelConfiguration(url: url))
         return (container, url)
@@ -96,7 +97,7 @@ struct RuntimeRawEvalReaderTests {
     /// The engine reads its record through it when the store is a file, and
     /// gets the same fit as through SwiftData.
     @Test func theEngineReadsItsRecordRaw() async throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(UUID().uuidString).sqlite")
+        let url = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("\(UUID().uuidString).sqlite")
         let onDisk = try PacerStore.makeModelContainer(at: url)
         let inMemory = try PacerStore.makeInMemoryContainer()
         for c in [onDisk, inMemory] { try Self.seed(ModelContext(c)) }

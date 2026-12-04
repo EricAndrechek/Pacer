@@ -1,6 +1,7 @@
 import Foundation
 import PacerCore
 import Testing
+import PacerTestSandbox
 @testable import PacerPace
 
 /// Gate-only and informed pacing (`PacingMode`), and what a pause says when
@@ -67,7 +68,7 @@ struct PacePacingModeTests {
     /// loop that switched wrote the account it had just switched to as a
     /// target. A target that is the heartbeat's own `active` is no switch to come.
     @Test func aHeartbeatNeverOffersTheActiveAccountAsATarget() throws {
-        let path = "/tmp/pace-rotation-\(UUID().uuidString).json"
+        let path = TestSandbox.path + "pace-rotation-\(UUID().uuidString).json"
         defer { try? FileManager.default.removeItem(atPath: path) }
         let now = Date()
         try "{\"v\": 1, \"updatedAt\": \"\(PaceFormat.utcStamp(now))\", \"active\": \"a1b2c3d4\", \"holding\": false, \"targets\": [\"e5f6a7b8\", \"a1b2c3d4\"]}\n"
@@ -81,7 +82,7 @@ struct PacePacingModeTests {
     // MARK: - Which mode
 
     @Test func theModeComesFromTheFlagThenTheEnvironmentThenTheSessionFileThenTheDefault() throws {
-        let home = "/tmp/pace-home-\(UUID().uuidString)"
+        let home = TestSandbox.path + "pace-home-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: home) }
         let file = try #require(PaceModeFile.path(home: home, sessionId: Self.session))
         let session = ["CLAUDE_CODE_SESSION_ID": Self.session]

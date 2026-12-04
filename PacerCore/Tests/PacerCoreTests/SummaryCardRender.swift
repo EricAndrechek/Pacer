@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 @testable import PacerCore
 @testable import PacerUI
+import PacerTestSandbox
 
 /// Renders `PacerSummaryCard` — History's first card and both detail
 /// modals' — to PNGs, light and dark, at History's width and a modal's, for
@@ -17,8 +18,8 @@ import Testing
 struct SummaryCardRender {
 
     private var outputDir: URL {
-        let path = ProcessInfo.processInfo.environment["PACER_RENDER_UI"] ?? NSTemporaryDirectory()
-        let dir: String = path == "1" ? NSTemporaryDirectory() : path
+        let path = ProcessInfo.processInfo.environment["PACER_RENDER_UI"] ?? TestSandbox.path
+        let dir: String = path == "1" ? TestSandbox.path : path
         return URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("summary", isDirectory: true)
     }
 

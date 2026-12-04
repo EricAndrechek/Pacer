@@ -3,6 +3,7 @@ import SwiftData
 import Synchronization
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// A turn the store holds on more than one row (#487).
 ///
@@ -76,7 +77,7 @@ struct StoreDuplicateRepairTests {
         cc1h: 6)
 
     static func fileStore() throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-dupes-\(UUID().uuidString).sqlite")
         return (try PacerStore.makeModelContainer(at: url), url)
     }
@@ -104,7 +105,7 @@ struct StoreDuplicateRepairTests {
 
     @Test("an unreadable store gives no answer, not zero")
     func unreadableStore() {
-        let missing = URL(fileURLWithPath: NSTemporaryDirectory())
+        let missing = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-no-store-\(UUID().uuidString).sqlite")
         #expect(StoreDuplicates.excess(storeURL: missing, beforeDate: Self.cutoff) == nil)
     }
@@ -188,7 +189,7 @@ struct StoreDuplicateRepairTests {
     }
 
     static func emptyRoot() throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-dupe-rerun-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("projects"), withIntermediateDirectories: true)

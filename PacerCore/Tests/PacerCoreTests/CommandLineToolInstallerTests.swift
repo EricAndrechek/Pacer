@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// #257: `pacer` on the PATH for a DMG install. Every path is a temporary
 /// stand-in, and the "privileged" scripts run as the test user against them,
@@ -13,7 +14,7 @@ struct CommandLineToolInstallerTests {
         init() throws {
             // A quote and a space in the path, so the scripts' quoting is
             // exercised, as "Application Support" always will be.
-            root = URL(fileURLWithPath: NSTemporaryDirectory())
+            root = URL(fileURLWithPath: TestSandbox.path)
                 .appendingPathComponent("cli path's \(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }

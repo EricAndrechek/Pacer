@@ -1,4 +1,5 @@
 @preconcurrency import CoreData
+import PacerTestSandbox
 import Foundation
 import SQLite3
 import SwiftData
@@ -79,7 +80,7 @@ struct UpgradeMatrixProbe {
         try #require(!fm.fileExists(atPath: storeURL.path), "produce writes a NEW store: \(storeURL.path)")
         let claudeDir = try #require(env["PACER_UPGRADE_MATRIX_CLAUDE_DIR"])
         try #require(fm.fileExists(atPath: claudeDir + "/projects"), "no projects/ under \(claudeDir)")
-        let scratch = fm.temporaryDirectory.appendingPathComponent("pacer-matrix-\(UUID().uuidString)")
+        let scratch = TestSandbox.root.appendingPathComponent("pacer-matrix-\(UUID().uuidString)")
         try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: scratch) }
 

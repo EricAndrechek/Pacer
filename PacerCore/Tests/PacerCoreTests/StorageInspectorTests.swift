@@ -1,13 +1,14 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("StorageInspector")
 struct StorageInspectorTests {
 
     /// Make a unique temp directory; caller removes it.
     private func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestSandbox.root
             .appendingPathComponent("pacer-storage-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -50,7 +51,7 @@ struct StorageInspectorTests {
     }
 
     @Test func missingDirectoryIsZero() {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestSandbox.root
             .appendingPathComponent("pacer-does-not-exist-\(UUID().uuidString)")
         let result = StorageInspector.directoryAllocatedSize(missing)
         #expect(result.bytes == 0)
@@ -58,7 +59,7 @@ struct StorageInspectorTests {
     }
 
     @Test func missingFileIsZero() {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestSandbox.root
             .appendingPathComponent("nope-\(UUID().uuidString).sqlite")
         #expect(StorageInspector.fileAllocatedSize(missing) == 0)
     }
