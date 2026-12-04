@@ -24,6 +24,11 @@ private struct SessionSpan {
 struct HeatmapCard: View {
     let weekCount: Int
     let onDayTap: (String) -> Void
+    /// A collection's days and sessions, when History is scoped to one (#200);
+    /// nil reads the account rollups. Handed down by value, with the scan-style
+    /// trigger below, so a new read redraws this card.
+    private let collection: CollectionHistoryData?
+    private let cutoffDate: Date
 
     /// Daily rollups scoped to the heatmap's visible window — predicate
     /// matches the sessions query below. The grid only ever renders
@@ -39,12 +44,18 @@ struct HeatmapCard: View {
     /// Every account, or one. Both pairs of queries are live, so switching is
     /// a re-read rather than a recompute.
     private var aggregates: [DailyRow] {
-        scope.isAll
+        if let collection { return collection.rows }
+        return scope.isAll
             ? globalAggregates.map(\.dailyRow)
             : scopedAggregates.map(\.dailyRow)
     }
     private var sessions: [SessionSpan] {
-        scope.isAll
+        if let collection {
+            return collection.sessions.filter { $0.lastSeenAt >= cutoffDate }.map {
+                SessionSpan(sessionId: $0.sessionId, firstSeenAt: $0.firstSeenAt, lastSeenAt: $0.lastSeenAt)
+            }
+        }
+        return scope.isAll
             ? globalSessions.map {
                 SessionSpan(sessionId: $0.sessionId,
                             firstSeenAt: $0.firstSeenAt, lastSeenAt: $0.lastSeenAt)
@@ -89,10 +100,12 @@ struct HeatmapCard: View {
     init(
         weekCount: Int = 52,
         scopeAccountId: String? = nil,
+        collection: CollectionHistoryData? = nil,
         onDayTap: @escaping (String) -> Void
     ) {
         self.weekCount = weekCount
         self.onDayTap = onDayTap
+        self.collection = collection
         // Bound both queries to the visible heatmap window. The default
         // 52-week grid extends back 52*7 days from today; both
         // `DailyAggregate.date` (string YYYY-MM-DD with a #Index) and
@@ -102,14 +115,20 @@ struct HeatmapCard: View {
         let cal = Calendar(identifier: .iso8601)
         let cutoffDate = cal.date(byAdding: .day, value: -(weekCount * 7 + 7), to: Date())
             ?? Date(timeIntervalSince1970: 0)
-        let cutoffString = TokenSample.formatDate(cutoffDate)
+        self.cutoffDate = cutoffDate
+        // Scoped to a collection, the account tables are unread: match nothing
+        // rather than keep them live on every save.
+        let unscoped = collection == nil
+        // No date sorts after this, so `date >= cutoff` selects no row.
+        let cutoffString = unscoped ? TokenSample.formatDate(cutoffDate) : "9999-12-31"
+        let sessionCutoff = unscoped ? cutoffDate : .distantFuture
         _globalAggregates = Query(
             filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
             sort: \.date,
             order: .reverse
         )
         _globalSessions = Query(
-            filter: #Predicate<SessionInfo> { $0.lastSeenAt >= cutoffDate }
+            filter: #Predicate<SessionInfo> { $0.lastSeenAt >= sessionCutoff }
         )
         let acct = scopeAccountId ?? UsageScope.noAccountSentinel
         _scopedAggregates = Query(
@@ -121,7 +140,7 @@ struct HeatmapCard: View {
         )
         _scopedSessions = Query(
             filter: #Predicate<AccountSessionInfo> {
-                $0.lastSeenAt >= cutoffDate && $0.accountId == acct
+                $0.lastSeenAt >= sessionCutoff && $0.accountId == acct
             }
         )
     }
@@ -414,6 +433,9 @@ struct HeatmapCard: View {
         // which on an idle machine may be never. `MonthlyChartCard` below it
         // has the same trigger for the same reason.
         .onChange(of: scope.accountId) { _, _ in refreshCache() }
+        // A collection's own read is an input too: it lands after the card is
+        // built, and carries no scan tick of its own.
+        .onChange(of: collection?.serial) { _, _ in refreshCache() }
     }
 
     /// Vertical offset between the cell's top and the tooltip's
