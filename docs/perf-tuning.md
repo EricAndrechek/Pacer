@@ -373,6 +373,82 @@ CPU to 2-15 an hour and 0.1-0.3 s. What was left, by the ` · ran:` tags:
   main-thread samples against 4-6% for the dropdown), so most of that wake
   stall was the label's own update, which stays.
 
+## Periodic whole-range reads (2026-12-04)
+
+The owner's Mac read 585 GB in 13.6 h, about 8 GB an hour of it SQLite. Two
+periodic reads re-read the same rows when nothing had changed. Measured on a
+copy of that store (1.34 M turns, 87 k + 150 k live limit rows, 770 k archived),
+as SQLite page-cache misses on a fresh connection, which is what the app's raw
+readers open, times 4 KiB:
+
+| Read | Before | After |
+| --- | --- | --- |
+| Grader pass, four accounts (every 15 min) | 674 MB: 650 MB of it the whole archive of each account, read to keep none of it (`ArenaHistoryBuilder.readLimits` fetched it with no date bound, then filtered 32 days in memory) | nothing for an account with no limit rows written and no cycle due; 0.5 MB when every account had rows written (the rows since, through the `(accountId, sampledAt)` index); 30.5 MB if all four have a new cycle to grade (live tables only); the archive once a day per account (full pass) |
+| Account totals (every 10 min of activity) | 69 MB (the whole `accountId` index; 0.1–0.2 GB in the app) | 0.13 MB for ten minutes of new turns (a row-number range); a full count at launch, after a restamp or duplicate repair, and once a day |
+
+The same reads timed through the app's code on the copy (`ArenaReadsProbe`,
+`PACER_READS_PROBE_STORE`): the grader's limit reads for the four accounts took
+8.4 CPU s and 212 s wall at background priority before, 1.6 CPU s and 35 s
+after, returning the same 218,087 rows; the account totals' full count 0.53 CPU
+s and 4.4 s wall, a refresh with the rows since under 10 ms.
+
+**Why the archive read was safe to drop.** Rows reach the archive only by
+`evictStaleLiveRows`, which moves rows older than `OAuthPoller.liveWindowDays`
+(35). A 32-day read therefore finds nothing there, which is why the engine's
+refit never read it; `RuntimeQuietPassTests.theLiveTablesOutlastTheIncrementalRead`
+pins the margin.
+
+**Why a quiet pass can skip.** A cycle becomes gradable only when another
+begins after it (a reset the series had not shown) and its own reset passes.
+The pass keeps, per account, every reset it read, the newest reading, and the
+soonest reset of a followed cycle; the poller counts its writes per account
+(`RateLimitWriteCounter`). No write and no reset due: nothing read. Writes: the
+rows since are read and only a new reset reads more. A fold or adoption of older
+rows, new grade inputs, and a day without a full pass read everything again.
+
+**Still periodic, not changed here** (listed for the next pass):
+- the archive reconcile every 30 min, about 0.5 GB (#527);
+- the engine's refit, every 5 min per account with new readings: 32 days of
+  live limits again (about 11 MB for the busiest account) and its record;
+- the history's full read every 6 h per account (120 days of turns and limits,
+  the archive included; about 480 MB for the busiest account): it is how
+  rows that arrive late are found;
+- the grader record read per new cycle: a window's whole record for the
+  surface (6 MB for the busiest five-hour surface), as `EngineEvalOutcome` has
+  no index on `periodKey`.
+
+## Retraining the arena models every six hours (2026-12-04)
+
+About 31% of the owner's Mac's Pacer CPU was five live-forecast rounds a day
+of 45–80 minutes each (762–2,185 CPU s, at the arena's fifth of a core), one
+after each account's history was rebuilt: at launch and every six hours. A
+rebuild was a new generation (`ArenaHistoryBuilder.Built.generation`), which
+drops the learned meter models' trained states (`KitMLStateCache`, in
+`generationMemo`; `ml-gbm-quantile` logged 450–966 s for one training) and the
+live lane's runner with its calibration backtests. The same bucket, on the
+same rows, was trained up to four times a day.
+
+The six-hourly read stays (it is how late rows are found) but now decides:
+the generation carries on when every reading and every closed spend bucket up
+to the last build's end is exactly what it holds (per-meter count and hash of
+the raw readings, `MeterLedger`; the buckets compared whole) and none of the
+other inputs moved (`ArenaRebuildInputs`: app build and model versions, model
+settings and `EngineParams`, price catalog and ledger and cost mode, plan,
+runnable models; and the device's time zone). Otherwise, and a day after the
+generation began (`generationCeiling`), a new one. Every reason is counted
+(`arena.history.retrained.<reason>`, `docs/telemetry-plan.md`).
+
+On a copy of the store, the busiest account (369 k turns in 120 days): a full
+build took 13.9 CPU s (43 s wall at background priority on a loaded Mac); the
+six-hourly read that decides took 14.3 CPU s (40 s), as it reads what a build
+reads, and kept the generation on the unchanged store
+(`ArenaReadsProbe`). What it
+saves is the round after it: on a kept generation the live lane makes the same
+projections as any other refit (seconds), not the 45–80 minute retrain. How
+often a read finds late data decides how often that is: on the owner's store,
+turns written more than ten minutes after a later one fell in 13 of 40 active
+six-hour spells over the last week, never more than an hour late.
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

@@ -119,7 +119,16 @@ public enum ArenaHistoryBuilder {
 
     /// One account's limit rows at or after `since`: the live tables and the
     /// archive, merged as the engine's record pass merges them (live wins).
-    public static func readLimits(container: ModelContainer, account: String, since: Date) -> LimitRows {
+    ///
+    /// `archive: false` reads the live tables only, which is what the engine's
+    /// refit reads too: they hold every row of the last
+    /// `OAuthPoller.liveWindowDays` (35), since only rows older than that are
+    /// ever moved to the archive, so a read of fewer days finds nothing there.
+    /// The archive has no index on `sampledAt`, and reading it to throw every
+    /// row away was 97% of what the grader read every 15 minutes (650 of
+    /// 674 MB on the owner's store, 2026-12-04).
+    public static func readLimits(container: ModelContainer, account: String, since: Date,
+                                  archive: Bool = true) -> LimitRows {
         // Made only for the SwiftData fallbacks: the raw reads need none.
         lazy var context = ModelContext(container)
         let url = storeURL(container)
@@ -154,6 +163,7 @@ public enum ArenaHistoryBuilder {
                       isActive: r.isActive)
             }
         }
+        guard archive else { return LimitRows(rate: liveRate, scoped: stamped) }
         let archived = readArchive(context: { context }, url: url, account: account)
         let rate = UsageIntelligenceEngine.merged(liveRate, archived.rate.filter { $0.at >= since },
                                                   key: { "\($0.window)|\($0.at.timeIntervalSince1970)" }, at: \.at)
@@ -239,6 +249,13 @@ public enum ArenaHistoryBuilder {
     static func readSpend(container: ModelContainer, account: String, after: Date, through: Date,
                           pricing: PricingTable.Snapshot, mode: CostMode,
                           pace: () -> Void = {}) -> [ArenaSpendRow] {
+        spendRows(readTurns(container: container, account: account, after: after, through: through,
+                            pricing: pricing, mode: mode, pace: pace))
+    }
+
+    /// The priced turns `readSpend` buckets.
+    static func readTurns(container: ModelContainer, account: String, after: Date, through: Date,
+                          pricing: PricingTable.Snapshot, mode: CostMode, pace: () -> Void = {}) -> [Turn] {
         if let url = storeURL(container) {
             var turns: [Turn] = []
             var families: [String: String] = [:]
@@ -249,9 +266,9 @@ public enum ArenaHistoryBuilder {
                 turns.append(Turn(at: ArenaTime.millis(s.sampledAt), family: fam,
                                   costUSD: cost(s, pricing: pricing, mode: mode), tokens: tokens(s.breakdown)))
             }
-            if ok { return spendRows(turns) }
+            if ok { return turns }
         }
-        return readSpendThroughSwiftData(container: container, account: account, after: after, through: through,
+        return readTurnsThroughSwiftData(container: container, account: account, after: after, through: through,
                                          pricing: pricing, mode: mode, pace: pace)
     }
 
@@ -260,6 +277,13 @@ public enum ArenaHistoryBuilder {
     static func readSpendThroughSwiftData(container: ModelContainer, account: String, after: Date, through: Date,
                                           pricing: PricingTable.Snapshot, mode: CostMode,
                                           pace: () -> Void = {}) -> [ArenaSpendRow] {
+        spendRows(readTurnsThroughSwiftData(container: container, account: account, after: after, through: through,
+                                            pricing: pricing, mode: mode, pace: pace))
+    }
+
+    static func readTurnsThroughSwiftData(container: ModelContainer, account: String, after: Date, through: Date,
+                                          pricing: PricingTable.Snapshot, mode: CostMode,
+                                          pace: () -> Void = {}) -> [Turn] {
         // A day at a time, each through a context of its own and dropped:
         // memory is one day's turns, never the walk's (#337). Not `ModelWalk`:
         // its offset pages assume nothing writes the table mid-walk, and this
@@ -284,7 +308,7 @@ public enum ArenaHistoryBuilder {
             pace()
             from = to
         }
-        return spendRows(turns)
+        return turns
     }
 
     static func tokens(_ b: TokenBreakdown) -> Int {
@@ -325,6 +349,9 @@ public enum ArenaHistoryBuilder {
         /// the history's start, so a child forecast made at a past cut is
         /// still the one it would make now.
         public let generation: UUID
+        /// What it has taken in of each meter's raw readings (`MeterLedger`):
+        /// how a later rebuild tells whether any reading before it changed.
+        var ledger = MeterLedger()
         /// The store's own rows: a build used to keep its thinned rows as
         /// well as the store's sorted copy of them, two copies of every
         /// account's 120 days for as long as the history was cached.
@@ -348,13 +375,23 @@ public enum ArenaHistoryBuilder {
                              depthDays: Int = depthDays, mode: CostMode? = nil,
                              pricing: PricingTable.Snapshot? = nil, pace: () -> Void = {}) -> Built {
         let since = now.addingTimeInterval(-Double(depthDays) * 86400)
-        let sinceMs = ArenaTime.millis(since)
-        let meters = meters(account: account, rows: limits).mapValues { $0.filter { $0.tEvent >= sinceMs } }
-        let spend = readSpend(container: container, account: account, after: since, through: now,
+        let turns = readTurns(container: container, account: account, after: since, through: now,
                               pricing: pricing ?? Self.pricing(container: container),
                               mode: mode ?? PacerPreferences.costMode(), pace: pace)
-        let store = makeStore(account: account, meters: meters, spend: spend, now: now, since: since)
-        return Built(store: store, builtThrough: now, generation: UUID())
+        return make(account: account, now: now, since: since, limits: limits, turns: turns)
+    }
+
+    /// A build from rows already read: limits at or after `since`, turns after it.
+    static func make(account: String, now: Date, since: Date, limits: LimitRows, turns: [Turn]) -> Built {
+        let sinceMs = ArenaTime.millis(since)
+        let raw = rawMeters(account: account, rows: limits)
+        // Thinned, then cut at the start, as it always was; the ledger takes
+        // every raw reading from the start.
+        let meters = raw.mapValues { thin(dedupedInOrder($0)).filter { $0.tEvent >= sinceMs } }
+        var ledger = MeterLedger()
+        for (id, rows) in raw { ledger.add(id, dedupedInOrder(rows).filter { $0.tEvent >= sinceMs }) }
+        let store = makeStore(account: account, meters: meters, spend: spendRows(turns), now: now, since: since)
+        return Built(store: store, builtThrough: now, generation: UUID(), ledger: ledger)
     }
 
     static func makeStore(account: String, meters: [ArenaMeterID: [ArenaReading]], spend: [ArenaSpendRow],
@@ -372,22 +409,42 @@ public enum ArenaHistoryBuilder {
                               depthDays: Int = depthDays, mode: CostMode? = nil,
                               pricing: PricingTable.Snapshot? = nil, pace: () -> Void = {}) -> Built {
         guard now > built.builtThrough else { return built }
-        // The start stays where the full build put it, so memo keys (which
-        // name it) and backtest lattices hold until the next full build; the
-        // depth grows by at most the six hours between full builds.
-        let sinceMs = built.store.dataStart
-        let since = ArenaTime.date(sinceMs)
         // Live rows from a little before the last build, so a row written in
         // the same second as the build is not missed; duplicates drop below.
         let fresh = readLiveLimits(container: container, account: account,
                                    since: built.builtThrough.addingTimeInterval(-120))
+        let reread = readSpend(container: container, account: account,
+                               after: ArenaTime.date(openBucket(built) - 1), through: now,
+                               pricing: pricing ?? Self.pricing(container: container),
+                               mode: mode ?? PacerPreferences.costMode(), pace: pace)
+        return extended(built, account: account, now: now, fresh: fresh, reread: reread)
+    }
+
+    /// The spend bucket `built`'s last read left open: it and everything
+    /// after it are read again by the next extension.
+    static func openBucket(_ built: Built) -> Millis {
+        floorDiv(ArenaTime.millis(built.builtThrough), spendBucketMillis) * spendBucketMillis
+    }
+
+    /// `extend` from rows already read: limit rows (only those after each
+    /// meter's newest are taken) and the spend from `openBucket(built)` on.
+    static func extended(_ built: Built, account: String, now: Date, fresh: LimitRows,
+                         reread: [ArenaSpendRow]) -> Built {
+        guard now > built.builtThrough else { return built }
+        // The start stays where the full build put it, so memo keys (which
+        // name it) and backtest lattices hold until the next full build; the
+        // depth grows by at most a day (`ArenaHistoryCache.generationCeiling`).
+        let sinceMs = built.store.dataStart
+        let since = ArenaTime.date(sinceMs)
         let freshMeters = rawMeters(account: account, rows: fresh)
         var meters = built.meters
+        var ledger = built.ledger
         for (id, rows) in freshMeters {
             let old = meters[id] ?? []
             let lastT = old.last?.tEvent ?? .min
-            let newer = dedupedInOrder(rows).filter { $0.tEvent > lastT }
+            let newer = dedupedInOrder(rows).filter { $0.tEvent > lastT && $0.tEvent >= sinceMs }
             guard !newer.isEmpty else { continue }
+            ledger.add(id, newer)
             var out = old
             if let prev = old.last {
                 thinTail(newer[...], previous: prev, into: &out)
@@ -398,17 +455,13 @@ public enum ArenaHistoryBuilder {
         }
         meters = meters.mapValues { rows in rows.filter { $0.tEvent >= sinceMs } }
 
-        let openBucket = floorDiv(ArenaTime.millis(built.builtThrough), spendBucketMillis) * spendBucketMillis
-        let kept = built.spend.filter { $0.tEvent < openBucket && $0.tEvent >= sinceMs }
-        let reread = readSpend(container: container, account: account,
-                               after: ArenaTime.date(openBucket - 1), through: now,
-                               pricing: pricing ?? Self.pricing(container: container),
-                               mode: mode ?? PacerPreferences.costMode(), pace: pace)
-        let spend = kept + reread
+        let open = openBucket(built)
+        let kept = built.spend.filter { $0.tEvent < open && $0.tEvent >= sinceMs }
+        let spend = kept + reread.filter { $0.tEvent >= open }
         // The generation's memo goes on with it (`ArenaHistoryStore.generationMemo`).
         return Built(store: makeStore(account: account, meters: meters, spend: spend, now: now, since: since,
                                       generationMemo: built.store.generationMemo),
-                     builtThrough: now, generation: built.generation)
+                     builtThrough: now, generation: built.generation, ledger: ledger)
     }
 
     /// The live tables only (new rows never land in the archive).
@@ -454,20 +507,240 @@ public enum ArenaHistoryBuilder {
     }
 }
 
+// MARK: - Rebuilds
+
+/// Each meter's raw readings a build took in: their count, an order-free sum
+/// of their hashes, and the newest. A later read of the same span compares
+/// its own to tell whether any reading at or before that changed since
+/// (`ArenaHistoryBuilder.rebuild`).
+public struct MeterLedger: Sendable, Equatable {
+    struct Entry: Sendable, Equatable {
+        var count = 0
+        var sum: UInt64 = 0
+        var through: Millis = .min
+    }
+    var meters: [ArenaMeterID: Entry] = [:]
+
+    mutating func add(_ id: ArenaMeterID, _ rows: [ArenaReading]) {
+        guard !rows.isEmpty else { return }
+        var e = meters[id] ?? Entry()
+        for r in rows {
+            e.count += 1
+            e.sum &+= Self.hash(r)
+            e.through = max(e.through, r.tEvent)
+        }
+        meters[id] = e
+    }
+
+    /// FNV-1a over every field of a reading.
+    static func hash(_ r: ArenaReading) -> UInt64 {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        func mix(_ v: UInt64) {
+            var x = v
+            for _ in 0..<8 { h ^= x & 0xff; h = h &* 0x0000_0100_0000_01b3; x >>= 8 }
+        }
+        mix(UInt64(bitPattern: r.tEvent))
+        mix(UInt64(bitPattern: r.tKnown))
+        mix(r.utilPct.map { $0.bitPattern } ?? 0x7ff8_0000_dead_0001)
+        mix(r.resetsAt.map { UInt64(bitPattern: $0) } ?? 0x7ff8_0000_dead_0002)
+        mix(r.active ? 1 : 0)
+        return h
+    }
+}
+
+/// Why a history read again from the store cannot carry on the generation it
+/// replaces (`ArenaHistoryCache`): what the arena models' memoized work (the
+/// learned meter models' trained states, the calibration layer's backtests)
+/// was made from changed. The class is what `arena.history.retrained.<reason>`
+/// counts.
+public enum ArenaRebuildReason: String, Sendable, CaseIterable {
+    /// A reading or a turn before the last build's end was added, changed or
+    /// removed (a transcript scanned late, a streamed turn finished, turns
+    /// restamped onto another account, duplicates removed).
+    case lateData = "late_data"
+    /// The same turns cost something else: the price catalog, the curated
+    /// price history or the cost mode moved.
+    case catalog
+    /// A meter appeared or went away before the last build's end: a new
+    /// window kind or per-model cap, or one Anthropic stopped reporting.
+    case windows
+    /// The device's UTC offset moved (the models read local time).
+    case timezone
+    /// The app build or the arena's code (a model's version) differs.
+    case version
+    /// A model's settings (calibration and conformal ones included) or the
+    /// engine's tuned parameters (`EngineParams`) differ.
+    case params
+    /// The account's plan tier moved.
+    case plan
+    /// The models that can run (their weights on this Mac) changed.
+    case models
+    /// The generation is a day old (`ArenaHistoryCache.generationCeiling`).
+    case ceiling
+}
+
+/// Everything besides the store's rows that the arena models' memoized work
+/// depends on, or that the owner asked to start a generation over on
+/// (2026-12-04). Within one process most cannot move (the build, the models'
+/// code and settings, `EngineParams`); they are here so a change is a new
+/// generation however it comes about.
+public struct ArenaRebuildInputs: Sendable, Equatable {
+    /// The app build and every registered model's name and version.
+    public var version: String
+    /// Every model's settings and `EngineParams.current.versionTag`.
+    public var params: String
+    /// The price catalog, the price ledger (curated history included) and
+    /// the cost mode the history's spend is priced with.
+    public var catalog: String
+    /// The account's plan: subscription type and rate-limit tier.
+    public var plan: String
+    /// The models whose weights are on this Mac.
+    public var models: String
+
+    public init(version: String = "", params: String = "", catalog: String = "", plan: String = "",
+                models: String = "") {
+        self.version = version; self.params = params; self.catalog = catalog; self.plan = plan
+        self.models = models
+    }
+
+    /// The first input that differs from `old`, in the order the reasons are
+    /// listed.
+    func change(from old: ArenaRebuildInputs) -> ArenaRebuildReason? {
+        if version != old.version { return .version }
+        if params != old.params { return .params }
+        if models != old.models { return .models }
+        if plan != old.plan { return .plan }
+        if catalog != old.catalog { return .catalog }
+        return nil
+    }
+
+    /// FNV-1a of a string, for the fingerprints above.
+    static func digest(_ text: String) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in text.utf8 { h ^= UInt64(b); h = h &* 0x0000_0100_0000_01b3 }
+        return String(h, radix: 16)
+    }
+
+    /// The pricing fingerprint: every catalog entry, every ledger record and
+    /// the cost mode.
+    static func catalog(_ pricing: PricingTable.Snapshot, mode: CostMode) -> String {
+        let models = pricing.pricingByModel.keys.sorted().map { "\($0)=\(String(describing: pricing.pricingByModel[$0]!))" }
+        return digest(models.joined(separator: ";") + "|" + String(describing: pricing.ledger.records) + "|"
+                      + "\(mode)")
+    }
+}
+
+extension ArenaHistoryBuilder {
+    /// `old`'s account read again over `old`'s whole span (its start to
+    /// `now`), and why that read cannot carry on `old`'s generation, if it
+    /// cannot. Nil: every reading and every closed spend bucket up to `old`'s
+    /// end is exactly what `old` holds, and its device offset is the same, so
+    /// whatever was made from `old` is what a fresh build would make
+    /// (`ArenaHistoryCache`). Then `carried` is `old` moved on to `now` from
+    /// this read; otherwise `fresh` is a new build over the usual depth, from
+    /// the same rows.
+    static func rebuild(_ old: Built, container: ModelContainer, account: String, now: Date,
+                        depthDays: Int = depthDays, mode: CostMode? = nil, pricing: PricingTable.Snapshot? = nil,
+                        pace: () -> Void = {}) -> (reason: ArenaRebuildReason?, built: Built) {
+        let start = ArenaTime.date(old.store.dataStart)
+        let limits = readLimits(container: container, account: account, since: start)
+        let turns = readTurns(container: container, account: account, after: start, through: now,
+                              pricing: pricing ?? Self.pricing(container: container),
+                              mode: mode ?? PacerPreferences.costMode(), pace: pace)
+        if let reason = difference(old, limits: limits, turns: turns, account: account, now: now) {
+            let since = now.addingTimeInterval(-Double(depthDays) * 86400)
+            let sinceMs = ArenaTime.millis(since)
+            // The rows read, cut to the usual depth: one read for both.
+            let recent = LimitRows(rate: limits.rate.filter { $0.at >= since },
+                                   scoped: limits.scoped.filter { $0.at >= since })
+            return (reason, make(account: account, now: now, since: since, limits: recent,
+                                 turns: turns.filter { $0.at > sinceMs }))
+        }
+        let open = openBucket(old)
+        return (nil, extended(old, account: account, now: now, fresh: limits,
+                              reread: spendRows(turns.filter { $0.at >= open })))
+    }
+
+    /// What differs between `old` and the rows read again over its span.
+    static func difference(_ old: Built, limits: LimitRows, turns: [Turn], account: String,
+                           now: Date) -> ArenaRebuildReason? {
+        if old.store.tzOffsetMin != TimeZone.current.secondsFromGMT(for: now) / 60 { return .timezone }
+        // Readings: each meter's, up to the newest `old` took of it or the
+        // last read's end (less the two minutes an extension reads again),
+        // whichever is later. A reading that arrived after the read that
+        // would have covered it is in that span, and `old` does not have it.
+        let startMs = old.store.dataStart
+        let end = ArenaTime.millis(old.builtThrough) - 120_000
+        let raw = rawMeters(account: account, rows: limits)
+        var seen = MeterLedger()
+        for (id, rows) in raw {
+            let horizon = max(old.ledger.meters[id]?.through ?? .min, end)
+            seen.add(id, dedupedInOrder(rows).filter { $0.tEvent >= startMs && $0.tEvent <= horizon })
+        }
+        let before = Set(old.ledger.meters.filter { $0.value.count > 0 }.keys)
+        let after = Set(seen.meters.filter { $0.value.count > 0 }.keys)
+        if before != after { return .windows }
+        for id in before {
+            let a = old.ledger.meters[id]!, b = seen.meters[id]!
+            if a.count != b.count || a.sum != b.sum { return .lateData }
+        }
+        // Spend: every bucket `old` closed. The open one and everything after
+        // it are read again by any extension.
+        let open = openBucket(old)
+        let had = old.spend.filter { $0.tEvent < open }
+        let has = spendRows(turns.filter { $0.at < open })
+        if had != has {
+            let sameTurns = had.count == has.count && zip(had, has).allSatisfy {
+                $0.tEvent == $1.tEvent && $0.family == $1.family && $0.turns == $1.turns && $0.tokens == $1.tokens
+            }
+            return sameTurns ? .catalog : .lateData
+        }
+        return nil
+    }
+}
+
 /// Each account's arena history, kept between uses and moved on rather than
 /// rebuilt: a full build reads 120 days of limits and turns, an extension only
-/// what arrived since. Rebuilt in full every `fullRebuildInterval` to pick up
-/// rows that arrive late with old timestamps (a transcript scanned after the
-/// fact).
+/// what arrived since. Read again in full every `fullRebuildInterval` to pick
+/// up rows that arrive late with old timestamps (a transcript scanned after
+/// the fact), which an extension never sees.
+///
+/// **Generations.** What the arena models make once and reuse (the learned
+/// meter models' trained states, the calibration layer's backtests) lives as
+/// long as the build's generation (`ArenaHistoryStore.generationMemo`, the
+/// live lane's runner). A new generation retrains all of it: one live round
+/// of 45–80 minutes at the everyday share, five a day on the owner's Mac. So
+/// the six-hourly read keeps the generation when it would change nothing:
+/// every reading and every closed spend bucket up to the last build's end is
+/// exactly what the generation holds, and none of its other inputs moved
+/// (`ArenaRebuildInputs`). Anything else starts a new one
+/// (`ArenaRebuildReason`), and so does a day (`generationCeiling`), however
+/// unchanged it looks: an input this misses can only cost that.
 public actor ArenaHistoryCache {
     public static let fullRebuildInterval: TimeInterval = 6 * 3600
+    /// The longest a generation lives, whatever the reads say: the backstop
+    /// for an input nothing here watches. A day: the learned models train a
+    /// day's bucket at a time anyway (`train_align_h`), so this costs at most
+    /// a second training a day, against four before.
+    public static let generationCeiling: TimeInterval = 24 * 3600
     /// An extension younger than this is reused as is.
     public static let reuseInterval: TimeInterval = 30
 
     private let container: ModelContainer
     private let pricing: PricingTable.Snapshot?
     private let pace: @Sendable () -> Void
-    private var entries: [String: (built: ArenaHistoryBuilder.Built, fullAt: Date)] = [:]
+    private let inputs: @Sendable (String) -> ArenaRebuildInputs
+    private struct Entry {
+        var built: ArenaHistoryBuilder.Built
+        /// When it was last read in full.
+        var fullAt: Date
+        /// When its generation began.
+        var generationAt: Date
+        var inputs: ArenaRebuildInputs
+    }
+    private var entries: [String: Entry] = [:]
+    /// What each six-hourly read decided (tests; the app counts them in telemetry).
+    nonisolated let decisions = ArenaRebuildTally()
     /// Its own background queue, not the shared cooperative pool: a full
     /// build reads and prices months of turns, synchronously, and pauses for
     /// the CPU budget (`pace`) while it does. A live request that waits on it
@@ -475,37 +748,85 @@ public actor ArenaHistoryCache {
     private let queue = DispatchSerialQueue(label: "com.ericandrechek.pacer.arena.history", qos: BackgroundQoS.queue)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    /// - Parameter pace: called between the days a build reads (the arena's
-    ///   CPU budget).
+    /// - Parameters:
+    ///   - pace: called between the days a build reads (the arena's CPU budget).
+    ///   - inputs: an account's inputs besides its rows (`ArenaRebuildInputs`).
     public init(container: ModelContainer, pricing: PricingTable.Snapshot? = nil,
-                pace: @escaping @Sendable () -> Void = {}) {
-        self.container = container; self.pricing = pricing; self.pace = pace
+                pace: @escaping @Sendable () -> Void = {},
+                inputs: @escaping @Sendable (String) -> ArenaRebuildInputs = { _ in ArenaRebuildInputs() }) {
+        self.container = container; self.pricing = pricing; self.pace = pace; self.inputs = inputs
     }
 
     /// `account`'s history known at `now`.
     public func built(account: String, now: Date = Date()) -> ArenaHistoryBuilder.Built {
-        if let e = entries[account], now.timeIntervalSince(e.fullAt) < Self.fullRebuildInterval {
-            if now.timeIntervalSince(e.built.builtThrough) < Self.reuseInterval { return e.built }
-            let next = ArenaHistoryBuilder.extend(e.built, container: container, account: account, now: now,
-                                                  pricing: pricing, pace: pace)
-            entries[account] = (next, e.fullAt)
-            return next
+        guard var e = entries[account] else {
+            let fresh = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
+                                                  pace: pace)
+            entries[account] = Entry(built: fresh, fullAt: now, generationAt: now, inputs: inputs(account))
+            MemoryHygiene.relieve(minimumInterval: MemoryHygiene.recurringReliefInterval)
+            return fresh
         }
-        let fresh = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
-                                              pace: pace)
-        entries[account] = (fresh, now)
+        if now.timeIntervalSince(e.fullAt) < Self.fullRebuildInterval {
+            if now.timeIntervalSince(e.built.builtThrough) < Self.reuseInterval { return e.built }
+            e.built = ArenaHistoryBuilder.extend(e.built, container: container, account: account, now: now,
+                                                 pricing: pricing, pace: pace)
+            entries[account] = e
+            return e.built
+        }
+        let current = inputs(account)
+        let next: ArenaHistoryBuilder.Built
+        let reason: ArenaRebuildReason?
+        if now.timeIntervalSince(e.generationAt) >= Self.generationCeiling {
+            reason = .ceiling
+            next = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
+                                             pace: pace)
+        } else if let changed = current.change(from: e.inputs) {
+            reason = changed
+            next = ArenaHistoryBuilder.build(container: container, account: account, now: now, pricing: pricing,
+                                             pace: pace)
+        } else {
+            (reason, next) = ArenaHistoryBuilder.rebuild(e.built, container: container, account: account, now: now,
+                                                         pricing: pricing, pace: pace)
+        }
+        decisions.record(reason)
+        if let reason {
+            TelemetryCounters.add("arena.history.retrained.\(reason.rawValue)")
+            entries[account] = Entry(built: next, fullAt: now, generationAt: now, inputs: current)
+            Log.write("Arena", "history …\(account.suffix(4)): new generation (\(reason.rawValue))")
+        } else {
+            TelemetryCounters.add("arena.history.reused")
+            entries[account] = Entry(built: next, fullAt: now, generationAt: e.generationAt, inputs: current)
+        }
         MemoryHygiene.relieve(minimumInterval: MemoryHygiene.recurringReliefInterval)
-        return fresh
+        return next
     }
 
     public func store(account: String, now: Date = Date()) -> ArenaHistoryStore {
         built(account: account, now: now).store
     }
 
-    /// Hand the cache a history built elsewhere (the scorer's full read).
+    /// Hand the cache a history built elsewhere (the scorer's full read): a
+    /// new generation.
     public func install(_ built: ArenaHistoryBuilder.Built, account: String) {
-        entries[account] = (built, built.builtThrough)
+        entries[account] = Entry(built: built, fullAt: built.builtThrough, generationAt: built.builtThrough,
+                                 inputs: inputs(account))
     }
 
     public func forget(account: String) { entries[account] = nil }
+
+    /// Whether it holds a history for `account`.
+    public func holds(account: String) -> Bool { entries[account] != nil }
+}
+
+/// What the six-hourly reads decided: kept the generation, or started a new
+/// one and why.
+final class ArenaRebuildTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func record(_ reason: ArenaRebuildReason?) {
+        lock.lock(); counts[reason?.rawValue ?? "reused", default: 0] += 1; lock.unlock()
+    }
+    var reused: Int { count("reused") }
+    func count(_ reason: ArenaRebuildReason) -> Int { count(reason.rawValue) }
+    private func count(_ key: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[key] ?? 0 }
 }

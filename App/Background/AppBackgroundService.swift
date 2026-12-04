@@ -827,8 +827,13 @@ final class AppBackgroundService {
         let engines = self.engines
         // The models' measured costs persist, so a relaunch scores the cheap
         // ones first from its first pass (`ArenaModelCosts`).
+        // The poller's writes, so a pass reads nothing of an account with
+        // nothing new (`ArenaRecordScorer.quietCheck`).
+        var config = ArenaRecordScorer.Config()
+        config.limitWrites = .shared
         let runtime = ArenaRuntime(
             container: container,
+            config: config,
             costs: .persisted(),
             onRecordLanded: { account, news in
                 let engine = await MainActor.run {

@@ -509,6 +509,19 @@ its line saying those carry no usage data was removed.
 Tallies: `memory.pressure.enter.{warning,critical}`, `memory.pressure.{warning,critical}_minutes`, `engine.refit.deferred_pressure`, `engine.refit.skipped_running`.
 Behaviour under pressure: at `.warning` the refit floor doubles and each refit asks the arena for the pick only; at `.critical` the floor is six times, live requests stop, record backfill waits and engines shed scoreboards. The grader follows the same levels (`ArenaMemoryHold`): `.warning` one worker at the everyday share, `.critical` no back-scoring.
 
+## Grader passes skipped and run (2026-12)
+The forecast grader's 15-minute pass reads an account only when something can have become gradable since its last read (`ArenaRecordScorer.quietCheck`). Two tallies, drained by the daily check-in as Sentry metrics (non-usage keys), one count per account per pass:
+- `arena.grader.skipped`: nothing read of the account's history: no limit rows written since its last read and no followed cycle's reset passed, or only the rows written since were read and showed no new cycle.
+- `arena.grader.ran.<reason>`: the account was read to grade. `reason` is one of six fixed words: `first` (the process's first pass), `inputs` (the grade inputs or the runnable models changed), `ceiling` (a day since its last full pass, the backstop), `rewrite` (older limit rows were folded back or adopted), `due` (a cycle another had followed reached its reset), `new_cycle` (the rows written since show a reset not seen before).
+No ids, counts of rows or times. Read beside `forecast.error_pp` and its `model` attribute (the pick) per release to see that skipping changed nothing it should not.
+
+## Arena history generations (2026-12)
+Every six hours each account's arena history is read again in full (`ArenaHistoryCache`). It keeps its generation, and with it every learned model trained and calibration backtest made on it, only when the read matches it exactly and no other input moved; a day after a generation began it starts a new one whatever the read says. Tallies, drained by the daily check-in as Sentry metrics, one per six-hourly read:
+- `arena.history.reused`: the generation carried on.
+- `arena.history.retrained.<reason>`: a new generation, so the models train again. `reason` is one of nine fixed words (`ArenaRebuildReason`): `late_data` (a reading or turn before the last build's end added, changed or removed), `catalog` (the same turns priced differently, or the price catalog, price ledger or cost mode changed), `windows` (a meter appeared or went away), `timezone`, `version` (app build or a model's version), `params` (a model's settings or `EngineParams`), `plan` (the account's plan tier), `models` (the models whose weights are on this Mac), `ceiling` (a day old).
+
+What to compare before and after a release that changes this: `forecast.error_pp` (median miss of the pick, per window kind and plan), `forecast.gap_to_best_pp`, the pick itself (the `model` attribute of those: the winner per window), `forecast.ranked_models` and `forecast.cycles`, `forecast.band_coverage` per level (it should not move when trained models and backtests are reused), all sent once a day and tagged with the release; and `engine.refit_ms` for refit counts.
+
 ## Decisions already made (Eric, 2026-10-21)
 
 - Sentry only for now. Evaluate adding PostHog after seeing what Sentry lacks.
@@ -838,6 +851,14 @@ person, account, project or path. Account ids are org ids, so never sent; plan t
    error (percentage points), the gap to the best model, how many models were ranked, cycles of
    history, and which models were well behind. Per account but labelled only by plan tier and an
    account number local to that Mac (1, 2, 3…). [model, window kind, plan tier]
+   `forecast.band_coverage` (gauge, 2026-12): the share of the pick's graded outcomes that fell
+   inside the band the engine showed, one series per nominal level, with `forecast.error_pp`'s
+   attributes (`model`, `window`, `plan`, `account_index`, `scope`) plus `level` (`80` or `50`).
+   Over the same cycles as `forecast.error_pp` (the ranking's span), at the cuts the bands are
+   made at (0.2–0.9 of the window), each outcome against the band calibrated on the model's
+   earlier cycles only, as it was shown then (`UsageIntelligenceEngine.bandCoverage`). Outcomes
+   with no band (too few residuals) are not counted, and a window with none sends nothing. A
+   ratio of our own forecasts: no usage, tokens or costs. [model, window kind, plan tier, level]
 5. **Accounts and plans**: number of accounts, count per plan tier (raw tier string, stable across
    the Max/Ultra renaming), Claude Desktop, cswap and pinned-profile counts. [tier]
 6. **Usage levels** (a new kind of data: see question 1): per window kind, yesterday's peak

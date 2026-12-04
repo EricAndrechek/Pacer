@@ -1857,6 +1857,14 @@ public actor UsageIntelligenceEngine {
                   let reset = EngineSelfEval.periodDateRL(r.periodKey) else { continue }
             cases[r.periodKey, default: [:]][cf] = (reset.addingTimeInterval(-duration), r.truth - r.predicted)
         }
+        return rlCalibrators(cases: cases, calendar: calendar)
+    }
+
+    /// The stratified calibrators from residual cases, `(period, cut) →
+    /// (cycle start, residual)` (`stratifiedRLCalibrators`; the band coverage
+    /// check-in builds them walk-forward, `bandCoverage`).
+    static func rlCalibrators(cases: [String: [Double: (cycleStart: Date, residual: Double)]],
+                              calendar: Calendar) -> [String: ConformalCalibrator] {
         // Cycles in time order: the block rule groups by cycle.
         let periods = cases.keys.sorted()
         var byStratum: [String: [(cycle: Int, residual: Double)]] = [:]
@@ -2628,6 +2636,22 @@ extension UsageIntelligenceEngine {
             changed = true
         }
         return changed
+    }
+
+    /// The coverage of `method`'s bands on `windowKey` over the cycles its
+    /// ranking covers (the span the typical miss is taken over), one entry per
+    /// level with at least one graded outcome that had a band. Built from what
+    /// the engine holds; no model is run.
+    public func bandCoverage(windowKey key: String, method: String) -> [BandCoverage] {
+        guard let rf = fit.rl[key], let f = features else { return [] }
+        let surface = EngineSelfEval.rlSurface(key)
+        let ranking = rlRankings[key]
+        let grading = ranking?.grading ?? EngineSelfEval.rlGrading
+        let records = (evalRowsCache ?? fetchEvalRows())
+            .filter { $0.surface == surface && grading.contains(bucket: $0.record.bucket) }
+            .map(\.record)
+        return Self.bandCoverage(records: records, method: method, duration: rf.duration, calendar: f.calendar,
+                                 grading: grading, spanStart: ranking?.span?.start)
     }
 
     /// Which arena models a window's fit holds (tests, the probe).
