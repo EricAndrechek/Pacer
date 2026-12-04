@@ -66,13 +66,52 @@ public enum RateLimitAlertRules {
         return true
     }
 
+    /// A reading that landed after a gap in coverage (#422): where the window
+    /// stood at the last reading, and when. The climb in between happened
+    /// while Pacer was not reading, so the banner says that rather than
+    /// announcing a crossing as if it had just happened.
+    public struct CatchUp: Equatable, Sendable {
+        public let previousPercent: Double
+        public let previousAt: Date
+        public let at: Date
+
+        /// Nil when the two readings were close enough to be one watched
+        /// stretch (`ReadingCoverage.isGap`).
+        public init?(previousPercent: Double, previousAt: Date, at: Date) {
+            guard ReadingCoverage.isGap(from: previousAt, to: at) else { return nil }
+            self.previousPercent = previousPercent
+            self.previousAt = previousAt
+            self.at = at
+        }
+
+        /// "40%, 2 days ago", the age counted to the new reading.
+        var earlier: String {
+            let seconds = at.timeIntervalSince(previousAt)
+            let age: String
+            if seconds < 3600 {
+                age = "\(max(1, Int((seconds / 60).rounded()))) min ago"
+            } else if seconds < 48 * 3600 {
+                age = "\(Int((seconds / 3600).rounded())) hr ago"
+            } else {
+                age = "\(Int((seconds / 86400).rounded())) days ago"
+            }
+            return "\(Int(previousPercent.rounded()))%, \(age)"
+        }
+    }
+
     /// The banner's sentence: "5-hour usage hit 75% (threshold 75%)." or,
     /// from an estimate, "5-hour usage is estimated at 75% (threshold 75%)."
-    public static func thresholdBody(label: String, percent: Double, threshold: Int, estimated: Bool) -> String {
+    /// After a gap in coverage, a catch-up instead: "7-day usage reached 99%
+    /// while Pacer wasn't reading (40%, 2 days ago)." An estimate is never
+    /// a catch-up: it is made from live readings.
+    public static func thresholdBody(label: String, percent: Double, threshold: Int, estimated: Bool,
+                                     catchUp: CatchUp? = nil) -> String {
         let pct = Int(percent.rounded(.down))
-        return estimated
-            ? "\(label) usage is estimated at \(pct)% (threshold \(threshold)%)."
-            : "\(label) usage hit \(Int(percent.rounded()))% (threshold \(threshold)%)."
+        if estimated { return "\(label) usage is estimated at \(pct)% (threshold \(threshold)%)." }
+        if let catchUp {
+            return "\(label) usage reached \(Int(percent.rounded()))% while Pacer wasn't reading (\(catchUp.earlier))."
+        }
+        return "\(label) usage hit \(Int(percent.rounded()))% (threshold \(threshold)%)."
     }
 
     nonisolated(unsafe) private static let iso = ISO8601DateFormatter()
