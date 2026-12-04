@@ -57,10 +57,11 @@ if ! cp -cR "$donor/Build/SourcePackages" Build/SourcePackages.seeding 2>/dev/nu
   rm -rf Build/SourcePackages.seeding
   exit 0                     # another volume, no clone: let xcodebuild download
 fi
-# The donor's artifact paths, rewritten to ours.
+# The donor's artifact paths, rewritten to ours. (Worktrees live inside the
+# main checkout, so check for the donor's Build folder, not its root.)
 sed -i '' "s#\"$donor/Build/SourcePackages/#\"$REPO_ROOT/Build/SourcePackages/#g" \
   Build/SourcePackages.seeding/workspace-state.json
-if grep -q "\"$donor/" Build/SourcePackages.seeding/workspace-state.json; then
+if grep -qF "\"$donor/Build/" Build/SourcePackages.seeding/workspace-state.json; then
   echo "==> the copy still names $donor; not using it"
   rm -rf Build/SourcePackages.seeding
   exit 0
