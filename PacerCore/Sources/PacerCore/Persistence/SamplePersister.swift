@@ -1487,6 +1487,8 @@ public final class SamplePersister {
             }
             markBucketsDirty(for: keeper)
         }
+        // Counted turns are gone: the per-account totals count again.
+        if removed > 0 { AccountTotalsStore.shared.invalidate() }
         return removed
     }
 
