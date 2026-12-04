@@ -500,7 +500,10 @@ analytically. What was measured:
   1.8 GB corpus — no compression win, because long unique JSON strings defeat
   the string encodings. Re-serialized via `to_json` it's worse, 2,500 MB. The
   8× is a property of *typed columns*. And the transcripts already live in
-  `~/.claude`; re-read them rather than duplicating them.
+  `~/.claude`; re-read them rather than duplicating them. (Only while they
+  last: Claude Code deletes them after `cleanupPeriodDays`. What that costs
+  is in [Transcripts and history](#transcripts-and-history); keeping them is
+  #221.)
 - **The seam.** Raw `TokenSample` is read by the scan/dedup write path, the
   rollup recomputers, one modal, two `fetchLimit=1` probes, and the alias
   migration. The engine already runs off rollups. So nothing interactive needs
@@ -519,6 +522,133 @@ analytically. What was measured:
   dedup column at startup instead of betting on a window. Store 64-bit hashes,
   not 57-character strings: `seenDedupKeys` is ~20 MB today and would be
   ~300 MB at five years.
+
+## Transcripts and history
+
+Written 2026-12-04, for a Mac that keeps every transcript
+(`cleanupPeriodDays` 36500): about 9,500 files, 33.8 GB, the largest 727 MB.
+Two questions: does Pacer need the transcripts to stay, and does a growing
+pile of them cost it repeated reads?
+
+**Pacer does not need transcripts to persist.** A turn is read from its
+transcript once, into a `TokenSample` row in the store. From then on
+everything Pacer shows comes from the store: the rollups are rebuilt from
+`TokenSample`, the raw archive is written from it, and nothing reads a
+transcript to draw a number. Claude Code's 30-day cleanup, or deleting
+transcripts by hand, removes nothing Pacer has already read.
+
+### What deleting a transcript loses
+
+- **Nothing in the store.** No path deletes a `TokenSample` because its
+  transcript is gone. Rows are made only from parsed transcript lines
+  (`SamplePersister.insert`) and deleted only by `repairDuplicateSamples`,
+  which keeps one copy of a key stored twice. The launch prune
+  (`pruneStaleCursors`) drops a vanished file's *cursor*, never its rows. A
+  full re-read only inserts or updates rows. `IngestParityTests` pins it
+  for both ingest paths: a stored turn whose transcript is gone is left as it
+  was.
+- **Later repairs, for those turns.** A `currentScanVersion` bump re-derives
+  history by re-reading every transcript. A turn whose transcript is gone
+  keeps the values it was stored with: "3" (the streamed-output fix) and "4"
+  (speed, region, multi-call splits) left such rows as they were. They are
+  kept, not repaired.
+- **A rebuild of a lost store.** If the store itself is gone (`make
+  clean-data`, a store that cannot be opened, a new Mac without a backup), the
+  first launch rebuilds it from transcripts alone. The raw archive
+  (`raw-archive.duckdb`, beside the store) holds every turn, but nothing
+  restores the store from it: `RawArchive.turns(onDate:)` is read only by the
+  round-trip check. History older than the oldest transcript then survives
+  only in the archive (queryable, not shown) or in a backup of the store.
+- **What Pacer never stored.** A transcript carries more than a turn's
+  tokens: tool calls and result sizes, prompts, main or subagent, what
+  started a turn. None of it reaches the store, so it goes with the
+  transcript. Keeping it is #221.
+
+### Which passes read transcripts
+
+| pass | when | reads |
+|---|---|---|
+| incremental scan | an FSEvents hint, the backstop walk, launch | a `stat` per candidate; opens only a file whose size or mtime moved, from its cursor |
+| full scan (bulk importer, line parser as fallback) | first launch (no `scanVersion`), a `currentScanVersion` bump | every transcript, whole |
+| data canary (#353) | once a day | each finished session's transcripts, once; at most 2 GiB a session, about 1 GiB a run |
+| cost rebuild | a `costRecomputeVersion` bump, a cost-mode change | store |
+| path canonicalization | its version, an alias change | store |
+| duplicate repair, dedup index rebuild | their version, the hourly archive check, an index that disagrees | store |
+| schema change | a release that adds a model or column | store (migration; new rollups bootstrap from samples) |
+| archive append, reconcile, hourly check, full reconcile | after a cycle, every 30 min, hourly, after a failed check | store and archive |
+| closed-bucket verify | each closed hour and day | store |
+| `make verify-data`, `make verify-archive` | by hand | store; store and archive |
+| `make ingest-harness`, `make test-ingest-parity`, cold-start probe | by hand, CI | a frozen copy or fixtures |
+
+Only the first three ever open a transcript, and only the second reads them
+all.
+
+### How ingestion stays incremental
+
+`JSONLFileCursor` keeps, per file, the offset just past the last whole line
+read and the mtime seen then. `JSONLScanner` compares both with a `stat`:
+
+- **Unchanged** (offset equals size, same mtime): skipped. Not opened.
+- **Grown**: opened, seeked to the offset, read to the last newline. Only the
+  new bytes.
+- **Touched** (same size, new mtime): opened, seeked to the end, nothing
+  read; the cursor takes the new mtime.
+- **Shrunk** (size below the offset): read again from byte 0, counted as
+  `data.cursor_reset`. Dedup (rules 1 and 7) makes that a no-op for every turn
+  already stored.
+- **Last line unterminated**: not consumed until its newline arrives, so a
+  half-written line is never parsed. A file left that way for good (a crash
+  mid-write) has that tail re-read by each walk: bounded by the one line.
+- **Deleted**: its cursor goes at the next launch; its rows stay.
+
+Finding candidates is a `stat` per file: a cycle FSEvents triggered stats only
+the paths it reported, and a walk (at launch, every 5 minutes when FSEvents
+is quiet, after nine skipped backstops while it is busy) enumerates the tree
+with size, mtime and type prefetched. Cursors stay in memory after the first
+cycle, and only the cursors of opened files are written back. A full scan
+seeds every cursor at the end of the last whole line it read
+(`ArchiveImporter.fileMarks`), so the next cycle resumes there.
+
+**Why not the inode.** Cursors are keyed on path, not inode. Claude Code
+appends in place and a resumed session writes a new file, so a live
+transcript's inode never changes. A tool that rewrites files by atomic rename
+(some sync and backup tools) changes it on every write, and keying on it
+would turn each of those into a whole-file re-read: 727 MB every time that
+one file changed. A shorter replacement is re-read anyway, and a longer one
+with the same head resumes correctly. Only a longer file with different
+content would be read from the old offset, and nothing Claude Code does
+writes one.
+
+### Measured on the 33.8 GB tree (read-only)
+
+- **Cursors** (store, 2026-12-04): 9,532. 9,522 at their file's exact size
+  and mtime, so skipped; 9 behind by 171.6 KB in all, every one a session
+  being written; 1 touched. None left behind by an unterminated line. The
+  727 MB transcript's cursor was at its size, with its mtime.
+- **Around that file's last write** (three minutes of scan lines): 1-4 files
+  opened per cycle, 1-8 entries parsed, a scan phase of 1-52 ms. Reading it
+  whole would take about 14 s through the line parser, at the rate it parsed
+  the 1.8 GB corpus above.
+- **Five days of log** (7,745 logged incremental cycles): entries parsed per cycle
+  p50 4, p99 170, max 1,097. No full scan, no unreadable file, no stale cursor
+  pruned.
+- **Walks**: 358 over about 8,700 files each. 299 opened nothing and none
+  opened more than 25. The scan phase was 268 ms at best and 2.1 s at the
+  median on a loaded Mac; a bare `stat` of all 9,520 files outside the app
+  took 79-209 ms. A walk costs per file, not per byte.
+
+### The cost of keeping every transcript
+
+- **Day to day, the bytes are free.** What grows as transcripts pile up is the
+  file count: a `stat` per file per walk and a cursor row per file (9,532 rows,
+  held in memory).
+- **A full re-read reads every byte**: 33.8 GB here, about 19 times the 1.8 GB
+  corpus the importer did in 12.4 s. Not timed at this size. Only a first
+  launch or a `currentScanVersion` bump does it, and the bump's history
+  (`ScanCoordinator.currentScanVersion`) says why each one was worth it.
+- **What the bytes buy:** a repair that reaches old turns, and a rebuild
+  from scratch that reaches all of them. While the store lasts, deleting
+  transcripts costs Pacer no history.
 
 ## chDB / ClickHouse: evaluated, rejected
 
