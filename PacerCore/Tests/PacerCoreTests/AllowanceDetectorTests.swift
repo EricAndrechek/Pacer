@@ -575,6 +575,37 @@ struct AllowanceTelemetryTests {
         #expect(events.allSatisfy { $0.timestamp == F.at(12) })
     }
 
+    @Test("a seven-day catch-up sends one allowance_day per account and window, and still a mid-catch-up alarm")
+    func catchUpIsNotABurst() {
+        let base = outcome()
+        func day(_ n: Int, alarms: Bool) -> AllowanceDetector.DayOutcome {
+            var d = base.account
+            d = AllowanceDetector.AccountDay(
+                day: String(format: "2026-11-%02d", 8 + n), accountId: d.accountId, meters: d.meters,
+                ratios: d.ratios, resets: [], costRate: d.costRate)
+            return AllowanceDetector.DayOutcome(account: d, alarms: alarms ? base.alarms : [], lines: [])
+        }
+        var selector = AllowanceTelemetry.CatchUpSelector()
+        var sent: [AnalyticsEvent] = []
+        for n in 0..<7 {
+            for acct in 1...4 {
+                let label = AllowanceTelemetry.Label(index: acct, plan: "default_claude_max_20x")
+                // An alarm on day 3 for every account, and again on day 5.
+                sent += selector.events(day(n, alarms: n == 2 || n == 4), accountId: "acct-\(acct)",
+                                        label: label, at: F.at(12), newest: n == 6)
+            }
+        }
+        let days = sent.filter { $0.name == "allowance_day" }
+        #expect(days.count == 4 * 2)   // two scored windows, newest day only, four accounts
+        #expect(days.allSatisfy { $0.properties["day"] == .string("2026-11-14") })
+        let alarms = sent.filter { $0.name == "allowance_alarm" }
+        // The fixture's two alarms (a meter and a ratio), once per account, not again on day 5.
+        #expect(alarms.count == 4 * 2)
+        #expect(alarms.allSatisfy { $0.properties["day"] == .string("2026-11-10") })
+        #expect(sent.filter { $0.name == "cost_rate_day" }.count == 4)
+        #expect(sent.count <= 4 * 8)
+    }
+
     @Test("only band words leave: no rate, cost, token count, exact percentage or account id")
     func payloadIsBandsOnly() throws {
         let events = AllowanceTelemetry.events(outcome(), label: label, at: F.at(12))

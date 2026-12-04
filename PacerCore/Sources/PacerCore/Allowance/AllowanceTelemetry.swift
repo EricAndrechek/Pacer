@@ -120,16 +120,24 @@ public enum AllowanceTelemetry {
 
     /// The events one account's day sends. Skipped days and days without a
     /// reference send nothing; alarms and early resets always go.
-    public static func events(_ o: AllowanceDetector.DayOutcome, label: Label, at: Date) -> [AnalyticsEvent] {
+    ///
+    /// `dayEvents: false` is a day caught up on behind the newest: the
+    /// detector has measured it (its state must be right) but only its alarms
+    /// and early resets are sent. A seven-day catch-up across four accounts
+    /// would otherwise send ~112 `allowance_day` events, over that name's
+    /// daily cap, so the newest days were the ones dropped, and spend ~200 of
+    /// the 500 shared daily events in one burst.
+    public static func events(_ o: AllowanceDetector.DayOutcome, label: Label, at: Date,
+                              dayEvents: Bool = true) -> [AnalyticsEvent] {
         let d = o.account
         var out: [AnalyticsEvent] = []
-        for m in d.meters where m.skip == nil {
+        for m in d.meters where dayEvents && m.skip == nil {
             guard let drift = m.drift.flatMap(AllowanceDriftBand.init(fraction:)) else { continue }
             out.append(.allowanceDay(label, day: d.day, window: m.name, drift: drift,
                                      volume: AllowanceVolumeBand(points: m.rise),
                                      topModel: m.topModel, mix: m.mix, at: at))
         }
-        for r in d.ratios where r.skip == nil {
+        for r in d.ratios where dayEvents && r.skip == nil {
             guard let drift = r.drift.flatMap(AllowanceDriftBand.init(fraction:)) else { continue }
             out.append(.allowanceRatioDay(label, day: d.day, pair: r.name, drift: drift,
                                           volume: AllowanceVolumeBand(points: r.volume), at: at))
@@ -142,10 +150,34 @@ public enum AllowanceTelemetry {
         for e in d.resets {
             out.append(.allowanceEarlyReset(label, day: d.day, window: e.name, fromPercent: e.from, at: at))
         }
-        if let c = d.costRate, let drift = c.drift.flatMap(AllowanceDriftBand.init(fraction:)) {
+        if dayEvents, let c = d.costRate, let drift = c.drift.flatMap(AllowanceDriftBand.init(fraction:)) {
             out.append(.costRateDay(label, day: d.day, drift: drift, topModel: c.topModel, at: at))
         }
         return out
+    }
+
+    /// What a run sends across the days it measured: the newest day's events
+    /// in full, an earlier (caught-up) day's alarms and early resets only, and
+    /// at most one alarm per account and series over the whole run (alarms are
+    /// rare; a repeat in one catch-up is the same shift read twice).
+    public struct CatchUpSelector {
+        private var alarmed = Set<String>()
+
+        public init() {}
+
+        public mutating func events(_ o: AllowanceDetector.DayOutcome, accountId: String, label: Label,
+                                    at: Date, newest: Bool) -> [AnalyticsEvent] {
+            var out: [AnalyticsEvent] = []
+            for e in AllowanceTelemetry.events(o, label: label, at: at, dayEvents: newest) {
+                if e.name == AnalyticsEventName.allowanceAlarm.rawValue {
+                    let series = [e.properties["window"], e.properties["pair"]].compactMap { $0 }
+                        .map { "\($0)" }.joined(separator: "|")
+                    guard alarmed.insert("\(accountId)|\(series)").inserted else { continue }
+                }
+                out.append(e)
+            }
+            return out
+        }
     }
 
     /// Sends `events` only while "Usage data" is on, read once for the batch

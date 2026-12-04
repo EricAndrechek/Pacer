@@ -179,7 +179,7 @@ A silent check, once a day per account, of whether what a point of each usage wi
 | `allowance_early_reset` | a zeroing inside one cycle | `window`, `from_band` |
 | `cost_rate_day` | a day with use on the account and in its 14 days before | `drift_band`, `top_model` |
 
-A day sends at most one `allowance_day` per account and window, one `allowance_ratio_day` per pair and one `cost_rate_day` per account; alarms and early resets are rare. The per-name cap is 100 (debug 30). Fleet-wide, a real change shows as every account of one plan moving its `drift_band` on the same `day`.
+A day sends at most one `allowance_day` per account and window, one `allowance_ratio_day` per pair and one `cost_rate_day` per account; alarms and early resets are rare. On a catch-up after days away every day is measured (the detector's state stays right) but only the newest day (yesterday) sends its day events; an earlier day sends only its alarms and early resets, at most one alarm per account and window or pair, so a week away is not a burst past the cap. The per-name cap is 100 (debug 30). Fleet-wide, a real change shows as every account of one plan moving its `drift_band` on the same `day`.
 
 ## PostHog
 

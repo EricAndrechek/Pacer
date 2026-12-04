@@ -138,14 +138,19 @@ public actor AllowanceDetectorWorker {
                 fits: fits[account] ?? [:], daily: daily[account] ?? [],
                 range: range, timeZone: timeZone))
         }
+        // Every day is measured, so the detector's state stays right, but only
+        // the newest (yesterday) sends its day events; an earlier day of a
+        // catch-up sends only alarms, at most one per account and series, so a
+        // week away is not a burst past the daily caps.
+        var selector = AllowanceTelemetry.CatchUpSelector()
         for ctx in contexts {
             let noon = ctx.interval.start.addingTimeInterval(12 * 3600)
+            let newest = ctx.day == lastContext.day
             for p in prepared {
                 let outcome = AllowanceDetector.advance(&state, AllowanceDetector.accountDay(p, ctx))
                 outcomes.append(outcome)
-                if let label = labels[p.accountId] {
-                    events += AllowanceTelemetry.events(outcome, label: label, at: noon)
-                }
+                guard let label = labels[p.accountId] else { continue }
+                events += selector.events(outcome, accountId: p.accountId, label: label, at: noon, newest: newest)
             }
         }
 
