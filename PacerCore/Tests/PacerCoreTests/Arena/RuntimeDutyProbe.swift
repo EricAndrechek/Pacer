@@ -3,6 +3,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// What the runtime costs the rest of the app, measured: the CPU a scorer
 /// pass takes against its budget (process CPU time over wall time, the number
@@ -19,7 +20,7 @@ struct RuntimeDutyProbe {
 
     /// `RuntimePerfProbe.heavyStore`'s account, written to a file.
     static func fileStore(days: Int, now: Date) throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("arena-duty-\(UUID()).sqlite")
+        let url = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("arena-duty-\(UUID()).sqlite")
         let container = try PacerStore.makeModelContainer(at: url)
         let source = try RuntimePerfProbe.heavyStore(days: days, now: now)
         let from = ModelContext(source), to = ModelContext(container)

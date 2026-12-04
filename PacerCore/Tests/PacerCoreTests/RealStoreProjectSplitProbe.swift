@@ -3,6 +3,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Runs cost recompute "19" — the project rollups gaining their split by
 /// model — on a frozen COPY of a real store, and checks every row it wrote
@@ -116,7 +117,7 @@ struct RealStoreProjectSplitProbe {
         try await table.ensureLoaded(cacheURL: URL(fileURLWithPath: "/nonexistent/litellm-pricing.json"))
         await SampleCostCache.reload(table, curatedCacheURL: URL(fileURLWithPath: "/nonexistent/price-history.json"))
 
-        let home = FileManager.default.temporaryDirectory
+        let home = TestSandbox.root
             .appendingPathComponent("pacer-split-home-\(UUID().uuidString)")
         let root = home.appendingPathComponent("claude")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("projects"),

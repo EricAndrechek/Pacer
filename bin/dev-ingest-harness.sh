@@ -132,6 +132,7 @@ let package = Package(
         ]),
         .testTarget(name: "IngestHarness", dependencies: [
             "CDuckDB", .product(name: "PacerCore", package: "PacerCore"),
+            .product(name: "PacerTestSandbox", package: "PacerCore"),
         ]),
     ]
 )

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @ScanActor
 @Suite struct ProjectGitRootAutoAliaserTests {
@@ -276,7 +277,7 @@ import Testing
     }
 
     private func makeTempDir() throws -> URL {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("PacerAutoAliaserTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

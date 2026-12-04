@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Holds the dedup index a quit mid-cycle writes to what a rebuild of the
 /// same store builds, on a frozen COPY of a real store (#395, AGENTS.md rule
@@ -32,7 +33,7 @@ struct RealStoreDedupIndexProbe {
             #expect(!same)
             guard !same else { return }
         }
-        let scratch = FileManager.default.temporaryDirectory
+        let scratch = TestSandbox.root
             .appendingPathComponent("index-probe-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }

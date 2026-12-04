@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The raw reader replaces a SwiftData fetch the forecast depends on, and its
 /// column names are Core Data's mangled ones — an implementation detail of a
@@ -14,7 +15,7 @@ import Testing
 struct RawLimitReaderParityTests {
 
     private func makeStore() throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("\(UUID().uuidString).sqlite")
         let container = try ModelContainer(
             for: RateLimitSample.self, UsageLimitSample.self, Account.self,

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Installing into `~/.claude` is writing in someone else's house: the rules
 /// are that it happens on a click, that a file the user edited is theirs, and
@@ -13,7 +14,7 @@ struct ClaudeSkillInstallerTests {
         let installer: ClaudeSkillInstaller
 
         init(version: String = "1.0 (100)") throws {
-            root = URL(fileURLWithPath: NSTemporaryDirectory())
+            root = URL(fileURLWithPath: TestSandbox.path)
                 .appendingPathComponent("skill-\(UUID().uuidString)")
             let source = root.appendingPathComponent("bundle/Skills/pacer")
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -168,7 +169,7 @@ struct ClaudeSkillInstallerTests {
     /// (`planning.md`, `reference.md`) included, lands and is hashed, and an
     /// install from before they existed takes them on its next refresh.
     @Test func theShippedSkillInstallsEveryFileAndAnOlderInstallGainsTheNewOnes() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("skill-\(UUID().uuidString)")
+        let root = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("skill-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let shipped = SkillTextTests.skillDirectory
         let destination = root.appendingPathComponent("home/.claude/skills/pacer")

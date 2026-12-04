@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("PostHog analytics: events, payload, scrubbing")
 struct AnalyticsTests {
@@ -135,7 +136,7 @@ struct AnalyticsTests {
 
     @Test("install id: reads Sentry's file, or creates one in its format")
     func installId() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ph-\(UUID().uuidString)")
+        let dir = TestSandbox.root.appendingPathComponent("ph-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let created = try #require(AnalyticsIdentity.installId(in: dir))
         #expect(UUID(uuidString: created) != nil)
@@ -172,7 +173,7 @@ struct AnalyticsMappingTests {
 
     @Test("start lines carry flag names and round-trip; old lines still parse")
     func flagLines() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-\(UUID().uuidString).log")
+        let url = TestSandbox.root.appendingPathComponent("cli-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: url) }
         let at = Date(timeIntervalSince1970: 1_790_000_000)
         CLIRunLog.recordStart(runId: "a1", subcommand: "gate", flags: ["cap", "model"], at: at, to: url)

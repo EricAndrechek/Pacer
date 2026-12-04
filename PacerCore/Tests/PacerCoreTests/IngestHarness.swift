@@ -4,6 +4,7 @@ import SQLite3
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// AGENTS.md rule 8 for branch work (#323): run the real ingest against real
 /// data, in this test process, with no app launch and no window.
@@ -93,7 +94,7 @@ struct IngestHarness {
         setvbuf(stdout, nil, _IOLBF, 0)
         let env = Self.env
         let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appendingPathComponent("pacer-ingest-\(UUID().uuidString)")
+        let scratch = TestSandbox.root.appendingPathComponent("pacer-ingest-\(UUID().uuidString)")
         try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: scratch) }
 

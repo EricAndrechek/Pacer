@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// A rollup bucket that stopped agreeing with its own samples while it was
 /// still open, and then froze that way when the hour rolled over.
@@ -436,7 +437,7 @@ private func makeDriftContainer() throws -> ModelContainer {
 }
 
 private func makeDriftFixtureRoot(withLines lines: [String]) throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-drift-\(UUID().uuidString)")
     let projectsDir = root.appendingPathComponent("projects/-tmp-fixture")
     try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

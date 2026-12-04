@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// #382: explained and unexplained default-login changes are counted once
 /// each, so a switcher log that stops parsing shows. Fictional accounts.
@@ -73,7 +74,7 @@ struct LoginChangeAuditTests {
     }
 
     @Test func aRelaunchDoesNotCountAgain() throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audit-\(UUID().uuidString).json")
+        let url = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("audit-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let first = Counts()
         _ = LoginChangeAudit(url: url, add: first.add).observe(Self.day(), switcherPresent: true, now: Self.now)

@@ -2,6 +2,7 @@ import Foundation
 import SQLite3
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// `#Index` is applied when SwiftData creates a table, and never again. On an
 /// upgraded store the declarations are simply absent — which is exactly what
@@ -11,7 +12,7 @@ import Testing
 struct StoreIndexRepairTests {
 
     private func makeStore(_ setup: [String]) throws -> URL {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("\(UUID().uuidString).sqlite")
         var db: OpaquePointer?
         #expect(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK)

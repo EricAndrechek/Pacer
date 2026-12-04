@@ -1,13 +1,14 @@
 import Foundation
 import PacerCore
 @testable import PacerPace
+import PacerTestSandbox
 
 /// A scratch directory holding a `metrics` fixture, which `PACER_API=file://…`
 /// serves, and the run's state file.
 final class PaceSandbox: Sendable {
     let dir: URL
     init(metrics: String?) throws {
-        dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        dir = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pace-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if let metrics { try setMetrics(metrics) }

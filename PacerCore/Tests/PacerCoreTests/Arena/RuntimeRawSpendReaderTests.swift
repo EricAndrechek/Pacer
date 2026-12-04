@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The arena's history reads turns with raw SQLite (`RawSpendReader`), through
 /// Core Data's mangled column names. So the test is parity: the same rows go
@@ -15,7 +16,7 @@ struct RuntimeRawSpendReaderTests {
     static func at(_ hoursAgo: Double) -> Date { now.addingTimeInterval(-hoursAgo * 3600) }
 
     private func fileStore() throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("arena-raw-\(UUID().uuidString).sqlite")
         return (try PacerStore.makeModelContainer(at: url), url)
     }
