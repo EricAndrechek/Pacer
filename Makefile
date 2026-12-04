@@ -75,7 +75,7 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 	@# A fresh worktree clones another's resolved packages instead of
 	@# downloading 3.7 GB again (bin/dev-seed-packages.sh).
 	@bin/dev-seed-packages.sh
-	@xcodegen generate
+	@bin/dev-generate.sh
 	@# pipefail: the grep below always succeeds, so without it a failed build
 	@# exited 0 and `make verify` passed code that does not compile.
 	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
@@ -86,6 +86,7 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 		$$(bin/build-env.sh xcode-cache "$(REPO_ROOT)") \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+	@bin/dev-generate.sh --sync
 
 verify-changed:  ## `make verify`, unless nothing the app build reads changed since origin/main (BASE=…): docs, tests, research, site and CI-only changes skip it.
 	@if [ "$$(bin/dev-changed.py build)" = YES ]; then $(MAKE) --no-print-directory verify; \
@@ -178,7 +179,8 @@ screenshots: verify  ## README screenshots: real window, synthetic data. CI → 
 	@bin/dev-screenshots.sh $(if $(APPROVED),--owner-approved,)
 
 app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
-	@xcodegen generate
+	@bin/dev-seed-packages.sh
+	@bin/dev-generate.sh
 	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
@@ -186,6 +188,12 @@ app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/De
 		-allowProvisioningUpdates \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+	@bin/dev-generate.sh --sync
+
+resolve-packages:  ## After editing a package pin in project.yml: regenerate, resolve, and write the result back to the tracked Package.resolved.
+	@bin/dev-generate.sh
+	@xcodebuild -resolvePackageDependencies -project Pacer.xcodeproj -scheme Pacer -clonedSourcePackagesDirPath "$(REPO_ROOT)/Build/SourcePackages" >/dev/null
+	@bin/dev-generate.sh --sync
 
 # ------------------------------------------------------------------
 # Install / uninstall

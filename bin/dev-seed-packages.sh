@@ -12,10 +12,13 @@
 # that already has them is instant and shares that worktree's disk blocks, so
 # the copy costs no space until one side changes.
 #
-# Package.resolved comes along, so the clone and the pins agree and nothing is
-# re-resolved: the new worktree builds against the versions the donor resolved
-# (main's, when main has them). A worktree that already has a Package.resolved
-# keeps its own.
+# The versions are pinned (project.yml exactVersion, tracked Package.resolved
+# at the repo root), so every worktree wants the same packages. A donor is
+# only used when its resolved revisions equal the tracked file's: a donor
+# resolved for an older pin (main's seed, after a Sentry bump) is skipped, and
+# the first worktree that resolves the new pin becomes the donor for the rest.
+# Each stale tree refreshes itself on its own next build (xcodebuild sees the
+# new pin), once.
 #
 # The donor is the main checkout first, then any other worktree, and never one
 # with an xcodebuild running against it: a clone taken mid-resolve could be
@@ -37,6 +40,8 @@ busy() { # <worktree>: is an xcodebuild using its Build folder right now?
   pgrep -f -- "-derivedDataPath $1/Build" >/dev/null 2>&1
 }
 
+pins() { grep -E '"(identity|revision)"' "$1" | tr -d ' ' | sort; }
+
 donor=""
 while IFS= read -r line; do
   case "$line" in
@@ -44,12 +49,13 @@ while IFS= read -r line; do
       wt="${line#worktree }"
       [ "$wt" = "$REPO_ROOT" ] && continue
       [ -f "$wt/$STATE" ] && [ -f "$wt/$RESOLVED" ] || continue
+      [ "$(pins "$wt/$RESOLVED")" = "$(pins Package.resolved)" ] || continue
       busy "$wt" && continue
       donor="$wt"; break ;;   # `git worktree list` names the main checkout first
   esac
 done < <(git worktree list --porcelain)
 
-[ -n "$donor" ] || exit 0   # nothing to copy: xcodebuild resolves as before
+[ -n "$donor" ] || exit 0   # no donor on this pin: xcodebuild resolves here, and this tree becomes one
 
 echo "==> cloning resolved Swift packages from $donor (APFS clone, no extra disk)"
 rm -rf Build/SourcePackages.seeding
@@ -68,7 +74,3 @@ if grep -qF "\"$donor/Build/" Build/SourcePackages.seeding/workspace-state.json;
   exit 0
 fi
 mv Build/SourcePackages.seeding Build/SourcePackages
-if [ ! -f "$RESOLVED" ]; then
-  mkdir -p "$(dirname "$RESOLVED")"
-  cp "$donor/$RESOLVED" "$RESOLVED"
-fi
