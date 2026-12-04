@@ -22,7 +22,9 @@ ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 # Dirty means the code that ends up in the bundle differs from the commit, the
 # same paths bin/dev-install.sh stamps (STAMP_PATHS), so an untracked
 # screenshots/ folder does not count.
-PATHS=(App PacerCore Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt)
+# shellcheck source=app-code-paths.sh
+source "$(cd "$(dirname "$0")" && pwd)/app-code-paths.sh"
+PATHS=("${APP_CODE_PATHS[@]}")
 
 describe="" sha="" dirty=""
 if sha="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)"; then
@@ -31,6 +33,17 @@ if sha="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)"; then
         dirty=1
     else
         dirty=0
+    fi
+    # A build whose app code equals the nearest tag's IS that release, however
+    # many docs/test/CI commits sit past it: say so ("0.9.13 · dev (sha)", not
+    # "0.9.13+3"), so a Mac that installed right after a release does not read
+    # as the release before it. Never for a dirty tree. The distance is zeroed,
+    # which AppVersionLabel.parseDescribe already reads.
+    if [ "$dirty" = 0 ] && [ -n "$describe" ]; then
+        tag="${describe%-*-g*}"
+        if [ "$tag" != "$describe" ] && git -C "$ROOT" diff --quiet "$tag" HEAD -- "${PATHS[@]}" 2>/dev/null; then
+            describe="${tag}-0-g${describe##*-g}"
+        fi
     fi
 else
     sha=""

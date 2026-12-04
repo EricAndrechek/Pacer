@@ -131,7 +131,9 @@ esac
 # ends up in the bundle.
 # Tests are not in the app, so a test-only change must not count as "the
 # installed build differs from HEAD" (it blocked 0.9.12 on 2026-12-03).
-STAMP_PATHS=(App PacerCore ':(exclude)PacerCore/Tests' Widgets Relauncher CLI Skills project.yml Vendor/duckdb-version.txt)
+# shellcheck source=app-code-paths.sh
+source "${REPO_ROOT}/bin/app-code-paths.sh"
+STAMP_PATHS=("${APP_CODE_PATHS[@]}")
 build_commit=""
 build_tree=""
 if git -C "${REPO_ROOT}" rev-parse HEAD >/dev/null 2>&1; then
