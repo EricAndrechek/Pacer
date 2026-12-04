@@ -119,7 +119,16 @@ public enum ArenaHistoryBuilder {
 
     /// One account's limit rows at or after `since`: the live tables and the
     /// archive, merged as the engine's record pass merges them (live wins).
-    public static func readLimits(container: ModelContainer, account: String, since: Date) -> LimitRows {
+    ///
+    /// `archive: false` reads the live tables only, which is what the engine's
+    /// refit reads too: they hold every row of the last
+    /// `OAuthPoller.liveWindowDays` (35), since only rows older than that are
+    /// ever moved to the archive, so a read of fewer days finds nothing there.
+    /// The archive has no index on `sampledAt`, and reading it to throw every
+    /// row away was 97% of what the grader read every 15 minutes (650 of
+    /// 674 MB on the owner's store, 2026-12-04).
+    public static func readLimits(container: ModelContainer, account: String, since: Date,
+                                  archive: Bool = true) -> LimitRows {
         // Made only for the SwiftData fallbacks: the raw reads need none.
         lazy var context = ModelContext(container)
         let url = storeURL(container)
@@ -154,6 +163,7 @@ public enum ArenaHistoryBuilder {
                       isActive: r.isActive)
             }
         }
+        guard archive else { return LimitRows(rate: liveRate, scoped: stamped) }
         let archived = readArchive(context: { context }, url: url, account: account)
         let rate = UsageIntelligenceEngine.merged(liveRate, archived.rate.filter { $0.at >= since },
                                                   key: { "\($0.window)|\($0.at.timeIntervalSince1970)" }, at: \.at)
@@ -508,4 +518,7 @@ public actor ArenaHistoryCache {
     }
 
     public func forget(account: String) { entries[account] = nil }
+
+    /// Whether it holds a history for `account`.
+    public func holds(account: String) -> Bool { entries[account] != nil }
 }

@@ -509,6 +509,13 @@ its line saying those carry no usage data was removed.
 Tallies: `memory.pressure.enter.{warning,critical}`, `memory.pressure.{warning,critical}_minutes`, `engine.refit.deferred_pressure`, `engine.refit.skipped_running`.
 Behaviour under pressure: at `.warning` the refit floor doubles and each refit asks the arena for the pick only; at `.critical` the floor is six times, live requests stop, record backfill waits and engines shed scoreboards. The grader follows the same levels (`ArenaMemoryHold`): `.warning` one worker at the everyday share, `.critical` no back-scoring.
 
+## Grader passes skipped and run (2026-12)
+The forecast grader's 15-minute pass reads an account only when something can have become gradable since its last read (`ArenaRecordScorer.quietCheck`). Two tallies, drained by the daily check-in as Sentry metrics (non-usage keys), one count per account per pass:
+- `arena.grader.skipped`: nothing read of the account's history: no limit rows written since its last read and no followed cycle's reset passed, or only the rows written since were read and showed no new cycle.
+- `arena.grader.ran.<reason>`: the account was read to grade. `reason` is one of six fixed words: `first` (the process's first pass), `inputs` (the grade inputs or the runnable models changed), `ceiling` (a day since its last full pass, the backstop), `rewrite` (older limit rows were folded back or adopted), `due` (a cycle another had followed reached its reset), `new_cycle` (the rows written since show a reset not seen before).
+No ids, counts of rows or times. Read beside `forecast.error_pp` and its `model` attribute (the pick) per release to see that skipping changed nothing it should not.
+
+
 ## Decisions already made (Eric, 2026-10-21)
 
 - Sentry only for now. Evaluate adding PostHog after seeing what Sentry lacks.

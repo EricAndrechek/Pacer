@@ -373,6 +373,50 @@ CPU to 2-15 an hour and 0.1-0.3 s. What was left, by the ` · ran:` tags:
   main-thread samples against 4-6% for the dropdown), so most of that wake
   stall was the label's own update, which stays.
 
+## Periodic whole-range reads (2026-12-04)
+
+The owner's Mac read 585 GB in 13.6 h, about 8 GB an hour of it SQLite. Two
+periodic reads re-read the same rows when nothing had changed. Measured on a
+copy of that store (1.34 M turns, 87 k + 150 k live limit rows, 770 k archived),
+as SQLite page-cache misses on a fresh connection, which is what the app's raw
+readers open, times 4 KiB:
+
+| Read | Before | After |
+| --- | --- | --- |
+| Grader pass, four accounts (every 15 min) | 674 MB: 650 MB of it the whole archive of each account, read to keep none of it (`ArenaHistoryBuilder.readLimits` fetched it with no date bound, then filtered 32 days in memory) | nothing for an account with no limit rows written and no cycle due; 0.5 MB when every account had rows written (the rows since, through the `(accountId, sampledAt)` index); 30.5 MB if all four have a new cycle to grade (live tables only); the archive once a day per account (full pass) |
+| Account totals (every 10 min of activity) | 69 MB (the whole `accountId` index; 0.1–0.2 GB in the app) | 0.13 MB for ten minutes of new turns (a row-number range); a full count at launch, after a restamp or duplicate repair, and once a day |
+
+The same reads timed through the app's code on the copy (`ArenaReadsProbe`,
+`PACER_READS_PROBE_STORE`): the grader's limit reads for the four accounts took
+8.4 CPU s and 212 s wall at background priority before, 1.6 CPU s and 35 s
+after, returning the same 218,087 rows; the account totals' full count 0.53 CPU
+s and 4.4 s wall, a refresh with the rows since under 10 ms.
+
+**Why the archive read was safe to drop.** Rows reach the archive only by
+`evictStaleLiveRows`, which moves rows older than `OAuthPoller.liveWindowDays`
+(35). A 32-day read therefore finds nothing there, which is why the engine's
+refit never read it; `RuntimeQuietPassTests.theLiveTablesOutlastTheIncrementalRead`
+pins the margin.
+
+**Why a quiet pass can skip.** A cycle becomes gradable only when another
+begins after it (a reset the series had not shown) and its own reset passes.
+The pass keeps, per account, every reset it read, the newest reading, and the
+soonest reset of a followed cycle; the poller counts its writes per account
+(`RateLimitWriteCounter`). No write and no reset due: nothing read. Writes: the
+rows since are read and only a new reset reads more. A fold or adoption of older
+rows, new grade inputs, and a day without a full pass read everything again.
+
+**Still periodic, not changed here** (listed for the next pass):
+- the archive reconcile every 30 min, about 0.5 GB (#527);
+- the engine's refit, every 5 min per account with new readings: 32 days of
+  live limits again (about 11 MB for the busiest account) and its record;
+- the history's full read every 6 h per account (120 days of turns and limits,
+  the archive included; about 480 MB for the busiest account): it is how
+  rows that arrive late are found;
+- the grader record read per new cycle: a window's whole record for the
+  surface (6 MB for the busiest five-hour surface), as `EngineEvalOutcome` has
+  no index on `periodKey`.
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

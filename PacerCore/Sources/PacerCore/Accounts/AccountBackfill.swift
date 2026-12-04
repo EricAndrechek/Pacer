@@ -102,6 +102,8 @@ public enum AccountBackfill {
             evidence: evidence
         ))
         try context.save()
+        // Turns moved between accounts: the totals count again (`AccountTotalsStore`).
+        if touched > 0 { AccountTotalsStore.shared.invalidate() }
 
         return Result(
             samplesAttributed: touched,
@@ -151,6 +153,7 @@ public enum AccountBackfill {
                 moved.append(sample)
             }
         }
+        if !moved.isEmpty { AccountTotalsStore.shared.invalidate() }
         return moved
     }
 
@@ -182,6 +185,7 @@ public enum AccountBackfill {
                 moved.append(sample)
             }
         }
+        if !moved.isEmpty { AccountTotalsStore.shared.invalidate() }
         return moved
     }
 
