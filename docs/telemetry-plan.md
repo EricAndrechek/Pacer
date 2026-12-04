@@ -173,8 +173,8 @@ A silent check, once a day per account, of whether what a point of each usage wi
 
 | Event | When | Properties |
 | --- | --- | --- |
-| `allowance_day` | a window's day that was scored | `window` (`five_hour`, `seven_day`, `weekly_<family>`), `drift_band`, `volume_band`, `top_model` (canonical versioned Claude id, else `other`), `mix` (`baselined`; `new_model` when ≥5% of the day's spend is on models the reference fit has no rate for) |
-| `allowance_ratio_day` | a pair's day that was scored and has a two-week reference | `pair` (`seven_day:five_hour`, `weekly_<family>:seven_day`), `drift_band`, `volume_band` |
+| `allowance_day` | a window's day that was not skipped (an early-reset or relearning day still sends it) | `window` (`five_hour`, `seven_day`, `weekly_<family>`), `drift_band`, `volume_band`, `top_model` (canonical versioned Claude id, else `other`), `mix` (`baselined`; `new_model` when ≥5% of the day's spend is on models the reference fit has no rate for) |
+| `allowance_ratio_day` | a pair's day that was not skipped and has a two-week reference | `pair` (`seven_day:five_hour`, `weekly_<family>:seven_day`), `drift_band`, `volume_band` |
 | `allowance_alarm` | a CUSUM alarm | `series` (`meter`, `ratio`), `window` or `pair`, `direction` (`less` / `more` per point: a rising series means each point buys less), `size_band`, `cause` (`new_model` when the day's mix was, for a ratio the weekly meter's; else `step`) |
 | `allowance_early_reset` | a zeroing inside one cycle | `window`, `from_band` |
 | `cost_rate_day` | a day with use on the account and in its 14 days before | `drift_band`, `top_model` |
