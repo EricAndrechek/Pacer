@@ -1,0 +1,6 @@
+{
+  "backgroundIndexing": true,
+  "index": {
+    "maxCoresPercentageToUseForBackgroundIndexing": 0.25
+  }
+}
