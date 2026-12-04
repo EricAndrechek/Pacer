@@ -8,7 +8,7 @@ user's questions about usage, and for debugging a verdict.
 ## `report`: every window, and the other logins
 
 ```
-$ ~/.claude/skills/pacer/pacer report
+$ pacer report
 5h         15.6% est · read 15% 1m ago · +33%/h now (+0 avg) · resets in 4h 48m  (Thu 6:39 PM)
 7d           81% used · +7%/h now (+2 avg) · resets in 3d 16h  (Mon 5:59 AM)
 Fable        99% used · +8%/h now (+2 avg) · full in 6h 24m · resets in 3d 16h

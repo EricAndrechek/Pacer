@@ -19,11 +19,12 @@ to start again. It does not tell you what to take on.
 - **Do not read `pacer report` or `accounts` to plan.** Run them when the user
   asks about usage, or when informed pacing is on (both §5).
 
-All commands are `~/.claude/skills/pacer/pacer <cmd>`. The full path always
-works while the skill is installed; where `pacer` is on the PATH, plain
-`pacer <cmd>` is the same command. `pacer` ships inside Pacer.app and is
-linked here when Pacer installs the skill, so there is nothing to install. It
-reads Pacer's local API when that is on and Pacer's data directly when not.
+All commands are `${CLAUDE_SKILL_DIR}/pacer <cmd>`: the `pacer` beside this
+file, which runs the command line inside Pacer.app, whether this skill came as
+Pacer's Claude Code plugin or was copied into `~/.claude/skills` by Pacer's
+Settings. Where `pacer` is on the PATH, plain `pacer <cmd>` is the same
+command. There is nothing to install. It reads Pacer's local API when that is
+on and Pacer's data directly when not.
 
 **If Pacer gives a wrong verdict, mis-detects your model, or lacks a flag you
 need, report it** with `pacer feedback "<what you ran, what it printed>"` —
@@ -53,7 +54,7 @@ reader for all of them, so a hundred lanes cost one read.
      wait** — it does not draw on the limit, and its results are ready when
      you resume;
    - tell the user what the pause line said.
-3. **Wait without burning turns:** run `~/.claude/skills/pacer/pacer wait`
+3. **Wait without burning turns:** run `${CLAUDE_SKILL_DIR}/pacer wait`
    with `run_in_background: true`. It judges by the gate's own settings,
    blocks across turns, and **exits when there is room again — which
    re-invokes you**: `pace: room is back — … Resume.` A switch to a login with
@@ -94,7 +95,7 @@ the manifest, and **end the workflow cleanly** so it resumes with
 ## 2. The clause to paste into EVERY subagent prompt
 
 > **Usage gating:** before you start, and before any expensive step, run
-> `~/.claude/skills/pacer/pacer status --model <MODEL>`
+> `${CLAUDE_SKILL_DIR}/pacer status --model <MODEL>`
 > (with the same `PACE_RUN` the orchestrator used). If it prints `paused`
 > (exit 10): immediately commit your work-in-progress in this worktree
 > (`git add -A && git commit -m "pace-checkpoint"`), append one line to
@@ -179,16 +180,22 @@ numbers are not for. Answer the question; do not turn it into a plan.
 ## 6. Making this the default without being asked
 
 The moment pacing matters is a long autonomous run, when nothing is thinking
-about usage. So `pacing.md` sits beside this file, a few lines to import into a
-`CLAUDE.md`, which loads every session:
+about usage. So `pacing.md` sits beside this file: a few lines that load into
+every session.
 
-```
-@~/.claude/skills/pacer/pacing.md
-```
+- **The Pacer plugin** loads it by itself, at the start of every session.
+  Nothing to add.
+- **A copy in `~/.claude/skills`** needs one line in a `CLAUDE.md`:
 
-Paste that one line, not the prose: the file ships inside Pacer.app and is
-replaced when Pacer updates. Settings → Integrations has a copy button. If a
-user asks how to make pacing automatic, that line is the answer.
+  ```
+  @~/.claude/skills/pacer/pacing.md
+  ```
+
+  Paste that one line, not the prose: the file ships inside Pacer.app and is
+  replaced when Pacer updates. Settings → Integrations has a copy button.
+
+If a user asks how to make pacing automatic, that is the answer: the plugin
+(`claude plugin install pacer --marketplace EricAndrechek/Pacer`), or the line.
 
 ## 7. External supervisor (no agent involved)
 

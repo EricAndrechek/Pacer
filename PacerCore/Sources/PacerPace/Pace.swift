@@ -1110,7 +1110,7 @@ final class PaceRun {
     /// the gate's line is how an agent learns the user turned it on.
     private func informedHint() -> String {
         guard mode == .informed, !(env["CLAUDE_CODE_SESSION_ID"] ?? "").isEmpty else { return "" }
-        return " Informed pacing is on: ~/.claude/skills/pacer/planning.md applies."
+        return " Informed pacing is on: the pacer skill's planning.md applies."
     }
 
     /// What went wrong, and how loudly: `off` is ordinary; `auth` and `http`
@@ -1975,7 +1975,7 @@ final class PaceRun {
         case .gate:
             io.out("Agents get go, pause and resume, and how to wait: no usage numbers. For numbers, `pacer mode informed` (this session) or PACER_PACING=informed (a repo's .claude/settings.json \"env\").\n")
         case .informed:
-            io.out("Agents get the numbers too, and ~/.claude/skills/pacer/planning.md applies. `pacer mode gate` turns them off for this session.\n")
+            io.out("Agents get the numbers too, and the pacer skill's planning.md applies. `pacer mode gate` turns them off for this session.\n")
         }
     }
 

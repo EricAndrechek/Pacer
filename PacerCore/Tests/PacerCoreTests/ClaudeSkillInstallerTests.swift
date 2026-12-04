@@ -191,6 +191,12 @@ struct ClaudeSkillInstallerTests {
             let installed = try Data(contentsOf: destination.appendingPathComponent(name))
             #expect(installed == (try Data(contentsOf: shipped.appendingPathComponent(name))), "\(name) differs")
         }
+        // The plugin's `pacer` script (#132) ships beside them but is not
+        // copied: a copy gets the link to the app's command line in its place.
+        #expect(FileManager.default.fileExists(atPath: shipped.appendingPathComponent("pacer").path))
+        #expect(files["pacer"] == nil)
+        #expect(!FileManager.default.fileExists(atPath: destination.appendingPathComponent("pacer").path),
+                "no command line in this fixture, so no link either")
     }
 
     /// A PacerCore-only build has no app bundle to read the skill out of, and

@@ -284,6 +284,11 @@ public struct ClaudeSkillInstaller: Sendable {
     /// Relative paths of everything shipped, sorted. `nil` when the bundled
     /// directory is missing or empty. Hidden files are skipped so a stray
     /// `.DS_Store` never becomes part of the skill.
+    ///
+    /// The `pacer` script beside `SKILL.md` is the plugin's way of finding the
+    /// app (#132): a plugin cannot carry a link into Pacer.app. A copy gets
+    /// the link itself (`linkCLI`), so the script is not copied; it would sit
+    /// where the link goes, and `linkCLI` never replaces a real file.
     func sourceFiles() -> [String]? {
         let fm = FileManager.default
         guard let walker = fm.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey],
@@ -295,7 +300,9 @@ public struct ClaudeSkillInstaller: Sendable {
             else { continue }
             let path = url.standardizedFileURL.path
             guard path.hasPrefix(prefix + "/") else { continue }
-            out.append(String(path.dropFirst(prefix.count + 1)))
+            let relative = String(path.dropFirst(prefix.count + 1))
+            guard relative != Self.cliLinkName else { continue }
+            out.append(relative)
         }
         return out.isEmpty ? nil : out.sorted()
     }

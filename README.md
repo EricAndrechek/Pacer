@@ -142,14 +142,21 @@ exactly as it always has.
 - **Optional nudges.** Local notifications when you cross a rate-limit threshold
   (50 / 75 / 90%) — on any window, including a per-model cap — or blow past a
   daily spending limit you set. Off by default.
-- **Pace your agents, not just yourself.** Pacer ships a Claude Code skill.
-  Install it from Settings and Claude can read every window before it fans out
-  a hundred subagents — per-model caps and your other account included — pause
-  and checkpoint when one is nearly full, and wait out the reset rather than
-  losing the run. One shared read serves the whole fan-out, and the skill
-  updates when Pacer does. One optional line in your `CLAUDE.md` makes it the
-  default for long runs, and because that line is a pointer rather than a copy,
-  it never needs re-pasting.
+- **Pace your agents, not just yourself.** Pacer ships a Claude Code plugin.
+  Install it and Claude can read every window before it fans out a hundred
+  subagents — per-model caps and your other account included — pause and
+  checkpoint when one is nearly full, and wait out the reset rather than
+  losing the run. One shared read serves the whole fan-out, and pacing is on
+  in every session with nothing to add to your `CLAUDE.md`:
+
+  ```sh
+  claude plugin install pacer --marketplace EricAndrechek/Pacer
+  ```
+
+  Or, in a session, `/plugin install pacer --marketplace EricAndrechek/Pacer`.
+  Settings → Integrations can still copy the skill into `~/.claude/skills`
+  instead, kept in step with the app, with one optional `CLAUDE.md` line that
+  makes it the default for long runs.
 - **`pacer` in your terminal.** `pacer report` shows every window for the
   account you're on; `pacer gate` and `pacer wait` are what the skill paces
   with, for your own scripts too. It reads Pacer directly, so the local API
@@ -255,7 +262,7 @@ see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 | `Pacer.app` | Main UI + menu-bar item. Data collection (FSEvents JSONL scan + OAuth poll) runs in-process inside this binary — there is no separate daemon. |
 | `PacerWidgets` | WidgetKit extension — reads the shared App Group store directly. |
 | `PacerCore` | Shared Swift package — parsers, models, scan coordinator, recomputers. |
-| `Skills/pacer` | The Claude Code skill, copied into `Pacer.app/Contents/Resources` and installed into `~/.claude/skills/` on request. `ClaudeSkillInstaller` re-syncs it after an app update. |
+| `Skills/` | The Claude Code plugin (#132), listed by the marketplace in `.claude-plugin/marketplace.json`: `pacer/` is the skill, `hooks/` loads its `pacing.md` into every session, `.claude-plugin/plugin.json` carries the version (the newest release's). The same `Skills/pacer` is copied into `Pacer.app/Contents/Resources` and, on request, into `~/.claude/skills/`; `ClaudeSkillInstaller` re-syncs that copy after an app update. |
 | `PacerRelauncher` | At `Pacer.app/Contents/Helpers/PacerRelauncher`: a small process each running Pacer starts, which relaunches Pacer if it crashes or is killed (never after a quit), and stops after three relaunches in 30 minutes. It collects nothing; its logic is the `PacerRelaunch` library in `PacerCore`. |
 | `PacerCLI.app` | The `pacer` command line, at `Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer`: an app-like bundle signed into the App Group, so it can read the store with the local API off. Its logic is the `PacerPace` library in `PacerCore`. |
 

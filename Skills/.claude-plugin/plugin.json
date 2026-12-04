@@ -1,0 +1,15 @@
+{
+  "name": "pacer",
+  "displayName": "Pacer",
+  "version": "0.9.13",
+  "description": "Pause long autonomous runs and subagent fan-outs at a Claude Code rate limit, checkpoint, and resume when there is room again. Reads the Pacer app on this Mac.",
+  "author": {
+    "name": "Pacer",
+    "url": "https://pacer.andrechek.com"
+  },
+  "homepage": "https://pacer.andrechek.com",
+  "repository": "https://github.com/EricAndrechek/Pacer",
+  "license": "MIT",
+  "keywords": ["rate-limits", "usage", "pacing", "subagents"],
+  "skills": ["./pacer"]
+}

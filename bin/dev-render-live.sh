@@ -35,10 +35,14 @@ set -euo pipefail
 
 SCOPES="${1:-auto}"
 OUT="${2:-$(pwd)/screenshots/live}"
-APP="/Applications/Pacer.app"
+# The installed app by default. `PACER_RENDER_APP` (make: `RENDER_APP=`) renders
+# a branch's own `make app` build instead, so a UI change can be looked at
+# without installing it over the owner's app. Same render mode either way:
+# read-only store, no window, never activated.
+APP="${PACER_RENDER_APP:-/Applications/Pacer.app}"
 BIN="$APP/Contents/MacOS/Pacer"
 
-[ -x "$BIN" ] || { echo "no installed Pacer at $BIN — run 'make install' first"; exit 1; }
+[ -x "$BIN" ] || { echo "no Pacer at $BIN — run 'make install' (or 'make app' for RENDER_APP) first"; exit 1; }
 
 # Re-open the user's Pacer no matter how this exits. `-g` so it comes back
 # without stealing focus.

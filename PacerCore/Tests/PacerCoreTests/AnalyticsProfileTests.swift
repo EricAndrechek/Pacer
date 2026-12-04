@@ -92,7 +92,7 @@ struct AnalyticsProfileTests {
             "widgets.count", "widgets.installed",
             "settings.menu_bar_chips", "settings.menu_bar_scoped_chips", "settings.menu_bar_icon_style",
             "settings.api_server_on", "settings.notifications_on", "settings.cost_mode",
-            "settings.desktop_credentials_on", "settings.switcher_on", "settings.skill_installed",
+            "settings.desktop_credentials_on", "settings.switcher_on", "settings.skill_delivery",
             "lifecycle.login_item", "env.model", "env.model_name",
         ]
         let personProperties: Set<String> = [
