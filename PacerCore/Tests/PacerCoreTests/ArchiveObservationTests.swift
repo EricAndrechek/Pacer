@@ -20,10 +20,10 @@ struct ArchiveObservationTests {
     static let everyField = """
         {"type":"assistant","timestamp":"2026-11-04T14:50:06.469Z","requestId":"r1",\
         "sessionId":"s1","cwd":"/tmp/acme","version":"2.1.316","entrypoint":"cli",\
-        "isSidechain":true,"agentId":"a5316687bcab848fb","requestedModel":"claude-opus-5-5",\
+        "isSidechain":true,"agentId":"a0123456789abcdef","requestedModel":"claude-opus-5-5",\
         "advisorModel":"claude-fable-5-2","effort":"xhigh","perTurnEffort":"high",\
         "promptCacheRequested":"1h","sessionKind":"bg","gitBranch":"feat/acme",\
-        "attributionAgent":"Explore","attributionSkill":"coder-box","attributionPlugin":"globex",\
+        "attributionAgent":"Explore","attributionSkill":"acme-skill","attributionPlugin":"globex",\
         "attributionMcpServer":"acme-mcp","attributionMcpTool":"list_things",\
         "isApiErrorMessage":false,\
         "message":{"id":"m1","model":"claude-opus-5-5","stop_reason":"tool_use",\
@@ -40,10 +40,10 @@ struct ArchiveObservationTests {
     static let expected = LineObservations.Fields(
         stopReason: "tool_use", serviceTier: "priority", webSearchRequests: 3, webFetchRequests: 1,
         iterationCount: 1, iterationType: "message", cacheMissReason: "tools_changed",
-        isSidechain: true, agentId: "a5316687bcab848fb", isApiError: false,
+        isSidechain: true, agentId: "a0123456789abcdef", isApiError: false,
         requestedModel: "claude-opus-5-5", advisorModel: "claude-fable-5-2", effort: "xhigh",
         perTurnEffort: "high", promptCacheRequested: "1h", sessionKind: "bg", gitBranch: "feat/acme",
-        attributionAgent: "Explore", attributionSkill: "coder-box", attributionPlugin: "globex",
+        attributionAgent: "Explore", attributionSkill: "acme-skill", attributionPlugin: "globex",
         attributionMcpServer: "acme-mcp", attributionMcpTool: "list_things", fileKind: "subagent")
 
     // MARK: - The parser
