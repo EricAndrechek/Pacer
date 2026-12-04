@@ -863,7 +863,7 @@ final class PaceRun {
             "pacer_rate_limit_reset_seconds", "pacer_rate_limit_hit_eta_seconds",
             "pacer_rate_limit_will_hit", "pacer_rate_limit_burn_percent_per_hour",
             "pacer_rate_limit_recent_burn_percent_per_hour", "pacer_rate_limit_sample_age_seconds",
-            "pacer_rate_limit_live_age_seconds",
+            "pacer_rate_limit_live_age_seconds", "pacer_rate_limit_coverage_seconds",
         ]
         for p in points {
             if p.name == "pacer_account_info" {
@@ -917,7 +917,8 @@ final class PaceRun {
                 sampleAge: sampleAge,
                 reading: livePercent == nil ? nil : reading,
                 liveAge: livePercent == nil ? nil : f("pacer_rate_limit_live_age_seconds"),
-                estimate: estimate)
+                estimate: estimate,
+                coverage: f("pacer_rate_limit_coverage_seconds"))
         }
     }
 
@@ -1186,7 +1187,7 @@ final class PaceRun {
                     + PacerMeterFormat.percent(row.readingPercent, isEstimate: false) + age
             }
             io.out(prefix + Self.pad(row.label, 10) + " " + shown
-                   + rate + full + " · resets in " + Self.pad(PaceFormat.human(row.resetsIn), 7)
+                   + rate + PaceFormat.coverageNote(row.coverage) + full + " · resets in " + Self.pad(PaceFormat.human(row.resetsIn), 7)
                    + " (" + PaceFormat.clock(row.resetsIn, now: now) + ")" + mine + "\n")
         }
         // After the windows, so the lines above are the same for a machine
