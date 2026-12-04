@@ -373,6 +373,22 @@ CPU to 2-15 an hour and 0.1-0.3 s. What was left, by the ` · ran:` tags:
   main-thread samples against 4-6% for the dropdown), so most of that wake
   stall was the label's own update, which stays.
 
+## The archive reconcile beside the scan (2026-12-04, #527)
+
+A few cycles in the owner's log took 73 s to 23 min while parsing at most
+137 entries. Each one's time was in its `scan` phase, and each ended within
+seconds of an `[ArchiveSync]` reconcile or integrity line: the cycle had
+suspended on its transcript read, and the archive sync, a single synchronous
+job on the same `ScanActor`, held the actor until it finished. The sync now
+runs on `ArchiveActor`, and its reconcile walks only the hours whose sums
+changed between daily window walks (`docs/duckdb-archive.md`, "beside the
+scan, and only what changed"). On a copy of the real store and archive, at
+background priority on a loaded Mac: a scan cycle requested during a forced
+full reconcile waited 125.5 s before (one cycle, 1.3 s of its own work) and
+ran in a median 0.54–1.07 s after (67–93 cycles per pass, three runs; one
+266 s outlier in the first, not reproduced, see the archive doc); a reconcile
+pass between daily walks read 246 MB of the store before and under 1 MB after.
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

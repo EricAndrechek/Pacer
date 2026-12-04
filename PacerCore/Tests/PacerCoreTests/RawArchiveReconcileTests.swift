@@ -2,6 +2,7 @@
 import CDuckDB
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 @testable import PacerCore
 
@@ -51,7 +52,8 @@ struct RawArchiveReconcileTests {
     static func row(_ key: String, _ b: TokenBreakdown, at: Date = yesterdayNoon,
                     account: String? = nil, speed: String? = nil, geo: String? = nil) -> ArchiveRow {
         ArchiveRow(
-            sampledAt: at, date: TokenSample.formatDate(at), localHour: 12, model: opus,
+            sampledAt: at, date: TokenSample.formatDate(at),
+            localHour: Calendar.current.component(.hour, from: at), model: opus,
             breakdown: b, sourceCostUSD: nil, dedupKey: key, sessionId: "s",
             originalProjectPath: "/tmp/p", ccVersion: "2.1.1", accountId: account,
             speed: speed, inferenceGeo: geo)
@@ -78,11 +80,21 @@ struct RawArchiveReconcileTests {
     /// sync, and the archive it holds open, are gone when this returns, so
     /// the test can open the file itself (DuckDB must not have it open twice
     /// in one process).
-    @ScanActor
+    @ArchiveActor
     static func pass(_ container: ModelContainer, _ url: URL) -> ArchiveSync.ReconcileCounts? {
         let sync = ArchiveSync(container: container, archiveURL: url)
         sync.syncNewTurns()
         return sync.lastReconcile
+    }
+
+    /// `pass` with the store-duplicate repair's hand-off: whether it left a
+    /// full reconcile due.
+    @ArchiveActor
+    static func passNeedingFull(_ container: ModelContainer, _ url: URL,
+                                repair: @escaping @Sendable () -> Void) -> Bool {
+        let sync = ArchiveSync(container: container, archiveURL: url, requestDuplicateRepair: repair)
+        sync.syncNewTurns()
+        return sync.needsFullReconcile
     }
 
     static func verdict(_ container: ModelContainer) throws -> String? {
@@ -246,7 +258,7 @@ struct RawArchiveReconcileTests {
 
     // MARK: - The reconcile, end to end
 
-    @ScanActor
+    @ArchiveActor
     @Test("a row rewritten at equal output is re-archived, and the check that failed passes")
     func rewriteAtEqualOutputConverges() throws {
         let url = try Self.tempURL()
@@ -298,7 +310,7 @@ struct RawArchiveReconcileTests {
             rows: 2, input: 127, output: 370, cacheRead: 4_700, cc5m: 0, cc1h: 200))
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("a source cost rewritten at equal tokens is re-archived")
     func sourceCostIsCompared() throws {
         let url = try Self.tempURL()
@@ -325,7 +337,7 @@ struct RawArchiveReconcileTests {
         #expect(Self.pass(container, url) == ArchiveSync.ReconcileCounts())
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("a pass that re-archives more than a batch re-archives all of it")
     func reappendsAreBatched() throws {
         let url = try Self.tempURL()
@@ -360,7 +372,7 @@ struct RawArchiveReconcileTests {
         #expect(Self.pass(container, url) == ArchiveSync.ReconcileCounts())
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("a streamed partial is still superseded by its finished copy")
     func streamedPartialIsUpgraded() throws {
         let url = try Self.tempURL()
@@ -384,7 +396,7 @@ struct RawArchiveReconcileTests {
         #expect(Self.pass(container, url) == ArchiveSync.ReconcileCounts())
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("an identical row is not re-appended, and a speed the archive never recorded is not a difference")
     func identicalRowsStay() throws {
         let url = try Self.tempURL()
@@ -424,7 +436,7 @@ struct RawArchiveReconcileTests {
         #expect(try RawArchive(url: url).totals().rows == 3)
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("beside an account, a NULL speed or region is a recorded nil")
     func attributedNullIsRecorded() throws {
         let url = try Self.tempURL()
@@ -460,7 +472,7 @@ struct RawArchiveReconcileTests {
         #expect(Self.pass(container, url) == ArchiveSync.ReconcileCounts())
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("a copy that differs only in when it was sampled follows the store")
     func sampledAtIsCompared() throws {
         let url = try Self.tempURL()
@@ -495,7 +507,7 @@ struct RawArchiveReconcileTests {
     static let later = (key: "m9:r9", breakdown: breakdown(5, 6, 7, 0, 0),
                         at: yesterdayNoon.addingTimeInterval(3_600))
 
-    @ScanActor
+    @ArchiveActor
     @Test("a store duplicate at equal output settles on the copy the store's repair keeps")
     func storeDuplicateSettles() throws {
         let url = try Self.tempURL()
@@ -533,7 +545,7 @@ struct RawArchiveReconcileTests {
         #expect(try Self.archived("m1:r1", at: url).map(\.breakdown.inputTokens) == [10])
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("a later store duplicate with more output is still an upgrade")
     func laterDuplicateWithMoreOutputUpgrades() throws {
         let url = try Self.tempURL()
@@ -566,7 +578,7 @@ struct RawArchiveReconcileTests {
         #expect(Self.pass(container, url) == ArchiveSync.ReconcileCounts())
     }
 
-    @ScanActor
+    @ArchiveActor
     @Test("an archive holding more output than the store is counted, not re-appended, and the check names each field")
     func archiveAheadIsCountedAndNamed() throws {
         let url = try Self.tempURL()
@@ -612,8 +624,23 @@ struct RawArchiveReconcileTests {
 
     // MARK: - Store duplicates (#487)
 
-    /// How often a check asked for the store's duplicate repair.
-    @ScanActor final class RepairAsks { var count = 0 }
+    /// How often a check asked for the store's duplicate repair. The check
+    /// asks from the archive's actor, and hands the ask to the scan as the
+    /// app does: on the scan's actor, not awaited.
+    final class RepairAsks: Sendable {
+        private let state = Mutex<(count: Int, relays: [Task<Void, Never>])>((0, []))
+        var count: Int { state.withLock { $0.count } }
+        func ask(relayingTo scan: ScanCoordinator? = nil) {
+            state.withLock { s in
+                s.count += 1
+                if let scan { s.relays.append(Task { @ScanActor in scan.requestDuplicateRepair() }) }
+            }
+        }
+        /// Once every ask has reached the scan.
+        func delivered() async {
+            for relay in state.withLock({ $0.relays }) { await relay.value }
+        }
+    }
 
     /// The store holding `m1:r1` twice (equal output, a second apart, input
     /// differing; the repair keeps the earlier) and `later` once, with the
@@ -659,15 +686,11 @@ struct RawArchiveReconcileTests {
 
         let asks = RepairAsks()
         let before = TelemetryCounters.peek()
-        do {
-            let sync = ArchiveSync(container: container, archiveURL: url,
-                                   requestDuplicateRepair: { asks.count += 1; scan.requestDuplicateRepair() })
-            sync.syncNewTurns()
-            // Archive 2 turns, rollup 3 rows: the extra copy (input 11) taken
-            // off the store's side, every field agrees.
-            #expect(!sync.needsFullReconcile)
-        }
+        // Archive 2 turns, rollup 3 rows: the extra copy (input 11) taken off
+        // the store's side, every field agrees.
+        #expect(await Self.passNeedingFull(container, url, repair: { asks.ask(relayingTo: scan) }) == false)
         #expect(asks.count == 1)
+        await asks.delivered()
         let found = try #require(try Self.verdict(container))
         #expect(found.hasPrefix("ok|"))
         #expect(found.contains("|2|store-duplicates=1|"))
@@ -691,12 +714,7 @@ struct RawArchiveReconcileTests {
         #expect(hourly.reduce(0) { $0 + $1.sampleCount } == rows.count)
         #expect(hourly.reduce(0) { $0 + $1.inputTokens } == rows.reduce(0) { $0 + $1.inputTokens })
         #expect(hourly.reduce(0) { $0 + $1.outputTokens } == rows.reduce(0) { $0 + $1.outputTokens })
-        do {
-            let sync = ArchiveSync(container: container, archiveURL: url,
-                                   requestDuplicateRepair: { asks.count += 1 })
-            sync.syncNewTurns()
-            #expect(!sync.needsFullReconcile)
-        }
+        #expect(await Self.passNeedingFull(container, url, repair: { asks.ask() }) == false)
         #expect(asks.count == 1)
         let settled = try #require(try Self.verdict(container))
         #expect(settled.hasPrefix("ok|"))
@@ -708,7 +726,7 @@ struct RawArchiveReconcileTests {
 
     @ScanActor
     @Test("a store duplicate beside a real gap still widens the next reconcile")
-    func storeDuplicateBesideAGap() throws {
+    func storeDuplicateBesideAGap() async throws {
         let url = try Self.tempURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let container = try PacerStore.makeInMemoryContainer()
@@ -730,18 +748,329 @@ struct RawArchiveReconcileTests {
         try context.save()
 
         let asks = RepairAsks()
-        do {
-            let sync = ArchiveSync(container: container, archiveURL: url,
-                                   requestDuplicateRepair: { asks.count += 1 })
-            sync.syncNewTurns()
-            #expect(sync.needsFullReconcile)
-        }
+        #expect(await Self.passNeedingFull(container, url, repair: { asks.ask() }))
         #expect(asks.count == 1)
         let verdict = try #require(try Self.verdict(container))
         #expect(verdict.hasPrefix("mismatch|"))
         // Short by the old turn only, once the duplicate counts once.
         #expect(verdict.contains("rows 2/3 out 26/30 in 15/18 cacheRead 37/42"))
         #expect(verdict.contains("store-duplicates 1"))
+    }
+
+    // MARK: - Between daily walks, only the hours that changed (#527)
+
+    /// The store's hourly rollup of one turn at `at`, as the recomputer
+    /// leaves it.
+    static func hourly(_ at: Date, _ b: TokenBreakdown) -> HourlyAggregate {
+        HourlyAggregate(
+            date: TokenSample.formatDate(at), hour: Calendar.current.component(.hour, from: at),
+            model: opus, inputTokens: b.inputTokens, outputTokens: b.outputTokens,
+            cacheReadTokens: b.cacheReadTokens, cacheCreation5mTokens: b.cacheCreation5mTokens,
+            cacheCreation1hTokens: b.cacheCreation1hTokens, sampleCount: 1)
+    }
+
+    @ArchiveActor
+    @Test("between daily walks a pass walks only the hours whose sums moved, and finds what moved them")
+    func changedHoursAreWalkedAlone() throws {
+        let url = try Self.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let container = try PacerStore.makeInMemoryContainer()
+        let context = ModelContext(container)
+        let rewritten = Self.sample("m1:r1", Self.breakdown(10, 20, 30, 0, 0))
+        let noon = Self.hourly(Self.yesterdayNoon, Self.breakdown(10, 20, 30, 0, 0))
+        context.insert(rewritten)
+        context.insert(noon)
+        context.insert(Self.sample(Self.later.key, Self.later.breakdown, at: Self.later.at))
+        context.insert(Self.hourly(Self.later.at, Self.later.breakdown))
+        try context.save()
+
+        var now = Date()
+        let sync = ArchiveSync(container: container, archiveURL: url)
+        sync.clock = { now }
+        // A launch's first pass walks the window whole.
+        sync.syncNewTurns()
+        #expect(sync.lastReconcile == ArchiveSync.ReconcileCounts())
+        #expect(sync.lastWalkedRows == 2)
+
+        // Half an hour on: a turn from five days back arrives late, and
+        // m1:r1 is rewritten at equal output with other input. Each moves
+        // its own hour's sums; `later`'s hour stays as it was.
+        let late = Calendar.current.startOfDay(for: now).addingTimeInterval(-5 * 86_400 + 10 * 3_600)
+        context.insert(Self.sample("m0:r0", Self.breakdown(1, 2, 3, 0, 0), at: late))
+        context.insert(Self.hourly(late, Self.breakdown(1, 2, 3, 0, 0)))
+        rewritten.inputTokens = 12
+        noon.inputTokens = 12
+        try context.save()
+        now = now.addingTimeInterval(31 * 60)
+        sync.syncNewTurns()
+        var counts = ArchiveSync.ReconcileCounts()
+        counts.missing = 1
+        counts.patched = 1
+        #expect(sync.lastReconcile == counts)
+        #expect(sync.lastWalkedRows == 2)
+
+        // Settled: no hour differs, so nothing is walked.
+        now = now.addingTimeInterval(31 * 60)
+        sync.syncNewTurns()
+        #expect(sync.lastReconcile == ArchiveSync.ReconcileCounts())
+        #expect(sync.lastWalkedRows == 0)
+    }
+
+    @ArchiveActor
+    @Test("a rewrite the hourly sums cannot see waits for the daily walk, which finds it")
+    func equalTokenRewriteWaitsForTheDailyWalk() throws {
+        let url = try Self.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let container = try PacerStore.makeInMemoryContainer()
+        let context = ModelContext(container)
+        let turn = Self.sample("m1:r1", Self.breakdown(10, 20, 30, 0, 0), cost: 0.5)
+        context.insert(turn)
+        context.insert(Self.hourly(Self.yesterdayNoon, Self.breakdown(10, 20, 30, 0, 0)))
+        context.insert(Self.sample(Self.later.key, Self.later.breakdown, at: Self.later.at))
+        context.insert(Self.hourly(Self.later.at, Self.later.breakdown))
+        try context.save()
+
+        do {
+            var now = Date()
+            let sync = ArchiveSync(container: container, archiveURL: url)
+            sync.clock = { now }
+            sync.syncNewTurns()
+
+            // Claude Code's own cost rewritten, tokens unchanged: no sum moves.
+            turn.sourceCostUSD = 0.75
+            try context.save()
+            now = now.addingTimeInterval(31 * 60)
+            sync.syncNewTurns()
+            #expect(sync.lastReconcile == ArchiveSync.ReconcileCounts())
+            #expect(sync.lastWalkedRows == 0)
+
+            now = now.addingTimeInterval(ArchiveSync.windowWalkInterval)
+            sync.syncNewTurns()
+            var counts = ArchiveSync.ReconcileCounts()
+            counts.patched = 1
+            #expect(sync.lastReconcile == counts)
+            #expect(sync.lastWalkedRows == 2)
+        }
+        #expect(try Self.archived("m1:r1", at: url).map(\.sourceCostUSD) == [0.75])
+    }
+
+    @ArchiveActor
+    @Test("a store duplicate split across two hours is left to the daily walk, which sees both")
+    func duplicateAcrossHoursWaitsForTheDailyWalk() throws {
+        let url = try Self.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        // m1:r1 stored twice, two seconds apart across the hour, equal output,
+        // input differing (#487). The archive holds the earlier copy, the one
+        // the store's repair keeps.
+        let before = Self.yesterdayNoon.addingTimeInterval(-1)
+        let after = Self.yesterdayNoon.addingTimeInterval(1)
+        let kept = Self.breakdown(10, 20, 30, 0, 0)
+        let dropped = Self.breakdown(11, 20, 30, 0, 0)
+        do {
+            let archive = try RawArchive(url: url)
+            let row = ArchiveRow(
+                sampledAt: before, date: Self.yesterday, localHour: 11, model: Self.opus,
+                breakdown: kept, sourceCostUSD: nil, dedupKey: "m1:r1", sessionId: "s",
+                originalProjectPath: "/tmp/p", ccVersion: "2.1.1", accountId: nil,
+                speed: nil, inferenceGeo: nil)
+            try archive.append([row, Self.row(Self.later.key, Self.later.breakdown, at: Self.later.at)])
+        }
+        let container = try PacerStore.makeInMemoryContainer()
+        let context = ModelContext(container)
+        context.insert(Self.sample("m1:r1", kept, at: before))
+        context.insert(Self.sample("m1:r1", dropped, at: after))
+        context.insert(Self.sample(Self.later.key, Self.later.breakdown, at: Self.later.at))
+        for (at, b) in [(before, kept), (after, dropped), (Self.later.at, Self.later.breakdown)] {
+            context.insert(Self.hourly(at, b))
+        }
+        try context.save()
+
+        do {
+            var now = Date()
+            let sync = ArchiveSync(container: container, archiveURL: url)
+            sync.clock = { now }
+            // The whole walk compares the earlier row and passes over the later.
+            sync.syncNewTurns()
+            var counts = ArchiveSync.ReconcileCounts()
+            counts.superseded = 1
+            #expect(sync.lastReconcile == counts)
+
+            // Noon's hour differs (the store's second copy is there, the
+            // archive's one is not), so it is walked alone. Its row, compared
+            // first, looks rewritten; re-archiving it would swap the archive
+            // to the copy the repair drops.
+            now = now.addingTimeInterval(31 * 60)
+            sync.syncNewTurns()
+            #expect(sync.lastReconcile == ArchiveSync.ReconcileCounts())
+            #expect(sync.lastWalkedRows == 1)
+        }
+        #expect(try Self.archived("m1:r1", at: url).map(\.breakdown) == [kept])
+    }
+
+    // MARK: - Beside the scan (#527)
+
+    /// Holds the first pass that reaches `beforeReconcileWalk`, blocking the
+    /// archive actor's thread as a long walk does, until the test lets it go.
+    final class WalkGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entered = false
+        private let release = DispatchSemaphore(value: 0)
+        var isHolding: Bool { lock.withLock { entered } }
+        func hold() {
+            let first = lock.withLock {
+                defer { entered = true }
+                return !entered
+            }
+            if first { release.wait() }
+        }
+        func open() { release.signal() }
+    }
+
+    final class Flag: Sendable {
+        private let state = Mutex(false)
+        var isSet: Bool { state.withLock { $0 } }
+        func set() { state.withLock { $0 = true } }
+    }
+
+    /// A sync whose first reconcile `gate` holds at the walk. Kept across
+    /// passes, as the app keeps its one: its watermark is its own, not read
+    /// back from the archive each time.
+    @ArchiveActor
+    static func heldSync(_ container: ModelContainer, _ url: URL, gate: WalkGate) -> ArchiveSync {
+        let sync = ArchiveSync(container: container, archiveURL: url)
+        sync.beforeReconcileWalk = { gate.hold() }
+        return sync
+    }
+
+    /// One pass of `sync`, and what its last reconcile found.
+    @ArchiveActor
+    static func pass(_ sync: ArchiveSync) -> ArchiveSync.ReconcileCounts? {
+        sync.syncNewTurns()
+        return sync.lastReconcile
+    }
+
+    @ScanActor
+    static func coordinator(_ container: ModelContainer, root: URL) -> ScanCoordinator {
+        ScanCoordinator(
+            container: container,
+            configuration: .init(costMode: .display, watcherMode: .manual,
+                                 probeStatsCache: false, desktopSessions: nil),
+            resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]),
+            homeDirectory: root.appendingPathComponent("home", isDirectory: true))
+    }
+
+    /// One assistant turn as Claude Code writes it.
+    static func transcriptLine(_ id: String, at: Date, input: Int, output: Int) -> String {
+        let stamp = ISO8601DateFormatter.string(
+            from: at, timeZone: TimeZone(identifier: "UTC")!,
+            formatOptions: [.withInternetDateTime, .withFractionalSeconds])
+        let fields: [String: Any] = [
+            "type": "assistant", "timestamp": stamp, "requestId": "r\(id)",
+            "cwd": "/tmp/p", "sessionId": "s",
+            "message": [
+                "model": opus, "id": "m\(id)", "stop_reason": "end_turn",
+                "usage": ["input_tokens": input, "output_tokens": output,
+                          "cache_read_input_tokens": 0,
+                          "cache_creation": ["ephemeral_5m_input_tokens": 0,
+                                             "ephemeral_1h_input_tokens": 0]],
+            ] as [String: Any],
+        ]
+        return String(data: try! JSONSerialization.data(withJSONObject: fields), encoding: .utf8)!
+    }
+
+    /// Waits up to `seconds` for `condition`, off every actor the test holds.
+    static func waitFor(_ seconds: Double, _ condition: @Sendable () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() > deadline { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
+    @Test("a cycle runs while a reconcile walks, the walk leaves its new turn to the forward path, and the check waits")
+    func cycleRunsBesideAReconcile() async throws {
+        let url = try Self.tempURL()
+        let root = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try PacerStore.makeInMemoryContainer()
+
+        // Archived: m1:r1 and `later`, the watermark. In the store as well,
+        // and m0:r0 an hour before them, never archived: an out-of-order
+        // arrival, which only a reconcile rescues.
+        do {
+            let archive = try RawArchive(url: url)
+            try archive.append([Self.row("m1:r1", Self.breakdown(10, 20, 30, 0, 0)),
+                                Self.row(Self.later.key, Self.later.breakdown, at: Self.later.at)])
+        }
+        let context = ModelContext(container)
+        context.insert(Self.sample("m1:r1", Self.breakdown(10, 20, 30, 0, 0)))
+        context.insert(Self.sample("m0:r0", Self.breakdown(1, 2, 3, 0, 0),
+                                   at: Self.yesterdayNoon.addingTimeInterval(-3_600)))
+        context.insert(Self.sample(Self.later.key, Self.later.breakdown, at: Self.later.at))
+        try context.save()
+
+        // A turn from late yesterday, after the watermark, for the cycle to
+        // find: the scan saves it, and its hourly rollup, while the walk is
+        // held. The check compares yesterday, so the rollup is then ahead of
+        // the archive until the next forward pass.
+        let lateYesterday = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-1_800)
+        let project = root.appendingPathComponent("projects/-tmp-p", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try (Self.transcriptLine("late", at: lateYesterday, input: 400, output: 500) + "\n")
+            .write(to: project.appendingPathComponent("s.jsonl"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("home", isDirectory: true), withIntermediateDirectories: true)
+        let scan = await Self.coordinator(container, root: root)
+
+        // One sync for every pass, as the app keeps one: its watermark is its
+        // own, not read back from the archive. Scoped, so its DuckDB handle is
+        // closed before the test opens the file.
+        let gate = WalkGate()
+        do {
+            let sync = await Self.heldSync(container, url, gate: gate)
+            let reconciling = Task { await Self.pass(sync) }
+            #expect(await Self.waitFor(120) { gate.isHolding })
+
+            // The cycle, requested while the walk is held. On the scan actor
+            // the reconcile held, it could not even start until the walk let go.
+            let cycleDone = Flag()
+            let cycle = Task.detached(priority: ScanCoordinator.loopPriority) {
+                let report = try await scan.runOnce()
+                cycleDone.set()
+                return report
+            }
+            // Generous for a starved runner: only a cycle that waits for the
+            // walk, which is the failure this looks for, ever reaches it.
+            let ranBeside = await Self.waitFor(120) { cycleDone.isSet }
+            #expect(ranBeside, "the cycle waited for the reconcile")
+            #expect(gate.isHolding)
+            gate.open()
+            let report = try await cycle.value
+            #expect(report.persisterStats.inserted == 1)
+
+            // The walk rescued m0:r0 and nothing else: the cycle's turn is
+            // newer than the watermark this pass left, so it is the forward
+            // path's.
+            var counts = ArchiveSync.ReconcileCounts()
+            counts.missing = 1
+            #expect(await reconciling.value == counts)
+            // A cycle saved after this pass read the store: no verdict yet.
+            #expect(try Self.verdict(container) == nil)
+
+            // The next pass appends the late turn, once, and the check runs.
+            // Its reconcile is not due for half an hour, so `lastReconcile`
+            // is still the first pass's.
+            #expect(await Self.pass(sync) == counts)
+        }
+        let totals = try RawArchive(url: url).totals()
+        #expect(totals.rows == 4)
+        #expect(totals.output == 20 + 2 + 6 + 500)
+        #expect(try RawArchive(url: url).turns(onDate: Self.yesterday)
+                    .filter { $0.dedupKey == "mlate:rlate" }.count == 1)
+        let verdict = try #require(try Self.verdict(container))
+        #expect(verdict.hasPrefix("ok|"))
+        #expect(verdict.contains("|4|checks=1|mismatches=0"))
     }
 }
 #endif
