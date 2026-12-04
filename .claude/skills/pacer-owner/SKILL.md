@@ -81,15 +81,20 @@ Pick the next item from #249 (urgent first). For each wave:
   `make`; `make test-changed` / `make verify-changed`, never the full `make test`
   (AGENTS.md, "What to run for a change"). Models by task (CLAUDE.md): Sonnet for
   precise specs, Opus for judgement.
-- Merge branches into one integration branch; full `make test` on a quiet machine,
-  `make verify`, `make lint-hangs`, `make test-ingest-parity` when ingest changed,
-  `make verify-data` when a stored number changed.
+- Builders open DRAFT PRs (no CI runs on drafts: the macOS runners do about one job
+  at a time, ~5 per PR). Fold the reviewed branches into ONE release-candidate branch
+  (`rc/<version>` or `batch/<version>`); don't `gh pr update-branch` PRs that will be
+  folded. Full `make test` on a quiet machine, `make verify`, `make lint-hangs`,
+  `make test-ingest-parity` when ingest changed, `make verify-data` when a stored
+  number changed.
 - **An independent adversarial Opus review** of the whole diff, given the code, not the
   builders' claims. Fix what it finds; review the fixes.
-- `make install` **in the foreground** (a backgrounded install can't reach Apple's
-  timestamp server), confirm `ok keychain` in the log. Draft PR → CI green → ready
+- `make install` **in the foreground** from the candidate's worktree (a backgrounded
+  install can't reach Apple's timestamp server), confirm `ok keychain` in the log. It
+  may be installed before CI finishes. One non-draft PR to `main`: CI runs once on it
   (the screenshots workflow adds a commit; check it).
-- **Merge yourself** (squash, PR body as the message, `Fixes …` lines in the PR body).
+- **Merge yourself** once CI is green (squash, PR body as the message, `Fixes …` lines
+  in the PR body). Docs, research and skill-only PRs merge without waiting for macOS CI.
   `wt remove` the merged worktrees.
 
 ## 4 · Release
