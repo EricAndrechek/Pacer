@@ -95,13 +95,22 @@ public struct MenuDropdownDrawing: Equatable, Sendable {
 /// (`MenuDropdownEngineScope`); a scope switch is a person's action, so it
 /// still rebuilds.
 public enum MenuDropdownIdentity {
-    public static func key(scope: String?) -> String { scope ?? "*" }
+    /// The `.id` `MenuBarKeyedContent` gives the dropdown. It is handed the
+    /// day too, so the rule is decided here, where a test holds it: the day
+    /// must not change it.
+    public static func key(scope: String?, day: String) -> String { scope ?? "*" }
 }
 
 /// Whom and which day the dropdown's engine answers are for: the Outlook
 /// row's end-of-day estimate and the pace are today's, so an answer asked
 /// before midnight that lands after it is dropped, and the day's answers
 /// are asked again.
+///
+/// Asking after midnight is not enough on its own: the engine answers those
+/// two from its last refit's day (`f.now`, `f.todayStart`), and refits are
+/// throttled to every five to ten minutes, so the first ask of a new day can
+/// still get yesterday's pace rank. `todayAnswersFit` says whether the fit
+/// they came from is today's; until it is, the row shows "—".
 public struct MenuDropdownEngineScope: Equatable, Sendable {
     public let day: String
     public let scope: String?
@@ -113,4 +122,11 @@ public struct MenuDropdownEngineScope: Equatable, Sendable {
 
     /// An answer asked for `self` may be shown while the view is for `now`.
     public func stillWanted(now: MenuDropdownEngineScope) -> Bool { self == now }
+
+    /// The end-of-day estimate and pace from a fit made at `fittedAt` are
+    /// about `day`: the fit's own local day is this one.
+    public func todayAnswersFit(fittedAt: Date?) -> Bool {
+        guard let fittedAt else { return false }
+        return TokenSample.formatDate(fittedAt) == day
+    }
 }

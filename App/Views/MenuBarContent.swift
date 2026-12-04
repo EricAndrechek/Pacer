@@ -716,10 +716,11 @@ struct MenuStatusContent: View {
     ///
     /// The app's feed is made by `PacerAppDelegate`, which reads it when it
     /// builds the menu, and is handed in, so it outlives this view:
-    /// `MenuBarKeyedContent` rebuilds the view on a scope switch and at
-    /// midnight, and the dropdown keeps showing the last values until the new
-    /// key's read lands, a few milliseconds later, rather than "$0.00" or
-    /// empty bars in between. A render makes its own.
+    /// `MenuBarKeyedContent` rebuilds the view on a scope switch (not at
+    /// midnight, #519: the day is a read key in `body`), and the dropdown
+    /// keeps showing the last values until the new key's read lands, a few
+    /// milliseconds later, rather than "$0.00" or empty bars in between. A
+    /// render makes its own.
     @State private var feed: MenuDropdownFeed
     /// Models with no price yet: a Today total that includes one carries the
     /// mark. Read in `body`, and the dropdown re-runs `body` on every open.
@@ -925,12 +926,13 @@ struct MenuStatusContent: View {
         // launch-time profile found it doing exactly that on the main thread
         // from here. See `askEngine`.
         let computed = await askEngine {
-            () -> (forecasts: [String: [String: WindowForecast]], eod: Estimate, pace: Estimate) in
+            () -> (forecasts: [String: [String: WindowForecast]], eod: Estimate, pace: Estimate, fittedAt: Date?) in
             var out: [String: [String: WindowForecast]] = [:]
             for entry in asked {
                 out[entry.plan.block] = await Self.forecasts(from: entry.engine, windows: entry.plan.windows)
             }
-            return (out, await engine.ask(.projectedCost(.today)), await engine.ask(.pace))
+            return (out, await engine.ask(.projectedCost(.today)), await engine.ask(.pace),
+                    await engine.fittedAt())
         }
         // A scope switch rebuilds this view (`MenuBarKeyedContent`), so an old
         // account's answer lands in state nothing shows. The day does not
@@ -939,8 +941,11 @@ struct MenuStatusContent: View {
         guard askedFor.stillWanted(now: MenuDropdownEngineScope(
             day: PacerToday.shared.key, scope: menuScope.accountId)) else { return }
         forecasts = computed.forecasts
-        todayEOD = computed.eod
-        pacePercentile = computed.pace.isInsufficient ? nil : computed.pace.value
+        // Today's only from today's fit: until the engine refits after
+        // midnight these are yesterday's, under today's weekday name ("—").
+        let today = askedFor.todayAnswersFit(fittedAt: computed.fittedAt)
+        todayEOD = today ? computed.eod : nil
+        pacePercentile = today && !computed.pace.isInsufficient ? computed.pace.value : nil
     }
 
     private nonisolated static func forecasts(
@@ -1071,8 +1076,9 @@ struct MenuStatusContent: View {
         // engine for a closed menu after every refit (#428).
         .task(id: engineKey) { await refreshEngine(plans) }
         // Yesterday's end-of-day estimate and pace are no answer for today:
-        // "—" until today's land, a moment after midnight. The menu is not
-        // drawn for it while closed (its size does not change).
+        // "—" until answers from a fit made today land, at the engine's first
+        // refit after midnight (`todayAnswersFit`). The menu is not drawn for
+        // it while closed (its size does not change).
         .onChange(of: engineScope.day) { _, _ in
             // `self.`: the body's locals of the same names are plain copies.
             self.todayEOD = nil
