@@ -245,6 +245,28 @@ frame or forecast):
 | `arena_speed_up` | compare sheet's Speed up (`ArenaSpeedUp`), and when a speed-up ends on its own | `action`: `start`, `stop`, `caught_up`, `time_up`; `from` (start only): `in_use`, `battery`, `low_power`, `thermal`, `low_memory`, `full`, `unknown`; `workers` (start only, this Mac's most, as a band): `1`, `2-4`, `5-8`, `9+`; `minutes` (every end, coarse) |
 | `daily_checkin` | daily check-in | every field the Sentry `checkin.snapshot` carried until 2026-11 (settings, clients, accounts and plans, usage bands, lifecycle, environment, install, widgets, models present, `counter.*`) |
 
+**Locale and language (2026-12-04).** `daily_checkin` carries six `env.*`
+fields so the owner can decide whether translations and a display currency
+(#199) are worth building (`LocaleFields`, `LocaleFieldsTests`). PostHog only:
+Sentry's core keys do not include them, and they are sent under the Usage data
+toggle like the rest of the check-in. Each is one code from a closed list; a
+value outside its list becomes `other`. Never a full locale identifier (no
+`@calendar=` or `@rg=` keywords, no script or variant), time-zone name or
+keyboard layout.
+
+| Property | Source | Allowed values |
+| --- | --- | --- |
+| `env.language` | first of `Locale.preferredLanguages`, language part only | ISO 639 code (`en`, `de`, `zh`), else `other` |
+| `env.region` | `Locale.current.region` | ISO 3166 alpha-2 (`US`), else `other` |
+| `env.currency` | `Locale.current.currency` | ISO 4217 (`EUR`), else `other` |
+| `env.measurement` | `Locale.current.measurementSystem` | `metric`, `us`, `uk` |
+| `env.hour_cycle` | `Locale.current.hourCycle` | `12`, `24` |
+| `env.app_language` | `Bundle.main.preferredLocalizations.first`, language part | ISO 639 code (`en` until Pacer is translated), else `other` |
+
+Privacy: region and language are as coarse as the GeoIP country PostHog
+already derives, and none of them is a prompt, project, file, account or cost,
+so the README's promise is unchanged and its "Privacy" section is not edited.
+
 **Doors.** PacerCore code calls `Analytics.capture` (no-op until the app
 installs `PostHogAnalyticsSink`). The widget and the CLI never link PostHog:
 the widget's taps arrive as URLs and its refreshes through `WidgetRefreshLog`;

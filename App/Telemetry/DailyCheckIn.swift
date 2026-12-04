@@ -536,6 +536,7 @@ final class DailyCheckIn {
         a["env.model_name"] = .string(MacModelName.name(for: model))
         a["env.ram_gb"] = .int(Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824))
         a["env.timezone_utc_offset_hours"] = .double(Double(TimeZone.current.secondsFromGMT()) / 3600)
+        for (k, v) in LocaleFields.current() { a[k] = .string(v) }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
