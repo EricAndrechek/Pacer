@@ -585,10 +585,8 @@ final class DailyCheckIn {
             archiveTotal = StorageInspector.fileAllocatedSize(archive)
                 + StorageInspector.fileAllocatedSize(URL(fileURLWithPath: archive.path + ".wal"))
         }
-        let roots = (try? ClaudePathResolver().resolve())?.map(\.root) ?? []
         a.merge(StorageTelemetry.attributes(
-            snapshot: snapshot, archiveBytes: archiveTotal,
-            retentionDays: StorageTelemetry.cleanupPeriodDays(configRoots: roots))) { _, new in new }
+            snapshot: snapshot, archiveBytes: archiveTotal, now: PacerClock.now)) { _, new in new }
         return a
     }
 

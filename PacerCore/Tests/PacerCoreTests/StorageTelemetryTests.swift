@@ -7,48 +7,56 @@ struct StorageTelemetryTests {
     private let mb: Int64 = 1_048_576
     private let gb: Int64 = 1_073_741_824
 
-    @Test("retention bands, edges")
-    func retention() {
-        #expect(StorageTelemetry.retentionBand(days: nil) == "unset")
-        #expect(StorageTelemetry.retentionBand(days: 0) == "le30")
-        #expect(StorageTelemetry.retentionBand(days: 30) == "le30")
-        #expect(StorageTelemetry.retentionBand(days: 31) == "31_90")
-        #expect(StorageTelemetry.retentionBand(days: 90) == "31_90")
-        #expect(StorageTelemetry.retentionBand(days: 91) == "91_365")
-        #expect(StorageTelemetry.retentionBand(days: 365) == "91_365")
-        #expect(StorageTelemetry.retentionBand(days: 366) == "gt365")
-        #expect(StorageTelemetry.retentionBand(days: 99_999) == "gt365")
+    @Test("oldest-transcript age bands, edges, against the injected clock")
+    func ageBands() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func band(_ days: Double) -> String {
+            StorageTelemetry.ageBand(oldest: now.addingTimeInterval(-days * 86_400), now: now)
+        }
+        #expect(StorageTelemetry.ageBand(oldest: nil, now: now) == "none")
+        #expect(band(-5) == "lt30d")
+        #expect(band(0) == "lt30d")
+        #expect(band(29.9) == "lt30d")
+        #expect(band(30) == "30_90d")
+        #expect(band(89.9) == "30_90d")
+        #expect(band(90) == "90_365d")
+        #expect(band(364.9) == "90_365d")
+        #expect(band(365) == "1_2y")
+        #expect(band(729.9) == "1_2y")
+        #expect(band(730) == "gt2y")
+        #expect(band(5_000) == "gt2y")
     }
 
-    @Test("cleanupPeriodDays: unset, a number, malformed")
-    func parsing() {
-        func days(_ s: String) -> Int? { StorageTelemetry.cleanupPeriodDays(settingsJSON: Data(s.utf8)) }
-        #expect(days(#"{"model":"x"}"#) == nil)
-        #expect(days(#"{"cleanupPeriodDays": 90}"#) == 90)
-        #expect(days(#"{"cleanupPeriodDays": 99999}"#) == 99999)
-        #expect(days(#"{"cleanupPeriodDays": "90"}"#) == nil)
-        #expect(days(#"{"cleanupPeriodDays": true}"#) == nil)
-        #expect(days(#"{"cleanupPeriodDays": -5}"#) == nil)
-        #expect(days(#"{"cleanupPeriodDays": null}"#) == nil)
-        #expect(days("not json {") == nil)
-        #expect(days("[1,2]") == nil)
-        #expect(days("") == nil)
-    }
-
-    @Test("config roots: local wins over user file; longest root kept; missing is unset")
-    func roots() throws {
+    @Test("the walk finds the oldest modification date")
+    func oldestFromWalk() throws {
         let fm = FileManager.default
-        let base = fm.temporaryDirectory.appendingPathComponent("storage-tel-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: base) }
-        let a = base.appendingPathComponent("a"), b = base.appendingPathComponent("b"), c = base.appendingPathComponent("c")
-        for d in [a, b, c] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
-        try Data(#"{"cleanupPeriodDays": 365}"#.utf8).write(to: a.appendingPathComponent("settings.json"))
-        try Data(#"{"cleanupPeriodDays": 7}"#.utf8).write(to: a.appendingPathComponent("settings.local.json"))
-        #expect(StorageTelemetry.cleanupPeriodDays(configRoots: [a]) == 7)
-        try Data(#"{"cleanupPeriodDays": 60}"#.utf8).write(to: b.appendingPathComponent("settings.json"))
-        #expect(StorageTelemetry.cleanupPeriodDays(configRoots: [a, b]) == 60)
-        #expect(StorageTelemetry.cleanupPeriodDays(configRoots: [c]) == nil)
-        #expect(StorageTelemetry.cleanupPeriodDays(configRoots: []) == nil)
+        let dir = fm.temporaryDirectory.appendingPathComponent("storage-age-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let old = Date(timeIntervalSince1970: 1_700_000_000)
+        for (name, date) in [("a.jsonl", old), ("b.jsonl", old.addingTimeInterval(9_999))] {
+            let url = dir.appendingPathComponent(name)
+            try Data("x".utf8).write(to: url)
+            try fm.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        }
+        let r = StorageInspector.directoryAllocatedSize(dir) { $0.pathExtension == "jsonl" }
+        let found = try #require(r.oldest)
+        #expect(abs(found.timeIntervalSince(old)) < 1)
+        #expect(StorageInspector.directoryAllocatedSize(dir.appendingPathComponent("none")).oldest == nil)
+    }
+
+    @Test("StorageTelemetry never opens a settings file")
+    func neverReadsSettings() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/PacerCore/Telemetry/StorageTelemetry.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        // Strip comments, which explain why, then look at the code.
+        let code = source.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        for forbidden in ["settings.json", "settings.local", "Data(contentsOf", "contentsOfFile", "FileHandle", "JSONSerialization"] {
+            #expect(!code.contains(forbidden), "\(forbidden)")
+        }
     }
 
     @Test("count and size band edges")
@@ -79,12 +87,14 @@ struct StorageTelemetryTests {
 
     @Test("the payload holds only band words, never an exact number")
     func payload() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
         let snap = StorageSnapshot(pacerDatabaseBytes: 1_234_567_891, pacerLogsBytes: 7_654_321,
                                    claudeLogsBytes: 12_345_678_901, claudeLogFileCount: 3_217,
-                                   claudeLargestFileBytes: 87_654_321)
-        let a = StorageTelemetry.attributes(snapshot: snap, archiveBytes: 4_321_987_654, retentionDays: 45)
+                                   claudeLargestFileBytes: 87_654_321,
+                                   claudeOldestFileDate: now.addingTimeInterval(-123 * 86_400))
+        let a = StorageTelemetry.attributes(snapshot: snap, archiveBytes: 4_321_987_654, now: now)
         let expected: [String: String] = [
-            "storage.claude_retention_band": "31_90",
+            "storage.oldest_transcript_age_band": "90_365d",
             "storage.transcript_count_band": "1k_5k",
             "storage.transcript_size_band": "5_20gb",
             "storage.transcript_avg_size_band": "1_5mb",
@@ -95,7 +105,7 @@ struct StorageTelemetryTests {
         ]
         #expect(a.count == expected.count)
         for (k, v) in expected { #expect(a[k] == .string(v), "\(k)") }
-        let allowed = StorageTelemetry.retentionBands.union(StorageTelemetry.countBands)
+        let allowed = StorageTelemetry.ageBands.union(StorageTelemetry.countBands)
             .union(StorageTelemetry.totalSizeBands).union(StorageTelemetry.averageSizeBands)
             .union(StorageTelemetry.largestSizeBands).union(StorageTelemetry.fileSizeBands)
             .union(StorageTelemetry.logsSizeBands)
@@ -107,16 +117,19 @@ struct StorageTelemetryTests {
         let event = AnalyticsEvent.dailyCheckin(attributes: a, person: [:], setOnce: [:])
         #expect(event.properties["storage.transcript_count_band"] == .string("1k_5k"))
         #expect(!"\(event.properties)".contains("3217"))
+        // No exact date or age leaves.
+        let text = "\(event.properties)"
+        #expect(!text.contains("123") && !text.contains("1799") && !text.contains("1800000000"))
     }
 
     @Test("no transcripts: no average or largest; no archive: no archive band")
     func empty() {
         let snap = StorageSnapshot(pacerDatabaseBytes: 0, pacerLogsBytes: 0, claudeLogsBytes: 0, claudeLogFileCount: 0)
-        let a = StorageTelemetry.attributes(snapshot: snap, archiveBytes: nil, retentionDays: nil)
+        let a = StorageTelemetry.attributes(snapshot: snap, archiveBytes: nil, now: Date(timeIntervalSince1970: 1_800_000_000))
         #expect(a["storage.transcript_avg_size_band"] == nil)
         #expect(a["storage.transcript_max_size_band"] == nil)
         #expect(a["storage.archive_size_band"] == nil)
-        #expect(a["storage.claude_retention_band"] == .string("unset"))
+        #expect(a["storage.oldest_transcript_age_band"] == .string("none"))
         #expect(a["storage.transcript_count_band"] == .string("lt100"))
     }
 }

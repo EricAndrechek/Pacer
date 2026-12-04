@@ -18,6 +18,8 @@ public struct StorageSnapshot: Sendable, Equatable {
     public let claudeLogFileCount: Int
     /// Allocated size of the largest of those files (0 when there are none).
     public let claudeLargestFileBytes: Int64
+    /// Modification date of the oldest of those files, nil when there are none.
+    public let claudeOldestFileDate: Date?
 
     /// What Pacer itself is responsible for on disk.
     public var pacerTotalBytes: Int64 { pacerDatabaseBytes + pacerLogsBytes }
@@ -27,13 +29,15 @@ public struct StorageSnapshot: Sendable, Equatable {
         pacerLogsBytes: Int64,
         claudeLogsBytes: Int64,
         claudeLogFileCount: Int,
-        claudeLargestFileBytes: Int64 = 0
+        claudeLargestFileBytes: Int64 = 0,
+        claudeOldestFileDate: Date? = nil
     ) {
         self.pacerDatabaseBytes = pacerDatabaseBytes
         self.pacerLogsBytes = pacerLogsBytes
         self.claudeLogsBytes = claudeLogsBytes
         self.claudeLogFileCount = claudeLogFileCount
         self.claudeLargestFileBytes = claudeLargestFileBytes
+        self.claudeOldestFileDate = claudeOldestFileDate
     }
 }
 
@@ -63,30 +67,36 @@ public enum StorageInspector {
     public static func directoryAllocatedSize(
         _ directory: URL,
         include: (URL) -> Bool = { _ in true }
-    ) -> (bytes: Int64, count: Int, largest: Int64) {
+    ) -> (bytes: Int64, count: Int, largest: Int64, oldest: Date?) {
         let keys: [URLResourceKey] = [
             .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey,
+            .contentModificationDateKey,
         ]
         guard let enumerator = FileManager.default.enumerator(
             at: directory,
             includingPropertiesForKeys: keys,
             options: [.skipsHiddenFiles]
         ) else {
-            return (0, 0, 0)
+            return (0, 0, 0, nil)
         }
 
         var bytes: Int64 = 0
         var count = 0
         var largest: Int64 = 0
+        var oldest: Date?
         for case let url as URL in enumerator {
             let values = try? url.resourceValues(forKeys: Set(keys))
             guard values?.isRegularFile == true, include(url) else { continue }
             let size = Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? 0)
             bytes += size
             largest = max(largest, size)
+            // The oldest file's age is the same walk's by-product, so no second one.
+            if let modified = values?.contentModificationDate, oldest.map({ modified < $0 }) ?? true {
+                oldest = modified
+            }
             count += 1
         }
-        return (bytes, count, largest)
+        return (bytes, count, largest, oldest)
     }
 
     /// Build a full snapshot from already-resolved locations. The caller
@@ -118,11 +128,13 @@ public enum StorageInspector {
         var claudeBytes: Int64 = 0
         var claudeCount = 0
         var claudeLargest: Int64 = 0
+        var claudeOldest: Date?
         for dir in claudeProjectsDirectories {
             let result = directoryAllocatedSize(dir) { $0.pathExtension == "jsonl" }
             claudeBytes += result.bytes
             claudeCount += result.count
             claudeLargest = max(claudeLargest, result.largest)
+            if let o = result.oldest, claudeOldest.map({ o < $0 }) ?? true { claudeOldest = o }
         }
 
         return StorageSnapshot(
@@ -130,7 +142,8 @@ public enum StorageInspector {
             pacerLogsBytes: logs.bytes,
             claudeLogsBytes: claudeBytes,
             claudeLogFileCount: claudeCount,
-            claudeLargestFileBytes: claudeLargest
+            claudeLargestFileBytes: claudeLargest,
+            claudeOldestFileDate: claudeOldest
         )
     }
 }

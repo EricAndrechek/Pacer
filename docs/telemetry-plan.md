@@ -926,12 +926,11 @@ if they rarely do, download them only when cheaper models leave room to improve.
 
     **Storage bands (owner request, 2026-12-04):** `daily_checkin` carries eight `storage.*` fields,
     each a fixed band word, never an exact number (`StorageTelemetry`; computed off the main actor from
-    the one stat-only walk `StorageInspector` makes for Settings → Storage, plus two small settings
-    files):
-    - `storage.claude_retention_band`: Claude Code's `cleanupPeriodDays`, read-only from each config
-      root's `settings.local.json` over `settings.json` (longest across roots; project-level files are
-      not read): `unset` (absent or malformed: Claude's 30-day default), `le30`, `31_90`, `91_365`,
-      `gt365` ("keep forever").
+    the one stat-only walk `StorageInspector` makes for Settings → Storage; no file is opened):
+    - `storage.oldest_transcript_age_band`: age of the oldest transcript (its modification date, against
+      the app clock), taken from the same walk: `none` (no transcripts), `lt30d`, `30_90d`, `90_365d`,
+      `1_2y`, `gt2y`. There is no retention setting: Pacer never reads Claude Code's settings files (they
+      often hold API keys), and the oldest transcript's age is what matters for how far history reaches.
     - `storage.transcript_count_band` (`*.jsonl` files): `lt100`, `100_1k`, `1k_5k`, `5k_20k`, `gt20k`.
     - `storage.transcript_size_band` (their total): `lt1gb`, `1_5gb`, `5_20gb`, `20_50gb`, `gt50gb`.
     - `storage.transcript_avg_size_band` (total over count; absent with no files): `lt100kb`,

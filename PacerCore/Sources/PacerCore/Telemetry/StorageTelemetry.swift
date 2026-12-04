@@ -19,7 +19,7 @@ public enum StorageTelemetry {
     private static let mb: Int64 = 1_048_576
     private static let gb: Int64 = 1_073_741_824
 
-    public static let retentionBands: Set<String> = ["unset", "le30", "31_90", "91_365", "gt365"]
+    public static let ageBands: Set<String> = ["none", "lt30d", "30_90d", "90_365d", "1_2y", "gt2y"]
     public static let countBands: Set<String> = ["lt100", "100_1k", "1k_5k", "5k_20k", "gt20k"]
     public static let totalSizeBands: Set<String> = ["lt1gb", "1_5gb", "5_20gb", "20_50gb", "gt50gb"]
     public static let averageSizeBands: Set<String> = ["lt100kb", "100kb_1mb", "1_5mb", "5_20mb", "gt20mb"]
@@ -27,14 +27,18 @@ public enum StorageTelemetry {
     public static let fileSizeBands: Set<String> = ["lt10mb", "10_100mb", "100mb_1gb", "1_5gb", "gt5gb"]
     public static let logsSizeBands: Set<String> = ["lt1mb", "1_10mb", "10_100mb", "100mb_1gb", "gt1gb"]
 
-    /// `nil` is "unset": Claude Code's default (30 days) is in force.
-    public static func retentionBand(days: Int?) -> String {
-        guard let days else { return "unset" }
+    /// Age of the oldest transcript, from its modification date against `now`
+    /// (the caller's clock). `none` when there are no transcripts. A date in
+    /// the future counts as brand new.
+    public static func ageBand(oldest: Date?, now: Date) -> String {
+        guard let oldest else { return "none" }
+        let days = now.timeIntervalSince(oldest) / 86_400
         switch days {
-        case ..<31: return "le30"
-        case ..<91: return "31_90"
-        case ..<366: return "91_365"
-        default: return "gt365"
+        case ..<30: return "lt30d"
+        case ..<90: return "30_90d"
+        case ..<365: return "90_365d"
+        case ..<730: return "1_2y"
+        default: return "gt2y"
         }
     }
 
@@ -99,49 +103,17 @@ public enum StorageTelemetry {
         }
     }
 
-    // MARK: - Claude Code's retention setting
-
-    /// `cleanupPeriodDays` from the text of one Claude Code settings file.
-    /// nil when the file is not a JSON object, the key is missing, or its
-    /// value is not a whole, non-negative number: a malformed value reads as
-    /// "unset" rather than guessing what Claude Code would do with it.
-    public static func cleanupPeriodDays(settingsJSON: Data) -> Int? {
-        guard let object = try? JSONSerialization.jsonObject(with: settingsJSON) as? [String: Any],
-              let raw = object["cleanupPeriodDays"] as? NSNumber,
-              CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
-        let value = raw.doubleValue
-        guard value.isFinite, value >= 0 else { return nil }
-        return value >= Double(Int32.max) ? Int(Int32.max) : Int(value)
-    }
-
-    /// The retention in force under each Claude Code config root: its
-    /// `settings.local.json` over its `settings.json` (the order Claude Code
-    /// merges them in). Several roots keep the longest, since that is how
-    /// long a transcript survives somewhere. Read-only, two small files per
-    /// root. Project-level settings are not read: they live in each project's
-    /// own folder, which the check-in has no business walking.
-    public static func cleanupPeriodDays(configRoots: [URL]) -> Int? {
-        var longest: Int?
-        for root in configRoots {
-            for name in ["settings.local.json", "settings.json"] {
-                guard let data = try? Data(contentsOf: root.appendingPathComponent(name), options: .mappedIfSafe),
-                      data.count < 1_048_576,
-                      let days = cleanupPeriodDays(settingsJSON: data) else { continue }
-                longest = max(longest ?? 0, days)
-                break
-            }
-        }
-        return longest
-    }
-
     // MARK: - The check-in attributes
 
     /// Every `storage.*` field. `archiveBytes` is the raw archive with its
-    /// write-ahead log; `retentionDays` is nil for unset.
+    /// write-ahead log. Pacer never opens Claude Code's settings files (they
+    /// often hold API keys), so there is no retention setting here: the age of
+    /// the oldest transcript on disk says how far back history reaches.
     public static func attributes(snapshot: StorageSnapshot, archiveBytes: Int64?,
-                                  retentionDays: Int?) -> Telemetry.Attributes {
+                                  now: Date) -> Telemetry.Attributes {
         var a: Telemetry.Attributes = [:]
-        a["storage.claude_retention_band"] = .string(retentionBand(days: retentionDays))
+        a["storage.oldest_transcript_age_band"] = .string(
+            ageBand(oldest: snapshot.claudeOldestFileDate, now: now))
         let files = snapshot.claudeLogFileCount
         a["storage.transcript_count_band"] = .string(countBand(files))
         a["storage.transcript_size_band"] = .string(totalSizeBand(bytes: snapshot.claudeLogsBytes))
