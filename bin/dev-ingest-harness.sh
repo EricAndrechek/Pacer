@@ -139,6 +139,9 @@ EOF
   # Release by default, like the shipped app; testable so the harness can read internals.
   CONFIG="${PACER_INGEST_CONFIG:-release}"
   FLAGS=(-c "$CONFIG" -Xswiftc -enable-testing --package-path "$PKG")
+  # "-j N" while the Mac is busy (#532); two words on purpose.
+  # shellcheck disable=SC2207
+  FLAGS+=($("$(dirname "${BASH_SOURCE[0]}")/build-env.sh" swift-jobs))
   [ "${PACER_INGEST_NO_SWIFTPM_SANDBOX:-}" != 1 ] || FLAGS+=(--disable-sandbox)
   echo "building $SRC ($CONFIG)…"
   # A failed build stops here: `--skip-build` below would otherwise run whatever
