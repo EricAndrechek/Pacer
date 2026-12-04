@@ -101,6 +101,9 @@ PKG="$OUT/pkg"
 make_package "$PKG"
 # Release, like the shipped app; testable so the probe can read internals.
 FLAGS=(-c release -Xswiftc -enable-testing --package-path "$PKG")
+# "-j N" while the Mac is busy (#532); two words on purpose.
+# shellcheck disable=SC2207
+FLAGS+=($("$(dirname "${BASH_SOURCE[0]}")/build-env.sh" swift-jobs))
 echo "building (release)…"
 swift build "${FLAGS[@]}" --build-tests 2>&1 | grep -E "error|Build complete" || true
 [ -z "${PACER_PARITY_BUILD_ONLY:-}" ] || exit 0

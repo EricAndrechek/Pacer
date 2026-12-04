@@ -157,6 +157,7 @@ xcodebuild \
     -destination 'platform=macOS' \
     -derivedDataPath "${REPO_ROOT}/Build" \
     CURRENT_PROJECT_VERSION="${DEV_BUILD_VERSION}" \
+    COMPILER_INDEX_STORE_ENABLE=NO \
     "${GIT_BUILD_SETTINGS[@]}" \
     build \
     | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
