@@ -46,6 +46,26 @@ final class RawArchive {
 
     private var db: duckdb_database?
     private var con: duckdb_connection?
+    /// This instance's entry in `openWriters`, while it is one.
+    private var writerKey: String?
+
+    /// Read-write instances open in this process, by file (#526), and the
+    /// lock a restore's read holds from opening the file to closing it.
+    ///
+    /// Never two DuckDB instances on one file in one process: the file lock
+    /// is per process, so a second instance would not be stopped by it, and
+    /// a reader beside a writer could read a half-written block. A writer
+    /// registers under the lock before it opens, so it waits out a restore
+    /// read in progress; a restore read finding a writer open doesn't open
+    /// at all (`ArchiveRestoreError.inUse`), and the next launch reads it
+    /// before the writer opens. Per file, so tests on their own archives
+    /// don't see each other.
+    private static let accessLock = NSLock()
+    nonisolated(unsafe) private static var openWriters: [String: Int] = [:]
+
+    private static func accessKey(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
 
     /// Opens (creating if needed) the archive beside the SwiftData store.
     ///
@@ -62,32 +82,23 @@ final class RawArchive {
     /// Pacer's whole reason to exist is that it sits quietly in the
     /// background, and the perf work behind it fought to reach ~0% idle.
     init(url: URL) throws {
-        var config: duckdb_config?
-        if duckdb_create_config(&config) == DuckDBSuccess {
-            // One worker. The heaviest thing this connection ever does is a
-            // COUNT/SUM over ~200k rows, which finishes in milliseconds
-            // single-threaded; parallelism here buys nothing and costs a core.
-            _ = "threads".withCString { name in
-                "1".withCString { value in duckdb_set_config(config, name, value) }
-            }
-            // The buffer manager otherwise sizes itself to a share of system
-            // RAM. The archive is 13 MB.
-            _ = "memory_limit".withCString { name in
-                "256MB".withCString { value in duckdb_set_config(config, name, value) }
-            }
+        let key = Self.accessKey(url)
+        Self.accessLock.lock()
+        Self.openWriters[key, default: 0] += 1
+        Self.accessLock.unlock()
+        writerKey = key
+        do {
+            try openAsWriter(url)
+        } catch {
+            // Unregistered here rather than left to `deinit`, so a failed
+            // open never leaves the file looking held.
+            unregisterWriter()
+            throw error
         }
-        defer { duckdb_destroy_config(&config) }
+    }
 
-        var message: UnsafeMutablePointer<CChar>?
-        let opened = url.path.withCString { duckdb_open_ext($0, &db, config, &message) }
-        guard opened == DuckDBSuccess else {
-            let detail = message.map { String(cString: $0) } ?? "unknown"
-            duckdb_free(message)
-            throw ArchiveError.openFailed(detail)
-        }
-        guard duckdb_connect(db, &con) == DuckDBSuccess else {
-            throw ArchiveError.openFailed("connect")
-        }
+    private func openAsWriter(_ url: URL) throws {
+        try open(url, readOnly: false)
         try exec("""
             CREATE TABLE IF NOT EXISTS turn(
                 sampled_at TIMESTAMP NOT NULL,
@@ -110,6 +121,48 @@ final class RawArchive {
                 cc_version VARCHAR)
             """)
         try migrate()
+        try recordSchemaVersion()
+    }
+
+    /// Opened read-only, for a restore (#526): no table created, no column
+    /// added, no duplicate collapsed, nothing written. Only through
+    /// `reading(_:_:)`, which keeps it from opening beside a writer.
+    private init(readingOnly url: URL) throws {
+        try open(url, readOnly: true)
+    }
+
+    private func open(_ url: URL, readOnly: Bool) throws {
+        var config: duckdb_config?
+        if duckdb_create_config(&config) == DuckDBSuccess {
+            // One worker. The heaviest thing this connection ever does is a
+            // COUNT/SUM over ~200k rows, which finishes in milliseconds
+            // single-threaded; parallelism here buys nothing and costs a core.
+            _ = "threads".withCString { name in
+                "1".withCString { value in duckdb_set_config(config, name, value) }
+            }
+            // The buffer manager otherwise sizes itself to a share of system
+            // RAM. The archive is 13 MB.
+            _ = "memory_limit".withCString { name in
+                "256MB".withCString { value in duckdb_set_config(config, name, value) }
+            }
+            if readOnly {
+                _ = "access_mode".withCString { name in
+                    "READ_ONLY".withCString { value in duckdb_set_config(config, name, value) }
+                }
+            }
+        }
+        defer { duckdb_destroy_config(&config) }
+
+        var message: UnsafeMutablePointer<CChar>?
+        let opened = url.path.withCString { duckdb_open_ext($0, &db, config, &message) }
+        guard opened == DuckDBSuccess else {
+            let detail = message.map { String(cString: $0) } ?? "unknown"
+            duckdb_free(message)
+            throw ArchiveError.openFailed(detail)
+        }
+        guard duckdb_connect(db, &con) == DuckDBSuccess else {
+            throw ArchiveError.openFailed("connect")
+        }
     }
 
     /// Columns added after `turn` first shipped, oldest first (#352).
@@ -156,6 +209,56 @@ final class RawArchive {
     deinit {
         duckdb_disconnect(&con)
         duckdb_close(&db)
+        unregisterWriter()
+    }
+
+    private func unregisterWriter() {
+        guard let writerKey else { return }
+        self.writerKey = nil
+        Self.accessLock.lock()
+        Self.openWriters[writerKey, default: 1] -= 1
+        if Self.openWriters[writerKey] == 0 { Self.openWriters[writerKey] = nil }
+        Self.accessLock.unlock()
+    }
+
+    // MARK: - Schema version (#526)
+
+    /// What the archive's tables mean, recorded in it (`archive_meta`) so a
+    /// build can tell an archive written by a newer one, whose rows it might
+    /// misread, from one it understands. Bump it with any change to `turn`
+    /// a reader must know about: a column, or a column's meaning.
+    ///
+    /// - 1: `turn` as first shipped.
+    /// - 2: `addedColumns` (#352). Recorded from #526 on; an archive with no
+    ///   record is read by its columns.
+    static let schemaVersion = 2
+
+    /// `turn`'s columns, in table order, that this build knows.
+    static let knownColumns: [String] = [
+        "sampled_at", "date", "local_hour", "model", "input_tokens", "output_tokens",
+        "cache_read", "cache_creation_5m", "cache_creation_1h", "source_cost",
+        "dedup_key", "session_id", "original_project_path", "cc_version",
+    ] + addedColumns.map(\.name)
+
+    /// Record `schemaVersion`, unless the archive already records it or a
+    /// later one (a newer build's archive, opened by this one after a
+    /// downgrade, keeps its record). Checks first, as `migrate` does, so an
+    /// up-to-date archive issues no write.
+    private func recordSchemaVersion() throws {
+        let hasMeta = try scalar("""
+            SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'archive_meta'
+            """) > 0
+        if hasMeta, try recordedSchemaVersion() >= Self.schemaVersion { return }
+        if !hasMeta { try exec("CREATE TABLE archive_meta(key VARCHAR PRIMARY KEY, value VARCHAR)") }
+        try exec("INSERT OR REPLACE INTO archive_meta VALUES ('schema_version', '\(Self.schemaVersion)')")
+    }
+
+    /// The recorded schema version, 0 when none is.
+    private func recordedSchemaVersion() throws -> Int {
+        Int(try scalar("""
+            SELECT COALESCE(MAX(TRY_CAST(value AS BIGINT)), 0) FROM archive_meta
+            WHERE key = 'schema_version'
+            """))
     }
 
     // MARK: - Writing
@@ -697,6 +800,16 @@ struct ArchiveRow: Sendable {
     static func micros(_ date: Date) -> Int64 {
         Int64(date.timeIntervalSince1970 * 1_000_000)
     }
+
+    /// The instant a `sampled_at` of `m` microseconds is read back as (#526),
+    /// the same as `watermark()` reads it. It has to archive again as `m`:
+    /// the reconcile compares `sampled_at` in its fingerprint, so a restored
+    /// turn read back a microsecond off would look rewritten and be appended
+    /// again. `ArchiveRestoreReaderTests` pins the round trip (and found no
+    /// value that misses it in 3M random ones and 2M millisecond instants).
+    static func date(fromMicros m: Int64) -> Date {
+        Date(timeIntervalSince1970: Double(m) / 1_000_000)
+    }
 }
 
 /// One archived turn as the reconcile compares it against the store: the copy
@@ -831,5 +944,178 @@ struct ArchivedTurn: Sendable {
         hasher.combine(speed)
         hasher.combine(inferenceGeo)
         return hasher.finalize()
+    }
+}
+
+// MARK: - Reading back for a restore (#526)
+
+extension RawArchive {
+
+    /// Read the archive at `url` without changing it, or nil when there is no
+    /// archive. The whole read happens under the access lock, so no writer
+    /// opens the file meanwhile; a writer already open refuses it
+    /// (`ArchiveRestoreError.inUse`).
+    ///
+    /// Read-only is the point: whatever the restore finds, it can't change
+    /// the archive, and it never migrates one. An archive this build doesn't
+    /// understand (`schemaVersion`, `knownColumns`) is refused before a row is
+    /// read: the restore is then skipped and the transcripts feed the store.
+    static func reading<T>(_ url: URL, _ body: (RawArchive) throws -> T) throws -> T? {
+        let key = accessKey(url)
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard openWriters[key, default: 0] == 0 else { throw ArchiveRestoreError.inUse }
+        // `/dev/null` is `AppBackgroundService.archiveURL()` with no container.
+        guard url.path != "/dev/null", FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let archive = try RawArchive(readingOnly: url)
+        return try body(archive)
+    }
+
+    /// `turn`'s columns, once the archive is known to be one this build can
+    /// read. Empty when there is no `turn` table at all.
+    func restorableColumns() throws -> Set<String> {
+        var present: Set<String> = []
+        try forEachRow("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'turn' AND table_schema = 'main'
+            """) { chunk, row in
+            if let name = chunk.text(0, row) { present.insert(name) }
+        }
+        guard !present.isEmpty else { return [] }
+        let unknown = present.subtracting(Self.knownColumns)
+        guard unknown.isEmpty else { throw ArchiveRestoreError.unknownColumns(unknown.sorted()) }
+        let hasMeta = try scalar("""
+            SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'archive_meta'
+            """) > 0
+        if hasMeta {
+            let found = try recordedSchemaVersion()
+            guard found <= Self.schemaVersion else {
+                throw ArchiveRestoreError.newerSchema(found: found, known: Self.schemaVersion)
+            }
+        }
+        return present
+    }
+
+    /// Turns per local date, every row counted.
+    func restoreDayCounts() throws -> [String: Int] {
+        guard !(try restorableColumns()).isEmpty else { return [:] }
+        var out: [String: Int] = [:]
+        try forEachRow("SELECT date, COUNT(*) FROM turn GROUP BY date") { chunk, row in
+            if let date = chunk.text(0, row) { out[date] = Int(chunk.int64(1, row)) }
+        }
+        return out
+    }
+
+    /// The account each turn on `dates` was archived under, by dedup key,
+    /// from the copy the collapse keeps, where one was recorded.
+    func restoreAccounts(onDates dates: Set<String>) throws -> [String: String] {
+        let columns = try restorableColumns()
+        guard columns.contains("account_id"), !dates.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        try forEachRow("""
+            SELECT dedup_key, account_id FROM (
+                SELECT dedup_key, account_id FROM turn
+                WHERE dedup_key IS NOT NULL\(Self.dateFilter(dates))
+                QUALIFY row_number() OVER (PARTITION BY dedup_key ORDER BY \(Self.collapseOrder)) = 1)
+            WHERE account_id IS NOT NULL
+            """) { chunk, row in
+            if let key = chunk.text(0, row), let account = chunk.text(1, row) { out[key] = account }
+        }
+        return out
+    }
+
+    /// Every turn archived on `date`, one copy per dedup key: the one the
+    /// duplicate collapse keeps (`collapseOrder`), so a restore puts back
+    /// the copy the archive would. Ascending by time. `columns` is
+    /// `restorableColumns()`: a column an older archive lacks reads NULL,
+    /// "not recorded", as its rows do in a migrated one.
+    func restoreTurns(onDate date: String, columns: Set<String>) throws -> [RestoredTurn] {
+        guard !columns.isEmpty else { return [] }
+        func optional(_ name: String) -> String { columns.contains(name) ? name : "CAST(NULL AS VARCHAR)" }
+        let safe = date.replacingOccurrences(of: "'", with: "")
+        var out: [RestoredTurn] = []
+        try forEachRow("""
+            SELECT CAST(EPOCH_US(sampled_at) AS BIGINT), date, local_hour, model,
+                   input_tokens, output_tokens, cache_read, cache_creation_5m, cache_creation_1h,
+                   source_cost, dedup_key, session_id, original_project_path, cc_version,
+                   \(optional("account_id")), \(optional("speed")), \(optional("inference_geo"))
+            FROM turn WHERE date = '\(safe)'
+            QUALIFY dedup_key IS NULL
+                 OR row_number() OVER (PARTITION BY dedup_key ORDER BY \(Self.collapseOrder)) = 1
+            ORDER BY sampled_at, rowid
+            """) { chunk, row in
+            out.append(RestoredTurn(
+                sampledAt: ArchiveRow.date(fromMicros: chunk.int64(0, row)),
+                date: chunk.text(1, row) ?? date,
+                localHour: Int(chunk.int32(2, row)),
+                model: chunk.text(3, row) ?? "",
+                breakdown: TokenBreakdown(
+                    inputTokens: chunk.int64(4, row), outputTokens: chunk.int64(5, row),
+                    cacheReadTokens: chunk.int64(6, row), cacheCreation5mTokens: chunk.int64(7, row),
+                    cacheCreation1hTokens: chunk.int64(8, row)),
+                sourceCostUSD: chunk.double(9, row),
+                dedupKey: chunk.text(10, row),
+                sessionId: chunk.text(11, row),
+                originalProjectPath: chunk.text(12, row),
+                ccVersion: chunk.text(13, row),
+                accountId: chunk.text(14, row),
+                speed: chunk.text(15, row),
+                inferenceGeo: chunk.text(16, row)))
+        }
+        return out
+    }
+
+    /// ` AND date IN (…)`, or nothing when every date is wanted anyway.
+    private static func dateFilter(_ dates: Set<String>) -> String {
+        let quoted = dates.sorted().map { "'\($0.replacingOccurrences(of: "'", with: ""))'" }
+        return " AND date IN (\(quoted.joined(separator: ",")))"
+    }
+
+    /// Run `sql` and hand each row of each chunk to `body`.
+    private func forEachRow(_ sql: String, _ body: (ChunkReader, Int) throws -> Void) throws {
+        var result = duckdb_result()
+        let ok = sql.withCString { duckdb_query(con, $0, &result) } == DuckDBSuccess
+        defer { duckdb_destroy_result(&result) }
+        guard ok else {
+            throw ArchiveError.queryFailed(
+                duckdb_result_error(&result).map { String(cString: $0) } ?? "unknown")
+        }
+        let columns = Int(duckdb_column_count(&result))
+        while let chunk = duckdb_fetch_chunk(result) {
+            defer { var c: duckdb_data_chunk? = chunk; duckdb_destroy_data_chunk(&c) }
+            let count = Int(duckdb_data_chunk_get_size(chunk))
+            guard count > 0 else { continue }
+            let reader = ChunkReader(chunk: chunk, columns: columns)
+            for row in 0..<count { try body(reader, row) }
+        }
+    }
+
+    /// One chunk's columns, read by position.
+    private struct ChunkReader {
+        let data: [UnsafeMutableRawPointer?]
+        let validity: [UnsafeMutablePointer<UInt64>?]
+
+        init(chunk: duckdb_data_chunk, columns: Int) {
+            let vectors = (0..<columns).map { duckdb_data_chunk_get_vector(chunk, UInt64($0)) }
+            data = vectors.map { duckdb_vector_get_data($0) }
+            validity = vectors.map { duckdb_vector_get_validity($0) }
+        }
+
+        func isNull(_ col: Int, _ row: Int) -> Bool {
+            guard let v = validity[col] else { return false }
+            return !duckdb_validity_row_is_valid(v, UInt64(row))
+        }
+        func int64(_ col: Int, _ row: Int) -> Int64 {
+            isNull(col, row) ? 0 : data[col]?.assumingMemoryBound(to: Int64.self)[row] ?? 0
+        }
+        func int32(_ col: Int, _ row: Int) -> Int32 {
+            isNull(col, row) ? -1 : data[col]?.assumingMemoryBound(to: Int32.self)[row] ?? -1
+        }
+        func double(_ col: Int, _ row: Int) -> Double? {
+            isNull(col, row) ? nil : data[col]?.assumingMemoryBound(to: Double.self)[row]
+        }
+        func text(_ col: Int, _ row: Int) -> String? {
+            RawArchive.text(data[col], row, isNull: isNull(col, row))
+        }
     }
 }

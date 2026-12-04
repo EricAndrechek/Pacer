@@ -146,6 +146,12 @@ The hourly archive check (`ArchiveSync`) counts `data.archive_integrity.ok` / `.
 
 Until the per-field keys only `rows` and `output` were sent, so a mismatch only in input or cache tokens showed as `rows.equal` plus `output.equal`, as one Mac did on every check from 0.8.2 on. There is no rollup-against-samples key for tokens: it would sum every sample before today, where `rollup_rows` is an index count.
 
+## Archive restore (#526)
+Each launch checks the raw archive for turns the store lacks and puts them back (`ArchiveRestore`). Counted only when it does something or can't:
+- `data.archive_restore.run`: a launch whose check found days short and restored them.
+- `data.archive_restore.restored`: turns inserted from the archive, summed. Near zero on a Mac whose store was never lost; a whole history on one whose was.
+- `data.archive_restore.refused.<newer_schema|unknown_columns|in_use|unreadable>`: the archive was not read (a newer build's, open for writing in this process, or unreadable), or failed part-way (`unreadable`). The transcripts then feed the store alone.
+
 ## Rollup integrity (#405)
 The daily integrity check reads every sample in the background and compares the rollups with them (#388). It now compares each closed day's daily, hourly and project row, and each session whose turns all fall on closed days, with its samples' totals as well as its presence, and rebuilds a row whose tokens, sample count or cost (to within float summation) disagree, or a closed row with no samples left.
 - `data.stale_rollups_rebuilt`: rows found stale and marked for a rebuild, summed over the four tables; counted once per check. A cost-mode change rebuilds every rollup at the next launch instead, deliberately, and is not counted here. Near zero on a healthy Mac: a quit between a cycle's batch save of turns and the save of their rollups (only cycles that insert 1,000 turns or more) is one way to raise it.

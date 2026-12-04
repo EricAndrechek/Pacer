@@ -202,6 +202,10 @@ final class AppBackgroundService {
                 // extension never links the engine. Incremental cycles are
                 // untouched. See `BulkTranscriptImporter`.
                 bulkImporter: ArchiveImporter(),
+                // Any turn the raw archive holds and the store lacks comes
+                // back on launch (#526): read-only, and only for days the
+                // check finds short. See `ArchiveRestore`.
+                archiveRestore: ArchiveRestoreReader(url: Self.archiveURL()),
                 onFirstCycleEnded: { gate.mark(.firstScan) }),
             oauthClient: oauthClient,
             oauthPoolStore: KeychainTokenPoolStore()
