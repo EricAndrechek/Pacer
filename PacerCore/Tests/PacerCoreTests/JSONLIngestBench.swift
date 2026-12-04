@@ -218,6 +218,20 @@ struct JSONLIngestBench {
             try Self.referenceScan(root).entries.count
         }
 
+        try Self.stage("new: split", bytes: bytes) {
+            var lines = 0
+            for file in files { _ = try TranscriptLineReader.read(file.url, from: 0) { _ in lines += 1 } }
+            return lines
+        }
+        try Self.stage("new: split + decode", bytes: bytes) {
+            var entries = 0
+            for file in files {
+                _ = try TranscriptLineReader.read(file.url, from: 0) { line in
+                    entries += JSONLLineParser.parseAll(line: Data(bytes: line.baseAddress!, count: line.count)).count
+                }
+            }
+            return entries
+        }
         try await Self.stageAsync("scanner: scan", bytes: bytes) {
             try await JSONLScanner().scan(roots: [root]) { (_: ParsedUsageEntry) in }.progress.entriesAccepted
         }

@@ -488,3 +488,72 @@ private actor ThinkingCollector {
     #expect(await totals.models(on: "2026-11-20") == [current, small])
     #expect(await totals.dates() == ["2026-11-20"])
 }
+
+// MARK: - Read boundaries
+
+/// A user line of exactly `length` bytes, newline not included.
+private func userLine(length: Int) -> String {
+    let head = #"{"type":"user","message":{"role":"user","content":""#
+    let tail = #""}}"#
+    return head + String(repeating: "x", count: length - head.utf8.count - tail.utf8.count) + tail
+}
+
+/// The scanner reads 1 MB at a time (`TranscriptLineReader.chunkBytes`). A turn
+/// that crosses a read, one whose newline is the last byte of a read, one that
+/// starts a read, one ended by `\r\n`, and one with no newline yet: each is
+/// read whole, once, or (the unfinished one) left for the next scan, as the
+/// byte-by-byte loop before it did.
+@Test func scannerReadsTurnsAcrossAndAtReadBoundaries() async throws {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("pacer-boundary-fixture-\(UUID().uuidString)")
+    let projects = base.appendingPathComponent("projects")
+    let proj = projects.appendingPathComponent("-tmp-pacer-fixture-proj")
+    try fm.createDirectory(at: proj, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: base) }
+
+    let read = TranscriptLineReader.chunkBytes
+    func turn(_ id: String, input: Int64) -> String {
+        assistantLine(timestamp: "2026-03-01T12:00:00.000Z", messageId: "m-\(id)", requestId: "r-\(id)",
+                      model: opus, input: input, output: 7, cacheRead: 11, cache5m: 13, cache1h: 17)
+    }
+    let across = turn("across", input: 1)
+    let starts = turn("starts", input: 2)
+    let ends = turn("ends", input: 3)
+    let crlf = turn("crlf", input: 4)
+    let unfinished = turn("unfinished", input: 5)
+    let files: [String: String] = [
+        // Begins 99 bytes before the first read ends.
+        "across.jsonl": userLine(length: read - 100) + "\n" + across + "\n",
+        // The padding's newline is the read's last byte; the turn starts the next.
+        "starts.jsonl": userLine(length: read - 1) + "\n" + starts + "\n",
+        // The turn's newline is the first byte of the second read.
+        "ends.jsonl": userLine(length: read - 1 - ends.utf8.count) + "\n" + ends + "\n",
+        "crlf.jsonl": crlf + "\r\n",
+        "unfinished.jsonl": turn("done", input: 6) + "\n" + unfinished,
+    ]
+    for (name, body) in files {
+        try body.write(to: proj.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    let root = ClaudePathResolver.ResolvedRoot(root: base, projectsDirectory: projects)
+
+    let emitted = EntryCollector()
+    let result = try await JSONLScanner().scan(roots: [root]) { entry in await emitted.add(entry) }
+    let byKey = Dictionary(uniqueKeysWithValues: await emitted.all.map { ($0.dedupKey ?? "", $0) })
+
+    #expect(Set(byKey.keys) == ["m-across:r-across", "m-starts:r-starts", "m-ends:r-ends",
+                                "m-crlf:r-crlf", "m-done:r-done"])
+    #expect(byKey["m-across:r-across"]?.breakdown == TokenBreakdown(
+        inputTokens: 1, outputTokens: 7, cacheReadTokens: 11, cacheCreation5mTokens: 13, cacheCreation1hTokens: 17))
+    #expect(byKey["m-starts:r-starts"]?.breakdown.inputTokens == 2)
+    #expect(byKey["m-ends:r-ends"]?.breakdown.inputTokens == 3)
+    #expect(byKey["m-crlf:r-crlf"]?.breakdown.inputTokens == 4)
+    #expect(result.progress.entriesParsed == 5)
+
+    // Every cursor is at the end of the last whole line: the file's end, but
+    // for the one still being written, which stops before its last line.
+    for (name, body) in files {
+        let path = proj.appendingPathComponent(name).standardizedFileURL.path
+        let whole = name == "unfinished.jsonl" ? body.utf8.count - unfinished.utf8.count : body.utf8.count
+        #expect(result.updatedCursors[path]?.byteOffset == Int64(whole), "\(name)")
+    }
+}
