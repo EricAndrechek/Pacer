@@ -84,3 +84,33 @@ public struct MenuDropdownDrawing: Equatable, Sendable {
         !a.isOpen && !b.isOpen && a.opening == b.opening && a.layout == b.layout
     }
 }
+
+/// Which dropdown a view of it is (#519): one per scope, and not per day.
+///
+/// The dropdown used to be rebuilt on a scope switch and at midnight (a new
+/// `.id`), because its engine answers are one scope's and one day's. A new
+/// identity draws at once whatever `MenuDropdownDrawing` says, so the day
+/// change drew the closed menu with every display asleep: a 12.4 s stall at
+/// midnight on a starved Mac. The day is handled inside the view instead
+/// (`MenuDropdownEngineScope`); a scope switch is a person's action, so it
+/// still rebuilds.
+public enum MenuDropdownIdentity {
+    public static func key(scope: String?) -> String { scope ?? "*" }
+}
+
+/// Whom and which day the dropdown's engine answers are for: the Outlook
+/// row's end-of-day estimate and the pace are today's, so an answer asked
+/// before midnight that lands after it is dropped, and the day's answers
+/// are asked again.
+public struct MenuDropdownEngineScope: Equatable, Sendable {
+    public let day: String
+    public let scope: String?
+
+    public init(day: String, scope: String?) {
+        self.day = day
+        self.scope = scope
+    }
+
+    /// An answer asked for `self` may be shown while the view is for `now`.
+    public func stillWanted(now: MenuDropdownEngineScope) -> Bool { self == now }
+}

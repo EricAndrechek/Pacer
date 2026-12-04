@@ -1206,9 +1206,13 @@ hold `@Query`s and cost only while their tab is open.
 ### Long-lived hosts key on every input their `init` captures
 
 The menu bar's views are built once and kept, so a `@Query` predicate built
-in `init` keeps whatever it captured. `MenuBarKeyedContent` rebuilds them on
-the day *and* the scope. A static read (`UsageScope.storedAccountId`,
-any `UserDefaults` value) is not tracked by SwiftUI: read the observable.
+in `init` keeps whatever it captured. `MenuBarKeyedContent` rebuilds the
+dropdown on a scope switch, not at midnight (#519): a rebuild draws at once,
+closed or not, and the day change drew the closed menu with every display
+asleep. The day is a key read in `body` instead, and an engine answer asked
+before midnight is dropped when it lands (`MenuDropdownEngineScope`). A
+static read (`UsageScope.storedAccountId`, any `UserDefaults` value) is not
+tracked by SwiftUI: read the observable.
 
 ### An async answer checks it is still wanted
 
