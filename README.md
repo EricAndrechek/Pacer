@@ -153,10 +153,12 @@ exactly as it always has.
   claude plugin install pacer --marketplace EricAndrechek/Pacer
   ```
 
-  Or, in a session, `/plugin install pacer --marketplace EricAndrechek/Pacer`.
-  Settings → Integrations can still copy the skill into `~/.claude/skills`
-  instead, kept in step with the app, with one optional `CLAUDE.md` line that
-  makes it the default for long runs.
+  Or press Install in Settings → Integrations, or run `pacer plugin install`:
+  both run that same command after you confirm, since it changes Claude
+  Code's settings. `pacer plugin status` says which you have. Settings can
+  still copy the skill into `~/.claude/skills` instead, kept in step with the
+  app, with one optional `CLAUDE.md` line that makes it the default for long
+  runs.
 - **`pacer` in your terminal.** `pacer report` shows every window for the
   account you're on; `pacer gate` and `pacer wait` are what the skill paces
   with, for your own scripts too. It reads Pacer directly, so the local API

@@ -149,27 +149,44 @@ public struct ClaudeSkillInstaller: Sendable {
     // MARK: - Status
 
     public func status() -> Status {
-        let fm = FileManager.default
         guard sourceFiles() != nil else {
             return Status(state: .unavailable, bundledVersion: version, destination: destination)
         }
-        guard fm.fileExists(atPath: destination.path) else {
-            return Status(state: .notInstalled, bundledVersion: version, destination: destination)
-        }
-        guard let manifest = readManifest() else {
+        let state: State
+        switch Self.installedCopy(at: destination) {
+        case .none:
+            state = .notInstalled
+        case .foreign:
             // Something else owns this path — a hand-rolled skill of the same
             // name, most likely. Say so rather than clobbering it.
-            return Status(state: .foreign, bundledVersion: version, destination: destination)
+            state = .foreign
+        case .pacers(let installed, edited: true):
+            state = .modified(installed: installed)
+        case .pacers(let installed, edited: false):
+            state = installed == version ? .upToDate : .outdated(installed: installed)
         }
-        for (relative, expected) in manifest.files {
-            guard let actual = hashOfInstalledFile(relative), actual == expected else {
-                return Status(state: .modified(installed: manifest.version),
-                              bundledVersion: version, destination: destination)
-            }
+        return Status(state: state, bundledVersion: version, destination: destination)
+    }
+
+    /// What is at a copy's path, judged without the bundled skill: all
+    /// `pacer plugin status` can see from outside the app.
+    public enum InstalledCopy: Equatable, Sendable {
+        case none
+        /// Pacer's, from `version`; `edited` when a file no longer matches
+        /// the hash Pacer recorded.
+        case pacers(version: String, edited: Bool)
+        /// No manifest: Pacer did not put it there.
+        case foreign
+    }
+
+    public static func installedCopy(at destination: URL) -> InstalledCopy {
+        guard FileManager.default.fileExists(atPath: destination.path) else { return .none }
+        let probe = ClaudeSkillInstaller(source: destination, destination: destination, version: "")
+        guard let manifest = probe.readManifest() else { return .foreign }
+        let edited = manifest.files.contains { relative, expected in
+            probe.hashOfInstalledFile(relative) != expected
         }
-        return Status(state: manifest.version == version ? .upToDate
-                        : .outdated(installed: manifest.version),
-                      bundledVersion: version, destination: destination)
+        return .pacers(version: manifest.version, edited: edited)
     }
 
     // MARK: - Mutations

@@ -53,6 +53,16 @@ public struct ClaudePlugin: Sendable {
         return ClaudePlugin(configDir: root.appendingPathComponent(".claude", isDirectory: true))
     }
 
+    /// The plugin as a `claude` run with this environment sees it:
+    /// `CLAUDE_CONFIG_DIR` when set (a terminal can have it; the app cannot
+    /// see it), else `~/.claude`.
+    public static func forEnvironment(_ environment: [String: String], home: URL) -> ClaudePlugin {
+        if let dir = environment["CLAUDE_CONFIG_DIR"], !dir.isEmpty {
+            return ClaudePlugin(configDir: URL(fileURLWithPath: dir, isDirectory: true))
+        }
+        return forUser(home: home)
+    }
+
     public enum State: Equatable, Sendable {
         case notInstalled
         /// Installed for the user (every project). `enabled` is nil when the
@@ -140,13 +150,19 @@ public enum SkillDelivery: String, Sendable, CaseIterable {
         }
     }
 
-    /// Two file reads: the copy's manifest and the plugin's records.
-    public static func current(home: URL? = nil) -> SkillDelivery {
+    /// Two file reads: the copy's manifest and the plugin's records. The copy
+    /// is always in `~/.claude/skills`, where Pacer puts it; the plugin is
+    /// wherever `plugin` looks (the user's `~/.claude` by default).
+    public static func current(home: URL? = nil, plugin: ClaudePlugin? = nil) -> SkillDelivery {
         let root = home ?? FileManager.default.homeDirectoryForCurrentUser
-        let manifest = root.appendingPathComponent(
-            ".claude/skills/\(ClaudeSkillInstaller.skillName)/\(ClaudeSkillInstaller.manifestName)")
+        let manifest = copyDirectory(home: root).appendingPathComponent(ClaudeSkillInstaller.manifestName)
         return of(copied: FileManager.default.fileExists(atPath: manifest.path),
-                  plugin: ClaudePlugin.forUser(home: root).state().isDelivering)
+                  plugin: (plugin ?? ClaudePlugin.forUser(home: root)).state().isDelivering)
+    }
+
+    /// Where Pacer's copy goes: `~/.claude/skills/pacer`.
+    public static func copyDirectory(home: URL) -> URL {
+        home.appendingPathComponent(".claude/skills/\(ClaudeSkillInstaller.skillName)", isDirectory: true)
     }
 }
 

@@ -19,8 +19,9 @@ import PacerCore
 /// (`LiveMeterBoard.buildOnce`), so every page shows the estimates the app
 /// would, not bare readings. The `menu` page is the menu bar's dropdown.
 ///
-/// Two pages do not depend on the scope and are drawn once per run, in each
-/// state they have: `sidebar` (the window's sidebar, its footer up to date,
+/// Three pages do not depend on the scope and are drawn once per run, in each
+/// state they have: `skill` (Settings' Claude Code skill card, #132: every
+/// state, as `live-skill-<state>.png`), `sidebar` (the window's sidebar, its footer up to date,
 /// downloading and ready to install; `PACER_RENDER_UPDATE_STATE`, e.g.
 /// `ready:0.9.5` or `downloading:0.9.5,failed`, names the states instead;
 /// the first and last also in light, the last also at the sidebar's narrowest)
@@ -83,6 +84,11 @@ enum LiveRenderMode {
         /// The Send Feedback window, once per kind and once after a failed
         /// send (`variants`).
         case feedback
+        /// Settings' Claude Code skill card (#132) in every state it has
+        /// (`variants`): plugin or copy, both, an install running or failed,
+        /// the removal offered or blocked. The `settings` page draws only the
+        /// state this Mac is in.
+        case skill
 
         /// Wide enough that the balanced grids take their many-column layout —
         /// a narrow render exercises a fallback the user is not looking at.
@@ -101,6 +107,8 @@ enum LiveRenderMode {
             // The sidebar's ideal width (`DashboardSidebar`).
             case .sidebar: return 230
             case .feedback: return 480
+            // The card at the width the Settings column gives it.
+            case .skill: return 760
             }
         }
 
@@ -136,6 +144,17 @@ enum LiveRenderMode {
                 all.append(("idea-light", .light, window(FeedbackView(kind: .idea, onClose: {}))))
                 all.append(("filled-light", .light, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
                 return all
+            case .skill:
+                func card(_ state: (name: String, snapshot: ClaudeSkillCard.Snapshot,
+                                    phase: ClaudeSkillCard.InstallPhase)) -> AnyView {
+                    AnyView(ClaudeSkillCard(fixed: state.snapshot, phase: state.phase)
+                        .padding(24)
+                        .background(Color(nsColor: .windowBackgroundColor)))
+                }
+                let states = ClaudeSkillCard.renderStates
+                return states.map { ($0.name, .dark, card($0)) }
+                    + states.filter { $0.name == "none" || $0.name == "both" }
+                        .map { ("\($0.name)-light", .light, card($0)) }
             default:
                 return nil
             }
@@ -187,7 +206,7 @@ enum LiveRenderMode {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
                     )
-            case .sidebar, .feedback:
+            case .sidebar, .feedback, .skill:
                 // Drawn through `variants`, never here.
                 EmptyView()
             case .modelInfo:

@@ -194,8 +194,12 @@ every session.
   Paste that one line, not the prose: the file ships inside Pacer.app and is
   replaced when Pacer updates. Settings → Integrations has a copy button.
 
-If a user asks how to make pacing automatic, that is the answer: the plugin
-(`claude plugin install pacer --marketplace EricAndrechek/Pacer`), or the line.
+If a user asks how to make pacing automatic, that is the answer: the plugin,
+or the line. The plugin installs from Pacer's Settings → Integrations, with
+`pacer plugin install` in their terminal, or with
+`claude plugin install pacer --marketplace EricAndrechek/Pacer`. It changes
+Claude Code's settings, so install it only when the user asks.
+`pacer plugin status` says which one this Mac has.
 
 ## 7. External supervisor (no agent involved)
 

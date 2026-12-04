@@ -280,6 +280,18 @@ PACE_RUN=fable-wave pacer gate --model fable
   account. `PACER_PACING` (gate|informed), `PACE_ROTATION` (the switcher's
   heartbeat; default `~/.claude/pace/rotation.json`).
 
+## `plugin`: how Claude Code gets this skill
+
+`pacer plugin status` prints `skill: plugin`, `copied` (Pacer's copy in
+`~/.claude/skills`), `both` (Claude Code loads the skill twice until the copy
+is removed in Pacer's Settings) or `none`, then the plugin's version and
+whether it is on, and the copy's state. `pacer plugin install` runs Claude
+Code's own installer (`claude plugin install pacer --marketplace
+EricAndrechek/Pacer`), which adds the Pacer marketplace and plugin to Claude
+Code's user settings. It prints that first and asks y/N at a terminal;
+anywhere else it needs `--yes`. Run it only when the user asks for it.
+`PACER_CLAUDE` names the `claude` to run; `CLAUDE_CONFIG_DIR` is honoured.
+
 ## Rotation: when another login ends a pause
 
 A PAUSE on a machine with several logins says what ends it, and stores it in

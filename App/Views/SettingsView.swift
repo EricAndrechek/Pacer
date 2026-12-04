@@ -2942,29 +2942,59 @@ private struct APIServerCard: View {
 
 // MARK: - Claude Code skill
 
-/// The `pacer` skill, two ways (#132): Pacer's Claude Code plugin, which the
-/// user installs with Claude Code's own command, or a copy Pacer puts in
-/// `~/.claude/skills/` on a click and keeps in step with the app.
+/// The `pacer` skill, two ways (#132): Pacer's Claude Code plugin, or a copy
+/// Pacer puts in `~/.claude/skills/` on a click and keeps in step with the app.
 ///
-/// Pacer never installs the plugin: that writes the user's
-/// `~/.claude/settings.json`, so the card shows the command and Claude Code
-/// runs it. Moving from the copy to the plugin removes the copy only when it
-/// is Pacer's own and unedited, nothing the user wrote points at it, and they
-/// confirm (`SkillMigration`).
-private struct ClaudeSkillCard: View {
-    @State private var status: ClaudeSkillInstaller.Status?
-    @State private var plugin: ClaudePlugin.State = .notInstalled
-    @State private var offer: SkillMigration.Offer = .none
-    /// Lines in the user's CLAUDE.md or rules that point into the copy.
-    @State private var references: [SkillPathReference] = []
+/// The plugin installs three ways, all through Claude Code's own installer:
+/// the command, copied to run in Terminal; the Install button, which runs it
+/// once the user confirms what it changes (it writes Claude Code's
+/// `settings.json`, so never without that: AGENTS.md); and
+/// `pacer plugin install`. Moving from the copy to the plugin removes the copy
+/// only when it is Pacer's own and unedited, nothing the user wrote points at
+/// it, and they confirm (`SkillMigration`).
+struct ClaudeSkillCard: View {
+    /// Everything the card shows: read from disk by `refresh`, or fixed for
+    /// a render of a state this Mac is not in (`LiveRenderMode`'s `skill` page).
+    struct Snapshot {
+        var status: ClaudeSkillInstaller.Status
+        var plugin: ClaudePlugin.State
+        var offer: SkillMigration.Offer
+        /// Lines in the user's CLAUDE.md or rules that point into the copy.
+        var references: [SkillPathReference]
+        /// This app's marketing version, which a release's plugin carries.
+        var appVersion: String?
+    }
+
+    enum InstallPhase: Equatable {
+        case idle, installing
+        case installed
+        case failed(String)
+    }
+
+    private let fixed: Snapshot?
+    @State private var snapshot: Snapshot?
+    @State private var phase: InstallPhase
     @State private var failure: String?
     @State private var busy = false
     /// Which line's Copy button was just pressed.
     @State private var copied: String?
     /// The removal the confirmation dialog is asking about: the files it lists.
     @State private var removal: SkillMigration.Confirmation?
+    /// The install the confirmation dialog is asking about: which `claude`.
+    @State private var installPlan: ClaudePluginInstall.Plan?
+
+    init(fixed: Snapshot? = nil, phase: InstallPhase = .idle) {
+        self.fixed = fixed
+        _snapshot = State(initialValue: fixed)
+        _phase = State(initialValue: phase)
+    }
 
     private var installer: ClaudeSkillInstaller? { ClaudeSkillInstaller.bundled() }
+    private var status: ClaudeSkillInstaller.Status? { snapshot?.status }
+    private var plugin: ClaudePlugin.State { snapshot?.plugin ?? .notInstalled }
+    private var offer: SkillMigration.Offer { snapshot?.offer ?? .none }
+    private var references: [SkillPathReference] { snapshot?.references ?? [] }
+    private var pluginIsOlder: Bool { Self.isOlder(plugin.version, than: snapshot?.appVersion) }
 
     var body: some View {
         PacerCard("Claude Code skill", content: {
@@ -3029,7 +3059,6 @@ private struct ClaudeSkillCard: View {
                         if !plugin.isInstalled {
                             Button(primaryLabel) { perform { try $0.install() } }
                                 .pacerDenseControl()
-                                .keyboardShortcut(.defaultAction)
                                 .disabled(busy || installer == nil || status?.state == .upToDate)
                         }
                     }
@@ -3038,7 +3067,7 @@ private struct ClaudeSkillCard: View {
         }, footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Teaches Claude Code to read your usage from Pacer and pace a long run against it: report every window, gate a fan-out of subagents on one cheap shared read, and wait out a reset instead of losing the run. Works with the local API on or off.")
-                Text("The plugin updates with `\(ClaudePlugin.updateCommand)`. Pacer keeps a copy in step with the app, and leaves a file you edit alone until you press Overwrite.")
+                Text("The plugin updates with `\(ClaudePlugin.updateCommand)`; in a terminal, `pacer plugin status` says which one Claude Code has. Pacer keeps a copy in step with the app, and leaves a file you edit alone until you press Overwrite.")
                     .padding(.top, 2)
             }
         })
@@ -3055,7 +3084,7 @@ private struct ClaudeSkillCard: View {
         // can finish after this card appeared, and the file can be edited by
         // hand while Pacer runs. Either left "Update available" or a stale
         // "Installed" on screen until Settings was reopened. Installing the
-        // plugin happens in Terminal, so coming back to Pacer re-reads too.
+        // plugin in Terminal happens outside Pacer, so coming back re-reads too.
         .onReceive(NotificationCenter.default.publisher(for: .pacerClaudeSkillDidSync)) { _ in
             refresh()
         }
@@ -3071,12 +3100,46 @@ private struct ClaudeSkillCard: View {
         case (.notInstalled, _):
             VStack(alignment: .leading, spacing: 6) {
                 Text(hasCopy
-                     ? "Also available as a Claude Code plugin, which needs no line in CLAUDE.md. Run this in Terminal, then remove the copy here:"
-                     : "Install it as a Claude Code plugin. Run this in Terminal:")
+                     ? "Also available as a Claude Code plugin, which needs no line in CLAUDE.md. Install it, or run this in Terminal; then remove the copy here:"
+                     : "Install it as a Claude Code plugin, or run this in Terminal:")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                commandLine(ClaudePlugin.installCommand)
+                HStack(spacing: 8) {
+                    Text(ClaudePlugin.installCommand)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(copied == ClaudePlugin.installCommand ? "Copied" : "Copy") {
+                        copy(ClaudePlugin.installCommand)
+                    }
+                    .pacerDenseControl()
+                    Button("Install…") { askToInstall() }
+                        .pacerDenseControl()
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(phase == .installing)
+                }
+                switch phase {
+                case .installing:
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Installing with Claude Code…").font(.caption).foregroundStyle(.secondary)
+                    }
+                case .failed(let message):
+                    Text(message).font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .idle, .installed:
+                    EmptyView()
+                }
+            }
+            .alert("Install the Pacer plugin?",
+                   isPresented: Binding(get: { installPlan != nil }, set: { if !$0 { installPlan = nil } }),
+                   presenting: installPlan) { plan in
+                // The user's yes is this button: nothing runs without it.
+                Button("Install") { install(plan) }
+                Button("Cancel", role: .cancel) {}
+            } message: { plan in
+                Text(verbatim: "Pacer runs Claude Code's own installer:\n\(plan.commandLine)\n\nIt "
+                     + ClaudePluginInstall.changes.joined(separator: ", ") + ".")
             }
         case (_, .blocked(let references)):
             VStack(alignment: .leading, spacing: 6) {
@@ -3105,13 +3168,17 @@ private struct ClaudeSkillCard: View {
                     .foregroundStyle(.secondary)
                 commandLine("claude plugin enable \(ClaudePlugin.pluginId)")
             }
-        case (.installed(let version, _), _) where Self.isOlder(version, than: Self.appVersion):
+        case (.installed, _) where pluginIsOlder:
             VStack(alignment: .leading, spacing: 6) {
                 Text("This Pacer is newer than the plugin. To update it:")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 commandLine(ClaudePlugin.updateCommand)
             }
+        case (.installed, _) where phase == .installed:
+            Text("New Claude Code sessions load it; /reload-plugins loads it in a running one.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         default:
             EmptyView()
         }
@@ -3134,7 +3201,7 @@ private struct ClaudeSkillCard: View {
 
     private var dotColor: Color {
         if plugin.isDelivering {
-            return hasCopy || Self.isOlder(plugin.version, than: Self.appVersion) ? .yellow : .green
+            return hasCopy || pluginIsOlder ? .yellow : .green
         }
         switch status?.state {
         case .upToDate:                 return .green
@@ -3178,11 +3245,6 @@ private struct ClaudeSkillCard: View {
         }
     }
 
-    /// The app's marketing version: what a release's plugin carries.
-    private static var appVersion: String? {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-    }
-
     /// `0.9.12` before `0.9.13`; anything unparseable is not "older".
     private static func isOlder(_ version: String?, than other: String?) -> Bool {
         func parts(_ v: String?) -> [Int]? {
@@ -3197,13 +3259,16 @@ private struct ClaudeSkillCard: View {
     // MARK: Actions
 
     private func refresh() {
-        status = installer?.status()
-            ?? ClaudeSkillInstaller.Status(state: .unavailable, bundledVersion: "",
-                                           destination: URL(fileURLWithPath: "/"))
+        guard fixed == nil else { return }
         let claude = ClaudePlugin.forUser()
-        plugin = claude.state()
-        references = SkillPathReference.find(under: claude.configDir)
-        offer = installer.map { SkillMigration.offer(installer: $0, plugin: claude) } ?? .none
+        snapshot = Snapshot(
+            status: installer?.status()
+                ?? ClaudeSkillInstaller.Status(state: .unavailable, bundledVersion: "",
+                                               destination: URL(fileURLWithPath: "/")),
+            plugin: claude.state(),
+            offer: installer.map { SkillMigration.offer(installer: $0, plugin: claude) } ?? .none,
+            references: SkillPathReference.find(under: claude.configDir),
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     }
 
     private func perform(_ action: (ClaudeSkillInstaller) throws -> Void) {
@@ -3217,6 +3282,36 @@ private struct ClaudeSkillCard: View {
             failure = "\(error)"
         }
         refresh()
+    }
+
+    /// Finds `claude` and asks; a Mac without it gets the reason instead.
+    private func askToInstall() {
+        switch ClaudePluginInstall.plan(environment: ProcessInfo.processInfo.environment,
+                                        home: FileManager.default.homeDirectoryForCurrentUser) {
+        case .success(let plan):
+            phase = .idle
+            installPlan = plan
+        case .failure(let why):
+            phase = .failed(why.message)
+        }
+    }
+
+    /// The confirmed install: Claude Code's installer, off the main thread
+    /// (a clone takes seconds), then a fresh read of what it recorded.
+    private func install(_ plan: ClaudePluginInstall.Plan) {
+        phase = .installing
+        let environment = ProcessInfo.processInfo.environment
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                ClaudePluginInstall.run(plan, confirmed: true, environment: environment)
+            }.value
+            switch outcome {
+            case .installed:         phase = .installed
+            case .failed(let why):   phase = .failed(why.message)
+            case .declined:          phase = .idle
+            }
+            refresh()
+        }
     }
 
     private func removeCopy(_ confirmation: SkillMigration.Confirmation) {
@@ -3242,6 +3337,39 @@ private struct ClaudeSkillCard: View {
         #if canImport(AppKit)
         NSWorkspace.shared.activateFileViewerSelecting([status.destination])
         #endif
+    }
+}
+
+extension ClaudeSkillCard {
+    /// Every state the card has, for `LiveRenderMode`'s `skill` page: this
+    /// Mac's own state is on the `settings` page, and it is only ever one.
+    static var renderStates: [(name: String, snapshot: Snapshot, phase: InstallPhase)] {
+        let copyPath = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/skills/pacer")
+        let app = "0.9.13"
+        func status(_ state: ClaudeSkillInstaller.State) -> ClaudeSkillInstaller.Status {
+            .init(state: state, bundledVersion: "\(app) (1)", destination: copyPath)
+        }
+        let importLine = SkillPathReference(
+            file: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/CLAUDE.md"), line: 12,
+            text: "- **Pacing**: gate long runs with the pacer skill. @~/.claude/skills/pacer/pacing.md")
+        let files = ["SKILL.md", "pace-guard.sh", "pacing.md", "planning.md", "reference.md"]
+        let on = ClaudePlugin.State.installed(version: app, enabled: true)
+        func snap(_ copy: ClaudeSkillInstaller.State, _ plugin: ClaudePlugin.State,
+                  _ offer: SkillMigration.Offer = .none, refs: [SkillPathReference] = []) -> Snapshot {
+            Snapshot(status: status(copy), plugin: plugin, offer: offer, references: refs, appVersion: app)
+        }
+        return [
+            ("none", snap(.notInstalled, .notInstalled), .idle),
+            ("installing", snap(.notInstalled, .notInstalled), .installing),
+            ("install-failed", snap(.notInstalled, .notInstalled), .failed(ClaudePluginInstall.Failure.claudeNotFound.message)),
+            ("copied", snap(.upToDate, .notInstalled, refs: [importLine]), .idle),
+            ("plugin", snap(.notInstalled, on), .installed),
+            ("plugin-update", snap(.notInstalled, .installed(version: "0.9.12", enabled: true)), .idle),
+            ("plugin-off", snap(.notInstalled, .installed(version: app, enabled: false)), .idle),
+            ("both", snap(.upToDate, on, .removeCopy(files: files)), .idle),
+            ("both-blocked", snap(.upToDate, on, .blocked(references: [importLine]), refs: [importLine]), .idle),
+            ("both-edited", snap(.modified(installed: "\(app) (1)"), on, .keepEdited), .idle),
+        ]
     }
 }
 
