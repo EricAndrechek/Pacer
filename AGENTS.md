@@ -439,15 +439,30 @@ money. Give any new forecast the same two layers.
 
 ## Opening and landing pull requests
 
-- **Open every PR as a draft** (`gh pr create --draft`) once the work is
-  pushable. CI runs on drafts.
-- **Mark it ready yourself once CI is green and the branch is installed with
-  `make install`** for the owner to use — his review is using that build, so
-  there is no go-ahead to wait for (since 2026-10-20). Only one branch can be
-  installed at a time; parallel PRs queue their installs. Marking it ready runs
-  `.github/workflows/screenshots.yml`, which renders the README images on a
-  `macos-26` runner and pushes a `docs: regenerate README screenshots` commit
-  onto the PR branch; check that commit before merging.
+- **CI is spent once per release, not once per feature** (owner, 2026-12-04).
+  The account's macOS runners take about one job at a time and a PR's CI is
+  about five of them (~50 min), so per-feature PRs queued for hours. `ci.yml`
+  and `update-e2e.yml` skip every job while a PR is a draft and run on
+  `opened`, `synchronize`, `reopened` and `ready_for_review`; `push` to
+  `main` is unchanged. `ci.yml` ignores only paths nothing reads
+  (`paths-ignore`; never `**/*.md`, `Skills/pacer/*.md` is a test input).
+- **Builders open DRAFT PRs** (`gh pr create --draft`), which run no CI, and
+  verify locally with `make test-changed` / `make verify-changed`.
+- **The owning session folds reviewed work into one release-candidate branch**
+  (`rc/<version>`, or `batch/<version>`) with ONE non-draft PR to `main`. CI
+  runs on it, and the full local `make test` runs once there. Don't
+  `gh pr update-branch` PRs that will be folded: each one re-runs nothing
+  useful and churns the branch.
+- **A branch or the candidate may be installed (`make install` from its
+  worktree) before CI finishes**: his review is using that build. Only one
+  branch can be installed at a time. Merge once CI is green.
+- **Docs, research and skill-only PRs merge without waiting for macOS CI**
+  (they open non-draft; the ignored paths start no macOS job, and a skill
+  or `Skills/` change is covered by `make test-changed`).
+- Marking a PR ready runs `.github/workflows/screenshots.yml`, which renders
+  the README images on a `macos-26` runner and pushes a
+  `docs: regenerate README screenshots` commit onto the PR branch; check that
+  commit before merging.
 - **The owning session merges and releases on its own bar** (delegated by the
   owner, 2026-11-24): CI green on both runners, installed with `make install`,
   an independent adversarial review with its findings fixed, and a soak before

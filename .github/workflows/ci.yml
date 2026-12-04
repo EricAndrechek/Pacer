@@ -6,9 +6,35 @@ on:
   push:
     branches: [main]
     paths-ignore: ['site/**']
+  # The account's macOS runners take about one job at a time and a run is ~5
+  # macOS jobs, so CI runs once per release candidate, not per feature (owner,
+  # 2026-12-04): no `synchronize`-on-draft work, because every job below is
+  # skipped while the PR is a draft, and `ready_for_review` starts the run when
+  # it is marked ready. Builders verify locally (`make test-changed`).
   pull_request:
     branches: [main]
-    paths-ignore: ['site/**']
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Only what nothing in the build or the tests reads. NOT `**/*.md`:
+    # Skills/pacer/*.md is read by SkillTextTests. NOT research/arena or
+    # research/harness (CombinedParityTests, RLDisplayedParityTests) and NOT
+    # site/public (FeedLocationTests reads it; it was already ignored here,
+    # and a feed change reaches CI through the push to main). The one docs/
+    # file a test reads, docs/research/ccusage-outputs (opt-in
+    # CCusageGroundTruthTests), is kept.
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '!docs/research/ccusage-outputs/**'
+      - 'AGENTS.md'
+      - 'CONTRIBUTING.md'
+      - 'README.md'
+      - 'THIRD-PARTY-NOTICES.md'
+      - 'LICENSE'
+      - '.claude/**'
+      - 'research/lab/**'
+      - 'research/allowance/**'
+      - 'research/price-history/**'
+      - 'research/ARCHIVE.md'
 
 # Cancel in-flight runs for the same ref on new pushes — saves runner
 # minutes while iterating.
@@ -18,6 +44,8 @@ concurrency:
 
 jobs:
   pacercore-test:
+    # Skipped while the PR is a draft; always runs on push to main.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     # Two runner images on purpose, not one.
     #
     # macOS 26 changed Foundation behaviour the source can't see: URL
@@ -95,6 +123,8 @@ jobs:
         run: swift test --parallel --skip "$(../bin/arena-model-tests.sh)"
 
   arena-models:
+    # Skipped while the PR is a draft; always runs on push to main.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     # The on-device forecast models (Forecast/Arena) against the arena's
     # parity fixtures: networks, Monte-Carlo models and their ensembles, which
     # are CPU-heavy in a Debug build. On both images, like the job above: it
@@ -139,6 +169,8 @@ jobs:
         run: swift test --parallel --filter "$(../bin/arena-model-tests.sh)"
 
   app-build:
+    # Skipped while the PR is a draft; always runs on push to main.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: App + widgets verify build
     # Matches the runner `release.yml` builds on, so the verify build compiles
     # against the same SDK that ships. That is the point of the pin: the SDK a
