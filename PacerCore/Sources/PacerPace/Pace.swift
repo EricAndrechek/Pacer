@@ -344,7 +344,8 @@ public enum Pace {
       wait  [--cap N]        block until the tripping window resets; 0=resume
                              20=beyond --max-wait (checkpoint & stop) 2=no Pacer.
                              A login switch resumes only onto a login with
-                             --resume-headroom left below that window's limit
+                             --resume-headroom left below that window's limit,
+                             judged once Pacer's data shows the new login
       mode [gate|informed|clear]
                              print the pacing mode and where it came from, or
                              set it for this Claude Code session (set it only
@@ -383,8 +384,9 @@ public enum Pace {
                              at least 5. 0 resumes on any headroom
       --pacing gate|informed this command's pacing mode (see above)
       --switch-grace S       how long `wait` holds a far-off pause for a switch
-                             a running account switcher has a target for;
-                             default 600
+                             a running account switcher has a target for, and
+                             at most for Pacer's data to follow a login
+                             switch; default 600
       --retries N            reads of Pacer before giving up; default 3
       --state FILE           the state file; default state-session-<id>.json
                              in ~/.claude/pace for a Claude Code session,
@@ -1110,6 +1112,20 @@ final class PaceRun {
         return verdictKey.flatMap { file.verdict(for: $0) } ?? file
     }
 
+    /// The login the app wrote down, while Pacer's data still names another
+    /// account and the switch is recent enough to be lag (#531): within a
+    /// gate's catch-up window, or `--switch-grace` when that is longer, as a
+    /// wait already holds that long for a switch to come. Nil once the data
+    /// names it, for a verdict that does not follow the login, and for a
+    /// lasting disagreement (a pick in Settings), which waiting will not fix
+    /// and a gate judges as it stands.
+    private func loginAhead() -> String? {
+        guard followsLogin, let marker = io.loginMarker(),
+              io.now().timeIntervalSince(marker.changedAt) < max(Self.loginCatchUpWindow, TimeInterval(switchGrace)),
+              !judgedAccounts.contains(marker.accountId) else { return nil }
+        return marker.accountId
+    }
+
     /// Said when the gate's data had not caught up with a login switch.
     private func lagNoteText() -> String {
         guard let lag = loginLag else { return "" }
@@ -1743,7 +1759,7 @@ final class PaceRun {
         inheritFromGate()
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
-        var announced = false, overruled = false, everRead = false, fails = 0
+        var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
         // A switch restores headroom at once and Pacer sees it within
         // seconds, so a waiter looks more often than a reading changes (#184).
         if !intervalSet { interval = 15 }
@@ -1770,9 +1786,33 @@ final class PaceRun {
             everRead = true
             fails = 0
             try requireSelection()
-            for row in rows {
-                if let burn = PaceRules.burnRate(row) { seenBurn[Self.burnKey(row.account, row.identity)] = burn }
+            func noteBurns() {
+                for row in rows {
+                    if let burn = PaceRules.burnRate(row) { seenBurn[Self.burnKey(row.account, row.identity)] = burn }
+                }
             }
+            noteBurns()
+            // A login switch the data has not caught up with (#531): the app
+            // has written the new login and Pacer's data still names the old
+            // one. Judged on that, a wait stopped (exit 20) on the old login's
+            // week seconds after a switch onto a login with room, while a gate
+            // a moment later said GO. Look again as a gate does, and while the
+            // data still lags, judge nothing: neither stop nor resume on the
+            // old login's reading.
+            catchUpWithLogin()
+            noteBurns()
+            if let moved = loginAhead() {
+                if !lagAnnounced {
+                    let was = judgedAccounts.map { String($0.prefix(8)) }.joined(separator: ", ")
+                    io.out(gateOnly
+                           ? "pace: the login switched — waiting for Pacer's data to follow it before judging the new login…\n"
+                           : "pace: the login moved to \(moved.prefix(8)) and Pacer's data still says \(was) — waiting for it to follow before judging the new login…\n")
+                    lagAnnounced = true
+                }
+                io.sleep(TimeInterval(interval))
+                continue
+            }
+            lagAnnounced = false
             let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta)
             let accounts = Set(rows.map(\.account))
             let nowOn = accounts.count == 1 ? accounts.first ?? "" : ""
@@ -1839,7 +1879,14 @@ final class PaceRun {
                 // When a running switcher says it has a target, hold for the
                 // switch, for `--switch-grace`.
                 let off = current.trip.account.isEmpty ? judgedAccounts : [current.trip.account]
-                let expecting = followsLogin && (rotation()?.expectsSwitch(off: off) ?? false)
+                let rotating = followsLogin ? rotation() : nil
+                // A switch this wait was already holding for, which the
+                // switcher says it has made onto a login Pacer's data does not
+                // show yet (#531), is still coming: its target is the active
+                // login now, so it is no longer offered as one.
+                let expecting = rotating.map {
+                    $0.expectsSwitch(off: off) || (graceSince != nil && $0.hasSwitched(off: judgedAccounts))
+                } ?? false
                 if expecting {
                     if graceSince == nil { graceSince = io.now() }
                 } else {

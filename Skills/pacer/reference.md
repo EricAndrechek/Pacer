@@ -272,7 +272,9 @@ own `PACE_RUN`; that still works.)
   exit 1; only a bad `--pacing` is an error.
 - `--switch-grace S` (default 600): how long `wait` holds a pause whose window
   resets beyond `--max-wait` while a running account switcher has a target with
-  room, before it gives up and exits 20.
+  room, before it gives up and exits 20. Also the longest `wait` holds after a
+  login switch for Pacer's data to show the new login: it judges the new
+  login, never the old one's reading.
 - **Short windows vs long ones:** a 5-hour window is the one you actually wait
   out. A weekly cap on one login is a switch away when another login has room
   (see "Rotation" below); with no other login, it is stop-and-notify. An Ultra account
