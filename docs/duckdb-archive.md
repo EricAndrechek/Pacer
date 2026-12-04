@@ -364,6 +364,68 @@ cannot remove a store row. Nothing re-ran the repair that could.
   the original; the hourly bucket matched its samples, and the next check
   passed with nothing to count.
 
+### Update 2026-12-04 — beside the scan, and only what changed (#527)
+
+The sync ran on `ScanActor`, and a reconcile is one synchronous stretch. A
+scan cycle that had suspended on its transcript read could not resume until
+the reconcile ended. On the owner's starved Mac that held cycles for 73 s to
+23 min while they parsed at most 137 entries: every cycle of that log whose
+time sat in its `scan` phase ended within seconds of an `[ArchiveSync]`
+reconcile or integrity line. No new turn was stored meanwhile. And every
+pass walked the 30-day window, about 0.5 GB of store reads every half hour.
+
+- **Its own actor.** `ArchiveSync` and the one DuckDB connection live on
+  `ArchiveActor`, a serial executor on a dispatch queue of its own (a pass
+  blocks its thread for minutes, which the cooperative pool should not lend).
+  Nothing in a pass holds the scan actor.
+- **No race with the scan, by two rules.** The reconcile's walk stops at the
+  watermark the forward path leaves (`through`). A row a cycle saves after
+  the forward fetch and newer than that watermark is the next forward pass's,
+  never rescued twice. And the hourly check compares only across a stretch no
+  cycle wrote in: `ScanCoordinator.quietMark(on:)`, per container, is nil
+  while a cycle is under way and counts cycles started. The check takes it
+  before the forward fetch and again after its last store read. If they
+  differ, the check waits for the next pass and records nothing, because a
+  cycle that saved in between leaves the rollups ahead of the archive, which
+  is lag and not divergence. Everything else is already safe from another
+  actor: no write moves a `TokenSample` along the walk's (`sampledAt`, row id)
+  order, so no row is visited twice (`ModelWalk`).
+- **Only the hours that changed.** The window is walked whole on a launch's
+  first reconcile, then once a day (`windowWalkInterval`). The passes between
+  compare each (date, local hour)'s rows and five token sums, archive
+  (`RawArchive.hourlyTotals`) against the store's `HourlyAggregate`. They walk
+  only the hours that differ, against an archive view widened by a day around
+  them (`viewMargin`). An added, upgraded or token-rewritten turn moves its
+  hour, and so does the current hour, which is walked every pass. A row
+  rewritten at equal tokens (cost, speed or region alone) moves nothing. The
+  daily walk finds it.
+- **A store duplicate split across two hours** (#487) is the one case where
+  walking part of a turn's rows changes the answer. At equal output the
+  reconcile follows the first store row, and that row may sit in an hour the
+  pass skips. So a changed-hours pass re-archives a rewrite only if the store
+  holds that key once (one indexed read after the walk). A duplicated key
+  waits for the daily walk.
+- **Measured on a copy of a real store and archive** (a counting SQLite VFS
+  in a throwaway probe, every `xRead` of the store and its WAL, cache hit or
+  not; then scan cycles requested every 2 s while a forced full reconcile
+  ran, at background priority on a Mac at load 10–50):
+
+  | | before (on `ScanActor`) | after |
+  | --- | --- | --- |
+  | a launch's first pass (window walk) | 596 MB | 449 MB (same walk, 470k rows) |
+  | each later pass, every 30 min | 246 MB, 247 MB | 0.3 MB, 0.0 MB (2 and 3 rows walked) |
+  | a day of passes | ~11.8 GB | ~0.5 GB (one window walk, plus one a launch) |
+  | cycles requested during a forced full pass | 1, waited 125.5 s (1.3 s of its own work) | 92, 93 and 67 in three runs; median 1.07, 0.89 and 0.54 s |
+
+  One cycle in the first "after" run took 266 s and ended seconds after
+  that pass did (its pass took 772 s at load ~28), with three more at
+  25–53 s. Its time was inside the cycle, not waiting for an actor. Two
+  further runs did not reproduce it (max 12.8 s and 1.9 s), and the full
+  pass's heap relief, timed in the third, took under a second. Left open:
+  the walk's page fetches share the container's coordinator with the scan
+  (#335), and reading them through a connection of its own, as
+  `RawSampleReader` does, is the next step if it shows again.
+
 ## The bug the gate found (this one DID ship)
 
 Claude Code appends the same assistant message to the transcript several times

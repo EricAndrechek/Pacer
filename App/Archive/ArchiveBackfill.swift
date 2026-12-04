@@ -34,9 +34,9 @@ enum ArchiveBackfill {
 
         do {
             let started = Date()
-            // Everything touching the archive happens on ScanActor: a DuckDB
-            // connection is a C handle and not thread-safe, so rather than
-            // claim `@unchecked Sendable` and hope, it never crosses actors.
+            // Everything touching the archive happens on ArchiveActor: a
+            // DuckDB connection is a C handle and not thread-safe, so rather
+            // than claim `@unchecked Sendable` and hope, it never crosses actors.
             let (before, appended, after, store) = try await backfill(
                 container: container, archiveURL: archiveURL)
             log("already archived: \(before.rows) turn(s)")
@@ -60,7 +60,7 @@ enum ArchiveBackfill {
     /// Streams turns newer than the archive's watermark straight into it.
     /// Batched so a large backfill doesn't hold the whole table as objects —
     /// the mistake that cost 646 MB of idle footprint before.
-    @ScanActor
+    @ArchiveActor
     private static func backfill(
         container: ModelContainer, archiveURL: URL
     ) throws -> (RawArchive.Totals, Int, RawArchive.Totals, RawArchive.Totals) {
@@ -77,7 +77,7 @@ enum ArchiveBackfill {
         return (before, appended, try archive.totals(), store)
     }
 
-    @ScanActor
+    @ArchiveActor
     private static func appendMissing(
         container: ModelContainer, archive: RawArchive, after watermark: Date?,
         summing store: inout RawArchive.Totals
