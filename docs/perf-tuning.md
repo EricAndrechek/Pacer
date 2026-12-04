@@ -104,6 +104,9 @@ prose rationale together.
 | 19 | #505 | `TokenPoolStatus.dashboard` and `AccountTotalsStatus.dashboardTotals` (gated copies); the closed dropdown draws nothing (`MenuDropdownDrawing`, its reads keep running); App Group defaults observers read off main (`CoalescedRead`) | asleep after #506: 2-15 stalls/h, 0.1-0.3 s CPU/h; `token pool` was 9 of ~30 asleep stalls |
 | 20 | #505 (3rd pass) | The menu bar label reads `MenuBarLabelSettings` (assigned only on a real change) instead of `@AppStorage`; the telemetry send budget's app-only counts persist in `PacerPreferences.privateStore` (feedback, shared with the CLI, stays in the App Group store) | the night of 2026-12-02: 62 asleep `menu bar label` stalls (48 right after `defaults change`), 18 `status item layout`, against 2 and 1 the night before |
 | 21 | #177 | A scan's new turns are a delta on the session's cached totals however many arrive: the session rollup lost its 32-per-session cap (`sPol=cap`, a full rebuild of the session); a 4,096-sample budget per pass bounds what the pending lists hold | 73 turns into one 17k-turn session in one scan, real store copy (`make ingest-harness`, `PACER_INGEST_THEN_CLAUDE_DIRS`): sessR 3,272 / 895 ms → 43 / 42 ms; owner's log before: 101 such cycles in 60 h, 2,402 s |
+| 22 | perf/fast-jsonl | Transcript lines split with `memchr` into one 1 MB read buffer (`TranscriptLineReader`), not a Swift loop appending every byte | the split: 75.9 G instructions → 1.03 G on 929 MB of real transcripts |
+| 23 | perf/fast-jsonl | Only lines that can hold a turn are decoded (`TurnLineFilter`: one vector pass for `"assistant"`, `\u006`/`\u007` escapes and NUL bytes); 85% of the bytes are never parsed | lines decoded 155,726 → 33,741; 137 of 929 MB |
+| 24 | perf/fast-jsonl | `JSONLLineParser.claudeCodeTimestamp` reads Claude Code's timestamp shape directly, the formatter only for any other (bit-identical `Date`s) | 25.8 G → 0.02 G for 30,629 timestamps; the bulk importer's too |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
@@ -491,6 +494,45 @@ every six hours), so it takes effect at the next one; `defaults delete
 com.ericandrechek.pacer arena.historyReuse` goes back to the release default.
 Once the baseline is in, a release turns it on for everyone by changing
 `ArenaHistoryReuse.releaseDefault` (and its pin in `HistoryReuseSwitchTests`).
+
+## The transcript read path (2026-12-04)
+
+The line scanner (`JSONLScanner`) is what reads every live session's new lines
+all day, and every transcript on a full re-read when the bulk importer can't.
+Measured with `bin/dev-jsonl-bench.sh` (`JSONLIngestBench`, release build) on a
+frozen copy of 71 real transcripts, 928.8 MB and 155,726 lines (the largest,
+727 MB, and 202 MB of others), best of two runs on a Mac at load 9-38:
+
+| stage | before | after |
+|---|---|---|
+| read alone (1 MB reads) | 0.09 s CPU, 0.60 G instr | same |
+| split into lines | 3.15 s, 75.9 G (294 MB/s) | 0.09 s, 1.03 G (10.5 GB/s) |
+| find the lines that can be a turn | (every line decoded) | 0.20 s, 3.1 G (4.6 GB/s) |
+| timestamps of the turn lines | 1.73 s, 25.8 G | 0.001 s, 0.02 G |
+| split and decode | 7.17 s, 150.8 G (129 MB/s) | 0.99 s, 15.7 G (918 MB/s) |
+| whole scan, to entries | 7.09 s, 150.8 G (130 MB/s) | 1.02 s, 15.9 G (883 MB/s) |
+
+Every entry (every field, archive observations included), every count and
+every cursor equal to the old path's on that copy; every line the filter
+skips decodes to nothing; every timestamp read directly is the formatter's to
+the bit. What is left is `JSONDecoder` on the turn lines (about 9 G) and the
+entries built from them. A slimmer decoder was not tried: it would have to
+reject exactly the lines `JSONDecoder` rejects, the whole line validated, to
+keep the numbers identical. Instruction counts are the figure to compare
+across runs: the same reference path measured 150.0 G and 16.8 s of CPU at
+load 140, 147.9 G and 12.0 s at load 30-190.
+
+In a debug build, which `make install` builds by default, the whole scan
+went from 13.8 s to 2.2 s (342.6 G → 50.0 G instructions): Swift's SIMD types
+are lane loops without the optimizer, so a debug build runs the filter's
+64-bit-word version (`TurnLineFilter.firstMatchByWords`, 685 MB/s there).
+
+The bulk importer reads every turn's timestamp through the same function:
+`make ingest-harness` on that copy (a first launch, through DuckDB) parsed in
+2.58 s against 3.24 s, with the same TOTALS, thinking tokens and cost.
+
+The cursor also keeps a hash of the 64 bytes before its offset now, checked
+before a grown file is read from it: one `pread` of 64 bytes per opened file.
 
 ## Open work (deferred from the autonomous loop)
 

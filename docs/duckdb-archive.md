@@ -837,7 +837,8 @@ one 64-byte read per opened file: it is read again from byte 0.
 - **Around that file's last write** (three minutes of scan lines): 1-4 files
   opened per cycle, 1-8 entries parsed, a scan phase of 1-52 ms. Reading it
   whole would take about 14 s through the line parser, at the rate it parsed
-  the 1.8 GB corpus above.
+  the 1.8 GB corpus above; since the read path was rebuilt (2026-12-04,
+  `docs/perf-tuning.md`, "The transcript read path") about 1 s.
 - **Five days of log** (7,745 logged incremental cycles): entries parsed per cycle
   p50 4, p99 170, max 1,097. No full scan, no unreadable file, no stale cursor
   pruned.
