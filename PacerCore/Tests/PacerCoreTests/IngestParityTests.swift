@@ -48,12 +48,12 @@ struct IngestParityTests {
         let detailsJSON: String = thinking.map {
             ",\"output_tokens_details\":{\"thinking_tokens\":\($0)}"
         } ?? ""
-        // Typed pieces, joined: as one long `+` chain of interpolated
-        // literals Xcode 16's type checker times out (macOS 15 CI).
         // The archive-only fields (#543): a subagent's own id, and per-line
         // values that differ between copies of one message, so a path that
         // kept another copy's would show.
         let agentJSON: String = sidechain ? "\"agentId\":\"agent-\(id)\"," : ""
+        // Typed pieces, joined: as one long `+` chain of interpolated
+        // literals Xcode 16's type checker times out (macOS 15 CI).
         let parts: [String] = [
             "{\"type\":\"assistant\",\"timestamp\":\"\(ts)\",\(requestJSON)\(agentJSON)",
             "\"perTurnEffort\":\"e-\(ts)\",\"gitBranch\":\"b-\(session)\",",
