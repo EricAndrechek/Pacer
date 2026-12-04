@@ -41,7 +41,13 @@ through the harness's ports (`baselines.py`):
 
 - `foundation/`: zero-shot time-series models (Timestral 5M–209M, Chronos-2
   and Chronos-Bolt, TimesFM 2.5, Moirai 2, TiRex, Toto) on issue #271's
-  cumulative-burn formulation, one uv project per family;
+  cumulative-burn formulation, one uv project per family. The Moirai and Toto
+  environments pin old PyTorch / Lightning releases with published
+  vulnerabilities, so their `pyproject.toml` and `uv.lock` are kept as
+  `*.frozen`: an exact record of what was run, which GitHub's dependency graph
+  (and Dependabot) does not treat as a live dependency. To re-run one, copy the
+  directory somewhere private, drop the `.frozen` suffixes and `uv sync`;
+  nothing in Pacer installs or imports them;
 - `ml/`: LightGBM, linear quantile regression and kNN analogs, retrained
   walk-forward, with conformal `-cal` twins (`ml/leaderboard.txt`);
 - `tokens/`: what moves the meter (`tokens/FINDINGS.md`), and forecasters that
