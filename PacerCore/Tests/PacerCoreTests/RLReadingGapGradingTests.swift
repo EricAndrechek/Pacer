@@ -339,6 +339,88 @@ struct RLReadingGapGradingTests {
                                             rows, identities: ["weekly|gone|", "weekly|live|"])).isEmpty)
     }
 
+    /// A scoped limit the latest poll no longer names, end to end: the
+    /// pass takes its rows at cuts nobody read out of the store, leaves its
+    /// graded rows and every reading as they were, and a second pass finds
+    /// nothing more to take.
+    @Test func aScopedLimitThatIsGoneLosesItsUngradedRowsOnce() async throws {
+        let container = try PacerStore.makeInMemoryContainer()
+        let ctx = ModelContext(container)
+        ctx.insert(Account(id: Self.account, organizationId: Self.account, displayName: "A", isActive: true,
+                           firstSeenAt: Self.start.addingTimeInterval(-86400), lastSeenAt: Self.now))
+        let gone = "weekly_scoped|Gone|", live = "weekly_scoped|Live|"
+        func reading(_ identity: String, _ at: Date, _ pct: Double, _ reset: Date) -> UsageLimitSample {
+            UsageLimitSample(sampledAt: at, identity: identity, kind: "weekly_scoped", group: "weekly",
+                             label: identity, percent: pct, resetsAt: reset, severity: "normal", isActive: false,
+                             modelDisplayName: identity, source: "oauth", accountId: Self.account)
+        }
+        // Two completed weekly cycles, the second unread from hour 40 to 46
+        // (cut 0.25 is hour 42), then an hour of the next; the latest poll
+        // names only the other limit.
+        let cycles = [Self.cycle(0), Self.cycle(1, gap: 40...46)]
+        for c in cycles + [Self.cycle(2, stop: 1)] {
+            for s in c.samples { ctx.insert(reading(gone, s.at, s.usedPercentage, c.resetsAt)) }
+        }
+        let latest = Self.start.addingTimeInterval(2 * Self.week + 2 * 3600)
+        ctx.insert(reading(live, latest, 4, Self.start.addingTimeInterval(3 * Self.week)))
+        for s in Self.cycle(0).samples {
+            ctx.insert(RateLimitSample(sampledAt: s.at, window: "seven_day", usedPercentage: s.usedPercentage,
+                                       resetsAt: Self.start.addingTimeInterval(Self.week), source: "oauth",
+                                       accountId: Self.account))
+        }
+        let surface = EngineScope.account(Self.account).qualify(EngineSelfEval.rlSurface(gone))
+        for c in cycles {
+            for method in ["linear-recent", "arena-model"] {
+                for cf in [0.25, 0.55] {
+                    ctx.insert(EngineEvalOutcome(surface: surface, method: method, bucket: EngineSelfEval.rlBucket(cf),
+                                                 periodKey: EngineSelfEval.periodKeyRL(c.resetsAt), predicted: 40,
+                                                 truth: c.final, recordedAt: Self.start, inputs: "m0", reading: 10))
+                }
+            }
+        }
+        try ctx.save()
+        func goneRows() throws -> Set<String> {
+            Set(try ModelContext(container).fetch(FetchDescriptor<EngineEvalOutcome>())
+                .filter { $0.surface == surface }.map(\.key))
+        }
+        func readings() throws -> (rate: Int, scoped: Int) {
+            let c = ModelContext(container)
+            return (try c.fetchCount(FetchDescriptor<RateLimitSample>()),
+                    try c.fetchCount(FetchDescriptor<UsageLimitSample>()))
+        }
+        let before = try goneRows(), readingsBefore = try readings()
+        #expect(before.count == 8)
+        let inGap = Set(["linear-recent", "arena-model"].map {
+            EngineEvalOutcome.makeKey(surface: surface, method: $0, bucket: EngineSelfEval.rlBucket(0.25),
+                                      periodKey: EngineSelfEval.periodKeyRL(cycles[1].resetsAt))
+        })
+        #expect(inGap.isSubset(of: before))
+
+        let now = latest.addingTimeInterval(60)
+        let engine = UsageIntelligenceEngine(modelContainer: container)
+        await engine.adopt(scope: .account(Self.account))
+        _ = await engine.backfillRateLimitRecordIfNeeded(now: now, calendar: Self.utc, pause: .zero)
+        await engine.settleRecordCleanup()
+        let after = try goneRows()
+        #expect(after == before.subtracting(inGap))                 // the graded six stay, ungraded two go
+        #expect(try readings() == readingsBefore)
+        #expect(try ModelContext(container).fetch(FetchDescriptor<EngineEvalOutcome>())
+            .filter { $0.surface == surface }.allSatisfy { $0.inputs == "m0" && $0.predicted == 40 })
+
+        // A second pass, run again from an older marker, deletes nothing.
+        let mctx = ModelContext(container)
+        try mctx.fetch(FetchDescriptor<ClaudeCodeMeta>()).first { $0.key == "rl_record_backfill|\(Self.account)" }?
+            .value = "v4|older"
+        try mctx.save()
+        let again = UsageIntelligenceEngine(modelContainer: container)
+        await again.adopt(scope: .account(Self.account))
+        _ = await again.backfillRateLimitRecordIfNeeded(now: now, calendar: Self.utc, pause: .zero)
+        await again.settleRecordCleanup()
+        #expect(try Self.marker(container) == UsageIntelligenceEngine.recordBackfillFingerprint)
+        #expect(try goneRows() == after)
+        #expect(try readings() == readingsBefore)
+    }
+
     /// A pass cut short (a quit, a crash, a relaunch) leaves its marker
     /// unsaved, the way an earlier build's marker is: the next launch runs it
     /// again and takes out what the first one did not get to.
