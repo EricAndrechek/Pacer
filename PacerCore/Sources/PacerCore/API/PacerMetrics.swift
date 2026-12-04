@@ -137,6 +137,11 @@ public struct PacerMetrics: Sendable {
                                      help: "Measured burn in percentage points of the window per hour: the last 30 minutes, or the last whole-point ticks (up to a tenth of the window back) when those 30 minutes rose under 2 points.",
                                      labels: labels))
             }
+            if let covered = w.readingCoverageSeconds {
+                m.append(PacerMetric("pacer_rate_limit_coverage_seconds", Double(covered),
+                                     help: "How long this window has been read without a gap (two polls over 30 minutes apart), back to how far the burn reads (30 minutes on a session window, 16.8 h on a weekly one). Under 5 minutes there is no measured recent_burn yet: the account has just come back.",
+                                     labels: labels))
+            }
             if let age = w.sampleAgeSeconds {
                 m.append(PacerMetric("pacer_rate_limit_sample_age_seconds", Double(age),
                                      help: "Age of the reading behind used_ratio when this was built; usage has kept moving since.",

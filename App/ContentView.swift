@@ -515,28 +515,26 @@ private struct SidebarFooter: View {
 
 // MARK: - Menu-bar keying
 
-/// Rebuilds `content` whenever the local day rolls over or the account scope
-/// changes.
+/// Rebuilds `content` whenever the account scope changes.
 ///
 /// The menu bar's dropdown is hosted in a retained `NSHostingController`,
-/// built once and kept. It used to build `@Query` predicates in `init()` for
-/// today's date and the scoped account, which this rebuild kept current. It
-/// now reads the store off the main thread, keyed on the day and the scope in
-/// `body` (#408), and its feed outlives the rebuild, so its numbers no longer
-/// need it. What still does is its engine state: the forecasts behind each
-/// block's caption and the Outlook row are answers for one scope and one day,
-/// and an ask is not cancelled by a switch, so the rebuild drops them rather
-/// than let an old account's answer land and stay (`askEngineOnce`). (The
-/// status item's label has neither, and is not wrapped, PACER-19.)
+/// built once and kept. It reads the store off the main thread, keyed on the
+/// day and the scope in `body` (#408), and its feed outlives the rebuild, so
+/// its numbers do not need it. What still does is its engine state: the
+/// forecasts behind each block's caption are one account's answers, and an
+/// ask is not cancelled by a switch, so the rebuild drops them rather than
+/// let an old account's answer land and stay. (The status item's label has
+/// none, and is not wrapped, PACER-19.)
 ///
-/// Reading both keys in `body` (each tracked by `@Observable`) re-evaluates
-/// this view when either moves, and the changed `.id` rebuilds `content`,
-/// re-running its `init()`. The main window gets the day half from the `.id`
-/// on `ContentView.detail`, and scope from each page taking it as an input.
+/// Not the day (#519): a rebuild draws at once, closed or not, and at
+/// midnight that drew the closed menu with every display asleep. The day's
+/// answers are dropped and asked again inside the view
+/// (`MenuDropdownEngineScope`), and the menu draws them when it opens.
 struct MenuBarKeyedContent<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
-        content().id("\(PacerToday.shared.key)|\(UsageScope.shared.accountId ?? "*")")
+        content().id(MenuDropdownIdentity.key(scope: UsageScope.shared.accountId,
+                                              day: PacerToday.shared.key))
     }
 }
 

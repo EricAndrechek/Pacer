@@ -1867,4 +1867,12 @@ struct PaceCommandTests {
         #expect(result.status == 0)
         #expect(result.out.contains("66% used"))
     }
+
+    @Test func theReportSaysHowLongAResumedWindowHasBeenRead() {
+        #expect(PaceFormat.coverageNote("240") == " · read for 4 min")
+        #expect(PaceFormat.coverageNote("16") == " · read for under 1 min")
+        #expect(PaceFormat.coverageNote("300") == "")
+        #expect(PaceFormat.coverageNote("57600") == "")
+        #expect(PaceFormat.coverageNote(nil) == "")
+    }
 }

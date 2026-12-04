@@ -118,6 +118,7 @@ public final class NotificationCoordinator {
         previousPct: Double?,
         resetsAt: Date?,
         estimated: Bool = false,
+        catchUp: RateLimitAlertRules.CatchUp? = nil,
         context: ModelContext
     ) async {
         let defaults = PacerSettings.store
@@ -129,7 +130,7 @@ public final class NotificationCoordinator {
             label: Self.decorate(label, with: accountLabel),
             thresholds: thresholds,
             currentPct: currentPct, previousPct: previousPct,
-            resetsAt: resetsAt, estimated: estimated, context: context)
+            resetsAt: resetsAt, estimated: estimated, catchUp: catchUp, context: context)
     }
 
     /// `<key>#<account>`, the same `#` suffix `EngineScope` uses for a scoped
@@ -174,6 +175,7 @@ public final class NotificationCoordinator {
         previousPct: Double?,
         resetsAt: Date?,
         estimated: Bool = false,
+        catchUp: RateLimitAlertRules.CatchUp? = nil,
         context: ModelContext
     ) async {
         let defaults = PacerSettings.store
@@ -183,7 +185,7 @@ public final class NotificationCoordinator {
             label: Self.decorate(label, with: accountLabel),
             thresholds: thresholds,
             currentPct: currentPct, previousPct: previousPct,
-            resetsAt: resetsAt, estimated: estimated, context: context)
+            resetsAt: resetsAt, estimated: estimated, catchUp: catchUp, context: context)
     }
 
     /// The shared post path for both the fixed and scoped rate-limit threshold
@@ -198,6 +200,7 @@ public final class NotificationCoordinator {
         previousPct: Double?,
         resetsAt: Date?,
         estimated: Bool = false,
+        catchUp: RateLimitAlertRules.CatchUp? = nil,
         context: ModelContext
     ) async {
         // Already-notified thresholds are dropped against every key the
@@ -219,7 +222,8 @@ public final class NotificationCoordinator {
         let content = UNMutableNotificationContent()
         content.title = "Pacer rate-limit warning"
         content.body = RateLimitAlertRules.thresholdBody(
-            label: label, percent: currentPct, threshold: highest.threshold, estimated: estimated)
+            label: label, percent: currentPct, threshold: highest.threshold, estimated: estimated,
+            catchUp: catchUp)
         content.sound = .default
         content.interruptionLevel = .active
         await postWindowAlert(kind: .threshold, content, windowKey: windowKey, resetsAt: resetsAt,

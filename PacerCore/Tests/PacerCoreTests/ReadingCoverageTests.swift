@@ -42,4 +42,34 @@ struct ReadingCoverageTests {
     @Test func freshnessUsesTheSamePoll() {
         #expect(ReadingFreshness.pollBurst == ReadingCoverage.pollBurst)
     }
+
+    // MARK: - The span behind the current reading (#427)
+
+    private static func span(_ readings: [R], now: TimeInterval, duration: TimeInterval) -> TimeInterval? {
+        RecentBurn.coverageSeconds(
+            readings: readings.map { RecentBurn.Reading(at: $0.at, percent: $0.percent, resetsAt: nil) },
+            now: t0.addingTimeInterval(now), duration: duration)
+    }
+
+    /// Right after a resume the span is the post-gap readings', not the
+    /// stretch that was unwatched: two readings 16 s apart after a 3 h gap.
+    @Test func rightAfterAResumeTheSpanIsThePostGapReadings() {
+        let gap: TimeInterval = 3 * 3600  // inside the weekly reach, or the cutoff hides the gap
+        let readings = [Self.r(0, 40), Self.r(300, 41), Self.r(gap, 98), Self.r(gap + 16, 99)]
+        #expect(Self.span(readings, now: gap + 20, duration: 7 * 86_400) == 16)
+        #expect(Self.span(Array(readings.prefix(3)), now: gap + 5, duration: 7 * 86_400) == 0)
+    }
+
+    /// An unbroken day reads the reach: the oldest reading the burn looks at,
+    /// not the day.
+    @Test func afterAnUnbrokenDayTheSpanIsTheReach() throws {
+        let duration: TimeInterval = 7 * 86_400
+        let day: TimeInterval = 86_400
+        let readings = stride(from: 0.0, through: day, by: 300).map { Self.r($0, 10) }
+        let reach = RecentBurn.lookbackLimit(duration: duration)
+        let got = try #require(Self.span(readings, now: day, duration: duration))
+        #expect(abs(got - reach) <= 300)
+        #expect(got >= reach - 300)
+        #expect(Self.span([], now: day, duration: duration) == nil)
+    }
 }

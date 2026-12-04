@@ -181,6 +181,10 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
         /// lived there: the next save writes them to `store` first and then
         /// rewrites `sharedStore` with the shared kinds only.
         var migrating = false
+        /// What `sharedStore` held for the shared kinds when this process last
+        /// read or wrote it. The difference between that and what it holds now
+        /// is what another process (the CLI) spent since (#514).
+        var sharedBase: [String: Int] = [:]
         var lastPersist = Date.distantPast
     }
 
@@ -225,8 +229,10 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
     /// under today's limit. False records `telemetry.capped.<kind>`.
     public func take(_ kind: Kind, name: String? = nil) -> Bool {
         let key = name.map { "\(kind.rawValue):\($0)" } ?? kind.rawValue
+        drainSharedWrites(if: Self.isShared(key))
         let (allowed, persist) = state.withLock { s -> (Bool, Bool) in
             roll(&s)
+            if Self.isShared(key) { absorbSharedSpend(&s) }
             guard s.counts[key, default: 0] < s.limits.limit(for: kind) else { return (false, false) }
             s.counts[key, default: 0] += 1
             markDirty(&s, key)
@@ -248,8 +254,10 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
     /// five. Never below zero.
     public func refund(_ kind: Kind, name: String? = nil) {
         let key = name.map { "\(kind.rawValue):\($0)" } ?? kind.rawValue
+        drainSharedWrites(if: Self.isShared(key))
         let changed = state.withLock { s -> Bool in
             roll(&s)
+            if Self.isShared(key) { absorbSharedSpend(&s) }
             guard let count = s.counts[key], count > 0 else { return false }
             s.counts[key] = count - 1
             markDirty(&s, key)
@@ -324,6 +332,7 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
     /// flush lands after every earlier one.
     private func save(waiting: Bool) {
         let split = sharedStore != nil
+        drainSharedWrites(if: split && state.withLock { $0.dirtyShared || $0.migrating })
         let snapshot = state.withLock {
             s -> (day: Int, own: [String: Int]?, shared: [String: Int]?, dropOthers: Bool)? in
             let own = s.dirty || s.migrating || (!split && s.dirtyShared)
@@ -334,6 +343,11 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
             s.dirtyShared = false
             s.migrating = false
             s.lastPersist = now()
+            if split {
+                roll(&s)
+                absorbSharedSpend(&s)
+                s.sharedBase = s.counts.filter { Self.isShared($0.key) }
+            }
             let mine = split ? s.counts.filter { !Self.isShared($0.key) } : s.counts
             return (s.day, own ? mine : nil, shared ? s.counts.filter { Self.isShared($0.key) } : nil, dropOthers)
         }
@@ -363,6 +377,28 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
         if waiting { persistQueue.sync(execute: write) } else if snapshot != nil { persistQueue.async(execute: write) }
     }
 
+    /// Waits for this process's own queued writes to the App Group store, so
+    /// the read in `absorbSharedSpend` sees them and not an older copy.
+    private func drainSharedWrites(if needed: Bool) {
+        if needed, sharedStore != nil { persistQueue.sync {} }
+    }
+
+    /// The shared kinds' counts are spent by the CLI too, and this process
+    /// read them once, at launch. Re-read them from the App Group store and
+    /// add what changed there since this process last looked, so a take or a
+    /// save counts the CLI's sends rather than overwriting them (#514).
+    /// Call after `roll`, under the lock.
+    private func absorbSharedSpend(_ s: inout State) {
+        guard let sharedStore else { return }
+        let stored = (Self.counts(sharedStore.dictionary(forKey: Self.defaultsKey), today: s.day) ?? [:])
+            .filter { Self.isShared($0.key) }
+        for key in Set(stored.keys).union(s.sharedBase.keys) {
+            let diff = stored[key, default: 0] - s.sharedBase[key, default: 0]
+            if diff != 0 { s.counts[key] = max(0, s.counts[key, default: 0] + diff) }
+        }
+        s.sharedBase = stored
+    }
+
     private func markDirty(_ s: inout State, _ key: String) {
         if sharedStore != nil, Self.isShared(key) { s.dirtyShared = true } else { s.dirty = true }
     }
@@ -389,6 +425,7 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
                 let carried = carriesOverAppCounts ? (own ?? shared) : own
                 var counts = (carried ?? [:]).filter { !Self.isShared($0.key) }
                 for (key, n) in shared ?? [:] where Self.isShared(key) { counts[key] = n }
+                s.sharedBase = (shared ?? [:]).filter { Self.isShared($0.key) }
                 if carriesOverAppCounts, let shared, shared.keys.contains(where: { !Self.isShared($0) }) {
                     s.migrating = true
                 }
@@ -405,6 +442,7 @@ public final class TelemetryBudget: @unchecked Sendable {  // UserDefaults is th
             let hadShared = s.counts.keys.contains(where: Self.isShared)
             s.day = today
             s.counts = [:]
+            s.sharedBase = [:]
             s.dirty = true
             if hadShared { s.dirtyShared = true }
         }

@@ -598,7 +598,11 @@ Debug is `#if DEBUG` (`build.config` debug).
   any cap.
 - **Known gap**: the CLI and the app write the same App Group key (the
   feedback count) without a lock, so a feedback sent by the CLI at the instant
-  the app persists can lose one count. Harmless at five a day.
+  the app persists can lose one count. Harmless at five a day. Since #514 the
+  app re-reads that count from the App Group store before each take, refund
+  and save on it and adds what the CLI spent since it last looked, instead of
+  writing back the count it loaded at launch; the window is now that instant
+  only, not the app's whole run.
 
 ## Toggle mapping (first release; superseded by "Two toggles")
 
