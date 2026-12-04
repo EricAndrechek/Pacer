@@ -36,7 +36,8 @@ xcuserdata/
 .build/
 .swiftpm/
 .netrc
-# Package.resolved is committed — this is an app, we want reproducible builds.
+# The root Package.resolved is the tracked copy (bin/dev-generate.sh installs it
+# into the generated project below); the copy inside Pacer.xcodeproj is not.
 
 # Generated Xcode project (regenerated from project.yml)
 Pacer.xcodeproj/
