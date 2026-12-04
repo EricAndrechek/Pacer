@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerUI
+import AppKit
 
 @Suite("Chart share telemetry")
 struct ChartShareTelemetryTests {
@@ -63,5 +65,41 @@ struct ChartShareTelemetryTests {
                 }
             }
         }
+    }
+}
+
+@MainActor
+@Suite("Share destination reporter lifetime")
+struct ShareDestinationReporterTests {
+
+    final class Captured { var events: [AnalyticsEvent] = [] }
+
+    @Test("reports once and leaves the in-flight set, with nothing else holding it")
+    func survivesAndReportsOnce() {
+        let before = ShareDestinationReporter.inFlightCount
+        let got = Captured()
+        // No local reference survives this scope: only the in-flight set holds it.
+        weak var weakReporter: ShareDestinationReporter?
+        do {
+            let r = ShareDestinationReporter.begin(chart: .fiveHour) { got.events.append($0) }
+            weakReporter = r
+        }
+        #expect(weakReporter != nil)
+        #expect(ShareDestinationReporter.inFlightCount == before + 1)
+        let r = weakReporter!
+        r.report(.shared)
+        r.report(.failed)
+        #expect(got.events.count == 1)
+        #expect(ShareDestinationReporter.inFlightCount == before)
+    }
+
+    @Test("a service that never answers is reported as cancelled after the timeout")
+    func timesOut() async throws {
+        let before = ShareDestinationReporter.inFlightCount
+        let got = Captured()
+        _ = ShareDestinationReporter.begin(chart: .sevenDay, timeout: .milliseconds(20)) { got.events.append($0) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(got.events.count == 1)
+        #expect(ShareDestinationReporter.inFlightCount == before)
     }
 }
