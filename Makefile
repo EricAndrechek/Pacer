@@ -134,6 +134,7 @@ lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
 	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
 		bin/dev-ingest-parity.sh --fixtures; status=$$?; \
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
 		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
 ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
