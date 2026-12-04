@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 import PacerCore
 @testable import PacerUI
+import PacerTestSandbox
 
 /// Renders the shared stacked-by-part chart and its hover card to PNGs, in
 /// light and dark, so the component can be looked at without launching the
@@ -15,7 +16,7 @@ import PacerCore
 struct StackedPartChartRender {
 
     private var outputDir: URL {
-        let path = ProcessInfo.processInfo.environment["PACER_RENDER_UI"] ?? NSTemporaryDirectory()
+        let path = ProcessInfo.processInfo.environment["PACER_RENDER_UI"] ?? TestSandbox.path
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 

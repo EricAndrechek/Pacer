@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The weights pins: the app's store and the build's fetch script name the
 /// same files with the same hashes, every registered model's weights are
@@ -63,7 +64,7 @@ import Testing
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PACER_WEIGHTS_DOWNLOAD_TEST"] != nil))
 struct FMWeightsDownloadTests {
     @Test func downloadsVerifiesAndLoads() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-weights-\(UUID().uuidString)")
+        let root = TestSandbox.root.appendingPathComponent("pacer-weights-\(UUID().uuidString)")
         ArenaWeightStore.downloadRootOverride = root
         defer { ArenaWeightStore.downloadRootOverride = nil; try? FileManager.default.removeItem(at: root) }
         let id = FMWeights.timestral5M
@@ -94,7 +95,7 @@ struct FMWeightsDownloadTests {
 
     /// A file written here (F32, F16 and BF16 tensors) reads back.
     @Test func readsEachDtype() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("st-\(UUID().uuidString).safetensors")
+        let url = TestSandbox.root.appendingPathComponent("st-\(UUID().uuidString).safetensors")
         defer { try? FileManager.default.removeItem(at: url) }
         var body = Data()
         func le<T: FixedWidthInteger>(_ v: T) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }

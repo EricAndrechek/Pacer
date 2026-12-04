@@ -1,12 +1,13 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("PostHog analytics: the install profile on every event")
 struct AnalyticsProfileTests {
 
     private func tempFile() -> URL {
-        FileManager.default.temporaryDirectory
+        TestSandbox.root
             .appendingPathComponent("profile-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("profile.json")
     }

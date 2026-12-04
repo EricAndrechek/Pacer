@@ -352,6 +352,7 @@ let package = Package(
         ]),
         .testTarget(name: "Matrix", dependencies: [
             "CDuckDB", .product(name: "PacerCore", package: "PacerCore"),
+            .product(name: "PacerTestSandbox", package: "PacerCore"),
         ]),
     ]
 )

@@ -114,18 +114,27 @@ test:  ## Run the PacerCore unit + ground-truth tests.
 	@# domain is removed), so they are swept here, whatever the result (#336).
 	@# The full output goes to a log, and a failing run names its failing tests:
 	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
-	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; cd PacerCore && PACER_ISOLATED_DEFAULTS=1 swift test >"$$log" 2>&1; \
+	@# Leak guard (bin/test-leak-guard.sh): every test process writes into a
+	@# private temp root removed at exit (PacerTestSandbox), so the run must add
+	@# nothing to $$TMPDIR or ~/Library/Preferences; if it does, the target fails
+	@# and names the files.
+	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; \
+		bin/test-leak-guard.sh before "$$snap"; \
+		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 swift test >"$$log" 2>&1; \
 		status=$$?; tail -3 "$$log"; \
 		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
 			grep -E "✘ Test .*(recorded an issue|failed after)|error: -\[|Test Case .* failed" "$$log" | head -40; fi; \
-		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; exit $$status
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		cd "$(CURDIR)" && bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
 lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main). A grep; seconds. See bin/lint-hang-patterns.sh.
 	@bin/lint-hang-patterns.sh --self-test
 	@bin/lint-hang-patterns.sh
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
-	@bin/dev-ingest-parity.sh --fixtures
+	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
+		bin/dev-ingest-parity.sh --fixtures; status=$$?; \
+		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
 ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \

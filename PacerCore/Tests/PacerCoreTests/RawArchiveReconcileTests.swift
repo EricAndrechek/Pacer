@@ -1,4 +1,5 @@
 #if canImport(CDuckDB)
+import PacerTestSandbox
 import CDuckDB
 import Foundation
 import SwiftData
@@ -36,7 +37,7 @@ struct RawArchiveReconcileTests {
     static let yesterday = TokenSample.formatDate(yesterdayNoon)
 
     static func tempURL() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-reconcile-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("raw-archive.duckdb")

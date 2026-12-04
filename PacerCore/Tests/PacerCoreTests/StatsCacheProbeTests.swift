@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 private func makeInMemoryContainer() throws -> ModelContainer {
     let config = ModelConfiguration(isStoredInMemoryOnly: true)
@@ -18,7 +19,7 @@ private func makeInMemoryContainer() throws -> ModelContainer {
 }
 
 private func writeFixture(_ json: String) throws -> URL {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory())
+    let url = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("stats-cache-\(UUID().uuidString).json")
     try Data(json.utf8).write(to: url)
     return url

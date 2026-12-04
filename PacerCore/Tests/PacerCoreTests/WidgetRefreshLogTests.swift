@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The widget extension's record of every timeline macOS granted, and the
 /// app's hourly summary of it (#318).
@@ -10,7 +11,7 @@ struct WidgetRefreshLogTests {
     static let now = Date(timeIntervalSince1970: 1_790_000_000)
 
     static func tempFile() -> URL {
-        FileManager.default.temporaryDirectory
+        TestSandbox.root
             .appendingPathComponent("widget-refreshes-\(UUID().uuidString).log")
     }
 

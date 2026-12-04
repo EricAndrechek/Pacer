@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// #218: `usage.speed` selects the fast-mode price; `usage.iterations[]`
 /// turns one response into one entry per model call, each priced on its own
@@ -104,7 +105,7 @@ struct FastModeIterationTests {
 
     @ScanActor
     @Test func eachCallIsPricedOnItsOwnModelAndFastAtItsPremium() async throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-fast-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("projects/-tmp-p")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

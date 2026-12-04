@@ -66,6 +66,7 @@ let package = Package(
         ]),
         .testTarget(name: "IngestParity", dependencies: [
             "CDuckDB", .product(name: "PacerCore", package: "PacerCore"),
+            .product(name: "PacerTestSandbox", package: "PacerCore"),
         ]),
     ]
 )
