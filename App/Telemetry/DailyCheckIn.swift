@@ -457,7 +457,7 @@ final class DailyCheckIn {
         var tiers: [String: Int] = [:]
         var subscriptions: [String: Int] = [:]
         for (i, account) in accounts.enumerated() {
-            let tier = sanitized(account.rateLimitTier ?? "unknown")
+            let tier = CheckInFields.planTier(account.rateLimitTier)
             labels[account.id] = AccountLabel(
                 index: i + 1, plan: tier,
                 hasNoFiveHour: LimitSamplePoint.hasNoFiveHourWindow(
@@ -590,8 +590,7 @@ final class DailyCheckIn {
     /// Plan tiers and subscription types come from the server as raw strings;
     /// keep them to a safe, short metric-key alphabet.
     nonisolated private static func sanitized(_ raw: String) -> String {
-        let allowed = raw.lowercased().map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" }
-        return String(String(allowed).prefix(40))
+        CheckInFields.sanitized(raw)
     }
 
     // MARK: - CLI

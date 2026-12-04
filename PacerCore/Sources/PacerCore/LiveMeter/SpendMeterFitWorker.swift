@@ -141,14 +141,24 @@ public actor SpendMeterFitWorker {
         /// The model a scoped cap names, if any: only its spend can move it.
         var capModelId: String? = nil
         var capModelName: String? = nil
+        /// A scoped cap's cadence word and surface, for its telemetry name
+        /// (`WindowSpec.telemetryKind`).
+        var group: String? = nil
+        var surface: String? = nil
         var readings: [MeterReading]
+    }
+
+    func readings(account: String, since: Date, until: Date) -> [WindowReadings] {
+        Self.readings(in: modelContext, rawStoreURL: rawStoreURL, account: account, since: since, until: until)
     }
 
     /// One account's readings for every window it reports: the two fixed
     /// blocks, then each model-scoped `limits[]` cap. The account-wide
     /// `session` / `weekly_all` scoped rows duplicate the fixed blocks and
-    /// are left out, as every other reader of them does.
-    func readings(account: String, since: Date, until: Date) -> [WindowReadings] {
+    /// are left out, as every other reader of them does. Static so the
+    /// allowance detector (#227) reads windows exactly as the fit does.
+    static func readings(in modelContext: ModelContext, rawStoreURL: URL?,
+                         account: String, since: Date, until: Date) -> [WindowReadings] {
         var fixed: [String: [MeterReading]] = [:]
         var scoped: [String: WindowReadings] = [:]
 
@@ -181,6 +191,8 @@ public actor SpendMeterFitWorker {
             // Rows arrive oldest first, so the newest naming wins.
             if modelId?.isEmpty == false { scoped[identity]!.capModelId = modelId }
             if modelName?.isEmpty == false { scoped[identity]!.capModelName = modelName }
+            if !group.isEmpty { scoped[identity]!.group = group }
+            if surface?.isEmpty == false { scoped[identity]!.surface = surface }
             scoped[identity]!.readings.append(reading)
         }
         if let url = rawStoreURL,
@@ -227,7 +239,9 @@ public actor SpendMeterFitWorker {
     /// in-memory one. Never `PacerStore.storeURL()`: a test or the probe
     /// runs against a different store than the app's — see the engine's
     /// `rawStoreURL` for the time that went wrong.
-    private var rawStoreURL: URL? {
+    private var rawStoreURL: URL? { Self.rawStoreURL(of: modelContext) }
+
+    static func rawStoreURL(of modelContext: ModelContext) -> URL? {
         guard let config = modelContext.container.configurations.first,
               !config.isStoredInMemoryOnly
         else { return nil }

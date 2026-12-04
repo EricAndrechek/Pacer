@@ -150,6 +150,37 @@ Until the per-field keys only `rows` and `output` were sent, so a mismatch only 
 The daily integrity check reads every sample in the background and compares the rollups with them (#388). It now compares each closed day's daily, hourly and project row, and each session whose turns all fall on closed days, with its samples' totals as well as its presence, and rebuilds a row whose tokens, sample count or cost (to within float summation) disagree, or a closed row with no samples left.
 - `data.stale_rollups_rebuilt`: rows found stale and marked for a rebuild, summed over the four tables; counted once per check. A cost-mode change rebuilds every rollup at the next launch instead, deliberately, and is not counted here. Near zero on a healthy Mac: a quit between a cycle's batch save of turns and the save of their rollups (only cycles that insert 1,000 turns or more) is one way to raise it.
 
+## Allowance detector (#227 phase 2, #332)
+A silent check, once a day per account, of whether what a point of each usage window buys has changed. Nothing is shown and nothing Pacer does changes: no UI, no alert, no forecast input (owner's decision, 2026-12-04). Log lines (`[Allowance]`, one per account × window or pair per day, no dollars) and these PostHog events only, under the **Usage data** toggle (`AllowanceTelemetry.send` reads it for the batch; the sink again per event), the per-name and all-names caps, and `AnalyticsPayload` cleaning. Code: `PacerCore/Allowance/`; research and method: `research/allowance/` (#227 phase 1).
+
+**When.** After the daily spend → meter fit, in the same background task (`AppBackgroundService.startSpendMeterFitTask`), off the main actor. `AllowanceDetectorWorker` keeps the last day it measured, so a relaunch the same day does nothing and a run after days away catches up on up to 7 days (each event carries its own `day`; the timestamp is that day's local noon). It never writes the store; its CUSUM state is a small JSON value in the app's private defaults (`pacer.allowance.detector`), not a `@Model`.
+
+**What it measures**, per account (accounts only as the check-in's `account_index` and `plan`):
+- **Meter drift** per window (`five_hour`, `seven_day`, each model cap as `weekly_<family>`): yesterday's rise over the rise the stored fit from 14 days earlier predicts for yesterday's spend (a model the fit has no rate for at its pooled rate, plus the fit's intercept per watched hour).
+- **Two-meter ratio**: weekly ÷ 5-hour over the hours both were watched, and each weekly model cap ÷ weekly over the hours that model did ≥90% of the spend; drift against the same two weeks the reference fit covers (needs 10 points on the smaller meter there).
+- **CUSUM** on the log of each (k = 0.5, h = 8 for a ratio, 16 for a meter, z clipped to ±3; baseline = the first 7 scored days, relearned after an alarm; a meter's relearning waits for a reference fit made wholly after its alarm). Held to `cusum_replay` in `research/allowance/scripts/analyze.py` by `AllowanceCusumTests`.
+- **Skipped days** (logged, nothing sent): under 3 points of rise (on the smaller meter for a ratio); over 20% of the day's spend on models the reference fit has no rate for; under 1 point predicted from local spend; no fit 14–28 days old.
+- **Early resets**: a meter falling by ≥2 points to ≤1% between readings under 2 h apart that name the same reset. Sent as an event; that window's day (and its pairs') stays out of the CUSUM.
+- **Cost rate** (#332): yesterday's effective $ per token (cost ÷ all tokens) against the account's own 14 days before. Only the relative change leaves, banded; never the rate and never a cost.
+
+**Bands.** Every inner band is closed at its outer edge and the outer bands are strict (+5% is `-5..5`, +35% is `20..35`).
+- `drift_band`: `<-35`, `-35..-20`, `-20..-10`, `-10..-5`, `-5..5`, `5..10`, `10..20`, `20..35`, `>35` (percent).
+- `volume_band`: `1-4`, `5-19`, `20-49`, `50+` points of rise (the smaller meter for a ratio).
+- `size_band`: an alarm's estimated change (the CUSUM run's mean, by magnitude): `0-5`, `5-10`, `10-20`, `20-35`, `>35` percent.
+- `from_band`: the meter before an early reset, in 10-point bands (`TelemetryBands.percentBand`).
+
+**Events** (all also carry `plan`, `account_index`, `day`):
+
+| Event | When | Properties |
+| --- | --- | --- |
+| `allowance_day` | a window's day that was not skipped (an early-reset or relearning day still sends it) | `window` (`five_hour`, `seven_day`, `weekly_<family>`), `drift_band`, `volume_band`, `top_model` (canonical versioned Claude id, else `other`), `mix` (`baselined`; `new_model` when ≥5% of the day's spend is on models the reference fit has no rate for) |
+| `allowance_ratio_day` | a pair's day that was not skipped and has a two-week reference | `pair` (`seven_day:five_hour`, `weekly_<family>:seven_day`), `drift_band`, `volume_band` |
+| `allowance_alarm` | a CUSUM alarm | `series` (`meter`, `ratio`), `window` or `pair`, `direction` (`less` / `more` per point: a rising series means each point buys less), `size_band`, `cause` (`new_model` when the day's mix was, for a ratio the weekly meter's; else `step`) |
+| `allowance_early_reset` | a zeroing inside one cycle | `window`, `from_band` |
+| `cost_rate_day` | a day with use on the account and in its 14 days before | `drift_band`, `top_model` |
+
+A day sends at most one `allowance_day` per account and window, one `allowance_ratio_day` per pair and one `cost_rate_day` per account; alarms and early resets are rare. On a catch-up after days away every day is measured (the detector's state stays right) but only the newest day (yesterday) sends its day events; an earlier day sends only its alarms and early resets, at most one alarm per account and window or pair, so a week away is not a burst past the cap. The per-name cap is 100 (debug 30). Fleet-wide, a real change shows as every account of one plan moving its `drift_band` on the same `day`.
+
 ## PostHog
 
 **Client.** Our own, `App/Telemetry/PostHogClient.swift`: an on-disk queue
@@ -246,6 +277,7 @@ frame or forecast):
 | `notification_action` | notification response | `action`: `mute`, `open`, `click`, `dismiss`; `window` |
 | `arena_speed_up` | compare sheet's Speed up (`ArenaSpeedUp`), and when a speed-up ends on its own | `action`: `start`, `stop`, `caught_up`, `time_up`; `from` (start only): `in_use`, `battery`, `low_power`, `thermal`, `low_memory`, `full`, `unknown`; `workers` (start only, this Mac's most, as a band): `1`, `2-4`, `5-8`, `9+`; `minutes` (every end, coarse) |
 | `daily_checkin` | daily check-in | every field the Sentry `checkin.snapshot` carried until 2026-11 (settings, clients, accounts and plans, usage bands, lifecycle, environment, install, widgets, models present, `counter.*`) |
+| `allowance_day`, `allowance_ratio_day`, `allowance_alarm`, `allowance_early_reset`, `cost_rate_day` | once a day, after the spend → meter fit | bands only; see "Allowance detector" above |
 
 **Locale and language (2026-12-04).** `daily_checkin` carries six `env.*`
 fields so the owner can decide whether translations and a display currency
