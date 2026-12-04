@@ -304,8 +304,79 @@ public enum JSONLLineParser {
     }
 
     private static func parseTimestamp(_ string: String) -> Date? {
+        claudeCodeTimestamp(string) ?? parseTimestampWithFormatter(string)
+    }
+
+    /// What `parseTimestamp` was before `claudeCodeTimestamp`, and still is
+    /// for every other shape: the fractional-seconds formatter, then the plain one.
+    static func parseTimestampWithFormatter(_ string: String) -> Date? {
         if let date = timestampDecoder.date(from: string) { return date }
         return timestampDecoderNoFraction.date(from: string)
+    }
+
+    /// `2026-03-01T12:00:00.123Z`, the one shape Claude Code writes, read
+    /// directly; nil for anything else, which the formatter reads as before.
+    ///
+    /// `ISO8601DateFormatter.date(from:)` costs about 840,000 instructions a
+    /// call. Once the scanner stopped decoding lines that can't be turns, the
+    /// timestamps of those that can were 70% of what it spent (25.7 G of
+    /// 36.7 G instructions for the 30,629 turns in a 929 MB sample of real
+    /// transcripts); this reads the same strings in 0.02 G. The bulk importer
+    /// parses every turn's timestamp through here too.
+    ///
+    /// The `Date` is bit for bit the formatter's: whole milliseconds since 1970
+    /// divided by 1,000, as it computes them. Checked against the formatter on
+    /// every timestamp of that sample (all of them this shape) and on dates
+    /// across the whole range accepted (`ClaudeCodeTimestampTests`, and
+    /// `JSONLIngestBench` on any frozen corpus). The range is held to the
+    /// years checked, 1970-2199, and to real calendar dates, so an odd one
+    /// (`02-30`, a leap second) is never decided here: it goes to the
+    /// formatter, whatever it makes of it.
+    static func claudeCodeTimestamp(_ string: String) -> Date? {
+        var string = string
+        return string.withUTF8 { b -> Date? in
+            guard b.count == 24, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-"),
+                  b[10] == UInt8(ascii: "T"), b[13] == UInt8(ascii: ":"), b[16] == UInt8(ascii: ":"),
+                  b[19] == UInt8(ascii: "."), b[23] == UInt8(ascii: "Z")
+            else { return nil }
+            func number(_ from: Int, _ count: Int) -> Int? {
+                var value = 0
+                for i in from..<(from + count) {
+                    let digit = Int(b[i]) &- 48
+                    guard (0...9).contains(digit) else { return nil }
+                    value = value * 10 + digit
+                }
+                return value
+            }
+            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2),
+                  let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2),
+                  let millisecond = number(20, 3),
+                  (1970...2199).contains(year), (1...12).contains(month), day >= 1,
+                  day <= daysIn(month: month, year: year), hour < 24, minute < 60, second < 60
+            else { return nil }
+            let days = daysSince1970(year: year, month: month, day: day)
+            let milliseconds = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond
+            return Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+        }
+    }
+
+    private static func daysIn(month: Int, year: Int) -> Int {
+        switch month {
+        case 2: return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 ? 29 : 28
+        case 4, 6, 9, 11: return 30
+        default: return 31
+        }
+    }
+
+    /// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
+    /// `days_from_civil`).
+    private static func daysSince1970(year: Int, month: Int, day: Int) -> Int {
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yearOfEra = y - era * 400
+        let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
     }
 
     /// Same timestamp handling for the bulk importer, which gets its fields
