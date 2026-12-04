@@ -758,9 +758,8 @@ struct AllowanceWorkerTests {
     }
 
     private func store() -> (AllowanceStateStore, () -> Void) {
-        let suite = "pacer.test.allowance.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        return (AllowanceStateStore(defaults: defaults), { defaults.removePersistentDomain(forName: suite) })
+        let t = TestDefaults(prefix: "allowance")
+        return (AllowanceStateStore(defaults: t.defaults), { t.cleanup() })
     }
 
     private func container() throws -> ModelContainer {

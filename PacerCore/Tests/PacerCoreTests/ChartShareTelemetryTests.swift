@@ -24,9 +24,8 @@ struct ChartShareTelemetryTests {
 
     @Test("once a day per chart")
     func dailyDedup() throws {
-        let suite = "share-gate-\(UUID().uuidString)"
-        let store = try #require(UserDefaults(suiteName: suite))
-        defer { store.removePersistentDomain(forName: suite) }
+        let testDefaults = TestDefaults(prefix: "share-gate")
+        let store = testDefaults.defaults
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!
         let morning = Date(timeIntervalSince1970: 1_800_000_000)

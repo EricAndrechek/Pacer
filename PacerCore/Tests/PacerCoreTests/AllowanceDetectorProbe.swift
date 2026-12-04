@@ -26,9 +26,8 @@ struct AllowanceDetectorProbe {
                                            configurations: ModelConfiguration(url: url))
         let days = min(Int(env["PACER_ALLOWANCE_PROBE_DAYS"] ?? "") ?? 7, AllowanceDetector.maxCatchUpDays)
 
-        let suite = "pacer.test.allowance-probe.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let testDefaults = TestDefaults(prefix: "allowance-probe")
+        let defaults = testDefaults.defaults
         let stateStore = AllowanceStateStore(defaults: defaults)
         var state = AllowanceDetector.State()
         let start = Calendar.current.date(byAdding: .day, value: -(days + 1),
