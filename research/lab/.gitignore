@@ -1,0 +1,21 @@
+data/
+preds/
+reports/
+.venv/
+__pycache__/
+*.parquet
+afm/prompts-*.jsonl
+afm/out-*.jsonl
+afm/.build/
+foundation/**/.venv/
+foundation/.venv/
+foundation/logs/
+foundation/**/__pycache__/
+ml/**/__pycache__/
+afm/sample_ids.csv
+ml/*.log
+# Snapshot copies under another name, the helper's per-store cache, model
+# outputs: all real usage, never committed (research/ARCHIVE.md).
+data-*/
+helper/cache/
+ml/out/
