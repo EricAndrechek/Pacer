@@ -32,21 +32,25 @@ struct TranscriptLineReaderTests {
         return (lines, Int64(last + 1 - offset))
     }
 
-    static func read(_ url: URL, from offset: Int64 = 0, chunkBytes: Int = TranscriptLineReader.chunkBytes)
+    static func read(_ url: URL, from offset: Int64 = 0, lines which: TranscriptLineReader.Lines = .all,
+                     chunkBytes: Int = TranscriptLineReader.chunkBytes)
         throws -> (lines: [[UInt8]], consumed: Int64) {
         var lines: [[UInt8]] = []
-        let consumed = try TranscriptLineReader.read(url, from: offset, chunkBytes: chunkBytes) {
+        let consumed = try TranscriptLineReader.read(url, from: offset, lines: which, chunkBytes: chunkBytes) {
             lines.append(Array($0))
         }
         return (lines, consumed)
     }
 
     /// Random lines: empty ones, `\r\n` endings, short and long lines, a few
-    /// longer than the buffer, and sometimes no final newline.
+    /// longer than the buffer, some holding a `TurnLineFilter` pattern, and
+    /// sometimes no final newline.
     static func randomFile(_ rng: inout SplitMix64, chunk: Int) -> [UInt8] {
         let alphabet = Array(#"{}":,ab\ 0123"#.utf8) + [0x0D, 0x00, 0xC3, 0xA9]
+        let patterns = [#""assistant""#, #"\u0061"#].map { Array($0.utf8) }
         var bytes: [UInt8] = []
         for _ in 0..<Int.random(in: 0...40, using: &rng) {
+            if Int.random(in: 0..<4, using: &rng) == 0 { bytes += patterns.randomElement(using: &rng)! }
             let length: Int
             switch Int.random(in: 0..<10, using: &rng) {
             case 0: length = 0
@@ -107,6 +111,22 @@ struct TranscriptLineReaderTests {
             let new = try Self.read(url)
             #expect(new.lines == old)
             #expect(new.consumed == oldConsumed)
+        }
+    }
+
+    /// Only the lines holding a pattern are handed over, the rest are still
+    /// consumed: the cursor moves past the lines it skipped.
+    @Test(arguments: [1, 7, 64, 1000, TranscriptLineReader.chunkBytes])
+    func handsOverOnlyTurnCandidates(chunk: Int) throws {
+        var rng = SplitMix64(state: UInt64(chunk) &+ 99)
+        for _ in 0..<(chunk == TranscriptLineReader.chunkBytes ? 5 : 40) {
+            let bytes = Self.randomFile(&rng, chunk: min(chunk, 4096))
+            let url = try temporaryFile(bytes)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let want = Self.expected(bytes, from: 0)
+            let got = try Self.read(url, lines: .turnCandidates, chunkBytes: chunk)
+            #expect(got.lines == want.lines.filter { $0.withUnsafeBytes(TurnLineFilter.mayHoldTurn) })
+            #expect(got.consumed == want.consumed)
         }
     }
 

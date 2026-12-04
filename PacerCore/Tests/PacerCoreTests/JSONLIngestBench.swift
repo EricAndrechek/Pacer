@@ -232,12 +232,53 @@ struct JSONLIngestBench {
             }
             return entries
         }
+        try Self.stage("new: filter", bytes: bytes) {
+            var lines = 0
+            for file in files {
+                _ = try TranscriptLineReader.read(file.url, from: 0, lines: .turnCandidates) { _ in lines += 1 }
+            }
+            return lines
+        }
+        try Self.stage("new: filter + decode", bytes: bytes) {
+            var entries = 0
+            for file in files {
+                _ = try TranscriptLineReader.read(file.url, from: 0, lines: .turnCandidates) { line in
+                    entries += JSONLLineParser.parseAll(line: Data(bytes: line.baseAddress!, count: line.count)).count
+                }
+            }
+            return entries
+        }
         try await Self.stageAsync("scanner: scan", bytes: bytes) {
             try await JSONLScanner().scan(roots: [root]) { (_: ParsedUsageEntry) in }.progress.entriesAccepted
         }
     }
 
     // MARK: - Differential
+
+    /// Every line of every file, through the old split: a line the filter
+    /// skips must be one the decoder makes nothing of. This is the proof that
+    /// skipping lost nothing, line by line, beside the scan-level check below.
+    @Test func everySkippedLineMakesNoEntry() throws {
+        let files = Self.transcripts(Self.root)
+        var lines = 0, kept = 0, keptBytes = 0, allBytes = 0, entryLines = 0, lost = 0
+        for file in files {
+            _ = try Self.legacyLines(of: file.url) { line in
+                lines += 1
+                allBytes += line.count
+                let entries = JSONLLineParser.parseAll(line: line)
+                if !entries.isEmpty { entryLines += 1 }
+                if line.withUnsafeBytes(TurnLineFilter.mayHoldTurn) {
+                    kept += 1
+                    keptBytes += line.count
+                } else if !entries.isEmpty {
+                    lost += 1
+                }
+            }
+        }
+        print("[diff] filter: kept \(kept) of \(lines) lines, \(keptBytes / 1_000_000) of \(allBytes / 1_000_000) MB; "
+              + "lines with entries \(entryLines), of them skipped \(lost)")
+        #expect(lost == 0)
+    }
 
     /// The scanner against the reference: the same entries, every field (the
     /// tokens, the attribution and every archive observation, #543:

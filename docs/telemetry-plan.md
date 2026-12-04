@@ -152,6 +152,11 @@ Each launch checks the raw archive for turns the store lacks and puts them back 
 - `data.archive_restore.restored`: turns inserted from the archive, summed. Near zero on a Mac whose store was never lost; a whole history on one whose was.
 - `data.archive_restore.refused.<newer_schema|unknown_columns|in_use|unreadable>`: the archive was not read (a newer build's, open for writing in this process, or unreadable), or failed part-way (`unreadable`). The transcripts then feed the store alone.
 
+## Transcript reads
+Non-usage counters, so Sentry metrics, drained by the daily check-in.
+- `data.malformed_line`: a complete transcript line that does not decode. Since 2026-12-04 the scanner decodes only the lines that could be a turn (those holding `"assistant"`, a `\u006`/`\u007` escape or a NUL byte, `TurnLineFilter`), so it counts broken lines of that kind; a broken request log or tool result is no longer decoded, so no longer counted. A token field whose shape changed is on a turn line and still counts.
+- `data.cursor_reset`: a transcript shorter than its cursor, read again from the start.
+
 ## Rollup integrity (#405)
 The daily integrity check reads every sample in the background and compares the rollups with them (#388). It now compares each closed day's daily, hourly and project row, and each session whose turns all fall on closed days, with its samples' totals as well as its presence, and rebuilds a row whose tokens, sample count or cost (to within float summation) disagree, or a closed row with no samples left.
 - `data.stale_rollups_rebuilt`: rows found stale and marked for a rebuild, summed over the four tables; counted once per check. A cost-mode change rebuilds every rollup at the next launch instead, deliberately, and is not counted here. Near zero on a healthy Mac: a quit between a cycle's batch save of turns and the save of their rollups (only cycles that insert 1,000 turns or more) is one way to raise it.
@@ -907,7 +912,7 @@ if they rarely do, download them only when cheaper models leave room to improve.
 
 **More signals for maintaining the app** (added to the catalog):
 
-10. **Data health** (the bug classes that have bitten before): malformed lines skipped, models
+10. **Data health** (the bug classes that have bitten before): malformed lines skipped (see "Transcript reads"), models
     with no price (the silent-$0 class), streamed-message supersedes, cursor resets, archive
     integrity results, rollup gaps rebuilt, dedup repairs. Counts per day, alert on spikes.
 11. **Format drift from Anthropic**: Claude Code versions seen in transcripts, unknown usage

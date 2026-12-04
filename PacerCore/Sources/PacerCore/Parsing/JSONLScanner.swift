@@ -187,7 +187,12 @@ public actor JSONLScanner {
                 // only: one extra JSON parse per file per pass, not per line.
                 var checkedUsageFields = false
                 let fileKind = c.root?.fileKind(forFile: c.path)
-                let bytesConsumed = try TranscriptLineReader.read(c.url, from: startOffset) { line in
+                // Only lines that can be a turn are decoded (`TurnLineFilter`):
+                // 85% of a real tree's bytes are request logs, tool results and
+                // attachments, which the decoder parsed in full to throw away.
+                let bytesConsumed = try TranscriptLineReader.read(
+                    c.url, from: startOffset, lines: .turnCandidates
+                ) { line in
                     let lineData = Data(bytes: line.baseAddress!, count: line.count)
                     // Usually one entry; one per model call when the response
                     // fell back to another model (#218).
