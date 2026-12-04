@@ -362,7 +362,7 @@ What it does so you do not have to remember it, all in `LiveRenderMode`,
   second process's dashboard at the autosaved frame, right over the owner's,
   until `suppressWindowsWhileDiagnosticRuns` closed it a moment later: a flash
   on every run.
-- **Opens that reach it are handed on** (`LaunchHandoff`). Launch
+- **Opens that reach it are handed on** (`LaunchHandoff`, #570). Launch
   Services routes an open of the bundle to a running process of it, and the
   render is one: on 2026-12-04 the owner quit Pacer during a four-minute
   render, opened it from Raycast and the Dock, and both opens went to the
@@ -952,7 +952,7 @@ or not "Open at Login" is on, with no prompt.
 - The real-session check is `bin/dev-crash-relaunch-check.sh`. It quits and
   kills the owner's Pacer, so it runs only with his go-ahead; bare, it prints
   its plan.
-- **A relaunch is not stopped by a diagnostic run.** The single-instance gate
+- **A relaunch is not stopped by a diagnostic run** (#570). The single-instance gate
   is the instance lock (`InstanceLock`), which the kernel releases when Pacer
   ends however it ends, and which diagnostic runs never take. It used to exit
   on finding any process of the bundle, so a crash during a `make render-live`
