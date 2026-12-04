@@ -71,7 +71,7 @@ fetch-weights:  ## Fetch the forecast networks Pacer bundles (Timestral 5M + 28M
 prune:  ## Remove worktrees + branches already merged into main (squash merges included), older than a day. A built worktree is ~1–2 GB.
 	@wt step prune --foreground
 
-verify: vendor  ## Verification build of every target (no signing, no install). Compile results are shared by all worktrees (bin/build-env.sh xcode-cache).
+verify: vendor  ## Verification build of every target (no signing, no install). PACER_BUILD_CACHE=1 shares compiled results across worktrees: for a worktree built once, not one you edit in (bin/build-env.sh).
 	@# A fresh worktree clones another's resolved packages instead of
 	@# downloading 3.7 GB again (bin/dev-seed-packages.sh).
 	@bin/dev-seed-packages.sh

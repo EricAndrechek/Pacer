@@ -10,9 +10,10 @@
 #                                 1-minute load average exceeds the core count
 #   bin/build-env.sh xcode-jobs   "-jobs N", the same for xcodebuild
 #   bin/build-env.sh xcode-cache <worktree>
-#                                 build settings for a CLI verify build: Xcode's
+#                                 build settings for a CLI verify build: no index
+#                                 store and, with PACER_BUILD_CACHE=1, Xcode's
 #                                 compilation cache in one store every worktree
-#                                 shares, and no index store
+#                                 shares
 #   bin/build-env.sh cas-dir      where that store lives
 #
 # Why utility and not background (`taskpolicy -b`, #533's first cut): on Apple
@@ -29,8 +30,7 @@
 # builds. PACER_FOREGROUND=1 turns the priority and the job cap off. Under CI
 # (CI is set) nothing is printed at all: a runner has no owner to yield to, and
 # CI's builds stay exactly as they were. `make install` uses none of this: it is
-# the owner's own, wanted-now build. PACER_BUILD_CACHE=0 turns the compilation
-# cache off.
+# the owner's own, wanted-now build.
 set -uo pipefail
 
 ci() { [ -n "${CI:-}" ]; }
@@ -51,24 +51,30 @@ cas_dir() {
   echo "${PACER_BUILD_CACHE_DIR:-$HOME/Library/Caches/Pacer-dev-builds}/CompilationCache.noindex"
 }
 
-# Xcode's compilation cache: each compile's result is kept in a
-# content-addressed store under a key made from every input's contents, and a
-# compile whose key is already there is replayed instead of run. A changed
-# input is a different key, so a hit is never a stale result. The worktree's
-# own path is mapped to a placeholder (/^worktree; the SDK and toolchain to
-# theirs), so the keys hold no worktree path and a fresh worktree replays what
-# any other compiled: on an 8-core Mac, 64 of 64 compiles replayed and the
-# build took 8.8 s instead of 25 s. Diagnostics still name the real files.
+# No index store: a CLI verify build has no IDE to read it, and writing it cost
+# about a tenth of the compile time and a few hundred megabytes of small files
+# per worktree.
 #
-# Xcode 27 or later only, for the shared part. Swift 6.3 (Xcode 26) crashes
-# compiling PacerCore with the worktree mapped (bad_optional_access in the type
-# checker), so there the cache maps only the SDK and toolchain: a rebuild in
-# the same worktree replays (a clean rebuild took 10.6 s instead of 30 s),
-# another worktree does not. Before Xcode 26 there is no cache.
+# PACER_BUILD_CACHE=1 adds Xcode's compilation cache: each compile's result is
+# kept in a content-addressed store under a key made from every input's
+# contents, and a compile whose key is already there is replayed instead of
+# run, so a hit is never stale. The worktree's own path is mapped to a
+# placeholder (/^worktree; the SDK and toolchain to theirs), so the keys hold
+# no worktree path and a fresh worktree replays what any other compiled: on an
+# 8-core Mac its first `make verify` took 10.8 s instead of 35.6 s, 64 of 64
+# compiles replayed. Diagnostics still name the real files.
 #
-# No index store either way: a CLI verify build has no IDE to read it, and
-# writing it cost about a tenth of the compile time and a few hundred
-# megabytes of small files per worktree.
+# Off by default, because it makes every edit dearer. With the cache on, the
+# Swift driver gives up incremental builds: a change in one file recompiles
+# its whole module, since every compile's key covers all the module's sources.
+# A one-line PacerCore change then took 15.7 s instead of 7.9 s, an App change
+# 10.0 s instead of 5.1 s. So it pays in a worktree built once and not edited
+# (a PR review, a batch's integration build), not in one an agent iterates in.
+#
+# The shared part needs Xcode 27: Swift 6.3 (Xcode 26) crashes compiling
+# PacerCore with the worktree mapped (bad_optional_access in the type
+# checker), so there the cache maps only the SDK and toolchain and reuses
+# results within a worktree. Before Xcode 26 there is no cache.
 xcode_major() {
   xcodebuild -version 2>/dev/null | awk 'NR == 1 { split($2, v, "."); print v[1] + 0 }'
 }
@@ -76,7 +82,7 @@ xcode_major() {
 xcode_cache() { # <worktree>
   local root="${1:-}" major dir
   echo "COMPILER_INDEX_STORE_ENABLE=NO"
-  [ "${PACER_BUILD_CACHE:-1}" = 0 ] && return
+  [ "${PACER_BUILD_CACHE:-0}" = 1 ] || return
   major="$(xcode_major)"
   [ "${major:-0}" -ge 26 ] || return
   dir="$(cas_dir)"

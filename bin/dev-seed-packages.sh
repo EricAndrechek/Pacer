@@ -6,8 +6,9 @@
 #
 # A fresh worktree's first xcodebuild resolves Sentry and Sparkle into
 # Build/SourcePackages: 3.7 GB, 3.4 GB of it Sentry's prebuilt frameworks for
-# every Apple platform, downloaded again for every worktree (50 s on a quiet
-# office line, longer on a busy one). An APFS clone (`cp -c`) of a worktree
+# every Apple platform, unzipped again for every worktree from SwiftPM's
+# download cache, or downloaded first whenever a newer Sentry is out (the
+# first resolve on a machine took 50 s). An APFS clone (`cp -c`) of a worktree
 # that already has them is instant and shares that worktree's disk blocks, so
 # the copy costs no space until one side changes.
 #
