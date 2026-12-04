@@ -145,7 +145,10 @@ public struct RestoredTurn: Sendable, Equatable {
 /// then (`ClaudeCodeMetaKey.archiveRestoreChecked`), so a date the count
 /// flags for good (a turn the store files under another date than the
 /// archive, after a rebuild in another time zone) is diffed once, not every
-/// launch. A store reset loses the record with everything else.
+/// launch. A turn found already stored still has its buckets rebuilt, since
+/// the count that flagged its date is the rollup's, and the record is written
+/// only by the cycle that rebuilt them, with them. A store reset loses the
+/// record with everything else.
 @ScanActor
 enum ArchiveRestore {
 
@@ -214,8 +217,10 @@ enum ArchiveRestore {
     /// An in-memory store (tests) is read through the context instead.
     ///
     /// A rollup behind its samples (a quit between a batch save and the
-    /// rollup save) reads low: a date flagged for nothing, which the restore
-    /// then finds whole by key. It never reads high, so it can't hide a gap.
+    /// rollup save, a restore's included) reads low: a date flagged that the
+    /// restore then finds whole by key. Each turn it finds stored marks its
+    /// buckets for the cycle's rebuild, so that rollup is put right where it
+    /// was found. It never reads high, so it can't hide a gap.
     static func storeDayCounts(container: ModelContainer, context: ModelContext) throws -> [String: Int] {
         if let url = RawSampleReader.storeURL(of: container), let counts = rawDayCounts(storeURL: url) {
             return counts

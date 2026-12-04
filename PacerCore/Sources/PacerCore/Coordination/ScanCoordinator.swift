@@ -601,6 +601,12 @@ public final class ScanCoordinator {
     /// Tests hold the cycle open here, or throw. `nil` in the app.
     var beforeRecomputeHook: (@ScanActor () async throws -> Void)?
 
+    /// Test seam: runs once the cycle has read its transcripts, before the
+    /// archive restore (#526). Tests throw here. `nil` in the app.
+    var afterTranscriptReadHook: (@ScanActor () async throws -> Void)?
+
+    var persisterForTesting: SamplePersister? { persister }
+
     /// Test seam: runs at the start of the startup stale-cursor prune. The
     /// OAuth poller must already be reading by then (#463). `nil` in the app.
     var beforeStartupPruneHook: (@ScanActor () async throws -> Void)?
@@ -2377,6 +2383,14 @@ public final class ScanCoordinator {
         // a turn both hold keeps the transcript's copy unless the archive's
         // has more output (rule 7).
         var restorePlan: ArchiveRestore.Plan?
+        // The check can hand the persister the archive's recorded accounts
+        // (up to ~1.3M keys on a real archive). The restore lets go of them
+        // when it ends; this covers a cycle that throws before it runs (a
+        // transcript read that fails), which otherwise left them on the
+        // long-lived persister, attributing every later re-read by them.
+        defer { if restorePlan != nil { activePersister.endRestore() } }
+        // Written only once this cycle has rebuilt the restored days' rollups.
+        var archiveRestoreRecord: [String: Int]?
         if !archiveRestoreCheckDone, let source = configuration.archiveRestore {
             restorePlan = checkArchiveRestore(source: source, persister: activePersister,
                                               rereadsHistory: isFullScan)
@@ -2481,9 +2495,11 @@ public final class ScanCoordinator {
         // total wall-clock budget of the JSONL pipeline this cycle.
         phase.consumeChangedPathsMs = consumeMs
         phase.scanMs = tickMs()
+        if let afterTranscriptReadHook { try await afterTranscriptReadHook() }
         if let plan = restorePlan, let source = configuration.archiveRestore {
             rebuildStep(.restoringFromArchive)
-            try restoreFromArchive(plan, source: source, persister: activePersister, aliases: aliases)
+            archiveRestoreRecord = try restoreFromArchive(
+                plan, source: source, persister: activePersister, aliases: aliases)
             phase.archiveRestoreMs += tickMs()
         }
         try activePersister.flush()
@@ -2688,6 +2704,17 @@ public final class ScanCoordinator {
         phase.sessionRecomputeMs = tickMs()
         // The last reader. On a rebuild it holds every sample (#337).
         sampleSnapshots.release()
+        // The days the restore went through are recorded as checked only now
+        // that this cycle has rebuilt their rollups, and the save below
+        // commits the record with them. Written during the restore, it went
+        // out with the first save after it (a bulk rollup commits this
+        // context before it starts), so a quit before the rollups landed
+        // recorded days whose rollups never came, and no launch read them
+        // again.
+        if let archiveRestoreRecord {
+            try writeMeta(ClaudeCodeMetaKey.archiveRestoreChecked,
+                          value: ArchiveRestore.encodeChecked(archiveRestoreRecord))
+        }
 
         var probeResult: StatsCacheProbe.ProbeResult?
         let probeNow = Date()
@@ -3118,8 +3145,13 @@ public final class ScanCoordinator {
     /// inserted saved in batches; the next launch's check finds the rest. An
     /// archive that fails part-way keeps what it gave: every row read was
     /// whole, and the next launch checks again.
+    ///
+    /// Returns the record of days checked when the pass went through every
+    /// day, for the cycle to write once their rollups are rebuilt; nil when
+    /// the archive failed part-way.
     private func restoreFromArchive(_ plan: ArchiveRestore.Plan, source: ArchiveRestoreSource,
-                                    persister: SamplePersister, aliases: [String: String]) throws {
+                                    persister: SamplePersister,
+                                    aliases: [String: String]) throws -> [String: Int]? {
         defer {
             persister.endRestore()
             // Account totals are counted incrementally by row id: inserts are
@@ -3138,12 +3170,13 @@ public final class ScanCoordinator {
             TelemetryCounters.add("data.archive_restore.run")
             TelemetryCounters.add("data.archive_restore.restored", outcome.inserted)
             // Every day the pass went through now holds each of its archived
-            // turns by key. One still flagged by the count is flagged for
-            // something a key diff doesn't change; it isn't read again while
-            // the archive's count for it stands.
+            // turns by key, and has each one's buckets marked for this
+            // cycle's rebuild. One still flagged by the count once they are
+            // built is flagged for something a key diff doesn't change; it
+            // isn't read again while the archive's count for it stands.
             var record = plan.stillChecked
             for (date, count) in plan.archiveCounts { record[date] = count }
-            try writeMeta(ClaudeCodeMetaKey.archiveRestoreChecked, value: ArchiveRestore.encodeChecked(record))
+            return record
         } catch let failure as ArchiveRestore.StoreWriteFailed {
             throw failure.underlying
         } catch is ScanStopped {
@@ -3151,6 +3184,7 @@ public final class ScanCoordinator {
             throw ScanStopped()
         } catch {
             logArchiveRestoreRefusal(error, partWay: true)
+            return nil
         }
     }
 
