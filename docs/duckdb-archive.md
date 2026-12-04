@@ -776,16 +776,22 @@ all.
 ### How ingestion stays incremental
 
 `JSONLFileCursor` keeps, per file, the offset just past the last whole line
-read and the mtime seen then. `JSONLScanner` compares both with a `stat`:
+read, the mtime seen then, and a hash of the 64 bytes before the offset
+(`tailHash`). `JSONLScanner` compares the first two with a `stat`:
 
 - **Unchanged** (offset equals size, same mtime): skipped. Not opened.
-- **Grown**: opened, seeked to the offset, read to the last newline. Only the
+- **Grown**: opened, the 64 bytes before the offset checked against the
+  cursor's hash, then read from the offset to the last newline. Only the
   new bytes, and of their lines only those that can hold a turn are decoded
   (`TurnLineFilter`: a line holding `"assistant"`, a `\u006`/`\u007` escape
   or a NUL byte; about 15% of a real tree's bytes). The rest are skipped by a
   vector pass over the bytes, never parsed.
-- **Touched** (same size, new mtime): opened, seeked to the end, nothing
-  read; the cursor takes the new mtime.
+- **Touched** (same size, new mtime): opened, the bytes before the offset
+  checked, nothing read; the cursor takes the new mtime.
+- **Replaced** (the bytes before the offset are not the ones hashed): read
+  again from byte 0, counted as `data.cursor_replaced`, logged. A cursor
+  saved before the hash existed, or seeded by a full scan, has none: it
+  resumes unchecked, as before, and the read gives it one.
 - **Shrunk** (size below the offset): read again from byte 0, counted as
   `data.cursor_reset`. Dedup (rules 1 and 7) makes that a no-op for every turn
   already stored.
@@ -808,9 +814,11 @@ transcript's inode never changes. A tool that rewrites files by atomic rename
 (some sync and backup tools) changes it on every write, and keying on it
 would turn each of those into a whole-file re-read: 727 MB every time that
 one file changed. A shorter replacement is re-read anyway, and a longer one
-with the same head resumes correctly. Only a longer file with different
-content would be read from the old offset, and nothing Claude Code does
-writes one.
+with the same head resumes correctly. A longer file with different content
+used to be read from the old offset, mid-line, with every turn before it
+missed; nothing Claude Code does writes one, but a restore or a sync tool
+can. The hash of the 64 bytes before the offset catches it for the cost of
+one 64-byte read per opened file: it is read again from byte 0.
 
 ### Measured on the 33.8 GB tree (read-only)
 

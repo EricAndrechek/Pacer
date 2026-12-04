@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import Testing
 @testable import PacerCore
 
@@ -272,4 +273,93 @@ private final class Collector: @unchecked Sendable {
     #expect(second.progress.filesScanned == 1)
     #expect(second.progress.filesSkipped == 1)
     #expect(collector.dedupKeys() == ["b1:rb1"])
+}
+
+// MARK: - The bytes before the cursor (a file replaced under it)
+
+/// Claude Code only appends, so the bytes before a cursor never change. A
+/// file replaced by a longer one with other contents (a sync tool, a restore)
+/// used to be read from the old offset, mid-line, and its turns before that
+/// offset were never read. The cursor now keeps a hash of the 64 bytes before
+/// it, and a file that fails it is read again from the start.
+@Test func aReplacedFileIsReadAgainFromTheStart() async throws {
+    let (root, projects) = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = projects.appendingPathComponent("session-a.jsonl")
+    try writeJSONL(lines: [line(messageId: "m1", requestId: "r1"), line(messageId: "m2", requestId: "r2")], to: url)
+
+    let scanner = JSONLScanner()
+    let first = try await scanner.scan(roots: try resolved(root: root)) { _ in }
+    let cursor = try #require(first.updatedCursors[url.standardizedFileURL.path])
+    let written = try Data(contentsOf: url)
+    #expect(cursor.tailHash == TranscriptLineReader.hash(written.suffix(TranscriptLineReader.tailBytes)))
+
+    // Longer, and different before the old offset.
+    try await Task.sleep(nanoseconds: 50_000_000)
+    try writeJSONL(lines: [line(messageId: "n1", requestId: "q1"), line(messageId: "n2", requestId: "q2"),
+                           line(messageId: "n3", requestId: "q3")], to: url)
+    let before = TelemetryCounters.peek()["data.cursor_replaced", default: 0]
+    let collector = Collector()
+    let second = try await scanner.scan(roots: try resolved(root: root), cursors: first.updatedCursors) {
+        collector.add($0)
+    }
+    #expect(Set(collector.dedupKeys().compactMap { $0 }) == ["n1:q1", "n2:q2", "n3:q3"])
+    let size = Int64(try Data(contentsOf: url).count)
+    #expect(second.updatedCursors[url.standardizedFileURL.path]?.byteOffset == size)
+    #expect(TelemetryCounters.peek()["data.cursor_replaced", default: 0] >= before + 1)
+}
+
+/// A file only appended to passes the check and is read from its cursor,
+/// and a cursor with no hash (saved before the check, or by a bulk import)
+/// resumes unchecked, as it always did, and comes away with one.
+@Test func anAppendedFileAndAnUnhashedCursorResumeWhereTheyWere() async throws {
+    let (root, projects) = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = projects.appendingPathComponent("session-a.jsonl")
+    try writeJSONL(lines: [line(messageId: "m1", requestId: "r1")], to: url)
+    let scanner = JSONLScanner()
+    let first = try await scanner.scan(roots: try resolved(root: root)) { _ in }
+    let path = url.standardizedFileURL.path
+
+    try await Task.sleep(nanoseconds: 50_000_000)
+    try appendJSONL(lines: [line(messageId: "m2", requestId: "r2")], to: url)
+    for cursors in [first.updatedCursors, first.updatedCursors.mapValues {
+        JSONLScanner.CursorState(byteOffset: $0.byteOffset, lastSeenMtime: $0.lastSeenMtime)
+    }] {
+        let collector = Collector()
+        let second = try await scanner.scan(roots: try resolved(root: root), cursors: cursors) { collector.add($0) }
+        #expect(collector.dedupKeys() == ["m2:r2"])
+        let all = try Data(contentsOf: url)
+        #expect(second.updatedCursors[path]?.byteOffset == Int64(all.count))
+        #expect(second.updatedCursors[path]?.tailHash == TranscriptLineReader.hash(all.suffix(64)))
+    }
+}
+
+/// The hash is stored with the cursor and read back from the store: a
+/// coordinator that loads its cursors fresh, as at a launch, still catches a
+/// replaced file, and the store ends up with every turn of both files.
+@ScanActor
+@Test func theCheckSurvivesARelaunch() async throws {
+    let (root, projects) = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = projects.appendingPathComponent("session-a.jsonl")
+    try writeJSONL(lines: [line(messageId: "m1", requestId: "r1"), line(messageId: "m2", requestId: "r2")], to: url)
+    let container = try PacerStore.makeInMemoryContainer()
+    func launch() -> ScanCoordinator {
+        ScanCoordinator(
+            container: container,
+            configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false),
+            resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]))
+    }
+    _ = try await launch().runOnce()
+    let rows = try ModelContext(container).fetch(FetchDescriptor<JSONLFileCursor>())
+    #expect(rows.count == 1)
+    #expect(rows.first?.tailHash == TranscriptLineReader.hash(try Data(contentsOf: url).suffix(64)))
+
+    try await Task.sleep(nanoseconds: 50_000_000)
+    try writeJSONL(lines: [line(messageId: "n1", requestId: "q1"), line(messageId: "n2", requestId: "q2"),
+                           line(messageId: "n3", requestId: "q3")], to: url)
+    _ = try await launch().runOnce()
+    let keys = Set(try ModelContext(container).fetch(FetchDescriptor<TokenSample>()).compactMap(\.dedupKey))
+    #expect(keys == ["m1:r1", "m2:r2", "n1:q1", "n2:q2", "n3:q3"])
 }
