@@ -94,6 +94,7 @@ struct StorageInspectorTests {
         #expect(snap.pacerLogsBytes >= 2000)
         #expect(snap.claudeLogsBytes >= 5000)
         #expect(snap.claudeLogFileCount == 1)           // only the .jsonl
+        #expect(snap.claudeLargestFileBytes >= 5000)
         #expect(snap.pacerTotalBytes == snap.pacerDatabaseBytes + snap.pacerLogsBytes)
     }
 

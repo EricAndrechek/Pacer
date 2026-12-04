@@ -231,7 +231,7 @@ frame or forecast):
 | `export_used` | after a successful export | `flavor`: `daily_totals_csv`, `daily_by_model_csv`, `project_totals_csv`, `chart_image_copy`, `chart_image_save`, `chart_image_share` |
 | `report_problem_opened` | Send Feedback window opened (named for its old title, "Report a Problem", so the series carries on) | `from`: `help_menu`, `status_menu`, `settings`, `sidebar` |
 | `feedback_sent` | Send Feedback window: accepted by the site's endpoint, or handed to Open GitHub Issue | `kind`: `idea`, `problem`, `other`; `via`: `site`, `github`. Never the text, the email or the files |
-| `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports, hours send the key alone; tokens, hosts and paths are not watched |
+| `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports, hours and the extra Desktop folder list send the key alone; tokens, hosts and paths are not watched. Also `open_at_login` (`true`/`false`, sent by the Startup toggle itself: it is a login item, not a defaults key) |
 | `menubar_opened` | `menuWillOpen` | — |
 | `menubar_item_clicked` | status menu items | `item`: `open_pacer`, `settings`, `report_problem` (Send Feedback…), `install_update` (Update to … — Restart), `quit` |
 | `menubar_context_action` | defined, not fired: the status item has no right-click menu today | `item` |
@@ -912,6 +912,38 @@ if they rarely do, download them only when cheaper models leave room to improve.
 13. **Environment**: macOS, Mac model and architecture, RAM, free disk, store size and row
     counts, archive size, transcript file count, both config dirs present, `CLAUDE_CONFIG_DIR`
     set, time-zone offset (day-boundary bugs).
+    **Settings audit (2026-12-04).** Every `PacerPreferenceKeys` entry and Settings control was compared with
+    `AnalyticsSettings.watched`. Added: `open_at_login` (event from the Startup toggle), `desktop_extra_data_dirs`
+    (key only), and the sort field and direction of the project and day detail sheets (controls
+    `project_detail_*` and `day_detail_*`: identifier-shaped sort names, bool `descending`). `daily_checkin`
+    also gains `settings.alert_source`, `settings.time_range` (fixed sets, else `default`),
+    `settings.notify_daily_cost_on`, `_reset_on`, `_global_reset_on`, `_burn_rate_on`, `_daily_summary_on`
+    and `settings.crash_relaunch_on` (bools; the last is the app's own `crashRelaunch.disabled` default,
+    no UI). Left out on purpose: `apiToken`, `oauthTokenOverride` (secrets), `apiBindHost` (a host; even
+    "loopback or not" is derived from it), `alertMutes` (window keys), `desktopRememberedInstalls` (paths),
+    `installFirstSeen`, price and appcast check times and migration flags (bookkeeping, not choices), and
+    the legacy single-threshold and `menuBarStyle` keys (migration only).
+
+    **Storage bands (owner request, 2026-12-04):** `daily_checkin` carries eight `storage.*` fields,
+    each a fixed band word, never an exact number (`StorageTelemetry`; computed off the main actor from
+    the one stat-only walk `StorageInspector` makes for Settings → Storage; no file is opened):
+    - `storage.oldest_transcript_age_band`: age of the oldest transcript (its modification date, against
+      the app clock), taken from the same walk: `none` (no transcripts), `lt30d`, `30_90d`, `90_365d`,
+      `1_2y`, `gt2y`. There is no retention setting: Pacer never reads Claude Code's settings files (they
+      often hold API keys), and the oldest transcript's age is what matters for how far history reaches.
+    - `storage.transcript_count_band` (`*.jsonl` files): `lt100`, `100_1k`, `1k_5k`, `5k_20k`, `gt20k`.
+    - `storage.transcript_size_band` (their total): `lt1gb`, `1_5gb`, `5_20gb`, `20_50gb`, `gt50gb`.
+    - `storage.transcript_avg_size_band` (total over count; absent with no files): `lt100kb`,
+      `100kb_1mb`, `1_5mb`, `5_20mb`, `gt20mb`.
+    - `storage.transcript_max_size_band` (largest file; absent with no files): `lt1mb`, `1_10mb`,
+      `10_50mb`, `50_200mb`, `gt200mb`.
+    - `storage.database_size_band` (`pacer.sqlite` + WAL/SHM) and `storage.archive_size_band`
+      (`raw-archive.duckdb` + WAL; absent without one): `lt10mb`, `10_100mb`, `100mb_1gb`, `1_5gb`, `gt5gb`.
+    - `storage.logs_size_band` (Pacer's logs): `lt1mb`, `1_10mb`, `10_100mb`, `100mb_1gb`, `gt1gb`.
+
+    Sizes are allocated bytes. No paths, project or file names. They sit beside the older power-of-two
+    `env.store_mb_bucket`, `env.archive_mb_bucket` and `env.transcript_files_bucket`. Counts and sizes in
+    bands are none of the README's "prompts, projects, files, accounts or costs", so Privacy is unchanged.
 14. **Lifecycle**: launched at login or by hand, uptime, restarts per day, unclean exits, Sparkle
     check/install failures, time from a release to each Mac running it. `lifecycle.update_result` is one of `no_update`, `found`, `available` (found and left on the server until the install moment, after 0.9.5, #470: see "Install the newest release once"), `download_failed`, `will_install`, `ready_to_install` (downloaded, waiting for a quiet moment), `idle_install` (relaunched to install at one), `error_<domain>_<code>`. `lifecycle.update_result_hours` is how long that result has stood, in whole hours (a `found` or `ready_to_install` days old is an update stuck waiting; with `lifecycle.sparkle_last_check_hours` it separates "checked and found nothing new" from "has not looked"). `lifecycle.update_error` is why it failed, with `download_failed` and with an `error_<domain>_<code>` result whose error has an underlying one: `error_<domain tail>_<code>`, then `:` and the same for the underlying error (e.g. `error_nsurlerrordomain_-1009:error_kcfstreamerrordomain_-2`; `error_sparkle_2001:error_nsurlerrordomain_-1009` is an appcast fetch that found the Mac offline, which Sparkle reports with the same 2001 as a failed download). Through 0.9.2 the separator was `/`, which made the pair one 40+ character token that `TelemetryScrubber` redacts as a likely credential, so a pair arrived as `<redacted>`. Domain tail and code only, never a description; cleared by any later result without an error (#406). `lifecycle.update_delta` (`true`/`false`, only with an install result: `ready_to_install`, `will_install`, `idle_install`) is whether the installed update was a Sparkle delta; Sparkle falls back to the full DMG without reporting a failure, and the item it hands `willInstallUpdate` is the one actually installed, so a fallback reads `false`. Cleared by any later result without one.
 15. **Energy**: process CPU seconds per hour and while idle (the 0 % idle invariant, fleet-wide).
