@@ -788,7 +788,10 @@ read and the mtime seen then. `JSONLScanner` compares both with a `stat`:
 
 - **Unchanged** (offset equals size, same mtime): skipped. Not opened.
 - **Grown**: opened, seeked to the offset, read to the last newline. Only the
-  new bytes.
+  new bytes, and of their lines only those that can hold a turn are decoded
+  (`TurnLineFilter`: a line holding `"assistant"`, a `\u006`/`\u007` escape
+  or a NUL byte; about 15% of a real tree's bytes). The rest are skipped by a
+  vector pass over the bytes, never parsed.
 - **Touched** (same size, new mtime): opened, seeked to the end, nothing
   read; the cursor takes the new mtime.
 - **Shrunk** (size below the offset): read again from byte 0, counted as

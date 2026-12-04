@@ -24,11 +24,22 @@ enum TranscriptLineReader {
     /// Bytes asked of each read.
     static let chunkBytes = 1 << 20
 
+    /// Which lines `read` hands over.
+    enum Lines {
+        /// Every complete line.
+        case all
+        /// Only the lines that can hold a billable turn (`TurnLineFilter`).
+        /// The others are never looked at byte by byte, let alone decoded.
+        case turnCandidates
+    }
+
     /// Read `url` from `offset` to its end, calling `line` with each complete
-    /// line; the buffer it gets is valid only during the call. Returns the
-    /// bytes consumed from `offset`. `chunkBytes` is for tests.
+    /// line `lines` asks for; the buffer it gets is valid only during the
+    /// call. Returns the bytes consumed from `offset`, every complete line
+    /// counted whether handed over or not. `chunkBytes` is for tests.
     static func read(
-        _ url: URL, from offset: Int64, chunkBytes: Int = TranscriptLineReader.chunkBytes,
+        _ url: URL, from offset: Int64, lines: Lines = .all,
+        chunkBytes: Int = TranscriptLineReader.chunkBytes,
         line: (UnsafeRawBufferPointer) -> Void
     ) throws -> Int64 {
         let handle = try FileHandle(forReadingFrom: url)
@@ -73,7 +84,11 @@ enum TranscriptLineReader {
             // of a 13 GB transcript tree alive until the scan ended, and the
             // footprint climbed past 17 GB.
             autoreleasepool {
-                forEachLine(in: UnsafeRawBufferPointer(start: buffer, count: complete), line)
+                let region = UnsafeRawBufferPointer(start: buffer, count: complete)
+                switch lines {
+                case .all: forEachLine(in: region, line)
+                case .turnCandidates: forEachTurnCandidate(in: region, line)
+                }
             }
             consumed += Int64(complete)
             filled -= complete
@@ -103,6 +118,24 @@ enum TranscriptLineReader {
             let end = base.distance(to: UnsafeRawPointer(newline))
             if end > start { line(UnsafeRawBufferPointer(start: base + start, count: end - start)) }
             start = end + 1
+        }
+    }
+
+    /// Each line of `region` (which ends with a newline) that holds one of
+    /// `TurnLineFilter`'s patterns. The filter's pass finds the next pattern,
+    /// and only then are that line's ends looked for, so the lines between
+    /// cost the pass alone.
+    static func forEachTurnCandidate(in region: UnsafeRawBufferPointer, _ line: (UnsafeRawBufferPointer) -> Void) {
+        guard let base = region.baseAddress else { return }
+        var from = 0  // always the start of a line
+        while let hit = TurnLineFilter.firstMatch(in: region, from: from) {
+            let start = endOfLastLine(in: base, from: from, to: hit) ?? from
+            // A pattern holds no newline and the region ends with one, so the
+            // line's end is after the hit.
+            guard let newline = memchr(base + hit, 0x0A, region.count - hit) else { return }
+            let end = base.distance(to: UnsafeRawPointer(newline))
+            line(UnsafeRawBufferPointer(start: base + start, count: end - start))
+            from = end + 1
         }
     }
 }
