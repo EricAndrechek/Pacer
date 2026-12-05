@@ -141,12 +141,25 @@ struct ArchiveRestoreTests {
 
     /// Every stored field of every row, for "nothing changed".
     static func dump(_ container: ModelContainer) throws -> [String] {
-        try samples(container).map {
-            [$0.dedupKey ?? "-", "\($0.sampledAt.timeIntervalSince1970)", $0.date, "\($0.localHour)",
-             $0.model, "\($0.breakdown)", "\($0.sourceCostUSD ?? -1)", $0.sessionId ?? "-",
-             $0.projectPath ?? "-", $0.originalProjectPath ?? "-", $0.accountId ?? "-",
-             $0.speed ?? "-", $0.inferenceGeo ?? "-", "\($0.thinkingTokens ?? -1)"]
-                .joined(separator: "|")
+        // Appended field by field into a typed array: one 14-element literal
+        // of `??` and interpolations timed out Xcode 16's type checker (CI).
+        try samples(container).map { (s: TokenSample) -> String in
+            var fields: [String] = []
+            fields.append(s.dedupKey ?? "-")
+            fields.append(String(s.sampledAt.timeIntervalSince1970))
+            fields.append(s.date)
+            fields.append(String(s.localHour))
+            fields.append(s.model)
+            fields.append(String(describing: s.breakdown))
+            fields.append(String(s.sourceCostUSD ?? -1))
+            fields.append(s.sessionId ?? "-")
+            fields.append(s.projectPath ?? "-")
+            fields.append(s.originalProjectPath ?? "-")
+            fields.append(s.accountId ?? "-")
+            fields.append(s.speed ?? "-")
+            fields.append(s.inferenceGeo ?? "-")
+            fields.append(String(s.thinkingTokens ?? -1))
+            return fields.joined(separator: "|")
         }
     }
 
