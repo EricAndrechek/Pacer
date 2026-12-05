@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import Foundation
 import Testing
 @testable import PacerCore
@@ -69,7 +70,7 @@ struct TranscriptLineReaderTests {
     }
 
     func temporaryFile(_ bytes: [UInt8]) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestSandbox.root
             .appendingPathComponent("pacer-line-reader-\(UUID().uuidString).jsonl")
         try Data(bytes).write(to: url)
         return url
@@ -155,7 +156,7 @@ struct TranscriptLineReaderTests {
     }
 
     @Test func throwsForAMissingFile() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-missing-\(UUID().uuidString)")
+        let url = TestSandbox.root.appendingPathComponent("pacer-missing-\(UUID().uuidString)")
         #expect(throws: (any Error).self) { try Self.read(url) }
     }
 }

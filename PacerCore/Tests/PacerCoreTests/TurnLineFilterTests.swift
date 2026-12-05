@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import Foundation
 import Testing
 @testable import PacerCore
@@ -134,7 +135,7 @@ struct TurnLineFilterTests {
 
         // Through the scanner, beside one real turn: that turn, and nothing else.
         let fm = FileManager.default
-        let base = fm.temporaryDirectory.appendingPathComponent("pacer-filter-fixture-\(UUID().uuidString)")
+        let base = TestSandbox.root.appendingPathComponent("pacer-filter-fixture-\(UUID().uuidString)")
         let proj = base.appendingPathComponent("projects/-tmp-acme")
         try fm.createDirectory(at: proj, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: base) }

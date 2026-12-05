@@ -505,7 +505,7 @@ private func userLine(length: Int) -> String {
 /// byte-by-byte loop before it did.
 @Test func scannerReadsTurnsAcrossAndAtReadBoundaries() async throws {
     let fm = FileManager.default
-    let base = fm.temporaryDirectory.appendingPathComponent("pacer-boundary-fixture-\(UUID().uuidString)")
+    let base = TestSandbox.root.appendingPathComponent("pacer-boundary-fixture-\(UUID().uuidString)")
     let projects = base.appendingPathComponent("projects")
     let proj = projects.appendingPathComponent("-tmp-pacer-fixture-proj")
     try fm.createDirectory(at: proj, withIntermediateDirectories: true)

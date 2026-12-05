@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import Foundation
 import Testing
 @testable import PacerCore
@@ -19,7 +20,7 @@ struct ClaudePluginTests {
         let installer: ClaudeSkillInstaller
 
         init() throws {
-            root = URL(fileURLWithPath: NSTemporaryDirectory())
+            root = TestSandbox.root
                 .appendingPathComponent("plugin-\(UUID().uuidString)")
             let source = root.appendingPathComponent("bundle/Skills/pacer")
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)

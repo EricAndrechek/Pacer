@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import CryptoKit
 import Foundation
 import Testing
@@ -19,7 +20,7 @@ struct PacePluginCommandTests {
         var lastArguments: [String]? { lock.withLock { runs.last } }
 
         init() throws {
-            root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("plugin-cli-\(UUID().uuidString)")
+            root = TestSandbox.root.appendingPathComponent("plugin-cli-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let claude = root.appendingPathComponent(".local/bin/claude")
             try FileManager.default.createDirectory(at: claude.deletingLastPathComponent(), withIntermediateDirectories: true)

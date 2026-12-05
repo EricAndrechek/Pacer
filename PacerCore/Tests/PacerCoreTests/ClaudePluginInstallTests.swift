@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import Foundation
 import Testing
 @testable import PacerCore
@@ -144,7 +145,7 @@ struct ClaudePluginInstallTests {
     // MARK: - The real runner, on a script that is not claude
 
     @Test func theProcessRunnerReturnsStatusAndBothStreams() throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("runner-\(UUID().uuidString)")
+        let dir = TestSandbox.root.appendingPathComponent("runner-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("fake-claude")
@@ -161,7 +162,7 @@ struct ClaudePluginInstallTests {
     }
 
     @Test func aChildThatIgnoresTermAndHoldsThePipeIsKilledWithItsGroup() throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("runner-\(UUID().uuidString)")
+        let dir = TestSandbox.root.appendingPathComponent("runner-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("stubborn-claude")

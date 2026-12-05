@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import Darwin
 import Foundation
 import Testing
@@ -16,7 +17,7 @@ import Testing
 struct InstanceLockTests {
 
     private static func scratchLock() -> URL {
-        FileManager.default.temporaryDirectory
+        TestSandbox.root
             .appendingPathComponent("pacer-instance-lock-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent(InstanceLock.fileName)
     }
@@ -161,7 +162,7 @@ struct InstanceLockTests {
     @Test("a lock that cannot be opened launches ungated")
     func unavailable() {
         // A path under a regular file cannot be created.
-        let file = FileManager.default.temporaryDirectory
+        let file = TestSandbox.root
             .appendingPathComponent("pacer-instance-lock-file-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: file.path, contents: Data())
         defer { try? FileManager.default.removeItem(at: file) }
@@ -271,7 +272,7 @@ struct InstanceLockTests {
 
     @Test("a run that needs Pacer closed, with a lock that cannot be opened, runs ungated")
     func diagnosticUnavailable() {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestSandbox.root
             .appendingPathComponent("pacer-instance-lock-file-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: file.path, contents: Data())
         defer { try? FileManager.default.removeItem(at: file) }
