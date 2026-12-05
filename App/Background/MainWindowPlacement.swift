@@ -27,7 +27,7 @@ import PacerCore
 /// keeps the dashboard on a second monitor and reinstalls a dozen times an
 /// hour should not lose it every time.
 ///
-/// ## Three things that made the restore unreliable
+/// ## Four things that made the restore unreliable
 ///
 /// **The hold was anchored to process launch.** Re-asserting our frame for
 /// three seconds after launch only covers a window that SwiftUI restores
@@ -50,6 +50,15 @@ import PacerCore
 /// freed one's address, at which point we skip placing it because we think
 /// we already did. Identity is now held weakly, so a dead window cannot
 /// vouch for a live one.
+///
+/// **Placement was owed once per window object (#586).** SwiftUI does not
+/// always build a new window to show the dashboard again: it can order the
+/// same one back in. The window Pacer closed at launch, because the dashboard
+/// had been closed at quit, came back 0.6 s later at SwiftUI's default frame,
+/// on the wrong display, and stayed there, because that one window had been
+/// skipped on purpose and nothing else ever placed it. Placement is now owed
+/// once per *showing*, whatever showed it (`DashboardShowing`); within a
+/// showing the window is the user's.
 @MainActor
 enum MainWindowPlacement {
     private static let frameKey = "PacerMainWindowFrame"
@@ -66,19 +75,28 @@ enum MainWindowPlacement {
     /// window ends up answering for a live one.
     private static weak var dashboardWindow: NSWindow?
 
-    /// Whether `dashboardWindow` has been put where the user left it.
-    /// Reset whenever a different window becomes the dashboard.
-    private static var hasPlacedDashboard = false
+    /// Whether `dashboardWindow` has been put where the user left it during
+    /// its current showing, and where the user last put it. Placement is owed
+    /// once per *showing*, not once per window object (#586): see
+    /// `DashboardShowing`. Forgotten whenever a different window becomes the
+    /// dashboard.
+    private static var showing = DashboardShowing()
 
     /// The window closed at launch because the user had closed the dashboard
-    /// before quitting.
+    /// before quitting, while it stays closed.
     ///
-    /// The launch sweep runs afterwards and would otherwise adopt it — which
-    /// moves a window nobody can see, and worse, marks the dashboard as
-    /// already placed for the rest of the launch. Weak, so that when the user
-    /// does ask for the dashboard the new window is a different object and
-    /// gets placed normally.
+    /// The launch sweep runs afterwards and would otherwise place it, moving a
+    /// window nobody can see. It is not gone for good, though: SwiftUI can
+    /// show the *same* `NSWindow` again (on 2026-12-05, 0.6 s after the launch
+    /// close, with no new window built). So it is skipped only while it is not
+    /// visible; the moment it is, it is placed like any other showing and
+    /// stops being special. Weak, so a window SwiftUI does tear down cannot
+    /// vouch for a later one.
     private static weak var closedAtLaunch: NSWindow?
+
+    /// When the launch closed it, for the log line that says what showed it
+    /// again.
+    private static var closedAtLaunchAt: Date?
 
     /// False until the app reaches its normal launch path.
     ///
@@ -116,16 +134,19 @@ enum MainWindowPlacement {
             //
             // Closed here rather than anywhere later on purpose: this runs
             // once, at launch, before the window observers exist, so it
-            // cannot close a window the user has asked for. If a future
-            // macOS creates the window after this point we simply miss it
-            // and the dashboard shows — the harmless direction to fail.
+            // cannot close a window the user has asked for. If something
+            // shows the window again afterwards (SwiftUI did, 0.6 s later, on
+            // 2026-12-05: #586), the dashboard shows, the harmless direction
+            // to fail, and it is placed as that showing begins
+            // (`noteVisibility`, then `adopt`).
             Log.write("Placement", "dashboard was closed when we were quit — closing SwiftUI's")
             closedAtLaunch = window
+            closedAtLaunchAt = Date()
             window.close()
+            showing.observe(isVisible: false)
             return
         }
         adopt(window)
-        centerIfHomeDisplayIsGone(window)
     }
 
     /// Home is on a display that is not connected: put the window somewhere
@@ -143,13 +164,13 @@ enum MainWindowPlacement {
     /// consolation prize `rescueIfOffscreen` already uses when there is no home
     /// to go to. The stored frame is untouched (the gate disowns our own
     /// moves), so `noteDisplayConfigurationChanged` still takes the window home
-    /// the moment that display returns.
-    static func centerIfHomeDisplayIsGone(_ window: NSWindow) {
-        guard isEnabled, isDashboard(window) else { return }
-        // A usable home needs no consolation.
-        if let frame = storedFrame, isUsable(frame) { return }
-        gate.noteProgrammaticMove()
+    /// the moment that display returns. Every showing gets it, not only the
+    /// launch's (`DashboardShowing.Decision.centerHomeGone`).
+    private static func centerBecauseHomeDisplayIsGone(_ window: NSWindow) {
+        let before = window.frame
+        noteOwnMove()
         window.center()
+        guard window.frame != before else { return }
         Log.write("Placement", "home display is not connected — centered at \(fmt(window.frame))")
     }
 
@@ -171,12 +192,73 @@ enum MainWindowPlacement {
             window.alphaValue = 0
             window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 2)
         }
-        if dashboardWindow !== window {
-            dashboardWindow = window
-            hasPlacedDashboard = false
-            Log.write("Placement", "dashboard is \(describe(window))")
-        }
+        claim(window)
         adopt(window)
+    }
+
+    /// Make `window` the dashboard, forgetting everything about a previous
+    /// one: its showing, its placement and where its user put it.
+    private static func claim(_ window: NSWindow) {
+        guard dashboardWindow !== window else { return }
+        dashboardWindow = window
+        showing.forgetWindow()
+        Log.write("Placement", "dashboard is \(describe(window))")
+    }
+
+    // MARK: - Showings
+
+    /// An observer saw the dashboard, visible or not. Called before `adopt` by
+    /// every path that can see it come on screen: the occlusion observer (the
+    /// one that fires for a window shown in the background, as `open -g` and
+    /// `reopenInBackground` show it), the key observer, and the launch sweep.
+    ///
+    /// A change from not visible to visible begins a showing, which is owed a
+    /// placement (`DashboardShowing`). Logs what asked for it, so a dashboard
+    /// that appears when nobody asked can be traced: the trigger is what
+    /// Pacer's own paths recorded (`AnalyticsUsage.nextDashboardTrigger`;
+    /// `.dock` is any reopen event, `.launch` means none of them has run since
+    /// launch).
+    static func noteVisibility(of window: NSWindow, trigger: AnalyticsEvent.DashboardTrigger) {
+        guard isEnabled, isDashboard(window) else { return }
+        claim(window)
+        guard showing.observe(isVisible: window.isVisible) else { return }
+        let asked = describe(trigger)
+        guard window === closedAtLaunch else {
+            Log.write("Placement", "dashboard shown — \(asked)")
+            return
+        }
+        // The case #586 left open: whether a login-item launch also shows a
+        // dashboard that was closed at quit. Says which launch this was, and
+        // how long after the launch close it came back.
+        let after = closedAtLaunchAt.map {
+            " \(String(format: "%.1f", Date().timeIntervalSince($0))) s after the launch closed it"
+        } ?? ""
+        Task { @MainActor in
+            let origin = await DailyCheckIn.launchOrigin
+            Log.write("Placement", "the dashboard closed at launch is showing again\(after) — \(asked);"
+                      + " launch: \(origin == .login ? "the login item" : "an open by hand")")
+        }
+    }
+
+    /// The dashboard is closing or being ordered out: its showing ends, so the
+    /// next time it appears it is placed again. Called from `willClose`, where
+    /// `isVisible` still reads true, and from the hotkey's `orderOut`.
+    static func noteHidden(_ window: NSWindow) {
+        guard isEnabled, isDashboard(window) else { return }
+        showing.observe(isVisible: false)
+    }
+
+    private static func describe(_ trigger: AnalyticsEvent.DashboardTrigger) -> String {
+        switch trigger {
+        case .launch: "nothing in Pacer asked since launch (SwiftUI showed it on its own)"
+        case .dock: "a reopen event (Dock, Finder, Raycast, `open`, or Pacer's own reopen)"
+        case .menu: "the menu's Open Pacer"
+        case .hotkey: "the hotkey"
+        case .notification: "a notification"
+        case .settings: "Settings"
+        case .widget: "a widget"
+        case .other: "no request recorded (an unminimize, an unhide, or SwiftUI)"
+        }
     }
 
     /// Is this the dashboard?
@@ -256,27 +338,53 @@ enum MainWindowPlacement {
     }
 
     /// Take the dashboard off AppKit's autosave and put it where the user
-    /// left it.
+    /// left it, once per showing (`DashboardShowing`).
     ///
     /// Clearing `frameAutosaveName` is the load-bearing half: it stops
     /// AppKit writing a frame we did not choose, which is what corrupted
     /// every previous attempt.
     static func adopt(_ window: NSWindow) {
-        guard isEnabled, isDashboard(window), window !== closedAtLaunch else { return }
-        if dashboardWindow !== window {
-            dashboardWindow = window
-            hasPlacedDashboard = false
+        guard isEnabled, isDashboard(window) else { return }
+        if window === closedAtLaunch {
+            // Still closed: nobody can see it, so neither move it nor spend a
+            // placement on it. Shown again, it is an ordinary showing.
+            guard window.isVisible else { return }
+            closedAtLaunch = nil
         }
+        claim(window)
         if !window.frameAutosaveName.isEmpty {
             window.setFrameAutosaveName("")
         }
-        // Position it once. Re-applying on every becomes-key would fight the
-        // user the moment they moved the window, and moves a window while a
-        // menu may be open — see `holdPlacement`.
-        guard !hasPlacedDashboard else { return }
-        hasPlacedDashboard = true
+        // Position it once per showing. Re-applying on every becomes-key or
+        // occlusion change would fight the user the moment they moved the
+        // window, and moves a window while a menu may be open — see
+        // `holdPlacement`.
+        let decision = showing.place(
+            current: window.frame, remembered: storedFrame,
+            screens: NSScreen.screens.map(\.visibleFrame))
+        if decision == .alreadyPlaced { return }
+        // Whatever the decision, SwiftUI may still be placing a window that
+        // just appeared, and none of its moves are the user's.
         gate.noteWindowAppeared()
-        apply(to: window, reason: "adopt")
+        switch decision {
+        case .alreadyPlaced, .leave:
+            break
+        case .keepUsersFrame:
+            Log.write("Placement", "shown where the user left it: \(fmt(window.frame))")
+        case .adopt:
+            apply(to: window, reason: "adopt")
+        case .centerHomeGone:
+            // `apply` logs where home is and declines; then the consolation.
+            apply(to: window, reason: "adopt")
+            centerBecauseHomeDisplayIsGone(window)
+        }
+    }
+
+    /// We are about to move the window ourselves: the gate disowns the move,
+    /// and the window stops being where the user left it.
+    private static func noteOwnMove() {
+        gate.noteProgrammaticMove()
+        showing.noteOwnMove()
     }
 
     /// Apply the stored frame, if we have a usable one and the window isn't
@@ -294,7 +402,7 @@ enum MainWindowPlacement {
         }
         guard window.frame != frame else { return }
         let from = window.frame
-        gate.noteProgrammaticMove()
+        noteOwnMove()
         window.setFrame(frame, display: true)
         Log.write("Placement", "\(reason): \(fmt(from)) → \(fmt(frame))")
     }
@@ -309,9 +417,15 @@ enum MainWindowPlacement {
         guard isEnabled, isDashboard(window), window.isVisible else { return }
         let userDriven = isUserDrivenMove()
         guard gate.shouldRecordMove(userDriven: userDriven) else { return }
+        if userDriven {
+            // The user's frame for the rest of this session, and the end of
+            // any hold, wherever it lands: a frame not worth restoring at the
+            // next launch (below) is still where they want it now.
+            showing.noteUserMoved(to: window.frame)
+            gate.noteUserParked()
+        }
         guard isUsable(window.frame) else { return }
         if userDriven {
-            gate.noteUserParked()
             store(window.frame)
             return
         }
@@ -324,6 +438,7 @@ enum MainWindowPlacement {
                       // Judged again against the screens as they are now:
                       // the layout it was usable in may have been transient.
                       isUsable(frame) else { return }
+                if window === dashboardWindow { showing.noteUserMoved(to: frame) }
                 store(frame)
             }
         }
@@ -370,12 +485,17 @@ enum MainWindowPlacement {
     ///
     /// Re-asserting a frame is only needed to win a race against SwiftUI's
     /// restore. After that the window belongs to the user.
+    ///
+    /// And only when this showing adopted the stored frame: a showing that
+    /// kept the user's own frame, or centered for a missing display, has no
+    /// stored frame to hold it at (`DashboardShowing.holdsRememberedFrame`).
     static func holdPlacement(for window: NSWindow) {
-        guard isEnabled, isDashboard(window), gate.isPlacingNewWindow() else { return }
+        guard isEnabled, isDashboard(window), gate.isPlacingNewWindow(),
+              showing.holdsRememberedFrame else { return }
         for delay in [0.0, 0.15, 0.4, 1.0, 2.0] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 MainActor.assumeIsolated {
-                    guard gate.isPlacingNewWindow() else { return }
+                    guard gate.isPlacingNewWindow(), showing.holdsRememberedFrame else { return }
                     apply(to: window, reason: "hold")
                 }
             }
@@ -417,7 +537,7 @@ enum MainWindowPlacement {
             apply(to: window, reason: "offscreen rescue")
             return
         }
-        gate.noteProgrammaticMove()
+        noteOwnMove()
         window.center()
         Log.write("Placement", "offscreen rescue: centered at \(fmt(window.frame))")
     }
