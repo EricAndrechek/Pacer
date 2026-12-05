@@ -38,6 +38,11 @@ struct ArchiveImporter: BulkTranscriptImporter {
     /// keep it near two cores; the whole upgrade is minutes either way, and
     /// a menu-bar app that spins the fans is the worse trade (#326).
     static let threads = 2
+    /// Worker threads for the transcript metadata query (#275): one. At two
+    /// it took 2.5 s and peaked about 0.25 GB higher on 2.9 GB of real
+    /// transcripts; at one, about 2 s more. Full scans are rare, and memory
+    /// pressure is what stalled Pacer before (#337), so memory wins.
+    static let metadataThreads = 1
     /// What DuckDB's buffer manager may hold before it spills to
     /// `temp_directory` (its default is 80% of physical memory).
     ///
@@ -55,7 +60,7 @@ struct ArchiveImporter: BulkTranscriptImporter {
     /// separate concern — but an in-memory database cannot spill without a
     /// `temp_directory`, and one that cannot spill fails at the cap instead
     /// of slowing down. The caller removes `spill` afterwards.
-    static func openDatabase(spillingTo spill: URL) throws -> duckdb_database? {
+    static func openDatabase(spillingTo spill: URL, threads: Int = ArchiveImporter.threads) throws -> duckdb_database? {
         var config: duckdb_config?
         guard duckdb_create_config(&config) == DuckDBSuccess else { throw ImportError.openFailed }
         defer { duckdb_destroy_config(&config) }
@@ -492,10 +497,10 @@ struct ArchiveImporter: BulkTranscriptImporter {
             }
         }
         Log.write("ArchiveImporter", String(
-            format: "marks %.1f s · query %.1f s · rows %.1f s · metadata %.1f s (%d threads, %@ cap)",
+            format: "marks %.1f s · query %.1f s · rows %.1f s · metadata %.1f s (%d threads, metadata %d, %@ cap)",
             marked.timeIntervalSince(started), queried.timeIntervalSince(marked),
             rowsRead.timeIntervalSince(queried), Date().timeIntervalSince(rowsRead),
-            Self.threads, Self.memoryLimit))
+            Self.threads, Self.metadataThreads, Self.memoryLimit))
 
         // Once per full rebuild (an update that re-reads history), so rare.
         let importSeconds = Date().timeIntervalSince(started)
@@ -528,7 +533,7 @@ struct ArchiveImporter: BulkTranscriptImporter {
     /// query read them once) is the price: measured in the PR for #275.
     static func stageMetadata(spill: URL, roots: [ClaudePathResolver.ResolvedRoot],
                               into staging: URL) throws -> TranscriptMetadata {
-        var db = try openDatabase(spillingTo: spill)
+        var db = try openDatabase(spillingTo: spill, threads: metadataThreads)
         defer { duckdb_close(&db) }
         var con: duckdb_connection?
         guard duckdb_connect(db, &con) == DuckDBSuccess else { throw ImportError.openFailed }

@@ -658,8 +658,8 @@ table. A full scan's staged file is checked against everything.
 | --- | --- | --- |
 | line scanner, every file (bench `scanner: scan`) | 4.43 s, 89.0 G instructions | 5.68 s, 110.7 G (+24%) |
 | its filter pass alone | 0.54 s, 9.2 G | 0.56 s, 9.7 G (+5%) |
-| full scan through DuckDB: import (turn query, metadata query) | 2.3 s + 0 | 2.2 s + 2.5 s |
-| that cycle, and its peak resident | 11.2 s, 1.10 GB | 13.6 s, 1.49 GB |
+| full scan through DuckDB: import (turn query, metadata query) | 2.6 s + 0 | 2.8 s + 4.9 s |
+| that cycle, and its peak resident | 11.7 s, 1.14 GB | 17.1 s, 1.30 GB |
 | full scan through the line parser: parse phase, peak resident | 12.8 s, 0.47 GB | 16.4 s, 0.64 GB |
 | archive pass | 3.85 s | 4.03 s |
 | archive file | 7.6 MB | 21.0 MB |
@@ -671,8 +671,9 @@ uses, 87,227 results and 885 agents: 13.4 MB, about 74 bytes a row, most of it
 `tool_use_id` (in both halves, about 22 random characters each) and
 `turn_key`. Both ingest paths left the same 182,479 rows, and the gate found
 every cell equal (191,432,745 result characters on each side). The metadata
-query runs at the importer's two threads; at one it peaks about 0.25 GB lower
-and takes about 2 s longer.
+query runs on one thread (`ArchiveImporter.metadataThreads`): at the turn
+query's two it took 2.5 s but peaked at 1.49 GB. Full scans are rare, and
+memory pressure is what stalled Pacer before (#337), so memory wins.
 
 ## The bug the gate found (this one DID ship)
 
