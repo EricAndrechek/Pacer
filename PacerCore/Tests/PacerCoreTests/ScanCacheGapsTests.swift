@@ -214,7 +214,10 @@ import PacerTestSandbox
         #expect(!line.contains("sPol="), "\(line)")
 
         let delta = try sessionTotals(container)
-        #expect(delta.output == 200 + (1...100).reduce(Int64(0)) { $0 + Int64(200 + $1) })
+        var batchOutput: Int64 = 0
+        for i in 1...100 { batchOutput += Int64(200 + i) }
+        let expectedOutput: Int64 = 200 + batchOutput
+        #expect(delta.output == expectedOutput)
         #expect(delta.input == 101 * 100)
         #expect(delta == (try await rebuiltSessionTotals(container)))
     }

@@ -61,8 +61,10 @@ import Testing
         #expect(global.ccVersion == "2.1.0")
         #expect(global.cumulativeCostUSD > 0)        // priced, not a silent zero
         #expect(global.pricedByRecordIds.split(separator: "\n").count == 4)   // both Sonnet prices
-        #expect(global.cumulativeInputTokens == 1_510 + (0..<100).reduce(Int64(0)) { $0 + Int64(40 + $1) }
-                - Int64(40 + 37) + 77)
+        var batchInput: Int64 = 0
+        for i in 0..<100 { batchInput += Int64(40 + i) }
+        let expectedInput: Int64 = 1_510 + batchInput - Int64(40 + 37) + 77
+        #expect(global.cumulativeInputTokens == expectedInput)
         #expect(try await fx.rebuilt() == delta)
         #expect(delta.count == 3)                    // global + acct-1 + acct-2
     }
@@ -79,9 +81,13 @@ import Testing
             fx.turn(30, model: Self.opus, input: 100, output: 20, account: "acct-1", key: "stored-partial"),
         ])
 
-        var batch = (0..<100).map {
-            fx.turn(Double(60 + $0 * 10), model: Self.sonnet, input: 50, output: Int64(100 + $0),
-                    account: $0.isMultiple(of: 3) ? "acct-2" : "acct-1")
+        // A typed loop, not `(0..<100).map { … }`: inferring that closure's
+        // arguments all at once timed out the type checker on CI's runners.
+        var batch: [Fixture.Turn] = []
+        for i in 0..<100 {
+            let account: String = i.isMultiple(of: 3) ? "acct-2" : "acct-1"
+            batch.append(fx.turn(Double(60 + i * 10), model: Self.sonnet, input: 50,
+                                 output: Int64(100 + i), account: account))
         }
         batch.append(fx.turn(30, model: Self.opus, input: 100, output: 900, account: "acct-1",
                              key: "stored-partial"))
@@ -99,7 +105,9 @@ import Testing
         #expect(stats.fastPathApplied == 1)
 
         let global = try #require(try fx.context.fetch(FetchDescriptor<SessionInfo>()).first)
-        let expectedOutput = 200 + 900 + 700 + (0..<100).reduce(Int64(0)) { $0 + Int64(100 + $1) }
+        var batchOutput: Int64 = 0
+        for i in 0..<100 { batchOutput += Int64(100 + i) }
+        let expectedOutput: Int64 = 200 + 900 + 700 + batchOutput
         #expect(global.cumulativeOutputTokens == expectedOutput)
         let delta = try fx.rows()
         #expect(try await fx.rebuilt() == delta)
@@ -115,8 +123,10 @@ import Testing
             fx.turn(0, model: Self.opus, input: 100, output: 200, account: "acct-1", key: "moved"),
         ])
 
-        let batch = (0..<100).map {
-            fx.turn(Double(60 + $0 * 10), model: Self.opus, input: 10, output: 20, account: "acct-1")
+        var batch: [Fixture.Turn] = []
+        for i in 0..<100 {
+            batch.append(fx.turn(Double(60 + i * 10), model: Self.opus, input: 10, output: 20,
+                                 account: "acct-1"))
         }
         let stats = try await fx.cycle(batch) {
             let moved = try #require(try fx.context.fetch(FetchDescriptor<TokenSample>(
