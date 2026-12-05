@@ -25,10 +25,10 @@ struct ArchiveImporter: BulkTranscriptImporter {
         case queryFailed(String)
     }
 
-    /// Where the transcript metadata a full scan reads is staged for the raw
-    /// archive (#275), a parquet file per import that `ArchiveSync` ingests
-    /// and removes. Nil (the default: tests, diagnostic runs) reads no
-    /// metadata. See `stageMetadata`.
+    /// Where a full scan asks for the raw archive's transcript metadata pass
+    /// (#275): `requestMetadataPass` records the request there, and
+    /// `ArchiveSync` runs the pass after the scan (`stageMetadata`), never in
+    /// it. Nil (the default: tests, diagnostic runs) asks for nothing.
     var metadataStaging: URL? = nil
 
     /// Worker threads the import may use. DuckDB's default is one per core,
@@ -38,10 +38,12 @@ struct ArchiveImporter: BulkTranscriptImporter {
     /// keep it near two cores; the whole upgrade is minutes either way, and
     /// a menu-bar app that spins the fans is the worse trade (#326).
     static let threads = 2
-    /// Worker threads for the transcript metadata query (#275): one. At two
-    /// it took 2.5 s and peaked about 0.25 GB higher on 2.9 GB of real
-    /// transcripts; at one, about 2 s more. Full scans are rare, and memory
-    /// pressure is what stalled Pacer before (#337), so memory wins.
+    /// Worker threads for the transcript metadata pass (#275). It runs after
+    /// the full scan's cycle has committed, beside nothing a user waits on,
+    /// so its threads are chosen for memory: its own peak at or below the
+    /// usage import's. On 2.9 GB of real transcripts the cycle peaked at
+    /// 0.99 GB; the pass at one thread 0.81 GB in 6.0 s, at two 1.09 GB in
+    /// 3.2 s.
     static let metadataThreads = 1
     /// What DuckDB's buffer manager may hold before it spills to
     /// `temp_directory` (its default is 80% of physical memory).
@@ -326,6 +328,15 @@ struct ArchiveImporter: BulkTranscriptImporter {
         // missed, and re-reads cost nothing (the persister rejects them by key).
         let marks = Self.fileMarks(roots: roots.map(\.projectsDirectory))
         let marked = Date()
+        // The transcript metadata (#275) is read after this scan, not in it:
+        // a full scan is a new user's first launch, and the metadata query
+        // took as long again as the turn query (11.7 s -> 17.1 s for the
+        // cycle on 2.9 GB of transcripts). Asked for before the read, so a
+        // failed import, which the line parser then redoes, still asks.
+        if let staging = metadataStaging {
+            do { try Self.requestMetadataPass(directories: roots.map(\.projectsDirectory.path), in: staging) }
+            catch { Log.write("ArchiveImporter", "metadata pass not requested: \(error)") }
+        }
 
         var result = duckdb_result()
         let sql = Self.extractionSQL(projectsDirectories: roots.map(\.projectsDirectory.path))
@@ -334,9 +345,7 @@ struct ArchiveImporter: BulkTranscriptImporter {
             duckdb_destroy_result(&result)
             throw ImportError.queryFailed(message)
         }
-        // Freed before the metadata pass below, which needs the memory.
-        var resultHeld = true
-        defer { if resultHeld { duckdb_destroy_result(&result) } }
+        defer { duckdb_destroy_result(&result) }
         let queried = Date()
 
         // One copy per key, by the line scanner's own rule. The query has
@@ -476,38 +485,16 @@ struct ArchiveImporter: BulkTranscriptImporter {
         // ascending arrival.
         var entries = kept.takeEntries()
         entries.sort { $0.timestamp < $1.timestamp }
-        duckdb_destroy_result(&result)
-        resultHeld = false
         let rowsRead = Date()
-
-        // The transcript metadata (#275), in a database of its own: this
-        // one is closed first, so the turn query's working set is given back
-        // rather than added to (measured: 1.54 GB peak resident on 2.9 GB of
-        // transcripts with both in one database, against 1.10 GB without the
-        // metadata). Its own failure costs the metadata, never the import:
-        // the turns are what the cycle is for.
-        duckdb_disconnect(&con)
-        duckdb_close(&db)
-        var metadata = TranscriptMetadata()
-        if let staging = metadataStaging {
-            do {
-                metadata = try Self.stageMetadata(spill: spill, roots: roots, into: staging)
-            } catch {
-                Log.write("ArchiveImporter", "transcript metadata not staged: \(error)")
-            }
-        }
         Log.write("ArchiveImporter", String(
-            format: "marks %.1f s · query %.1f s · rows %.1f s · metadata %.1f s (%d threads, metadata %d, %@ cap)",
+            format: "marks %.1f s · query %.1f s · rows %.1f s (%d threads, %@ cap)",
             marked.timeIntervalSince(started), queried.timeIntervalSince(marked),
-            rowsRead.timeIntervalSince(queried), Date().timeIntervalSince(rowsRead),
-            Self.threads, Self.metadataThreads, Self.memoryLimit))
+            rowsRead.timeIntervalSince(queried), Self.threads, Self.memoryLimit))
 
         // Once per full rebuild (an update that re-reads history), so rare.
         let importSeconds = Date().timeIntervalSince(started)
         Telemetry.span(Telemetry.Span.sequential(
             op: "history.bulk_import", name: "import", start: started,
-            // The metadata pass (#275) is not a phase here: nothing new is
-            // sent for it.
             phases: [("marks", marked.timeIntervalSince(started)),
                      ("query", queried.timeIntervalSince(marked)),
                      ("rows", rowsRead.timeIntervalSince(queried))],
@@ -515,11 +502,46 @@ struct ArchiveImporter: BulkTranscriptImporter {
                          "threads": .int(Self.threads)]))
         return BulkImportResult(entries: entries,
                                 fileMarks: marks,
-                                seconds: importSeconds,
-                                metadata: metadata)
+                                seconds: importSeconds)
     }
 
     // MARK: - Transcript metadata (#275)
+
+    /// A full scan's request for the bulk metadata pass, kept in the staging
+    /// folder until the pass has archived everything: the projects folders
+    /// to read, and how many passes have started on it. Written before a
+    /// pass starts, so a pass a quit or a crash cuts short is counted, and
+    /// the next launch retries it once (`maxMetadataPassAttempts`): its rows
+    /// are idempotent, so a retry adds only what the cut-short pass didn't.
+    struct MetadataPassRequest: Codable, Equatable {
+        var directories: [String]
+        var attempts: Int
+    }
+
+    static let metadataPassFile = "metadata-pass.json"
+    /// A first pass and one retry. A pass that keeps failing (or keeps being
+    /// cut short) is dropped, and logged, rather than costing every launch.
+    static let maxMetadataPassAttempts = 2
+
+    static func requestMetadataPass(directories: [String], in staging: URL) throws {
+        try writeMetadataPass(MetadataPassRequest(directories: directories, attempts: 0), in: staging)
+    }
+
+    static func metadataPassRequest(in staging: URL) -> MetadataPassRequest? {
+        guard let data = FileManager.default.contents(
+            atPath: staging.appendingPathComponent(metadataPassFile).path) else { return nil }
+        return try? JSONDecoder().decode(MetadataPassRequest.self, from: data)
+    }
+
+    static func writeMetadataPass(_ request: MetadataPassRequest, in staging: URL) throws {
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try JSONEncoder().encode(request).write(
+            to: staging.appendingPathComponent(metadataPassFile), options: .atomic)
+    }
+
+    static func clearMetadataPass(in staging: URL) {
+        try? FileManager.default.removeItem(at: staging.appendingPathComponent(metadataPassFile))
+    }
 
     /// Stage the transcript metadata of every transcript under `roots` for
     /// the raw archive: the turn starts, tool uses and tool results as one
@@ -528,12 +550,11 @@ struct ArchiveImporter: BulkTranscriptImporter {
     /// subagent's `meta.json` by the line scanner's own reader, returned.
     ///
     /// On disk, not in memory: a large tree holds millions of these rows,
-    /// which never need to be Swift values, and a file survives a quit before
-    /// `ArchiveSync` reaches it. The second read of the transcripts (the turn
-    /// query read them once) is the price: measured in the PR for #275.
-    static func stageMetadata(spill: URL, roots: [ClaudePathResolver.ResolvedRoot],
-                              into staging: URL) throws -> TranscriptMetadata {
-        var db = try openDatabase(spillingTo: spill, threads: metadataThreads)
+    /// which never need to be Swift values. Run by `ArchiveSync`'s metadata
+    /// pass, after the full scan that asked for it, in a database of its own.
+    static func stageMetadata(spill: URL, roots: [ClaudePathResolver.ResolvedRoot], into staging: URL,
+                              threads: Int = metadataThreads) throws -> TranscriptMetadata {
+        var db = try openDatabase(spillingTo: spill, threads: threads)
         defer { duckdb_close(&db) }
         var con: duckdb_connection?
         guard duckdb_connect(db, &con) == DuckDBSuccess else { throw ImportError.openFailed }

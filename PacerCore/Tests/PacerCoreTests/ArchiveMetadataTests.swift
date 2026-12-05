@@ -54,13 +54,16 @@ struct ArchiveMetadataTests {
         try await JSONLScanner().scan(roots: [root], collectMetadata: true) { (_: ParsedUsageEntry) in }.metadata
     }
 
-    /// The bulk importer's metadata for `root`: its staged files, and its agents.
+    /// The bulk metadata query's rows for `root` (the pass `ArchiveSync`
+    /// runs after a full scan): its staged files, and its agents.
     static func bulkMetadata(_ root: ClaudePathResolver.ResolvedRoot, staging: URL) throws
         -> (files: [URL], agents: TranscriptMetadata) {
-        let imported = try ArchiveImporter(metadataStaging: staging).importAll(roots: [root], aliases: [:])
+        let spill = staging.appendingPathComponent("spill", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: spill) }
+        let agents = try ArchiveImporter.stageMetadata(spill: spill, roots: [root], into: staging)
         let files = try FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "parquet" }
-        return (files, imported.metadata)
+        return (files, agents)
     }
 
     // MARK: - The tables
@@ -220,17 +223,23 @@ struct ArchiveMetadataTests {
         #expect(try archive.metadataRowCounts().agents == before.agents + 1)
     }
 
-    /// `ArchiveSync`'s pass appends the queue and ingests, then removes, a
-    /// staged file, beside the turns.
-    @Test func anArchivePassTakesTheQueueAndTheStagedFiles() async throws {
+    // MARK: - The bulk pass, after the scan
+
+    /// A full scan reads no metadata itself: it asks for the pass, and the
+    /// archive pass after it runs it, takes the queue too, and leaves nothing
+    /// staged.
+    @Test func aFullScanAsksAndTheArchivePassRunsIt() async throws {
         let (root, dir) = try F.makeFullTree()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = try RawArchiveMigrationTests.tempURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let staging = dir.appendingPathComponent("staging", isDirectory: true)
-        let bulk = try Self.bulkMetadata(root, staging: staging)
+        let imported = try ArchiveImporter(metadataStaging: staging).importAll(roots: [root], aliases: [:])
+        #expect(imported.metadata.isEmpty)
+        let request = try #require(ArchiveImporter.metadataPassRequest(in: staging))
+        #expect(request == .init(directories: [root.projectsDirectory.path], attempts: 0))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path) == [ArchiveImporter.metadataPassFile])
         let queue = ArchiveMetadataQueue()
-        queue.enqueue(bulk.agents)
         queue.enqueue(try await Self.lineMetadata(root))
         let container = try PacerStore.makeInMemoryContainer()
 
@@ -240,7 +249,55 @@ struct ArchiveMetadataTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
         #expect(Self.count(url, "turn_start") == 9)
         #expect(Self.count(url, "tool_use") == 4)
+        #expect(Self.count(url, "tool_result") == 2)
         #expect(Self.count(url, "agent") == 2)
+    }
+
+    /// A pass a quit cut short (its attempt counted, part of its rows in, a
+    /// file half written) is retried once on the next pass: it finishes, adds
+    /// only what was missing, and clears the request. One cut short twice is
+    /// dropped, and runs no more.
+    @Test func anInterruptedPassIsRetriedOnceWithNoDuplicates() async throws {
+        let (root, dir) = try F.makeFullTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try RawArchiveMigrationTests.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let staging = dir.appendingPathComponent("staging", isDirectory: true)
+        let container = try PacerStore.makeInMemoryContainer()
+
+        // The state a quit mid-pass leaves: the request with one attempt
+        // counted, some rows appended, a partial file.
+        let line = try await Self.lineMetadata(root)
+        var some = TranscriptMetadata()
+        some.turnStarts = Array(line.turnStarts.prefix(4))
+        some.toolUses = Array(line.toolUses.prefix(1))
+        some.agents = Array(line.agents.prefix(1))
+        do { try RawArchive(url: url).appendMetadata(some) }
+        try ArchiveImporter.writeMetadataPass(.init(directories: [root.projectsDirectory.path], attempts: 1),
+                                              in: staging)
+        try Data("PAR1 cut".utf8).write(to: staging.appendingPathComponent("metadata-1-x.partial"))
+
+        await Self.pass(container, url, queue: ArchiveMetadataQueue(), staging: staging)
+
+        #expect(ArchiveImporter.metadataPassRequest(in: staging) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+        #expect(Self.count(url, "turn_start") == 9)
+        #expect(Self.count(url, "tool_use") == 4)
+        #expect(Self.count(url, "tool_result") == 2)
+        #expect(Self.count(url, "agent") == 2)
+        // One row per identity: nothing appended twice.
+        #expect(Self.query(url, "SELECT COUNT(*) - COUNT(DISTINCT uuid) FROM turn_start") == [["0"]])
+        #expect(Self.query(url, "SELECT COUNT(*) - COUNT(DISTINCT tool_use_id) FROM tool_use") == [["0"]])
+
+        // Cut short twice: dropped, nothing read.
+        let other = try RawArchiveMigrationTests.tempURL()
+        defer { try? FileManager.default.removeItem(at: other.deletingLastPathComponent()) }
+        try ArchiveImporter.writeMetadataPass(
+            .init(directories: [root.projectsDirectory.path], attempts: ArchiveImporter.maxMetadataPassAttempts),
+            in: staging)
+        await Self.pass(container, other, queue: ArchiveMetadataQueue(), staging: staging)
+        #expect(ArchiveImporter.metadataPassRequest(in: staging) == nil)
+        #expect(Self.count(other, "turn_start") == 0)
     }
 
     @ArchiveActor
