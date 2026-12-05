@@ -536,6 +536,17 @@ replaced in place) was built with this and held back from 0.9.15: it adds a
 SwiftData attribute, and the restart it triggers re-reads from byte 0, which
 double-counts turns with no dedup key. Neither is in the shipped scanner.
 
+### With the transcript metadata (2026-12-05, #275)
+
+When the app archives the transcript metadata (turn starts, tool calls,
+subagents), the scanner also reads user records. Same pass, one more pattern
+(`TurnLineFilter.firstCandidate`, `"type":"user"`): 0.54 → 0.56 s on a
+2.88 GB copy. The records are walked by `JSONBytes`, not decoded: a tool
+result's bytes are skipped eight at a time. A whole-tree scan went from 89.0 G
+to 110.7 G instructions (4.43 → 5.68 s); without a queue (tests, diagnostic
+runs) it is unchanged. Numbers and the bulk importer's side are in
+`docs/duckdb-archive.md`, "what a session did, beside its turns".
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

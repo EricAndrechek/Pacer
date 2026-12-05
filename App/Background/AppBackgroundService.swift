@@ -653,7 +653,7 @@ final class AppBackgroundService {
     /// `ArchiveSync`.
     /// One definition of where the archive lives, so a diagnostic can't end up
     /// pointed at a different file than the writer uses.
-    static func archiveURL() -> URL {
+    nonisolated static func archiveURL() -> URL {
         (try? PacerStore.sharedContainerURL())?
             .appendingPathComponent("raw-archive.duckdb")
             ?? URL(fileURLWithPath: "/dev/null")
@@ -661,7 +661,7 @@ final class AppBackgroundService {
 
     /// Where a full scan stages the transcript metadata for the archive
     /// (#275), beside it; nil with no container.
-    static func archiveStagingURL() -> URL? {
+    nonisolated static func archiveStagingURL() -> URL? {
         let archive = archiveURL()
         guard archive.path != "/dev/null" else { return nil }
         return archive.deletingLastPathComponent().appendingPathComponent("raw-archive-staging", isDirectory: true)
