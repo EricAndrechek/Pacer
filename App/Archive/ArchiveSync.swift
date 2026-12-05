@@ -178,7 +178,9 @@ final class ArchiveSync {
 
     /// Append anything the store has that the archive doesn't.
     func syncNewTurns() {
-        guard !disabled else { return }
+        // A broken archive takes no metadata either: let it go rather than
+        // hold it to the queue's bound.
+        guard !disabled else { _ = metadataQueue?.drain(); return }
         // Before anything reads the store: the hourly check below trusts its
         // comparison only if no cycle started since this (#527).
         let quiet = ScanCoordinator.quietMark(on: container)

@@ -18,10 +18,12 @@ import Synchronization
 /// stored but not yet archived are archived NULL. The cursors have moved past
 /// those lines.
 ///
-/// **Bounded.** Past `capacity` rows (a full scan through the line parser, on
-/// a tree whose archive pass is failing) the earliest batches go first, whole,
-/// and the drop is logged once per batch dropped. In steady state a pass
-/// drains it every cycle that stored a turn.
+/// **Bounded.** Past `capacity` rows (cycles piling up with no archive pass
+/// to drain them) the earliest batches go first, whole, and the drop is
+/// logged. One batch larger than that (a full scan through the line parser
+/// on a large tree) is kept: the scan held it already. In steady state a pass
+/// drains it every cycle that stored a turn, and a disabled archive drains
+/// and drops it.
 public final class ArchiveMetadataQueue: Sendable {
 
     /// The app's one queue: the scan fills it, `ArchiveSync` drains it.
@@ -38,7 +40,7 @@ public final class ArchiveMetadataQueue: Sendable {
 
     private let state = Mutex(State())
 
-    public init(capacity: Int = 1_000_000) {
+    public init(capacity: Int = 250_000) {
         self.capacity = capacity
     }
 
