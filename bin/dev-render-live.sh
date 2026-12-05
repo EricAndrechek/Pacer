@@ -27,7 +27,10 @@
 #     here because the symptom shows up at the command line.
 #   - The real app is re-opened on the way out, whatever happens — success,
 #     failure, or Ctrl-C. That is the `trap`, and it is the whole reason to
-#     have a script.
+#     have a script. Only if it is not running: the user may have opened
+#     Pacer during the render, and an open that reaches the render is handed
+#     on to a real Pacer, started then if need be (`LaunchHandoff`; the
+#     render's `Handoff` log lines are printed below).
 #
 # It opens the store READ-ONLY and sets the view scope ephemerally, so it
 # cannot write the user's data or leave their dashboard on a different account.
@@ -47,7 +50,40 @@ BIN="$APP/Contents/MacOS/Pacer"
 # no-op: it delivers a reopen event, and `applicationShouldHandleReopen`
 # answers it by bringing the dashboard back, so a render (or anything that
 # copies this script) would pop the owner's window up on every run.
-ensure_running() { pgrep -xq Pacer || open -g -a Pacer 2>/dev/null || true; }
+#
+# "Running" means the user's own Pacer: the process holding the instance lock,
+# which records its pid in the lock file (`InstanceLock`). Not `pgrep -x
+# Pacer`, which also matches a diagnostic process of the bundle (another
+# render, a probe). And `-n`, because a plain `open` goes to whichever process
+# of the bundle Launch Services picks, and a diagnostic one would only hand it
+# on, activating what it starts. An installed build from before the lock has
+# no lock file and keeps the old test, and the plain `open` its gate expects:
+# with `-n` beside a running Pacer, that gate brings the running one forward.
+LOCK="$HOME/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/instance.lock"
+real_pacer_running() {
+  [ -f "$LOCK" ] || { pgrep -xq Pacer; return; }
+  local pid comm
+  pid=$(tr -dc '0-9' < "$LOCK" 2>/dev/null | head -c 10)
+  [ -n "$pid" ] || return 1
+  comm=$(ps -p "$pid" -o comm= 2>/dev/null) || return 1
+  [ "${comm##*/}" = Pacer ]
+}
+# `open` hands the app it starts its own environment, and make exports
+# PACER_RENDER_PAGES and friends to this script: start the user's Pacer without
+# any launch-mode variable (`LaunchMode.isLaunchModeVariable`, the same rule;
+# LaunchModeEnvironmentTests holds the two together), or it could start as a
+# diagnostic run itself (#570).
+open_users_pacer() {
+  local strip=() v
+  for v in $(compgen -e); do
+    case "$v" in PACER_*|DYLD_*|TZ|CLAUDE_CONFIG_DIR) strip+=(-u "$v");; esac
+  done
+  env ${strip[@]+"${strip[@]}"} open "$@"
+}
+ensure_running() {
+  real_pacer_running && return 0
+  if [ -f "$LOCK" ]; then open_users_pacer -n -g "$APP"; else open_users_pacer -g "$APP"; fi 2>/dev/null || true
+}
 restore() { ensure_running; }
 trap restore EXIT INT TERM
 
@@ -67,7 +103,7 @@ PACER_SCREENSHOT_MODE=1 \
 PACER_RENDER_LIVE="$SCOPES" \
 PACER_SCREENSHOT_DIR="$OUT" \
   "$BIN" > "$OUT/.render.log" 2>&1 && status=0 || status=$?
-grep -E '^\[Pacer (render|live-render)\]' "$OUT/.render.log" || true
+grep -E '^\[Pacer (render|live-render)\]|\[render:Handoff\]' "$OUT/.render.log" || true
 rm -f "$OUT/.render.log"
 
 echo

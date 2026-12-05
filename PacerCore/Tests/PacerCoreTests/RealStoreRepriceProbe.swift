@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Re-prices a frozen COPY of a real store with this build, and checks the
 /// result (AGENTS.md rule 8). Opt-in, and never the live store:
@@ -106,7 +107,7 @@ struct RealStoreRepriceProbe {
                 + "and \(curated.records.count - curatedWithout.records.count) curated record(s) removed")
         }
 
-        let emptyRoot = FileManager.default.temporaryDirectory
+        let emptyRoot = TestSandbox.root
             .appendingPathComponent("pacer-reprice-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: emptyRoot.appendingPathComponent("projects"), withIntermediateDirectories: true)

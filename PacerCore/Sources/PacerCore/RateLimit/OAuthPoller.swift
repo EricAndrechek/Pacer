@@ -2702,6 +2702,9 @@ public actor OAuthPoller: TokenPoolTesting {
         let key = accountKey
         let written = captured.sampledAt
         let wroteRows = write.wroteRows
+        // Here, not in the task below: the save has landed, and a background
+        // reader (the arena's grader) takes this before it reads.
+        if wroteRows { RateLimitWriteCounter.shared.note(account: key) }
         Task { @MainActor in
             // For every account, carrying which one. Posting only for the
             // active login left a widget scoped to the other account, and
@@ -2990,6 +2993,7 @@ public actor OAuthPoller: TokenPoolTesting {
         // Folded and adopted rows are older than the live ones, which is why
         // the signal is a generation rather than a newest-timestamp.
         let newestFolded = archived.map(\.sampledAt).max()
+        RateLimitWriteCounter.shared.noteHistoryRewritten()
         Task { @MainActor in
             RateLimitWriteSignal.shared.noteHistoryRewritten(newestFolded)
             postScanCycleSummary(ScanCycleSummary(rateLimitsChanged: true))

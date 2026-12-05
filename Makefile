@@ -75,7 +75,7 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 	@# A fresh worktree clones another's resolved packages instead of
 	@# downloading 3.7 GB again (bin/dev-seed-packages.sh).
 	@bin/dev-seed-packages.sh
-	@xcodegen generate
+	@bin/dev-generate.sh
 	@# pipefail: the grep below always succeeds, so without it a failed build
 	@# exited 0 and `make verify` passed code that does not compile.
 	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
@@ -86,6 +86,7 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 		$$(bin/build-env.sh xcode-cache "$(REPO_ROOT)") \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+	@bin/dev-generate.sh --sync
 
 verify-changed:  ## `make verify`, unless nothing the app build reads changed since origin/main (BASE=…): docs, tests, research, site and CI-only changes skip it.
 	@if [ "$$(bin/dev-changed.py build)" = YES ]; then $(MAKE) --no-print-directory verify; \
@@ -97,13 +98,13 @@ build: verify  ## Alias for `verify`.
 verify-archive:  ## Prove the DuckDB archive can give back every field it was given (14 days, read-only). Quits Pacer for the lock, then restarts it.
 	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
 	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep roundtrip || true
+	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E 'roundtrip|^\[Pacer\]' || true
 	@open -g -a Pacer
 
 assign-accounts:  ## Assign historical usage to an account. SPEC='<accountId>|<fromISO|->|<throughISO|->[;…]' or SPEC=list. Quits Pacer for the store, then restarts it.
 	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
 	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  )" || true
+	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  |\[Pacer\])" || true
 	@open -g -a Pacer
 
 reassign-account:  ## Move history between accounts. FROM=<ISO> TO=<ISO|now> WRONG=<accountId> RIGHT=<accountId>. The running app applies it on its next scan; no restart.
@@ -131,14 +132,20 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
 	@# FILTER is read unexpanded (make's value function): a pattern may hold
 	@# characters make would expand. test-changed passes PACER_TEST_FILTER.
-	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; \
+	@# Leak guard (bin/test-leak-guard.sh): every test process writes into a
+	@# private temp root removed at exit (PacerTestSandbox), so the run must add
+	@# nothing to $$TMPDIR or ~/Library/Preferences; if it does, the target fails
+	@# and names the files.
+	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; \
 		filter='$(value FILTER)'; filter="$${filter:-$${PACER_TEST_FILTER:-}}"; \
+		bin/test-leak-guard.sh before "$$snap"; \
 		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
 			$${filter:+--filter "$$filter"} >"$$log" 2>&1; \
 		status=$$?; tail -3 "$$log"; \
 		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
 			grep -E "✘ Test .*(recorded an issue|failed after)|error: -\[|Test Case .* failed" "$$log" | head -40; fi; \
-		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; exit $$status
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		cd "$(CURDIR)" && bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
 test-changed:  ## Run only the PacerCore suites the change since origin/main (BASE=…) reaches, plus a smoke set; everything when unsure. The inner loop's test: the full `make test` stays the gate. See bin/dev-changed.py.
 	@sel="$$(bin/dev-changed.py tests)" || exit $$?; \
@@ -156,10 +163,14 @@ lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash
 	@bin/lint-hang-patterns.sh
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
-	@$(BG) bin/dev-ingest-parity.sh --fixtures
+	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
+		$(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
-ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
+ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \
+		PACER_INGEST_RESTORE="$(RESTORE)" \
 		PACER_INGEST_CONFIG="$(or $(CONFIG),release)" \
 		$(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
 
@@ -178,7 +189,8 @@ screenshots: verify  ## README screenshots: real window, synthetic data. CI → 
 	@bin/dev-screenshots.sh $(if $(APPROVED),--owner-approved,)
 
 app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
-	@xcodegen generate
+	@bin/dev-seed-packages.sh
+	@bin/dev-generate.sh
 	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
@@ -186,6 +198,12 @@ app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/De
 		-allowProvisioningUpdates \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+	@bin/dev-generate.sh --sync
+
+resolve-packages:  ## After editing a package pin in project.yml: regenerate, resolve, and write the result back to the tracked Package.resolved.
+	@bin/dev-generate.sh
+	@xcodebuild -resolvePackageDependencies -project Pacer.xcodeproj -scheme Pacer -clonedSourcePackagesDirPath "$(REPO_ROOT)/Build/SourcePackages" >/dev/null
+	@bin/dev-generate.sh --sync
 
 # ------------------------------------------------------------------
 # Install / uninstall

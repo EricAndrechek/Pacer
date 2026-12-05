@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// #469: the price list — catalog prices merged and dated once on our side
 /// (`bin/price-catalog-sync.py`), published in the price history's `catalog`
@@ -144,7 +145,7 @@ struct PriceListTests {
     }
 
     @Test func aDownloadIsCachedOnlyWhenItBringsSomething() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pricelist-\(UUID())")
+        let dir = TestSandbox.root.appendingPathComponent("pricelist-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = dir.appendingPathComponent("price-history.cache.json")
@@ -360,7 +361,7 @@ struct PriceListTests {
     // MARK: Correcting a bad list price (review M2)
 
     @Test func aCorrectedListWithANewerCheckReplacesTheBadRecordsOnAMacThatCachedThem() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pricelist-fix-\(UUID())")
+        let dir = TestSandbox.root.appendingPathComponent("pricelist-fix-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = dir.appendingPathComponent("price-history.cache.json")

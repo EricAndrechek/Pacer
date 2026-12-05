@@ -1,4 +1,5 @@
 import Foundation
+import PacerTestSandbox
 
 /// A throwaway `UserDefaults` suite that removes itself, plist file included (#464).
 ///
@@ -17,7 +18,7 @@ final class TestDefaults: @unchecked Sendable {
     /// (A named suite there is re-written by cfprefsd 2-3 s after any removal,
     /// even after the process has exited, so it cannot be cleaned up.)
     static let directory: URL = {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-test-defaults-\(getpid())", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir

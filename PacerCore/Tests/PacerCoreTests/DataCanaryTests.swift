@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // The data canary (#353): Claude Code's own session totals against Pacer's.
 // Every fixture here is fictional: the Acme and Globex projects of a user
@@ -727,7 +728,7 @@ struct DataCanaryReportingTests {
 }
 
 private func makeTempDirectory() throws -> URL {
-    let url = FileManager.default.temporaryDirectory
+    let url = TestSandbox.root
         .appendingPathComponent("pacer-canary-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url

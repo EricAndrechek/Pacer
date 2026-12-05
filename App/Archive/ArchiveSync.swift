@@ -17,8 +17,45 @@ import PacerCore
 /// they do.
 ///
 /// DuckDB takes an exclusive per-process file lock and its connection is a C
-/// handle, so this owns the only one and lives entirely on `ScanActor`.
-@ScanActor
+/// handle, so this owns the only one and lives entirely on `ArchiveActor`.
+///
+/// **Beside the scan, not on it (#527).** This ran on `ScanActor`, and a
+/// reconcile is one synchronous stretch: a 30-day pass walks ~370k store rows,
+/// a full one the whole store (69–323 s on a real copy). A cycle that had
+/// suspended on its transcript read could not resume until it ended. On a
+/// starved Mac that held cycles for 73 s to 23 min while they parsed at most
+/// 137 entries, and no new turn was stored meanwhile. Now nothing here holds
+/// the scan actor, and two rules keep the store moving underneath from
+/// changing what a pass finds:
+///
+/// - **The reconcile ends where the forward path's watermark does.** The
+///   forward fetch and the reconcile's walk are separate reads, and a cycle
+///   may save between them. A row it saves newer than the watermark is the
+///   next forward pass's, so the walk stops at the watermark this pass leaves
+///   (`through`) and never rescues it too — an append-only table can't take
+///   the second copy back. On the scan actor no row could arrive between the
+///   two, so the bound was always true and changes no result.
+/// - **The hourly check compares only across a stretch no cycle wrote in**
+///   (`ScanCoordinator.quietMark`): from before this pass's forward fetch to
+///   after its rollup read. A cycle that saved in between leaves the rollups
+///   ahead of the archive, which is not a divergence; the check waits for the
+///   next pass instead of recording it.
+///
+/// Everything else a walk can meet is already safe from another actor. A
+/// `TokenSample`'s `sampledAt` is set once, at insert, so no write moves a row
+/// along the walk's (`sampledAt`, row id) order and none is visited twice
+/// (`ModelWalk`). A row inserted behind the walk is caught by the next
+/// reconcile, like any out-of-order arrival; one rewritten in place is read
+/// with its old values or its new ones, and the next reconcile sees the new.
+///
+/// **Only what changed, between daily walks (#527).** Walking the 30-day
+/// window every half hour read about 0.5 GB of the store a pass on a heavy
+/// store, to find a few dozen turns. The window is now walked whole on a
+/// launch's first reconcile and then once a day; the passes between compare
+/// each hour's rows and token sums, archive against the store's hourly
+/// rollup, and walk only the hours that differ (`changedHours`). See
+/// `windowWalkInterval` for what only the daily walk can find.
+@ArchiveActor
 final class ArchiveSync {
 
     private let container: ModelContainer
@@ -35,15 +72,34 @@ final class ArchiveSync {
     private var appendedTotal = 0
     private var nextLogAt = 1
     private var lastReconcileAt: Date?
+    /// When the 30-day window was last walked whole: nil until the first
+    /// reconcile of a launch, which does. Between, passes walk only the hours
+    /// that changed (#527).
+    private var lastWindowWalkAt: Date?
     private var lastVerifyAt: Date?
+    /// The clock the reconcile and the check read. Tests move it.
+    var clock: () -> Date = { Date() }
+    /// Store rows the last reconcile walked, whatever it found: what it read.
+    private(set) var lastWalkedRows = 0
     /// Set when the hourly check finds a divergence: the next reconcile pass
     /// drops its window and walks everything. Bounded because it only happens
     /// when something is provably wrong, and it makes convergence independent
     /// of whether the window happened to be wide enough. Never for a store
     /// duplicate alone, which no reconcile can fix (#487).
     private(set) var needsFullReconcile = false
-    /// Asks the scan to run the store's duplicate repair (#487).
-    private let requestDuplicateRepair: @ScanActor () -> Void
+    /// Asks the scan to run the store's duplicate repair (#487). Called on
+    /// this actor, so it hands the request on rather than waiting for the
+    /// scan's.
+    private let requestDuplicateRepair: @Sendable () -> Void
+    /// What the scan recorded of each turn's line that the store doesn't
+    /// keep (#543): looked up as a row is appended, let go once it is. Nil
+    /// archives those columns NULL, "not recorded".
+    private let observationLedger: ArchiveObservationLedger?
+    private var lastLedgerEvictAt: Date?
+    /// Test seam: runs once the reconcile has read the archive's view and
+    /// before it walks the store, which a cycle may write meanwhile. Tests
+    /// hold the pass open here. `nil` in the app.
+    var beforeReconcileWalk: (@ArchiveActor () -> Void)?
     /// Set when reconciliation re-appended a turn the store has rewritten,
     /// so the archive briefly holds both copies and must collapse to the
     /// store's.
@@ -75,20 +131,40 @@ final class ArchiveSync {
     /// worst case, and `--resume` can always target something older, which is
     /// what `make verify-data` is for.
     private static let reconcileWindow: TimeInterval = 30 * 86_400
+    /// How often the window is walked whole rather than by changed hour
+    /// (#527). A pass every 30 minutes walked ~370k store rows on a heavy
+    /// store, about 0.5 GB read, to find a few dozen turns. Hourly sums
+    /// find every turn added, upgraded or rewritten with different tokens;
+    /// what they cannot see is a row rewritten at equal tokens (its source
+    /// cost, speed or region alone, which only a full re-read writes), and a
+    /// changed-hours pass leaves alone a rewrite of a turn the store holds
+    /// twice (see `reconcile`). The whole walk finds both within a day, where
+    /// it found them within half an hour.
+    static let windowWalkInterval: TimeInterval = 86_400
+    /// How far around a changed hour the archive's view reaches. A store
+    /// duplicate's other copy (#487) is seconds from it, and may be the one
+    /// archived: the view must hold it, or the walk takes the row for one
+    /// never archived and appends the turn a second time.
+    static let viewMargin: TimeInterval = 86_400
 
     /// `requestDuplicateRepair` is called when the hourly check finds the
     /// store holding a turn on more than one row: the app passes
     /// `ScanCoordinator.requestDuplicateRepair`.
     init(container: ModelContainer, archiveURL: URL,
-         requestDuplicateRepair: @escaping @ScanActor () -> Void = {}) {
+         requestDuplicateRepair: @escaping @Sendable () -> Void = {},
+         observationLedger: ArchiveObservationLedger? = nil) {
         self.container = container
         self.archiveURL = archiveURL
         self.requestDuplicateRepair = requestDuplicateRepair
+        self.observationLedger = observationLedger
     }
 
     /// Append anything the store has that the archive doesn't.
     func syncNewTurns() {
         guard !disabled else { return }
+        // Before anything reads the store: the hourly check below trusts its
+        // comparison only if no cycle started since this (#527).
+        let quiet = ScanCoordinator.quietMark(on: container)
         do {
             let archive = try openIfNeeded()
             if watermark == nil { watermark = try archive.watermark() }
@@ -125,9 +201,17 @@ final class ArchiveSync {
                 // archive, so reconciliation would otherwise "rescue" them a
                 // second time. An append-only table can't take that back —
                 // caught only because the check counted one row too many.
-                pending: Set(rows.compactMap(\.dedupKey)))
+                pending: Set(rows.compactMap(\.dedupKey)),
+                // And nothing newer than the watermark this pass leaves: a
+                // cycle may have saved turns since the fetch above, and the
+                // next forward pass appends those (#527).
+                through: newest)
 
-            if !rows.isEmpty { try archive.append(rows) }
+            if !rows.isEmpty {
+                try archive.append(rows)
+                consumeObservations(of: rows)
+            }
+            evictObservationsIfDue()
             if pendingCollapse {
                 pendingCollapse = false
                 if let removed = try? archive.collapseDuplicates(), removed > 0 {
@@ -152,7 +236,7 @@ final class ArchiveSync {
             // never. A second copy that is never compared is just a second
             // chance to be wrong — and this archive had already lost 32 turns
             // before anything compared them.
-            try verifyIfDue(archive: archive, context: context)
+            try verifyIfDue(archive: archive, context: context, quietSince: quiet)
         } catch {
             Log.write("ArchiveSync", "disabled after error: \(error)")
             disabled = true
@@ -170,17 +254,26 @@ final class ArchiveSync {
     /// which an append-only table can't take back.
     ///
     /// Returns how many rows it appended.
-    private func reconcileIfDue(archive: RawArchive, pending: Set<String>) throws -> Int {
-        let now = Date()
+    private func reconcileIfDue(archive: RawArchive, pending: Set<String>,
+                                through: Date?) throws -> Int {
+        let now = clock()
         if let last = lastReconcileAt,
            now.timeIntervalSince(last) < Self.reconcileInterval { return 0 }
         lastReconcileAt = now
 
         let full = needsFullReconcile
         needsFullReconcile = false
-        let appended = try reconcile(
-            archive: archive, since: full ? nil : now.addingTimeInterval(-Self.reconcileWindow),
-            pending: pending)
+        let cutoff = now.addingTimeInterval(-Self.reconcileWindow)
+        let scope: Scope
+        if full {
+            scope = .since(nil)
+        } else if let last = lastWindowWalkAt, now.timeIntervalSince(last) < Self.windowWalkInterval {
+            scope = .spans(try changedHours(archive: archive, sinceDate: TokenSample.formatDate(cutoff)))
+        } else {
+            scope = .since(cutoff)
+        }
+        if case .since = scope { lastWindowWalkAt = now }
+        let appended = try reconcile(archive: archive, scope: scope, through: through, pending: pending)
         // A full pass held a map of every archived turn (1.2M on a real
         // archive) and walked the whole store: hand the freed pages back, as
         // the other heavy passes do (AGENTS.md, memory rules).
@@ -200,9 +293,78 @@ final class ArchiveSync {
     /// settings (one thread, 256 MB; measured with the DuckDB CLI).
     static let appendBatchRows = 5_000
 
-    private func reconcile(archive: RawArchive, since: Date?,
+    /// What a reconcile pass reads.
+    enum Scope: Equatable {
+        /// Every store row from this instant on: nil is the whole store (a
+        /// full pass), the window's cutoff the daily walk.
+        case since(Date?)
+        /// The store rows inside these spans, ascending and apart: the hours
+        /// whose sums changed. Empty when none did.
+        case spans([DateInterval])
+    }
+
+    /// The hours from `sinceDate` on whose archived rows and token sums
+    /// differ from the store's hourly rollup, as the instants they cover,
+    /// adjacent ones merged (#527).
+    ///
+    /// Both sides are cheap where the walk is not: a columnar scan of the
+    /// archive, and a few thousand `HourlyAggregate` rows. They agree on every
+    /// settled hour (the hourly check holds them to it), so a turn missing
+    /// from the archive, archived mid-stream, or rewritten with other tokens
+    /// moves its hour's sums apart. So does the current hour, whose newest
+    /// turns are the forward path's; that hour is walked every pass, and
+    /// costs an hour of rows. An hour stored and archived in another time zone
+    /// may map to an instant the walk doesn't cover: it differs every pass
+    /// until the daily walk, which does not go by hour, settles it.
+    private func changedHours(archive: RawArchive, sinceDate: String) throws -> [DateInterval] {
+        let archived = try archive.hourlyTotals(sinceDate: sinceDate)
+        var stored: [RawArchive.HourKey: RawArchive.Totals] = [:]
+        let context = ModelContext(container)
+        for bucket in try context.fetch(FetchDescriptor<HourlyAggregate>(
+            predicate: #Predicate<HourlyAggregate> { $0.date >= sinceDate })) {
+            var t = stored[RawArchive.HourKey(date: bucket.date, hour: bucket.hour)] ?? RawArchive.Totals()
+            t.rows += Int64(bucket.sampleCount)
+            t.input += bucket.inputTokens
+            t.output += bucket.outputTokens
+            t.cacheRead += bucket.cacheReadTokens
+            t.cc5m += bucket.cacheCreation5mTokens
+            t.cc1h += bucket.cacheCreation1hTokens
+            stored[RawArchive.HourKey(date: bucket.date, hour: bucket.hour)] = t
+        }
+        let calendar = Calendar.current
+        let spans = Set(archived.keys).union(stored.keys)
+            .filter { (archived[$0] ?? RawArchive.Totals()) != (stored[$0] ?? RawArchive.Totals()) }
+            .compactMap { key -> DateInterval? in
+                let parts = key.date.split(separator: "-").compactMap { Int($0) }
+                guard parts.count == 3,
+                      let start = calendar.date(from: DateComponents(
+                        year: parts[0], month: parts[1], day: parts[2], hour: key.hour)),
+                      let end = calendar.date(byAdding: .hour, value: 1, to: start)
+                else { return nil }
+                return DateInterval(start: start, end: end)
+            }
+        return Self.merged(spans)
+    }
+
+    /// `spans` ascending, with any that touch or overlap made one.
+    static func merged(_ spans: [DateInterval]) -> [DateInterval] {
+        var out: [DateInterval] = []
+        for span in spans.sorted(by: { $0.start < $1.start }) {
+            if let last = out.last, span.start <= last.end {
+                out[out.count - 1] = DateInterval(start: last.start, end: max(last.end, span.end))
+            } else {
+                out.append(span)
+            }
+        }
+        return out
+    }
+
+    /// `through` is the forward path's watermark after this pass: newer rows
+    /// are its to append, never the walk's (see the type's doc). nil when
+    /// neither side held a turn at the forward fetch, which leaves nothing to
+    /// walk.
+    private func reconcile(archive: RawArchive, scope: Scope, through: Date?,
                            pending: Set<String>) throws -> Int {
-        let full = since == nil
         // Values, not just presence. A streamed message is archived PARTIAL
         // and then upgraded in place in the store when its finished copy
         // arrives; the archive can't see that mutation, so a key can be
@@ -222,28 +384,72 @@ final class ArchiveSync {
         // failure triggers never converged.
         //
         // `var`: the walk marks each turn it visits, in place.
-        var archived = try archive.reconcileView(since: since)
+        var archived: [String: ArchivedTurn]
+        // Each walk is a span of `sampledAt` (lower bound included, upper
+        // excluded, nil for open), in ascending order and apart, so the walks
+        // together visit rows in the order one walk would.
+        let walks: [(from: Date?, to: Date?)]
+        switch scope {
+        case .since(let since):
+            archived = try archive.reconcileView(since: since)
+            walks = [(since, nil)]
+        case .spans(let spans):
+            archived = try archive.reconcileView(spans: Self.merged(spans.map {
+                DateInterval(start: $0.start.addingTimeInterval(-Self.viewMargin),
+                             end: $0.end.addingTimeInterval(Self.viewMargin))
+            }))
+            walks = spans.map { ($0.start, $0.end) }
+        }
+        beforeReconcileWalk?()
 
-        let descriptor = FetchDescriptor<TokenSample>(
-            predicate: since.map { cutoff in
-                #Predicate<TokenSample> { $0.sampledAt >= cutoff }
-            })
+        // `distantPast` for "nothing": no store row is that old, and the walk
+        // keeps one predicate shape.
+        let upper = through ?? .distantPast
         var counts = ReconcileCounts()
         var batch: [ArchiveRow] = []
+        // Rows in `batch` re-appended at equal output whose observations the
+        // ledger doesn't hold: they take the archived copy's (#543).
+        var carryOver: [Int] = []
         var appended = 0
-        func stage(_ sample: TokenSample) throws {
-            batch.append(row(from: sample))
-            guard batch.count >= Self.appendBatchRows else { return }
+        func appendBatch() throws {
+            guard !batch.isEmpty else { return }
+            if !carryOver.isEmpty {
+                let found = try archive.recordedObservations(
+                    forKeys: carryOver.compactMap { batch[$0].dedupKey })
+                for index in carryOver {
+                    if let key = batch[index].dedupKey { batch[index].observations = found[key] }
+                }
+                carryOver.removeAll(keepingCapacity: true)
+            }
             try archive.append(batch)
+            consumeObservations(of: batch)
             appended += batch.count
             batch.removeAll(keepingCapacity: true)
         }
-        // Thirty days is ~370k turns on a heavy store, fifteen pages: each
-        // seeks the `sampledAt` index to where the last ended (#394).
-        try ModelWalk.forEach(descriptor, orderedBy: \.sampledAt, in: container) { sample in
+        /// `sameLine`: the store's copy is the archived copy's own finished
+        /// line (equal output), so an observation it recorded still holds.
+        func stage(_ value: ArchiveRow, sameLine: Bool = false) throws {
+            if sameLine, value.observations == nil { carryOver.append(batch.count) }
+            batch.append(value)
+            guard batch.count >= Self.appendBatchRows else { return }
+            try appendBatch()
+        }
+        // A pass over changed hours sees a turn's store rows only inside
+        // them. At equal output the reconcile follows the first store row in
+        // the walk's order (see `ArchivedTurn.visit`), and when the store holds
+        // the turn twice (#487) the first may sit in an hour this pass skips.
+        // So a rewrite found there is acted on only if the store holds the
+        // turn once, which one indexed read after the walk settles; a
+        // duplicated turn waits for the daily walk, which sees every row.
+        let partial: Bool
+        if case .spans = scope { partial = true } else { partial = false }
+        var patchesToConfirm: [(key: String, row: ArchiveRow)] = []
+        var walked = 0
+        func visit(_ sample: TokenSample) throws {
+            walked += 1
             guard let key = sample.dedupKey, !pending.contains(key) else { return }
             guard let index = archived.index(forKey: key) else {
-                try stage(sample)   // never archived
+                try stage(row(from: sample))   // never archived
                 counts.missing += 1
                 return
             }
@@ -270,10 +476,12 @@ final class ArchiveSync {
             // path; at equal output it is the later append
             // (`RawArchive.collapseOrder`).
             case .upgraded:
-                try stage(sample)
+                try stage(row(from: sample))
                 counts.upgraded += 1
+            case .patched where partial:
+                patchesToConfirm.append((key, row(from: sample)))
             case .patched:
-                try stage(sample)
+                try stage(row(from: sample), sameLine: true)
                 counts.patched += 1
             case .superseded:
                 counts.superseded += 1
@@ -281,14 +489,34 @@ final class ArchiveSync {
                 break   // counted per turn below
             }
         }
-        if !batch.isEmpty {
-            try archive.append(batch)
-            appended += batch.count
+        // Thirty days is ~370k turns on a heavy store, fifteen pages: each
+        // seeks the `sampledAt` index to where the last ended (#394).
+        for walk in walks {
+            let lower = walk.from ?? .distantPast
+            let descriptor = FetchDescriptor<TokenSample>(predicate: walk.to.map { end in
+                #Predicate<TokenSample> { $0.sampledAt >= lower && $0.sampledAt < end && $0.sampledAt <= upper }
+            } ?? #Predicate<TokenSample> { $0.sampledAt >= lower && $0.sampledAt <= upper })
+            try ModelWalk.forEach(descriptor, orderedBy: \.sampledAt, in: container, visit)
         }
+        lastWalkedRows = walked
+        if !patchesToConfirm.isEmpty {
+            let rows = try storeRows(of: Set(patchesToConfirm.map(\.key)))
+            for patch in patchesToConfirm where rows[patch.key] == 1 {
+                try stage(patch.row, sameLine: true)
+                counts.patched += 1
+            }
+        }
+        try appendBatch()
         counts.ahead = archived.values.reduce(0) { $0 + ($1.isAhead ? 1 : 0) }
         if appended > 0 || counts.ahead > 0 || counts.superseded > 0 {
+            let kind: String
+            switch scope {
+            case .since(nil): kind = " (full)"
+            case .since: kind = ""
+            case .spans(let spans): kind = " (\(spans.count) changed span(s), \(walked) row(s))"
+            }
             Log.write("ArchiveSync",
-                      "reconcile\(full ? " (full)" : ""): \(counts.missing) skipped, "
+                      "reconcile\(kind): \(counts.missing) skipped, "
                       + "\(counts.upgraded) upgraded, \(counts.patched) patched since archiving"
                       + (counts.ahead > 0 ? ", \(counts.ahead) archived with more output than the store" : "")
                       + (counts.superseded > 0 ? ", \(counts.superseded) store duplicate(s) not compared" : ""))
@@ -298,6 +526,25 @@ final class ArchiveSync {
         return appended
     }
 
+    /// How many store rows hold each of `keys`: an indexed read of each key's
+    /// rows, a few hundred keys a fetch. For the handful of rewrites a pass
+    /// over changed hours finds; never for a whole walk.
+    private func storeRows(of keys: Set<String>) throws -> [String: Int] {
+        var out: [String: Int] = [:]
+        let context = ModelContext(container)
+        let all = Array(keys)
+        for start in stride(from: 0, to: all.count, by: 500) {
+            let chunk: [String?] = all[start..<min(start + 500, all.count)].map { $0 }
+            var descriptor = FetchDescriptor<TokenSample>(
+                predicate: #Predicate<TokenSample> { chunk.contains($0.dedupKey) })
+            descriptor.propertiesToFetch = [\.dedupKey]
+            for sample in try context.fetch(descriptor) {
+                if let key = sample.dedupKey { out[key, default: 0] += 1 }
+            }
+        }
+        return out
+    }
+
     /// Compare the archive against the store over a settled window and record
     /// the verdict where `make verify-data` can read it without the lock.
     ///
@@ -305,10 +552,22 @@ final class ArchiveSync {
     /// eventual, not instantaneous — comparing right up to the newest turn
     /// reports ordinary sync lag as corruption, which is the false alarm that
     /// made the first version of this check useless.
-    private func verifyIfDue(archive: RawArchive, context: ModelContext) throws {
-        let now = Date()
+    ///
+    /// `quietSince` is the scan's mark from before this pass read the store
+    /// (#527). The archive holds what the store held then; a cycle that saves
+    /// after it can put rows before today into the rollups that the archive
+    /// gets only on a later pass (a late turn, or one the reconcile's walk
+    /// had passed). That is lag, not a divergence. On the scan actor no cycle
+    /// could save mid-pass; from here the check runs only if none started
+    /// meanwhile, and otherwise waits for the next pass. Nothing is recorded
+    /// for a check that waits: the hour it is due from stays where it was.
+    private func verifyIfDue(archive: RawArchive, context: ModelContext,
+                             quietSince: UInt64?) throws {
+        let now = clock()
         if let last = lastVerifyAt, now.timeIntervalSince(last) < Self.verifyInterval { return }
-        lastVerifyAt = now
+        // A cycle was part-way when this pass began: its rollups may already
+        // lag the samples the forward path read.
+        guard let quietSince else { return }
 
         // Whole days only, ending before today. Two reasons: today is still
         // being written on both sides, and comparing at a day boundary lets
@@ -347,9 +606,16 @@ final class ArchiveSync {
         // disagree: a duplicate always shows there, as the rollup's extra
         // row, and the look reads the store's whole `dedupKey` index, which a
         // passing check has no reason to pay for.
+        let excess = archived != stored
+            ? StoreDuplicates.excess(in: container, beforeDate: today) : nil
+
+        // Every read of the store is done. If a cycle started since this pass
+        // began, the two sides may straddle its save: try again next pass.
+        guard ScanCoordinator.quietMark(on: container) == quietSince else { return }
+        lastVerifyAt = now
+
         var storeDuplicates: Int64 = 0
-        if archived != stored,
-           let excess = StoreDuplicates.excess(in: container, beforeDate: today), excess.rows > 0 {
+        if let excess, excess.rows > 0 {
             storeDuplicates = excess.rows
             stored.rows -= excess.rows
             stored.input -= excess.input
@@ -386,11 +652,12 @@ final class ArchiveSync {
             // that disagrees with its own samples can be told from an archive
             // that is off (#433). A COUNT on the (date, model) index walks
             // every row before today: O(rows), 0.24 s of CPU for 1.17M rows
-            // on a store copy, on the scan actor, once per failing hourly
-            // check. Skipped while a scan cycle is part-way through, when the
-            // rollups may still be catching up with samples it already saved.
-            // nil if the count fails, which must not stop the check.
-            let midScan = ScanCoordinator.isCycleInFlight
+            // on a store copy, once per failing hourly check. Skipped while a
+            // scan cycle is under way on this store (one may have started
+            // since the comparison), when the rollups may still be catching up
+            // with samples it already saved. nil if the count fails, which
+            // must not stop the check.
+            let midScan = ScanCoordinator.quietMark(on: container) == nil
             // Less the duplicates, as the rollup's count now is.
             let sampleRows = midScan ? nil : (try? context.fetchCount(FetchDescriptor<TokenSample>(
                 predicate: #Predicate<TokenSample> { $0.date < today }))).map { Int64($0) - storeDuplicates }
@@ -464,8 +731,21 @@ final class ArchiveSync {
 
     /// One place both the forward path and reconciliation build a row, so the
     /// two can't drift on something like which project path gets recorded.
+    ///
+    /// The line's observations come from the ledger the scan filled as it
+    /// stored or rewrote the turn (#543): the store doesn't keep them. Looked
+    /// up by the copy the row holds (its output tokens), never by the turn
+    /// alone: the scan records a copy before its cycle saves it, so the ledger
+    /// may already hold the finished copy of a turn whose partial row this
+    /// is, and that copy's values are not this row's. A row the ledger has
+    /// nothing for archives them NULL, "not recorded" (a turn stored before
+    /// this launch, or before #543), except a re-append at equal output,
+    /// which takes the archived copy's (`reconcile`).
     private func row(from sample: TokenSample) -> ArchiveRow {
-        ArchiveRow(
+        let observations = observationLedger?.observations(for: ArchiveObservationLedger.key(
+            dedupKey: sample.dedupKey, sampledAt: sample.sampledAt, model: sample.model,
+            breakdown: sample.breakdown))
+        return ArchiveRow(
             sampledAt: sample.sampledAt,
             date: sample.date,
             localHour: sample.localHour >= 0
@@ -482,7 +762,35 @@ final class ArchiveSync {
             ccVersion: sample.ccVersion,
             accountId: sample.accountId,
             speed: sample.speed,
-            inferenceGeo: sample.inferenceGeo)
+            inferenceGeo: sample.inferenceGeo,
+            thinkingTokens: sample.thinkingTokens,
+            observations: observations)
+    }
+
+    /// The ledger lets go of what these rows archived: each row's own copy's
+    /// entry, and only while it holds the values written. A row archived
+    /// NULL took nothing, so whatever was recorded for its copy since stays.
+    private func consumeObservations(of rows: [ArchiveRow]) {
+        guard let observationLedger, observationLedger.count > 0 else { return }
+        observationLedger.consume(rows.compactMap { row in
+            row.observations.map {
+                (ArchiveObservationLedger.key(dedupKey: row.dedupKey, sampledAt: row.sampledAt,
+                                              model: row.model, breakdown: row.breakdown), $0)
+            }
+        })
+    }
+
+    /// Hourly, drop ledger entries no append has taken in
+    /// `ArchiveObservationLedger.retention`: turns the archive already held
+    /// (a rebuild re-reads them), or a row the reconcile never re-appended.
+    private func evictObservationsIfDue() {
+        guard let observationLedger else { return }
+        let now = clock()
+        if let last = lastLedgerEvictAt, now.timeIntervalSince(last) < 3600 { return }
+        lastLedgerEvictAt = now
+        let dropped = observationLedger.evict(
+            recordedBefore: now.addingTimeInterval(-ArchiveObservationLedger.retention))
+        if dropped > 0 { Log.write("ArchiveSync", "observation ledger: dropped \(dropped) unclaimed") }
     }
 
     private func openIfNeeded() throws -> RawArchive {
@@ -498,5 +806,27 @@ final class ArchiveSync {
         }
         archive = opened
         return opened
+    }
+}
+
+/// Where the raw archive's DuckDB connection lives, and everything that uses
+/// it (#527).
+///
+/// Not `ScanActor`: an archive pass is minutes of synchronous DuckDB and store
+/// reads on a starved Mac, and a scan cycle that suspended on its transcript
+/// read waited behind all of it to resume. Serial, so the one connection is
+/// never used from two threads at once and two passes never interleave.
+///
+/// On a dispatch queue of its own rather than the cooperative pool: a pass
+/// blocks its thread for as long as it runs, and the pool has one thread per
+/// core for everything else Pacer awaits. Utility, as the scan loop runs.
+@globalActor
+actor ArchiveActor {
+    static let shared = ArchiveActor()
+
+    private let queue = DispatchSerialQueue(label: "com.ericandrechek.pacer.archive", qos: .utility)
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        queue.asUnownedSerialExecutor()
     }
 }

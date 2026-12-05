@@ -5,6 +5,7 @@ import Testing
 import UniformTypeIdentifiers
 @testable import PacerCore
 @testable import PacerUI
+import PacerTestSandbox
 
 /// Renders `PacerCostBreakdownView` to PNGs so its layout can be looked at
 /// without launching the app: regular and compact, light and dark, on a
@@ -22,7 +23,7 @@ struct CostBreakdownRenderTests {
         if let dir = ProcessInfo.processInfo.environment["PACER_RENDER_UI_DIR"] {
             return URL(fileURLWithPath: dir, isDirectory: true)
         }
-        return FileManager.default.temporaryDirectory
+        return TestSandbox.root
             .appendingPathComponent("pacer-render-ui", isDirectory: true)
     }
 

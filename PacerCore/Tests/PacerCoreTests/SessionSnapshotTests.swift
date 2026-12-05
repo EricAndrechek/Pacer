@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #211: `/v1/session` is answered from the API snapshot for every live
 // session, so a store stall no longer costs `pacer` its timeout and then the
@@ -30,7 +31,7 @@ struct SessionSnapshotTests {
 
     /// A Desktop records folder naming `session` as `desktopOrg`'s.
     static func desktopDirectory(session: String) throws -> (DesktopSessionDirectory, URL) {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-desktop-\(UUID().uuidString)")
         let folder = root.appendingPathComponent("claude-code-sessions")
             .appendingPathComponent("55555555-5555-4555-8555-555555555555")

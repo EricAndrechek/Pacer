@@ -193,7 +193,7 @@ jobs:
           generate-project: "false"
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: bin/dev-generate.sh
 
       - name: Build app (Release, unsigned)
         # We build unsigned and sign manually below — same pattern as

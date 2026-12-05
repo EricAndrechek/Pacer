@@ -98,7 +98,10 @@ Concretely, never write, run, or leave behind anything that:
 - launches the app binary, or a copy of the bundle, outside `make render-live`
   and the documented diagnostic modes (`PACER_COLD_START_PROBE` and the archive
   modes). A second process of the bundle opens the dashboard window unless it is
-  one of those modes;
+  one of those modes. Those modes stay windowless and never take focus, even
+  when an open of Pacer (the owner's Dock or Raycast click, a widget tap,
+  another script's `open`) reaches them: they hand it on to the owner's Pacer
+  (`LaunchHandoff`, below), which is the one thing that may come forward;
 - records the screen or captures another app's windows — with one sanctioned
   exception, below.
 
@@ -343,8 +346,8 @@ forbidden (see "Never take over the machine"). If a page you need is not in
 `LiveRenderMode.Page`, add a case; that is a one-line change and it is how
 Settings got there.
 
-Three things it does so you do not have to remember them, all in
-`LiveRenderMode` and `bin/dev-render-live.sh`:
+What it does so you do not have to remember it, all in `LiveRenderMode`,
+`PacerAppDelegate` and `bin/dev-render-live.sh`:
 
 - **Read-only store.** A second process writing the live store while the app
   runs is not something to discover later.
@@ -359,9 +362,46 @@ Three things it does so you do not have to remember them, all in
   second process's dashboard at the autosaved frame, right over the owner's,
   until `suppressWindowsWhileDiagnosticRuns` closed it a moment later: a flash
   on every run.
+- **Opens that reach it are handed on** (`LaunchHandoff`, #570). Launch
+  Services routes an open of the bundle to a running process of it, and the
+  render is one: on 2026-12-04 the owner quit Pacer during a four-minute
+  render, opened it from Raycast and the Dock, and both opens went to the
+  render, which has no window. Now a reopen or a `pacer://` URL that reaches
+  any diagnostic run, with an activation arriving within a second of it (one
+  click is a reopen and an activation, in either order), is gathered into one
+  request and passed to the owner's Pacer, told to show its dashboard, or, if
+  none is running, to a new instance of `/Applications/Pacer.app`, started
+  with `/usr/bin/open -n` under `LaunchMode.environmentForRealLaunch`: Launch
+  Services hands the CALLER's environment to an app it launches, and
+  `NSWorkspace.OpenConfiguration.environment` only merges over it, so a
+  Pacer started through `NSWorkspace` from a render came up as another render
+  (no window, no lock; found by the owner's on-machine check, 2026-12-05;
+  `bin/check-launch-environment.sh` shows it). It
+  brings anything forward only when the open asked to (Launch Services put
+  the diagnostic in front; `open -g` does not), and the diagnostic itself
+  answers the reopen with no window. **An activation alone is never an
+  open:** once an open has been routed to it, the render is a UI element, and
+  macOS can make it the next active app when the owner closes the dashboard
+  or quits Pacer; counted as a click, that would reopen what he had just put
+  away. After each hand-off the run also goes back to the activation policy
+  it launched with (`.prohibited`). The archive modes and account assignment
+  need Pacer closed, so they start it on their way out instead. The render's
+  `Handoff` lines are printed with its output.
+- **Real launches are not blocked by it.** The single-instance gate is a lock
+  (`InstanceLock`: `instance.lock` in the App Group container) that the
+  render never takes. The old gate exited whenever any process of the bundle
+  ran, so the crash relauncher's, Sparkle's and `make install`'s launches all
+  stayed down until the render ended. The runs that need Pacer closed do take
+  it (`DiagnosticInstanceGate`: account assignment writes the store, the
+  archive modes hold the archive's lock), recording no pid, so a real launch
+  during one, `open -n` included, exits as if Pacer were running; one that
+  finds the owner's Pacer holding it refuses to run.
 - **The real app is re-opened on the way out** if it isn't running, on success,
   failure or Ctrl-C. Never when it is: `open` on a running Pacer is a reopen
-  event, and that brings the dashboard up.
+  event, and that brings the dashboard up. "Running" is the lock's holder, not
+  `pgrep -x Pacer` (which matches diagnostic processes too), since a hand-off
+  may already have started one; and the reopen is `open -n -g`, so it cannot
+  land on another diagnostic run.
 
 The view scope is set *ephemerally* while walking scopes — `UsageScope.select`
 persists to App Group defaults, which the running app reads, so walking scopes
@@ -774,6 +814,22 @@ Pacer back after a crash ("Relaunch after a crash", below).
 | `make verify` | "Does every target compile": no signing, no install. `make verify-changed` skips it when only docs, tests or the site changed. |
 | `make test` | PacerCore Swift Testing run, all of it. `make test-changed` runs what a change reaches; `make test FILTER=…` one suite. |
 
+**Tests leave nothing on the machine.** Every test process (all three
+`PacerCore/Tests` targets, however it is run) gets a private temp root,
+`<user temp>/pacer-tests-<pid>-XXXXXX`, made by a C constructor in
+`PacerTestSandboxC` before any Swift runs and removed at exit; the next test
+process sweeps roots whose process died (`kill -9`, crash) or that are over a
+day old. Tests ask `TestSandbox.root` / `TestSandbox.path` for a scratch
+location. macOS ignores `$TMPDIR` in `FileManager.temporaryDirectory` and
+`NSTemporaryDirectory()`, so using either writes to the shared temp dir and
+leaves it there (thousands of dirs and stores before this); likewise
+`UserDefaults(suiteName:)` (`TestDefaults` puts its plists in the root).
+`TestSandboxLintTests` and `TestDefaultsLintTests` fail on those, and on
+Library, Caches and App Group paths. `make test` and `make test-ingest-parity`
+also run `bin/test-leak-guard.sh`, which compares the temp dir and
+`~/Library/Preferences` before and after and fails naming anything new. A
+throwaway package that reuses test files adds the `PacerTestSandbox` product.
+
 Logs at `~/Library/Logs/Pacer/Pacer.err.log` — read this directly
 when debugging. PacerCore.Log writes to stderr; the AppDelegate
 `freopen`s stderr to that file early in init so log lines survive
@@ -927,6 +983,14 @@ or not "Open at Login" is on, with no prompt.
 - The real-session check is `bin/dev-crash-relaunch-check.sh`. It quits and
   kills the owner's Pacer, so it runs only with his go-ahead; bare, it prints
   its plan.
+- **A relaunch is not stopped by a diagnostic run** (#570). The single-instance gate
+  is the instance lock (`InstanceLock`), which the kernel releases when Pacer
+  ends however it ends, and which the renders and probes never take. It used
+  to exit on finding any process of the bundle, so a crash during a `make
+  render-live` stayed down until the render ended. (The archive and account
+  modes do take it, but they run only with Pacer closed.) The lock's
+  descriptor is close-on-exec: the relauncher outlives Pacer and must not
+  hold it for the Pacer it starts.
 
 ### Why we do not use the Xcode project's signing flags from CLI directly
 
@@ -1286,8 +1350,12 @@ never drop a read just because a newer write arrived), and the pace card reads
 its accounts on `AccountList.dashboardGeneration` in a child view, so a poll
 re-runs that child and not the card. A view that bakes `pacerModelColor` into
 rows it keeps rebuilds them on `PacerModelPaletteSignal`. A new
-card on that tab does the same; History, Projects, Models and Settings still
-hold `@Query`s and cost only while their tab is open.
+card on that tab does the same. Projects (#573) reads that way too, in one
+read keyed on `ProjectsReadKey` (scope, range, day, writes, merges and
+`CollectionsWriteSignal`, which every collection save bumps), keeping its rows
+up while a new scope's or range's read is in flight; Models keys on
+`DashboardRollupKey`. History and Settings still hold `@Query`s and cost only
+while their tab is open.
 
 ### Long-lived hosts key on every input their `init` captures
 
@@ -1454,10 +1522,11 @@ of your own the same way.
 
 - **Computed properties re-run on every body pass.** Hover state, sort
   changes, parent re-renders all trigger body re-fires. Anything more
-  expensive than O(N=10) belongs in a `@State` cache refreshed via
-  `.onChange(of: scanMeta.first?.value)` — the scan-meta tick is the
-  canonical "data changed" signal. Pattern in `TodayTimelineCard`,
-  `HeatmapCard`, `ModelsView`, `ProjectsView`, `ProjectDetailView`.
+  expensive than O(N=10) belongs in a `@State` cache refreshed when its
+  data changes: on a window that can be left open, an off-main read keyed on
+  the gated write signal (`DashboardRollupKey`, `ProjectsReadKey`; the
+  scan-meta `@Query` re-fires on every save, asleep too, #573). Pattern in
+  `TodayTimelineCard`, `ModelsView`, `ProjectsView`.
 - **A view that draws from thousands of rows reduces them off the main actor
   once per data change and once per minute tick, and assigns the reduction in
   the same turn as its data (`PaceSeriesPrep`); the body only looks values up.**

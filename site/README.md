@@ -140,8 +140,10 @@ Ported from room-planner's (its `docs/DEPLOY.md`, "Discovery for agents").
 Two things to know about the published skill (owner's call, 2026-11-27): a
 copy installed from the site, by hand or by an agent, shows as `.foreign` in
 Pacer's Settings (`ClaudeSkillInstaller`: Pacer did not write it, so it leaves
-it alone and has no `pacer` command beside it); and it tracks `main`, so it can
-be ahead of the latest release.
+it alone; its `pacer` is the plugin's script that finds the app, not Pacer's
+link); and it tracks `main`, so it can be ahead of the latest release. The
+Claude Code plugin (#132) is the same skill from the repo's marketplace,
+`.claude-plugin/marketplace.json`.
 
 Not published, because nothing needs them: OAuth or OpenID metadata
 (`/.well-known/oauth-protected-resource`, `oauth-authorization-server`,

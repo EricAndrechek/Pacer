@@ -1,3 +1,4 @@
+import PacerTestSandbox
 import Foundation
 import Testing
 @testable import PacerCore
@@ -66,7 +67,7 @@ import Testing
     }
 
     private func tempFile(_ name: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("draft-\(UUID().uuidString)")
+        let dir = TestSandbox.root.appendingPathComponent("draft-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(name)
         try Data("fixture".utf8).write(to: url)

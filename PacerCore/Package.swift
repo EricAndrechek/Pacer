@@ -9,6 +9,8 @@ let package = Package(
         .library(name: "PacerUI", targets: ["PacerUI"]),
         .library(name: "PacerPace", targets: ["PacerPace"]),
         .library(name: "PacerRelaunch", targets: ["PacerRelaunch"]),
+        // Test support only: the throwaway packages in bin/ that reuse PacerCore's test files link it.
+        .library(name: "PacerTestSandbox", targets: ["PacerTestSandbox"]),
     ],
     targets: [
         .target(
@@ -41,9 +43,15 @@ let package = Package(
         // runs. No dependencies, not even Foundation, so the relauncher that
         // links it stays tiny; PacerCore and the app use it from their side.
         .target(name: "PacerRelaunch"),
+        // Every test process gets a private temp root that is removed at exit
+        // (and swept after a crash), so no run leaves files on the machine.
+        // Test targets must depend on `PacerTestSandbox`; `TestSandboxTests`
+        // in each proves the root is active.
+        .target(name: "PacerTestSandboxC", path: "Sources/PacerTestSandboxC"),
+        .target(name: "PacerTestSandbox", dependencies: ["PacerTestSandboxC"]),
         .testTarget(
             name: "PacerCoreTests",
-            dependencies: ["PacerCore", "PacerUI", "PacerRelaunch"],
+            dependencies: ["PacerCore", "PacerUI", "PacerRelaunch", "PacerTestSandbox"],
             // The forecast arena's port fixtures (`research/arena`,
             // `arena port-fixtures`): synthetic inputs and the Python
             // reference's outputs, which the Swift ports must reproduce.
@@ -57,13 +65,13 @@ let package = Package(
         ),
         .testTarget(
             name: "PacerPaceTests",
-            dependencies: ["PacerPace", "PacerCore"],
+            dependencies: ["PacerPace", "PacerCore", "PacerTestSandbox"],
             // The frozen bash implementation the port is compared against.
             exclude: ["Oracle"]
         ),
         .testTarget(
             name: "PacerRelaunchTests",
-            dependencies: ["PacerRelaunch"]
+            dependencies: ["PacerRelaunch", "PacerTestSandbox"]
         ),
     ]
 )
