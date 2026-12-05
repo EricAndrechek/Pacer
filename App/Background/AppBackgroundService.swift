@@ -211,8 +211,9 @@ final class AppBackgroundService {
                 // keep, handed to `ArchiveSync` for the raw archive (#543).
                 observationLedger: .shared,
                 // And what the transcripts say about how sessions ran: turn
-                // starts, tool calls, subagents (#275). Local only.
-                metadataQueue: .shared),
+                // starts, tool calls, subagents (#275). Local only. Read only
+                // when there is an archive to take it.
+                metadataQueue: Self.archiveStagingURL() == nil ? nil : .shared),
             oauthClient: oauthClient,
             oauthPoolStore: KeychainTokenPoolStore()
         )

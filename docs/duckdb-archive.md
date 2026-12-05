@@ -555,6 +555,92 @@ archive pass appended them with every field filled; 45 rows the live app had
 stored without a ledger behind them came with their thinking tokens and NULL
 line fields, and the hourly integrity check passed.
 
+### Update 2026-12-05 — what a session did, beside its turns (#275)
+
+A transcript says more than what each turn cost: what started it (a prompt,
+a peer's message, a Monitor event, a scheduled loop), every tool call and how
+much it returned, and how each subagent was spawned. None of it is a field of
+a usage line, so #543 couldn't keep it, and Claude Code deletes the
+transcripts after 30 days. The archive now keeps it in tables of its own
+beside `turn` (`archive_meta.schema_version` 4; `turn` is unchanged), created
+on open when missing, so an archive from any earlier build gains them.
+
+**Metadata only.** Sizes in characters (Unicode scalars, which DuckDB's
+`length()` and Python's `len` count alike), labels as written, ids the
+transcript already carries, tool and MCP server names. Never prompt text, a
+peer's message or name, tool input or output, a notification's summary or
+event, a subagent's description or name, a worktree's path, or any other
+path. Nothing here is sent anywhere. `prompt_snapshot` (#275's fourth table)
+is deferred to #221's opt-in: it is the prompt's own make-up.
+
+| table | one row per | columns |
+| --- | --- | --- |
+| `turn_start` | user record that is not a tool's answer (`uuid`) | `ts`, `uuid`, `session_id`, `file_kind`, `is_sidechain`, `agent_id`, `entrypoint`, `origin_kind` (`origin.kind`), `prompt_source`, `turn_origin`, `scheduled_task_id`, `wakeup_source`, `is_meta`, `is_compact_summary`, `notification_kind`, `notification_status`, `notification_task_id`, `notification_tool_use_id`, `text_chars` |
+| `tool_use` | `tool_use` block (`tool_use_id`) | `ts`, `tool_use_id`, `session_id`, `file_kind`, `is_sidechain`, `agent_id`, `turn_key` (`turn.dedup_key`), `name`, `mcp_server`, `caller_type`, `input_chars` |
+| `tool_result` | `tool_result` block (`tool_use_id`) | `ts`, `tool_use_id`, `session_id`, `file_kind`, `is_sidechain`, `agent_id`, `result_chars`, `is_error` |
+| `agent` | distinct `agent-<id>.meta.json` content | `agent_id`, `session_id`, `file_kind`, `workflow_run_id`, `agent_type`, `requested_model`, `is_fork`, `is_built_in`, `spawn_depth`, `request_shape`, `request_non_interactive`, `tool_use_id`, `parent_agent_id`, `effort`, `picked_effort_model`, `spawned_with_worktree`, `in_workflow_run` |
+| `tool_call` (view) | `tool_use`, with its result | `tool_use`'s columns, `result_ts`, `result_chars`, `is_error` |
+
+- **Where #275 proposed a `file` column**, the tables keep `session_id`,
+  `file_kind` and `agent_id`: which transcript, without its path.
+- **`notification_kind`** is read off a `<task-notification>` message's own
+  tags: `monitor` when it carries an `<event>`, `background_command` or
+  `agent_finished` by the start of its `<summary>`, else `other`. Status, task
+  id and tool use id are kept only when they are short tokens. The summary is
+  not kept (#275 proposed it, 200 characters): it quotes the description the
+  Monitor or command was given, the user's or the model's own words. #230's
+  `event_class` needs that text or a join across tables, so it is left to
+  #230's views; the task id and the stream's end (`status` on a Monitor
+  notification) are what an expiry or re-arm count needs.
+- **`mcp_server`** is parsed from the tool's name (`mcp__<server>__<tool>`).
+  The line's `attributionMcpServer` (the #543 note below suggested it) names
+  the server a turn served, not the server of the tool it called: on a real
+  tree it matched 2,106 MCP calls, differed on 477 and was missing on 2,791.
+- **`agent`** leaves out `finished`, `stoppedByUser` and
+  `worktreeCleanlyRemoved`: Claude Code writes them when the agent ends, up
+  to 155 s after its last transcript line, so a row read during the run would
+  lack them. A meta whose kept fields change is a second row; the later
+  append is the later reading.
+
+**One row per identity, idempotent.** The store keeps none of this, so the
+archive is these rows' only record and nothing reconciles them: each table
+keeps one row per `uuid`, `tool_use_id` or agent row, whatever arrives twice.
+Replays are the common case, not the edge: on a real tree 30% of user records
+and 41% of tool calls appear in more than one transcript (a forked subagent
+replays its parent's conversation, a resumed session its own), nearly every
+copy at the same instant. Both ingest paths keep the copy
+`SelectableMetadataRow.isKept` picks (the earliest, then the file by bytes,
+then every other value), as `isKept` does for turns, and the archive leaves
+out a row whose identity it holds within a day of the batch's instants
+(`metadataDedupMargin`), so a live cycle's append never reads the whole
+table. A full scan's staged file is checked against everything.
+
+**Both ingest paths.**
+- *Live cycles* (`JSONLScanner`, only when the app passes a queue, so tests
+  and diagnostic runs read what they did): one filter pass finds the turn
+  candidates and the user records together
+  (`TurnLineFilter.firstCandidate`: `"type":"user"` joins the patterns, two
+  more vector loads a step). Each candidate line is walked by `JSONBytes`, not
+  decoded: a tool result's bytes are skipped eight at a time and counted in
+  the same pass, where `JSONDecoder` would build every string of the result,
+  twice (`message.content` and `toolUseResult`). A subagent transcript's
+  `meta.json` is read when the transcript is opened and its stamp moved. The
+  rows go to `ArchiveMetadataQueue`, and `ArchiveSync` appends them on its
+  next pass. A crash before that loses them until a full scan reads the lines
+  again, like the #543 ledger.
+- *Full scans* (`ArchiveImporter`, after the turn query): one more DuckDB
+  query, `metadataSQL`, rule for rule with the line scanner, written as a
+  parquet file to `raw-archive-staging/` beside the archive (millions of rows
+  on a large tree, which never become Swift values), renamed when whole.
+  `ArchiveSync` ingests and removes it on its next pass, so it also survives
+  a quit. Agents are read by the same Swift reader on both paths.
+- `ArchiveMetadataTests` (`make test-ingest-parity`) archives a tree of every
+  shape through both and compares every row of every table;
+  `make archive-metadata-gate CLAUDE=<frozen dir> ARCHIVE=<archive>` is the
+  differential gate on real data: an independent Python pass over the JSONL
+  against the archive, per UTC day, turn starts by origin and tool calls and
+  their result characters by tool, within 0.5%.
+
 ## The bug the gate found (this one DID ship)
 
 Claude Code appends the same assistant message to the transcript several times
@@ -757,9 +843,11 @@ transcripts by hand, removes nothing Pacer has already read.
   short id a line carries (stop reason, service tier, web searches, subagent,
   effort, which skill or MCP tool, main or subagent transcript; the list is in
   [the #543 update](#update-2026-12-04--turn-keeps-every-observation-a-line-carries-543-222)).
-  Tool calls and their sizes, prompts and what started a turn are not per-turn
-  fields of a usage line; they go with the transcript (#275 for their sizes,
-  #221 for the text).
+  Tool calls and their sizes, what started a turn and how each subagent was
+  spawned are not per-turn fields of a usage line; since #275 the archive
+  keeps them in tables of their own
+  ([the #275 update](#update-2026-12-05--what-a-session-did-beside-its-turns-275)).
+  Prompts and every other text go with the transcript (#221).
 
 ### Which passes read transcripts
 

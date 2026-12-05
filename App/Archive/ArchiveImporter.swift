@@ -495,10 +495,11 @@ struct ArchiveImporter: BulkTranscriptImporter {
         let importSeconds = Date().timeIntervalSince(started)
         Telemetry.span(Telemetry.Span.sequential(
             op: "history.bulk_import", name: "import", start: started,
+            // The metadata pass (#275) is not a phase here: nothing new is
+            // sent for it.
             phases: [("marks", marked.timeIntervalSince(started)),
                      ("query", queried.timeIntervalSince(marked)),
-                     ("rows", rowsRead.timeIntervalSince(queried)),
-                     ("metadata", Date().timeIntervalSince(rowsRead))],
+                     ("rows", rowsRead.timeIntervalSince(queried))],
             attributes: ["entries": .int(entries.count), "files": .int(marks.count),
                          "threads": .int(Self.threads)]))
         return BulkImportResult(entries: entries,
@@ -587,15 +588,16 @@ struct ArchiveImporter: BulkTranscriptImporter {
         let sources = projectsDirectories.map { "'\(quoted($0 + "/**/*.jsonl"))'" }.joined(separator: ", ")
         func text(_ e: String) -> String { "(CASE WHEN json_type(\(e)) = 'VARCHAR' THEN \(e)->>'$' END)" }
         func bool(_ e: String) -> String { "(CASE WHEN json_type(\(e)) = 'BOOLEAN' THEN CAST(\(e) AS BOOLEAN) END)" }
-        // A content array's `text` blocks whose text is a string.
+        // A content array's `text` blocks whose text is a string. Each lambda
+        // names its own parameter: they nest.
         func textBlocks(_ e: String) -> String {
-            "list_filter(json_extract(\(e), '$[*]'), lambda b: json_extract_string(b, '$.type') = 'text' "
-                + "AND json_type(b, '$.text') = 'VARCHAR')"
+            "list_filter(json_extract(\(e), '$[*]'), lambda tb: json_extract_string(tb, '$.type') = 'text' "
+                + "AND json_type(tb, '$.text') = 'VARCHAR')"
         }
         func textChars(_ e: String) -> String {
             "(CASE json_type(\(e)) WHEN 'VARCHAR' THEN length(\(e)->>'$') "
                 + "WHEN 'ARRAY' THEN CAST(COALESCE(list_sum(list_transform(\(textBlocks(e)), "
-                + "lambda b: length(b->>'$.text'))), 0) AS BIGINT) END)"
+                + "lambda tc: length(tc->>'$.text'))), 0) AS BIGINT) END)"
         }
         // The first `<tag>…</tag>` with no `<` inside, when it is a token.
         func tag(_ name: String) -> String {
@@ -603,11 +605,50 @@ struct ArchiveImporter: BulkTranscriptImporter {
             return "(CASE WHEN is_notification AND regexp_full_match(\(found), '[A-Za-z0-9_-]{1,64}') "
                 + "THEN \(found) END)"
         }
+        // The characters of every string value in a JSON text, at any
+        // depth, keys left out: each string token, with a `:` after it when
+        // it is a key, read left to right (so a match never starts inside a
+        // string), each escape one character. On DuckDB's own minified JSON,
+        // where a value is never followed by `:`. Row by row: `json_tree` in
+        // a correlated subquery made DuckDB hold every input at once (2 GB
+        // more on 2.9 GB of transcripts).
+        func stringValueChars(_ json: String) -> String {
+            "CAST(COALESCE(list_sum(list_transform("
+                + "regexp_extract_all(\(json), '\"(?:[^\"\\\\]|\\\\.)*\":?', 0), "
+                + "lambda st: CASE WHEN suffix(st, ':') THEN 0 "
+                + "ELSE length(regexp_replace(st[2:-2], '\\\\u[0-9a-fA-F]{4}|\\\\.', 'x', 'g')) END)), 0) AS BIGINT)"
+        }
         let summary = "regexp_extract(t, '<summary>([^<]*)</summary>', 1)"
         let uuidShape = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
         let tieBreak = RawArchive.stagedMetadataColumns.dropFirst(4)
             .map { "\($0.name) ASC NULLS FIRST" }.joined(separator: ", ")
         let columns = RawArchive.stagedMetadataColumns.map(\.name).joined(separator: ", ")
+        // A message's first text: the content as a string, or its first `text` block's.
+        let firstText = "CASE json_type(content) WHEN 'VARCHAR' THEN content->>'$' "
+            + "WHEN 'ARRAY' THEN (\(textBlocks("content")))[1]->>'$.text' END"
+        // Each tool block as a small struct; a tool use keeps its `input`
+        // for `json_tree` below, a tool result nothing of its content.
+        let item = "STRUCT(key VARCHAR, name VARCHAR, caller_type VARCHAR, input JSON, result_chars BIGINT, is_error BOOLEAN)"
+        func resultItem(_ id: String, _ isError: String, _ content: String) -> String {
+            "{'key': \(text(id)), 'name': NULL, 'caller_type': NULL, 'input': NULL, "
+                + "'result_chars': \(textChars(content)), 'is_error': \(bool(isError))}"
+        }
+        func useItem(_ id: String, _ name: String, _ caller: String, _ input: String) -> String {
+            "{'key': \(text(id)), 'name': \(text(name)), 'caller_type': \(text(caller)), "
+                + "'input': \(input), 'result_chars': NULL, 'is_error': NULL}"
+        }
+        // Memory decides the shape. A tool result's content is most of the
+        // bytes read, written twice on its line, and every JSON function call
+        // on it parses and copies it again: computed block by block from the
+        // content array, the query needed 2.9 GB on 2.9 GB of transcripts and
+        // ran out of its 1.5 GB cap within seconds (as it did with a UNION
+        // over a shared CTE, which DuckDB materialized). So each line is
+        // parsed once for every field, its first block's included, by fixed
+        // paths in one call (each `json_extract` call parses the whole line
+        // again, and DuckDB holds every parse of a 2,048-line chunk at once);
+        // the content array is extracted only for a turn start (a prompt,
+        // small) and for the rare line with more than one block. Then each line is a list of small structs (a turn start is
+        // one NULL item), unnested; only small columns reach the ranking.
         return """
         WITH lines AS (
             SELECT json AS j, filename AS fname FROM read_ndjson_objects([\(sources)],
@@ -616,49 +657,61 @@ struct ArchiveImporter: BulkTranscriptImporter {
                OR (contains(json, '"assistant"') AND contains(json, '"type":"tool_use"'))
         ),
         parsed AS (
-            SELECT json_extract_string(j, '$.type') AS type,
-                   epoch_us(TRY_CAST(json_extract_string(j, '$.timestamp') AS TIMESTAMPTZ)) AS ts_us,
-                   json_extract(j, ['$.uuid', '$.sessionId', '$.agentId', '$.entrypoint', '$.origin.kind',
-                                    '$.promptSource', '$.turnOrigin', '$.scheduledTaskId', '$.wakeupSource',
-                                    '$.isSidechain', '$.isMeta', '$.isCompactSummary', '$.message.id',
-                                    '$.requestId', '$.message.content']) AS x,
-                   f.fname, f.file_kind
+            SELECT j, f.fname, f.file_kind,
+                   json_extract(j, ['$.type', '$.timestamp', '$.uuid', '$.sessionId', '$.agentId',
+                                    '$.entrypoint', '$.origin.kind', '$.promptSource', '$.turnOrigin',
+                                    '$.scheduledTaskId', '$.wakeupSource', '$.isSidechain', '$.isMeta',
+                                    '$.isCompactSummary', '$.message.id', '$.requestId',
+                                    '$.message.content[0].type', '$.message.content[0].tool_use_id',
+                                    '$.message.content[0].is_error', '$.message.content[0].content',
+                                    '$.message.content[0].id', '$.message.content[0].name',
+                                    '$.message.content[0].caller.type', '$.message.content[0].input',
+                                    '$.message.content[1]']) AS x
             FROM lines JOIN transcript_file f ON f.fname = lines.fname
         ),
-        base AS (
-            SELECT type, ts_us, x, fname, file_kind, x[15] AS content,
-                   \(text("x[2]")) AS session_id, \(bool("x[10]")) AS is_sidechain, \(text("x[3]")) AS agent_id
-            FROM parsed WHERE ts_us IS NOT NULL AND type IN ('user', 'assistant')
-        ),
-        users AS (
-            SELECT *, COALESCE(json_type(content) = 'ARRAY' AND list_contains(list_transform(
-                       json_extract(content, '$[*]'), lambda b: json_extract_string(b, '$.type')), 'tool_result'),
+        typed AS (
+            SELECT *,
+                   -- At most one block, typed: its fields are x[17…24].
+                   x[25] IS NULL AND x[17] IS NOT NULL AS single,
+                   COALESCE(type = 'user' AND CASE WHEN x[25] IS NULL THEN x[17]->>'$' = 'tool_result'
+                       ELSE list_contains(json_extract_string(j, '$.message.content[*].type'), 'tool_result') END,
                        false) AS has_result
-            FROM base WHERE type = 'user'
+            FROM (SELECT *, x[1]->>'$' AS type, epoch_us(TRY_CAST(x[2]->>'$' AS TIMESTAMPTZ)) AS ts_us FROM parsed)
+            WHERE ts_us IS NOT NULL AND type IN ('user', 'assistant')
         ),
-        starts AS (
-            SELECT *, COALESCE(starts_with(t, '<task-notification>'), false) AS is_notification
-            FROM (SELECT *, CASE json_type(content) WHEN 'VARCHAR' THEN content->>'$'
-                                 WHEN 'ARRAY' THEN (\(textBlocks("content")))[1]->>'$.text' END AS t
-                  FROM users WHERE NOT has_result AND regexp_full_match(\(text("x[1]")), '\(uuidShape)'))
+        reduced AS (
+            SELECT * EXCLUDE (j, x, content),
+                   CASE WHEN type = 'assistant' THEN 'tool_use' WHEN has_result THEN 'tool_result'
+                        ELSE 'turn_start' END AS kind,
+                   \(text("x[3]")) AS uuid, \(text("x[4]")) AS session_id, \(text("x[5]")) AS agent_id,
+                   \(text("x[6]")) AS entrypoint, \(text("x[7]")) AS origin_kind,
+                   \(text("x[8]")) AS prompt_source, \(text("x[9]")) AS turn_origin,
+                   \(text("x[10]")) AS scheduled_task_id, \(text("x[11]")) AS wakeup_source,
+                   \(bool("x[12]")) AS is_sidechain, \(bool("x[13]")) AS is_meta,
+                   \(bool("x[14]")) AS is_compact_summary,
+                   CASE WHEN \(text("x[15]")) IS NOT NULL AND \(text("x[16]")) IS NOT NULL
+                        THEN \(text("x[15]")) || ':' || \(text("x[16]")) END AS line_turn_key,
+                   CASE WHEN type = 'user' AND NOT has_result THEN \(textChars("content")) END AS text_chars,
+                   CASE WHEN type = 'user' AND NOT has_result THEN \(firstText) END AS t,
+                   CASE WHEN type = 'user' AND NOT has_result THEN [NULL::\(item)]
+                        WHEN single AND has_result THEN [\(resultItem("x[18]", "x[19]", "x[20]"))]
+                        WHEN single THEN CASE WHEN x[17]->>'$' = 'tool_use'
+                                              THEN [\(useItem("x[21]", "x[22]", "x[23]", "x[24]"))]
+                                              ELSE []::\(item)[] END
+                        WHEN type = 'user' THEN list_transform(list_filter(json_extract(content, '$[*]'),
+                            lambda fb: json_extract_string(fb, '$.type') = 'tool_result'),
+                            lambda rb: \(resultItem("rb->'$.tool_use_id'", "rb->'$.is_error'", "rb->'$.content'")))
+                        WHEN json_type(content) = 'ARRAY' THEN list_transform(list_filter(json_extract(content, '$[*]'),
+                            lambda fb: json_extract_string(fb, '$.type') = 'tool_use'),
+                            lambda ub: \(useItem("ub->'$.id'", "ub->'$.name'", "ub->'$.caller.type'", "ub->'$.input'")))
+                        ELSE []::\(item)[] END AS items
+            FROM (SELECT *, CASE WHEN (type = 'user' AND NOT has_result) OR NOT single
+                                 THEN json_extract(j, '$.message.content') END AS content
+                  FROM typed)
+            WHERE type <> 'user' OR has_result OR regexp_full_match(\(text("x[3]")), '\(uuidShape)')
         ),
-        uses AS (
-            SELECT *, \(text("b->'$.name'")) AS tool_name
-            FROM (SELECT *, unnest(json_extract(content, '$[*]')) AS b
-                  FROM base WHERE type = 'assistant' AND json_type(content) = 'ARRAY')
-            WHERE json_extract_string(b, '$.type') = 'tool_use'
-        ),
-        results AS (
-            SELECT * FROM (SELECT *, unnest(json_extract(content, '$[*]')) AS b FROM users WHERE has_result)
-            WHERE json_extract_string(b, '$.type') = 'tool_result'
-        ),
-        all_rows AS (
-            SELECT 'turn_start' AS kind, ts_us, lower(\(text("x[1]"))) AS key, fname,
-                   session_id, file_kind, is_sidechain, agent_id,
-                   \(text("x[4]")) AS entrypoint, \(text("x[5]")) AS origin_kind,
-                   \(text("x[6]")) AS prompt_source, \(text("x[7]")) AS turn_origin,
-                   \(text("x[8]")) AS scheduled_task_id, \(text("x[9]")) AS wakeup_source,
-                   \(bool("x[11]")) AS is_meta, \(bool("x[12]")) AS is_compact_summary,
+        noted AS (
+            SELECT * EXCLUDE (t),
                    CASE WHEN is_notification THEN
                        CASE WHEN contains(t, '<event>') THEN 'monitor'
                             WHEN starts_with(\(summary), 'Background command') THEN 'background_command'
@@ -667,28 +720,36 @@ struct ArchiveImporter: BulkTranscriptImporter {
                    END AS notification_kind,
                    \(tag("status")) AS notification_status,
                    \(tag("task-id")) AS notification_task_id,
-                   \(tag("tool-use-id")) AS notification_tool_use_id,
-                   \(textChars("content")) AS text_chars
-            FROM starts
-            UNION ALL BY NAME
-            SELECT 'tool_use' AS kind, ts_us, \(text("b->'$.id'")) AS key, fname,
+                   \(tag("tool-use-id")) AS notification_tool_use_id
+            FROM (SELECT *, COALESCE(starts_with(t, '<task-notification>'), false) AS is_notification FROM reduced)
+        ),
+        unnested AS (
+            SELECT * EXCLUDE (items, is_notification), unnest(items) AS item FROM noted
+        ),
+        all_rows AS (
+            SELECT kind, ts_us, fname,
+                   CASE WHEN kind = 'turn_start' THEN lower(uuid) ELSE item.key END AS key,
                    session_id, file_kind, is_sidechain, agent_id,
-                   CASE WHEN \(text("x[13]")) IS NOT NULL AND \(text("x[14]")) IS NOT NULL
-                        THEN \(text("x[13]")) || ':' || \(text("x[14]")) END AS turn_key,
-                   tool_name AS name,
-                   CASE WHEN starts_with(tool_name, 'mcp__') AND strpos(substr(tool_name, 6), '__') > 1
-                        THEN substr(tool_name, 6, strpos(substr(tool_name, 6), '__') - 1) END AS mcp_server,
-                   \(text("b->'$.caller.type'")) AS caller_type,
-                   CASE WHEN json_extract(b, '$.input') IS NOT NULL THEN
-                       (SELECT CAST(COALESCE(SUM(length(v.value->>'$')), 0) AS BIGINT)
-                        FROM json_tree(b->'$.input') v WHERE v.type = 'VARCHAR') END AS input_chars
-            FROM uses
-            UNION ALL BY NAME
-            SELECT 'tool_result' AS kind, ts_us, \(text("b->'$.tool_use_id'")) AS key, fname,
-                   session_id, file_kind, is_sidechain, agent_id,
-                   \(textChars("b->'$.content'")) AS result_chars,
-                   \(bool("b->'$.is_error'")) AS is_error
-            FROM results
+                   CASE WHEN kind = 'turn_start' THEN entrypoint END AS entrypoint,
+                   CASE WHEN kind = 'turn_start' THEN origin_kind END AS origin_kind,
+                   CASE WHEN kind = 'turn_start' THEN prompt_source END AS prompt_source,
+                   CASE WHEN kind = 'turn_start' THEN turn_origin END AS turn_origin,
+                   CASE WHEN kind = 'turn_start' THEN scheduled_task_id END AS scheduled_task_id,
+                   CASE WHEN kind = 'turn_start' THEN wakeup_source END AS wakeup_source,
+                   CASE WHEN kind = 'turn_start' THEN is_meta END AS is_meta,
+                   CASE WHEN kind = 'turn_start' THEN is_compact_summary END AS is_compact_summary,
+                   notification_kind, notification_status, notification_task_id, notification_tool_use_id,
+                   text_chars,
+                   CASE WHEN kind = 'tool_use' THEN line_turn_key END AS turn_key,
+                   item.name AS name,
+                   CASE WHEN starts_with(item.name, 'mcp__') AND strpos(substr(item.name, 6), '__') > 1
+                        THEN substr(item.name, 6, strpos(substr(item.name, 6), '__') - 1) END AS mcp_server,
+                   item.caller_type AS caller_type,
+                   CASE WHEN kind = 'tool_use' AND item.input IS NOT NULL
+                        THEN \(stringValueChars("CAST(item.input AS VARCHAR)")) END AS input_chars,
+                   item.result_chars AS result_chars,
+                   item.is_error AS is_error
+            FROM unnested
         )
         SELECT \(columns) FROM (SELECT *, 0::BIGINT AS ord FROM all_rows WHERE key IS NOT NULL)
         QUALIFY row_number() OVER (PARTITION BY kind, key
