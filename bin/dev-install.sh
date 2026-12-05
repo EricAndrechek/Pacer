@@ -96,7 +96,8 @@ fi
 echo
 echo "==> Regenerating Pacer.xcodeproj"
 cd "${REPO_ROOT}"
-xcodegen generate
+bin/dev-seed-packages.sh
+bin/dev-generate.sh
 
 # 2. Build unsigned. project.yml sets CODE_SIGNING_ALLOWED=NO globally
 #    so xcodebuild produces unsigned bundles (no provisioning profile
@@ -149,6 +150,14 @@ fi
 # labels itself "0.9.4+14 · dev (9eb8c89)" rather than project.yml's
 # placeholder version (AppVersionLabel). Empty without git: plain "dev".
 read -r -a GIT_BUILD_SETTINGS <<< "$("${REPO_ROOT}/bin/build-git-info.sh" "${REPO_ROOT}")"
+# A local Release build reports as production (Sentry release
+# `<CFBundleShortVersionString>+<build>`, PostHog app_version): with the tag's
+# version it would pass for the last release. Keep the placeholder there; a
+# Debug build is told apart by its `@dev` release and `debug` build config.
+if [ "${BUILD_CONFIGURATION}" != Debug ]; then
+    kept=(); for s in "${GIT_BUILD_SETTINGS[@]}"; do case "$s" in MARKETING_VERSION=*) ;; *) kept+=("$s") ;; esac; done
+    GIT_BUILD_SETTINGS=("${kept[@]}")
+fi
 
 echo
 echo "==> Building Pacer.app (${BUILD_CONFIGURATION}, unsigned, build ${DEV_BUILD_VERSION})"
@@ -163,6 +172,7 @@ xcodebuild \
     "${GIT_BUILD_SETTINGS[@]}" \
     build \
     | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+bin/dev-generate.sh --sync
 
 # Locate the built bundle by its stable suffix. Both Xcode product-dir
 # layouts end in Products/Debug/Pacer.app, so resolving by suffix is

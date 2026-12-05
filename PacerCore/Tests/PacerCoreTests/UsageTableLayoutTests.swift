@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 @testable import PacerCore
 @testable import PacerUI
+import PacerTestSandbox
 
 // The shared usage table hosted off-screen, measured against the real
 // `NSTableView` SwiftUI builds for it: the frame it sets itself fits its rows,
@@ -1558,7 +1559,7 @@ struct UsageTableRender {
     /// and wide windows' (1352pt, 1872pt).
     @Test func donutCards() throws {
         let dir = (ProcessInfo.processInfo.environment["PACER_RENDER_DIR"]
-            ?? FileManager.default.temporaryDirectory.path) + "/donut"
+            ?? TestSandbox.root.path) + "/donut"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         // The rendered width is the card's plus 24pt of page either side.
         let widths: [(String, CGFloat)] = [("day-modal", 660), ("project-modal", 760), ("dashboard", 849),
@@ -1578,7 +1579,7 @@ struct UsageTableRender {
 
     @Test func render() throws {
         let dir = ProcessInfo.processInfo.environment["PACER_RENDER_DIR"]
-            ?? FileManager.default.temporaryDirectory.path
+            ?? TestSandbox.root.path
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         var holders: [TestDefaults] = []
         defer { for h in holders { h.cleanup() } }

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // `ScanCoordinator.stop()` waits for the pass in flight (#475). It used to
 // return with a cycle still running, and that cycle saved after the quit had
@@ -11,7 +12,7 @@ import Testing
 // coordinator's container.
 
 private func makeFixtureRoot() throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-stop-drain-\(UUID().uuidString)")
     let projectsDir = root.appendingPathComponent("projects/-Users-test-alpha")
     try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

@@ -181,6 +181,14 @@ extension AnalyticsEvent {
         return AnalyticsEvent(.settingChanged, properties: p)
     }
 
+    /// Extra Desktop data folders were added or removed: whether any are set
+    /// now, never which (they are paths). Sent by the Desktop card's own
+    /// actions, as `open_at_login` is by its toggle, because the settings
+    /// watch never reads a key that holds paths (`AnalyticsSettings.watched`).
+    public static func desktopExtraDataDirsChanged(configured: Bool) -> AnalyticsEvent {
+        settingChanged(key: "desktop_extra_data_dirs", value: configured ? "true" : "false")
+    }
+
     // MARK: - Menu bar
 
     public static func menubarOpened() -> AnalyticsEvent { AnalyticsEvent(.menubarOpened) }

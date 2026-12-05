@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import PacerCore
 
@@ -35,6 +36,27 @@ import Testing
         let s = store()
         for i in 0..<FormatDrift.capacity { #expect(FormatDrift.firstSighting("model", "m\(i)", store: s)) }
         #expect(!FormatDrift.firstSighting("model", "one-too-many", store: s))
+    }
+
+    @Test func concurrentSightingsNeverExceedTheCap() {
+        nonisolated(unsafe) let s = store()
+        let total = FormatDrift.capacity * 3
+        let reported = Mutex(0)
+        DispatchQueue.concurrentPerform(iterations: total) { i in
+            if FormatDrift.firstSighting("model", "m\(i)", store: s) { reported.withLock { $0 += 1 } }
+        }
+        #expect(reported.withLock { $0 } == FormatDrift.capacity)
+        #expect((s.stringArray(forKey: "pacer.telemetry.formatDrift") ?? []).count == FormatDrift.capacity)
+    }
+
+    @Test func aFreshLaunchLoadsWhatWasPersisted() {
+        let s = store()
+        for i in 0..<FormatDrift.capacity { FormatDrift.firstSighting("model", "m\(i)", store: s) }
+        FormatDrift.resetLaunchState()
+        // The persisted set is already full: nothing new is reported, and a
+        // remembered value is a repeat, not a first sighting.
+        #expect(!FormatDrift.firstSighting("model", "m0", store: s))
+        #expect(!FormatDrift.firstSighting("model", "another", store: s))
     }
 
     @Test func clickBuckets() {
