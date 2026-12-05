@@ -1960,6 +1960,10 @@ public final class ScanCoordinator {
         var candidatePaths: [String]?
         var candidateHash: String?
         var candidatesChanged = false
+        // A new probe row changes a project's git badge on the Projects tab,
+        // which reads on this cycle's summary rather than a `@Query` (#573),
+        // so a cycle that wrote one says so even when it wrote no turn.
+        var probesAdded = false
         if throttleExpired || lastCycleInsertedCount > 0 {
             let paths = try fetchDistinctProjectPaths()
             let hash = Self.fnv1aHex(paths.sorted().joined(separator: "\u{001F}"))
@@ -1971,6 +1975,7 @@ public final class ScanCoordinator {
         // it), so the paths are always in hand.
         if let candidatePaths, candidatesChanged || throttleExpired {
             let autoAliasResult = try await autoAliaser.run(candidatePaths: candidatePaths)
+            probesAdded = autoAliasResult.probesAdded > 0
             if autoAliasResult.aliasesAdded > 0 {
                 log("auto-alias: probed \(autoAliasResult.pathsProbed) path(s), added \(autoAliasResult.aliasesAdded) alias(es)")
             }
@@ -2773,6 +2778,7 @@ public final class ScanCoordinator {
             || needsCostRebuild
             || needsPathMigration
             || didAssignColors
+            || probesAdded
         if cycleDidWork || isFullScan {
             try writeMeta(ClaudeCodeMetaKey.scanVersion, value: Self.currentScanVersion)
             try writeMeta(
