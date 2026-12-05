@@ -76,7 +76,13 @@ The steps `bin/ship.sh` automates, spelled out:
    workflow — it runs when a PR is marked ready, or by hand with
    `gh workflow run screenshots.yml --ref <branch>` — and land its commit. See
    [`docs/screenshots.md`](screenshots.md).
-2. Decide the version number. Pacer pre-1.0 uses `0.<minor>.<patch>`
+2. Decide the version number. The release-notes PR that adds
+   `docs/release-notes/<version>.md` also sets `version` in
+   `Skills/.claude-plugin/plugin.json` to it: users of the Claude Code plugin
+   get a new copy only when that string changes
+   ([plugins/host-marketplace.md](https://code.claude.com/docs/en/plugins/host-marketplace.md),
+   "Release a new version"), and `ClaudePluginTests` fails until the two
+   agree. Pacer pre-1.0 uses `0.<minor>.<patch>`
    semver-ish. A schema change bumps the minor; bug fixes / additive UX
    bump the patch. Nothing resets the store: a changed schema is migrated in
    place on the first launch, from whatever release the Mac had, so a release

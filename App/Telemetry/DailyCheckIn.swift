@@ -304,8 +304,6 @@ final class DailyCheckIn {
         a["settings.cost_mode"] = .string("\(PacerPreferences.costMode(from: store))")
         a["settings.desktop_credentials_on"] = .bool(PacerPreferences.desktopCredentialsEnabled(from: store))
         a["settings.switcher_on"] = .bool(PacerPreferences.switcherCredentialsEnabled(from: store))
-        let skillManifest = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/skills/\(ClaudeSkillInstaller.skillName)/\(ClaudeSkillInstaller.manifestName)")
         // The rest of the notification and display choices, as the values
         // `AnalyticsSettings` allows (bools, fixed sets); no thresholds or hours.
         func bool(_ key: String, default fallback: Bool = false) -> Bool {
@@ -324,7 +322,9 @@ final class DailyCheckIn {
         // Read from the app's own defaults, where `defaults write` puts it
         // (`CrashRelaunch.disabledKey`): on unless explicitly turned off.
         a["settings.crash_relaunch_on"] = .bool(!UserDefaults.standard.bool(forKey: CrashRelaunch.disabledKey))
-        a["settings.skill_installed"] = .bool(FileManager.default.fileExists(atPath: skillManifest.path))
+        // none / copied / plugin / both (#132): how Claude Code gets the skill,
+        // and how many Macs still load it twice. Two small file reads.
+        a["settings.skill_delivery"] = .string(SkillDelivery.current().rawValue)
         return a
     }
 

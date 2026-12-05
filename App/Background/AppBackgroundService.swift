@@ -362,8 +362,14 @@ final class AppBackgroundService {
         // user-owned one it points through follows this app wherever it is.
         Task.detached(priority: .utility) {
             do {
-                if try CommandLineToolInstaller.bundled().refreshIfInstalled() {
+                let commandLine = CommandLineToolInstaller.bundled()
+                if try commandLine.refreshIfInstalled() {
                     Log.write("Skill", "re-pointed the pacer command line at this app")
+                } else if ClaudePlugin.forUser().state().isInstalled, try commandLine.refreshUserLink() {
+                    // The plugin's `pacer` (#132) finds the app through this
+                    // link first, so a Pacer.app outside /Applications works.
+                    // The link is in Pacer's own Application Support folder.
+                    Log.write("Skill", "pointed the plugin's pacer at this app")
                 }
             } catch {
                 Log.write("Skill", "pacer command line refresh failed: \(error)")

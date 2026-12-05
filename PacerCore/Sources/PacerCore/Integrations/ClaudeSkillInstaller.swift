@@ -149,27 +149,44 @@ public struct ClaudeSkillInstaller: Sendable {
     // MARK: - Status
 
     public func status() -> Status {
-        let fm = FileManager.default
         guard sourceFiles() != nil else {
             return Status(state: .unavailable, bundledVersion: version, destination: destination)
         }
-        guard fm.fileExists(atPath: destination.path) else {
-            return Status(state: .notInstalled, bundledVersion: version, destination: destination)
-        }
-        guard let manifest = readManifest() else {
+        let state: State
+        switch Self.installedCopy(at: destination) {
+        case .none:
+            state = .notInstalled
+        case .foreign:
             // Something else owns this path — a hand-rolled skill of the same
             // name, most likely. Say so rather than clobbering it.
-            return Status(state: .foreign, bundledVersion: version, destination: destination)
+            state = .foreign
+        case .pacers(let installed, edited: true):
+            state = .modified(installed: installed)
+        case .pacers(let installed, edited: false):
+            state = installed == version ? .upToDate : .outdated(installed: installed)
         }
-        for (relative, expected) in manifest.files {
-            guard let actual = hashOfInstalledFile(relative), actual == expected else {
-                return Status(state: .modified(installed: manifest.version),
-                              bundledVersion: version, destination: destination)
-            }
+        return Status(state: state, bundledVersion: version, destination: destination)
+    }
+
+    /// What is at a copy's path, judged without the bundled skill: all
+    /// `pacer plugin status` can see from outside the app.
+    public enum InstalledCopy: Equatable, Sendable {
+        case none
+        /// Pacer's, from `version`; `edited` when a file no longer matches
+        /// the hash Pacer recorded.
+        case pacers(version: String, edited: Bool)
+        /// No manifest: Pacer did not put it there.
+        case foreign
+    }
+
+    public static func installedCopy(at destination: URL) -> InstalledCopy {
+        guard FileManager.default.fileExists(atPath: destination.path) else { return .none }
+        let probe = ClaudeSkillInstaller(source: destination, destination: destination, version: "")
+        guard let manifest = probe.readManifest() else { return .foreign }
+        let edited = manifest.files.contains { relative, expected in
+            probe.hashOfInstalledFile(relative) != expected
         }
-        return Status(state: manifest.version == version ? .upToDate
-                        : .outdated(installed: manifest.version),
-                      bundledVersion: version, destination: destination)
+        return .pacers(version: manifest.version, edited: edited)
     }
 
     // MARK: - Mutations
@@ -284,6 +301,11 @@ public struct ClaudeSkillInstaller: Sendable {
     /// Relative paths of everything shipped, sorted. `nil` when the bundled
     /// directory is missing or empty. Hidden files are skipped so a stray
     /// `.DS_Store` never becomes part of the skill.
+    ///
+    /// The `pacer` script beside `SKILL.md` is the plugin's way of finding the
+    /// app (#132): a plugin cannot carry a link into Pacer.app. A copy gets
+    /// the link itself (`linkCLI`), so the script is not copied; it would sit
+    /// where the link goes, and `linkCLI` never replaces a real file.
     func sourceFiles() -> [String]? {
         let fm = FileManager.default
         guard let walker = fm.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey],
@@ -295,7 +317,9 @@ public struct ClaudeSkillInstaller: Sendable {
             else { continue }
             let path = url.standardizedFileURL.path
             guard path.hasPrefix(prefix + "/") else { continue }
-            out.append(String(path.dropFirst(prefix.count + 1)))
+            let relative = String(path.dropFirst(prefix.count + 1))
+            guard relative != Self.cliLinkName else { continue }
+            out.append(relative)
         }
         return out.isEmpty ? nil : out.sorted()
     }

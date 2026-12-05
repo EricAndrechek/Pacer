@@ -212,7 +212,8 @@ export function linkHeader(path, options) {
  */
 export const SKILL_REQUIREMENT =
   `Needs Pacer, the free macOS menu-bar app (${BREW_COMMAND}); ` +
-  "install the skill from Pacer's Settings, which links the pacer command beside it and updates it with the app.";
+  "then install the skill as Pacer's Claude Code plugin (claude plugin install pacer --marketplace EricAndrechek/Pacer), " +
+  "or copy it in from Pacer's Settings, which keeps it in step with the app.";
 
 /**
  * The description agents see for the skill: its SKILL.md description, then
