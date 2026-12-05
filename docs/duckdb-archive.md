@@ -634,6 +634,16 @@ table. A full scan's staged file is checked against everything.
   on a large tree, which never become Swift values), renamed when whole.
   `ArchiveSync` ingests and removes it on its next pass, so it also survives
   a quit. Agents are read by the same Swift reader on both paths.
+  Memory shaped the query, under the importer's 1.5 GB cap: its first form
+  needed 2.9 GB on 2.9 GB of real transcripts. Every `json_extract` call
+  parses the whole line again, and DuckDB holds every parse of a 2,048-line
+  chunk at once, so a line is parsed once, by fixed paths (its first block's
+  fields among them; the content array only for a turn start or a line with
+  more than one block). A UNION over a shared CTE got that CTE materialized,
+  tool result content and all, so each line becomes a list of small structs,
+  unnested. And `json_tree` in a correlated subquery held every tool input at
+  once, so an input's string characters are counted from its minified JSON
+  text, row by row (`stringValueChars`).
 - `ArchiveMetadataTests` (`make test-ingest-parity`) archives a tree of every
   shape through both and compares every row of every table;
   `make archive-metadata-gate CLAUDE=<frozen dir> ARCHIVE=<archive>` is the
