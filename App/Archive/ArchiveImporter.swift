@@ -475,12 +475,18 @@ struct ArchiveImporter: BulkTranscriptImporter {
         resultHeld = false
         let rowsRead = Date()
 
-        // The transcript metadata (#275). Its own failure costs the metadata,
-        // never the import: the turns are what the cycle is for.
+        // The transcript metadata (#275), in a database of its own: this
+        // one is closed first, so the turn query's working set is given back
+        // rather than added to (measured: 1.54 GB peak resident on 2.9 GB of
+        // transcripts with both in one database, against 1.10 GB without the
+        // metadata). Its own failure costs the metadata, never the import:
+        // the turns are what the cycle is for.
+        duckdb_disconnect(&con)
+        duckdb_close(&db)
         var metadata = TranscriptMetadata()
         if let staging = metadataStaging {
             do {
-                metadata = try Self.stageMetadata(con: con, roots: roots, into: staging)
+                metadata = try Self.stageMetadata(spill: spill, roots: roots, into: staging)
             } catch {
                 Log.write("ArchiveImporter", "transcript metadata not staged: \(error)")
             }
@@ -520,8 +526,13 @@ struct ArchiveImporter: BulkTranscriptImporter {
     /// which never need to be Swift values, and a file survives a quit before
     /// `ArchiveSync` reaches it. The second read of the transcripts (the turn
     /// query read them once) is the price: measured in the PR for #275.
-    static func stageMetadata(con: duckdb_connection?, roots: [ClaudePathResolver.ResolvedRoot],
+    static func stageMetadata(spill: URL, roots: [ClaudePathResolver.ResolvedRoot],
                               into staging: URL) throws -> TranscriptMetadata {
+        var db = try openDatabase(spillingTo: spill)
+        defer { duckdb_close(&db) }
+        var con: duckdb_connection?
+        guard duckdb_connect(db, &con) == DuckDBSuccess else { throw ImportError.openFailed }
+        defer { duckdb_disconnect(&con) }
         let directories = roots.map(\.projectsDirectory.path)
         // The transcripts as DuckDB's glob names them, which is how
         // `read_ndjson_objects` reports each line's file: each one's kind,
