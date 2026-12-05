@@ -9,7 +9,7 @@ import Synchronization
 /// changed something, once, from the first Mac that meets it. So each value is
 /// reported the first time it is seen and then remembered in the app's
 /// defaults, capped so a flood of junk cannot grow the store or the quota.
-/// The hot path (a value seen already this launch) is one lock and a set
+/// The hot path (a value seen already) is one lock and a set
 /// lookup; the callers that sit on a per-row path also skip repeats of the
 /// previous value before calling in.
 public enum FormatDrift {
@@ -20,7 +20,20 @@ public enum FormatDrift {
     public static let capacity = 200
 
     private static let defaultsKey = "pacer.telemetry.formatDrift"
-    private static let launchSeen = Mutex<Set<String>>([])
+
+    /// The remembered set, in memory. Loaded from the store once, then only
+    /// written through: the store is never read back to decide. On macOS 15 a
+    /// read can return the value from before a write that has just returned,
+    /// so a read-modify-write on the store overshot the cap (#572). Keyed by
+    /// store instance: the app has exactly one; tests pass a suite each. The
+    /// entry holds its store so an instance's address is never reused while
+    /// its entry lives.
+    private struct Remembered: @unchecked Sendable {
+        let store: UserDefaults
+        var ordered: [String]
+        var set: Set<String>
+    }
+    private static let remembered = Mutex<[ObjectIdentifier: Remembered]>([:])
 
     /// True the first time `value` is seen for `kind` on this Mac, and
     /// remembers it. False for a repeat, a value that is not plain
@@ -32,22 +45,28 @@ public enum FormatDrift {
     ) -> Bool {
         guard isReportable(value) else { return false }
         let entry = "\(kind)|\(value)"
-        return launchSeen.withLock { seen in
-            // The launch set is keyed per store only in tests, which pass a
-            // fresh suite and reset it; the app has exactly one store.
-            if seen.contains(entry) { return false }
-            var saved = store.stringArray(forKey: defaultsKey) ?? []
-            seen.insert(entry)
-            guard !saved.contains(entry), saved.count < capacity else { return false }
-            saved.append(entry)
-            store.set(saved, forKey: defaultsKey)
+        let id = ObjectIdentifier(store)
+        return remembered.withLock { all in
+            var state = all[id] ?? {
+                let saved = store.stringArray(forKey: defaultsKey) ?? []
+                return Remembered(store: store, ordered: saved, set: Set(saved))
+            }()
+            guard state.ordered.count < capacity, !state.set.contains(entry) else {
+                all[id] = state
+                return false
+            }
+            state.ordered.append(entry)
+            state.set.insert(entry)
+            all[id] = state
+            store.set(state.ordered, forKey: defaultsKey)
             return true
         }
     }
 
-    /// Forget the in-memory set (tests only: a new defaults suite is empty
-    /// but the launch set would still remember).
-    static func resetLaunchState() { launchSeen.withLock { $0.removeAll() } }
+    /// Forget the in-memory set, so the next sighting loads from the store
+    /// again (tests only: a new defaults suite is empty but the memory would
+    /// still remember; also how a test stands in for a fresh launch).
+    static func resetLaunchState() { remembered.withLock { $0.removeAll() } }
 
     /// Model ids, versions and endpoint kinds are short and made of letters,
     /// digits and `. _ - : + /`. Anything else (spaces, paths with user names,
