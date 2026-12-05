@@ -90,6 +90,20 @@ public enum LaunchHandoff {
     public static func appToLaunch(own: URL, installed: URL?) -> URL {
         installed ?? own
     }
+
+    /// How a new instance is started: `/usr/bin/open`, run with
+    /// `LaunchMode.environmentForRealLaunch`, never `NSWorkspace` (which
+    /// passes this run's own environment on, and with it its launch mode;
+    /// see there). A new instance (`-n`), so Launch Services does not route
+    /// the open back to this process; in the background (`-g`) unless the
+    /// open asked for the front; with the URLs the open carried.
+    public static func openCommand(app: URL, _ request: Request) -> [String] {
+        var command = ["/usr/bin/open", "-n"]
+        if !request.activate { command.append("-g") }
+        command += ["-a", app.path]
+        command += request.urls.map(\.absoluteString)
+        return command
+    }
 }
 
 /// Gathers the events of one user action into one request.

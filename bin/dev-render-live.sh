@@ -68,9 +68,21 @@ real_pacer_running() {
   comm=$(ps -p "$pid" -o comm= 2>/dev/null) || return 1
   [ "${comm##*/}" = Pacer ]
 }
+# `open` hands the app it starts its own environment, and make exports
+# PACER_RENDER_PAGES and friends to this script: start the user's Pacer without
+# any launch-mode variable (`LaunchMode.isLaunchModeVariable`, the same rule;
+# LaunchModeEnvironmentTests holds the two together), or it could start as a
+# diagnostic run itself (#570).
+open_users_pacer() {
+  local strip=() v
+  for v in $(compgen -e); do
+    case "$v" in PACER_*|DYLD_*|TZ|CLAUDE_CONFIG_DIR) strip+=(-u "$v");; esac
+  done
+  env ${strip[@]+"${strip[@]}"} open "$@"
+}
 ensure_running() {
   real_pacer_running && return 0
-  if [ -f "$LOCK" ]; then open -n -g "$APP"; else open -g "$APP"; fi 2>/dev/null || true
+  if [ -f "$LOCK" ]; then open_users_pacer -n -g "$APP"; else open_users_pacer -g "$APP"; fi 2>/dev/null || true
 }
 restore() { ensure_running; }
 trap restore EXIT INT TERM
