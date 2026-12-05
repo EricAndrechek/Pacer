@@ -1155,6 +1155,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // relaunch — only one they left open comes back.
                 if let window, MainWindowPlacement.isDashboard(window) {
                     MainWindowPlacement.wasOpen = false
+                    MainWindowPlacement.noteHidden(window)
                     AnalyticsUsage.shared.endDashboard()
                 }
             }
@@ -1174,7 +1175,19 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ///
     /// Safe to call for any window: everything below is a no-op unless the
     /// window is actually the dashboard.
+    ///
+    /// Every observer that can see the dashboard come on screen calls this,
+    /// and `noteVisibility` comes first: a window going from not visible to
+    /// visible begins a showing, and each showing is placed once (#586). The
+    /// occlusion observer is the one that matters for that: it is the only
+    /// AppKit signal that fires for a window shown in the background (`open
+    /// -g`, `reopenInBackground`, SwiftUI showing it on its own), where no
+    /// window becomes key. A swizzled `orderFront` would see the same thing
+    /// and break with the next AppKit or SwiftUI change, and `isVisible` is
+    /// not documented as key-value observable.
     private static func placeDashboardWindow(_ window: NSWindow) {
+        MainWindowPlacement.noteVisibility(
+            of: window, trigger: AnalyticsUsage.shared.nextDashboardTrigger)
         MainWindowPlacement.adopt(window)
         MainWindowPlacement.holdPlacement(for: window)
         MainWindowPlacement.rescueIfOffscreen(window)
@@ -1774,6 +1787,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            window.isVisible,
            NSApp.isActive {
             window.orderOut(nil)
+            MainWindowPlacement.noteHidden(window)
             AnalyticsUsage.shared.endDashboard()
             // Closing the last window flips us back to .accessory
             // via the willCloseNotification observer; nothing else
