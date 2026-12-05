@@ -88,7 +88,7 @@ struct IngestHarness {
 
 
     #if canImport(CDuckDB)
-    static func bulkImporter() -> BulkTranscriptImporter? { ArchiveImporter() }
+    static func bulkImporter() -> BulkTranscriptImporter? { ArchiveImporter(metadataStaging: metadataStaging) }
     /// `PACER_INGEST_RESTORE=1`: the launch's archive restore (#526) reads
     /// the archive copy (`PACER_INGEST_ARCHIVE`), read-only, as the app does.
     static func archiveRestore() -> ArchiveRestoreSource? {
@@ -158,8 +158,10 @@ struct IngestHarness {
 
         log("store: \(existing ? "copy \(storeURL.lastPathComponent), \(Self.mb(Self.size(storeURL))) MB" : "new, empty (first install)")")
         log("transcripts: \(env["PACER_INGEST_CLAUDE_DIR"] == nil ? "none" : claudeDir.path)")
-        let importer = Self.bulkImporter()
-        log("ingest: \(importer == nil ? "line parser (no DuckDB in this build; make ingest-harness has it)" : "DuckDB bulk importer")")
+        // `PACER_INGEST_LINE=1`: the line parser even where DuckDB is linked,
+        // as a full scan whose import failed reads (#275 measures both).
+        let importer = env["PACER_INGEST_LINE"] == "1" ? nil : Self.bulkImporter()
+        log("ingest: \(importer == nil ? "line parser (PACER_INGEST_LINE=1, or no DuckDB in this build; make ingest-harness has it)" : "DuckDB bulk importer")")
         let restore = Self.archiveRestore()
         if let restore {
             log("archive restore: on, from the archive copy")
@@ -246,7 +248,8 @@ struct IngestHarness {
                                  bulkImporter: importer,
                                  archiveRestore: restore,
                                  desktopSessions: DesktopSessionDirectory(dataDirectories: desktopDirs),
-                                 observationLedger: Self.observationLedger),
+                                 observationLedger: Self.observationLedger,
+                                 metadataQueue: Self.metadataQueue),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": claudeDir.path]),
             homeDirectory: home)
 
@@ -332,12 +335,29 @@ struct IngestHarness {
     /// archive's own actor (#527).
     @ArchiveActor
     static func archivePass(container: ModelContainer, archiveURL: URL) {
-        ArchiveSync(container: container, archiveURL: archiveURL,
-                    observationLedger: observationLedger).syncNewTurns()
+        let sync = ArchiveSync(container: container, archiveURL: archiveURL,
+                               observationLedger: observationLedger,
+                               metadataQueue: metadataQueue, metadataStaging: metadataStaging)
+        sync.syncNewTurns()
         print("[ingest] observation ledger: "
               + (observationLedger.map { "\($0.count) entr(y/ies) left after the archive pass" } ?? "off"))
+        if metadataQueue != nil, let counts = sync.metadataRowCounts() {
+            print("[ingest] metadata: turn_start=\(counts.turnStarts) tool_use=\(counts.toolUses) "
+                  + "tool_result=\(counts.toolResults) agent=\(counts.agents)")
+        }
     }
     #endif
+
+    /// The transcript metadata (#275), as the app reads it: the cycle reads
+    /// it and the archive pass appends it. `PACER_INGEST_METADATA=0` runs
+    /// without it, as a build before #275: the control for what it costs.
+    static let metadataQueue: ArchiveMetadataQueue? =
+        env["PACER_INGEST_METADATA"] == "0" ? nil : ArchiveMetadataQueue()
+    /// Where a full scan's importer stages its metadata: beside the run's
+    /// store (`PACER_INGEST_OUT`), or nowhere when the metadata is off.
+    static let metadataStaging: URL? = metadataQueue == nil ? nil
+        : URL(fileURLWithPath: env["PACER_INGEST_OUT"] ?? TestSandbox.path)
+            .appendingPathComponent("raw-archive-staging", isDirectory: true)
 
     /// The run's ledger, as the app's `.shared` (#543): the cycle records each
     /// stored turn's line observations, the archive pass archives them.

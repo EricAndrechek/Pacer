@@ -121,6 +121,7 @@ final class RawArchive {
                 cc_version VARCHAR)
             """)
         try migrate()
+        try createMetadataTables()
         try recordSchemaVersion()
     }
 
@@ -318,7 +319,10 @@ final class RawArchive {
     /// - 2: `addedColumns` (#352). Recorded from #526 on; an archive with no
     ///   record is read by its columns.
     /// - 3: `thinking_tokens` and `observationColumns` (#543, #222).
-    static let schemaVersion = 3
+    /// - 4: the transcript metadata tables beside `turn` (#275):
+    ///   `turn_start`, `tool_use`, `tool_result`, `agent`, and the `tool_call`
+    ///   view joining a tool's use to its result. `turn` is unchanged.
+    static let schemaVersion = 4
 
     /// `turn`'s columns, in table order, that this build knows.
     static let knownColumns: [String] = [
@@ -1243,5 +1247,416 @@ extension RawArchive {
         func text(_ col: Int, _ row: Int) -> String? {
             RawArchive.text(data[col], row, isNull: isNull(col, row))
         }
+    }
+}
+
+// MARK: - Transcript metadata (#275)
+
+extension RawArchive {
+
+    /// The tables beside `turn` that keep what a transcript says about how its
+    /// session ran: what started each turn (`turn_start`), each tool call's
+    /// two halves (`tool_use`, `tool_result`, joined by the `tool_call` view)
+    /// and each subagent's spawn settings (`agent`). Sizes, labels and ids
+    /// only: see `TranscriptMetadata` for every column and what is never kept.
+    ///
+    /// Not written from the store, which keeps none of it: the scan reads it
+    /// off transcript lines (`TranscriptMetadataExtractor`, or
+    /// `ArchiveImporter.metadataSQL` on a full scan) and `ArchiveSync` appends
+    /// it (`appendMetadata`, `ingestStagedMetadata`). So the archive is these
+    /// rows' only record, and each table keeps **one row per identity**,
+    /// whatever arrives twice: a `uuid`, a `tool_use_id`, an agent's whole row.
+    /// A re-read (a full scan, a cursor reset) and a replay (a resumed session,
+    /// a forked subagent: 30-41% of a real tree's user records and tool calls)
+    /// add nothing. Append-only otherwise: a row is never rewritten, and an
+    /// agent whose meta file changed gets a second row, the later append
+    /// being the later reading.
+    ///
+    /// Created on open when missing, in this order; new columns go at the end,
+    /// as `turn`'s do.
+    static let metadataTables: [(name: String, sql: String)] = [
+        ("turn_start", """
+            CREATE TABLE turn_start(
+                ts TIMESTAMP NOT NULL,
+                uuid UUID NOT NULL,
+                session_id VARCHAR,
+                file_kind VARCHAR,
+                is_sidechain BOOLEAN,
+                agent_id VARCHAR,
+                entrypoint VARCHAR,
+                origin_kind VARCHAR,
+                prompt_source VARCHAR,
+                turn_origin VARCHAR,
+                scheduled_task_id VARCHAR,
+                wakeup_source VARCHAR,
+                is_meta BOOLEAN,
+                is_compact_summary BOOLEAN,
+                notification_kind VARCHAR,
+                notification_status VARCHAR,
+                notification_task_id VARCHAR,
+                notification_tool_use_id VARCHAR,
+                text_chars BIGINT)
+            """),
+        ("tool_use", """
+            CREATE TABLE tool_use(
+                ts TIMESTAMP NOT NULL,
+                tool_use_id VARCHAR NOT NULL,
+                session_id VARCHAR,
+                file_kind VARCHAR,
+                is_sidechain BOOLEAN,
+                agent_id VARCHAR,
+                turn_key VARCHAR,
+                name VARCHAR,
+                mcp_server VARCHAR,
+                caller_type VARCHAR,
+                input_chars BIGINT)
+            """),
+        ("tool_result", """
+            CREATE TABLE tool_result(
+                ts TIMESTAMP NOT NULL,
+                tool_use_id VARCHAR NOT NULL,
+                session_id VARCHAR,
+                file_kind VARCHAR,
+                is_sidechain BOOLEAN,
+                agent_id VARCHAR,
+                result_chars BIGINT,
+                is_error BOOLEAN)
+            """),
+        ("agent", """
+            CREATE TABLE agent(
+                agent_id VARCHAR NOT NULL,
+                session_id VARCHAR,
+                file_kind VARCHAR,
+                workflow_run_id VARCHAR,
+                agent_type VARCHAR,
+                requested_model VARCHAR,
+                is_fork BOOLEAN,
+                is_built_in BOOLEAN,
+                spawn_depth BIGINT,
+                request_shape VARCHAR,
+                request_non_interactive BOOLEAN,
+                tool_use_id VARCHAR,
+                parent_agent_id VARCHAR,
+                effort VARCHAR,
+                picked_effort_model VARCHAR,
+                spawned_with_worktree BOOLEAN,
+                in_workflow_run BOOLEAN)
+            """),
+        // A view, so the two halves stay append-only observations: a result
+        // arrives in a later line, often a later cycle, than its use.
+        ("tool_call", """
+            CREATE VIEW tool_call AS
+            SELECT u.ts, u.tool_use_id, u.session_id, u.file_kind, u.is_sidechain, u.agent_id,
+                   u.turn_key, u.name, u.mcp_server, u.caller_type, u.input_chars,
+                   r.ts AS result_ts, r.result_chars, r.is_error
+            FROM tool_use u LEFT JOIN tool_result r USING (tool_use_id)
+            """),
+    ]
+
+    /// The one wide row a turn start, tool use or tool result is staged as,
+    /// `kind` saying which: what `ArchiveImporter` writes to parquet and what
+    /// `appendMetadata` appends to a temporary table, so one set of inserts
+    /// (`insertStagedSQL`) reads either. `key` is the row's identity (the
+    /// `uuid`, or the `tool_use_id`); `ord` the order rows were read in.
+    static let stagedMetadataColumns: [(name: String, type: String)] = [
+        ("kind", "VARCHAR"), ("ord", "BIGINT"), ("ts_us", "BIGINT"), ("key", "VARCHAR"),
+        ("session_id", "VARCHAR"), ("file_kind", "VARCHAR"), ("is_sidechain", "BOOLEAN"),
+        ("agent_id", "VARCHAR"), ("entrypoint", "VARCHAR"), ("origin_kind", "VARCHAR"),
+        ("prompt_source", "VARCHAR"), ("turn_origin", "VARCHAR"), ("scheduled_task_id", "VARCHAR"),
+        ("wakeup_source", "VARCHAR"), ("is_meta", "BOOLEAN"), ("is_compact_summary", "BOOLEAN"),
+        ("notification_kind", "VARCHAR"), ("notification_status", "VARCHAR"),
+        ("notification_task_id", "VARCHAR"), ("notification_tool_use_id", "VARCHAR"),
+        ("text_chars", "BIGINT"), ("turn_key", "VARCHAR"), ("name", "VARCHAR"),
+        ("mcp_server", "VARCHAR"), ("caller_type", "VARCHAR"), ("input_chars", "BIGINT"),
+        ("result_chars", "BIGINT"), ("is_error", "BOOLEAN"),
+    ]
+
+    /// `agent`'s columns, for its staging table.
+    static let agentColumns: [String] = [
+        "agent_id", "session_id", "file_kind", "workflow_run_id", "agent_type", "requested_model",
+        "is_fork", "is_built_in", "spawn_depth", "request_shape", "request_non_interactive",
+        "tool_use_id", "parent_agent_id", "effort", "picked_effort_model", "spawned_with_worktree",
+        "in_workflow_run",
+    ]
+
+    /// How far from a batch's own instants an identity is looked for when
+    /// appending it. A replay carries its line's timestamp (every replayed
+    /// copy on a real tree was within a second of its original), so a day
+    /// either way finds it, and the archive reads only the row groups whose
+    /// instants are near the batch's: a live cycle's few rows never scan the
+    /// whole table. A full scan's staged file is checked against everything.
+    static let metadataDedupMargin: Int64 = 86_400 * 1_000_000
+
+    /// What an append added, per table.
+    struct MetadataCounts: Equatable {
+        var turnStarts: Int64 = 0
+        var toolUses: Int64 = 0
+        var toolResults: Int64 = 0
+        var agents: Int64 = 0
+        var total: Int64 { turnStarts + toolUses + toolResults + agents }
+    }
+
+    /// Create whichever metadata tables (and the view) the archive lacks.
+    /// Checks the catalog first, so an up-to-date archive issues no DDL.
+    func createMetadataTables() throws {
+        for table in Self.metadataTables {
+            let present = try scalar("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_name = '\(table.name)' AND table_catalog <> 'temp'
+                """)
+            guard present == 0 else { continue }
+            try exec(table.sql)
+            Log.write("RawArchive", "created \(table.name)")
+        }
+    }
+
+    /// Append what a scan read, keeping one row per identity: a row whose
+    /// identity the table already holds near the batch's instants
+    /// (`metadataDedupMargin`), or that came earlier in the batch, is left
+    /// out. Returns what was added.
+    @discardableResult
+    func appendMetadata(_ metadata: TranscriptMetadata) throws -> MetadataCounts {
+        guard !metadata.isEmpty else { return MetadataCounts() }
+        try prepareMetadataStaging()
+        defer {
+            try? exec("DELETE FROM temp.main.metadata_staged")
+            try? exec("DELETE FROM temp.main.agent_staged")
+        }
+        var lo = Int64.max
+        var hi = Int64.min
+        try withStagingAppender("metadata_staged") { appender in
+            var ord: Int64 = 0
+            func begin(_ kind: String, _ ts: Int64, _ key: String) {
+                lo = min(lo, ts)
+                hi = max(hi, ts)
+                appendText(appender, kind)
+                duckdb_append_int64(appender, ord)
+                duckdb_append_int64(appender, ts)
+                appendText(appender, key)
+                ord += 1
+            }
+            func nulls(_ n: Int) { for _ in 0..<n { duckdb_append_null(appender) } }
+            for r in metadata.turnStarts {
+                begin("turn_start", r.timestampMicros, r.uuid)
+                appendText(appender, r.sessionId)
+                appendText(appender, r.fileKind)
+                appendBool(appender, r.isSidechain)
+                appendText(appender, r.agentId)
+                appendText(appender, r.entrypoint)
+                appendText(appender, r.originKind)
+                appendText(appender, r.promptSource)
+                appendText(appender, r.turnOrigin)
+                appendText(appender, r.scheduledTaskId)
+                appendText(appender, r.wakeupSource)
+                appendBool(appender, r.isMeta)
+                appendBool(appender, r.isCompactSummary)
+                appendText(appender, r.notificationKind)
+                appendText(appender, r.notificationStatus)
+                appendText(appender, r.notificationTaskId)
+                appendText(appender, r.notificationToolUseId)
+                appendInt64(appender, r.textChars)
+                nulls(7)
+                duckdb_appender_end_row(appender)
+            }
+            for r in metadata.toolUses {
+                begin("tool_use", r.timestampMicros, r.toolUseId)
+                appendText(appender, r.sessionId)
+                appendText(appender, r.fileKind)
+                appendBool(appender, r.isSidechain)
+                appendText(appender, r.agentId)
+                nulls(13)
+                appendText(appender, r.turnKey)
+                appendText(appender, r.name)
+                appendText(appender, r.mcpServer)
+                appendText(appender, r.callerType)
+                appendInt64(appender, r.inputChars)
+                nulls(2)
+                duckdb_appender_end_row(appender)
+            }
+            for r in metadata.toolResults {
+                begin("tool_result", r.timestampMicros, r.toolUseId)
+                appendText(appender, r.sessionId)
+                appendText(appender, r.fileKind)
+                appendBool(appender, r.isSidechain)
+                appendText(appender, r.agentId)
+                nulls(18)
+                appendInt64(appender, r.resultChars)
+                appendBool(appender, r.isError)
+                duckdb_appender_end_row(appender)
+            }
+        }
+        try withStagingAppender("agent_staged") { appender in
+            var ord: Int64 = 0
+            for a in metadata.agents {
+                duckdb_append_int64(appender, ord)
+                ord += 1
+                appendText(appender, a.agentId)
+                appendText(appender, a.sessionId)
+                appendText(appender, a.fileKind)
+                appendText(appender, a.workflowRunId)
+                appendText(appender, a.agentType)
+                appendText(appender, a.requestedModel)
+                appendBool(appender, a.isFork)
+                appendBool(appender, a.isBuiltIn)
+                appendInt64(appender, a.spawnDepth)
+                appendText(appender, a.requestShape)
+                appendBool(appender, a.requestNonInteractive)
+                appendText(appender, a.toolUseId)
+                appendText(appender, a.parentAgentId)
+                appendText(appender, a.effort)
+                appendText(appender, a.pickedEffortModel)
+                appendBool(appender, a.spawnedWithWorktree)
+                appendBool(appender, a.inWorkflowRun)
+                duckdb_appender_end_row(appender)
+            }
+        }
+        let window = lo <= hi ? (lo - Self.metadataDedupMargin, hi + Self.metadataDedupMargin) : nil
+        var counts = MetadataCounts()
+        let source = "temp.main.metadata_staged"
+        counts.turnStarts = try changes(Self.insertStagedSQL(.turnStart, from: source, window: window, rankSource: true))
+        counts.toolUses = try changes(Self.insertStagedSQL(.toolUse, from: source, window: window, rankSource: true))
+        counts.toolResults = try changes(Self.insertStagedSQL(.toolResult, from: source, window: window, rankSource: true))
+        if !metadata.agents.isEmpty { counts.agents = try changes(Self.insertAgentsSQL) }
+        return counts
+    }
+
+    /// Append a full scan's staged rows (`ArchiveImporter`), a parquet file in
+    /// the staging shape, one row per identity already: each is left out if
+    /// the table holds its identity anywhere.
+    @discardableResult
+    func ingestStagedMetadata(parquet url: URL) throws -> MetadataCounts {
+        let source = "read_parquet('\(url.path.replacingOccurrences(of: "'", with: "''"))')"
+        var counts = MetadataCounts()
+        counts.turnStarts = try changes(Self.insertStagedSQL(.turnStart, from: source, window: nil, rankSource: false))
+        counts.toolUses = try changes(Self.insertStagedSQL(.toolUse, from: source, window: nil, rankSource: false))
+        counts.toolResults = try changes(Self.insertStagedSQL(.toolResult, from: source, window: nil, rankSource: false))
+        return counts
+    }
+
+    enum StagedKind: String {
+        case turnStart = "turn_start"
+        case toolUse = "tool_use"
+        case toolResult = "tool_result"
+    }
+
+    /// The insert of one kind's staged rows into its table, leaving out any
+    /// whose identity the table holds (within `window`, microseconds, when
+    /// given) and, with `rankSource`, all but the first read of each identity
+    /// in the source.
+    static func insertStagedSQL(_ kind: StagedKind, from source: String,
+                                window: (Int64, Int64)?, rankSource: Bool) -> String {
+        let near = window.map {
+            " AND t.ts BETWEEN make_timestamp(\($0.0)) AND make_timestamp(\($0.1))"
+        } ?? ""
+        let identity: String
+        let match: String
+        let columns: String
+        switch kind {
+        case .turnStart:
+            identity = "TRY_CAST(s.key AS UUID)"
+            match = "t.uuid = TRY_CAST(s.key AS UUID)"
+            columns = """
+                make_timestamp(s.ts_us), TRY_CAST(s.key AS UUID), s.session_id, s.file_kind,
+                s.is_sidechain, s.agent_id, s.entrypoint, s.origin_kind, s.prompt_source,
+                s.turn_origin, s.scheduled_task_id, s.wakeup_source, s.is_meta,
+                s.is_compact_summary, s.notification_kind, s.notification_status,
+                s.notification_task_id, s.notification_tool_use_id, s.text_chars
+                """
+        case .toolUse:
+            identity = "s.key"
+            match = "t.tool_use_id = s.key"
+            columns = """
+                make_timestamp(s.ts_us), s.key, s.session_id, s.file_kind, s.is_sidechain,
+                s.agent_id, s.turn_key, s.name, s.mcp_server, s.caller_type, s.input_chars
+                """
+        case .toolResult:
+            identity = "s.key"
+            match = "t.tool_use_id = s.key"
+            columns = """
+                make_timestamp(s.ts_us), s.key, s.session_id, s.file_kind, s.is_sidechain,
+                s.agent_id, s.result_chars, s.is_error
+                """
+        }
+        let rank = rankSource ? "\nQUALIFY row_number() OVER (PARTITION BY \(identity) ORDER BY s.ord) = 1" : ""
+        return """
+            INSERT INTO \(kind.rawValue)
+            SELECT \(columns)
+            FROM \(source) s
+            WHERE s.kind = '\(kind.rawValue)' AND s.ts_us IS NOT NULL AND \(identity) IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM \(kind.rawValue) t WHERE \(match)\(near))\(rank)
+            ORDER BY s.ord
+            """
+    }
+
+    /// Agents not already held with every column equal; the first of a batch's
+    /// equal rows.
+    static let insertAgentsSQL: String = {
+        let cols = agentColumns.map { "s.\($0)" }.joined(separator: ", ")
+        let same = agentColumns.map { "a.\($0) IS NOT DISTINCT FROM s.\($0)" }.joined(separator: " AND ")
+        return """
+            INSERT INTO agent
+            SELECT \(cols) FROM temp.main.agent_staged s
+            WHERE NOT EXISTS (SELECT 1 FROM agent a WHERE \(same))
+            QUALIFY row_number() OVER (PARTITION BY \(cols) ORDER BY s.ord) = 1
+            ORDER BY s.ord
+            """
+    }()
+
+    /// Rows per metadata table, for diagnostics and tests.
+    func metadataRowCounts() throws -> MetadataCounts {
+        MetadataCounts(
+            turnStarts: try scalar("SELECT COUNT(*) FROM turn_start"),
+            toolUses: try scalar("SELECT COUNT(*) FROM tool_use"),
+            toolResults: try scalar("SELECT COUNT(*) FROM tool_result"),
+            agents: try scalar("SELECT COUNT(*) FROM agent"))
+    }
+
+    /// The temporary staging tables, on this connection, once.
+    private func prepareMetadataStaging() throws {
+        let staged = Self.stagedMetadataColumns.map { "\($0.name) \($0.type)" }.joined(separator: ", ")
+        try exec("CREATE TEMP TABLE IF NOT EXISTS metadata_staged(\(staged))")
+        let agentTypes: [String: String] = [
+            "is_fork": "BOOLEAN", "is_built_in": "BOOLEAN", "spawn_depth": "BIGINT",
+            "request_non_interactive": "BOOLEAN", "spawned_with_worktree": "BOOLEAN",
+            "in_workflow_run": "BOOLEAN",
+        ]
+        let agents = (["ord BIGINT"] + Self.agentColumns.map { "\($0) \(agentTypes[$0] ?? "VARCHAR")" })
+            .joined(separator: ", ")
+        try exec("CREATE TEMP TABLE IF NOT EXISTS agent_staged(\(agents))")
+    }
+
+    private func withStagingAppender(_ table: String, _ body: (duckdb_appender?) -> Void) throws {
+        var appender: duckdb_appender?
+        guard duckdb_appender_create_ext(con, "temp", "main", table, &appender) == DuckDBSuccess else {
+            throw ArchiveError.queryFailed("appender_create \(table)")
+        }
+        defer { duckdb_appender_destroy(&appender) }
+        body(appender)
+        guard duckdb_appender_close(appender) == DuckDBSuccess else {
+            let detail = duckdb_appender_error(appender).map { String(cString: $0) } ?? "unknown"
+            throw ArchiveError.queryFailed("appender_close \(table): \(detail)")
+        }
+    }
+
+    private func appendBool(_ appender: duckdb_appender?, _ value: Bool?) {
+        guard let value else { duckdb_append_null(appender); return }
+        duckdb_append_bool(appender, value)
+    }
+
+    private func appendInt64(_ appender: duckdb_appender?, _ value: Int64?) {
+        guard let value else { duckdb_append_null(appender); return }
+        duckdb_append_int64(appender, value)
+    }
+
+    /// Run `sql` and return the rows it changed.
+    private func changes(_ sql: String) throws -> Int64 {
+        var result = duckdb_result()
+        let ok = sql.withCString { duckdb_query(con, $0, &result) } == DuckDBSuccess
+        defer { duckdb_destroy_result(&result) }
+        guard ok else {
+            throw ArchiveError.queryFailed(
+                duckdb_result_error(&result).map { String(cString: $0) } ?? "unknown")
+        }
+        return Int64(duckdb_rows_changed(&result))
     }
 }

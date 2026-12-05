@@ -96,6 +96,19 @@ final class ArchiveSync {
     /// archives those columns NULL, "not recorded".
     private let observationLedger: ArchiveObservationLedger?
     private var lastLedgerEvictAt: Date?
+    /// The transcript metadata each scan cycle read (#275), drained into the
+    /// archive's metadata tables each pass. Nil archives none.
+    private let metadataQueue: ArchiveMetadataQueue?
+    /// Where a full scan's bulk importer stages its metadata, one parquet
+    /// file per import (`ArchiveImporter.metadataStaging`): ingested, then
+    /// removed, each pass. Nil looks for none.
+    private let metadataStaging: URL?
+    /// Once true, the metadata is no longer archived this launch: a broken
+    /// metadata table costs one log line, and never the turns.
+    private var metadataDisabled = false
+    /// What the metadata tables gained this launch, for the sparse log line.
+    private var metadataAppended: Int64 = 0
+    private var nextMetadataLogAt: Int64 = 1
     /// Test seam: runs once the reconcile has read the archive's view and
     /// before it walks the store, which a cycle may write meanwhile. Tests
     /// hold the pass open here. `nil` in the app.
@@ -152,11 +165,15 @@ final class ArchiveSync {
     /// `ScanCoordinator.requestDuplicateRepair`.
     init(container: ModelContainer, archiveURL: URL,
          requestDuplicateRepair: @escaping @Sendable () -> Void = {},
-         observationLedger: ArchiveObservationLedger? = nil) {
+         observationLedger: ArchiveObservationLedger? = nil,
+         metadataQueue: ArchiveMetadataQueue? = nil,
+         metadataStaging: URL? = nil) {
         self.container = container
         self.archiveURL = archiveURL
         self.requestDuplicateRepair = requestDuplicateRepair
         self.observationLedger = observationLedger
+        self.metadataQueue = metadataQueue
+        self.metadataStaging = metadataStaging
     }
 
     /// Append anything the store has that the archive doesn't.
@@ -222,6 +239,7 @@ final class ArchiveSync {
             // Advanced only after the append succeeded, so a failed write is
             // retried rather than skipped.
             if !rows.isEmpty { watermark = newest }
+            archiveMetadata(archive)
             appendedTotal += rows.count + reconciled
             // Logged sparsely — every cycle would be noise, but silence made
             // it impossible to tell "working" from "never ran".
@@ -721,6 +739,76 @@ final class ArchiveSync {
         if let existing { existing.value = value }
         else { context.insert(ClaudeCodeMeta(key: key, value: value)) }
         try context.save()
+    }
+
+    /// Append the transcript metadata waiting for the archive (#275): any file
+    /// a full scan staged, then whatever the scan's cycles queued. Each
+    /// table keeps one row per identity, so rows that arrive twice (a file
+    /// staged twice, a line read again) add nothing.
+    ///
+    /// Its own failures are its own: a staged file that can't be read is
+    /// logged and removed (keeping it would fail every pass), and a failed
+    /// append stops the metadata for this launch, never the turns above.
+    private func archiveMetadata(_ archive: RawArchive) {
+        guard !metadataDisabled else {
+            _ = metadataQueue?.drain()
+            return
+        }
+        var added = RawArchive.MetadataCounts()
+        for file in stagedMetadataFiles() {
+            do {
+                let counts = try archive.ingestStagedMetadata(parquet: file)
+                added.turnStarts += counts.turnStarts
+                added.toolUses += counts.toolUses
+                added.toolResults += counts.toolResults
+                Log.write("ArchiveSync", "metadata from a full scan: \(counts.turnStarts) turn start(s), "
+                          + "\(counts.toolUses) tool use(s), \(counts.toolResults) result(s) new")
+            } catch {
+                Log.write("ArchiveSync", "metadata staged in \(file.lastPathComponent) not archived: \(error)")
+            }
+            try? FileManager.default.removeItem(at: file)
+        }
+        if let metadataQueue {
+            let batch = metadataQueue.drain()
+            if !batch.isEmpty {
+                do {
+                    let counts = try archive.appendMetadata(batch)
+                    added.turnStarts += counts.turnStarts
+                    added.toolUses += counts.toolUses
+                    added.toolResults += counts.toolResults
+                    added.agents += counts.agents
+                } catch {
+                    Log.write("ArchiveSync", "metadata disabled after error: \(error)")
+                    metadataDisabled = true
+                }
+            }
+        }
+        metadataAppended += added.total
+        if added.total > 0, metadataAppended >= nextMetadataLogAt {
+            Log.write("ArchiveSync", "archived \(metadataAppended) metadata row(s) this session")
+            nextMetadataLogAt = metadataAppended + 5_000
+        }
+    }
+
+    /// Staged parquet files, oldest first. `ArchiveImporter` writes each under
+    /// a temporary name and renames it when whole, so a file listed here is
+    /// complete.
+    private func stagedMetadataFiles() -> [URL] {
+        guard let metadataStaging,
+              let names = try? FileManager.default.contentsOfDirectory(
+                at: metadataStaging, includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return [] }
+        return names.filter { $0.pathExtension == "parquet" }.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a < b
+        }
+    }
+
+    /// Rows in each metadata table (#275), for diagnostics.
+    func metadataRowCounts() -> RawArchive.MetadataCounts? {
+        guard !disabled else { return nil }
+        return try? openIfNeeded().metadataRowCounts()
     }
 
     /// Turns currently archived — for `make verify-data` and diagnostics.
