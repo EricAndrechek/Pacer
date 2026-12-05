@@ -8,8 +8,7 @@ import PacerUI
 /// name. Useful for "is sonnet doing the bulk of work or am I always
 /// reaching for opus?" / "did I switch off haiku 3 months ago?"
 struct ModelsView: View {
-    /// Read here so a scope change re-runs the child initialiser — a
-    /// `@Query` predicate is captured once at init.
+    /// Read here so a scope change reaches the content's read key.
     @State private var scope = UsageScope.shared
     @AppStorage("pacer.models.range", store: PacerSettings.store)
     private var rangeRaw: String = TimeRange.ninetyDays.rawValue
@@ -159,9 +158,20 @@ enum ModelGrouping: String, CaseIterable, Identifiable {
 }
 
 private struct ModelsContent: View {
-    @Query private var globalAggregates: [DailyAggregate]
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
+    /// The range's daily rows (`DailyAggregate`, or the account's), read off
+    /// the main actor on the gated write signal and the scope, not through
+    /// `@Query` (#573; `DashboardRollupKey`). SwiftData re-ran the two
+    /// `@Query`s and the scan-meta one after every save of the store, and the
+    /// scan-meta one rebuilt the whole page on the main thread after every
+    /// scan, with every display asleep too. Nil until the first read.
+    @State private var dailyRows: [DailyRow]?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<DashboardRollupKey>()
+    /// Bumped when a read lands with new rows; the page derives from them in
+    /// its own `body`'s `.onChange`, with the grouping and sort on screen
+    /// then, not the ones the read's task began with.
+    @State private var rowsGeneration = 0
+    @Environment(\.modelContext) private var modelContext
     /// Models with no price yet: the rows they are in carry the mark.
     @State private var pricePending = PricePending.shared
     /// Its rows bake each model's colour in (`pacerModelColor`), so a palette
@@ -169,20 +179,14 @@ private struct ModelsContent: View {
     /// rebuilds them (#428).
     @State private var palette = PacerModelPaletteSignal.shared
 
-    /// Every account, or one. Both queries are live, so switching is a
-    /// re-read rather than a recompute.
-    private var aggregates: [DailyRow] {
-        scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
-    }
-    /// Singleton-row probe that fires exactly once per completed scan
-    /// cycle. Drives the cache refresh below so the O(aggregates)
-    /// rollup runs at most once per cycle instead of once per body
-    /// render (hover-driven re-renders on the donut were doing it on
-    /// every mouse move pre-cache).
-    @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
-    private var scanMeta: [ClaudeCodeMeta]
+    /// The rows the page draws from; none before the first read.
+    private var aggregates: [DailyRow] { dailyRows ?? [] }
+    /// The account the page counts; nil for every account.
+    let scopeAccountId: String?
+    /// The range's first day (`yyyy-MM-dd`), "" for all time. `ModelsView`
+    /// rebuilds this view for a new range (`.id(range)`), so it is fixed for
+    /// this copy's life and the read's key need not carry it.
+    let since: String
 
     /// The table's sort. The table sorts the cached rows itself, so this is
     /// not an input to the cache.
@@ -199,12 +203,9 @@ private struct ModelsContent: View {
     let onSelectDay: (String) -> Void
 
     /// Bundle the four derived views into a single cache. Populated
-    /// via `.onAppear` / `.onChange` on scan tick / sort. Body falls
-    /// back to a synchronous compute when the cache is nil — so the
-    /// first render after a `.id(range)` re-init never flashes empty
-    /// while waiting for `.onAppear` to fire. Hover-driven body
-    /// re-fires (donut angle, chart selection) skip the recompute
-    /// because the cache is populated by then.
+    /// when a read lands and on the grouping, price and palette triggers.
+    /// Hover-driven body re-fires (donut angle, chart selection) read it
+    /// and never recompute.
     @State private var cachedDerived: DerivedData?
 
     init(
@@ -225,31 +226,9 @@ private struct ModelsContent: View {
         self.grouping = grouping
         self.rangeBinding = rangeBinding
         self.onSelectDay = onSelectDay
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        let noDate = UsageScope.noDateSentinel
-        if let since = range.since {
-            let cutoffString = TokenSample.formatDate(since)
-            _globalAggregates = Query(
-                filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
-                sort: \.date
-            )
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> {
-                    $0.date >= cutoffString && $0.accountId == acct
-                },
-                sort: \AccountDailyAggregate.date
-            )
-        } else {
-            // Scoped to one account, the global table is unread: match nothing.
-            _globalAggregates = scopeAccountId == nil
-                ? Query(sort: \DailyAggregate.date)
-                : Query(
-                    filter: #Predicate<DailyAggregate> { $0.date == noDate },
-                    sort: \DailyAggregate.date)
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> { $0.accountId == acct },
-                sort: \AccountDailyAggregate.date)
-        }
+        self.scopeAccountId = scopeAccountId
+        // Every date sorts at or after "".
+        self.since = range.since.map(TokenSample.formatDate) ?? ""
     }
 
     private struct ModelRow: Identifiable {
@@ -298,29 +277,10 @@ private struct ModelsContent: View {
         var share: PacerShareListData<ModelTableExtra>?
     }
 
-    /// What body reads. Resolves to the cached snapshot when populated,
-    /// otherwise computes synchronously — the latter is the path the
-    /// first render after a `.id(range)` re-init takes, so the page
-    /// shows real data immediately instead of flashing empty before
-    /// `.onAppear` can populate the cache.
-    ///
-    /// Memoised for that first render: `body` reads `derived` (through `rows`,
-    /// `dailyMix`, the donut and the trend) dozens of times, and each read
-    /// recomputed everything from the aggregates until `.onAppear` filled the
-    /// cache — the same first-render trap that made the Projects tab switch
-    /// stall the main thread.
-    private var derived: DerivedData {
-        if let cachedDerived { return cachedDerived }
-        if let memo = firstRenderMemo.value { return memo }
-        let value = computeDerived()
-        firstRenderMemo.value = value
-        return value
-    }
-
-    /// A reference, so `body` can fill it — `@State` cannot be written during
-    /// a render. Lives until `refreshDerived` fills the real cache.
-    private final class FirstRenderMemo { var value: DerivedData? }
-    @State private var firstRenderMemo = FirstRenderMemo()
+    /// What body reads: the cache, filled on appear from the first read
+    /// (`.onAppear`, before the first frame), so the page never derives in
+    /// `body`.
+    private var derived: DerivedData { cachedDerived ?? DerivedData() }
 
     private var rows: [ModelRow] { derived.rows }
     private var dailyMix: [DailyMix] { derived.dailyMix }
@@ -329,7 +289,6 @@ private struct ModelsContent: View {
     private func refreshDerived() {
         let started = Date()
         cachedDerived = computeDerived()
-        firstRenderMemo = FirstRenderMemo()
         // The trend chart is the heaviest thing on this page and it is rebuilt
         // from here. A regression that put an O(n) pass inside the chart's
         // `ForEach` made the tab beachball and left no trace beyond a run of
@@ -344,10 +303,6 @@ private struct ModelsContent: View {
 
     /// Pure computation over `aggregates`, `grouping` and `shareSort`. The
     /// table's sort is not an input: the table sorts these rows itself.
-    /// Called both from `refreshDerived` (writes to `@State`) and from
-    /// the `derived` fallback when the cache hasn't landed yet. Body
-    /// invokes `derived` once via a `let`, so even the fallback path
-    /// only walks `aggregates` once per body fire.
     private func computeDerived() -> DerivedData {
         struct Acc {
             var label: String = ""
@@ -481,7 +436,35 @@ private struct ModelsContent: View {
         }
     }
 
+    /// `rows` for `ticket`'s read, unless a newer one landed or the scope
+    /// moved on (`DashboardReadLedger`). Only stores them: the task calling
+    /// this holds the copy of this view it started with, whose grouping and
+    /// sort may be old; the page derives from `.onChange(of: rowsGeneration)`.
+    private func land(_ ticket: DashboardReadLedger<DashboardRollupKey>.Ticket, _ rows: [DailyRow]?) {
+        guard let rows else {
+            // Failed: keep this scope's rows, never show another's under its
+            // name.
+            if reads.failed(ticket) {
+                dailyRows = []
+                rowsGeneration &+= 1
+            }
+            return
+        }
+        guard reads.land(ticket) else { return }
+        guard rows != dailyRows else { return }
+        dailyRows = rows
+        rowsGeneration &+= 1
+    }
+
+    private nonisolated static func read(since: String) -> @Sendable (ModelContext, DashboardRollupKey) -> [DailyRow]? {
+        { context, key in RollupRows.daily(in: context, account: key.account, from: since) }
+    }
+
     var body: some View {
+        // Every input of the read: the scope, the day and the gated write
+        // signal (the range is this copy's own, `since`). None moves while
+        // every display sleeps.
+        let key = DashboardRollupKey(account: scopeAccountId)
         Group {
             if rows.isEmpty {
                 emptyState
@@ -493,16 +476,33 @@ private struct ModelsContent: View {
                 }
             }
         }
+        // The first frame draws the rows, as the `@Query` did: one read on
+        // the main thread as the page opens (a tab switch, a range), the
+        // only one this page makes there.
+        .onAppear {
+            guard reads.shown == nil, let ticket = reads.begin(key) else { return }
+            guard let rows = key.loadNow(modelContext.container, Self.read(since: since)) else {
+                // Nothing shown yet; the task below tries again.
+                _ = reads.failed(ticket)
+                return
+            }
+            guard reads.land(ticket) else { return }
+            // Derived here, in this turn, so the first frame is drawn full.
+            // Not through `land`: its generation bump would derive it twice.
+            dailyRows = rows
+            refreshDerived()
+        }
+        // Every later read, off the main actor. A read is dropped only when a
+        // newer one landed or the scope or day moved on, never because a
+        // newer write arrived.
+        .task(id: key) {
+            guard let ticket = reads.begin(key) else { return }
+            land(ticket, await key.load(modelContext.container, Self.read(since: since)))
+        }
         // Cache refresh triggers — see `refreshDerived` for what runs.
-        // Hover events on charts / table rows no longer cause the
+        // Hover events on charts / table rows never cause the
         // O(aggregates) rollup to re-run.
-        .onAppear { refreshDerived() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshDerived() }
-        // The scope is a refresh trigger like any other. Without it the cache
-        // holds the previous account's numbers until the *next scan cycle*
-        // happens to fire — which on an idle machine is seven to ten seconds,
-        // and looks exactly like a very slow render rather than a stale one.
-        .onChange(of: scope.accountId) { _, _ in refreshDerived() }
+        .onChange(of: rowsGeneration) { _, _ in refreshDerived() }
         // The card's sort re-ranks its list and ring without a rows refresh.
         .onChange(of: shareSort) { _, sort in
             cachedDerived?.share = Self.share(derived.tableRows, sort: sort)

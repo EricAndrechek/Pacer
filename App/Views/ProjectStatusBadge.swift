@@ -60,28 +60,19 @@ struct ProjectStatusBadge: View {
     }
 }
 
-/// Derive the badge state for a project path from a probe lookup
-/// + filesystem check. Both inputs are typically cached at the
-/// call site so this is cheap.
+/// The badge state for a project path, from what its git probe found and
+/// whether its folder is on disk. Both are read ahead of time (the probe by
+/// the Projects tab's off-main read, the folder by its off-main existence
+/// check), so this is a lookup, safe to run per row.
 ///
-/// `probesByPath` is `[projectPath: ProjectPathProbe]` from the
-/// caller's @Query / cached snapshot. The fs check is a single
-/// `fileExists`/`isDirectory` syscall.
-@MainActor
-func projectStatusBadgeState(
-    for path: String,
-    probesByPath: [String: ProjectPathProbe],
-    existsOnDisk: Bool
-) -> ProjectStatusBadge.State {
+/// `hasGitRoot` is nil when the path has no probe row yet; otherwise whether
+/// the probe found a `.git` ancestor. Two ways a path qualifies as "git":
+/// it IS its own git root, or it was aliased to one and the list shows the
+/// canonical path, whose probe records itself as the root. The paths the
+/// Projects list shows are typically the first case: they ARE git roots
+/// after auto-merge.
+func projectStatusBadgeState(hasGitRoot: Bool?, existsOnDisk: Bool) -> ProjectStatusBadge.State {
     if !existsOnDisk { return .missing }
-    // Probe rows record gitRoot when the walk-up found a `.git`.
-    // Two ways a path qualifies as "git":
-    //   1. It IS its own gitRoot (probe.gitRoot == path).
-    //   2. It's been aliased to a git root and the canonical
-    //      shows that path → in that case the probe lookup is on
-    //      the canonical, which itself has gitRoot == path.
-    // The post-canonicalization paths we show in the Projects list
-    // are typically case 1 — they ARE git roots after auto-merge.
-    guard let probe = probesByPath[path] else { return .unknown }
-    return probe.gitRoot != nil ? .git : .noGit
+    guard let hasGitRoot else { return .unknown }
+    return hasGitRoot ? .git : .noGit
 }
