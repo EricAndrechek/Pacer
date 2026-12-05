@@ -457,7 +457,7 @@ final class DailyCheckIn {
         var tiers: [String: Int] = [:]
         var subscriptions: [String: Int] = [:]
         for (i, account) in accounts.enumerated() {
-            let tier = sanitized(account.rateLimitTier ?? "unknown")
+            let tier = CheckInFields.planTier(account.rateLimitTier)
             labels[account.id] = AccountLabel(
                 index: i + 1, plan: tier,
                 hasNoFiveHour: LimitSamplePoint.hasNoFiveHourWindow(
@@ -536,6 +536,7 @@ final class DailyCheckIn {
         a["env.model_name"] = .string(MacModelName.name(for: model))
         a["env.ram_gb"] = .int(Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824))
         a["env.timezone_utc_offset_hours"] = .double(Double(TimeZone.current.secondsFromGMT()) / 3600)
+        for (k, v) in LocaleFields.current() { a[k] = .string(v) }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
@@ -589,8 +590,7 @@ final class DailyCheckIn {
     /// Plan tiers and subscription types come from the server as raw strings;
     /// keep them to a safe, short metric-key alphabet.
     nonisolated private static func sanitized(_ raw: String) -> String {
-        let allowed = raw.lowercased().map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" }
-        return String(String(allowed).prefix(40))
+        CheckInFields.sanitized(raw)
     }
 
     // MARK: - CLI
@@ -651,6 +651,15 @@ final class DailyCheckIn {
                 Telemetry.gauge("forecast.gap_to_best_pp", max(pick.miss - best, 0), attributes: attributes)
                 Telemetry.gauge("forecast.ranked_models", Double(ranked.count), attributes: attributes)
                 Telemetry.gauge("forecast.cycles", Double(board.spanCycles), attributes: attributes)
+                // How often the pick's band held the outcome, per level, over
+                // the same span; nothing for a window with no graded band.
+                let pickId = pick.id
+                let coverage = await askEngine { await engine.bandCoverage(windowKey: windowKey, method: pickId) }
+                for level in coverage {
+                    var withLevel = attributes
+                    withLevel["level"] = .string(level.levelName)
+                    Telemetry.gauge("forecast.band_coverage", level.share, attributes: withLevel)
+                }
             }
         }
     }

@@ -544,11 +544,19 @@ final class AppBackgroundService {
                     let done = await Task.detached(priority: .utility) { () -> Bool in
                         do {
                             _ = try await SpendMeterFitWorker(modelContainer: container).runIfDue()
-                            return true
                         } catch {
                             Log.write("SpendMeterFit", "failed: \(error)")
                             return false
                         }
+                        // The silent allowance detector (#227): log lines and
+                        // banded "Usage data" events, nothing shown. It keeps
+                        // its own last day, so this is once a day too.
+                        do {
+                            _ = try await AllowanceDetectorWorker(modelContainer: container).runIfDue()
+                        } catch {
+                            Log.write("Allowance", "failed: \(error)")
+                        }
+                        return true
                     }.value
                     if done { fittedDay = today }
                 }

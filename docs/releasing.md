@@ -47,6 +47,17 @@ delta is a release asset of its stated length and that its signature
 validates too. Run `release` / `wait-ci` backgrounded so nothing has to poll
 them.
 
+`release` ends by installing on the owner's Mac: it fast-forwards the main
+checkout (which must be clean, else it says so and skips; nothing is stashed)
+and runs `make install` there, so the Mac always runs either the release or
+the next candidate, whose soak starts at once. If main has no app-code change
+since the tag, the build is release-equivalent and `bin/build-git-info.sh`
+labels it as the tag ("0.9.13 · dev (sha)", not "0.9.13+3"); the app-code
+paths are defined once in `bin/app-code-paths.sh`. Labels never guess the
+next version. Skipped with `SHIP_NO_INSTALL=1` or while another
+`dev-install.sh` runs; `SHIP_DRY_RUN=1` prints which case applies without
+installing.
+
 > **Agent note.** A Claude Code skill, [`/ship`](../.claude/skills/ship/SKILL.md),
 > wraps this with the project's release *protocol*: work on branches, install
 > locally first, then a **single** approval gate (version bump + notes) before

@@ -81,7 +81,8 @@ DECL = re.compile(
 # suites declared elsewhere) and free @Test functions (id `<Target>.<name>()`).
 SUITE = re.compile(r"^" + ATTRS + MODS + r"(?:struct|class|enum|actor)[ \t]+([A-Za-z_]\w*)", re.M)
 EXTENSION = re.compile(r"^" + MODS + r"extension[ \t]+([A-Za-z_]\w*)", re.M)
-TEST_FUNC = re.compile(r"^@Test\b[^\n]*(?:\n[^\n]*?)?\bfunc[ \t]+([A-Za-z_]\w*)", re.M)
+TEST_START = re.compile(r"^@Test\b", re.M)
+FUNC_NAME = re.compile(r"\bfunc[ \t]+([A-Za-z_]\w*)")
 WORD = re.compile(r"[A-Za-z_]\w*")
 # A comment line, or a trailing comment after code ("https://" in a string has
 # no space before its slashes, so it stays).
@@ -94,6 +95,23 @@ GENERIC = {
     "UserDefaults", "FileManager", "Task", "Result", "Decimal", "TimeInterval",
     "Calendar", "JSONDecoder", "JSONEncoder", "Character", "Substring", "Float",
 }
+
+
+def free_tests(src: str) -> set[str]:
+    """Free `@Test` functions at the top level. The attribute may span several
+    lines and be followed by others (`@MainActor`), so read on from each `@Test`
+    line to the first `func`. A fixed look-ahead of one line missed those, and a
+    new file holding only such tests selected nothing but the smoke set."""
+    lines = src.split("\n")
+    found: set[str] = set()
+    for m in TEST_START.finditer(src):
+        i = src.count("\n", 0, m.start())
+        for line in lines[i:i + 40]:
+            f = FUNC_NAME.search(line)
+            if f:
+                found.add(f.group(1))
+                break
+    return found
 
 
 def say(msg: str) -> None:
@@ -212,7 +230,13 @@ def tests(files: list[str]) -> str:
     by_target: dict[str, set[str]] = {}
     for p in selected:
         t = text[p]
-        names = set(SUITE.findall(t)) | set(EXTENSION.findall(t)) | set(TEST_FUNC.findall(t))
+        names = set(SUITE.findall(t)) | set(EXTENSION.findall(t)) | free_tests(t)
+        if not names:
+            # A selected test file whose tests cannot be named would run as
+            # nothing but the smoke set: a silent miss. Never that.
+            say(f"test-changed: {p.relative_to(ROOT)} selected but declares no suite or test "
+                "function the filter can name; running everything")
+            return "ALL"
         if names:
             by_target.setdefault(p.relative_to(TEST_ROOT).parts[0], set()).update(names)
     suites = set().union(*(SUITE.findall(text[p]) for p in test_files))
@@ -233,11 +257,32 @@ def tests(files: list[str]) -> str:
     )
 
 
+def use_cwd_checkout() -> None:
+    """Judge the checkout the command runs in, not the one holding this script.
+
+    A script from the main checkout run inside a linked worktree used to read
+    the main checkout's (unchanged) diff and answer NONE for a worktree full of
+    changes. When the two differ, the working directory's checkout wins, loudly.
+    """
+    global ROOT, TEST_ROOT, SOURCE_ROOT
+    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if out.returncode != 0 or not out.stdout.strip():
+        return
+    cwd_root = Path(out.stdout.strip()).resolve()
+    if cwd_root == ROOT:
+        return
+    say(f"dev-changed: using {cwd_root}, not {ROOT}")
+    ROOT = cwd_root
+    TEST_ROOT = ROOT / "PacerCore" / "Tests"
+    SOURCE_ROOT = ROOT / "PacerCore" / "Sources"
+
+
 def main(argv: list[str]) -> int:
     mode = argv[1] if len(argv) > 1 else ""
     if mode not in ("tests", "build"):
         say(__doc__ or "")
         return 64
+    use_cwd_checkout()
     files, base = changed_files(argv)
     if files is None:
         say(f"dev-changed: no merge base with {base}; assuming everything changed")

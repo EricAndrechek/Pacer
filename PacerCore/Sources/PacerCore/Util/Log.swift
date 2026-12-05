@@ -136,4 +136,32 @@ public enum Log {
         queue.async { drained.signal() }
         return drained.wait(timeout: .now() + timeout) == .success
     }
+
+    /// Reopen `stream` (the app passes `stderr`) onto the end of the log file
+    /// at `path`, line-buffered. Returns whether the file was opened.
+    ///
+    /// Line-buffered because `freopen` onto a regular file leaves the stream
+    /// fully buffered, 4 KiB at a time. `Log.write` goes around stdio, but
+    /// system frameworks print through it: Core Data's
+    /// `WAL checkpoint: … Log size: N` lines reached the file 44 at a time,
+    /// in blocks of exactly 4,096 bytes cut mid-line, each placed after
+    /// whichever `Log` line came before the flush. They read as bursts of 44
+    /// checkpoints (~180 MB) every hour or two; the checkpoints were one every
+    /// few minutes all along (#174). A `write(2)` per line costs nothing: the
+    /// stream carries about 30 lines an hour, and Core Data writes each one
+    /// right after a checkpoint that wrote up to 4 MB on the same thread.
+    @discardableResult
+    public static func redirect(_ stream: UnsafeMutablePointer<FILE>, appendingTo path: String) -> Bool {
+        // Open first, then dup2 onto the stream's fd. `freopen` closes the
+        // stream's fd before it opens, so a failed open left fd 2 free and the
+        // next `open()` in the process (Sentry's files) got it: every later
+        // `Log.write` landed in that file. A failed open here changes nothing.
+        let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        guard fd >= 0 else { return false }
+        defer { if fd != fileno(stream) { close(fd) } }
+        fflush(stream)
+        guard dup2(fd, fileno(stream)) >= 0 else { return false }
+        setvbuf(stream, nil, _IOLBF, 0)
+        return true
+    }
 }

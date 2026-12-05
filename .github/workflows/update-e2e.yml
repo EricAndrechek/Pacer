@@ -16,6 +16,8 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
+    # No CI on drafts: the job below is skipped until ready_for_review.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'App/Update/**'
       - 'PacerCore/Sources/PacerCore/Update/**'
@@ -33,6 +35,8 @@ permissions:
 
 jobs:
   update-e2e:
+    # Skipped while the PR is a draft; workflow_dispatch always runs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Update path end to end
     # The image releases build on: the same Xcode and SDK as the Sparkle
     # client a released Pacer runs.

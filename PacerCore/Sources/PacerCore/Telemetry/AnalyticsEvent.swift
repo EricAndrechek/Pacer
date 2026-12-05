@@ -41,6 +41,8 @@ public enum AnalyticsEventName: String, Sendable, CaseIterable {
     case detailOpened = "detail_opened"
     case controlChanged = "control_changed"
     case exportUsed = "export_used"
+    case chartShareShown = "chart_share_shown"
+    case chartImageShared = "chart_image_shared"
     /// The Send Feedback window opened. Named for the window's old title,
     /// "Report a Problem", and kept so its series (and the PostHog insight on
     /// it) carries on.
@@ -66,4 +68,10 @@ public enum AnalyticsEventName: String, Sendable, CaseIterable {
     case arenaSpeedUp = "arena_speed_up"
     // Daily
     case dailyCheckin = "daily_checkin"
+    // Allowance detector (#227, #332): once a day, banded
+    case allowanceDay = "allowance_day"
+    case allowanceRatioDay = "allowance_ratio_day"
+    case allowanceAlarm = "allowance_alarm"
+    case allowanceEarlyReset = "allowance_early_reset"
+    case costRateDay = "cost_rate_day"
 }

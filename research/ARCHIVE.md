@@ -23,11 +23,12 @@ backed up by git: `git clean -x` (or `-X`) in the main checkout deletes it.
 
 | Item | When | Public, in git | Status | Private data (`research/private/`) |
 |---|---|---|---|---|
-| [Replay harness](harness/README.md) | Oct 2026 onward | `research/harness/` | in use (weekly check, sweeps) | none: reads a clone of the live store |
+| [Replay harness](harness/README.md) | Oct 2026 onward | `research/harness/` | in use for sweeps; the weekly LaunchAgent was retired 2026-12-04 | none: reads a clone of the live store |
 | [Prediction lab](#prediction-lab-researchlab) | 20–24 Oct 2026 | `research/lab/` | parked; its findings shipped through the live meter and the arena | none kept (snapshot dropped); branch history in `git-bundles/` |
 | [Forecast arena, rounds 1 and 1b](#forecast-arena-researcharena) | 24–26 Oct 2026 | `research/arena/` | contenders shipped on-device (#356); prospective re-run open | `pacer-arena/` (937 MB) |
 | [Agent fleet, generations 1 and 2](#agent-fleet-generations-1-and-2) | 24–26 Oct 2026 | `research/arena/models/g1-*`, `g2-*`, `research/arena/fleet/generations/` | models imported and scored | `arena-fleet/` (193 MB) |
 | [Store backup](#store-backup) | 23 Oct 2026 | none | reference copy | `store-backups/` (1.1 GB) |
+| [Allowance per point](allowance/FINDINGS.md) | 4 Dec 2026 | `research/allowance/` | phase 1 done (#227); a silent detector proposed | `allowance/` (per-day data, charts, dollar figures) |
 | [Price history](price-history/REPORT.md) | Oct 2026 | `research/price-history/` | shipped with the price ledger (#319) | none |
 
 ## Prediction lab (`research/lab/`)
@@ -43,7 +44,10 @@ through the harness's ports (`baselines.py`):
   and Chronos-Bolt, TimesFM 2.5, Moirai 2, TiRex, Toto) on issue #271's
   cumulative-burn formulation, one uv project per family. The Moirai and Toto
   environments pin old PyTorch / Lightning releases with published
-  vulnerabilities, so their `pyproject.toml` and `uv.lock` are kept as
+  vulnerabilities, and the root, Chronos, TimesFM and TiRex environments carry a
+  `filelock` with 25 advisories (2026-12-04), so all six environments'
+  (`foundation/`, `chronos/`, `timesfm/`, `tirex/`, `moirai/`, `toto/`)
+  `pyproject.toml` and `uv.lock` are kept as
   `*.frozen`: an exact record of what was run, which GitHub's dependency graph
   (and Dependabot) does not treat as a live dependency. To re-run one, copy the
   directory somewhere private, drop the `.frozen` suffixes and `uv sync`;

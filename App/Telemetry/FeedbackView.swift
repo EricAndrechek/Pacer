@@ -12,6 +12,13 @@ import UniformTypeIdentifiers
 final class FeedbackWindow {
     static let shared = FeedbackWindow()
     private var window: NSWindow?
+    /// The open window's draft, so the quit path can write it (`flushDraft`).
+    private var draft: FeedbackDraftStore?
+
+    /// Writes what is typed right now. Called from `applicationShouldTerminate`:
+    /// the view's own debounce may not have fired, and `.onDisappear` is not
+    /// delivered to a window that is still open when the process ends.
+    func flushDraft() { draft?.flush() }
 
     func show(from source: AnalyticsEvent.ReportProblemSource) {
         // The counter and the event keep their "report a problem" names, so
@@ -23,7 +30,9 @@ final class FeedbackWindow {
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let host = NSHostingController(rootView: FeedbackView(onClose: { [weak self] in
+        let draft = FeedbackDraftStore()
+        self.draft = draft
+        let host = NSHostingController(rootView: FeedbackView(draft: draft, onClose: { [weak self] in
             self?.window?.close()
         }))
         let window = NSWindow(contentViewController: host)
@@ -36,6 +45,12 @@ final class FeedbackWindow {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        // The close button, ⌘W and a programmatic close all post this, which
+        // `.onDisappear` does not reliably do for an AppKit-hosted view.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                                               queue: .main) { [weak draft] _ in
+            MainActor.assumeIsolated { draft?.flush() }
+        }
         window.center()
         self.window = window
         // A user-initiated command, like About: activating is what brings the
@@ -81,11 +96,16 @@ struct FeedbackView: View {
         let filename: String
         let contentType: String
         let data: Data
+        /// Where it was picked from, so a draft can pick it up again; nil for
+        /// a diagnostic render's.
+        var url: URL?
         /// Credentials taken out of a text or JSON file.
         let removed: Int
     }
 
     let onClose: () -> Void
+    /// Where the unsent text is kept as it is typed; nil for a diagnostic render.
+    private let draft: FeedbackDraftStore?
     /// A diagnostic render's filled-in window: a message, the window picture
     /// and a file, none of them real.
     private let isSample: Bool
@@ -98,21 +118,44 @@ struct FeedbackView: View {
     /// three passes of a dozen patterns per keystroke.
     @State private var redaction = FeedbackRedactor.redact("")
     @State private var email = ""
+    /// The window opened with a saved message in it; says so until discarded.
+    @State private var restored = false
     @State private var includeWindow = false
     /// The dashboard is on screen, so there is a window to picture. Refreshed
     /// when any window opens, closes, hides or comes forward.
     @State private var dashboardOpen = false
     @State private var files: [PickedFile] = []
     @State private var filesNote: String?
+    /// The saved files are read once, after the window opens.
+    @State private var restoredFilesLoaded = false
     @FocusState private var editorFocused: Bool
 
     /// `phase` other than `.editing` and `sample` are for a diagnostic render,
     /// which draws the failure, sent and filled-in states without a send.
     init(kind: FeedbackKind = .idea, phase: Phase = .editing, sample: Bool = false,
+         draft: FeedbackDraftStore? = nil, restoredSample: Bool = false,
          onClose: @escaping () -> Void) {
         self.onClose = onClose
-        isSample = sample
-        _kind = State(initialValue: kind)
+        self.draft = draft
+        isSample = sample || restoredSample
+        if restoredSample {
+            // A diagnostic render of the note: a message that came back.
+            let text = "The weekly chart goes back to Monday when I switch accounts."
+            _message = State(initialValue: text)
+            _redaction = State(initialValue: FeedbackRedactor.redact(text))
+            _includeWindow = State(initialValue: true)
+            _files = State(initialValue: [PickedFile(filename: "Pacer.err.log", contentType: "text/plain",
+                                                     data: Data("log".utf8), removed: 0)])
+            _restoredFilesLoaded = State(initialValue: true)
+            _restored = State(initialValue: true)
+        } else if let draft, draft.hasRestoredDraft {
+            _message = State(initialValue: draft.restoredMessage)
+            _redaction = State(initialValue: FeedbackRedactor.redact(draft.restoredMessage))
+            _email = State(initialValue: draft.restoredEmail)
+            _includeWindow = State(initialValue: draft.restoredIncludeWindow)
+            _restored = State(initialValue: true)
+        }
+        _kind = State(initialValue: draft?.hasRestoredDraft == true ? draft!.restoredKind : kind)
         _phase = State(initialValue: phase)
         if sample {
             let text = "The weekly chart goes back to Monday when I switch accounts. Token: sk-ant-api03-\(String(repeating: "a", count: 40))"
@@ -156,7 +199,16 @@ struct FeedbackView: View {
             editorFocused = true
             refreshDashboardOpen()
         }
-        .onChange(of: message) { _, new in redaction = FeedbackRedactor.redact(new) }
+        .task { await loadRestoredFiles() }
+        .onChange(of: message) { _, new in
+            redaction = FeedbackRedactor.redact(new)
+            saveDraft()
+        }
+        .onChange(of: email) { saveDraft() }
+        .onChange(of: kind) { saveDraft() }
+        .onChange(of: includeWindow) { saveDraft() }
+        .onChange(of: files) { saveDraft() }
+        .onDisappear { draft?.flush() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
             // After the close, which this notification comes just before.
             DispatchQueue.main.async { refreshDashboardOpen() }
@@ -216,6 +268,18 @@ struct FeedbackView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             composer
+            if restored && phase != .sent {
+                HStack(spacing: 6) {
+                    Label(FeedbackCopy.restored, systemImage: "arrow.counterclockwise")
+                    // Bordered, like the other inline actions that are
+                    // plainly buttons (`DesktopCredentialPrompt`).
+                    Button(FeedbackCopy.discardDraft) { discardDraft() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
             if let note = currentNote {
                 // A send that did not go through is a warning; a limit or an
                 // unfinished email is only a note.
@@ -378,6 +442,47 @@ struct FeedbackView: View {
         }
     }
 
+    /// Hands the store the form as it is; a send in flight or done keeps it
+    /// out, so a late edit cannot bring a sent report back.
+    private func saveDraft() {
+        guard restoredFilesLoaded, phase != .sent else { return }
+        draft?.update(.init(message: message, email: email, kind: kind,
+                            files: files.compactMap(\.url), includeWindow: includeWindow))
+    }
+
+    /// Reads the files a draft had attached, off the main thread. One that
+    /// moved, was deleted or no longer passes the file rules is dropped, and
+    /// the window says how many.
+    private func loadRestoredFiles() async {
+        guard !restoredFilesLoaded else { return }
+        guard let draft, !draft.restoredFiles.isEmpty || draft.droppedFileCount > 0 else {
+            restoredFilesLoaded = true
+            return
+        }
+        let urls = Array(draft.restoredFiles.prefix(FeedbackSubmission.maxAttachments))
+        let picked = await Task.detached(priority: .userInitiated) { Self.read(urls) }.value
+        files = picked
+        let gone = draft.droppedFileCount + (urls.count - picked.count)
+        filesNote = FeedbackCopy.filesGone(gone)
+        restoredFilesLoaded = true
+        // Written now: the drop is what is kept, not the stale paths.
+        saveDraft()
+    }
+
+    private func discardDraft() {
+        draft?.clear()
+        message = ""
+        email = ""
+        files = []
+        filesNote = nil
+        includeWindow = false
+        restoredFilesLoaded = true
+        restored = false
+        // The edits above reach the store through `.onChange`; clear again
+        // after they have, so the discard is what is left.
+        DispatchQueue.main.async { draft?.clear() }
+    }
+
     private func refreshDashboardOpen() {
         guard !isSample else { dashboardOpen = true; return }
         dashboardOpen = Self.dashboardWindow() != nil
@@ -419,7 +524,7 @@ struct FeedbackView: View {
                 removed = clean.removed
             }
             return PickedFile(filename: FeedbackSubmission.cleanFilename(url.lastPathComponent),
-                              contentType: type, data: data, removed: removed)
+                              contentType: type, data: data, url: url, removed: removed)
         }
     }
 
@@ -457,6 +562,9 @@ struct FeedbackView: View {
             case .sent:
                 Telemetry.breadcrumb("feedback", "feedback sent")
                 Analytics.capture(.feedbackSent(kind: kind, via: .site))
+                // Only a send the server took clears the draft; every other
+                // outcome below leaves it for the next try.
+                draft?.clear()
                 phase = .sent
             case .refused, .rateLimited, .failed:
                 // Only what the server kept, or rate-limited, spends one of

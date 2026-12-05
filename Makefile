@@ -40,7 +40,7 @@ BG := $(shell bin/build-env.sh prefix)
 
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
-.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed app install uninstall reinstall \
+.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed app install uninstall reinstall \
         logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
         verify-archive test-ingest-parity ingest-harness upgrade-matrix lint-hangs \
         assign-accounts reassign-account \
@@ -147,6 +147,9 @@ test-changed:  ## Run only the PacerCore suites the change since origin/main (BA
 		ALL) $(MAKE) --no-print-directory test;; \
 		*) PACER_TEST_FILTER="$$sel" $(MAKE) --no-print-directory test;; \
 	esac
+
+test-dev-changed:  ## Self-test of bin/dev-changed.py (what `make test-changed` selects): new, untracked, renamed suites in a linked worktree. Seconds, no build.
+	@python3 -I bin/dev-changed-test.py
 
 lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main). A grep; seconds. See bin/lint-hang-patterns.sh.
 	@bin/lint-hang-patterns.sh --self-test
@@ -286,5 +289,9 @@ record-relaunch:
 ##        make render-live SCOPES=all
 ##        make render-live PAGES=menu,pace
 ##        make render-live UNPRICED=claude-opus-4-7   (draw that model as price pending)
+##        make render-live PAGES=history COLLECTION=auto   (History and Projects scoped to each collection;
+##                                         or COLLECTION=<name or id>[,…])
+##        make render-live PAGES=historySwitch COLLECTION=auto   (History caught mid-switch to each
+##                                         collection, its read held; logs a ✓/✗ verdict per image)
 render-live:
-	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_UNPRICED="$(UNPRICED)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
+	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_COLLECTION="$(COLLECTION)" PACER_RENDER_UNPRICED="$(UNPRICED)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"

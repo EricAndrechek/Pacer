@@ -18,6 +18,14 @@ in AGENTS.md still holds — above all **never take over the machine**.
    missing — prompts verbatim, off-minute times:
    - **Sweep**, every 6 h: `CronCreate("17 */6 * * *", "pacer-owner: sweep")`
    - **Weekly note**, Monday morning: `CronCreate("13 9 * * 1", "pacer-owner: weekly")`
+   - **Pricing watch**, Monday late morning: `CronCreate("37 10 * * 1", "pacer-owner: pricing watch")` (§6a)
+   - **Sentry watcher**: run `~/.local/state/pacer-owner/sentry-watch.sh` with
+     `run_in_background`; it exits on a new problem or after 5 quiet hours, so start it
+     again each time it ends.
+   - **Reminders**: `state.json` `reminders` holds one-time reminders (`due`, `text`).
+     Raise each one whose `due` has passed (on start and at every sweep), then remove it
+     or move its `due` on. A one-shot `CronCreate` may also carry it within a session, but
+     `state.json` is the durable copy.
    Recurring jobs expire after 30 days; on the run that says it is the last, create it
    again.
 3. Run one sweep now.
@@ -73,15 +81,20 @@ Pick the next item from #249 (urgent first). For each wave:
   `make`; `make test-changed` / `make verify-changed`, never the full `make test`
   (AGENTS.md, "What to run for a change"). Models by task (CLAUDE.md): Sonnet for
   precise specs, Opus for judgement.
-- Merge branches into one integration branch; full `make test` on a quiet machine,
-  `make verify`, `make lint-hangs`, `make test-ingest-parity` when ingest changed,
-  `make verify-data` when a stored number changed.
+- Builders open DRAFT PRs (no CI runs on drafts: the macOS runners do about one job
+  at a time, ~5 per PR). Fold the reviewed branches into ONE release-candidate branch
+  (`rc/<version>` or `batch/<version>`); don't `gh pr update-branch` PRs that will be
+  folded. Full `make test` on a quiet machine, `make verify`, `make lint-hangs`,
+  `make test-ingest-parity` when ingest changed, `make verify-data` when a stored
+  number changed.
 - **An independent adversarial Opus review** of the whole diff, given the code, not the
   builders' claims. Fix what it finds; review the fixes.
-- `make install` **in the foreground** (a backgrounded install can't reach Apple's
-  timestamp server), confirm `ok keychain` in the log. Draft PR → CI green → ready
+- `make install` **in the foreground** from the candidate's worktree (a backgrounded
+  install can't reach Apple's timestamp server), confirm `ok keychain` in the log. It
+  may be installed before CI finishes. One non-draft PR to `main`: CI runs once on it
   (the screenshots workflow adds a commit; check it).
-- **Merge yourself** (squash, PR body as the message, `Fixes …` lines in the PR body).
+- **Merge yourself** once CI is green (squash, PR body as the message, `Fixes …` lines
+  in the PR body). Docs, research and skill-only PRs merge without waiting for macOS CI.
   `wt remove` the merged worktrees.
 
 ## 4 · Release
@@ -102,13 +115,17 @@ Follow the `ship` skill; you are pre-authorized. On top of it:
 
 ## 5 · Ask the owner only for these
 
-Product direction or new features; anything labelled `needs-decision`, `design-first`
-or `parked`; a new or redesigned piece of UI (render it first, `make render-live`, and
+Product direction or new features; a new or redesigned piece of UI (render it first, `make render-live`, and
 show it; small visual fixes such as alignment, clipping or a wrong colour need no ask);
 a schema change (a minor release); a change to what telemetry sends or to the README's
 privacy promise; pricing policy; spending money or a new external service; posting
 anywhere public; anything needing the owner's credentials, Apple account or screen
 (an on-machine scripted check needs his yes for that run).
+
+**`parked`, `needs-decision` and `design-first` are not "wait for the owner".** The owning
+session drives them (owner, 2026-12-04). Before working an item the owner parked, show him
+what it is and why it was parked (the issue's comments, #249, memory), so he can add his
+cautions first. Then build it, or bring renders for UI.
 
 How: a message in the owning session, as it comes up: plain numbered questions, each
 with a recommendation. Never in a commit, a GitHub issue or a comment (the repo is
@@ -118,7 +135,27 @@ public), and don't rely on push notifications reaching anyone. Keep the item in
 ## 6 · Weekly ("pacer-owner: weekly")
 
 One message in the owning session: what shipped, the fleet (versions, health), what's
-next, and anything waiting on the owner. Not posted anywhere public.
+next, and anything waiting on the owner. Not posted anywhere public. The owner's periodic
+reports also carry: settings across Macs, which pages and features are and aren't used,
+CLI usage, and every `pacer feedback` report since the last report (Sentry
+`issue.category:feedback`, plus what pacer-manager forwards), handled or not.
+
+## 6a · Pricing watch ("pacer-owner: pricing watch")
+
+A judgement job for this session, not a GitHub Action. The deterministic part is
+`price-catalog-sync.yml`, every 6 h. Each Monday, a Sonnet subagent reads, read-only:
+Anthropic's pricing page and model docs, Claude Code release notes, and the SDKs' model
+lists. It compares them with the live price list (`pacer.andrechek.com/price-history.json`)
+and its curated records. Look for:
+- wrong rates;
+- new or preview models without a row (a missing price shows as $0);
+- long-context thresholds other than 200k;
+- new cache tiers, fees or billing rules Pacer can't represent;
+- the sync workflow's health.
+
+Fix wrong rates with curated records (`docs/releasing.md`, "The price list"; never
+hand-edit or revert catalog records). File code changes for rules Pacer can't represent.
+Tell the owner only if a price was wrong or something needs his call.
 
 ## Never
 

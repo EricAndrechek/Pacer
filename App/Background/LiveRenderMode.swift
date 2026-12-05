@@ -89,12 +89,19 @@ enum LiveRenderMode {
         /// the removal offered or blocked. The `settings` page draws only the
         /// state this Mac is in.
         case skill
+        /// History caught mid-switch to each collection (`COLLECTION=`):
+        /// opened on All, and on the previous collection when there is one,
+        /// then switched with the new read held, so the image is what the page
+        /// draws while a collection's read is in flight: the cards it already
+        /// had, under the new chip. Each one logs a verdict. Drawn only with
+        /// collections to switch to.
+        case historySwitch
 
         /// Wide enough that the balanced grids take their many-column layout —
         /// a narrow render exercises a fallback the user is not looking at.
         var width: CGFloat {
             switch self {
-            case .dashboard, .history, .projects, .models: return 1200
+            case .dashboard, .history, .projects, .models, .historySwitch: return 1200
             // Settings is a single column of cards; wider only stretches them.
             case .settings: return 820
             case .pace: return 1100
@@ -140,6 +147,7 @@ enum LiveRenderMode {
                 }
                 all.append(("failed", .dark, window(FeedbackView(kind: .problem, phase: failed, onClose: {}))))
                 all.append(("filled", .dark, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
+                all.append(("restored", .dark, window(FeedbackView(restoredSample: true, onClose: {}))))
                 all.append(("sent", .dark, window(FeedbackView(phase: .sent, onClose: {}))))
                 all.append(("idea-light", .light, window(FeedbackView(kind: .idea, onClose: {}))))
                 all.append(("filled-light", .light, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
@@ -209,6 +217,9 @@ enum LiveRenderMode {
             case .sidebar, .feedback, .skill:
                 // Drawn through `variants`, never here.
                 EmptyView()
+            case .historySwitch:
+                // Drawn once per collection (`renderHistorySwitch`), never here.
+                EmptyView()
             case .modelInfo:
                 VStack(alignment: .leading, spacing: 0) {
                     Text("5-hour").font(.headline).padding(.horizontal, 16).padding(.top, 16)
@@ -263,6 +274,25 @@ enum LiveRenderMode {
         }
     }
 
+    /// The collections to scope History and Projects to, from
+    /// `PACER_RENDER_COLLECTION` (make: `COLLECTION=`): `auto` for every
+    /// collection, or a comma-separated list of ids or names. Each is drawn in
+    /// addition to the unscoped pages, as `live-<page>-<scope>-<collection>`.
+    /// Process-local: `ProjectsPageState` is memory, so the running app's
+    /// selection is never touched.
+    static func collectionTargets(in context: ModelContext) -> [(label: String, id: String)] {
+        let raw = ProcessInfo.processInfo.environment["PACER_RENDER_COLLECTION"] ?? ""
+        guard !raw.isEmpty else { return [] }
+        let all = (try? context.fetch(FetchDescriptor<ProjectCollection>())) ?? []
+        let wanted = raw == "auto" ? all : raw.split(separator: ",").compactMap { token -> ProjectCollection? in
+            let t = token.trimmingCharacters(in: .whitespaces)
+            return all.first { $0.id == t || $0.name.caseInsensitiveCompare(t) == .orderedSame }
+        }
+        return wanted.map { c in
+            (String(c.name.lowercased().filter { $0.isLetter || $0.isNumber }), c.id)
+        }
+    }
+
     /// A read-only handle on the real store.
     static func container() throws -> ModelContainer {
         try ModelContainer(
@@ -282,6 +312,7 @@ enum LiveRenderMode {
         let context = ModelContext(container)
         let host = EngineHost(container: container)
         let targets = scopes(in: context)
+        let collectionTargets = collectionTargets(in: context)
         log("rendering \(targets.count) scope(s) → \(ScreenshotMode.outputDirectory.path)")
 
         // No scan runs here to publish the unpriced set, so take the one the
@@ -323,6 +354,7 @@ enum LiveRenderMode {
             // user can see, including the parts nobody has thought to suspect.
             // `PACER_RENDER_PAGES` narrows it when iterating on one.
             for page in pages {
+                if page == .historySwitch { continue }
                 if let variants = page.variants {
                     // The same in every scope: drawn with the first only.
                     guard index == 0 else { continue }
@@ -341,15 +373,108 @@ enum LiveRenderMode {
                     container: container, engines: host
                 ) { page.view }
             }
+
+            // The pages a collection scopes, once per collection (#200): History
+            // and Projects share the selection, so one assignment drives both.
+            var previous: (label: String, id: String)?
+            for collection in collectionTargets {
+                ProjectsPageState.shared.collectionFilter = collection.id
+                for page in pages where page == .history || page == .projects {
+                    await OffscreenRenderer.render(
+                        name: "live-\(page.rawValue)-\(target.label)-\(collection.label)",
+                        width: page.width, scheme: .dark,
+                        container: container, engines: host
+                    ) { page.view }
+                }
+                ProjectsPageState.shared.collectionFilter = ""
+                if pages.contains(.historySwitch) {
+                    await renderHistorySwitch(to: collection, from: nil, scope: target.label,
+                                              container: container, engines: host)
+                    if let previous {
+                        await renderHistorySwitch(to: collection, from: previous, scope: target.label,
+                                                  container: container, engines: host)
+                    }
+                }
+                previous = collection
+            }
         }
         UsageScope.shared.selectEphemeral(UsageScope.storedAccountId)
+        ProjectsPageState.shared.collectionFilter = ""
         UpdateStatus.shared.forced = nil
         log("done")
+    }
+
+    /// History opened on `from` (All when nil), switched to `to` with the new
+    /// read held (`CollectionHistoryReadHold`), drawn, and judged: the page
+    /// must still draw `from`'s cards, not the placeholder and not nothing.
+    private static func renderHistorySwitch(
+        to: (label: String, id: String), from: (label: String, id: String)?,
+        scope: String, container: ModelContainer, engines: EngineHost
+    ) async {
+        let name = "live-historySwitch-\(scope)-\(from?.label ?? "all")-to-\(to.label)"
+        ProjectsPageState.shared.collectionFilter = from?.id ?? ""
+        CollectionHistoryReadHold.drawnWhileHeld = nil
+        await OffscreenRenderer.render(
+            name: name, width: Page.historySwitch.width, scheme: .dark,
+            container: container, engines: engines
+        ) { HistoryMidSwitch(collectionId: to.id) }
+        let drawn = CollectionHistoryReadHold.drawnWhileHeld
+        CollectionHistoryReadHold.isHeld = false
+        CollectionHistoryReadHold.drawnWhileHeld = nil
+        ProjectsPageState.shared.collectionFilter = ""
+
+        func describe(_ drawn: CollectionHistoryShown.Drawn?) -> String {
+            switch drawn {
+            case nil: return "nothing (the switch never happened)"
+            case .placeholder?: return "the placeholder"
+            case .all?: return "All's cards"
+            case .collection(let data)?:
+                let id = data.key.collectionId
+                if let from, from.id == id { return "\(from.label)'s cards" }
+                return "\(id == to.id ? to.label : id)'s cards"
+            }
+        }
+        let kept: Bool
+        switch drawn {
+        case .all?: kept = from == nil
+        case .collection(let data)?: kept = data.key.collectionId == from?.id
+        case .placeholder?, nil: kept = false
+        }
+        let expected = from.map { "\($0.label)'s cards" } ?? "All's cards"
+        log("\(kept ? "✓" : "✗") \(name): while \(to.label)'s read was in flight, History drew "
+            + "\(describe(drawn))\(kept ? "" : " (expected \(expected))")")
     }
 
     private static func log(_ message: String) {
         // lint:allow stderr-write diagnostic mode only (never the user's app): its output is the terminal that started the run
         FileHandle.standardError.write(Data("[Pacer live-render] \(message)\n".utf8))
+    }
+}
+
+/// History opened where `ProjectsPageState` stands, then switched to
+/// `collectionId` once the page has drawn, with that switch's read held: the
+/// page caught between picking a collection and its read landing.
+private struct HistoryMidSwitch: View {
+    let collectionId: String
+
+    var body: some View {
+        HistoryView()
+            .task {
+                // A load the renderer waits for, so it captures after the switch.
+                let token = RenderReadiness.shared.begin("history.switch")
+                defer { RenderReadiness.shared.end(token) }
+                // Let the page draw where it opened: its rollup queries, and the
+                // read of the collection it opened on, if any, applied a turn
+                // after it lands.
+                try? await Task.sleep(for: .milliseconds(500))
+                while !Task.isCancelled, RenderReadiness.shared.pendingLabels.contains("history.collection") {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                CollectionHistoryReadHold.isHeld = true
+                ProjectsPageState.shared.collectionFilter = collectionId
+            }
     }
 }
 

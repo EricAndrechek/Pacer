@@ -53,13 +53,25 @@ public struct PaceChartView: View {
         public struct Point: Equatable, Identifiable, Sendable {
             public let time: Date
             public let value: Double
+            /// Pacer wasn't reading between the previous point and this one
+            /// (`ReadingCoverage.isGap`, #423): the line breaks here and
+            /// nothing is drawn across the gap. Set by `PaceChartView.Data.cycle`
+            /// on the raw readings, before they are decimated, because a
+            /// decimated neighbour can sit further away than a reading was.
+            public let gapBefore: Bool
             public var id: TimeInterval { time.timeIntervalSince1970 }
 
-            public init(time: Date, value: Double) {
+            public init(time: Date, value: Double, gapBefore: Bool = false) {
                 self.time = time
                 self.value = value
+                self.gapBefore = gapBefore
             }
         }
+
+        /// `points` split into continuous runs at each `gapBefore`. Every
+        /// surface draws the actual line from these, never from `points`
+        /// directly, so none can draw a segment across a gap.
+        public var runs: [[Point]] { Point.runs(of: points) }
 
         public init(
             cycleStart: Date,
@@ -116,13 +128,21 @@ public struct PaceChartView: View {
     /// under this and passes through untouched.
     private static let pointTarget = 220
 
-    /// `data.points` reduced to at most `pointTarget`, endpoints preserved.
+    /// `data.runs`, each reduced to its share of `pointTarget`. A run is
+    /// reduced on its own so a gap's two edges always survive (#423).
+    private var plotRuns: [[Data.Point]] {
+        let runs = data.runs
+        let total = max(1, runs.reduce(0) { $0 + $1.count })
+        return runs.map {
+            Self.downsample($0, target: max(4, Self.pointTarget * $0.count / total))
+        }
+    }
+
+    /// `pts` reduced to at most `target`, endpoints preserved.
     /// Time-bucketed; the last sample in each bucket wins, which for
     /// monotonic data is also the bucket's max — so the climb is never
     /// understated.
-    private var plotPoints: [Data.Point] {
-        let target = Self.pointTarget
-        let pts = data.points
+    private static func downsample(_ pts: [Data.Point], target: Int) -> [Data.Point] {
         guard pts.count > target,
               let first = pts.first, let last = pts.last else { return pts }
         let start = first.time.timeIntervalSince1970
@@ -148,16 +168,26 @@ public struct PaceChartView: View {
     /// smooth `.monotone` interpolation within the run. Band is keyed off
     /// each segment's earlier endpoint, matching the prior per-segment
     /// coloring exactly.
-    private func bandRuns(from pts: [Data.Point]) -> [BandRun] {
-        guard pts.count >= 2 else { return [] }
+    ///
+    /// `continuous` are the line's runs between gaps in the readings (#423).
+    /// Band runs never span one, and a run of a single reading is kept as a
+    /// one-point `BandRun`, drawn as a mark: a lone reading between two gaps
+    /// is real data.
+    private func bandRuns(from continuous: [[Data.Point]]) -> [BandRun] {
         var runs: [BandRun] = []
-        var i = 0
-        while i < pts.count - 1 {
-            let here = band(at: pts[i])
-            var j = i
-            while j < pts.count - 1 && band(at: pts[j]) == here { j += 1 }
-            runs.append(BandRun(id: runs.count, band: here, points: Array(pts[i...j])))
-            i = j
+        for pts in continuous {
+            if pts.count == 1, let only = pts.first {
+                runs.append(BandRun(id: runs.count, band: band(at: only), points: pts))
+                continue
+            }
+            var i = 0
+            while i < pts.count - 1 {
+                let here = band(at: pts[i])
+                var j = i
+                while j < pts.count - 1 && band(at: pts[j]) == here { j += 1 }
+                runs.append(BandRun(id: runs.count, band: here, points: Array(pts[i...j])))
+                i = j
+            }
         }
         return runs
     }
@@ -172,8 +202,9 @@ public struct PaceChartView: View {
     }
 
     public var body: some View {
-        let pts = plotPoints
-        let runs = bandRuns(from: pts)
+        let plotted = plotRuns
+        let pts = plotted.flatMap { $0 }
+        let runs = bandRuns(from: plotted)
         // The dot sits at the live value when there is one: that is the
         // number the hero shows.
         let tail = data.live ?? pts.last
@@ -201,6 +232,13 @@ public struct PaceChartView: View {
             // monotone interpolation (which can't overshoot, so it never
             // implies a dip or peak the samples don't have).
             ForEach(runs) { run in
+                // A lone reading between two gaps: a line of one point draws
+                // nothing, so it is a mark. The tail already has its dot.
+                if run.points.count == 1, let only = run.points.first, only.time != tail?.time {
+                    PointMark(x: .value("time", only.time), y: .value("pct", only.value))
+                        .foregroundStyle(run.band.color)
+                        .symbolSize(style.tailSymbolSize * 0.35)
+                }
                 ForEach(run.points) { pt in
                     LineMark(
                         x: .value("time", pt.time),
@@ -418,5 +456,26 @@ public extension PaceChartView {
         }
         let margin = durationSeconds * tickEdgeMargin
         return out.filter { resetsAt.timeIntervalSince($0) >= margin }
+    }
+}
+
+public extension PaceChartView.Data.Point {
+    /// `points` split before every point whose `gapBefore` is set.
+    static func runs(of points: [PaceChartView.Data.Point]) -> [[PaceChartView.Data.Point]] {
+        var out: [[PaceChartView.Data.Point]] = []
+        for p in points {
+            if p.gapBefore || out.isEmpty { out.append([p]) } else { out[out.count - 1].append(p) }
+        }
+        return out
+    }
+
+    /// `points` (sorted ascending) with `gapBefore` set wherever consecutive
+    /// readings are a `ReadingCoverage` gap apart. Call on raw readings, before
+    /// any decimation.
+    static func markingGaps(_ points: [PaceChartView.Data.Point]) -> [PaceChartView.Data.Point] {
+        points.enumerated().map { i, p in
+            let gap = i > 0 && ReadingCoverage.isGap(from: points[i - 1].time, to: p.time)
+            return gap == p.gapBefore ? p : .init(time: p.time, value: p.value, gapBefore: gap)
+        }
     }
 }
