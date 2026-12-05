@@ -44,4 +44,27 @@ public enum LaunchMode: String, CaseIterable, Sendable {
     public static var isNormalLaunch: Bool {
         current.isEmpty && !PacerPreferences.isTestProcess
     }
+
+    /// A diagnostic run: skips the normal single-instance gate (its own side
+    /// of it is `DiagnosticInstanceGate`), and hands any open that reaches it
+    /// on to the user's Pacer (`LaunchHandoff`).
+    public static var isDiagnosticRun: Bool { !current.isEmpty }
+
+    /// The mode works beside the user's running Pacer. The archive modes and
+    /// account assignment do not: `make verify-archive` and `make
+    /// assign-accounts` quit Pacer first (the archive's lock, the store's
+    /// writes) and reopen it afterwards, so they hold the instance lock while
+    /// they run (`DiagnosticInstanceGate`), and an open that reaches one waits
+    /// for it to finish.
+    public var runsBesideTheApp: Bool {
+        switch self {
+        case .screenshot, .liveRender, .tooltipSelfTest, .coldStartProbe: true
+        case .archiveBackfill, .archiveRoundTrip, .accountAssign: false
+        }
+    }
+
+    /// Every mode of `modes` runs beside the app.
+    public static func runBesideTheApp(_ modes: Set<LaunchMode>) -> Bool {
+        modes.allSatisfy(\.runsBesideTheApp)
+    }
 }
