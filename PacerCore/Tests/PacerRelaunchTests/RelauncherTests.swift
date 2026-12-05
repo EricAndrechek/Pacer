@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import PacerRelaunch
+import PacerTestSandbox
 
 /// The relauncher end to end, over a real pipe: what it reads, waits for,
 /// checks and runs. Nothing is launched; the effects are recorded.
@@ -135,7 +136,7 @@ struct RelaunchSpawnTests {
     /// copy of the write end itself), and runs in a session of its own, out
     /// of reach of a kill aimed at Pacer's process group.
     @Test func theChildReadsUntilOurEndClosesInItsOwnSession() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestSandbox.root
             .appendingPathComponent("pacer-relaunch-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

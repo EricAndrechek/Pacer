@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The two ingest paths must leave the same rows (#334).
 ///
@@ -87,7 +88,7 @@ struct IngestParityTests {
     /// scanner reads the copies in the order that used to pick the wrong one:
     /// the resumed transcript first, the subagent's last.
     static func makeTree() throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-parity-\(UUID().uuidString)", isDirectory: true)
         let project = root.appendingPathComponent("projects/-tmp-acme", isDirectory: true)
         let subagents = project.appendingPathComponent("s-main/subagents", isDirectory: true)

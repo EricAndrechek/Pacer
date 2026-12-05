@@ -32,11 +32,15 @@ import SwiftData
 /// sees what is saved, not what another context holds pending. Callers walk
 /// to compute values; a walk that writes goes through `update` (#338).
 ///
-/// **One writer.** Every caller walks synchronously on the scan actor, the
-/// only place `TokenSample`s are inserted or deleted. A row inserted mid-walk
-/// would still be visited if it sorts after the current page, and a deleted
-/// one would simply be missing — no page boundary moves, unlike offset
-/// paging — but nothing relies on that.
+/// **One writer.** `TokenSample`s are inserted and deleted only on the scan
+/// actor. Most callers walk synchronously there too, but the raw archive's
+/// sync walks from an actor of its own while cycles write (#527), and relies
+/// on what a page cut by key gives it: a row inserted mid-walk is visited if
+/// it sorts after the current page and missed if before, a deleted one is
+/// simply missing, and a row rewritten in place is visited once, with its old
+/// values or its new ones. No row is visited twice, because no write moves
+/// one: `sampledAt` and the row id never change after insert — keep it that
+/// way. No page boundary moves either, unlike offset paging.
 public enum ModelWalk {
 
     /// Rows per page. Large because each page is a fetch with its own

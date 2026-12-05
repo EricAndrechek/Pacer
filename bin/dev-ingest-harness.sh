@@ -27,6 +27,9 @@
 #                            beside it, so the copy you made stays as it was.
 #   PACER_INGEST_ARCHIVE     a copy of `raw-archive.duckdb` (with its .wal), cloned likewise:
 #                            the archive phase then runs too.
+#   PACER_INGEST_RESTORE=1   the launch's archive restore (#526) reads that copy first, as the
+#                            app does; with no STORE it restores into a new store, left in the
+#                            out dir (`run/pacer.sqlite`) to compare against the live one.
 #   PACER_INGEST_CATALOG, PACER_INGEST_DESKTOP_DIRS, PACER_INGEST_FORCE_RESCAN,
 #   PACER_INGEST_FORCE_REBUILD, PACER_INGEST_OPEN_ONLY, PACER_INGEST_STEADY_CYCLES, PACER_INGEST_PRIORITY, PACER_INGEST_SAVE_BATCH,
 #   PACER_INGEST_CURSOR_ROOT, PACER_INGEST_KEEP_CURSORS: see IngestHarness.swift.
@@ -115,7 +118,7 @@ else
   printf 'module CDuckDB {\n    header "duckdb.h"\n    export *\n}\n' > "$PKG/Sources/CDuckDB/include/module.modulemap"
   : > "$PKG/Sources/CDuckDB/shim.c"
   # The app reaches DuckDB through a bridging header; a package needs a module.
-  for f in ArchiveImporter RawArchive ArchiveSync; do
+  for f in ArchiveImporter RawArchive ArchiveSync ArchiveRestoreReader; do
     { echo "import CDuckDB"; cat "$SRC/App/Archive/$f.swift"; } > "$PKG/Tests/IngestHarness/$f.swift"
   done
   cp "$SRC/PacerCore/Tests/PacerCoreTests/IngestHarness.swift" "$PKG/Tests/IngestHarness/"
@@ -132,6 +135,7 @@ let package = Package(
         ]),
         .testTarget(name: "IngestHarness", dependencies: [
             "CDuckDB", .product(name: "PacerCore", package: "PacerCore"),
+            .product(name: "PacerTestSandbox", package: "PacerCore"),
         ]),
     ]
 )

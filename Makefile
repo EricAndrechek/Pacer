@@ -131,14 +131,20 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
 	@# FILTER is read unexpanded (make's value function): a pattern may hold
 	@# characters make would expand. test-changed passes PACER_TEST_FILTER.
-	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; \
+	@# Leak guard (bin/test-leak-guard.sh): every test process writes into a
+	@# private temp root removed at exit (PacerTestSandbox), so the run must add
+	@# nothing to $$TMPDIR or ~/Library/Preferences; if it does, the target fails
+	@# and names the files.
+	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; \
 		filter='$(value FILTER)'; filter="$${filter:-$${PACER_TEST_FILTER:-}}"; \
+		bin/test-leak-guard.sh before "$$snap"; \
 		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
 			$${filter:+--filter "$$filter"} >"$$log" 2>&1; \
 		status=$$?; tail -3 "$$log"; \
 		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
 			grep -E "✘ Test .*(recorded an issue|failed after)|error: -\[|Test Case .* failed" "$$log" | head -40; fi; \
-		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; exit $$status
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		cd "$(CURDIR)" && bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
 test-changed:  ## Run only the PacerCore suites the change since origin/main (BASE=…) reaches, plus a smoke set; everything when unsure. The inner loop's test: the full `make test` stays the gate. See bin/dev-changed.py.
 	@sel="$$(bin/dev-changed.py tests)" || exit $$?; \
@@ -156,10 +162,14 @@ lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash
 	@bin/lint-hang-patterns.sh
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
-	@$(BG) bin/dev-ingest-parity.sh --fixtures
+	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
+		$(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
-ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
+ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \
+		PACER_INGEST_RESTORE="$(RESTORE)" \
 		PACER_INGEST_CONFIG="$(or $(CONFIG),release)" \
 		$(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
 

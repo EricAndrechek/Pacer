@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// `Log.write` must not wait on the sink, and must keep order.
 @Suite("Log writes", .serialized)
@@ -85,7 +86,7 @@ struct LogAsyncTests {
     /// including one with a deliberately tiny stack.
     @Test("writeAll writes every byte from a thread with a tiny stack")
     func writeAllOnASmallStack() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestSandbox.root
             .appendingPathComponent("pacer-log-writeall-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
         let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)

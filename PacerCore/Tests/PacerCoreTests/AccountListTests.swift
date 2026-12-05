@@ -3,6 +3,7 @@ import Observation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #413: the window shell's title and the toolbar's account menu read
 // `AccountList`, which reads `Account` off the main thread when a writer says
@@ -449,7 +450,7 @@ struct AccountTrailRecorderSignalTests {
         context.insert(Account(id: "org-413", organizationId: "org-413", displayName: "Claude account (max)",
                                isActive: true, firstSeenAt: t0, lastSeenAt: t0))
         try context.save()
-        let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        let home = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         try #"{"oauthAccount":{"organizationUuid":"org-413","emailAddress":"me@example.com"}}"#

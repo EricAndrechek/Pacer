@@ -306,6 +306,24 @@ final class DailyCheckIn {
         a["settings.switcher_on"] = .bool(PacerPreferences.switcherCredentialsEnabled(from: store))
         let skillManifest = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/skills/\(ClaudeSkillInstaller.skillName)/\(ClaudeSkillInstaller.manifestName)")
+        // The rest of the notification and display choices, as the values
+        // `AnalyticsSettings` allows (bools, fixed sets); no thresholds or hours.
+        func bool(_ key: String, default fallback: Bool = false) -> Bool {
+            (store.object(forKey: key) as? Bool) ?? fallback
+        }
+        a["settings.alert_source"] = .string(AnalyticsSettings.sendable(
+            store.string(forKey: PacerPreferenceKeys.alertSource),
+            policy: .fixed(Set(RateLimitAlertSource.allCases.map(\.rawValue)))) ?? "default")
+        a["settings.time_range"] = .string(AnalyticsSettings.sendable(
+            store.string(forKey: PacerPreferenceKeys.timeRange), policy: .fixed(AnalyticsSettings.timeRanges)) ?? "default")
+        a["settings.notify_daily_cost_on"] = .bool(bool(PacerPreferenceKeys.notifyOnDailyCost))
+        a["settings.notify_reset_on"] = .bool(bool(PacerPreferenceKeys.notifyOnReset))
+        a["settings.notify_global_reset_on"] = .bool(bool(PacerPreferenceKeys.notifyGlobalReset))
+        a["settings.notify_burn_rate_on"] = .bool(bool(PacerPreferenceKeys.notifyBurnRate))
+        a["settings.notify_daily_summary_on"] = .bool(bool(PacerPreferenceKeys.notifyDailySummary))
+        // Read from the app's own defaults, where `defaults write` puts it
+        // (`CrashRelaunch.disabledKey`): on unless explicitly turned off.
+        a["settings.crash_relaunch_on"] = .bool(!UserDefaults.standard.bool(forKey: CrashRelaunch.disabledKey))
         a["settings.skill_installed"] = .bool(FileManager.default.fileExists(atPath: skillManifest.path))
         return a
     }
@@ -560,6 +578,16 @@ final class DailyCheckIn {
             let archive = StorageInspector.fileAllocatedSize(container.appendingPathComponent("raw-archive.duckdb"))
             a["env.archive_mb_bucket"] = .int(TelemetryBands.megabytesBucket(bytes: archive))
         }
+        // Banded storage fields (`StorageTelemetry`), from the walk above; the
+        // archive counts with its write-ahead log, as the database does.
+        var archiveTotal: Int64?
+        if let container = try? PacerStore.sharedContainerURL() {
+            let archive = container.appendingPathComponent("raw-archive.duckdb")
+            archiveTotal = StorageInspector.fileAllocatedSize(archive)
+                + StorageInspector.fileAllocatedSize(URL(fileURLWithPath: archive.path + ".wal"))
+        }
+        a.merge(StorageTelemetry.attributes(
+            snapshot: snapshot, archiveBytes: archiveTotal, now: PacerClock.now)) { _, new in new }
         return a
     }
 

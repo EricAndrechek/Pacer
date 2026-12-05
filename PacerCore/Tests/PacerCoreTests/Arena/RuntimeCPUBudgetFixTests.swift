@@ -23,7 +23,8 @@ struct RuntimeCPUBudgetFixTests {
     static func built() -> (ArenaHistoryBuilder.Built, Millis) {
         let store = MLTimingTests.synthetic(days: 30, accounts: [account], seed: 7)
         let end = store.meters.values.compactMap { $0.last?.tKnown }.max()!
-        return (ArenaHistoryBuilder.Built(store: store, builtThrough: ArenaTime.date(end), generation: UUID()), end)
+        return (ArenaHistoryBuilder.Built(store: store, builtThrough: ArenaTime.date(end), generation: UUID(),
+                                          tzOffsetMin: store.tzOffsetMin ?? 0), end)
     }
 
     /// The store as a build at `t` would hold it: rows known by then.
@@ -45,8 +46,11 @@ struct RuntimeCPUBudgetFixTests {
 
     /// The live lane's shape: a build, then an extension and a forecast every
     /// five minutes for an hour, all in one 72 h bucket. One training, not one
-    /// per refit; a full rebuild (a new generation) trains again.
-    @Test func aBucketIsTrainedOncePerGenerationNotOncePerRefit() throws {
+    /// per refit; a full rebuild (a new generation) trains again. With
+    /// history reuse or without (`ArenaHistoryReuse`): an extension carries
+    /// the generation's memo either way.
+    @Test(arguments: [false, true])
+    func aBucketIsTrainedOncePerGenerationNotOncePerRefit(reuse: Bool) throws {
         let container = try PacerStore.makeInMemoryContainer()
         let spec = Self.spec()
         let log = Log()
@@ -55,13 +59,14 @@ struct RuntimeCPUBudgetFixTests {
         let bucket = 72 * ArenaTime.hour
         let start = KitMLData.floorDiv(end - 2 * ArenaTime.hour, bucket) * bucket + ArenaTime.hour
         built = .init(store: Self.through(built.store, start), builtThrough: ArenaTime.date(start),
-                      generation: built.generation)
+                      generation: built.generation, tzOffsetMin: built.tzOffsetMin)
         try Self.forecast(built, spec: spec, log: log)
         let trainedFirst = log.trained
         #expect(trainedFirst >= 1, "\(log.lines)")
         for i in 1...12 {
             built = ArenaHistoryBuilder.extend(built, container: container, account: Self.account,
-                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute))
+                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute),
+                                               reuse: reuse)
             try Self.forecast(built, spec: spec, log: log)
         }
         #expect(log.trained == trainedFirst, "an extension retrained a held bucket: \(log.lines)")
@@ -69,7 +74,7 @@ struct RuntimeCPUBudgetFixTests {
         let rebuilt = ArenaHistoryBuilder.Built(
             store: ArenaHistoryStore(meters: built.store.meters, spend: built.store.spend,
                                      tzOffsetMin: built.store.tzOffsetMin, dataStart: built.store.dataStart),
-            builtThrough: built.builtThrough, generation: UUID())
+            builtThrough: built.builtThrough, generation: UUID(), tzOffsetMin: built.tzOffsetMin)
         try Self.forecast(rebuilt, spec: spec, log: log)
         #expect(log.trained == 2 * trainedFirst)
     }
@@ -86,17 +91,19 @@ struct RuntimeCPUBudgetFixTests {
         let bucket = 72 * ArenaTime.hour
         let start = KitMLData.floorDiv(end - 2 * ArenaTime.hour, bucket) * bucket + ArenaTime.hour
         var built = ArenaHistoryBuilder.Built(store: Self.through(whole.store, start), builtThrough: ArenaTime.date(start),
-                                              generation: UUID())
+                                              generation: UUID(), tzOffsetMin: whole.tzOffsetMin)
         let c0 = MLAlignTests.cpuSeconds()
         try Self.forecast(built, spec: spec, log: log)
         for i in 1...12 {
             built = ArenaHistoryBuilder.extend(built, container: container, account: Self.account,
-                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute))
+                                               now: ArenaTime.date(start + Millis(i) * 5 * ArenaTime.minute),
+                                               reuse: ArenaHistoryReuse.isEnabled())
             if !keep {
                 let s = built.store
                 built = .init(store: ArenaHistoryStore(meters: s.meters, spend: s.spend, tzOffsetMin: s.tzOffsetMin,
                                                        dataStart: s.dataStart),
-                              builtThrough: built.builtThrough, generation: built.generation)
+                              builtThrough: built.builtThrough, generation: built.generation,
+                              tzOffsetMin: built.tzOffsetMin)
             }
             try Self.forecast(built, spec: spec, log: log)
         }

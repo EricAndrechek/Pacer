@@ -165,6 +165,8 @@ private struct StartupCard: View {
                 Task { @MainActor in
                     do {
                         try await LoginItemController.setEnabled(newValue)
+                        // Not a defaults key, so the settings watch cannot see it.
+                        Analytics.capture(.settingChanged(key: "open_at_login", value: newValue ? "true" : "false"))
                     } catch {
                         actionError = newValue
                             ? "Could not register: \(error.localizedDescription)"
@@ -1864,6 +1866,8 @@ private struct DesktopCredentialsCard: View {
     private func setExtraFolders(_ folders: [String]) {
         PacerSettings.store.set(folders, forKey: PacerSettings.Key.desktopExtraDataDirectories)
         extraFolders = folders
+        // The key holds paths, so the settings watch does not read it.
+        Analytics.capture(.desktopExtraDataDirsChanged(configured: !folders.isEmpty))
     }
 
     private func addFolder() {

@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Weight downloads that break off (`ArenaWeightStore.Downloader`): retried on
 /// a schedule, continued from where the transfer stopped, never more than one
@@ -71,7 +72,7 @@ struct FMWeightDownloaderTests {
     }
 
     static func scratch() throws -> URL {
-        let u = FileManager.default.temporaryDirectory.appendingPathComponent("fm-dl-\(UUID().uuidString)")
+        let u = TestSandbox.root.appendingPathComponent("fm-dl-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }
