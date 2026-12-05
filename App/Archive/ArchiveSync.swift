@@ -91,6 +91,11 @@ final class ArchiveSync {
     /// this actor, so it hands the request on rather than waiting for the
     /// scan's.
     private let requestDuplicateRepair: @Sendable () -> Void
+    /// What the scan recorded of each turn's line that the store doesn't
+    /// keep (#543): looked up as a row is appended, let go once it is. Nil
+    /// archives those columns NULL, "not recorded".
+    private let observationLedger: ArchiveObservationLedger?
+    private var lastLedgerEvictAt: Date?
     /// Test seam: runs once the reconcile has read the archive's view and
     /// before it walks the store, which a cycle may write meanwhile. Tests
     /// hold the pass open here. `nil` in the app.
@@ -146,10 +151,12 @@ final class ArchiveSync {
     /// store holding a turn on more than one row: the app passes
     /// `ScanCoordinator.requestDuplicateRepair`.
     init(container: ModelContainer, archiveURL: URL,
-         requestDuplicateRepair: @escaping @Sendable () -> Void = {}) {
+         requestDuplicateRepair: @escaping @Sendable () -> Void = {},
+         observationLedger: ArchiveObservationLedger? = nil) {
         self.container = container
         self.archiveURL = archiveURL
         self.requestDuplicateRepair = requestDuplicateRepair
+        self.observationLedger = observationLedger
     }
 
     /// Append anything the store has that the archive doesn't.
@@ -200,7 +207,11 @@ final class ArchiveSync {
                 // next forward pass appends those (#527).
                 through: newest)
 
-            if !rows.isEmpty { try archive.append(rows) }
+            if !rows.isEmpty {
+                try archive.append(rows)
+                consumeObservations(of: rows)
+            }
+            evictObservationsIfDue()
             if pendingCollapse {
                 pendingCollapse = false
                 if let removed = try? archive.collapseDuplicates(), removed > 0 {
@@ -396,13 +407,32 @@ final class ArchiveSync {
         let upper = through ?? .distantPast
         var counts = ReconcileCounts()
         var batch: [ArchiveRow] = []
+        // Rows in `batch` re-appended at equal output whose observations the
+        // ledger doesn't hold: they take the archived copy's (#543).
+        var carryOver: [Int] = []
         var appended = 0
-        func stage(_ value: ArchiveRow) throws {
-            batch.append(value)
-            guard batch.count >= Self.appendBatchRows else { return }
+        func appendBatch() throws {
+            guard !batch.isEmpty else { return }
+            if !carryOver.isEmpty {
+                let found = try archive.recordedObservations(
+                    forKeys: carryOver.compactMap { batch[$0].dedupKey })
+                for index in carryOver {
+                    if let key = batch[index].dedupKey { batch[index].observations = found[key] }
+                }
+                carryOver.removeAll(keepingCapacity: true)
+            }
             try archive.append(batch)
+            consumeObservations(of: batch)
             appended += batch.count
             batch.removeAll(keepingCapacity: true)
+        }
+        /// `sameLine`: the store's copy is the archived copy's own finished
+        /// line (equal output), so an observation it recorded still holds.
+        func stage(_ value: ArchiveRow, sameLine: Bool = false) throws {
+            if sameLine, value.observations == nil { carryOver.append(batch.count) }
+            batch.append(value)
+            guard batch.count >= Self.appendBatchRows else { return }
+            try appendBatch()
         }
         // A pass over changed hours sees a turn's store rows only inside
         // them. At equal output the reconcile follows the first store row in
@@ -451,7 +481,7 @@ final class ArchiveSync {
             case .patched where partial:
                 patchesToConfirm.append((key, row(from: sample)))
             case .patched:
-                try stage(row(from: sample))
+                try stage(row(from: sample), sameLine: true)
                 counts.patched += 1
             case .superseded:
                 counts.superseded += 1
@@ -472,14 +502,11 @@ final class ArchiveSync {
         if !patchesToConfirm.isEmpty {
             let rows = try storeRows(of: Set(patchesToConfirm.map(\.key)))
             for patch in patchesToConfirm where rows[patch.key] == 1 {
-                try stage(patch.row)
+                try stage(patch.row, sameLine: true)
                 counts.patched += 1
             }
         }
-        if !batch.isEmpty {
-            try archive.append(batch)
-            appended += batch.count
-        }
+        try appendBatch()
         counts.ahead = archived.values.reduce(0) { $0 + ($1.isAhead ? 1 : 0) }
         if appended > 0 || counts.ahead > 0 || counts.superseded > 0 {
             let kind: String
@@ -704,8 +731,21 @@ final class ArchiveSync {
 
     /// One place both the forward path and reconciliation build a row, so the
     /// two can't drift on something like which project path gets recorded.
+    ///
+    /// The line's observations come from the ledger the scan filled as it
+    /// stored or rewrote the turn (#543): the store doesn't keep them. Looked
+    /// up by the copy the row holds (its output tokens), never by the turn
+    /// alone: the scan records a copy before its cycle saves it, so the ledger
+    /// may already hold the finished copy of a turn whose partial row this
+    /// is, and that copy's values are not this row's. A row the ledger has
+    /// nothing for archives them NULL, "not recorded" (a turn stored before
+    /// this launch, or before #543), except a re-append at equal output,
+    /// which takes the archived copy's (`reconcile`).
     private func row(from sample: TokenSample) -> ArchiveRow {
-        ArchiveRow(
+        let observations = observationLedger?.observations(for: ArchiveObservationLedger.key(
+            dedupKey: sample.dedupKey, sampledAt: sample.sampledAt, model: sample.model,
+            breakdown: sample.breakdown))
+        return ArchiveRow(
             sampledAt: sample.sampledAt,
             date: sample.date,
             localHour: sample.localHour >= 0
@@ -722,7 +762,35 @@ final class ArchiveSync {
             ccVersion: sample.ccVersion,
             accountId: sample.accountId,
             speed: sample.speed,
-            inferenceGeo: sample.inferenceGeo)
+            inferenceGeo: sample.inferenceGeo,
+            thinkingTokens: sample.thinkingTokens,
+            observations: observations)
+    }
+
+    /// The ledger lets go of what these rows archived: each row's own copy's
+    /// entry, and only while it holds the values written. A row archived
+    /// NULL took nothing, so whatever was recorded for its copy since stays.
+    private func consumeObservations(of rows: [ArchiveRow]) {
+        guard let observationLedger, observationLedger.count > 0 else { return }
+        observationLedger.consume(rows.compactMap { row in
+            row.observations.map {
+                (ArchiveObservationLedger.key(dedupKey: row.dedupKey, sampledAt: row.sampledAt,
+                                              model: row.model, breakdown: row.breakdown), $0)
+            }
+        })
+    }
+
+    /// Hourly, drop ledger entries no append has taken in
+    /// `ArchiveObservationLedger.retention`: turns the archive already held
+    /// (a rebuild re-reads them), or a row the reconcile never re-appended.
+    private func evictObservationsIfDue() {
+        guard let observationLedger else { return }
+        let now = clock()
+        if let last = lastLedgerEvictAt, now.timeIntervalSince(last) < 3600 { return }
+        lastLedgerEvictAt = now
+        let dropped = observationLedger.evict(
+            recordedBefore: now.addingTimeInterval(-ArchiveObservationLedger.retention))
+        if dropped > 0 { Log.write("ArchiveSync", "observation ledger: dropped \(dropped) unclaimed") }
     }
 
     private func openIfNeeded() throws -> RawArchive {

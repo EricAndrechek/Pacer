@@ -712,6 +712,11 @@ public final class SamplePersister {
     /// The last Claude Code version string reported to `FormatDrift`.
     private var lastNotedClaudeCodeVersion: String?
 
+    /// Where the observations of each turn this stores or rewrites go, for
+    /// the raw archive (#543): the line fields the store doesn't keep. Nil
+    /// (tests, diagnostic runs) records nothing. See `ArchiveObservationLedger`.
+    public var observationLedger: ArchiveObservationLedger?
+
     /// Returns true if the entry was inserted, false if it was a
     /// duplicate. Marks `(date, model)` and `(projectPath, date)` dirty
     /// on insert.
@@ -733,6 +738,7 @@ public final class SamplePersister {
                        entry.breakdown.outputTokens == bestSoFar,
                        pendingUpgrades[key] == nil, patchedKeys.insert(hashed).inserted {
                         pendingUpgrades[key] = entry
+                        observationLedger?.record(entry)
                         stats.patchedPricingDetail += 1
                     }
                     stats.skippedAsDuplicate += 1
@@ -744,6 +750,12 @@ public final class SamplePersister {
                 pendingUpgrades[key] = entry
                 upgradesKeepingStoredDetail.remove(key)
                 bestOutputByKey[hashed] = entry.breakdown.outputTokens
+                // The copy the row becomes, so the reconcile's re-append of
+                // it carries the finished line's observations. An entry of
+                // its own: until this cycle saves, a sync beside it still
+                // reads the stored copy, which keeps its own (the ledger's
+                // `Key`).
+                observationLedger?.record(entry)
                 stats.upgradedFromPartial += 1
                 return false
             }
@@ -770,6 +782,7 @@ public final class SamplePersister {
         sample.accountId = attributedAccount(
             for: entry, at: sample.sampledAt,
             hashedKey: entry.dedupKey.map { DedupIndex.Key($0) })
+        observationLedger?.record(entry)
         try track(inserted: sample)
         return true
     }
@@ -925,9 +938,11 @@ public final class SamplePersister {
     /// The row is the archived one, field for field: its own `date` and
     /// `localHour` (stored at the original insert, so a restore on a Mac in
     /// another time zone files the turn where it was filed), its account
-    /// when the archive recorded one, and `projectPath` as the caller
-    /// canonicalized it. `thinkingTokens` stays nil: the archive doesn't carry
-    /// it, and nil is "not reported".
+    /// when the archive recorded one, its thinking tokens as archived (#543;
+    /// nil on a row archived before, which the store reads as "not
+    /// reported"), and `projectPath` as the caller worked it out. The
+    /// archived root and entrypoint attribute it, as they did the scan's turn,
+    /// where the archive recorded no account.
     ///
     /// A turn without a dedup key can't be matched by key. It is matched by
     /// what the archive keeps of it (model, microsecond, tokens), as a count:
@@ -942,7 +957,8 @@ public final class SamplePersister {
             timestamp: turn.sampledAt, model: turn.model, breakdown: turn.breakdown,
             storedCostUSD: turn.sourceCostUSD, dedupKey: turn.dedupKey, sessionId: turn.sessionId,
             projectPath: projectPath, originalProjectPath: turn.originalProjectPath,
-            claudeCodeVersion: turn.ccVersion, speed: turn.speed, inferenceGeo: turn.inferenceGeo)
+            claudeCodeVersion: turn.ccVersion, rootPath: turn.rootPath, entrypoint: turn.entrypoint,
+            speed: turn.speed, inferenceGeo: turn.inferenceGeo, thinkingTokens: turn.thinkingTokens)
         var hashed: DedupIndex.Key?
         if let key = turn.dedupKey {
             let k = DedupIndex.Key(key)
@@ -971,7 +987,6 @@ public final class SamplePersister {
         let sample = TokenSample(from: entry)
         sample.date = turn.date
         if turn.localHour >= 0 { sample.localHour = turn.localHour }
-        sample.thinkingTokens = nil
         sample.accountId = turn.accountId
             ?? attributedAccount(for: entry, at: turn.sampledAt, hashedKey: hashed)
         try track(inserted: sample)

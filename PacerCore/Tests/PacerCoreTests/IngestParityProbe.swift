@@ -67,6 +67,9 @@ struct IngestParityProbe {
             }
             let persister = try SamplePersister(context: context)
             persister.backfillsPricingDetail = true
+            // What each path hands the raw archive (#543), compared per row too.
+            let ledger = ArchiveObservationLedger(capacity: .max)
+            persister.observationLedger = ledger
             try persister.ensurePreloaded()
             log("\(store.name): store open and dedup map built in \(Self.seconds(since: started))")
 
@@ -96,7 +99,7 @@ struct IngestParityProbe {
                 + "patched \(s.patchedPricingDetail) · skipped \(s.skippedAsDuplicate)")
             try "\(s.inserted)\t\(s.upgradedFromPartial)\t\(s.patchedPricingDetail)\t\(s.skippedAsDuplicate)\n"
                 .write(to: outDir.appendingPathComponent("\(store.name)-stats.tsv"), atomically: true, encoding: .utf8)
-            let totals = try Self.writeRows(ModelContext(container),
+            let totals = try Self.writeRows(ModelContext(container), ledger: ledger,
                                             to: outDir.appendingPathComponent("\(store.name)-rows.tsv"))
             log("\(store.name): \(totals)")
         }
@@ -136,7 +139,8 @@ struct IngestParityProbe {
     /// Every sample's stored fields, one row per line, sorted, so two stores
     /// compare with `cmp`/`comm`. Returns the six-field totals.
     @ScanActor
-    static func writeRows(_ context: ModelContext, to url: URL) throws -> String {
+    static func writeRows(_ context: ModelContext, ledger: ArchiveObservationLedger? = nil,
+                          to url: URL) throws -> String {
         var lines: [String] = []
         var tokens = [Int64](repeating: 0, count: 5)
         try context.enumerate(FetchDescriptor<TokenSample>(), batchSize: 5_000) { s in
@@ -151,6 +155,14 @@ struct IngestParityProbe {
             parts += [s.sessionId ?? "-", s.projectPath ?? "-", s.originalProjectPath ?? "-"]
             parts += [s.ccVersion ?? "-", s.accountId ?? "-", s.speed ?? "-", s.inferenceGeo ?? "-"]
             parts += [s.thinkingTokens.map { String($0) } ?? "-"]
+            if let ledger {
+                // The line observations the archive would get for the row:
+                // "-" for a row this pass didn't store or rewrite.
+                let o = ledger.observations(for: ArchiveObservationLedger.key(
+                    dedupKey: s.dedupKey, sampledAt: s.sampledAt, model: s.model,
+                    breakdown: s.breakdown))
+                parts += [o.map { "\($0.rootPath ?? "-")|\($0.entrypoint ?? "-")|\($0.line.fields)" } ?? "-"]
+            }
             lines.append(parts.joined(separator: "\t"))
         }
         lines.sort()

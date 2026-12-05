@@ -183,14 +183,100 @@ final class RawArchive {
     ///   parsed. Both change what a turn costs (fast mode, US residency), and
     ///   transcripts are pruned after about 30 days.
     ///
+    /// - `thinking_tokens` (#543): `TokenSample.thinkingTokens`, the thinking
+    ///   share of `output_tokens` (#362), so a turn restored from the archive
+    ///   alone keeps it. NULL is "not reported" on a row written since and
+    ///   "not recorded" on one written before; the store reads both as nil.
+    /// - `observationColumns` (#543, #222): what the transcript line said that
+    ///   the store doesn't keep, carried from the scan by
+    ///   `ArchiveObservationLedger`. See there for each one.
+    ///
     /// Not backfilled: the store still holds every older row's values, and a
     /// columnar UPDATE joined against a million-row walk of the store is not
-    /// a step to run on the scan actor for data that is not at risk yet.
+    /// a step to run on the scan actor for data that is not at risk yet. The
+    /// line observations can't be backfilled at all: the store never had them.
     static let addedColumns: [(name: String, type: String)] = [
         ("account_id", "VARCHAR"),
         ("speed", "VARCHAR"),
         ("inference_geo", "VARCHAR"),
+        ("thinking_tokens", "BIGINT"),
+    ] + observationColumns.map { ($0.name, $0.value.sqlType) }
+
+    /// How one observation column reads and writes its field. Key paths are
+    /// immutable values, safe to share; Swift doesn't infer that for a
+    /// stored `WritableKeyPath`.
+    enum ObservationValue: @unchecked Sendable {
+        case text(WritableKeyPath<ObservationRecord, String?>)
+        case int(WritableKeyPath<ObservationRecord, Int?>)
+        case bool(WritableKeyPath<ObservationRecord, Bool?>)
+
+        var sqlType: String {
+            switch self {
+            case .text: return "VARCHAR"
+            case .int: return "BIGINT"
+            case .bool: return "BOOLEAN"
+            }
+        }
+    }
+
+    /// `ArchiveObservations` flattened, so each column is one key path.
+    struct ObservationRecord: Equatable {
+        var rootPath: String?
+        var entrypoint: String?
+        var fields = LineObservations.Fields()
+
+        init(_ o: ArchiveObservations) {
+            rootPath = o.rootPath
+            entrypoint = o.entrypoint
+            fields = o.line.fields
+        }
+        init() {}
+
+        var observations: ArchiveObservations {
+            ArchiveObservations(rootPath: rootPath, entrypoint: entrypoint,
+                                line: LineObservations(fields))
+        }
+    }
+
+    /// The archive-only observation columns (#543), in table order: one list
+    /// for the DDL, the appender and every reader, so the three can't drift.
+    /// Each is an observation as the line (or the scan) recorded it, never a
+    /// value worked out from one: `root_path` is the data root the transcript
+    /// was read under, not the project it resolves to (see
+    /// `ArchiveObservations`), and `file_kind` names where the transcript sat,
+    /// never its path. Append-only: a new one goes at the end.
+    static let observationColumns: [(name: String, value: ObservationValue)] = [
+        ("root_path", .text(\.rootPath)),
+        ("entrypoint", .text(\.entrypoint)),
+        ("file_kind", .text(\.fields.fileKind)),
+        ("stop_reason", .text(\.fields.stopReason)),
+        ("service_tier", .text(\.fields.serviceTier)),
+        ("web_search_requests", .int(\.fields.webSearchRequests)),
+        ("web_fetch_requests", .int(\.fields.webFetchRequests)),
+        ("iteration_count", .int(\.fields.iterationCount)),
+        ("iteration_type", .text(\.fields.iterationType)),
+        ("cache_miss_reason", .text(\.fields.cacheMissReason)),
+        ("is_sidechain", .bool(\.fields.isSidechain)),
+        ("agent_id", .text(\.fields.agentId)),
+        ("is_api_error", .bool(\.fields.isApiError)),
+        ("requested_model", .text(\.fields.requestedModel)),
+        ("advisor_model", .text(\.fields.advisorModel)),
+        ("effort", .text(\.fields.effort)),
+        ("per_turn_effort", .text(\.fields.perTurnEffort)),
+        ("prompt_cache_requested", .text(\.fields.promptCacheRequested)),
+        ("session_kind", .text(\.fields.sessionKind)),
+        ("git_branch", .text(\.fields.gitBranch)),
+        ("attribution_agent", .text(\.fields.attributionAgent)),
+        ("attribution_skill", .text(\.fields.attributionSkill)),
+        ("attribution_plugin", .text(\.fields.attributionPlugin)),
+        ("attribution_mcp_server", .text(\.fields.attributionMcpServer)),
+        ("attribution_mcp_tool", .text(\.fields.attributionMcpTool)),
     ]
+
+    /// `observationColumns`' names, comma-separated, for a SELECT.
+    static var observationSelectList: String {
+        observationColumns.map(\.name).joined(separator: ", ")
+    }
 
     /// Bring `turn` up to `addedColumns`. Checks the catalog first, so an
     /// archive that already has them issues no DDL at all.
@@ -231,7 +317,8 @@ final class RawArchive {
     /// - 1: `turn` as first shipped.
     /// - 2: `addedColumns` (#352). Recorded from #526 on; an archive with no
     ///   record is read by its columns.
-    static let schemaVersion = 2
+    /// - 3: `thinking_tokens` and `observationColumns` (#543, #222).
+    static let schemaVersion = 3
 
     /// `turn`'s columns, in table order, that this build knows.
     static let knownColumns: [String] = [
@@ -295,6 +382,17 @@ final class RawArchive {
             appendText(appender, row.accountId)
             appendText(appender, row.speed)
             appendText(appender, row.inferenceGeo)
+            appendInt(appender, row.thinkingTokens)
+            let record = row.observations.map(ObservationRecord.init) ?? ObservationRecord()
+            for column in Self.observationColumns {
+                switch column.value {
+                case .text(let path): appendText(appender, record[keyPath: path])
+                case .int(let path): appendInt(appender, record[keyPath: path])
+                case .bool(let path):
+                    if let value = record[keyPath: path] { duckdb_append_bool(appender, value) }
+                    else { duckdb_append_null(appender) }
+                }
+            }
             duckdb_appender_end_row(appender)
         }
         guard duckdb_appender_close(appender) == DuckDBSuccess else {
@@ -671,78 +769,39 @@ final class RawArchive {
     /// day looks wrong / I want this range back), and an unbounded read would
     /// materialize five years of turns to answer it.
     func turns(onDate date: String) throws -> [ArchiveRow] {
-        var result = duckdb_result()
         let safe = date.replacingOccurrences(of: "'", with: "")
-        let sql = """
-            SELECT sampled_at, date, local_hour, model,
+        var rows: [ArchiveRow] = []
+        // Column order is what the reader below indexes.
+        try forEachRow("""
+            SELECT CAST(EPOCH_US(sampled_at) AS BIGINT), date, local_hour, model,
                    input_tokens, output_tokens, cache_read,
                    cache_creation_5m, cache_creation_1h, source_cost,
                    dedup_key, session_id, original_project_path, cc_version,
-                   account_id, speed, inference_geo
+                   account_id, speed, inference_geo, thinking_tokens,
+                   \(Self.observationSelectList)
             FROM turn WHERE date = '\(safe)' ORDER BY sampled_at
-            """
-        let ok = sql.withCString { duckdb_query(con, $0, &result) } == DuckDBSuccess
-        defer { duckdb_destroy_result(&result) }
-        guard ok else {
-            throw ArchiveError.queryFailed(
-                duckdb_result_error(&result).map { String(cString: $0) } ?? "unknown")
-        }
-
-        var rows: [ArchiveRow] = []
-        while let chunk = duckdb_fetch_chunk(result) {
-            defer { var c: duckdb_data_chunk? = chunk; duckdb_destroy_data_chunk(&c) }
-            let count = Int(duckdb_data_chunk_get_size(chunk))
-            guard count > 0 else { continue }
-
-            let vectors = (0..<17).map { duckdb_data_chunk_get_vector(chunk, UInt64($0)) }
-            let data = vectors.map { duckdb_vector_get_data($0) }
-            let validity = vectors.map { duckdb_vector_get_validity($0) }
-            func isNull(_ col: Int, _ row: Int) -> Bool {
-                guard let v = validity[col] else { return false }
-                return !duckdb_validity_row_is_valid(v, UInt64(row))
-            }
-            func int64(_ col: Int, _ row: Int) -> Int64 {
-                data[col]?.assumingMemoryBound(to: Int64.self)[row] ?? 0
-            }
-            func text(_ col: Int, _ row: Int) -> String? {
-                guard !isNull(col, row), let base = data[col] else { return nil }
-                var value = base.assumingMemoryBound(to: duckdb_string_t.self)[row]
-                let length = Int(duckdb_string_t_length(value))
-                guard length > 0 else { return "" }
-                if duckdb_string_is_inlined(value) {
-                    return withUnsafeBytes(of: &value.value.inlined.inlined) {
-                        String(decoding: $0.prefix(length), as: UTF8.self)
-                    }
-                }
-                guard let pointer = duckdb_string_t_data(&value) else { return nil }
-                return String(decoding: UnsafeRawBufferPointer(start: pointer, count: length),
-                              as: UTF8.self)
-            }
-
-            for row in 0..<count {
-                // TIMESTAMP is microseconds since epoch in DuckDB's layout.
-                let micros = data[0]?.assumingMemoryBound(to: Int64.self)[row] ?? 0
-                rows.append(ArchiveRow(
-                    sampledAt: Date(timeIntervalSince1970: Double(micros) / 1_000_000),
-                    date: text(1, row) ?? date,
-                    localHour: Int(data[2]?.assumingMemoryBound(to: Int32.self)[row] ?? -1),
-                    model: text(3, row) ?? "",
-                    breakdown: TokenBreakdown(
-                        inputTokens: int64(4, row),
-                        outputTokens: int64(5, row),
-                        cacheReadTokens: int64(6, row),
-                        cacheCreation5mTokens: int64(7, row),
-                        cacheCreation1hTokens: int64(8, row)),
-                    sourceCostUSD: isNull(9, row)
-                        ? nil : data[9]?.assumingMemoryBound(to: Double.self)[row],
-                    dedupKey: text(10, row),
-                    sessionId: text(11, row),
-                    originalProjectPath: text(12, row),
-                    ccVersion: text(13, row),
-                    accountId: text(14, row),
-                    speed: text(15, row),
-                    inferenceGeo: text(16, row)))
-            }
+            """) { chunk, row in
+            rows.append(ArchiveRow(
+                sampledAt: ArchiveRow.date(fromMicros: chunk.int64(0, row)),
+                date: chunk.text(1, row) ?? date,
+                localHour: Int(chunk.int32(2, row)),
+                model: chunk.text(3, row) ?? "",
+                breakdown: TokenBreakdown(
+                    inputTokens: chunk.int64(4, row),
+                    outputTokens: chunk.int64(5, row),
+                    cacheReadTokens: chunk.int64(6, row),
+                    cacheCreation5mTokens: chunk.int64(7, row),
+                    cacheCreation1hTokens: chunk.int64(8, row)),
+                sourceCostUSD: chunk.double(9, row),
+                dedupKey: chunk.text(10, row),
+                sessionId: chunk.text(11, row),
+                originalProjectPath: chunk.text(12, row),
+                ccVersion: chunk.text(13, row),
+                accountId: chunk.text(14, row),
+                speed: chunk.text(15, row),
+                inferenceGeo: chunk.text(16, row),
+                thinkingTokens: chunk.optionalInt64(17, row).map(Int.init),
+                observations: Self.observations(chunk, row, from: 18)))
         }
         return rows
     }
@@ -752,6 +811,11 @@ final class RawArchive {
     private func appendText(_ appender: duckdb_appender?, _ value: String?) {
         guard let value else { duckdb_append_null(appender); return }
         value.withCString { _ = duckdb_append_varchar(appender, $0) }
+    }
+
+    private func appendInt(_ appender: duckdb_appender?, _ value: Int?) {
+        guard let value else { duckdb_append_null(appender); return }
+        duckdb_append_int64(appender, Int64(value))
     }
 
     private func exec(_ sql: String) throws {
@@ -793,6 +857,10 @@ struct ArchiveRow: Sendable {
     let accountId: String?
     let speed: String?
     let inferenceGeo: String?
+    /// `thinking_tokens` and the observation columns (#543). Nil observations
+    /// write every one of those columns NULL, "not recorded".
+    var thinkingTokens: Int? = nil
+    var observations: ArchiveObservations? = nil
 
     /// `sampled_at` as the archive stores it: whole microseconds, truncated.
     /// One function for the write and for the reconcile's comparison, so the
@@ -1031,14 +1099,18 @@ extension RawArchive {
     /// "not recorded", as its rows do in a migrated one.
     func restoreTurns(onDate date: String, columns: Set<String>) throws -> [RestoredTurn] {
         guard !columns.isEmpty else { return [] }
-        func optional(_ name: String) -> String { columns.contains(name) ? name : "CAST(NULL AS VARCHAR)" }
+        func optional(_ name: String, _ type: String = "VARCHAR") -> String {
+            columns.contains(name) ? name : "CAST(NULL AS \(type))"
+        }
         let safe = date.replacingOccurrences(of: "'", with: "")
         var out: [RestoredTurn] = []
         try forEachRow("""
             SELECT CAST(EPOCH_US(sampled_at) AS BIGINT), date, local_hour, model,
                    input_tokens, output_tokens, cache_read, cache_creation_5m, cache_creation_1h,
                    source_cost, dedup_key, session_id, original_project_path, cc_version,
-                   \(optional("account_id")), \(optional("speed")), \(optional("inference_geo"))
+                   \(optional("account_id")), \(optional("speed")), \(optional("inference_geo")),
+                   \(optional("thinking_tokens", "BIGINT")), \(optional("root_path")),
+                   \(optional("entrypoint"))
             FROM turn WHERE date = '\(safe)'
             QUALIFY dedup_key IS NULL
                  OR row_number() OVER (PARTITION BY dedup_key ORDER BY \(Self.collapseOrder)) = 1
@@ -1060,9 +1132,57 @@ extension RawArchive {
                 ccVersion: chunk.text(13, row),
                 accountId: chunk.text(14, row),
                 speed: chunk.text(15, row),
-                inferenceGeo: chunk.text(16, row)))
+                inferenceGeo: chunk.text(16, row),
+                thinkingTokens: chunk.optionalInt64(17, row).map(Int.init),
+                rootPath: chunk.text(18, row),
+                entrypoint: chunk.text(19, row)))
         }
         return out
+    }
+
+    /// The observations each of `keys` was archived with, from the copy the
+    /// collapse keeps (`collapseOrder`), where any were recorded (#543).
+    ///
+    /// For the reconcile: a turn the store rewrote at equal output is the same
+    /// finished line, re-appended for its tokens or pricing detail, and the
+    /// collapse then keeps the new copy. A re-append whose observations the
+    /// ledger no longer holds (the app restarted since the rewrite) takes the
+    /// archived copy's, so the collapse never drops what was recorded.
+    func recordedObservations(forKeys keys: [String]) throws -> [String: ArchiveObservations] {
+        var out: [String: ArchiveObservations] = [:]
+        for start in stride(from: 0, to: keys.count, by: 500) {
+            let list = keys[start..<min(start + 500, keys.count)]
+                .map { "'\($0.replacingOccurrences(of: "'", with: "''"))'" }
+                .joined(separator: ",")
+            try forEachRow("""
+                SELECT dedup_key, \(Self.observationSelectList) FROM turn
+                WHERE dedup_key IN (\(list))
+                QUALIFY row_number() OVER (PARTITION BY dedup_key ORDER BY \(Self.collapseOrder)) = 1
+                """) { chunk, row in
+                if let key = chunk.text(0, row), let found = Self.observations(chunk, row, from: 1) {
+                    out[key] = found
+                }
+            }
+        }
+        return out
+    }
+
+    /// The observation columns read back from `first` on, in
+    /// `observationColumns` order; nil when every one is NULL.
+    private static func observations(_ chunk: ChunkReader, _ row: Int, from first: Int) -> ArchiveObservations? {
+        var record = ObservationRecord()
+        var any = false
+        for (offset, column) in observationColumns.enumerated() {
+            let col = first + offset
+            guard !chunk.isNull(col, row) else { continue }
+            any = true
+            switch column.value {
+            case .text(let path): record[keyPath: path] = chunk.text(col, row)
+            case .int(let path): record[keyPath: path] = chunk.optionalInt64(col, row).map(Int.init)
+            case .bool(let path): record[keyPath: path] = chunk.bool(col, row)
+            }
+        }
+        return any ? record.observations : nil
     }
 
     /// ` AND date IN (…)`, or nothing when every date is wanted anyway.
@@ -1107,6 +1227,12 @@ extension RawArchive {
         }
         func int64(_ col: Int, _ row: Int) -> Int64 {
             isNull(col, row) ? 0 : data[col]?.assumingMemoryBound(to: Int64.self)[row] ?? 0
+        }
+        func optionalInt64(_ col: Int, _ row: Int) -> Int64? {
+            isNull(col, row) ? nil : data[col]?.assumingMemoryBound(to: Int64.self)[row]
+        }
+        func bool(_ col: Int, _ row: Int) -> Bool? {
+            isNull(col, row) ? nil : data[col]?.assumingMemoryBound(to: Bool.self)[row]
         }
         func int32(_ col: Int, _ row: Int) -> Int32 {
             isNull(col, row) ? -1 : data[col]?.assumingMemoryBound(to: Int32.self)[row] ?? -1

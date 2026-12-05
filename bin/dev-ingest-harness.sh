@@ -26,7 +26,10 @@
 #                            afresh into the out dir for every run, with a `dedup-index.bin`
 #                            beside it, so the copy you made stays as it was.
 #   PACER_INGEST_ARCHIVE     a copy of `raw-archive.duckdb` (with its .wal), cloned likewise:
-#                            the archive phase then runs too.
+#                            the archive phase then runs too. A path with no file there
+#                            starts a new archive.
+#   PACER_INGEST_OBSERVATIONS=0  no observation ledger (#543): the archive's line fields are
+#                            written NULL, as before it; the control for what they cost.
 #   PACER_INGEST_RESTORE=1   the launch's archive restore (#526) reads that copy first, as the
 #                            app does; with no STORE it restores into a new store, left in the
 #                            out dir (`run/pacer.sqlite`) to compare against the live one.
@@ -73,8 +76,11 @@ fi
 if [ -n "${PACER_INGEST_ARCHIVE:-}" ]; then
   SRC_ARCHIVE="$(abs "$PACER_INGEST_ARCHIVE")"
   refuse_live "$SRC_ARCHIVE" archive
-  cp -c "$SRC_ARCHIVE" "$RUN/raw-archive.duckdb"
-  [ -f "$SRC_ARCHIVE.wal" ] && cp -c "$SRC_ARCHIVE.wal" "$RUN/raw-archive.duckdb.wal"
+  # A path with no file there starts a new archive (what a first install writes).
+  if [ -f "$SRC_ARCHIVE" ]; then
+    cp -c "$SRC_ARCHIVE" "$RUN/raw-archive.duckdb"
+    [ -f "$SRC_ARCHIVE.wal" ] && cp -c "$SRC_ARCHIVE.wal" "$RUN/raw-archive.duckdb.wal"
+  fi
   export PACER_INGEST_ARCHIVE="$RUN/raw-archive.duckdb"
 fi
 if [ -n "${PACER_INGEST_CLAUDE_DIR:-}" ]; then
