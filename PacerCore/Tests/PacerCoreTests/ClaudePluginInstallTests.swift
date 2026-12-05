@@ -133,6 +133,9 @@ struct ClaudePluginInstallTests {
                        ["/custom/claude", "/opt/tools/claude"]) == "/custom/claude")
         #expect(locate([:], ["/opt/homebrew/bin/claude"]) == "/opt/homebrew/bin/claude")
         #expect(locate(["PATH": "/usr/bin"], []) == nil)
+        #expect(locate(["PATH": ".:bin::/opt/tools"], ["./claude", "bin/claude", "/claude"]) == nil,
+                "a relative PATH entry is whatever folder Pacer is in")
+        #expect(locate(["PATH": ".:/opt/tools"], ["./claude", "/opt/tools/claude"]) == "/opt/tools/claude")
 
         let none = ClaudePluginInstall.plan(environment: [:], home: home, isExecutable: { _ in false })
         #expect(none == .failure(.claudeNotFound))
@@ -155,5 +158,23 @@ struct ClaudePluginInstallTests {
         #expect(result.stderr == "err hi\n")
         #expect(!result.timedOut)
         #expect(ClaudePluginInstall.processRunner(dir.appendingPathComponent("missing"), [], [:]) == nil)
+    }
+
+    @Test func aChildThatIgnoresTermAndHoldsThePipeIsKilledWithItsGroup() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("runner-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("stubborn-claude")
+        // Ignores SIGTERM, and a grandchild (like git) keeps stdout open.
+        try "#!/bin/sh\ntrap '' TERM\n(trap '' TERM; sleep 60) &\necho started\nwhile :; do sleep 1; done\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let start = Date()
+        let result = try #require(ClaudePluginInstall.runProcess(script, [], [:], timeout: 0.5, grace: 0.5))
+        #expect(result.timedOut)
+        #expect(result.stdout.contains("started"))
+        #expect(Date().timeIntervalSince(start) < 15, "SIGKILL ends it; nothing waits for the pipe")
+        #expect(ClaudePluginInstall.failure(in: result) == .timedOut)
     }
 }

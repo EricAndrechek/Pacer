@@ -219,6 +219,32 @@ struct ClaudePluginTests {
         }
     }
 
+    /// Each place the user's own setup can name the copy blocks the removal.
+    @Test func everyPlaceThatCanNameTheCopyBlocksTheOffer() throws {
+        let places: [(String, String)] = [
+            ("settings.json", #"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"~/.claude/skills/pacer/pace-guard.sh"}]}]}}"#),
+            ("settings.local.json", #"{"statusLine":{"type":"command","command":"$HOME/.claude/skills/pacer/pacer status"}}"#),
+            ("skills/mine/SKILL.md", "Run ~/.claude/skills/pacer/pacer gate first.\n"),
+            ("skills/mine/scripts/go.sh", "exec ~/.claude/skills/pacer/pacer gate\n"),
+            ("agents/runner.md", "Use ~/.claude/skills/pacer/pacer status.\n"),
+            ("commands/pace.md", "!`~/.claude/skills/pacer/pacer status`\n"),
+        ]
+        for (path, text) in places {
+            let h = try Home(); defer { h.cleanup() }
+            try h.installer.install()
+            try h.installPlugin()
+            if case .removeCopy = SkillMigration.offer(installer: h.installer, plugin: h.plugin) {} else {
+                Issue.record("expected the removal to be offered before \(path) names the copy")
+            }
+            try h.write(path, text)
+            guard case .blocked(let refs) = SkillMigration.offer(installer: h.installer, plugin: h.plugin) else {
+                Issue.record("\(path) names the copy but did not block the removal")
+                continue
+            }
+            #expect(refs.map(\.file.lastPathComponent) == [URL(fileURLWithPath: path).lastPathComponent])
+        }
+    }
+
     // MARK: - The removal
 
     @Test func theConfirmedRemovalTakesBackExactlyWhatPacerPutThere() throws {

@@ -3115,7 +3115,6 @@ struct ClaudeSkillCard: View {
                     .pacerDenseControl()
                     Button("Install…") { askToInstall() }
                         .pacerDenseControl()
-                        .keyboardShortcut(.defaultAction)
                         .disabled(phase == .installing)
                 }
                 switch phase {

@@ -255,7 +255,7 @@ public enum SkillMigration {
     }
 }
 
-/// A line in the user's Claude Code memory files that names a path inside the
+/// A line in the user's Claude Code files that names a path inside the
 /// copied skill: the `@…/pacing.md` import, or a command run through
 /// `~/.claude/skills/pacer/pacer`.
 public struct SkillPathReference: Equatable, Sendable {
@@ -279,25 +279,48 @@ public struct SkillPathReference: Equatable, Sendable {
         return text.range(of: #"(^|\s)@\S*"# + file, options: .regularExpression) != nil
     }
 
-    /// The marker every such path carries, however it starts (`~`, `$HOME`,
-    /// an absolute home).
-    static let marker = ".claude/skills/\(ClaudeSkillInstaller.skillName)/"
+    /// The marker every such path carries, however it starts (`~/.claude`,
+    /// `$HOME/.claude`, `$CLAUDE_CONFIG_DIR`, an absolute home).
+    static let marker = "skills/\(ClaudeSkillInstaller.skillName)/"
 
-    /// The user-level memory files Pacer can see: `CLAUDE.md` and the rules
-    /// under `rules/` (memory.md). A project's own `CLAUDE.md` may point at the
-    /// copy too; Pacer cannot know every project, and the confirmation says so.
+    /// Where the user's own setup can name the copy, under the config root:
+    /// `CLAUDE.md`, the rules (memory.md), `settings.json` and
+    /// `settings.local.json` (a hook, the status line or any command string),
+    /// every other skill's files, and the agents and commands. A project's own
+    /// files may point at the copy too; Pacer cannot know every project, and
+    /// the confirmation says so. The copy itself is not searched: it names its
+    /// own path.
     public static func memoryFiles(under configDir: URL) -> [URL] {
         var files = [configDir.appendingPathComponent("CLAUDE.md")]
-        let rules = configDir.appendingPathComponent("rules", isDirectory: true)
-        if let walker = FileManager.default.enumerator(at: rules, includingPropertiesForKeys: nil,
-                                                       options: [.skipsHiddenFiles]) {
-            var found: [URL] = []
-            while let url = walker.nextObject() as? URL {
-                if url.pathExtension == "md" { found.append(url) }
-            }
-            files += found.sorted { $0.path < $1.path }
+        files += textFiles(under: configDir.appendingPathComponent("rules", isDirectory: true), onlyExtension: "md")
+        files += [configDir.appendingPathComponent("settings.json"),
+                  configDir.appendingPathComponent("settings.local.json")]
+        let skills = configDir.appendingPathComponent("skills", isDirectory: true)
+        let others = (try? FileManager.default.contentsOfDirectory(
+            at: skills, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        for dir in others.sorted(by: { $0.path < $1.path })
+        where dir.lastPathComponent != ClaudeSkillInstaller.skillName {
+            files += textFiles(under: dir, onlyExtension: nil)
         }
+        files += textFiles(under: configDir.appendingPathComponent("agents", isDirectory: true), onlyExtension: nil)
+        files += textFiles(under: configDir.appendingPathComponent("commands", isDirectory: true), onlyExtension: nil)
         return files
+    }
+
+    /// Regular files below `dir`, sorted; small ones only, so a data file in a
+    /// skill is not read whole.
+    private static func textFiles(under dir: URL, onlyExtension ext: String?) -> [URL] {
+        guard let walker = FileManager.default.enumerator(
+            at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]) else { return [] }
+        var found: [URL] = []
+        while let url = walker.nextObject() as? URL {
+            if let ext, url.pathExtension != ext { continue }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values?.isRegularFile == true, (values?.fileSize ?? 0) <= 1_000_000 else { continue }
+            found.append(url)
+        }
+        return found.sorted { $0.path < $1.path }
     }
 
     /// Every line in those files that names the copy. Small files, read once

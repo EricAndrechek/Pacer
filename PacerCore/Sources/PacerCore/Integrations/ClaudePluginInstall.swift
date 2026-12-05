@@ -106,7 +106,9 @@ public enum ClaudePluginInstall {
                                     }) -> URL? {
         var candidates: [String] = []
         if let explicit = environment["PACER_CLAUDE"], !explicit.isEmpty { candidates.append(explicit) }
-        for dir in (environment["PATH"] ?? "").split(separator: ":") where !dir.isEmpty {
+        // Absolute entries only: "." or "bin" would run whatever `claude` sits
+        // in the folder Pacer happens to be in.
+        for dir in (environment["PATH"] ?? "").split(separator: ":") where dir.hasPrefix("/") {
             candidates.append(String(dir) + "/claude")
         }
         candidates += knownLocations(home: home)
@@ -203,48 +205,83 @@ public enum ClaudePluginInstall {
         return line.count > 200 ? String(line.prefix(199)) + "…" : line
     }
 
-    /// The real runner: `Process`, stdout and stderr read in full, killed
-    /// after `timeout`.
+    /// After SIGTERM, how long a child gets before the whole group is killed.
+    public static let killGrace: TimeInterval = 5
+
+    /// The real runner: the child in its own process group (so `git` and
+    /// anything else it started die with it), stdout and stderr read in full,
+    /// SIGTERM to the group after `timeout`, SIGKILL after a further
+    /// `killGrace`. Reads are polled, never waited on to EOF: a grandchild
+    /// that outlives the child and holds a pipe cannot keep this from returning.
     public static let processRunner: Runner = { executable, arguments, environment in
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.environment = environment
-        process.standardInput = FileHandle.nullDevice
-        let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        let done = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in done.signal() }
-        do { try process.run() } catch { return nil }
-        // Drain both pipes while it runs, or a chatty child blocks on a full one.
-        let reads = DispatchGroup()
-        let buffers = Buffers()
-        DispatchQueue.global(qos: .utility).async(group: reads) {
-            buffers.setOut(out.fileHandleForReading.readDataToEndOfFile())
-        }
-        DispatchQueue.global(qos: .utility).async(group: reads) {
-            buffers.setErr(err.fileHandleForReading.readDataToEndOfFile())
-        }
-        var timedOut = false
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            timedOut = true
-            process.terminate()
-            done.wait()
-        }
-        reads.wait()
-        return CommandResult(status: process.terminationStatus,
-                             stdout: String(decoding: buffers.out, as: UTF8.self),
-                             stderr: String(decoding: buffers.err, as: UTF8.self),
-                             timedOut: timedOut)
+        runProcess(executable, arguments, environment, timeout: timeout, grace: killGrace)
     }
 
-    private final class Buffers: @unchecked Sendable {
-        private let lock = NSLock()
-        private var o = Data(), e = Data()
-        func setOut(_ d: Data) { lock.withLock { o = d } }
-        func setErr(_ d: Data) { lock.withLock { e = d } }
-        var out: Data { lock.withLock { o } }
-        var err: Data { lock.withLock { e } }
+    static func runProcess(_ executable: URL, _ arguments: [String], _ environment: [String: String],
+                           timeout: TimeInterval, grace: TimeInterval) -> CommandResult? {
+        var outPipe: [Int32] = [0, 0], errPipe: [Int32] = [0, 0]
+        guard pipe(&outPipe) == 0 else { return nil }
+        guard pipe(&errPipe) == 0 else { close(outPipe[0]); close(outPipe[1]); return nil }
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attr) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, outPipe[1], 1)
+        posix_spawn_file_actions_adddup2(&actions, errPipe[1], 2)
+        for fd in outPipe + errPipe { posix_spawn_file_actions_addclose(&actions, fd) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attr, 0)
+
+        let argv = ([executable.path] + arguments).map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, executable.path, &actions, &attr, argv, envp)
+        close(outPipe[1]); close(errPipe[1])
+        defer { close(outPipe[0]); close(errPipe[0]) }
+        guard spawned == 0 else { return nil }
+        for fd in [outPipe[0], errPipe[0]] { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
+
+        var out = Data(), err = Data()
+        func drain(_ fd: Int32, into data: inout Data) {
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            while true {
+                let n = read(fd, &buffer, buffer.count)
+                if n > 0 { data.append(buffer, count: n) } else { return }
+            }
+        }
+        var status: Int32 = 0
+        var exited = false
+        var timedOut = false
+        var termSentAt: Date?
+        let deadline = Date().addingTimeInterval(timeout)
+        while !exited {
+            var fds = [pollfd(fd: outPipe[0], events: Int16(POLLIN), revents: 0),
+                       pollfd(fd: errPipe[0], events: Int16(POLLIN), revents: 0)]
+            _ = poll(&fds, 2, 50)
+            drain(outPipe[0], into: &out)
+            drain(errPipe[0], into: &err)
+            if waitpid(pid, &status, WNOHANG) == pid { exited = true; break }
+            let now = Date()
+            if termSentAt == nil, now >= deadline {
+                timedOut = true
+                termSentAt = now
+                kill(-pid, SIGTERM)
+            } else if let sent = termSentAt, now.timeIntervalSince(sent) >= grace {
+                kill(-pid, SIGKILL)
+                termSentAt = now  // keep killing each round until it is reaped
+            }
+        }
+        // Whatever a surviving group member still holds is not waited for.
+        if timedOut { kill(-pid, SIGKILL) }
+        drain(outPipe[0], into: &out)
+        drain(errPipe[0], into: &err)
+        let code: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+        return CommandResult(status: code,
+                             stdout: String(decoding: out, as: UTF8.self),
+                             stderr: String(decoding: err, as: UTF8.self),
+                             timedOut: timedOut)
     }
 }
