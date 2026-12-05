@@ -78,8 +78,22 @@ private struct HistoryCards: View {
     private var collections: [ProjectCollection]
     @Environment(\.modelContext) private var modelContext
     @State private var collectionsSheet: ProjectsView.CollectionsSheetRequest?
-    /// The scoped read. Shown only while its key matches what is selected.
-    @State private var collectionData: CollectionHistoryData?
+    /// What the cards draw from: All, or the collection read that landed last.
+    /// It moves only when a read lands (or All is picked), so a switch keeps
+    /// the cards on screen with the old numbers until the new ones arrive
+    /// (`CollectionHistoryShown`).
+    @State private var shown: CollectionHistoryShown
+    /// Which reads reach `shown`. Never read in `body`.
+    @State private var reads = CollectionHistoryReads()
+
+    init(range: TimeRange, scopeAccountId: String?, openDay: @escaping (String) -> Void) {
+        self.range = range
+        self.scopeAccountId = scopeAccountId
+        self.openDay = openDay
+        // Used only when the page is built (a tab switch back to History), and
+        // only for the view it was read for (`CollectionHistoryShown.drawn`).
+        _shown = State(initialValue: .fresh(kept: CollectionHistoryKeptRead.last))
+    }
 
     /// What one scoped read has to cover: the longest window any card shows
     /// (the monthly chart's 13 months, the heatmap's 52 weeks), or all time
@@ -98,24 +112,11 @@ private struct HistoryCards: View {
     /// collections (their members and rules decide the projects). With All
     /// selected nothing is read, so the key is constant: the writes are not
     /// even looked at, and a scan cycle does not re-run this body.
-    private struct LoadKey: Hashable {
-        var collectionId: String
-        var accountId: String?
-        var since: String?
-        var writes: UInt64
-        var attributions: UInt64
-        var collections: [String]
-    }
-
-    private func makeLoadKey(filter: String, windowKey: String?) -> LoadKey {
-        guard !filter.isEmpty else {
-            return LoadKey(
-                collectionId: "", accountId: scopeAccountId, since: windowKey,
-                writes: 0, attributions: 0, collections: [])
-        }
+    private func makeLoadKey(_ view: CollectionHistoryData.Key) -> CollectionHistoryReadKey {
+        guard !view.collectionId.isEmpty else { return CollectionHistoryReadKey(view: view) }
         let signal = SampleWriteSignal.shared
-        return LoadKey(
-            collectionId: filter, accountId: scopeAccountId, since: windowKey,
+        return CollectionHistoryReadKey(
+            view: view,
             writes: signal.dashboardGeneration,
             attributions: signal.attributionDashboardGeneration,
             collections: collections.map {
@@ -128,14 +129,16 @@ private struct HistoryCards: View {
         let selected = page.collectionFilter
         let filter = collections.contains { $0.id == selected } ? selected : ""
         let windowSince = Self.windowSince(range)
-        let windowKey = windowSince.map(TokenSample.formatDate)
         let scopeAccountId = self.scopeAccountId
-        let loadKey = makeLoadKey(filter: filter, windowKey: windowKey)
-        // Only a read built for exactly this selection is drawn; an earlier
-        // collection's or account's, landing late, is not.
-        let data = collectionData.flatMap {
-            $0.key == .init(collectionId: filter, accountId: scopeAccountId, since: windowKey) ? $0 : nil
-        }
+        let view = CollectionHistoryData.Key(
+            collectionId: filter, accountId: scopeAccountId, since: windowSince.map(TokenSample.formatDate))
+        let loadKey = makeLoadKey(view)
+        // While a collection's read is in flight this is what was drawn before
+        // it (All, or the previous collection): the cards stay, with the old
+        // numbers, and take the new ones in place when the read lands. Only a
+        // page that has drawn nothing yet has nothing to keep.
+        let drawn = shown.drawn(selected: view)
+        let data = drawn.collection
         let chips: [PacerCollectionFilterBar.Chip] = collections.map {
             .init(id: $0.id, name: $0.name,
                   hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex), cost: nil)
@@ -148,9 +151,12 @@ private struct HistoryCards: View {
                 onSelect: { page.collectionFilter = $0 },
                 onNew: { collectionsSheet = .init(mode: .new) },
                 onManage: { collectionsSheet = .init(mode: .manage) })
-            if !filter.isEmpty && data == nil {
+            if case .placeholder = drawn {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             } else {
+                // The same four cards for All and for every collection, so a
+                // switch hands them new rows rather than building new cards:
+                // none of them keys its identity on the collection.
                 LifetimeSummaryCard(range: range, collection: data)
                 HeatmapCard(scopeAccountId: scopeAccountId, collection: data) { openDay($0) }
                 MonthlyChartCard(scopeAccountId: scopeAccountId, collection: data)
@@ -158,23 +164,33 @@ private struct HistoryCards: View {
             }
         }
         .task(id: loadKey) {
-            guard !filter.isEmpty else {
-                // Already nil with All selected, and a write to a state that
-                // does not change still costs a body pass.
-                if collectionData != nil { collectionData = nil }
-                return
+            if let drawnNow = shown.recordingDrawn(loadKey.view) { shown = drawnNow }
+            guard let ticket = reads.begin(loadKey) else { return }
+            var loaded: CollectionHistoryData?
+            if !loadKey.isAll {
+                if CollectionHistoryReadHold.isHeld {
+                    // A render caught mid-switch (`LiveRenderMode`): no read,
+                    // and a note of what the page drew instead.
+                    CollectionHistoryReadHold.drawnWhileHeld = shown.drawn(selected: loadKey.view)
+                    return
+                }
+                let container = modelContext.container
+                // Its own context, off the main actor: a lifetime of
+                // project-day rows each decode a split by model.
+                let view = loadKey.view
+                loaded = await RenderReadiness.task("history.collection", priority: .utility) {
+                    CollectionHistory.load(
+                        container: container, collectionId: view.collectionId,
+                        accountId: view.accountId, since: windowSince)
+                }.value
             }
-            let container = modelContext.container
-            let accountId = scopeAccountId
-            // Its own context, off the main actor: a lifetime of project-day
-            // rows each decode a split by model.
-            let loaded = await RenderReadiness.task("history.collection", priority: .utility) {
-                CollectionHistory.load(
-                    container: container, collectionId: filter,
-                    accountId: accountId, since: windowSince)
-            }.value
-            guard !Task.isCancelled else { return }
-            collectionData = loaded
+            // No `Task.isCancelled` check: a scan landing mid-read cancels this
+            // task, and the read it started is still this view's data. Whether
+            // it is drawn is the ledger's call (newest wins; another view's is
+            // dropped), not the cancellation's.
+            guard let next = reads.land(ticket, loaded, over: shown) else { return }
+            shown = next
+            if case .collection(let d) = next { CollectionHistoryKeptRead.last = d }
         }
         .sheet(item: $collectionsSheet) { request in
             switch request.mode {
@@ -184,6 +200,29 @@ private struct HistoryCards: View {
             }
         }
     }
+}
+
+/// The last collection read History drew, kept for the process like the
+/// selection itself (`ProjectsPageState`): the History page is built again on
+/// every visit to the tab, and a page opening on a collection drew the
+/// placeholder until its read landed, every time. It now opens on this read
+/// when it is for the same view, while a fresh one runs.
+///
+/// Not observable: it is read once, as a page is built, and nothing redraws
+/// when it changes.
+@MainActor
+enum CollectionHistoryKeptRead {
+    static var last: CollectionHistoryData?
+}
+
+/// Diagnostic only, for `LiveRenderMode`'s `historySwitch` page: while held,
+/// History starts no collection read, so a render catches the page
+/// mid-switch, and notes what it drew instead. Never set in the user's app.
+@MainActor
+enum CollectionHistoryReadHold {
+    static var isHeld = false
+    /// What History drew for the selection whose read was held.
+    static var drawnWhileHeld: CollectionHistoryShown.Drawn?
 }
 
 // MARK: - Range-scoped summary
@@ -212,8 +251,13 @@ private struct LifetimeSummaryCard: View {
         // card and TopDaysContent (which also re-init on range change)
         // as the same view and dropped one — the bottom of the page
         // was just empty space where TopDays should have rendered.
+        //
+        // Not the collection: a switch hands this card new rows (the
+        // fingerprint and serial triggers below), it does not build a new
+        // card. Keyed on it, every switch tore the card down and drew a new
+        // one, its counts back to "—" until they were read again.
         LifetimeSummaryContent(range: range, scopeAccountId: scope.accountId, collection: collection)
-            .id("lifetime-summary-\(range.rawValue)-\(scope.accountId ?? "all")-\(collection?.key.collectionId ?? "")")
+            .id("lifetime-summary-\(range.rawValue)-\(scope.accountId ?? "all")")
     }
 }
 
@@ -254,6 +298,11 @@ private struct LifetimeSummaryContent: View {
     /// after it, rather than starting a second detached read beside it.
     @State private var projectsLoading = false
     @State private var projectsRerun = false
+    /// Whether `counts` was last filled from a collection's read. This card
+    /// lives through a switch between All and a collection, and an All
+    /// projects read started before the switch must not land over the
+    /// collection's count. Never read in `body`.
+    @State private var countsFromCollection = false
 
     /// Every account, or one. Both queries are live, so switching is a
     /// re-read rather than a recompute.
@@ -460,6 +509,7 @@ private struct LifetimeSummaryContent: View {
         if let collection {
             // From the collection's own read: its sessions and the projects with
             // a day in the range. No rollup walk, so nothing to load off-main.
+            if !countsFromCollection { countsFromCollection = true }
             let start = RangeActivityCounts.dayStart(since)
             let cutoff = since.map(TokenSample.formatDate)
             counts.sessions = collection.sessions.filter { start == nil || $0.lastSeenAt >= start! }.count
@@ -467,6 +517,9 @@ private struct LifetimeSummaryContent: View {
                 .filter { cutoff == nil || $0.date >= cutoff! }.map(\.path)).count
             return
         }
+        // Back from a collection, its projects count stays on screen until All's
+        // read lands (`force` is set on the switch), rather than "—".
+        if countsFromCollection { countsFromCollection = false }
         counts.sessions = RangeActivityCounts.sessions(
             modelContext, since: since, accountId: scopeAccountId)
         let days = RangeActivityCounts.projectDays(
@@ -490,11 +543,13 @@ private struct LifetimeSummaryContent: View {
             let projects = await RenderReadiness.task("history.projects", priority: .utility) {
                 RangeActivityCounts.projects(ModelContext(container), since: since, accountId: account)
             }.value
-            counts.projects = projects
+            // An All count: a collection drawn since it began has its own.
+            if !countsFromCollection { counts.projects = projects }
             projectsLoading = false
             if projectsRerun {
                 projectsRerun = false
-                loadProjects()
+                // Going back to All asks again (`force`), so none is lost.
+                if !countsFromCollection { loadProjects() }
             }
         }
     }
@@ -629,7 +684,8 @@ private struct TopDaysCard: View {
     var body: some View {
         // The `.id()` value is prefixed per-card so it can't collide
         // with LifetimeSummary's own `.id(range)` sibling. See the
-        // matching comment on LifetimeSummaryCard for why.
+        // matching comment on LifetimeSummaryCard for why, and for why the
+        // collection is not in it.
         TopDaysContent(
             range: range,
             scopeAccountId: scope.accountId,
@@ -642,7 +698,7 @@ private struct TopDaysCard: View {
                 descending = new.descending
             }
         )
-        .id("top-days-\(range.rawValue)-\(scope.accountId ?? "all")-\(collection?.key.collectionId ?? "")")
+        .id("top-days-\(range.rawValue)-\(scope.accountId ?? "all")")
     }
 }
 
