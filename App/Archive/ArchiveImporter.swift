@@ -257,8 +257,10 @@ struct ArchiveImporter: BulkTranscriptImporter {
             int(12),                                                 // webSearchRequests
             int(13),                                                 // webFetchRequests
             "CASE WHEN json_type(x[9]) = 'ARRAY' THEN json_array_length(x[9]) END",  // iterationCount
-            // iterationType: a single call's own; a split response's calls
-            // get theirs in `JSONLLineParser.expand`.
+            // iterationType: a single call's own, whether or not the call's
+            // token counts decode, as the line parser reads it
+            // (`RawUsage.singleIterationType`); a split response's calls get
+            // theirs in `JSONLLineParser.expand`.
             "CASE WHEN json_type(x[9]) = 'ARRAY' AND json_array_length(x[9]) = 1"
                 + " AND json_type(x[9], '$[0].type') = 'VARCHAR' THEN x[9]->>'$[0].type' END",
             text(14),                                                // cacheMissReason

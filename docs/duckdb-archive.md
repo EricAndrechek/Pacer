@@ -481,8 +481,13 @@ paths fill them (the bulk importer as one JSON array column, decoded once per
 distinct value), and the persister records each turn it inserts or rewrites
 (an upgrade to the finished copy, a re-read's pricing patch) into
 `ArchiveObservationLedger.shared`. `ArchiveSync` looks each row up as it
-appends it and lets the entry go once the append succeeds. Keyed by turn as
-the archive is (dedup key, else microsecond, model and tokens), hashed.
+appends it and lets the entry go once the append succeeds. Keyed by copy, not
+only by turn: the turn as the archive keys it (dedup key, else microsecond,
+model and tokens), hashed, and the copy's output tokens. The persister records
+a copy before its cycle saves, and the sync runs beside the scan, so a sync can
+read a streamed turn's partial row while the ledger already holds its finished
+copy. A row takes only its own copy's entry, and an append lets go only of the
+entry it wrote, and only while it still holds the values written.
 
 - **What it can't carry.** The ledger is in memory. A turn stored but not
   archived when the app ends (a crash; a quit waits for a queued sync) is
@@ -495,10 +500,13 @@ the archive is (dedup key, else microsecond, model and tokens), hashed.
   finished line (`RawArchive.recordedObservations`). An upgrade from a
   mid-stream copy takes the finished line's from the ledger, or NULL.
 - **Bounded.** An entry no append takes (a turn a rebuild re-reads that the
-  archive already holds) is dropped after 36 hours, hourly; past 500k
-  entries the oldest turns go first. The values themselves are shared: equal
-  `LineObservations` are one interned box, so a full scan's 705k kept
-  entries carry a pointer each, not 300 bytes.
+  archive already holds, a partial copy upgraded before a sync reached it)
+  is dropped after 36 hours, hourly; past 500k entries the earliest recorded
+  go first, a fifth at a time (a generation dropped whole, nothing sorted).
+  In steady state those are the oldest turns; a re-read recording more than
+  that before a sync loses its first-read ones, archived NULL. The values
+  themselves are shared: equal `LineObservations` are one interned box, so a
+  full scan's 705k kept entries carry a pointer each, not 300 bytes.
 - **The reconcile doesn't compare them.** Its fingerprint is the store's
   rewritable fields (#433); thinking tokens and the line fields are not
   rewritten on their own, and comparing them would read every row archived

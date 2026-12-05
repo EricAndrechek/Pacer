@@ -22,9 +22,10 @@ import PacerTestSandbox
 /// The fixture is one transcript tree holding every shape behind that: a
 /// streamed message, a stored mid-stream row a full scan must repair, finished
 /// copies replayed into a subagent transcript and a resumed one, a message
-/// logged twice, multi-call responses streamed and never finished, timestamps
-/// whose text order is not their time order, a line with no dedup key, and a
-/// copy under a hidden directory.
+/// logged twice, multi-call responses streamed and never finished, a single
+/// call whose token counts don't decode, timestamps whose text order is not
+/// their time order, a line with no dedup key, and a copy under a hidden
+/// directory.
 ///
 /// The line parser's half runs everywhere. The comparison runs where DuckDB
 /// is linked: `bin/dev-ingest-parity.sh --fixtures` (CI's app job runs it).
@@ -139,6 +140,12 @@ struct IngestParityTests {
             // E: replayed verbatim into the resumed transcript, but for its
             // session: everything ties but the file.
             line("E", "2026-03-01T11:30:00.000Z", output: 77, stop: "end_turn"),
+            // L, M: single-call responses. M's call reads; L's has a token
+            // count of another shape, so only its `type` can be read (#543).
+            line("L", "2026-03-01T11:40:00.000Z", output: 6, stop: "end_turn",
+                 iterations: "[{\"type\":\"message\",\"input_tokens\":\"ten\",\"output_tokens\":6}]"),
+            line("M", "2026-03-01T11:45:00.000Z", output: 7, stop: "end_turn",
+                 iterations: "[{\"type\":\"message\",\"input_tokens\":10,\"output_tokens\":7}]"),
         ] + noUsageLines
         let resumed: [String] = [
             line("I", "2026-03-01T11:00:00Z", output: 10, stop: "end_turn", session: "s-resumed"),
@@ -313,9 +320,9 @@ struct IngestParityTests {
         #expect(try row("m-Z:r-Z").output == 64)
         #expect(outcome.rows.filter { $0.key == "-" }.map(\.output) == [5])
 
-        // Two seeded rows, twelve new (A, C, D, E, F#0, F, G#0, G, H, I, J,
-        // and the keyless K), one repair (B), nothing else touched.
-        #expect(outcome.rows.count == 14)
+        // Two seeded rows, fourteen new (A, C, D, E, F#0, F, G#0, G, H, I, J,
+        // L, M and the keyless K), one repair (B), nothing else touched.
+        #expect(outcome.rows.count == 16)
         // The archive's observations (#543) are the kept copy's own line's:
         // C's and D's kept copies are the subagent's, so they say so; B's
         // repaired row records the finished line; each call of F has its own
@@ -338,10 +345,15 @@ struct IngestParityTests {
         // F's kept final call is the 50-output line: 50 % 3 = 2 searches.
         #expect(try observed("m-F:r-F").contains("webSearchRequests: Optional(2)"))
         #expect(try observed("m-F:r-F").contains("iterationCount: Optional(2)"))
+        // A single call's `type` is the line's whether or not the call's
+        // token counts decode: L's don't, and both paths still keep it.
+        #expect(try observed("m-L:r-L").contains(#"iterationType: Optional("message")"#))
+        #expect(try observed("m-L:r-L").contains("iterationCount: Optional(1)"))
+        #expect(try observed("m-M:r-M").contains(#"iterationType: Optional("message")"#))
         #expect(try observed("m-A:r-A").hasPrefix("pacer-parity-"))
         #expect(try observed("m-Z:r-Z") == "-")
 
-        #expect(outcome.stats.inserted == 12)
+        #expect(outcome.stats.inserted == 14)
         #expect(outcome.stats.upgradedFromPartial == 1)
         #expect(outcome.stats.patchedPricingDetail == 0)
     }

@@ -258,5 +258,72 @@ struct RawArchiveObservationTests {
         #expect(Self.newValues(url, "m-1:r-1") == [Self.everyValue])
         #expect(ledger.count == 0)
     }
+
+    // MARK: - A sync beside the scan
+
+    /// The sync runs beside the scan, and the persister records a copy at
+    /// `insert`, before its cycle saves. A cycle upgrading a streamed turn can
+    /// record the finished copy while a sync is between looking the partial
+    /// row up and letting its entry go: that append lets go of the partial
+    /// copy's entry only, and the upgrade's re-append finds the finished
+    /// copy's. Keyed by turn alone, the finished copy's entry went with the
+    /// partial's, and the turn ended with every observation NULL.
+    @Test func anUpgradeRecordedDuringASyncKeepsItsObservations() async throws {
+        let url = try RawArchiveMigrationTests.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let container = try PacerStore.makeInMemoryContainer()
+        let ledger = ArchiveObservationLedger()
+        try await Self.store(Self.parse(Self.line("1", at: Self.noon, output: 3, stop: nil)),
+                             in: container, ledger: ledger)
+        let finished = Self.parse(Self.line("1", at: Self.noon.addingTimeInterval(2)))
+        // The next cycle's insert records the finished copy mid-sync...
+        await Self.syncDuring(container, url, ledger: ledger) {
+            for entry in finished { ledger.record(entry) }
+        }
+        #expect(Self.query(url, "SELECT CAST(output_tokens AS VARCHAR), CAST(stop_reason AS VARCHAR) FROM turn")
+                == [["3", "∅"]])
+        // ...and then saves the upgrade, its record already made.
+        try await Self.store(finished, in: container, ledger: nil)
+        var counts = ArchiveSync.ReconcileCounts()
+        counts.upgraded = 1
+        #expect(await Self.sync(container, url, ledger: ledger) == counts)
+        #expect(Self.newValues(url, "m-1:r-1") == [Self.everyValue])
+        #expect(ledger.count == 0)
+    }
+
+    /// A sync that reads the store after the finished copy is recorded and
+    /// before its cycle saves archives the partial row it read with the
+    /// partial copy's own observations, never the finished one's; the upgrade
+    /// then archives the finished copy with its own. Keyed by turn alone, the
+    /// partial row was archived with the finished line's stop reason and the
+    /// finished row with nothing.
+    @Test func aCopyRecordedBeforeItsSaveStaysOffTheRowBeforeIt() async throws {
+        let url = try RawArchiveMigrationTests.tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let container = try PacerStore.makeInMemoryContainer()
+        let ledger = ArchiveObservationLedger()
+        try await Self.store(Self.parse(Self.line("1", at: Self.noon, output: 3, stop: nil)),
+                             in: container, ledger: ledger)
+        let finished = Self.parse(Self.line("1", at: Self.noon.addingTimeInterval(2)))
+        for entry in finished { ledger.record(entry) }          // the cycle's insert
+        _ = await Self.sync(container, url, ledger: ledger)       // reads the saved partial
+        #expect(Self.query(url, "SELECT CAST(output_tokens AS VARCHAR), CAST(stop_reason AS VARCHAR) FROM turn")
+                == [["3", "∅"]])
+        try await Self.store(finished, in: container, ledger: nil) // the cycle's save
+        _ = await Self.sync(container, url, ledger: ledger)
+        #expect(Self.newValues(url, "m-1:r-1") == [Self.everyValue])
+        #expect(ledger.count == 0)
+    }
+
+    /// One `syncNewTurns` with a fresh sync whose reconcile runs `during`
+    /// after reading the archive and before walking the store, as a cycle
+    /// running beside it may.
+    @ArchiveActor
+    static func syncDuring(_ container: ModelContainer, _ url: URL, ledger: ArchiveObservationLedger?,
+                           _ during: @escaping @ArchiveActor () -> Void) {
+        let sync = ArchiveSync(container: container, archiveURL: url, observationLedger: ledger)
+        sync.beforeReconcileWalk = during
+        sync.syncNewTurns()
+    }
 }
 #endif
