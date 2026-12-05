@@ -17,27 +17,43 @@ final class DiagnosticLaunchHandoff: LaunchHandoffWorkspace {
     nonisolated static let activateKey = "activate"
     nonisolated static let urlsKey = "urls"
 
-    /// For a diagnostic run, nil otherwise. An activation on its own is a
-    /// user's open only where this process asked to be `.prohibited`, which
-    /// nothing but Launch Services routing an open can make active: the live
-    /// render, the headless screenshot run and the cold-start probe. Not the
-    /// README run on CI (it activates itself to capture), the tooltip
-    /// self-test (`.accessory`, owns a status item), or the archive and
-    /// account modes (`.accessory`).
+    /// For a diagnostic run, nil otherwise.
     static func makeCoordinator() -> LaunchHandoffCoordinator? {
         guard LaunchMode.isDiagnosticRun else { return nil }
-        // The same branches `applicationDidFinishLaunching` sets the policy in.
-        let prohibited = ScreenshotMode.isActive
-            ? !ScreenshotMode.activatesForCapture && !MenuBarTooltipSelfTest.isActive
-            : ColdStartProbe.isActive
         return LaunchHandoffCoordinator(
             workspace: DiagnosticLaunchHandoff(),
-            activationsComeFromUser: prohibited,
             runsBesideTheApp: LaunchMode.runBesideTheApp(LaunchMode.current))
+    }
+
+    /// The activation policy this run launched with, which it returns to
+    /// after a hand-off: the same branches `applicationDidFinishLaunching`
+    /// sets it in, plus the tooltip self-test's own `.accessory`. `.prohibited`
+    /// for the live render, the headless screenshot run and the cold-start
+    /// probe; `.regular` for the README run on CI (it activates itself to
+    /// capture); `.accessory` for the tooltip self-test (it owns a status
+    /// item) and the archive and account modes.
+    static var launchPolicy: NSApplication.ActivationPolicy {
+        if ScreenshotMode.isActive {
+            if ScreenshotMode.activatesForCapture { return .regular }
+            return MenuBarTooltipSelfTest.isActive ? .accessory : .prohibited
+        }
+        return ColdStartProbe.isActive ? .prohibited : .accessory
     }
 
     let ownPID = ProcessInfo.processInfo.processIdentifier
     let ownApp = Bundle.main.bundleURL
+
+    private init() {
+        // Launch Services lowers a `.prohibited` run to a UI element when it
+        // routes an open to it, and the run may be in front then. Each time
+        // it leaves the front, put the policy back: that is the moment the
+        // app it handed to has taken the front (`restoreActivationPolicy`).
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyLaunchPolicy() }
+        }
+    }
 
     func recordedRealInstance() -> Int32? {
         guard let url = try? InstanceLock.defaultURL() else { return nil }
@@ -79,8 +95,9 @@ final class DiagnosticLaunchHandoff: LaunchHandoffWorkspace {
     }
 
     /// A new instance, so Launch Services does not route the open back here.
-    /// The new one passes the single-instance gate, because a diagnostic run
-    /// never holds `InstanceLock`.
+    /// The new one passes the single-instance gate: a run beside the app
+    /// never holds `InstanceLock`, and one that needs the app closed starts
+    /// it only at exit, after giving the lock up (`DiagnosticInstanceGate`).
     func launchNew(app: URL, _ request: LaunchHandoff.Request) async {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
@@ -96,6 +113,31 @@ final class DiagnosticLaunchHandoff: LaunchHandoffWorkspace {
             log("started Pacer (pid \(launched.processIdentifier))")
         } catch {
             log("could not start Pacer: \(error.localizedDescription)")
+        }
+    }
+
+    /// Not while this process is active: changing the policy then can
+    /// deactivate it before the app it handed to takes the front, and macOS
+    /// would give the front to some other app. The resign observer above does
+    /// it once that app has it.
+    func restoreActivationPolicy() {
+        guard !NSApp.isActive else { return }
+        applyLaunchPolicy()
+    }
+
+    private func applyLaunchPolicy() {
+        let policy = Self.launchPolicy
+        guard NSApp.activationPolicy() != policy else { return }
+        NSApp.setActivationPolicy(policy)
+        log("activation policy back to \(Self.describe(policy)), as launched")
+    }
+
+    private static func describe(_ policy: NSApplication.ActivationPolicy) -> String {
+        switch policy {
+        case .regular: "regular"
+        case .accessory: "accessory"
+        case .prohibited: "prohibited"
+        @unknown default: "\(policy.rawValue)"
         }
     }
 

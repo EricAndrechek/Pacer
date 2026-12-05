@@ -20,7 +20,7 @@ struct LaunchHandoffTests {
 
     @Test("a Dock click (reopen, then activation) is one request that brings the app forward")
     func dockClick() {
-        var batch = LaunchHandoffBatch(activationsComeFromUser: true)
+        var batch = LaunchHandoffBatch()
         #expect(batch.note(.reopen, at: Self.t0) == .startBatch)
         #expect(batch.note(.activated, at: Self.t0 + 0.05) == .joinedBatch)
         #expect(batch.close(at: Self.t0 + 0.25, frontmostIsSelf: false)
@@ -28,9 +28,28 @@ struct LaunchHandoffTests {
         #expect(batch.close(at: Self.t0 + 0.3, frontmostIsSelf: false) == nil)
     }
 
+    @Test("an activation just before the reopen is the same click's")
+    func activationFirst() {
+        var batch = LaunchHandoffBatch()
+        #expect(batch.note(.activated, at: Self.t0) == .ignored(.activationAlone))
+        #expect(!batch.isOpen)
+        #expect(batch.note(.reopen, at: Self.t0 + 0.4) == .startBatch)
+        #expect(batch.close(at: Self.t0 + 0.65, frontmostIsSelf: false)
+                == LaunchHandoff.Request(activate: true))
+    }
+
+    @Test("an activation more than a second before the reopen is not the click's")
+    func activationLongBefore() {
+        var batch = LaunchHandoffBatch()
+        _ = batch.note(.activated, at: Self.t0)
+        #expect(batch.note(.reopen, at: Self.t0 + LaunchHandoffBatch.pairing + 0.5) == .startBatch)
+        #expect(batch.close(at: Self.t0 + 2, frontmostIsSelf: false)
+                == LaunchHandoff.Request(activate: false))
+    }
+
     @Test("a reopen with no activation (`open -g`) asks for the background")
     func backgroundOpen() {
-        var batch = LaunchHandoffBatch(activationsComeFromUser: true)
+        var batch = LaunchHandoffBatch()
         #expect(batch.note(.reopen, at: Self.t0) == .startBatch)
         #expect(batch.close(at: Self.t0 + 0.25, frontmostIsSelf: false)
                 == LaunchHandoff.Request(activate: false))
@@ -38,44 +57,42 @@ struct LaunchHandoffTests {
 
     @Test("Launch Services putting this process in front counts as asking to activate")
     func frontmost() {
-        var batch = LaunchHandoffBatch(activationsComeFromUser: false)
+        var batch = LaunchHandoffBatch()
         _ = batch.note(.reopen, at: Self.t0)
         #expect(batch.close(at: Self.t0 + 0.25, frontmostIsSelf: true)
                 == LaunchHandoff.Request(activate: true))
     }
 
-    @Test("an activation alone is an open only in a process that cannot activate itself")
+    @Test("an activation alone never starts a hand-off")
     func activationAlone() {
-        var prohibited = LaunchHandoffBatch(activationsComeFromUser: true)
-        #expect(prohibited.note(.activated, at: Self.t0) == .startBatch)
-        #expect(prohibited.close(at: Self.t0 + 0.25, frontmostIsSelf: false)?.activate == true)
-
-        var accessory = LaunchHandoffBatch(activationsComeFromUser: false)
-        #expect(accessory.note(.activated, at: Self.t0) == .ignored(.activationNotFromUser))
-        #expect(!accessory.isOpen)
-        // …but an activation that comes with a reopen is that open's.
-        #expect(accessory.note(.reopen, at: Self.t0 + 1) == .startBatch)
-        #expect(accessory.note(.activated, at: Self.t0 + 1.1) == .joinedBatch)
-        #expect(accessory.close(at: Self.t0 + 1.25, frontmostIsSelf: false)?.activate == true)
+        // macOS making the run the next active app, after the user closed the
+        // dashboard or quit Pacer (#570 review): nothing to hand on.
+        var batch = LaunchHandoffBatch()
+        #expect(batch.note(.activated, at: Self.t0) == .ignored(.activationAlone))
+        #expect(batch.note(.activated, at: Self.t0 + 5) == .ignored(.activationAlone))
+        #expect(!batch.isOpen)
+        #expect(batch.close(at: Self.t0 + 6, frontmostIsSelf: true) == nil)
     }
 
     @Test("URLs opened in one action travel together")
     func urls() {
-        var batch = LaunchHandoffBatch(activationsComeFromUser: true)
-        #expect(batch.note(.activated, at: Self.t0) == .startBatch)
-        #expect(batch.note(.open([Self.tap]), at: Self.t0 + 0.1) == .joinedBatch)
-        #expect(batch.close(at: Self.t0 + 0.25, frontmostIsSelf: false)
+        var batch = LaunchHandoffBatch()
+        #expect(batch.note(.activated, at: Self.t0) == .ignored(.activationAlone))
+        #expect(batch.note(.open([Self.tap]), at: Self.t0 + 0.1) == .startBatch)
+        #expect(batch.note(.reopen, at: Self.t0 + 0.15) == .joinedBatch)
+        #expect(batch.close(at: Self.t0 + 0.35, frontmostIsSelf: false)
                 == LaunchHandoff.Request(urls: [Self.tap], activate: true))
     }
 
-    @Test("events just after a hand-off are dropped, then a new click is handled")
+    @Test("opens just after a hand-off are dropped, then a new click is handled")
     func coolDown() {
-        var batch = LaunchHandoffBatch(activationsComeFromUser: true)
+        var batch = LaunchHandoffBatch()
         _ = batch.note(.reopen, at: Self.t0)
         _ = batch.close(at: Self.t0 + 0.25, frontmostIsSelf: true)
         // The app's own reopen bouncing back here, or an impatient second click.
         #expect(batch.note(.reopen, at: Self.t0 + 1) == .ignored(.coolingDown))
-        #expect(batch.note(.activated, at: Self.t0 + 2.2) == .ignored(.coolingDown))
+        #expect(batch.note(.open([Self.tap]), at: Self.t0 + 2) == .ignored(.coolingDown))
+        #expect(batch.note(.activated, at: Self.t0 + 2.2) == .ignored(.activationAlone))
         #expect(batch.note(.reopen, at: Self.t0 + 0.25 + LaunchHandoffBatch.coolDown) == .startBatch)
     }
 
@@ -135,6 +152,7 @@ struct LaunchHandoffTests {
         var front = false
         var calls: [Call] = []
         var scheduled = 0
+        var restored = 0
 
         func recordedRealInstance() -> Int32? { recorded }
         func isRunningPacer(_ pid: Int32) -> Bool { running.contains(pid) }
@@ -142,6 +160,7 @@ struct LaunchHandoffTests {
         func frontmostIsSelf() -> Bool { front }
         func showRunning(pid: Int32, _ request: LaunchHandoff.Request) { calls.append(.show(pid: pid, request)) }
         func launchNew(app: URL, _ request: LaunchHandoff.Request) async { calls.append(.launch(app: app, request)) }
+        func restoreActivationPolicy() { restored += 1 }
         func schedule(after delay: Duration, _ work: @escaping @MainActor () -> Void) { scheduled += 1 }
         func log(_ line: String) {}
     }
@@ -153,15 +172,25 @@ struct LaunchHandoffTests {
         workspace.recorded = 4242
         workspace.running = [4242]
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, activationsComeFromUser: true,
-                                                   runsBesideTheApp: true, now: { clock })
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+                                                   now: { clock })
         coordinator.handle(.reopen)
         coordinator.handle(.activated)
         #expect(workspace.scheduled == 1)
         clock += 0.25
         await coordinator.flush()
         #expect(workspace.calls == [.show(pid: 4242, .init(activate: true))])
+        // The run goes back to the policy it launched with.
+        #expect(workspace.restored == 1)
         #expect(await coordinator.flush() == nil)
+        // The same click's reopen arriving again: dropped, and the policy
+        // Launch Services lowered to route it is put back.
+        clock += 0.5
+        coordinator.handle(.reopen)
+        #expect(workspace.scheduled == 1)
+        #expect(await coordinator.flush() == nil)
+        #expect(workspace.calls.count == 1)
+        #expect(workspace.restored == 2)
     }
 
     @Test("a click with no Pacer running starts the installed one")
@@ -172,8 +201,8 @@ struct LaunchHandoffTests {
         workspace.recorded = 4242
         workspace.front = true
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, activationsComeFromUser: true,
-                                                   runsBesideTheApp: true, now: { clock })
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+                                                   now: { clock })
         coordinator.handle(.open([Self.tap]))
         clock += 0.25
         let action = await coordinator.flush()
@@ -187,8 +216,8 @@ struct LaunchHandoffTests {
     func coordinatorHoldsForExit() async {
         let workspace = RecordingWorkspace()
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, activationsComeFromUser: false,
-                                                   runsBesideTheApp: false, now: { clock })
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: false,
+                                                   now: { clock })
         coordinator.handle(.reopen)
         clock += 0.25
         await coordinator.flush()
@@ -212,9 +241,10 @@ struct LaunchHandoffTests {
     func heldRequestFindsRunning() async {
         let workspace = RecordingWorkspace()
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, activationsComeFromUser: true,
-                                                   runsBesideTheApp: false, now: { clock })
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: false,
+                                                   now: { clock })
         coordinator.handle(.activated)
+        coordinator.handle(.reopen)
         clock += 0.25
         await coordinator.flush()
         workspace.recorded = 4242
@@ -223,15 +253,54 @@ struct LaunchHandoffTests {
         #expect(workspace.calls == [.show(pid: 4242, .init(activate: true))])
     }
 
-    @Test("nothing reaches the workspace for an activation the user did not ask for")
+    @Test("an activation with no reopen does nothing, whether or not Pacer runs")
     @MainActor
-    func coordinatorIgnoresSelfActivation() async {
+    func coordinatorIgnoresLoneActivation() async {
+        for pacerRunning in [true, false] {
+            let workspace = RecordingWorkspace()
+            workspace.recorded = 4242
+            workspace.running = pacerRunning ? [4242] : []
+            workspace.front = true
+            var clock = Self.t0
+            let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+                                                       now: { clock })
+            coordinator.handle(.activated)
+            clock += 0.25
+            #expect(workspace.scheduled == 0)
+            #expect(await coordinator.flush() == nil)
+            await coordinator.finishBeforeExit()
+            #expect(workspace.calls.isEmpty)
+        }
+    }
+
+    @Test("after a hand-off, closing the dashboard or quitting Pacer reopens nothing")
+    @MainActor
+    func coordinatorAfterHandoff() async {
+        // The review's case: one click handed on, then the user closes the
+        // dashboard, or quits Pacer, and macOS makes the run the active app.
         let workspace = RecordingWorkspace()
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, activationsComeFromUser: false,
-                                                   runsBesideTheApp: true, now: { Self.t0 })
+        workspace.recorded = 4242
+        workspace.running = [4242]
+        var clock = Self.t0
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+                                                   now: { clock })
+        coordinator.handle(.reopen)
         coordinator.handle(.activated)
-        #expect(workspace.scheduled == 0)
+        clock += 0.25
+        await coordinator.flush()
+        #expect(workspace.calls == [.show(pid: 4242, .init(activate: true))])
+
+        // The dashboard closed, well after the cool-down.
+        clock += 30
+        workspace.front = true
+        coordinator.handle(.activated)
+        // Pacer quit.
+        workspace.running = []
+        clock += 30
+        coordinator.handle(.activated)
+        clock += 0.25
         #expect(await coordinator.flush() == nil)
-        #expect(workspace.calls.isEmpty)
+        #expect(workspace.scheduled == 1)
+        #expect(workspace.calls.count == 1)
     }
 }

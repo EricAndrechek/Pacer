@@ -15,13 +15,16 @@ import Foundation
 /// relaunch, a widget tap) went the same way.
 ///
 /// **What it does instead.** A reopen (the Dock, Raycast, Spotlight, Finder,
-/// `open`), a `pacer://` URL or an activation reaching a diagnostic run is
-/// handed on: to the user's Pacer if it is running (told to show its
-/// dashboard, and brought forward if the open asked for that), otherwise to a
-/// new instance of the installed app. The diagnostic itself never shows a
-/// window and never takes focus. A mode that needs the app down (the archive
-/// modes, account assignment: `LaunchMode.runsBesideTheApp`) holds the
-/// request until its work is done and starts the app on its way out.
+/// `open`) or a `pacer://` URL reaching a diagnostic run is handed on: to the
+/// user's Pacer if it is running (told to show its dashboard, and brought
+/// forward if the open asked for that), otherwise to a new instance of the
+/// installed app. An activation is never handed on by itself
+/// (`LaunchHandoffBatch`). The diagnostic itself never shows a window and
+/// never takes focus, and after each hand-off it goes back to the activation
+/// policy it launched with (`LaunchHandoffWorkspace.restoreActivationPolicy`).
+/// A mode that needs the app down (the archive modes, account assignment:
+/// `LaunchMode.runsBesideTheApp`) holds the request until its work is done and
+/// starts the app on its way out.
 ///
 /// It brings an app forward only for an open that asked for that: a Dock or
 /// Raycast click activates the process it lands on, `open -g` does not
@@ -35,7 +38,8 @@ public enum LaunchHandoff {
         case reopen
         /// URLs opened with the app (a widget tap, `pacer://…`).
         case open([URL])
-        /// The process became active.
+        /// The process became active. Only ever part of an open: see
+        /// `LaunchHandoffBatch`.
         case activated
     }
 
@@ -90,15 +94,27 @@ public enum LaunchHandoff {
 
 /// Gathers the events of one user action into one request.
 ///
-/// Each event starts or joins a batch; the batch is closed a moment later
-/// (`collectFor`) and handed on once. After that, events are dropped for a
-/// short while (`coolDown`): the app just started or asked takes a moment to
-/// come up, and a second click in that moment, or the app's own reopen
-/// reaching this process again, must not start a second one.
+/// **Only an open starts one**: a reopen (`applicationShouldHandleReopen`) or
+/// a URL open. An activation on its own never does, in any mode. Launch
+/// Services lowers a `.prohibited` run to a UI element when it routes an open
+/// to it, and from then on macOS can make it active for reasons that are not
+/// an open of Pacer: as the next app in line when the user closes the
+/// dashboard or quits Pacer. Counted as a click, that would reopen the
+/// dashboard the user had just closed, or relaunch the Pacer they had just
+/// quit, and bring it forward (#570 review). An activation belongs to an open only
+/// when the two arrive within `pairing` of each other, in either order (a
+/// Dock click is a reopen and an activation, and either can come first), and
+/// then all it says is "bring the app forward".
+///
+/// The batch is closed a moment after its first open (`collectFor`) and
+/// handed on once. After that, opens are dropped for a short while
+/// (`coolDown`): the app just started or asked takes a moment to come up, and
+/// a second click in that moment, or the app's own reopen reaching this
+/// process again, must not start a second one.
 public struct LaunchHandoffBatch: Sendable {
 
     public enum Outcome: Equatable, Sendable {
-        /// The first event of a new batch: close it after `collectFor`.
+        /// The first open of a new batch: close it after `collectFor`.
         case startBatch
         /// Joined the open batch.
         case joinedBatch
@@ -106,52 +122,53 @@ public struct LaunchHandoffBatch: Sendable {
     }
 
     public enum IgnoreReason: Equatable, Sendable {
-        /// An activation alone, in a mode that can be activated by something
-        /// other than an open (see `activationsComeFromUser`).
-        case activationNotFromUser
-        /// Within `coolDown` of the last hand-off.
+        /// An activation with no open in a batch. Never handed on by itself;
+        /// an open that follows within `pairing` takes it as asking for the
+        /// front.
+        case activationAlone
+        /// An open within `coolDown` of the last hand-off.
         case coolingDown
     }
 
     public static let collectFor: Duration = .milliseconds(250)
+    /// How far apart an open and the activation that came with it arrive.
+    public static let pairing: TimeInterval = 1
     public static let coolDown: TimeInterval = 2
-
-    /// An activation on its own is a user's open only in a process that
-    /// cannot activate itself: a `.prohibited` one, which only Launch
-    /// Services, routing an open, makes active. A `.accessory` diagnostic can
-    /// be activated at launch, and the README run on CI activates itself.
-    public let activationsComeFromUser: Bool
 
     private var open: Pending?
     private var lastHandOff: Date?
+    /// The last activation that came with no open, which an open within
+    /// `pairing` after it takes as its own.
+    private var unpairedActivation: Date?
 
     private struct Pending {
         var urls: [URL] = []
         var sawActivation = false
     }
 
-    public init(activationsComeFromUser: Bool) {
-        self.activationsComeFromUser = activationsComeFromUser
-    }
+    public init() {}
 
     public var isOpen: Bool { open != nil }
 
     public mutating func note(_ trigger: LaunchHandoff.Trigger, at now: Date) -> Outcome {
-        if open == nil {
-            if let lastHandOff, now.timeIntervalSince(lastHandOff) < Self.coolDown {
-                return .ignored(.coolingDown)
+        if trigger == .activated {
+            if open != nil {
+                open?.sawActivation = true
+                return .joinedBatch
             }
-            if trigger == .activated, !activationsComeFromUser {
-                return .ignored(.activationNotFromUser)
-            }
+            unpairedActivation = now
+            return .ignored(.activationAlone)
+        }
+        if open == nil, let lastHandOff, now.timeIntervalSince(lastHandOff) < Self.coolDown {
+            return .ignored(.coolingDown)
         }
         let started = open == nil
         var batch = open ?? Pending()
-        switch trigger {
-        case .reopen: break
-        case .open(let urls): batch.urls.append(contentsOf: urls)
-        case .activated: batch.sawActivation = true
+        if let activation = unpairedActivation, abs(now.timeIntervalSince(activation)) <= Self.pairing {
+            batch.sawActivation = true
         }
+        unpairedActivation = nil
+        if case .open(let urls) = trigger { batch.urls.append(contentsOf: urls) }
         open = batch
         return started ? .startBatch : .joinedBatch
     }
@@ -185,6 +202,14 @@ public protocol LaunchHandoffWorkspace: AnyObject {
     /// Start a new instance (never Launch Services' "the running one", which
     /// would be this process again). Returns once Launch Services answers.
     func launchNew(app: URL, _ request: LaunchHandoff.Request) async
+    /// Go back to the activation policy this run launched with (`.prohibited`
+    /// for the live render), which Launch Services lowered to route an open
+    /// here. Left lowered, the run is a candidate for the front: the app macOS
+    /// activates next when the user closes a window or quits one. While this
+    /// process is still in front (the app it handed to has not taken the
+    /// front yet), the change waits until it resigns, so it cannot hand the
+    /// front to some other app first.
+    func restoreActivationPolicy()
     func schedule(after delay: Duration, _ work: @escaping @MainActor () -> Void)
     func log(_ line: String)
 }
@@ -204,12 +229,12 @@ public final class LaunchHandoffCoordinator {
     /// on its way to Launch Services when the process exits can be lost.
     private var inFlight: [Task<Void, Never>] = []
 
-    public init(workspace: LaunchHandoffWorkspace, activationsComeFromUser: Bool,
-                runsBesideTheApp: Bool, now: @escaping () -> Date = Date.init) {
+    public init(workspace: LaunchHandoffWorkspace, runsBesideTheApp: Bool,
+                now: @escaping () -> Date = Date.init) {
         self.workspace = workspace
         self.runsBesideTheApp = runsBesideTheApp
         self.now = now
-        self.batch = LaunchHandoffBatch(activationsComeFromUser: activationsComeFromUser)
+        self.batch = LaunchHandoffBatch()
     }
 
     /// An event the delegate received. Never acts at once: see the batch.
@@ -225,8 +250,12 @@ public final class LaunchHandoffCoordinator {
             break
         case .ignored(.coolingDown):
             workspace.log("\(Self.describe(trigger)) reached this diagnostic run just after a hand-off; ignored")
-        case .ignored(.activationNotFromUser):
-            break
+            // Routing it here lowered the policy again.
+            workspace.restoreActivationPolicy()
+        case .ignored(.activationAlone):
+            // Logged so a check can tell "macOS activated the run and nothing
+            // followed" from "it never activated the run".
+            workspace.log("an activation with no open of Pacer reached this diagnostic run; not handed on")
         }
     }
 
@@ -255,6 +284,7 @@ public final class LaunchHandoffCoordinator {
             held.activate = held.activate || request.activate
             heldForExit = (app, held)
         }
+        workspace.restoreActivationPolicy()
         return action
     }
 

@@ -14,8 +14,12 @@ import Foundation
 /// (2026-12-04: a four-minute render on a loaded Mac). Nothing Launch Services
 /// reports tells the two apart (it changes a diagnostic's activation policy
 /// when it routes an open to it), and on macOS 27 another process's
-/// environment is not readable either. Diagnostic runs never take this lock,
-/// so they neither block a real launch nor are blocked by one.
+/// environment is not readable either. The diagnostic runs that work beside
+/// the user's Pacer (the renders, the probes) never take this lock, so they
+/// neither block a real launch nor are blocked by one. The runs that need it
+/// closed (the archive modes, account assignment) do take it, recording no
+/// pid: a real launch while one runs exits as if Pacer were running, rather
+/// than opening the store or the archive beside it (`DiagnosticInstanceGate`).
 ///
 /// **Why `flock`.** The kernel releases it when the process ends, however it
 /// ends: a crash or a SIGKILL never leaves a lock behind, so there is nothing
@@ -61,7 +65,9 @@ public final class InstanceLock {
 
     /// Take the lock without waiting, and record `pid` in the file if it was
     /// free. Keep the returned lock for as long as the process should hold it.
-    public static func acquire(at url: URL, pid: Int32 = getpid()) -> Attempt {
+    /// A nil `pid` leaves the file naming nobody: a diagnostic run holding the
+    /// lock is not a Pacer to bring forward or hand an open to.
+    public static func acquire(at url: URL, pid: Int32? = getpid()) -> Attempt {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
@@ -76,9 +82,11 @@ public final class InstanceLock {
         // Replace whatever an earlier holder left (it ended, or we would not
         // hold the lock). A failed write leaves the lock held and the pid
         // unknown, which a losing launch treats as "someone, not named".
-        let line = Array("\(pid)\n".utf8)
         _ = ftruncate(fd, 0)
-        _ = line.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+        if let pid {
+            let line = Array("\(pid)\n".utf8)
+            _ = line.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+        }
         return .acquired(InstanceLock(url: url, descriptor: fd))
     }
 
@@ -126,6 +134,51 @@ public enum InstanceGate {
         case .acquired: .run
         case .unavailable(let code): .runUngated(errno: code)
         case .heldElsewhere(let holder): .exit(bringForward: relaunched ? nil : holder)
+        }
+    }
+}
+
+/// A diagnostic run's side of the gate (`LaunchMode`).
+///
+/// A run that works beside the user's Pacer (the renders, the screenshot run,
+/// the probes: a read-only or in-memory store) never touches the lock. A run
+/// that needs Pacer closed (`LaunchMode.runsBesideTheApp` false: account
+/// assignment writes the store, the archive modes hold the archive's lock)
+/// takes it for the run, so any real launch meanwhile, including an `open -n`
+/// (the render's exit trap, the crash relauncher, `make install`), exits at
+/// the gate as if a normal Pacer held it, instead of starting a second
+/// writer. It records no pid, and gives the lock up before it starts the
+/// Pacer an open asked for during the run (`LaunchHandoff`), or that one
+/// would exit too.
+public enum DiagnosticInstanceGate {
+
+    public enum Decision: Equatable, Sendable {
+        /// Works beside the user's Pacer: the lock is not touched.
+        case runLockFree
+        /// Needs Pacer closed, and holds the lock for the run.
+        case runHoldingLock
+        /// Needs Pacer closed, but the lock could not be tried: run anyway,
+        /// as a real launch does when its lock fails.
+        case runUngated(errno: Int32)
+        /// Needs Pacer closed, and the user's Pacer (or another such run)
+        /// holds the lock: do not run.
+        case refuse(holder: Int32?)
+    }
+
+    /// The run takes the lock: one of its modes needs Pacer closed.
+    public static func takesLock(_ modes: Set<LaunchMode>) -> Bool {
+        !LaunchMode.runBesideTheApp(modes)
+    }
+
+    /// Decide for `modes`, taking the lock at `url` if they need Pacer
+    /// closed. Keep the returned lock for the run; release it before starting
+    /// Pacer.
+    public static func enter(_ modes: Set<LaunchMode>, at url: URL) -> (lock: InstanceLock?, decision: Decision) {
+        guard takesLock(modes) else { return (nil, .runLockFree) }
+        switch InstanceLock.acquire(at: url, pid: nil) {
+        case .acquired(let lock): return (lock, .runHoldingLock)
+        case .heldElsewhere(let holder): return (nil, .refuse(holder: holder))
+        case .unavailable(let code): return (nil, .runUngated(errno: code))
         }
     }
 }

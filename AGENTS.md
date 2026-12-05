@@ -366,21 +366,31 @@ What it does so you do not have to remember it, all in `LiveRenderMode`,
   Services routes an open of the bundle to a running process of it, and the
   render is one: on 2026-12-04 the owner quit Pacer during a four-minute
   render, opened it from Raycast and the Dock, and both opens went to the
-  render, which has no window. Now a reopen, a `pacer://` URL or an activation
-  that reaches any diagnostic run is gathered into one request (one click is
-  a reopen and an activation) and passed to the owner's Pacer, told to show
-  its dashboard, or, if none is running, to a new instance of
-  `/Applications/Pacer.app` (`createsNewApplicationInstance`, so the open does
-  not come back here). It brings anything forward only when the open asked to
-  (Launch Services put the diagnostic in front; `open -g` does not), and the
-  diagnostic itself answers the reopen with no window. The archive modes and
-  account assignment need Pacer closed, so they start it on their way out
-  instead. The render's `Handoff` lines are printed with its output.
+  render, which has no window. Now a reopen or a `pacer://` URL that reaches
+  any diagnostic run, with an activation arriving within a second of it (one
+  click is a reopen and an activation, in either order), is gathered into one
+  request and passed to the owner's Pacer, told to show its dashboard, or, if
+  none is running, to a new instance of `/Applications/Pacer.app`
+  (`createsNewApplicationInstance`, so the open does not come back here). It
+  brings anything forward only when the open asked to (Launch Services put
+  the diagnostic in front; `open -g` does not), and the diagnostic itself
+  answers the reopen with no window. **An activation alone is never an
+  open:** once an open has been routed to it, the render is a UI element, and
+  macOS can make it the next active app when the owner closes the dashboard
+  or quits Pacer; counted as a click, that would reopen what he had just put
+  away. After each hand-off the run also goes back to the activation policy
+  it launched with (`.prohibited`). The archive modes and account assignment
+  need Pacer closed, so they start it on their way out instead. The render's
+  `Handoff` lines are printed with its output.
 - **Real launches are not blocked by it.** The single-instance gate is a lock
-  (`InstanceLock`: `instance.lock` in the App Group container) that only the
-  owner's Pacer takes. The old gate exited whenever any process of the bundle
+  (`InstanceLock`: `instance.lock` in the App Group container) that the
+  render never takes. The old gate exited whenever any process of the bundle
   ran, so the crash relauncher's, Sparkle's and `make install`'s launches all
-  stayed down until the render ended.
+  stayed down until the render ended. The runs that need Pacer closed do take
+  it (`DiagnosticInstanceGate`: account assignment writes the store, the
+  archive modes hold the archive's lock), recording no pid, so a real launch
+  during one, `open -n` included, exits as if Pacer were running; one that
+  finds the owner's Pacer holding it refuses to run.
 - **The real app is re-opened on the way out** if it isn't running, on success,
   failure or Ctrl-C. Never when it is: `open` on a running Pacer is a reopen
   event, and that brings the dashboard up. "Running" is the lock's holder, not
@@ -954,10 +964,12 @@ or not "Open at Login" is on, with no prompt.
   its plan.
 - **A relaunch is not stopped by a diagnostic run** (#570). The single-instance gate
   is the instance lock (`InstanceLock`), which the kernel releases when Pacer
-  ends however it ends, and which diagnostic runs never take. It used to exit
-  on finding any process of the bundle, so a crash during a `make render-live`
-  stayed down until the render ended. The lock's descriptor is close-on-exec:
-  the relauncher outlives Pacer and must not hold it for the Pacer it starts.
+  ends however it ends, and which the renders and probes never take. It used
+  to exit on finding any process of the bundle, so a crash during a `make
+  render-live` stayed down until the render ended. (The archive and account
+  modes do take it, but they run only with Pacer closed.) The lock's
+  descriptor is close-on-exec: the relauncher outlives Pacer and must not
+  hold it for the Pacer it starts.
 
 ### Why we do not use the Xcode project's signing flags from CLI directly
 

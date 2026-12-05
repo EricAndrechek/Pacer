@@ -108,6 +108,13 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var launchHandoff: LaunchHandoffCoordinator? = DiagnosticLaunchHandoff.makeCoordinator()
 
     override init() {
+        // A diagnostic run's side of the single-instance gate, before any of
+        // them opens a store: the ones that need Pacer closed (the archive
+        // modes, account assignment) hold the instance lock for the run, so a
+        // real launch meanwhile exits instead of becoming a second writer.
+        // The others return without touching it (`DiagnosticInstanceGate`).
+        if LaunchMode.isDiagnosticRun { Self.enterDiagnosticGate() }
+
         // Screenshot/demo mode: never touch the user's real store, logs,
         // or the single-instance gate (we may be running alongside a live
         // Pacer). Use an in-memory container and let
@@ -207,8 +214,9 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // would race the existing process's writes. If another Pacer
         // holds the instance lock we activate it and exit immediately,
         // skipping container creation and scan-loop bring-up. Diagnostic
-        // runs returned above and never take the lock, so one running
-        // beside us does not stop this launch (`InstanceLock`).
+        // runs returned above; the ones that run beside us never take the
+        // lock, so they do not stop this launch, and the ones that need us
+        // closed hold it, so they do (`DiagnosticInstanceGate`).
         Self.exitIfAnotherInstanceIsRunning()
 
         // Start the relauncher that brings Pacer back if it exits without
@@ -435,6 +443,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                other.bundleIdentifier == Bundle.main.bundleIdentifier {
                 other.activate(options: [.activateAllWindows])
             }
+            // No pid: a run that needs Pacer closed holds the lock
+            // (`DiagnosticInstanceGate`), or the holder's write failed.
             let named = holder.map { "pid \($0)" } ?? "pid not recorded"
             // lint:allow stderr-write the line before exit(0), from a process that is leaving; Log's queue would not flush first
             FileHandle.standardError.write(Data(
@@ -442,6 +452,52 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ))
             exit(0)
         }
+    }
+
+    /// The instance lock a diagnostic run that needs Pacer closed holds for
+    /// the run (`DiagnosticInstanceGate`).
+    private static var diagnosticLock: InstanceLock?
+
+    /// Take the instance lock for a run that needs Pacer closed, or refuse
+    /// the run if the user's Pacer holds it. A run beside the app returns
+    /// without touching it. Called from `init()`, before any store opens.
+    private static func enterDiagnosticGate() {
+        guard DiagnosticInstanceGate.takesLock(LaunchMode.current) else { return }
+        let url: URL
+        do {
+            url = try InstanceLock.defaultURL()
+        } catch {
+            Log.write("Instance", "no App Group container for the instance lock (\(error)); running ungated")
+            return
+        }
+        let (lock, decision) = DiagnosticInstanceGate.enter(LaunchMode.current, at: url)
+        switch decision {
+        case .runLockFree:
+            break
+        case .runHoldingLock:
+            diagnosticLock = lock
+        case .runUngated(let code):
+            Log.write("Instance", "could not take the instance lock (errno \(code)); running ungated")
+        case .refuse(let holder):
+            // Pacer is still running (it did not quit in time, or was opened
+            // again since): writing the store or the archive beside it is the
+            // thing this lock exists to stop. The Make targets print `[Pacer]`
+            // lines and reopen Pacer after the run either way.
+            let named = holder.map { "pid \($0)" } ?? "pid not recorded"
+            // lint:allow stderr-write the line before exit(5), to the terminal that ran this mode; Log's queue would not flush first
+            FileHandle.standardError.write(Data(
+                "[Pacer] Pacer is running (\(named)) and this run needs it closed; quit Pacer and run it again\n".utf8
+            ))
+            exit(5)
+        }
+    }
+
+    /// Give the lock up before starting the Pacer an open asked for during
+    /// the run (`LaunchHandoffCoordinator.finishBeforeExit`), which would
+    /// otherwise find it held and exit.
+    private static func releaseDiagnosticLock() {
+        diagnosticLock?.release()
+        diagnosticLock = nil
     }
 
     /// Append future stderr writes (including PacerCore.Log output) to
@@ -596,6 +652,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 // An open the user made while this ran, still on its way to
                 // their Pacer, must get there before the process ends.
+                Self.releaseDiagnosticLock()
                 await self.launchHandoff?.finishBeforeExit()
                 exit(0)
             }
@@ -637,7 +694,9 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     await ColdStartProbe.run()
                 }
                 // The archive modes and account assignment need Pacer closed,
-                // so an open made while they ran starts it only now.
+                // so an open made while they ran starts it only now, once the
+                // lock they held is free for it.
+                Self.releaseDiagnosticLock()
                 await self.launchHandoff?.finishBeforeExit()
                 exit(0)
             }
