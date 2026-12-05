@@ -44,8 +44,10 @@ later overnight loops, so don't put durable knowledge there.
    fast path that has silently stopped applying — `sFast` sat there for
    months, costing 1–2 s a cycle, because only the daily ratio was logged.
    `sMiss=p/e/u` says why sessions missed: polluted (samples rewritten
-   underneath, e.g. a streamed message upgraded — `upg=` counts those),
-   expired (`SessionRollupCache.maxAge`), or uncached (first touch).
+   underneath; `sPol=` names the rule, e.g. `restamp:1`), expired
+   (`SessionRollupCache.maxAge`), or uncached (first touch). New turns and
+   streamed upgrades are deltas, however many arrive in one scan (#180,
+   #177), so `sPol=cap` only shows on a read of history.
 2. **`make perf-snapshot`.** One-shot CLI: 10 s `sample(1)` CPU
    profile, 5× `top` snapshots, last 500 log lines distilled into
    P50/P90/P99 + per-phase median, sqlite row counts. Output:
@@ -101,6 +103,7 @@ prose rationale together.
 | 18 | #428 (2nd pass) | Menu bar label and dropdown key on the gated signals (`…UsageKey.current`, `…LimitsKey.current`, `LiveMeterBoard.dashboardValues`, gated engine recomputes); widget reload requests held for the wake (`WidgetReloadDeferral`); every `TimelineView` on `PacerMinuteTimeline` / `PacerFifteenSecondTimeline` (`PacerViewClock`, gated); stall lines name what ran (`MainThreadTrail`) | asleep: status item re-layout was 46-58% of main-thread CPU in two time profiles; to be measured on the installed build |
 | 19 | #505 | `TokenPoolStatus.dashboard` and `AccountTotalsStatus.dashboardTotals` (gated copies); the closed dropdown draws nothing (`MenuDropdownDrawing`, its reads keep running); App Group defaults observers read off main (`CoalescedRead`) | asleep after #506: 2-15 stalls/h, 0.1-0.3 s CPU/h; `token pool` was 9 of ~30 asleep stalls |
 | 20 | #505 (3rd pass) | The menu bar label reads `MenuBarLabelSettings` (assigned only on a real change) instead of `@AppStorage`; the telemetry send budget's app-only counts persist in `PacerPreferences.privateStore` (feedback, shared with the CLI, stays in the App Group store) | the night of 2026-12-02: 62 asleep `menu bar label` stalls (48 right after `defaults change`), 18 `status item layout`, against 2 and 1 the night before |
+| 21 | #177 | A scan's new turns are a delta on the session's cached totals however many arrive: the session rollup lost its 32-per-session cap (`sPol=cap`, a full rebuild of the session); a 4,096-sample budget per pass bounds what the pending lists hold | 73 turns into one 17k-turn session in one scan, real store copy (`make ingest-harness`, `PACER_INGEST_THEN_CLAUDE_DIRS`): sessR 3,272 / 895 ms → 43 / 42 ms; owner's log before: 101 such cycles in 60 h, 2,402 s |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
