@@ -854,6 +854,15 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   both off; `PACER_BUILD_QOS=background` brings back `-b`. CI (`CI` set) and
   `make install` are unaffected. A bare `swift build`/`swift test` is not
   wrapped: use `make test FILTER=…`, or prefix it with `taskpolicy -c utility`.
+- **A slot lock for heavy steps** (#532). Utility QoS did not stop two agents'
+  fresh-worktree builds and a DuckDB ingest of a 2.7 GB copy from starving his
+  running Pacer for 245 s, so `test`, `verify`, `test-ingest-parity`,
+  `ingest-harness` and `upgrade-matrix` also take one of `PACER_HEAVY_SLOTS`
+  slots (default 2) across every worktree (`bin/heavy-slot.py`, lock files in
+  `~/Library/Caches/Pacer-dev-builds/slots`). A step that finds them taken says
+  who holds them and waits; the kernel frees a slot when its holder dies.
+  `PACER_HEAVY_SLOTS=0`, `PACER_FOREGROUND=1` and CI skip it; `make install`
+  never uses it. `make test-heavy-slots` is its self-test.
 - **No index store** in `make verify`: a CLI build only writes it (about a
   tenth of the compile time, and hundreds of megabytes of small files).
 - **A compilation cache for worktrees built once.** `PACER_BUILD_CACHE=1 make
