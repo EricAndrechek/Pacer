@@ -15,6 +15,8 @@
 #                                 compilation cache in one store every worktree
 #                                 shares
 #   bin/build-env.sh cas-dir      where that store lives
+#   bin/build-env.sh slot         "python3 -I …/heavy-slot.py": the machine-wide
+#                                 cap on concurrent heavy steps (below)
 #
 # Why utility and not background (`taskpolicy -b`, #533's first cut): on Apple
 # silicon a background-QoS thread runs on the efficiency cores only. On the
@@ -31,6 +33,13 @@
 # (CI is set) nothing is printed at all: a runner has no owner to yield to, and
 # CI's builds stay exactly as they were. `make install` uses none of this: it is
 # the owner's own, wanted-now build.
+#
+# Even at utility QoS, several fresh-worktree compiles plus DuckDB imports of
+# multi-GB transcript copies saturate memory and disk: on 2026-12-05 two
+# overlapping steps starved the owner's running Pacer for 245 s. So heavy steps
+# also take one of PACER_HEAVY_SLOTS (default 2) slots, across every worktree
+# (bin/heavy-slot.py). PACER_HEAVY_SLOTS=0 means unlimited; PACER_FOREGROUND=1
+# and CI skip it, and a step nested in a holder (PACER_HEAVY_HELD) does too.
 set -uo pipefail
 
 ci() { [ -n "${CI:-}" ]; }
@@ -116,6 +125,11 @@ case "${1:-}" in
   xcode-jobs) ci || foreground || jobs_cap -jobs ;;
   xcode-cache) ci || xcode_cache "${2:-}" ;;
   cas-dir) cas_dir ;;
-  *) echo "usage: build-env.sh prefix|swift-jobs|xcode-jobs|xcode-cache <worktree>|cas-dir" >&2; exit 2 ;;
+  slot)
+    ci || foreground || [ "${PACER_HEAVY_SLOTS:-2}" = 0 ] || [ -n "${PACER_HEAVY_HELD:-}" ] || {
+      command -v python3 >/dev/null 2>&1 || exit 0
+      echo "python3 -I $(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy-slot.py"
+    } ;;
+  *) echo "usage: build-env.sh slot|prefix|swift-jobs|xcode-jobs|xcode-cache <worktree>|cas-dir" >&2; exit 2 ;;
 esac
 exit 0

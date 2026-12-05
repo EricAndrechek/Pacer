@@ -2,6 +2,7 @@ import CoreFoundation
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// `HangWatch.Core`, driven activity by activity: what counts as one stretch
 /// of being stuck, when it is reported, and when the timer stays unarmed.
@@ -161,7 +162,7 @@ struct HangWatchRunLoopTests {
 struct HangMarkerTests {
 
     private func tempURL() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-hang-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent(HangMarker.fileName)

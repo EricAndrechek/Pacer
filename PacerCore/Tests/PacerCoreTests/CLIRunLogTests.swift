@@ -1,12 +1,13 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("CLI run log")
 struct CLIRunLogTests {
 
     private func tempURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("cli-runs-\(UUID().uuidString).log")
+        TestSandbox.root.appendingPathComponent("cli-runs-\(UUID().uuidString).log")
     }
 
     @Test("start and end lines round-trip through the file")

@@ -43,6 +43,9 @@ public final class ProjectGitRootAutoAliaser {
     public struct Result: Sendable, Equatable {
         public let pathsProbed: Int
         public let aliasesAdded: Int
+        /// New `ProjectPathProbe` rows, which change a project's git badge.
+        /// `pathsProbed` also counts origin backfills, which change no badge.
+        public var probesAdded: Int = 0
     }
 
     /// Walk up from each candidate path, write probe rows, and
@@ -237,7 +240,8 @@ public final class ProjectGitRootAutoAliaser {
         }
         return Result(
             pathsProbed: newProbes.count + backfillResults.count,
-            aliasesAdded: aliasesAdded
+            aliasesAdded: aliasesAdded,
+            probesAdded: newProbes.count
         )
     }
 

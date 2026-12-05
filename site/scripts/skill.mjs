@@ -28,7 +28,9 @@ export function readSkill(dir = SKILL_SOURCE) {
     .filter((n) => !n.startsWith('.') && statSync(join(dir, n)).isFile())
     .sort();
   if (!names.includes('SKILL.md')) throw new Error(`skill: no SKILL.md in ${dir}`);
-  return names.map((name) => ({ name, bytes: readFileSync(join(dir, name)), mode: name.endsWith('.sh') ? 0o755 : 0o644 }));
+  // `pacer` is the script that finds Pacer.app's command line (#132): the
+  // skill runs it as `${CLAUDE_SKILL_DIR}/pacer`, so a copy from here works too.
+  return names.map((name) => ({ name, bytes: readFileSync(join(dir, name)), mode: name.endsWith('.sh') || name === 'pacer' ? 0o755 : 0o644 }));
 }
 
 /**

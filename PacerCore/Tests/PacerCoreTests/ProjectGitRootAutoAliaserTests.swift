@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @ScanActor
 @Suite struct ProjectGitRootAutoAliaserTests {
@@ -192,6 +193,27 @@ import Testing
         #expect(aliases[0].canonicalPath == mainPath)
     }
 
+    // MARK: - new probes
+
+    /// A new probe row changes a project's git badge, and the scan cycle
+    /// reports it as work so the Projects tab, which reads on the cycle's
+    /// summary rather than a `@Query` on probes, re-reads (#573). Origin
+    /// backfills and paths already probed are not new rows.
+    @Test func runCountsTheProbeRowsItAdds() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fresh = dir.appendingPathComponent("no-git-here").path
+        try FileManager.default.createDirectory(atPath: fresh, withIntermediateDirectories: true)
+
+        let context = ModelContext(try makeContainer())
+        let aliaser = ProjectGitRootAutoAliaser(context: context)
+        let first = try await aliaser.run(candidatePaths: [fresh])
+        #expect(first.probesAdded == 1)
+        let again = try await aliaser.run(candidatePaths: [fresh])
+        #expect(again.probesAdded == 0)
+        #expect(try context.fetch(FetchDescriptor<ProjectPathProbe>()).count == 1)
+    }
+
     // MARK: - helpers
 
     private func makeContainer() throws -> ModelContainer {
@@ -276,7 +298,7 @@ import Testing
     }
 
     private func makeTempDir() throws -> URL {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("PacerAutoAliaserTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

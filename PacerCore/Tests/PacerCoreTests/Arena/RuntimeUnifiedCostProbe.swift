@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import SwiftData
 @testable import PacerCore
+import PacerTestSandbox
 
 /// What the unified record costs at full size, measured: one heavy five-hour
 /// window graded by 40 models at 12 cuts over the shared depth, ranked as a
@@ -46,7 +47,7 @@ struct RuntimeUnifiedCostProbe {
 
     @Test func rowBytesAndRetiring() throws {
         guard Self.enabled else { return }
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(UUID().uuidString).sqlite")
+        let url = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("\(UUID().uuidString).sqlite")
         let container = try ModelContainer(for: EngineEvalOutcome.self, configurations: ModelConfiguration(url: url))
         func size() -> Int {
             ["", "-wal", "-shm"].reduce(0) { total, suffix in

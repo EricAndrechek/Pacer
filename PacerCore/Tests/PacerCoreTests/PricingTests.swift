@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("PricingTable + CostCalculator")
 struct PricingTests {
@@ -213,13 +214,13 @@ struct PricingTests {
     // MARK: - Pricing cache file (24h refresh)
 
     @Test func cacheAgeIsNilForMissingFile() {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         #expect(PricingTable.cacheAge(at: tmp) == nil)
     }
 
     @Test func cacheAgeReflectsFileMtime() throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try Data("{}".utf8).write(to: tmp)
@@ -234,7 +235,7 @@ struct PricingTests {
     }
 
     @Test func ensureLoadedPrefersInjectedCacheFile() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
@@ -263,7 +264,7 @@ struct PricingTests {
     }
 
     @Test func ensureLoadedFallsBackToEmbeddedWhenCacheIsCorrupt() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try Data("not json".utf8).write(to: tmp)
@@ -277,7 +278,7 @@ struct PricingTests {
     }
 
     @Test func ensureLoadedFallsBackToEmbeddedWhenCacheIsEmpty() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         // Valid JSON, just nothing usable in it.
@@ -356,7 +357,7 @@ struct PricingTests {
         // dropped at decode: a $0 row costs the same as a missing row,
         // but if kept it would shadow the built-in fallback table via
         // the substring match and silently price real usage at $0.
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let fakeJSON = """
@@ -392,7 +393,7 @@ struct PricingTests {
     @Test func liteLLMEntryWinsOverBuiltinFallback() async throws {
         // The fallback is a stopgap: the moment LiteLLM ships a usable
         // Fable row, that row must win.
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-pricing-cache-test-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let fakeJSON = """

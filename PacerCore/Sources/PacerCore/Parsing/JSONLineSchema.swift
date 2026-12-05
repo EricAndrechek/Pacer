@@ -83,6 +83,11 @@ public struct ParsedUsageEntry: Sendable, Equatable, Hashable {
     /// One of several model calls split out of a multi-iteration response
     /// (`JSONLLineParser.expand`).
     public let isIterationPart: Bool
+    /// The rest of what the line says about the turn, for the raw archive
+    /// only (#543): stop reason, service tier, server tool calls, subagent,
+    /// effort, attribution. Nothing the store keeps or any total reads. See
+    /// `LineObservations`.
+    public let observed: LineObservations
 
     /// Whether this line is the **finished** message rather than a
     /// mid-stream snapshot of it — i.e. whether `message.stop_reason` was
@@ -142,9 +147,11 @@ public struct ParsedUsageEntry: Sendable, Equatable, Hashable {
         speed: String? = nil,
         inferenceGeo: String? = nil,
         isIterationPart: Bool = false,
-        thinkingTokens: Int? = nil
+        thinkingTokens: Int? = nil,
+        observed: LineObservations = .none
     ) {
         self.thinkingTokens = thinkingTokens
+        self.observed = observed
         self.isComplete = isComplete
         self.speed = speed
         self.inferenceGeo = inferenceGeo
@@ -275,6 +282,63 @@ struct RawJSONLine: Decodable {
     let entrypoint: String?
     let isApiErrorMessage: Bool?
     let message: RawMessage?
+    /// The envelope's archive-only fields (#543), see `LineObservations`.
+    let isSidechain: Bool?
+    let agentId: String?
+    let requestedModel: String?
+    let advisorModel: String?
+    let effort: String?
+    let perTurnEffort: String?
+    let promptCacheRequested: String?
+    let sessionKind: String?
+    let gitBranch: String?
+    let attributionAgent: String?
+    let attributionSkill: String?
+    let attributionPlugin: String?
+    let attributionMcpServer: String?
+    let attributionMcpTool: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, timestamp, sessionId, cwd, version, costUSD, requestId, entrypoint,
+             isApiErrorMessage, message, isSidechain, agentId, requestedModel, advisorModel,
+             effort, perTurnEffort,
+             promptCacheRequested, sessionKind, gitBranch, attributionAgent, attributionSkill,
+             attributionPlugin, attributionMcpServer, attributionMcpTool
+    }
+
+    /// The fields Pacer counts by decode as they always have (a bad one fails
+    /// the line). The archive-only ones (#543) are decoded leniently: a shape
+    /// Pacer doesn't expect drops that field, never the billable turn (rule 6).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type)
+        timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp)
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        costUSD = try c.decodeIfPresent(Double.self, forKey: .costUSD)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+        entrypoint = try c.decodeIfPresent(String.self, forKey: .entrypoint)
+        isApiErrorMessage = try c.decodeIfPresent(Bool.self, forKey: .isApiErrorMessage)
+        message = try c.decodeIfPresent(RawMessage.self, forKey: .message)
+        func lenient<T: Decodable>(_ key: CodingKeys) -> T? {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil
+        }
+        isSidechain = lenient(.isSidechain)
+        agentId = lenient(.agentId)
+        requestedModel = lenient(.requestedModel)
+        advisorModel = lenient(.advisorModel)
+        effort = lenient(.effort)
+        perTurnEffort = lenient(.perTurnEffort)
+        promptCacheRequested = lenient(.promptCacheRequested)
+        sessionKind = lenient(.sessionKind)
+        gitBranch = lenient(.gitBranch)
+        attributionAgent = lenient(.attributionAgent)
+        attributionSkill = lenient(.attributionSkill)
+        attributionPlugin = lenient(.attributionPlugin)
+        attributionMcpServer = lenient(.attributionMcpServer)
+        attributionMcpTool = lenient(.attributionMcpTool)
+    }
 
     struct RawMessage: Decodable {
         let id: String?
@@ -286,6 +350,33 @@ struct RawJSONLine: Decodable {
         /// several times as it streams, and only the final line carries the
         /// real `output_tokens`. See `ParsedUsageEntry.isComplete`.
         let stop_reason: String?
+        /// `diagnostics.cache_miss_reason.type`, archive-only (#543).
+        let cacheMissReason: String?
+
+        enum CodingKeys: String, CodingKey { case id, model, usage, stop_reason, diagnostics }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(String.self, forKey: .id)
+            model = try c.decodeIfPresent(String.self, forKey: .model)
+            usage = try c.decodeIfPresent(RawUsage.self, forKey: .usage)
+            stop_reason = try c.decodeIfPresent(String.self, forKey: .stop_reason)
+            cacheMissReason = (try? c.decodeIfPresent(RawDiagnostics.self, forKey: .diagnostics))?
+                .flatMap { $0.cacheMissReason }
+        }
+    }
+
+    /// `message.diagnostics`, of which only the cache-miss reason's `type` is
+    /// read. Lenient throughout.
+    struct RawDiagnostics: Decodable {
+        let cacheMissReason: String?
+        enum CodingKeys: String, CodingKey { case cache_miss_reason }
+        enum ReasonKeys: String, CodingKey { case type }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let reason = try? c.nestedContainer(keyedBy: ReasonKeys.self, forKey: .cache_miss_reason)
+            cacheMissReason = (try? reason?.decodeIfPresent(String.self, forKey: .type)) ?? nil
+        }
     }
 
     struct RawUsage: Decodable {
@@ -302,11 +393,23 @@ struct RawJSONLine: Decodable {
         /// One entry per model call behind this response — e.g. a `message`
         /// attempt on one model and a `fallback_message` on another (#218).
         let iterations: [RawIteration]?
+        /// How many elements `iterations` has as written, readable or not;
+        /// nil when it is missing or not an array. Archive-only (#543).
+        let iterationCount: Int?
+        /// On a single-call response, that call's `type` as written, read on
+        /// its own: a call whose token counts don't decode still says which
+        /// call it was, as the bulk importer reads it
+        /// (`ArchiveImporter.observedSQL`). Nil otherwise. Archive-only (#543).
+        let singleIterationType: String?
+        /// `service_tier` and `server_tool_use`'s counts, archive-only (#543).
+        let service_tier: String?
+        let webSearchRequests: Int?
+        let webFetchRequests: Int?
 
         enum CodingKeys: String, CodingKey {
             case input_tokens, output_tokens, cache_read_input_tokens,
                  cache_creation_input_tokens, cache_creation, speed, inference_geo, iterations,
-                 output_tokens_details
+                 output_tokens_details, service_tier, server_tool_use
         }
 
         /// The token counts decode as before (a bad one fails the line, as it
@@ -323,8 +426,35 @@ struct RawJSONLine: Decodable {
             inference_geo = try? c.decodeIfPresent(String.self, forKey: .inference_geo)
             thinking_tokens = (try? c.decodeIfPresent(RawOutputDetails.self, forKey: .output_tokens_details))?
                 .flatMap { $0.thinking_tokens }
-            iterations = (try? c.decodeIfPresent(LenientList<RawIteration>.self, forKey: .iterations))?
-                .flatMap(\.items)
+            let list = (try? c.decodeIfPresent(LenientList<RawIteration>.self, forKey: .iterations)) ?? nil
+            iterations = list?.items
+            iterationCount = list?.count
+            if list?.count != 1 {
+                singleIterationType = nil
+            } else if let call = list?.items.first {
+                singleIterationType = call.type
+            } else {
+                // The one call didn't decode (rare): its `type` on its own.
+                let typeOnly = (try? c.decodeIfPresent(LenientList<RawIterationType>.self,
+                                                       forKey: .iterations)) ?? nil
+                singleIterationType = typeOnly?.items.first?.type
+            }
+            service_tier = (try? c.decodeIfPresent(String.self, forKey: .service_tier)) ?? nil
+            let tools = (try? c.decodeIfPresent(RawServerToolUse.self, forKey: .server_tool_use)) ?? nil
+            webSearchRequests = tools?.web_search_requests
+            webFetchRequests = tools?.web_fetch_requests
+        }
+    }
+
+    /// `usage.server_tool_use`, each count decoded leniently.
+    struct RawServerToolUse: Decodable {
+        let web_search_requests: Int?
+        let web_fetch_requests: Int?
+        enum CodingKeys: String, CodingKey { case web_search_requests, web_fetch_requests }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            web_search_requests = (try? c.decodeIfPresent(Int.self, forKey: .web_search_requests)) ?? nil
+            web_fetch_requests = (try? c.decodeIfPresent(Int.self, forKey: .web_fetch_requests)) ?? nil
         }
     }
 
@@ -347,9 +477,23 @@ struct RawJSONLine: Decodable {
         let cache_creation: RawCacheCreation?
     }
 
+    /// A call's `type` alone, decoded leniently: for a call `RawIteration`
+    /// can't read (a token count of another shape), whose `type` is still the
+    /// line's own.
+    struct RawIterationType: Decodable {
+        let type: String?
+        enum CodingKeys: String, CodingKey { case type }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            type = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil
+        }
+    }
+
     /// An array whose unreadable elements are skipped rather than failing it.
     struct LenientList<T: Decodable>: Decodable {
         let items: [T]
+        /// Every element, read or skipped.
+        let count: Int
         init(from decoder: Decoder) throws {
             var c = try decoder.unkeyedContainer()
             var out: [T] = []
@@ -358,6 +502,7 @@ struct RawJSONLine: Decodable {
                 else { _ = try? c.decode(Skip.self) }
             }
             items = out
+            count = c.count ?? out.count
         }
         private struct Skip: Decodable {}
     }

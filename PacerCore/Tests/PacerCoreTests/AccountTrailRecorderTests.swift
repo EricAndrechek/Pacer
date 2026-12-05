@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 private func makeContainer() throws -> ModelContainer {
     try ModelContainer(
@@ -10,7 +11,7 @@ private func makeContainer() throws -> ModelContainer {
 }
 
 private func makeHome() throws -> URL {
-    let home = URL(fileURLWithPath: NSTemporaryDirectory())
+    let home = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     return home

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #245: "active" is a set of (account, client) pairs. Fictional ids throughout.
 
@@ -11,7 +12,7 @@ private let desktopUser = "44444444-4444-4444-8444-444444444444"
 private let t0 = Date(timeIntervalSince1970: 1_790_000_000)
 
 private func tempDirectory(_ label: String) throws -> URL {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory())
+    let url = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-\(label)-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url

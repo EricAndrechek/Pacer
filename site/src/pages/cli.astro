@@ -52,15 +52,23 @@ const exits = [
       <h2 id="install">Set it up</h2>
       <ul>
         <li>
-          <strong>The skill:</strong> install it from Pacer's Settings. It updates when Pacer does.
+          <strong>The skill:</strong> install Pacer's Claude Code plugin. It paces long runs in every session, with
+          nothing to add to your <code>CLAUDE.md</code>:
         </li>
+      </ul>
+      <pre>claude plugin install pacer --marketplace EricAndrechek/Pacer</pre>
+      <p>
+        Or press Install in Pacer's Settings → Integrations, or run <code>pacer plugin install</code>: both run that
+        command after you confirm. <code>pacer plugin status</code> says which you have.
+      </p>
+      <ul>
         <li>
           <strong>The command:</strong> a Homebrew install puts <code>pacer</code> on your PATH. With the download, use
-          Settings → Integrations → Command line. While the skill is installed, <code>~/.claude/skills/pacer/pacer</code>
-          always works too.
+          Settings → Integrations → Command line. The skill runs the <code>pacer</code> beside it either way.
         </li>
         <li>
-          <strong>Make it the default</strong> for long runs with one line in your <code>CLAUDE.md</code>:
+          <strong>Or copy the skill</strong> into <code>~/.claude/skills</code> from Pacer's Settings, kept in step with
+          the app, and make it the default for long runs with one line in your <code>CLAUDE.md</code>:
         </li>
       </ul>
       <pre>@~/.claude/skills/pacer/pacing.md</pre>

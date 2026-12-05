@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// While an upgrade's long first cycle runs (#328): usage readings keep
 /// coming, the rebuild says what it is doing, and starting the watcher first
@@ -15,7 +16,7 @@ import Testing
     }
 
     private func root(files: [String: [String]]) throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-upgrade-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("projects/-tmp-upgrade")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

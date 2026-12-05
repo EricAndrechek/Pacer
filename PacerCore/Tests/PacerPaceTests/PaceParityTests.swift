@@ -67,6 +67,12 @@ import Testing
 /// - With other logins on the machine, `report` adds an `other logins:` line
 ///   and `json` an `otherAccounts` field (#293); `withoutOtherLogins` drops
 ///   them from the port's output. `PaceOtherLoginsTests` covers them.
+/// - After the latest verdict, written as the script wrote it, the state file
+///   keeps each gated model's own verdict under `"verdicts"` (#530), so a
+///   `status` naming its model answers from that model's gate;
+///   `withoutAddedKeys` drops the section. The one case here that reads
+///   another model's verdict finds none for its model and gets the script's
+///   refusal. `PaceVerdictPerModelTests` covers the rest.
 @Suite("pace: parity with pace.sh")
 struct PaceParityTests {
 
@@ -220,9 +226,11 @@ struct PaceParityTests {
         text.replacingOccurrences(of: #"(?m)^go \(until \d{2}:\d{2}Z\)$"#, with: "go", options: .regularExpression)
     }
 
-    /// The port's state file minus the keys the script never wrote.
+    /// The port's state file minus the keys the script never wrote, and minus
+    /// the per-model verdicts after the latest one (#530).
     static func withoutAddedKeys(_ state: String) -> String {
-        state.split(separator: "\n", omittingEmptySubsequences: false)
+        let latest = state.range(of: ",\n  \"verdicts\": {").map { String(state[..<$0.lowerBound]) + "\n}\n" } ?? state
+        return latest.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { line in !addedKeys.contains { line.contains("\"\($0)\": ") } }
             .joined(separator: "\n")
     }

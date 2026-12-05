@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// A rebuild's snapshot now comes from SQLite directly (#335), through Core
 /// Data's mangled column names. Rows go in through SwiftData; the raw reader
@@ -12,7 +13,7 @@ import Testing
 struct RawSampleReaderParityTests {
 
     private func makeStore() throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("\(UUID().uuidString).sqlite")
         return (try PacerStore.makeModelContainer(at: url), url)
     }
@@ -141,7 +142,7 @@ struct RawSampleReaderParityTests {
     /// Anything unexpected in the file is nil, never a partial read: the
     /// caller falls back to the walk.
     @Test func aStoreWithoutTheTableIsNil() throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("\(UUID().uuidString).sqlite")
         _ = try ModelContainer(for: ClaudeCodeMeta.self, configurations: ModelConfiguration(url: url))
         #expect(RawSampleReader.rows(storeURL: url) == nil)
@@ -171,7 +172,7 @@ struct RawSampleReaderParityTests {
 
     /// A store this reader can't make sense of says so, and the caller walks.
     @Test func dedupRowsRefuseAFileThatIsNotAStore() throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(UUID().uuidString).sqlite")
+        let url = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("\(UUID().uuidString).sqlite")
         try Data("not a database".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         #expect(!RawSampleReader.forEachDedupRow(storeURL: url) { _ in Issue.record("no rows expected") })

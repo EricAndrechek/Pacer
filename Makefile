@@ -37,10 +37,16 @@ LEGACY_STORE   := $(HOME)/Library/Group Containers/group.com.ericandrechek.pacer
 # half the cores (#532). PACER_FOREGROUND=1 opts out; CI is untouched; install
 # is the owner's own build and never uses these. See bin/build-env.sh.
 BG := $(shell bin/build-env.sh prefix)
+# A machine-wide cap on how many heavy steps run at once (PACER_HEAVY_SLOTS,
+# default 2): test, verify, test-ingest-parity, ingest-harness, upgrade-matrix.
+# Empty under CI, PACER_FOREGROUND=1, PACER_HEAVY_SLOTS=0, or inside a step that
+# already holds a slot. See bin/heavy-slot.py.
+HEAVY := $(shell bin/build-env.sh slot)
+SLOT = $(if $(HEAVY),$(HEAVY) -l "$(notdir $(CURDIR)) $@" --)
 
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
-.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed app install uninstall reinstall \
+.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed test-heavy-slots app install uninstall reinstall \
         logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
         verify-archive test-ingest-parity ingest-harness upgrade-matrix lint-hangs \
         assign-accounts reassign-account \
@@ -75,10 +81,10 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 	@# A fresh worktree clones another's resolved packages instead of
 	@# downloading 3.7 GB again (bin/dev-seed-packages.sh).
 	@bin/dev-seed-packages.sh
-	@xcodegen generate
+	@bin/dev-generate.sh
 	@# pipefail: the grep below always succeeds, so without it a failed build
 	@# exited 0 and `make verify` passed code that does not compile.
-	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+	@set -o pipefail; $(SLOT) $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
 		-derivedDataPath "$(REPO_ROOT)/Build" \
@@ -86,6 +92,7 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 		$$(bin/build-env.sh xcode-cache "$(REPO_ROOT)") \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+	@bin/dev-generate.sh --sync
 
 verify-changed:  ## `make verify`, unless nothing the app build reads changed since origin/main (BASE=…): docs, tests, research, site and CI-only changes skip it.
 	@if [ "$$(bin/dev-changed.py build)" = YES ]; then $(MAKE) --no-print-directory verify; \
@@ -97,13 +104,13 @@ build: verify  ## Alias for `verify`.
 verify-archive:  ## Prove the DuckDB archive can give back every field it was given (14 days, read-only). Quits Pacer for the lock, then restarts it.
 	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
 	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep roundtrip || true
+	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E 'roundtrip|^\[Pacer\]' || true
 	@open -g -a Pacer
 
 assign-accounts:  ## Assign historical usage to an account. SPEC='<accountId>|<fromISO|->|<throughISO|->[;…]' or SPEC=list. Quits Pacer for the store, then restarts it.
 	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
 	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  )" || true
+	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  |\[Pacer\])" || true
 	@open -g -a Pacer
 
 reassign-account:  ## Move history between accounts. FROM=<ISO> TO=<ISO|now> WRONG=<accountId> RIGHT=<accountId>. The running app applies it on its next scan; no restart.
@@ -131,14 +138,20 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
 	@# FILTER is read unexpanded (make's value function): a pattern may hold
 	@# characters make would expand. test-changed passes PACER_TEST_FILTER.
-	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; \
+	@# Leak guard (bin/test-leak-guard.sh): every test process writes into a
+	@# private temp root removed at exit (PacerTestSandbox), so the run must add
+	@# nothing to $$TMPDIR or ~/Library/Preferences; if it does, the target fails
+	@# and names the files.
+	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; \
 		filter='$(value FILTER)'; filter="$${filter:-$${PACER_TEST_FILTER:-}}"; \
-		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
+		bin/test-leak-guard.sh before "$$snap"; \
+		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(SLOT) $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
 			$${filter:+--filter "$$filter"} >"$$log" 2>&1; \
 		status=$$?; tail -3 "$$log"; \
 		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
 			grep -E "✘ Test .*(recorded an issue|failed after)|error: -\[|Test Case .* failed" "$$log" | head -40; fi; \
-		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; exit $$status
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		cd "$(CURDIR)" && bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
 test-changed:  ## Run only the PacerCore suites the change since origin/main (BASE=…) reaches, plus a smoke set; everything when unsure. The inner loop's test: the full `make test` stays the gate. See bin/dev-changed.py.
 	@sel="$$(bin/dev-changed.py tests)" || exit $$?; \
@@ -151,22 +164,29 @@ test-changed:  ## Run only the PacerCore suites the change since origin/main (BA
 test-dev-changed:  ## Self-test of bin/dev-changed.py (what `make test-changed` selects): new, untracked, renamed suites in a linked worktree. Seconds, no build.
 	@python3 -I bin/dev-changed-test.py
 
+test-heavy-slots:  ## Self-test of the heavy-step slot lock (bin/heavy-slot.py): cap, killed holder, nesting, bypass. Seconds, no build.
+	@python3 -I bin/heavy-slot-test.py
+
 lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main). A grep; seconds. See bin/lint-hang-patterns.sh.
 	@bin/lint-hang-patterns.sh --self-test
 	@bin/lint-hang-patterns.sh
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
-	@$(BG) bin/dev-ingest-parity.sh --fixtures
+	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
+		$(SLOT) $(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
+		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
+		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
-ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
+ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \
+		PACER_INGEST_RESTORE="$(RESTORE)" \
 		PACER_INGEST_CONFIG="$(or $(CONFIG),release)" \
-		$(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
+		$(SLOT) $(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
 
 upgrade-matrix: vendor  ## Skipped releases: open each of the last LAST=5 releases' stores (or TAGS="v0.8.0 …") with this tree in one step; rows, totals, verify-data, archive and a quiet second launch must hold. CLAUDE=<frozen claude dir> required; STORE=<a real store copy> optional; stores cached in CACHE= (outside the repo). No app launch. See bin/upgrade-matrix.sh.
 	@PACER_MATRIX_CLAUDE_DIR="$(CLAUDE)" PACER_MATRIX_TAGS="$(TAGS)" PACER_MATRIX_LAST="$(LAST)" \
 		PACER_MATRIX_CACHE="$(CACHE)" PACER_MATRIX_OUT="$(OUT)" PACER_MATRIX_STORE="$(STORE)" \
-		$(BG) bin/upgrade-matrix.sh
+		$(SLOT) $(BG) bin/upgrade-matrix.sh
 
 verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — only run it with the machine owner's explicit go-ahead, for that run. See AGENTS.md "Never take over the machine".
 	@bin/verify-menubar-tooltip.sh
@@ -178,7 +198,8 @@ screenshots: verify  ## README screenshots: real window, synthetic data. CI → 
 	@bin/dev-screenshots.sh $(if $(APPROVED),--owner-approved,)
 
 app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
-	@xcodegen generate
+	@bin/dev-seed-packages.sh
+	@bin/dev-generate.sh
 	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
@@ -186,6 +207,12 @@ app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/De
 		-allowProvisioningUpdates \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+	@bin/dev-generate.sh --sync
+
+resolve-packages:  ## After editing a package pin in project.yml: regenerate, resolve, and write the result back to the tracked Package.resolved.
+	@bin/dev-generate.sh
+	@xcodebuild -resolvePackageDependencies -project Pacer.xcodeproj -scheme Pacer -clonedSourcePackagesDirPath "$(REPO_ROOT)/Build/SourcePackages" >/dev/null
+	@bin/dev-generate.sh --sync
 
 # ------------------------------------------------------------------
 # Install / uninstall
