@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// #343: the app writes the default login down for `pacer status`, which
 /// compares it with the login a verdict was gated under. Fictional org ids.
@@ -18,7 +19,7 @@ struct DefaultLoginMarkerTests {
     }
 
     static func scratch() throws -> URL {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-login-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent(DefaultLoginMarker.fileName)

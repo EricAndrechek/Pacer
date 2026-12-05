@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Regression tests for the per-file cursor behavior introduced when
 /// the daemon was eating 100% CPU because every FSEvent re-parsed
@@ -32,7 +33,7 @@ private func appendJSONL(lines: [String], to url: URL, terminating: Bool = true)
 }
 
 private func makeRoot() throws -> (root: URL, projects: URL) {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-cursor-\(UUID().uuidString)")
     let projects = root.appendingPathComponent("projects/-test")
     try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)

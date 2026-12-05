@@ -146,6 +146,17 @@ The hourly archive check (`ArchiveSync`) counts `data.archive_integrity.ok` / `.
 
 Until the per-field keys only `rows` and `output` were sent, so a mismatch only in input or cache tokens showed as `rows.equal` plus `output.equal`, as one Mac did on every check from 0.8.2 on. There is no rollup-against-samples key for tokens: it would sum every sample before today, where `rollup_rows` is an index count.
 
+## Archive restore (#526)
+Each launch checks the raw archive for turns the store lacks and puts them back (`ArchiveRestore`). Counted only when it does something or can't:
+- `data.archive_restore.run`: a launch whose check found days short and restored them.
+- `data.archive_restore.restored`: turns inserted from the archive, summed. Near zero on a Mac whose store was never lost; a whole history on one whose was.
+- `data.archive_restore.refused.<newer_schema|unknown_columns|in_use|unreadable>`: the archive was not read (a newer build's, open for writing in this process, or unreadable), or failed part-way (`unreadable`). The transcripts then feed the store alone.
+
+## Transcript reads
+Non-usage counters, so Sentry metrics, drained by the daily check-in.
+- `data.malformed_line`: a complete transcript line that does not decode. Since 2026-12-04 the scanner decodes only the lines that could be a turn (those holding `"assistant"`, a `\u006`/`\u007` escape or a NUL byte, `TurnLineFilter`), so it counts broken lines of that kind; a broken request log or tool result is no longer decoded, so no longer counted. A token field whose shape changed is on a turn line and still counts.
+- `data.cursor_reset`: a transcript shorter than its cursor, read again from the start.
+
 ## Rollup integrity (#405)
 The daily integrity check reads every sample in the background and compares the rollups with them (#388). It now compares each closed day's daily, hourly and project row, and each session whose turns all fall on closed days, with its samples' totals as well as its presence, and rebuilds a row whose tokens, sample count or cost (to within float summation) disagree, or a closed row with no samples left.
 - `data.stale_rollups_rebuilt`: rows found stale and marked for a rebuild, summed over the four tables; counted once per check. A cost-mode change rebuilds every rollup at the next launch instead, deliberately, and is not counted here. Near zero on a healthy Mac: a quit between a cycle's batch save of turns and the save of their rollups (only cycles that insert 1,000 turns or more) is one way to raise it.
@@ -264,7 +275,7 @@ frame or forecast):
 | `chart_image_shared` | the system share picker (Share…) finished: a service was chosen and shared or failed, or the picker was dismissed | `service`: `messages`, `mail`, `airdrop`, `notes`, `reminders`, `photos`, `copy_link`, `x`, `slack`, `discord`, `linkedin`, `other` (matched on the service's English title; any unlisted or localized title is `other`, the title never leaves the Mac); `outcome`: `shared`, `failed`, `cancelled`; `chart`: as above. Nothing about the image or the recipient. The card's footer is the fixed text `pacer.andrechek.com`; no other data about the image is recorded |
 | `report_problem_opened` | Send Feedback window opened (named for its old title, "Report a Problem", so the series carries on) | `from`: `help_menu`, `status_menu`, `settings`, `sidebar` |
 | `feedback_sent` | Send Feedback window: accepted by the site's endpoint, or handed to Open GitHub Issue | `kind`: `idea`, `problem`, `other`; `via`: `site`, `github`. Never the text, the email or the files |
-| `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports, hours send the key alone; tokens, hosts and paths are not watched |
+| `setting_changed` | `AnalyticsSettings` watch list | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); thresholds, ports and hours send the key alone; tokens, hosts and paths are not watched. Also `open_at_login` (`true`/`false`, sent by the Startup toggle itself: it is a login item, not a defaults key) and `desktop_extra_data_dirs` (`true`/`false`: whether any extra Desktop data folder is set, sent by the Desktop card's add and remove actions; its key holds the folder paths, so the watch never reads it) |
 | `menubar_opened` | `menuWillOpen` | — |
 | `menubar_item_clicked` | status menu items | `item`: `open_pacer`, `settings`, `report_problem` (Send Feedback…), `install_update` (Update to … — Restart), `quit` |
 | `menubar_context_action` | defined, not fired: the status item has no right-click menu today | `item` |
@@ -567,6 +578,19 @@ its line saying those carry no usage data was removed.
 Tallies: `memory.pressure.enter.{warning,critical}`, `memory.pressure.{warning,critical}_minutes`, `engine.refit.deferred_pressure`, `engine.refit.skipped_running`.
 Behaviour under pressure: at `.warning` the refit floor doubles and each refit asks the arena for the pick only; at `.critical` the floor is six times, live requests stop, record backfill waits and engines shed scoreboards. The grader follows the same levels (`ArenaMemoryHold`): `.warning` one worker at the everyday share, `.critical` no back-scoring.
 
+## Grader passes skipped and run (2026-12)
+The forecast grader's 15-minute pass reads an account only when something can have become gradable since its last read (`ArenaRecordScorer.quietCheck`). Two tallies, drained by the daily check-in as Sentry metrics (non-usage keys), one count per account per pass:
+- `arena.grader.skipped`: nothing read of the account's history: no limit rows written since its last read and no followed cycle's reset passed, or only the rows written since were read and showed no new cycle.
+- `arena.grader.ran.<reason>`: the account was read to grade. `reason` is one of six fixed words: `first` (the process's first pass), `inputs` (the grade inputs or the runnable models changed), `ceiling` (a day since its last full pass, the backstop), `rewrite` (older limit rows were folded back or adopted), `due` (a cycle another had followed reached its reset), `new_cycle` (the rows written since show a reset not seen before, or a change in the windows the latest poll reports, such as one that dropped out and came back).
+No ids, counts of rows or times. Read beside `forecast.error_pp` and its `model` attribute (the pick) per release to see that skipping changed nothing it should not.
+
+## Arena history generations (2026-12)
+Every six hours each account's arena history is read again in full (`ArenaHistoryCache`). It keeps its generation, and with it every learned model trained and calibration backtest made on it, only when the read matches it exactly and no other input moved; a day after a generation began it starts a new one whatever the read says. A move of the device's UTC offset starts a new one at the next use of the history, extensions included, not at the six-hourly read. All of this is history reuse, which ships switched off (`ArenaHistoryReuse`, on locally with `defaults write com.ericandrechek.pacer arena.historyReuse -bool YES`, `docs/perf-tuning.md`): off, every six-hourly read is a new generation counted as `disabled`, so the fleet's tallies show it is off. Tallies, drained by the daily check-in as Sentry metrics, one per six-hourly read and, with reuse on, one per offset move:
+- `arena.history.reused`: the generation carried on.
+- `arena.history.retrained.<reason>`: a new generation, so the models train again. `reason` is one of ten fixed words (`ArenaRebuildReason`): `late_data` (a reading or turn before the last build's end added, changed or removed), `catalog` (the same turns priced differently, or the price catalog, price ledger or cost mode changed), `windows` (a meter appeared or went away), `timezone` (the device's UTC offset moved: travel or a daylight-saving change), `version` (app build or a model's version), `params` (a model's settings or `EngineParams`), `plan` (the account's plan tier), `models` (the models whose weights are on this Mac), `ceiling` (a day old), `disabled` (history reuse is off for this read or was off for the generation it replaces: every read starts a new one, as before reuse).
+
+What to compare before and after a release that changes this: `forecast.error_pp` (median miss of the pick, per window kind and plan), `forecast.gap_to_best_pp`, the pick itself (the `model` attribute of those: the winner per window), `forecast.ranked_models` and `forecast.cycles`, `forecast.band_coverage` per level (it should not move when trained models and backtests are reused), all sent once a day and tagged with the release; and `engine.refit_ms` for refit counts.
+
 ## Decisions already made (Eric, 2026-10-21)
 
 - Sentry only for now. Evaluate adding PostHog after seeing what Sentry lacks.
@@ -752,9 +776,15 @@ CLI crashes are not reported.
 
 1. **Daily check-in**: one always-sampled transaction `app.heartbeat` per local day (at launch if
    not sent today, then at day rollover). Attributes: feature snapshot (menu bar style, number of
-   accounts, API server on, skill installed, notifications on, cost mode, store size bucket) and
+   accounts, API server on, skill delivery, notifications on, cost mode, store size bucket) and
    yesterday's summary (scan cycles, p50/p95/max cycle ms, stalls ≥ 250 ms, max stall ms, click
    delay p95). Gives distinct active installs by version, macOS and location in one query.
+   `settings.skill_delivery` is how Claude Code gets the `pacer` skill (#132): `none`, `copied`
+   (Pacer's copy in `~/.claude/skills`, its install manifest present), `plugin` (the Claude Code
+   plugin installed for the user and on, from `~/.claude/plugins/installed_plugins.json` and
+   `enabledPlugins`) or `both` (the skill loads twice until the copy is removed). It replaced the
+   boolean `settings.skill_installed` (true was `copied` or `both`). One word, read from two small
+   files; no path or name leaves.
    Fallback if traces can't carry location: release-health sessions for installs per version,
    plus one info-level event per Mac per week for location (~430 errors/month at 100 installs).
 2. **Lag**: `MainThreadStallWatchdog` stalls ≥ 250 ms → metric `main_thread.stall_ms`
@@ -971,7 +1001,7 @@ if they rarely do, download them only when cheaper models leave room to improve.
 
 **More signals for maintaining the app** (added to the catalog):
 
-10. **Data health** (the bug classes that have bitten before): malformed lines skipped, models
+10. **Data health** (the bug classes that have bitten before): malformed lines skipped (see "Transcript reads"), models
     with no price (the silent-$0 class), streamed-message supersedes, cursor resets, archive
     integrity results, rollup gaps rebuilt, dedup repairs. Counts per day, alert on spikes.
 11. **Format drift from Anthropic**: Claude Code versions seen in transcripts, unknown usage
@@ -982,6 +1012,39 @@ if they rarely do, download them only when cheaper models leave room to improve.
 13. **Environment**: macOS, Mac model and architecture, RAM, free disk, store size and row
     counts, archive size, transcript file count, both config dirs present, `CLAUDE_CONFIG_DIR`
     set, time-zone offset (day-boundary bugs).
+    **Settings audit (2026-12-04).** Every `PacerPreferenceKeys` entry and Settings control was compared with
+    `AnalyticsSettings.watched`. Added: `open_at_login` (event from the Startup toggle), `desktop_extra_data_dirs`
+    (event from the Desktop card's actions: whether any folder is set, never the paths; the key itself is not
+    watched), and the sort field and direction of the project and day detail sheets (controls
+    `project_detail_*` and `day_detail_*`: identifier-shaped sort names, bool `descending`). `daily_checkin`
+    also gains `settings.alert_source`, `settings.time_range` (fixed sets, else `default`),
+    `settings.notify_daily_cost_on`, `_reset_on`, `_global_reset_on`, `_burn_rate_on`, `_daily_summary_on`
+    and `settings.crash_relaunch_on` (bools; the last is the app's own `crashRelaunch.disabled` default,
+    no UI). Left out on purpose: `apiToken`, `oauthTokenOverride` (secrets), `apiBindHost` (a host; even
+    "loopback or not" is derived from it), `alertMutes` (window keys), `desktopRememberedInstalls` (paths),
+    `installFirstSeen`, price and appcast check times and migration flags (bookkeeping, not choices), and
+    the legacy single-threshold and `menuBarStyle` keys (migration only).
+
+    **Storage bands (owner request, 2026-12-04):** `daily_checkin` carries eight `storage.*` fields,
+    each a fixed band word, never an exact number (`StorageTelemetry`; computed off the main actor from
+    the one stat-only walk `StorageInspector` makes for Settings → Storage; no file is opened):
+    - `storage.oldest_transcript_age_band`: age of the oldest transcript (its modification date, against
+      the app clock), taken from the same walk: `none` (no transcripts), `lt30d`, `30_90d`, `90_365d`,
+      `1_2y`, `gt2y`. There is no retention setting: Pacer never reads Claude Code's settings files (they
+      often hold API keys), and the oldest transcript's age is what matters for how far history reaches.
+    - `storage.transcript_count_band` (`*.jsonl` files): `lt100`, `100_1k`, `1k_5k`, `5k_20k`, `gt20k`.
+    - `storage.transcript_size_band` (their total): `lt1gb`, `1_5gb`, `5_20gb`, `20_50gb`, `gt50gb`.
+    - `storage.transcript_avg_size_band` (total over count; absent with no files): `lt100kb`,
+      `100kb_1mb`, `1_5mb`, `5_20mb`, `gt20mb`.
+    - `storage.transcript_max_size_band` (largest file; absent with no files): `lt1mb`, `1_10mb`,
+      `10_50mb`, `50_200mb`, `gt200mb`.
+    - `storage.database_size_band` (`pacer.sqlite` + WAL/SHM) and `storage.archive_size_band`
+      (`raw-archive.duckdb` + WAL; absent without one): `lt10mb`, `10_100mb`, `100mb_1gb`, `1_5gb`, `gt5gb`.
+    - `storage.logs_size_band` (Pacer's logs): `lt1mb`, `1_10mb`, `10_100mb`, `100mb_1gb`, `gt1gb`.
+
+    Sizes are allocated bytes. No paths, project or file names. They sit beside the older power-of-two
+    `env.store_mb_bucket`, `env.archive_mb_bucket` and `env.transcript_files_bucket`. Counts and sizes in
+    bands are none of the README's "prompts, projects, files, accounts or costs", so Privacy is unchanged.
 14. **Lifecycle**: launched at login or by hand, uptime, restarts per day, unclean exits, Sparkle
     check/install failures, time from a release to each Mac running it. `lifecycle.update_result` is one of `no_update`, `found`, `available` (found and left on the server until the install moment, after 0.9.5, #470: see "Install the newest release once"), `download_failed`, `will_install`, `ready_to_install` (downloaded, waiting for a quiet moment), `idle_install` (relaunched to install at one), `error_<domain>_<code>`. `lifecycle.update_result_hours` is how long that result has stood, in whole hours (a `found` or `ready_to_install` days old is an update stuck waiting; with `lifecycle.sparkle_last_check_hours` it separates "checked and found nothing new" from "has not looked"). `lifecycle.update_error` is why it failed, with `download_failed` and with an `error_<domain>_<code>` result whose error has an underlying one: `error_<domain tail>_<code>`, then `:` and the same for the underlying error (e.g. `error_nsurlerrordomain_-1009:error_kcfstreamerrordomain_-2`; `error_sparkle_2001:error_nsurlerrordomain_-1009` is an appcast fetch that found the Mac offline, which Sparkle reports with the same 2001 as a failed download). Through 0.9.2 the separator was `/`, which made the pair one 40+ character token that `TelemetryScrubber` redacts as a likely credential, so a pair arrived as `<redacted>`. Domain tail and code only, never a description; cleared by any later result without an error (#406). `lifecycle.update_delta` (`true`/`false`, only with an install result: `ready_to_install`, `will_install`, `idle_install`) is whether the installed update was a Sparkle delta; Sparkle falls back to the full DMG without reporting a failure, and the item it hands `willInstallUpdate` is the one actually installed, so a fallback reads `false`. Cleared by any later result without one.
 15. **Energy**: process CPU seconds per hour and while idle (the 0 % idle invariant, fleet-wide).

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #241 and #192: a login change reaches every part of Pacer within about a
 // second, and an account exists the moment its login is seen rather than when
@@ -244,7 +245,7 @@ struct LoginPassTests {
         stamp: @escaping @Sendable () -> String? = { nil },
         recheckDelay: TimeInterval = 2
     ) async throws -> Rig {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-login-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let keychain = KeychainBox(token)
@@ -443,7 +444,7 @@ struct FlipFastRejectTests {
     }
 
     private func rig(stamp: StampBox) async throws -> Rig {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-flip-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let keychain = KeychainBox("tok-a")

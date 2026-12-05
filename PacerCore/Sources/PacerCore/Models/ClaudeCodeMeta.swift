@@ -63,6 +63,11 @@ public enum ClaudeCodeMetaKey {
     /// day it last ran: `1|2026-12-01` (`StoreDuplicates.RepairStamp`).
     /// See `SamplePersister.repairDuplicateSamples`.
     public static let duplicateRepairVersion = "duplicate_repair_version"
+    /// Dates the launch's archive check flagged as short and a restore pass
+    /// then found whole by dedup key, each with the archive's turn count
+    /// then: `2026-05-01=412,2026-05-02=388` (#526). A date stays listed only
+    /// while the check still flags it; see `ArchiveRestore`.
+    public static let archiveRestoreChecked = "archive_restore_checked"
     /// JSON array of model names that had usage but no pricing at the last
     /// scan. When one of them gains a price, its history is rebuilt.
     /// See `ScanCoordinator.reconcilePriceLedger`.

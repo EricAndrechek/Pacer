@@ -129,7 +129,8 @@ struct RuntimePerfProbe {
 
         t0 = clock.now
         let ext = ArenaHistoryBuilder.extend(built, container: container, account: Self.account,
-                                             now: now.addingTimeInterval(60), mode: .calculate, pricing: pricing)
+                                             now: now.addingTimeInterval(60), mode: .calculate, pricing: pricing,
+                                             reuse: ArenaHistoryReuse.isEnabled())
         print("[perf] extend: \(String(format: "%.3f", Self.seconds(clock.now - t0))) s (\(ext.store.meters.values.map(\.count).reduce(0, +)) readings)")
 
         // Per-forecast time on one cut, five-hour and weekly.

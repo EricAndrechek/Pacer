@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // A scan cycle marks the rollup buckets it has to rebuild, then rebuilds them.
 // Anything that loses those marks in between leaves a rollup wrong for good:
@@ -10,7 +11,7 @@ import Testing
 // suspended, and a cycle that failed part-way.
 
 private func makeFixtureRoot(withLines lines: [String]) throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-marks-\(UUID().uuidString)")
     let projectsDir = root.appendingPathComponent("projects/-Users-test-alpha")
     try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

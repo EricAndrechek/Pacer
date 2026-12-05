@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The snapshot's session table reads turns with raw SQLite (#211), through
 /// Core Data's mangled column names. So, as for `RawLimitReader`, the test is
@@ -13,7 +14,7 @@ struct RawSessionTurnReaderParityTests {
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func makeStore() throws -> (ModelContainer, URL) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("\(UUID().uuidString).sqlite")
         let container = try ModelContainer(
             for: TokenSample.self, AccountSessionInfo.self, AccountActivation.self,

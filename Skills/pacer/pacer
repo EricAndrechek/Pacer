@@ -1,0 +1,25 @@
+#!/bin/sh
+#
+# pacer: runs the `pacer` command line that ships inside Pacer.app.
+#
+# When Pacer's Settings copies this skill into ~/.claude/skills, it links the
+# real binary here in place of this file. The Claude Code plugin cannot carry
+# that link (Claude Code skips a symlink that leads outside the marketplace),
+# so the plugin runs this instead, and it finds the app:
+#
+#   1. $PACER_CLI, when it is set: the path of the binary;
+#   2. the link Pacer keeps pointed at itself, wherever the app is;
+#   3. Pacer.app in /Applications or ~/Applications.
+#
+# Without Pacer it exits 2, which the skill reads as "no Pacer: no signal,
+# proceed ungated".
+for cli in \
+  "${PACER_CLI:-}" \
+  "$HOME/Library/Application Support/Pacer/bin/pacer" \
+  "/Applications/Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer" \
+  "$HOME/Applications/Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer"
+do
+  if [ -n "$cli" ] && [ -x "$cli" ]; then exec "$cli" "$@"; fi
+done
+echo "pacer: Pacer.app is not installed on this Mac (https://pacer.andrechek.com). No signal: proceed ungated." >&2
+exit 2

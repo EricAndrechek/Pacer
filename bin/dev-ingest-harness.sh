@@ -26,10 +26,22 @@
 #                            afresh into the out dir for every run, with a `dedup-index.bin`
 #                            beside it, so the copy you made stays as it was.
 #   PACER_INGEST_ARCHIVE     a copy of `raw-archive.duckdb` (with its .wal), cloned likewise:
-#                            the archive phase then runs too.
+#                            the archive phase then runs too. A path with no file there
+#                            starts a new archive.
+#   PACER_INGEST_OBSERVATIONS=0  no observation ledger (#543): the archive's line fields are
+#                            written NULL, as before it; the control for what they cost.
+#   PACER_INGEST_METADATA=0  no transcript metadata (#275): no user record read, nothing
+#                            staged; the control for what the metadata tables cost.
+#   PACER_INGEST_LINE=1      a full scan through the line parser, not the DuckDB importer.
+#   PACER_INGEST_RESTORE=1   the launch's archive restore (#526) reads that copy first, as the
+#                            app does; with no STORE it restores into a new store, left in the
+#                            out dir (`run/pacer.sqlite`) to compare against the live one.
 #   PACER_INGEST_CATALOG, PACER_INGEST_DESKTOP_DIRS, PACER_INGEST_FORCE_RESCAN,
 #   PACER_INGEST_FORCE_REBUILD, PACER_INGEST_OPEN_ONLY, PACER_INGEST_STEADY_CYCLES, PACER_INGEST_PRIORITY, PACER_INGEST_SAVE_BATCH,
 #   PACER_INGEST_CURSOR_ROOT, PACER_INGEST_KEEP_CURSORS: see IngestHarness.swift.
+#   PACER_INGEST_THEN_CLAUDE_DIRS  later freezes of the same tree, comma-separated, oldest first:
+#                            one more cycle on each after the first, with the rollup caches
+#                            warm (a live burst of turns, #177). See IngestHarness.swift.
 #   PACER_INGEST_SOURCE      source tree to build (default: this repo), to measure a "before".
 #   PACER_INGEST_CONFIG      release (default: what users run, for the timings) or debug (builds
 #                            several times faster; bytes and totals are the same).
@@ -70,8 +82,11 @@ fi
 if [ -n "${PACER_INGEST_ARCHIVE:-}" ]; then
   SRC_ARCHIVE="$(abs "$PACER_INGEST_ARCHIVE")"
   refuse_live "$SRC_ARCHIVE" archive
-  cp -c "$SRC_ARCHIVE" "$RUN/raw-archive.duckdb"
-  [ -f "$SRC_ARCHIVE.wal" ] && cp -c "$SRC_ARCHIVE.wal" "$RUN/raw-archive.duckdb.wal"
+  # A path with no file there starts a new archive (what a first install writes).
+  if [ -f "$SRC_ARCHIVE" ]; then
+    cp -c "$SRC_ARCHIVE" "$RUN/raw-archive.duckdb"
+    [ -f "$SRC_ARCHIVE.wal" ] && cp -c "$SRC_ARCHIVE.wal" "$RUN/raw-archive.duckdb.wal"
+  fi
   export PACER_INGEST_ARCHIVE="$RUN/raw-archive.duckdb"
 fi
 if [ -n "${PACER_INGEST_CLAUDE_DIR:-}" ]; then
@@ -115,7 +130,7 @@ else
   printf 'module CDuckDB {\n    header "duckdb.h"\n    export *\n}\n' > "$PKG/Sources/CDuckDB/include/module.modulemap"
   : > "$PKG/Sources/CDuckDB/shim.c"
   # The app reaches DuckDB through a bridging header; a package needs a module.
-  for f in ArchiveImporter RawArchive ArchiveSync; do
+  for f in ArchiveImporter RawArchive ArchiveSync ArchiveRestoreReader; do
     { echo "import CDuckDB"; cat "$SRC/App/Archive/$f.swift"; } > "$PKG/Tests/IngestHarness/$f.swift"
   done
   cp "$SRC/PacerCore/Tests/PacerCoreTests/IngestHarness.swift" "$PKG/Tests/IngestHarness/"
@@ -132,6 +147,7 @@ let package = Package(
         ]),
         .testTarget(name: "IngestHarness", dependencies: [
             "CDuckDB", .product(name: "PacerCore", package: "PacerCore"),
+            .product(name: "PacerTestSandbox", package: "PacerCore"),
         ]),
     ]
 )

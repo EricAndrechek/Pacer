@@ -1,4 +1,5 @@
 #if canImport(CDuckDB)
+import PacerTestSandbox
 import CDuckDB
 import Foundation
 import Testing
@@ -15,7 +16,7 @@ import Testing
 struct RawArchiveMigrationTests {
 
     static func tempURL() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-archive-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("raw-archive.duckdb")

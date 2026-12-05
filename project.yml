@@ -78,8 +78,18 @@ packages:
     # Crash reports and usage telemetry (docs/telemetry-plan.md). App target
     # only: the widget and the CLI never run the SDK; their crashes reach
     # Sentry through the app (CrashReportForwarder).
+    #
+    # Pinned to what the last release shipped (0.9.13 built 9.36.1; the release
+    # log says "Checking out sentry-cocoa @ 9.36.1"). With `from:` every build
+    # took the newest 9.x that day: releases were not reproducible, and each
+    # worktree resolved its own version, so bin/dev-seed-packages.sh could not
+    # clone one worktree's 3.7 GB Build/SourcePackages into another when the
+    # versions differed. Package.resolved (tracked at the repo root, copied
+    # into the generated project by bin/dev-generate.sh) holds the matching
+    # revisions. A Sentry bump is a reviewed change: edit here, then
+    # `make resolve-packages` and commit both.
     url: https://github.com/getsentry/sentry-cocoa
-    from: 9.30.2
+    exactVersion: 9.36.1
 
 targets:
   Pacer:
@@ -104,7 +114,9 @@ targets:
       # into ~/.claude/skills and re-synced whenever Pacer updates itself
       # (`ClaudeSkillInstaller`). A folder reference, so the directory is
       # copied verbatim into Resources/Skills/ rather than flattened — the
-      # installer resolves `Skills/pacer/SKILL.md` by that path.
+      # installer resolves `Skills/pacer/SKILL.md` by that path. `Skills/` is
+      # also the Claude Code plugin's root (#132); its manifest and hook come
+      # along and the app does not use them.
       - path: Skills
         type: folder
         buildPhase: resources

@@ -144,7 +144,9 @@ struct ProjectsView: View {
                 onManageCollections: { collectionsSheet = .init(mode: .manage) },
                 onEditCollection: { id in collectionsSheet = .init(mode: .edit(id)) }
             )
-            .id("\(range.rawValue)")
+            // No `.id(range)`: the page holds no `@Query` whose predicate a
+            // new range has to rebuild (#573). The range is in its read's
+            // key, and the rows on screen stay until the new range's land.
         }
         // Native macOS search field lives in the window toolbar — frees
         // the card header from the custom magnifying-glass + xmark
@@ -228,32 +230,21 @@ enum ProjectMetric: String, CaseIterable, Identifiable {
     }
 }
 
-private struct ProjectsContent: View {
-    @Query private var globalAggregates: [ProjectDailyAggregate]
-    /// The same rollup sliced to one account; `scope` picks which is read.
-    @Query private var scopedAggregates: [AccountProjectDailyAggregate]
-    @State private var scope = UsageScope.shared
 
-    /// Every account, or one. Both queries are live, so switching is a
-    /// re-read rather than a recompute.
-    private var aggregates: [any ProjectDailyReadable] {
-        scope.isAll ? globalAggregates : scopedAggregates
-    }
-    /// Singleton-row probe that fires exactly once per completed scan
-    /// cycle. Drives the cache refresh below — far cheaper than
-    /// recomputing `allRows` on every SwiftData notification.
-    @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
-    private var scanMeta: [ClaudeCodeMeta]
-    /// Per-path probe rows (small table, ~one per known project)
-    /// drive the git/no-git badge on each row. The auto-aliaser
-    /// maintains this table during the scan cycle.
-    @Query private var probes: [ProjectPathProbe]
-    /// Collections are small; queried here so the filter bar, per-row
-    /// membership chips, and scope resolution all read from one source.
-    @Query(sort: [SortDescriptor(\ProjectCollection.sortOrder, order: .reverse)])
-    private var collections: [ProjectCollection]
-    /// Per-project metadata (stable color seed). Small, sparse table.
-    @Query private var projectMetas: [ProjectMeta]
+/// The Projects page's cards, drawn from one off-main read of the project-day
+/// rollup (#573).
+///
+/// It held six `@Query`s (both project-day tables, the scan-meta probe, the
+/// git probes, the collections, the project colours) and rebuilt every row on
+/// the main thread when the scan-meta one moved. SwiftData re-runs a `@Query`
+/// after every save of the store, and `ViewRefreshGate` cannot hold that, so a
+/// window left on this tab overnight rebuilt the page after every scan with
+/// every display asleep. Now the page keys one read on the gated signals
+/// (`ProjectsReadKey`), reads off the main actor in its own context
+/// (`ProjectsRead.load`), and shows the newest read for the scope and range
+/// on screen (`DashboardReadLedger`), keeping the previous rows up while a
+/// read is in flight.
+private struct ProjectsContent: View {
     @Environment(\.modelContext) private var modelContext
 
     /// Pending one-tap merge from the "Merge into → X" submenu.
@@ -269,63 +260,39 @@ private struct ProjectsContent: View {
     @State private var bulkMergeDraft: BulkMergeDraft?
     @State private var aliasError: String?
 
-    /// Cached group/sort pipeline output. Populated via `.onAppear` /
-    /// `.onChange` on scan tick / sort. nil → body falls back to a
-    /// synchronous compute so the first render after a `.id(range)`
-    /// re-init never flashes an empty list while waiting for
-    /// `.onAppear` to fire. Hover-driven body re-fires (chart selection,
-    /// table row hover) skip the recompute because the cache is
-    /// populated by then.
-    @State private var cachedAllRows: [ProjectRow]?
-    /// Filtered + searched derivative. Separate cache so keystrokes in
-    /// the search field only re-run the filter, not the whole
-    /// bucket+sort pass. Debounced from search text to avoid recomputing
-    /// on every individual character.
-    @State private var cachedFilteredRows: [ProjectRow]?
-    /// `cachedFilteredRows` as the shared table's rows, built with it so a
-    /// body pass does not rebuild them or their colours.
-    @State private var cachedTableRows: [PacerUsageRow<ProjectRow>]?
-    /// The Top projects card: its ring and list follow the table's rows (the
-    /// search and the collection) and the card's own sort, so both refresh it
-    /// (`refreshFilteredRows`, and the sort's own trigger). Hundreds of
-    /// projects are too many to rank per body pass.
-    @State private var cachedTop: PacerShareListData<ProjectRow>?
-    /// The sort the card was last built for, kept as state so a refresh
-    /// from the search debounce, whose closure holds an older copy of this
-    /// view, still ranks by the sort on screen.
-    @State private var builtTopSort: PacerUsageSort
+    /// What the page draws: the read that landed last and the rows built from
+    /// it. Nil only on a page that has drawn nothing yet (the placeholder):
+    /// while a read for a new scope or range is in flight, the previous rows
+    /// stay up and take the new ones in place when it lands.
+    @State private var shown: Shown?
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<ProjectsReadKey>()
+    /// Bumped on every read that lands: the existence check's tick. A folder
+    /// can vanish or appear without any row changing, so the paths alone
+    /// would leave a stale answer.
+    @State private var landedReads = 0
     /// Whether each project's folder is still on disk, from the last
-    /// off-main check (`existenceTask`). A project not in here yet is treated
+    /// off-main check (`existence`). A project not in here yet is treated
     /// as present, so the first frame never flashes "missing".
-    @State private var existsByPath: [String: Bool] = [:]
-    /// The project paths the rows were built from (sorted): half of the
-    /// existence task's key, so a new project gets checked.
-    @State private var existencePaths: [String] = []
-    /// Bumped on every scan tick: the other half of the key. A folder can
-    /// vanish or appear without any row changing, so the paths alone would
-    /// leave a stale answer.
-    @State private var existenceTick = 0
-    @State private var debouncedSearch: String = ""
+    @State private var existsByPath: [String: Bool]
+    /// The project paths the rows were built from (sorted): the other half of
+    /// the existence check's key, so a new project gets checked.
+    @State private var existencePaths: [String]
+    @State private var debouncedSearch: String
     @State private var searchDebounceTask: Task<Void, Never>?
-    /// Candidate canonical paths for the "Merge into…" submenu. Used
-    /// to be filtered per row inside the context menu (O(rows²) per
-    /// table render — the dominant scroll-lag cost on a list of any
-    /// size). Derived once alongside `cachedAllRows` and consulted by
-    /// each row's menu builder via path-equality skip, dropping the
-    /// per-render filter to O(rows).
-    @State private var cachedMergeCandidates: [ProjectRow]?
-    /// path -> collection ids, for the per-row membership chips. Built once
-    /// per scan tick (not per row) to keep the table scroll cheap.
-    @State private var cachedMembership: [String: [String]] = [:]
-    /// Resolved + rolled-up collections for the filter bar, ranked by cost.
-    @State private var cachedCollectionRollups: [CollectionRollupResult] = []
+    /// The Top projects card's sort, kept as state so a read landing in a
+    /// task that holds an older copy of this view still ranks by the sort on
+    /// screen.
+    @State private var builtTopSort: PacerUsageSort
 
+    /// The scope and range one read covers.
+    let view: ProjectsReadKey.View
     let rangeSince: Date?
     let searchText: String
-    /// The table's sort. The table sorts the cached rows itself.
+    /// The table's sort. The table sorts the rows itself.
     let sort: PacerUsageSort
     let onSort: (PacerUsageSort) -> Void
-    /// The Top projects card's sort: an input to `cachedTop`.
+    /// The Top projects card's sort.
     let topSort: PacerUsageSort
     let onTopSort: (PacerUsageSort) -> Void
     /// Active collection scope — `""` = All projects.
@@ -357,21 +324,17 @@ private struct ProjectsContent: View {
         onManageCollections: @escaping () -> Void,
         onEditCollection: @escaping (_ id: String) -> Void
     ) {
-        let since: Date?
-        let cutoffString: String?
-        if let cutoffDate = range.since {
-            since = cutoffDate
-            cutoffString = TokenSample.formatDate(cutoffDate)
-        } else {
-            since = nil
-            cutoffString = nil
-        }
+        let since = range.since
         self.rangeSince = since
+        // A day key, not the instant: the same all day, so a redraw of the
+        // page (a keystroke, a click) leaves the read's key where it was.
+        let view = ProjectsReadKey.View(account: scopeAccountId, since: since.map(TokenSample.formatDate))
+        self.view = view
         self.searchText = searchText
         // Starts from the search the page holds. It outlives this view
         // (`ProjectsPageState`), and `.onChange(of: searchText)` fires only on
-        // a change, so a rebuild (tab switch, range change, midnight) left the
-        // field showing "pacer" over an unfiltered list.
+        // a change, so a rebuild (tab switch, midnight) left the field showing
+        // "pacer" over an unfiltered list.
         _debouncedSearch = State(initialValue: searchText)
         self.sort = sort
         self.onSort = onSort
@@ -385,27 +348,14 @@ private struct ProjectsContent: View {
         self.onNewCollection = onNewCollection
         self.onManageCollections = onManageCollections
         self.onEditCollection = onEditCollection
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        let noDate = UsageScope.noDateSentinel
-        if let cutoffString {
-            _globalAggregates = Query(
-                filter: #Predicate<ProjectDailyAggregate> { $0.date >= cutoffString }
-            )
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountProjectDailyAggregate> {
-                    $0.date >= cutoffString && $0.accountId == acct
-                }
-            )
-        } else {
-            // Scoped to one account, the global table is unread: match nothing
-            // rather than keep the whole table live on every save.
-            _globalAggregates = scopeAccountId == nil
-                ? Query()
-                : Query(filter: #Predicate<ProjectDailyAggregate> { $0.date == noDate })
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountProjectDailyAggregate> { $0.accountId == acct }
-            )
-        }
+        // A page built again (a tab switch back, midnight) opens on the last
+        // read it drew for this scope and range while a fresh one runs, rather
+        // than on the placeholder. Copies only: this runs on every redraw of
+        // the parent, and only the first one's value is kept.
+        let kept = ProjectsKeptRead.last.flatMap { $0.data.view == view ? $0 : nil }
+        _shown = State(initialValue: kept)
+        _existencePaths = State(initialValue: kept?.paths ?? [])
+        _existsByPath = State(initialValue: ProjectsKeptRead.exists)
     }
 
     /// One project. It is also the table row's `extra`, so the row menu and
@@ -426,21 +376,155 @@ private struct ProjectsContent: View {
         let sessionCount: Int
         let lastActive: Date
         let modelCount: Int
-        /// Folded into the row at `refreshAllRows` time so badge
-        /// rendering doesn't do per-row filesystem syscalls during
-        /// a scroll pass.
+        /// Folded into the row as it is built so badge rendering doesn't do
+        /// per-row filesystem syscalls during a scroll pass.
         let status: ProjectStatusBadge.State
         /// Stable-color inputs from `ProjectMeta` (frozen seed / optional
-        /// override), folded in at cache-build time.
+        /// override), folded in at build time.
         let colorSeed: String?
         let colorHex: String?
         var id: String { path }
+
+        init(_ project: ProjectsReadData.Project, existsOnDisk: Bool) {
+            path = project.path
+            displayName = project.displayName
+            cost = project.totals.cost
+            tokens = project.totals.tokens
+            costParts = project.totals.costParts
+            sessionCount = project.totals.sessionCount
+            lastActive = project.totals.lastActive
+            modelCount = project.modelCount
+            status = projectStatusBadgeState(hasGitRoot: project.hasGitRoot, existsOnDisk: existsOnDisk)
+            colorSeed = project.colorSeed
+            colorHex = project.colorHex
+        }
 
         func sortKey(forColumn id: String) -> PacerUsageSortKey? {
             switch id {
             case Self.sessionsColumn:   return .number(Double(sessionCount))
             case Self.lastActiveColumn: return .date(lastActive)
             default:                    return nil
+            }
+        }
+    }
+
+    /// One read and the rows drawn from it, built in one turn so a body pass
+    /// never sees the one without the other. Hover-driven body passes (chart
+    /// selection, table row hover) read these; nothing is derived per pass.
+    struct Shown {
+        let data: ProjectsReadData
+        /// The inputs the rows below were built with.
+        let filter: String
+        let search: String
+        let exists: [String: Bool]
+        private(set) var topSort: PacerUsageSort
+        /// Every project, with its badge.
+        let allRows: [ProjectRow]
+        /// `allRows` without "(unknown)": the "Merge into…" submenu's
+        /// candidates. Each row's menu used to filter `allRows` itself — O(rows)
+        /// per row, O(rows²) per table render, the dominant scroll-lag cost.
+        let mergeCandidates: [ProjectRow]
+        /// The paths of `allRows`, sorted: the existence check's key.
+        let paths: [String]
+        /// `allRows` narrowed to the collection and the search.
+        let rows: [ProjectRow]
+        /// `rows` as the shared table's rows, built here so a body pass does
+        /// not rebuild them or their colours.
+        let tableRows: [PacerUsageRow<ProjectRow>]
+        /// The Top projects card: its ring and list follow the table's rows
+        /// (the search and the collection) and the card's own sort.
+        private(set) var top: PacerShareListData<ProjectRow>
+        let collectionsByID: [String: ProjectsReadData.CollectionSummary]
+
+        /// Everything, from a read.
+        init(data: ProjectsReadData, filter: String, search: String,
+             exists: [String: Bool], topSort: PacerUsageSort) {
+            let all = data.projects.map { ProjectRow($0, existsOnDisk: exists[$0.path] ?? true) }
+            self.init(data: data, filter: filter, search: search, exists: exists, topSort: topSort,
+                      allRows: all,
+                      mergeCandidates: all.filter { $0.path != ProjectDailyAggregate.unknownProjectPath },
+                      paths: all.map(\.path).sorted(),
+                      collectionsByID: Dictionary(data.collections.map { ($0.id, $0) },
+                                                  uniquingKeysWith: { a, _ in a }))
+        }
+
+        private init(data: ProjectsReadData, filter: String, search: String, exists: [String: Bool],
+                     topSort: PacerUsageSort, allRows: [ProjectRow], mergeCandidates: [ProjectRow],
+                     paths: [String], collectionsByID: [String: ProjectsReadData.CollectionSummary]) {
+            self.data = data
+            self.filter = filter
+            self.search = search
+            self.exists = exists
+            self.topSort = topSort
+            self.allRows = allRows
+            self.mergeCandidates = mergeCandidates
+            self.paths = paths
+            self.collectionsByID = collectionsByID
+            let rows = Self.narrow(allRows, data: data, filter: filter, search: search)
+            self.rows = rows
+            let tableRows = Self.tableRows(rows)
+            self.tableRows = tableRows
+            self.top = Self.top(tableRows, sort: topSort)
+        }
+
+        /// The same read and badges for another collection, search or top
+        /// sort: the rows are narrowed again, not rebuilt.
+        func narrowed(filter: String, search: String, topSort: PacerUsageSort) -> Shown {
+            Shown(data: data, filter: filter, search: search, exists: exists, topSort: topSort,
+                  allRows: allRows, mergeCandidates: mergeCandidates, paths: paths,
+                  collectionsByID: collectionsByID)
+        }
+
+        /// The same rows, the Top projects card ranked by another sort.
+        func reranked(_ topSort: PacerUsageSort) -> Shown {
+            var copy = self
+            copy.topSort = topSort
+            copy.top = Self.top(tableRows, sort: topSort)
+            return copy
+        }
+
+        /// Whether this was built with these inputs.
+        func isBuilt(filter: String, search: String, exists: [String: Bool], topSort: PacerUsageSort) -> Bool {
+            self.filter == filter && self.search == search && self.topSort == topSort && self.exists == exists
+        }
+
+        /// The collection's projects (none for a collection that no longer
+        /// exists), then the search needle over the path and the name.
+        private static func narrow(_ rows: [ProjectRow], data: ProjectsReadData,
+                                   filter: String, search: String) -> [ProjectRow] {
+            var out = rows
+            if !filter.isEmpty {
+                let members = data.rollups.first { $0.id == filter }?.memberPaths ?? []
+                out = out.filter { members.contains($0.path) }
+            }
+            let trimmed = search.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return out }
+            let lower = trimmed.lowercased()
+            return out.filter {
+                $0.path.lowercased().contains(lower) ||
+                $0.displayName.lowercased().contains(lower)
+            }
+        }
+
+        /// The five largest projects by the card's sort, and the rest as one
+        /// Other line and wedge: the share is of everything the table lists.
+        static func top(_ rows: [PacerUsageRow<ProjectRow>], sort: PacerUsageSort) -> PacerShareListData<ProjectRow> {
+            PacerShareListData(rows: rows, sort: sort, maxSlices: 5)
+        }
+
+        /// The table's plain-value rows: the project's name over its path, in
+        /// its identity colour (the one its donut wedge is drawn in).
+        private static func tableRows(_ rows: [ProjectRow]) -> [PacerUsageRow<ProjectRow>] {
+            rows.map { row in
+                PacerUsageRow(
+                    id: row.path,
+                    label: row.displayName,
+                    subtitle: row.path,
+                    color: pacerProjectColor(path: row.path, seed: row.colorSeed, hex: row.colorHex),
+                    tokens: row.tokens,
+                    costParts: row.costParts,
+                    cost: row.cost,
+                    extra: row)
             }
         }
     }
@@ -454,208 +538,35 @@ private struct ProjectsContent: View {
         let canonical: String
     }
 
-    /// Public accessor used by `body` and the "Merge into…" submenu.
-    /// Falls back to a synchronous compute when the cache hasn't been
-    /// populated yet — that's the first render after a `.id(range)`
-    /// re-init, before `.onAppear` fires `refreshAllRows`.
-    ///
-    /// The fallback is memoised for that first render. Every visible row's
-    /// context menu reads `mergeCandidates` while the list is built, and
-    /// without the memo each one recomputed every row from the aggregates —
-    /// O(rows²) on exactly the render a tab switch waits for. Sampled at
-    /// ~90 ms of a 627 ms main-thread stall switching to this tab.
-    private var allRows: [ProjectRow] {
-        if let cached = cachedAllRows { return cached }
-        if let memo = firstRenderMemo.rows { return memo }
-        let rows = computeAllRowsSync()
-        firstRenderMemo.rows = rows
-        return rows
+    /// `data`'s rows for the page as it stands now. Reads state and the shared
+    /// page state only, never this copy's `let`s: a read lands in a task that
+    /// holds the copy of this view it started with, and a collection picked
+    /// while it ran must not come back as the old one's rows (the existence
+    /// check's lesson, below).
+    private func current(_ data: ProjectsReadData) -> Shown {
+        Shown(data: data, filter: ProjectsPageState.shared.collectionFilter, search: debouncedSearch,
+              exists: existsByPath, topSort: builtTopSort)
     }
 
-    private var mergeCandidates: [ProjectRow] {
-        if let cached = cachedMergeCandidates { return cached }
-        if let memo = firstRenderMemo.candidates { return memo }
-        let candidates = allRows.filter { $0.path != ProjectDailyAggregate.unknownProjectPath }
-        firstRenderMemo.candidates = candidates
-        return candidates
+    private func show(_ next: Shown) {
+        shown = next
+        ProjectsKeptRead.last = next
+        if next.paths != existencePaths { existencePaths = next.paths }
     }
 
-    /// A reference, so `body` can fill it: `@State` cannot be written during
-    /// a render, and this only has to live until `refreshAllRows` fills the
-    /// real caches on appear (which clears it).
-    private final class FirstRenderMemo {
-        var rows: [ProjectRow]?
-        var candidates: [ProjectRow]?
-    }
-    @State private var firstRenderMemo = FirstRenderMemo()
-
-    /// Rebuild the `cachedAllRows` snapshot. Called on appear, on
-    /// scan-meta tick, and whenever sort/range changes invalidate the
-    /// existing snapshot. O(aggregates) — typically thousands of rows
-    /// on a power user's DB; runs at most once per scan cycle now
-    /// instead of once per body render.
-    private func refreshAllRows() {
-        let rows = computeAllRowsSync()
-        cachedAllRows = rows
-        let paths = rows.map(\.path).sorted()
-        if paths != existencePaths { existencePaths = paths }
-        firstRenderMemo = FirstRenderMemo()
-        // Pre-build the merge-candidate list once. Each row's context
-        // menu used to do `allRows.filter { $0.path != row.path && ... }`
-        // — O(rows) per row, O(rows²) per table render. With the
-        // candidates cached, the menu just skips the one current row
-        // at iteration time and is O(rows) total per render.
-        cachedMergeCandidates = rows.filter {
-            $0.path != ProjectDailyAggregate.unknownProjectPath
+    /// A read came back: show it if it is the newest for the view on screen
+    /// (`DashboardReadLedger`). Nil when it failed.
+    private func land(_ ticket: DashboardReadLedger<ProjectsReadKey>.Ticket, _ loaded: ProjectsReadData?) {
+        guard let loaded else {
+            // Keep this scope's and range's rows; never show another's under
+            // its name. A kept read the ledger has not seen is this view's too.
+            if reads.failed(ticket), shown?.data.view != ticket.key.view { shown = nil }
+            return
         }
-        // Collection derivations, built once per scan tick (not per row):
-        // the per-path membership map for row chips, and the ranked
-        // rollups for the filter bar.
-        let allPaths = rows.map(\.path)
-        cachedMembership = CollectionResolver.membership(
-            of: allPaths, collections: collections, knownPaths: allPaths
-        )
-        cachedCollectionRollups = CollectionUsageRollup
-            .resolveAll(collections: collections, aggregates: aggregates)
-            // Stable tiebreaker on the collection id so two equal-cost
-            // collections don't swap order (and reshuffle the filter chips)
-            // between scan ticks — Swift's sort isn't guaranteed stable.
-            .sorted {
-                $0.totals.cost != $1.totals.cost
-                    ? $0.totals.cost > $1.totals.cost
-                    : $0.id < $1.id
-            }
-        refreshFilteredRows()
-    }
-
-    /// Resolve the active collection scope to its member paths, or nil for
-    /// "All". Cheap set-ops; used to filter the displayed rows.
-    private func scopeMemberPaths() -> Set<String>? {
-        guard !collectionFilter.isEmpty else { return nil }
-        return cachedCollectionRollups.first { $0.id == collectionFilter }?.memberPaths
-            ?? {
-                let byID = Dictionary(collections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                // `allRows`, not `cachedAllRows`: on the first frame the cache
-                // is still empty, and against no known projects a rule (a
-                // folder, a pattern) matches nothing. A collection scoped
-                // through rules opened showing only its hand-picked members
-                // (one donut wedge as the whole ring), then snapped to the
-                // rest a frame later.
-                let known = allRows.map(\.path)
-                return CollectionResolver.resolve(collectionFilter, collections: byID, knownPaths: known)
-            }()
-    }
-
-    private func applyScope(_ rows: [ProjectRow]) -> [ProjectRow] {
-        guard let members = scopeMemberPaths() else { return rows }
-        return rows.filter { members.contains($0.path) }
-    }
-
-    /// Pure computation over `aggregates` + `probes`. Used both by
-    /// `refreshAllRows()` (writes to `@State`) and by the `allRows` fallback
-    /// when the cache hasn't landed yet — that's the first render after a
-    /// `.id(range)` re-init, before `.onAppear` fires. The table's sort is
-    /// not an input: the table sorts these rows itself.
-    private func computeAllRowsSync() -> [ProjectRow] {
-        struct Acc {
-            var totals = ProjectUsageTotals.zero
-            var modelCount: Int = 0
-        }
-        var byProject: [String: Acc] = [:]
-        for r in aggregates {
-            var a = byProject[r.projectPath] ?? Acc()
-            a.totals.add(r)
-            a.modelCount += r.modelCount
-            byProject[r.projectPath] = a
-        }
-        // Index probes once for the badge derivation below. Small
-        // table (~one row per known project) so the dict build is
-        // ~microseconds.
-        let probeByPath = Dictionary(uniqueKeysWithValues: probes.map { ($0.path, $0) })
-        // Collision-aware names so two "website" projects are
-        // distinguishable in the leaderboard. Computed once over the whole
-        // path set, folded into the cached row.
-        let names = pacerDisambiguatedNames(Array(byProject.keys))
-        let metaByPath = Dictionary(projectMetas.map { ($0.projectPath, $0) }, uniquingKeysWith: { a, _ in a })
-        let unsorted = byProject.map { (key, a) in
-            // Existence comes from `existsByPath`, filled off the main
-            // thread: a stale network or removable mount can block `stat`
-            // for seconds, and this runs on main every scan tick.
-            let exists = existsByPath[key] ?? true
-            let status = projectStatusBadgeState(
-                for: key, probesByPath: probeByPath, existsOnDisk: exists
-            )
-            return ProjectRow(
-                path: key,
-                displayName: names[key] ?? pacerShortPath(key),
-                cost: a.totals.cost,
-                tokens: a.totals.tokens,
-                costParts: a.totals.costParts,
-                sessionCount: a.totals.sessionCount,
-                lastActive: a.totals.lastActive,
-                modelCount: a.modelCount,
-                status: status,
-                colorSeed: metaByPath[key]?.colorSeed,
-                colorHex: metaByPath[key]?.colorHex
-            )
-        }
-        // Cost, largest first, path breaking ties: a stable base order for
-        // the merge submenu. The table re-sorts by the user's column.
-        return unsorted.sorted { lhs, rhs in
-            lhs.cost != rhs.cost ? lhs.cost > rhs.cost : lhs.path < rhs.path
-        }
-    }
-
-    /// Filter the cached snapshot by the (debounced) search needle.
-    /// Cheap — O(cachedAllRows), no per-row recompute — but worth
-    /// caching too so view body never does string lowercasing.
-    private func refreshFilteredRows() {
-        let source = applyScope(cachedAllRows ?? computeAllRowsSync())
-        let filtered = filter(rows: source, by: debouncedSearch)
-        cachedFilteredRows = filtered
-        let tableRows = Self.tableRows(filtered)
-        cachedTableRows = tableRows
-        cachedTop = Self.top(tableRows, sort: builtTopSort)
-    }
-
-    /// The five largest projects by the card's sort, and the rest as one
-    /// Other line and wedge: the share is of everything the table lists.
-    private static func top(_ rows: [PacerUsageRow<ProjectRow>], sort: PacerUsageSort) -> PacerShareListData<ProjectRow> {
-        PacerShareListData(rows: rows, sort: sort, maxSlices: 5)
-    }
-
-    /// The table's plain-value rows: the project's name over its path, in
-    /// its identity colour (the one its donut wedge is drawn in).
-    private static func tableRows(_ rows: [ProjectRow]) -> [PacerUsageRow<ProjectRow>] {
-        rows.map { row in
-            PacerUsageRow(
-                id: row.path,
-                label: row.displayName,
-                subtitle: row.path,
-                color: pacerProjectColor(path: row.path, seed: row.colorSeed, hex: row.colorHex),
-                tokens: row.tokens,
-                costParts: row.costParts,
-                cost: row.cost,
-                extra: row)
-        }
-    }
-
-    private func filter(rows: [ProjectRow], by needle: String) -> [ProjectRow] {
-        let trimmed = needle.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return rows }
-        let lower = trimmed.lowercased()
-        return rows.filter {
-            $0.path.lowercased().contains(lower) ||
-            $0.displayName.lowercased().contains(lower)
-        }
-    }
-
-    /// What the body actually renders. Falls back to a synchronous
-    /// filter when the cache hasn't landed yet so the first render
-    /// after a `.id(range)` re-init never shows an empty list.
-    private var rows: [ProjectRow] {
-        if let cached = cachedFilteredRows { return cached }
-        return filter(rows: applyScope(allRows), by: debouncedSearch)
+        guard reads.land(ticket) else { return }
+        landedReads &+= 1
+        if loaded == shown?.data { return }
+        show(current(loaded))
     }
 
     var body: some View {
@@ -664,27 +575,38 @@ private struct ProjectsContent: View {
         // read it: the collections sheet opened only after an unrelated
         // redraw, seconds later (#140; AGENTS.md, "SwiftUI state and data flow").
         let _ = (bulkMergeDraft?.id, aliasError)
+        // Every input of the read: the scope and range, the day, and the gated
+        // writes, merges and collection edits. Read here, so a change to any
+        // of them re-runs this body and the read below; none moves while
+        // every display sleeps.
+        let key = ProjectsReadKey(view: view)
+        let shown = self.shown
+        let rows = shown?.rows ?? []
         // No more `.dismissibleModal` here — it lives on the outer
         // ProjectsView so the overlay sits ABOVE the PageScaffold's
         // ScrollView rather than inside its content. This view just
         // sets the binding when the user picks a project; the parent
         // owns the modal layer.
         VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
-            collectionFilterBar
-            if !collectionFilter.isEmpty { scopeHeader }
-            if let comp = scopeComposition() { compositionCard(comp) }
-            if rows.isEmpty && !searchText.isEmpty {
-                noSearchMatchesState
-            } else if rows.isEmpty {
-                emptyState
+            collectionFilterBar(shown)
+            if !collectionFilter.isEmpty { scopeHeader(shown) }
+            if let comp = shown?.data.compositions[collectionFilter] { compositionCard(comp) }
+            if let shown {
+                if rows.isEmpty && !searchText.isEmpty {
+                    noSearchMatchesState
+                } else if rows.isEmpty {
+                    emptyState
+                } else {
+                    topProjectsCard(shown)
+                    projectListCard(shown)
+                }
             } else {
-                topProjectsCard
-                projectListCard
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .sheet(item: $bulkMergeDraft) { draft in
             BulkMergeSheet(
-                knownPaths: allRows.map(\.path).filter { $0 != ProjectDailyAggregate.unknownProjectPath },
+                knownPaths: (self.shown?.mergeCandidates ?? []).map(\.path),
                 initialCanonical: draft.canonical,
                 initialSources: draft.sources
             )
@@ -716,34 +638,53 @@ private struct ProjectsContent: View {
         } message: {
             Text(aliasError ?? "")
         }
-        // Cache refresh triggers. We rebuild `cachedAllRows` only when
-        // something that *could* change its contents fires: a scan
-        // committed new data, the user picked a different range / sort
-        // / direction, or the view just appeared. Hover state changes
-        // and chart re-renders no longer trigger the O(aggregates)
-        // bucket+sort pipeline.
-        .modifier(RefreshTriggers(owner: self))
-        // Read here, in the body, so a new answer from the existence check
-        // redraws this view, and the refresh runs with the inputs on screen
-        // now (the collection, the search), not the ones the check began with.
-        .onChange(of: existsByPath) { _, _ in refreshAllRows() }
-        .onChange(of: searchText) { _, newValue in
-            searchDebounceTask?.cancel()
-            searchDebounceTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                guard !Task.isCancelled else { return }
-                debouncedSearch = newValue
-                refreshFilteredRows()
-            }
+        // The read. A read is dropped only when a newer one landed or the
+        // scope or range moved on, never because a newer write arrived: a
+        // burst of scans faster than a read would otherwise keep the page
+        // where it was (`DashboardReadLedger`).
+        .task(id: key) {
+            guard let ticket = reads.begin(key) else { return }
+            let container = modelContext.container
+            let view = key.view
+            // Its own context, off the main actor: the fold, the collection
+            // resolution and the names all ran on the main thread before.
+            let loaded = await RenderReadiness.task("projects", priority: .userInitiated) {
+                ProjectsRead.load(container: container, view: view, displayNames: pacerDisambiguatedNames)
+            }.value
+            // No `Task.isCancelled` check: a write landing mid-read cancels
+            // this task, and the read it started is still this view's data.
+            // Whether it is drawn is the ledger's call, not the cancellation's.
+            land(ticket, loaded)
         }
+        // Folder existence, off the main thread. Keyed on every input that
+        // changes the answer: the paths shown and each read that lands.
+        //
+        // The task only stores the answer. It holds the view value it
+        // started with, so refreshing the rows from here read that value's
+        // inputs: a collection picked during the check came back as the
+        // old one's rows until the next scan. The rows follow
+        // `existsByPath` from the body instead (`.onChange` below).
+        .task(id: ExistenceKey(paths: existencePaths, tick: landedReads)) {
+            let paths = existencePaths
+            guard !paths.isEmpty else { return }
+            let found = await RenderReadiness.task("projects.existence", priority: .utility) {
+                Self.existence(of: paths)
+            }.value
+            guard !Task.isCancelled, found != existsByPath else { return }
+            existsByPath = found
+        }
+        // Read here, in the body, so a new answer from the existence check
+        // redraws this view, and the rows are built with the inputs on screen
+        // now (the collection, the search), not the ones the check began with.
+        .onChange(of: existsByPath) { _, exists in
+            ProjectsKeptRead.exists = exists
+            if let shown = self.shown { show(current(shown.data)) }
+        }
+        .modifier(RefreshTriggers(owner: self))
     }
 
-    /// The cache-refresh triggers, lifted out of the body's modifier chain.
-    ///
-    /// Ten `.onChange` modifiers plus the `@Query` macros is past what the type
-    /// inferencer will do in reasonable time — adding the scope trigger tipped
-    /// it into a hard "unable to type-check" error. Splitting gives it two
-    /// small problems instead of one large one.
+    /// The triggers that narrow what is already read, lifted out of the
+    /// body's modifier chain to keep the type checker fast.
     struct RefreshTriggers: ViewModifier {
         let owner: ProjectsContent
         func body(content: Content) -> some View { owner.refreshTriggerModifiers(content) }
@@ -762,72 +703,46 @@ private struct ProjectsContent: View {
         return out
     }
 
-    /// Changes whenever a collection changes in any way the rows, chips or
-    /// scope header read.
-    private var collectionsFingerprint: Int {
-        var h = Hasher()
-        for c in collections {
-            h.combine(c.id)
-            h.combine(c.name)
-            h.combine(c.colorSeed)
-            h.combine(c.colorHex)
-            h.combine(c.sortOrder)
-            h.combine(c.includePathsJSON)
-            h.combine(c.excludePathsJSON)
-            h.combine(c.rulesJSON)
-            h.combine(c.childCollectionIDsJSON)
-        }
-        return h.finalize()
-    }
-
     @ViewBuilder
     fileprivate func refreshTriggerModifiers(_ base: some View) -> some View {
         base
-            .onAppear { refreshAllRows() }
-            .onChange(of: scanMeta.first?.value) { _, _ in
-                refreshAllRows()
-                existenceTick &+= 1
+            // A page that opened on a kept read built for another collection,
+            // search, top sort or set of folders draws it as it stands now.
+            .onAppear {
+                guard let shown,
+                      !shown.isBuilt(filter: collectionFilter, search: debouncedSearch,
+                                     exists: existsByPath, topSort: builtTopSort) else { return }
+                show(current(shown.data))
             }
-            // Folder existence, off the main thread. Keyed on every input
-            // that changes the answer: the paths shown and the scan tick.
-            //
-            // The task only stores the answer. It holds the view value it
-            // started with, so refreshing the rows from here read that value's
-            // inputs: a collection picked during the check came back as the
-            // old one's rows until the next scan. The rows follow
-            // `existsByPath` from the body instead (`.onChange` there).
-            .task(id: ExistenceKey(paths: existencePaths, tick: existenceTick)) {
-                let paths = existencePaths
-                guard !paths.isEmpty else { return }
-                let found = await RenderReadiness.task("projects", priority: .utility) {
-                    Self.existence(of: paths)
-                }.value
-                guard !Task.isCancelled, found != existsByPath else { return }
-                existsByPath = found
+            // No scope or range trigger: both are in the read's key, and the
+            // read that lands for them rebuilds the rows. The rows on screen
+            // stay until it does.
+            .onChange(of: collectionFilter) { _, filter in
+                guard let shown else { return }
+                show(shown.narrowed(filter: filter, search: debouncedSearch, topSort: builtTopSort))
             }
-            // The scope is a refresh trigger like any other. Without it the
-            // cache holds the previous account's numbers until the *next scan
-            // cycle* happens to fire — on an idle machine seven to ten seconds,
-            // which looks like a very slow render rather than a stale one.
-            .onChange(of: scope.accountId) { _, _ in refreshAllRows() }
-            // No `rangeSince` trigger: `.id(range)` rebuilds this view when the
-            // range changes, and the cutoff is recomputed from `Date()` on
-            // every init, so as a trigger it re-ran the whole refresh on any
-            // redraw of the page — each search keystroke, each project click.
-            .onChange(of: collectionFilter) { _, _ in refreshFilteredRows() }
+            .onChange(of: debouncedSearch) { _, search in
+                guard let shown else { return }
+                show(shown.narrowed(filter: collectionFilter, search: search, topSort: builtTopSort))
+            }
             // Top projects ranks by its own sort: a title click re-ranks the
-            // list and the ring without a rows refresh.
+            // list and the ring without narrowing the rows again.
             .onChange(of: topSort) { _, sort in
                 builtTopSort = sort
-                cachedTop = Self.top(cachedTableRows ?? Self.tableRows(rows), sort: sort)
+                guard let shown else { return }
+                show(shown.reranked(sort))
             }
-            // Every field the rollups read, not the count: editing a
-            // collection renames, recolours and re-members it in place.
-            .onChange(of: collectionsFingerprint) { _, _ in refreshAllRows() }
-            .onChange(of: projectMetas.count) { _, _ in refreshAllRows() }
-            // Probe count drives the badge state — picks up the very first
-            // probe write, plus churn from a forced re-walk.
-            .onChange(of: probes.count) { _, _ in refreshAllRows() }
+            .onChange(of: searchText) { _, newValue in
+                searchDebounceTask?.cancel()
+                searchDebounceTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard !Task.isCancelled else { return }
+                    // Only the value: the rows follow it from the body
+                    // (`.onChange(of: debouncedSearch)`), with the inputs on
+                    // screen then.
+                    debouncedSearch = newValue
+                }
+            }
     }
 
     /// Submenu listing every other project as a possible canonical.
@@ -842,13 +757,12 @@ private struct ProjectsContent: View {
     /// sheet with this row preselected as the canonical, for the
     /// "I've got 5+ derivative paths to fold into Pacer" case.
     ///
-    /// Iterates `cachedMergeCandidates` (built once in `refreshAllRows`)
-    /// rather than re-filtering `allRows` per row — the previous
-    /// shape was O(rows²) per table render, which was the dominant
-    /// cause of scroll lag on a project list of any size.
+    /// Iterates the candidates built with the rows (`Shown.mergeCandidates`)
+    /// rather than re-filtering every row per row — the previous shape was
+    /// O(rows²) per table render, which was the dominant cause of scroll
+    /// lag on a project list of any size.
     @ViewBuilder
-    private func mergeIntoMenu(for row: ProjectRow) -> some View {
-        let candidates = mergeCandidates
+    private func mergeIntoMenu(for row: ProjectRow, candidates: [ProjectRow]) -> some View {
         if row.path != ProjectDailyAggregate.unknownProjectPath
             && candidates.count > 1 {
             Menu("Merge into…") {
@@ -942,9 +856,10 @@ private struct ProjectsContent: View {
     /// this one shares under Tokens and Cost, and the owner found it "lacking"
     /// beside the others. Clicking a title ranks the list by it and turns
     /// the ring to it. A line opens its project, as the table's rows do.
-    private var topProjectsCard: some View {
-        let tableRows = cachedTableRows ?? Self.tableRows(rows)
-        let top = cachedTop ?? Self.top(tableRows, sort: topSort)
+    private func topProjectsCard(_ shown: Shown) -> some View {
+        let top = shown.top
+        let rangeSince = self.rangeSince
+        let onSelectProject = self.onSelectProject
         return PacerDonutListCard(
             "Top projects",
             data: top,
@@ -967,8 +882,8 @@ private struct ProjectsContent: View {
     /// Round 3 put this table beside the Top projects donut in one card, and
     /// the owner found it very hard to read; the donut is its own card above
     /// again, and the table has the page's width.
-    private var projectListCard: some View {
-        let tableRows = cachedTableRows ?? Self.tableRows(rows)
+    private func projectListCard(_ shown: Shown) -> some View {
+        let tableRows = shown.tableRows
         return PacerTableCard("All projects", trailing: {
             Text("\(tableRows.count) project\(tableRows.count == 1 ? "" : "s")")
                 .font(.system(size: 11))
@@ -1018,16 +933,16 @@ private struct ProjectsContent: View {
                 },
                 labelAccessory: { row in
                     ProjectStatusBadge(state: row.extra.status)
-                    membershipDots(for: row.extra.path)
+                    membershipDots(for: row.extra.path, in: shown)
                 },
                 rowMenu: { row in
-                    projectMenu(for: row.extra)
+                    projectMenu(for: row.extra, in: shown)
                 })
         }
     }
 
     @ViewBuilder
-    private func projectMenu(for row: ProjectRow) -> some View {
+    private func projectMenu(for row: ProjectRow, in shown: Shown) -> some View {
         Button("Open project") {
             onSelectProject(row.path, row.displayName, rangeSince)
         }
@@ -1039,10 +954,10 @@ private struct ProjectsContent: View {
             }
         }
         Divider()
-        if !collections.isEmpty {
-            addToCollectionMenu(for: row)
+        if !shown.data.collections.isEmpty {
+            addToCollectionMenu(for: row, in: shown)
         }
-        mergeIntoMenu(for: row)
+        mergeIntoMenu(for: row, candidates: shown.mergeCandidates)
         Divider()
         Button("Copy path") {
             pacerCopyToPasteboard(row.path)
@@ -1054,16 +969,12 @@ private struct ProjectsContent: View {
 
     // MARK: - Collections (inline in the Projects tab)
 
-    private var collectionsByID: [String: ProjectCollection] {
-        Dictionary(collections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    }
-
     /// Horizontal filter bar: "All" + one chip per collection (with its
     /// rolled-up total). Selecting a chip scopes the donut + table to that
     /// collection. The control is shared with History (`PacerCollectionFilterBar`).
-    private var collectionFilterBar: some View {
+    private func collectionFilterBar(_ shown: Shown?) -> some View {
         PacerCollectionFilterBar(
-            chips: cachedCollectionRollups.map {
+            chips: (shown?.data.rollups ?? []).map {
                 .init(id: $0.id, name: $0.name,
                       hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex),
                       cost: $0.totals.cost)
@@ -1077,8 +988,8 @@ private struct ProjectsContent: View {
     /// When a collection is scoped, a slim summary: hue + name + totals +
     /// Edit + clear. The donut and table below are already filtered to it.
     @ViewBuilder
-    private var scopeHeader: some View {
-        if let r = cachedCollectionRollups.first(where: { $0.id == collectionFilter }) {
+    private func scopeHeader(_ shown: Shown?) -> some View {
+        if let r = shown?.data.rollups.first(where: { $0.id == collectionFilter }) {
             let hue = pacerCollectionColor(seed: r.colorSeed, hex: r.colorHex)
             HStack(spacing: 10) {
                 Circle().fill(hue).frame(width: 10, height: 10)
@@ -1100,69 +1011,21 @@ private struct ProjectsContent: View {
         }
     }
 
-    private struct CompositionRow: Identifiable {
-        let id: String
-        let name: String
-        let hue: Color
-        let cost: Double
-        let share: Double     // fraction of the parent's total
-        let isDirect: Bool
-    }
-
-    /// When the scoped collection nests others, break its total down by
-    /// sub-collection (+ a "directly added" bucket) so nesting carries
-    /// proportional meaning, not just bulk-add convenience. Returns nil
-    /// when there's nothing to break down.
-    private func scopeComposition() -> (rows: [CompositionRow], overlaps: Bool)? {
-        guard !collectionFilter.isEmpty,
-              let parent = collections.first(where: { $0.id == collectionFilter }),
-              !parent.childCollectionIDs.isEmpty else { return nil }
-        let byID = collectionsByID
-        let perPath = CollectionUsageRollup.perPathTotals(from: aggregates)
-        let known = Array(perPath.keys)
-        let parentMembers = CollectionResolver.resolve(parent.id, collections: byID, knownPaths: known)
-        let parentCost = CollectionUsageRollup.totals(for: parentMembers, perPath: perPath).cost
-        guard parentCost > 0 else { return nil }
-
-        var rows: [CompositionRow] = []
-        var childUnion: Set<String> = []
-        var shareSum = 0.0
-        for cid in parent.childCollectionIDs {
-            guard let child = byID[cid] else { continue }
-            let m = CollectionResolver.resolve(cid, collections: byID, knownPaths: known)
-            childUnion.formUnion(m)
-            let cost = CollectionUsageRollup.totals(for: m, perPath: perPath).cost
-            let share = cost / parentCost
-            shareSum += share
-            rows.append(CompositionRow(
-                id: cid, name: child.name,
-                hue: pacerCollectionColor(seed: child.colorSeed, hex: child.colorHex),
-                cost: cost, share: share, isDirect: false
-            ))
-        }
-        // Projects that belong to the parent directly (not via any child).
-        let directOnly = parentMembers.subtracting(childUnion)
-        let directCost = CollectionUsageRollup.totals(for: directOnly, perPath: perPath).cost
-        if directCost > 0 {
-            rows.append(CompositionRow(
-                id: "__direct__", name: "Directly in \(parent.name)",
-                hue: .secondary, cost: directCost, share: directCost / parentCost, isDirect: true
-            ))
-        }
-        // Children overlap if their shares plus the direct share exceed 1
-        // (a project counted in more than one sub-collection).
-        let overlaps = (shareSum + directCost / parentCost) > 1.001
-        return (rows.sorted { $0.cost > $1.cost }, overlaps)
-    }
-
-    private func compositionCard(_ comp: (rows: [CompositionRow], overlaps: Bool)) -> some View {
-        let maxShare = comp.rows.map(\.share).max() ?? 1
+    /// When the scoped collection nests others, its total broken down by
+    /// sub-collection (+ a "directly added" bucket), so nesting carries
+    /// proportional meaning, not just bulk-add convenience. Read with the
+    /// rows (`ProjectsReadData.compositions`), not derived per body pass.
+    private func compositionCard(_ comp: ProjectsReadData.Composition) -> some View {
+        let maxShare = comp.parts.map(\.share).max() ?? 1
         return PacerCard("Made up of") {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(comp.rows) { r in
+                ForEach(comp.parts) { r in
+                    let hue = r.isDirect
+                        ? Color.secondary
+                        : pacerCollectionColor(seed: r.colorSeed ?? r.name, hex: r.colorHex)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
-                            Circle().fill(r.hue).frame(width: 8, height: 8)
+                            Circle().fill(hue).frame(width: 8, height: 8)
                             Text(r.name)
                                 .font(.callout)
                                 .foregroundStyle(r.isDirect ? .secondary : .primary)
@@ -1175,7 +1038,7 @@ private struct ProjectsContent: View {
                         }
                         GeometryReader { geo in
                             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(r.hue.opacity(0.55))
+                                .fill(hue.opacity(0.55))
                                 .frame(width: maxShare > 0 ? geo.size.width * (r.share / maxShare) : 0, height: 5)
                         }
                         .frame(height: 5)
@@ -1194,13 +1057,14 @@ private struct ProjectsContent: View {
     /// currently scoped. Dots instead of name-pills keep the leaderboard
     /// from getting busy. Scoping is done from the filter bar.
     @ViewBuilder
-    private func membershipDots(for path: String) -> some View {
-        let ids = (cachedMembership[path] ?? []).filter { $0 != collectionFilter }
+    private func membershipDots(for path: String, in shown: Shown) -> some View {
+        let ids = (shown.data.membership[path] ?? []).filter { $0 != collectionFilter }
         if !ids.isEmpty {
-            let names = ids.compactMap { collectionsByID[$0]?.name }
+            let byID = shown.collectionsByID
+            let names = ids.compactMap { byID[$0]?.name }
             HStack(spacing: 3) {
                 ForEach(ids.prefix(5), id: \.self) { id in
-                    if let c = collectionsByID[id] {
+                    if let c = byID[id] {
                         Circle()
                             .fill(pacerCollectionColor(seed: c.colorSeed, hex: c.colorHex))
                             .frame(width: 6, height: 6)
@@ -1215,11 +1079,11 @@ private struct ProjectsContent: View {
     /// from the destructive "Merge into…"). A checkmark marks collections
     /// the project already belongs to.
     @ViewBuilder
-    private func addToCollectionMenu(for row: ProjectRow) -> some View {
+    private func addToCollectionMenu(for row: ProjectRow, in shown: Shown) -> some View {
         if row.path != ProjectDailyAggregate.unknownProjectPath {
             Menu("Add to collection") {
-                ForEach(collections) { c in
-                    let isMember = (cachedMembership[row.path] ?? []).contains(c.id)
+                ForEach(shown.data.collections) { c in
+                    let isMember = (shown.data.membership[row.path] ?? []).contains(c.id)
                     Button {
                         toggleMembership(row.path, c.id, isMember: isMember)
                     } label: {
@@ -1236,11 +1100,14 @@ private struct ProjectsContent: View {
         }
     }
 
+    /// The collections are fetched here, on the click: the page holds no
+    /// `@Query` on them (#573), and the edit needs the stored objects.
     private func toggleMembership(_ path: String, _ collectionID: String, isMember: Bool) {
-        guard let c = collections.first(where: { $0.id == collectionID }) else { return }
+        let all = (try? modelContext.fetch(FetchDescriptor<ProjectCollection>(sortBy: ProjectsRead.collectionOrder))) ?? []
+        guard let c = all.first(where: { $0.id == collectionID }) else { return }
         if isMember {
-            let byID = collectionsByID
-            let known = (cachedAllRows ?? []).map(\.path)
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let known = (shown?.allRows ?? []).map(\.path)
             let viaRuleOrChild = CollectionResolver.resolve(collectionID, collections: byID, knownPaths: known)
                 .contains(path) && !c.includePaths.contains(path)
             // If it's in via a rule/child, removing the manual include
@@ -1250,8 +1117,24 @@ private struct ProjectsContent: View {
             CollectionsMutator.addProject(path, to: c)
         }
         try? modelContext.save()
-        refreshAllRows()
+        // The page reads again on this (the read's key), with the dots and the
+        // checkmarks as saved.
+        CollectionsWriteSignal.shared.saved()
         NotificationCenter.default.post(name: .pacerRequestImmediateScan, object: nil)
     }
 
+}
+
+/// The last read the Projects page drew, and its folders' existence, kept for
+/// the process like the page's search and collection (`ProjectsPageState`):
+/// the page is built again on every visit to the tab and at midnight, and it
+/// opens on this read when it is for the same scope and range, while a fresh
+/// one runs, rather than on the placeholder.
+///
+/// Not observable: it is read once, as a page is built, and nothing redraws
+/// when it changes.
+@MainActor
+private enum ProjectsKeptRead {
+    static var last: ProjectsContent.Shown?
+    static var exists: [String: Bool] = [:]
 }

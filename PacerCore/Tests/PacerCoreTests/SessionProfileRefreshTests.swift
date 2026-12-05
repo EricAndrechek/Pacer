@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #322: scan roots were resolved once, at launch. A switcher session profile
 // created while Pacer ran (`cswap run`, a new pinned `CLAUDE_CONFIG_DIR`) was
@@ -12,7 +13,7 @@ private let defaultOrg = "11111111-1111-4111-8111-111111111111"
 private let profileOrg = "22222222-2222-4222-8222-222222222222"
 
 private func tempDirectory(_ label: String) throws -> URL {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory())
+    let url = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-\(label)-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url.canonicalPathURL

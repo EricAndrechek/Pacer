@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 private func account(
     id: String = "org-1",
@@ -71,7 +72,7 @@ struct AccountLabelTests {
 struct ExternalAliasTests {
 
     private func writeRoster(_ json: String) throws -> URL {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent(UUID().uuidString)
         let dir = home.appendingPathComponent(".claude-swap-backup")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -102,7 +103,7 @@ struct ExternalAliasTests {
 struct ExternalAccountDirectoryTests {
 
     private func writeRoster(_ json: String) throws -> URL {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent(UUID().uuidString)
         let dir = home.appendingPathComponent(".claude-swap-backup")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -140,7 +141,7 @@ struct ExternalAccountDirectoryTests {
 
     @Test("no switcher installed is an empty directory, not a failure")
     func missingRosterIsEmpty() {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent(UUID().uuidString)
         #expect(ExternalAccountDirectory.discover(homeDirectory: home).isEmpty)
     }

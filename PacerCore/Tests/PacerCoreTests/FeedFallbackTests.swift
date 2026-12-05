@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Answers by host, so one session can play "the site is down, GitHub is up".
 final class FeedStubProtocol: URLProtocol, @unchecked Sendable {
@@ -52,7 +53,7 @@ struct FeedFallbackTests {
         let holder = TestDefaults(prefix: "feedfallback")
         let store = holder.defaults
         holder.cleanup()
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json")
+        let cache = TestSandbox.root.appendingPathComponent("\(UUID()).json")
         let ok = await CuratedPriceHistory.refresh(urlSession: FeedStubProtocol.session(), cacheURL: cache, store: store)
         let seen = FeedStubProtocol.lock.withLock { FeedStubProtocol.seen }
         let reported = store.object(forKey: FeedFallback.problemKey(.priceHistory)) is Date
