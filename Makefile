@@ -97,13 +97,13 @@ build: verify  ## Alias for `verify`.
 verify-archive:  ## Prove the DuckDB archive can give back every field it was given (14 days, read-only). Quits Pacer for the lock, then restarts it.
 	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
 	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep roundtrip || true
+	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E 'roundtrip|^\[Pacer\]' || true
 	@open -g -a Pacer
 
 assign-accounts:  ## Assign historical usage to an account. SPEC='<accountId>|<fromISO|->|<throughISO|->[;…]' or SPEC=list. Quits Pacer for the store, then restarts it.
 	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
 	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  )" || true
+	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  |\[Pacer\])" || true
 	@open -g -a Pacer
 
 reassign-account:  ## Move history between accounts. FROM=<ISO> TO=<ISO|now> WRONG=<accountId> RIGHT=<accountId>. The running app applies it on its next scan; no restart.
