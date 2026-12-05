@@ -333,8 +333,13 @@ public enum JSONLLineParser {
     /// (`02-30`, a leap second) is never decided here: it goes to the
     /// formatter, whatever it makes of it.
     static func claudeCodeTimestamp(_ string: String) -> Date? {
+        claudeCodeMilliseconds(string).map { Date(timeIntervalSince1970: Double($0) / 1000) }
+    }
+
+    /// `claudeCodeTimestamp` as whole milliseconds since 1970, exact.
+    static func claudeCodeMilliseconds(_ string: String) -> Int64? {
         var string = string
-        return string.withUTF8 { b -> Date? in
+        return string.withUTF8 { b -> Int64? in
             guard b.count == 24, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-"),
                   b[10] == UInt8(ascii: "T"), b[13] == UInt8(ascii: ":"), b[16] == UInt8(ascii: ":"),
                   b[19] == UInt8(ascii: "."), b[23] == UInt8(ascii: "Z")
@@ -355,9 +360,22 @@ public enum JSONLLineParser {
                   day <= daysIn(month: month, year: year), hour < 24, minute < 60, second < 60
             else { return nil }
             let days = daysSince1970(year: year, month: month, day: day)
-            let milliseconds = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond
-            return Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+            return Int64((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond)
         }
+    }
+
+    /// A timestamp as whole microseconds since 1970, for the transcript
+    /// metadata (#275), which the archive stores in microseconds: exact for
+    /// the shape Claude Code writes, and the formatter's instant, rounded to
+    /// the microsecond, for any other. Going through a `Date` would not be
+    /// exact: `Double(ms) / 1000 * 1_000_000` truncates to one microsecond
+    /// short for a good share of instants. DuckDB's
+    /// `epoch_us(CAST(… AS TIMESTAMPTZ))` reads the same strings to the same
+    /// values (`ArchiveImporter.metadataSQL`).
+    public static func timestampMicros(_ string: String) -> Int64? {
+        if let ms = claudeCodeMilliseconds(string) { return ms * 1000 }
+        guard let date = parseTimestampWithFormatter(string) else { return nil }
+        return Int64((date.timeIntervalSince1970 * 1_000_000).rounded())
     }
 
     private static func daysIn(month: Int, year: Int) -> Int {

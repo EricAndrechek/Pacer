@@ -42,7 +42,7 @@ BG := $(shell bin/build-env.sh prefix)
 # get confused if a file with the same name appears.
 .PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed app install uninstall reinstall \
         logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
-        verify-archive test-ingest-parity ingest-harness upgrade-matrix lint-hangs \
+        verify-archive test-ingest-parity ingest-harness archive-metadata-gate upgrade-matrix lint-hangs \
         assign-accounts reassign-account \
         pricing-snapshot
 
@@ -167,6 +167,9 @@ test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) 
 		$(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
 		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
 		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
+
+archive-metadata-gate:  ## #275's differential gate: an independent Python pass over CLAUDE=<frozen claude dir> against ARCHIVE=<archive copy>'s metadata tables, per day (turn starts by origin, tool calls and result sizes by tool), within 0.5%. Needs the duckdb CLI. See bin/dev-archive-metadata-gate.py.
+	@python3 -I bin/dev-archive-metadata-gate.py "$(CLAUDE)" "$(ARCHIVE)"
 
 ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \

@@ -45,11 +45,19 @@ public struct BulkImportResult: Sendable {
     /// exercise saves nothing.
     public var fileMarks: [String: FileMark]
     public var seconds: Double
+    /// Transcript metadata the importer read and hands back for the raw
+    /// archive (#275). `ArchiveImporter` stages its turn starts and tool
+    /// calls on disk for `ArchiveSync` itself (millions of rows on a large
+    /// tree, which never need to be Swift values), and returns its agents
+    /// here.
+    public var metadata: TranscriptMetadata
 
-    public init(entries: [ParsedUsageEntry], fileMarks: [String: FileMark], seconds: Double) {
+    public init(entries: [ParsedUsageEntry], fileMarks: [String: FileMark], seconds: Double,
+                metadata: TranscriptMetadata = TranscriptMetadata()) {
         self.entries = entries
         self.fileMarks = fileMarks
         self.seconds = seconds
+        self.metadata = metadata
     }
 
     public struct FileMark: Sendable {

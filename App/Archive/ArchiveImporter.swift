@@ -25,6 +25,12 @@ struct ArchiveImporter: BulkTranscriptImporter {
         case queryFailed(String)
     }
 
+    /// Where the transcript metadata a full scan reads is staged for the raw
+    /// archive (#275), a parquet file per import that `ArchiveSync` ingests
+    /// and removes. Nil (the default: tests, diagnostic runs) reads no
+    /// metadata. See `stageMetadata`.
+    var metadataStaging: URL? = nil
+
     /// Worker threads the import may use. DuckDB's default is one per core,
     /// and uncapped the import was the heaviest thing Pacer ever does: on a
     /// real 13 GB transcript tree the process peaked at 10.7 GB footprint,
@@ -323,7 +329,9 @@ struct ArchiveImporter: BulkTranscriptImporter {
             duckdb_destroy_result(&result)
             throw ImportError.queryFailed(message)
         }
-        defer { duckdb_destroy_result(&result) }
+        // Freed before the metadata pass below, which needs the memory.
+        var resultHeld = true
+        defer { if resultHeld { duckdb_destroy_result(&result) } }
         let queried = Date()
 
         // One copy per key, by the line scanner's own rule. The query has
@@ -463,10 +471,25 @@ struct ArchiveImporter: BulkTranscriptImporter {
         // ascending arrival.
         var entries = kept.takeEntries()
         entries.sort { $0.timestamp < $1.timestamp }
+        duckdb_destroy_result(&result)
+        resultHeld = false
+        let rowsRead = Date()
+
+        // The transcript metadata (#275). Its own failure costs the metadata,
+        // never the import: the turns are what the cycle is for.
+        var metadata = TranscriptMetadata()
+        if let staging = metadataStaging {
+            do {
+                metadata = try Self.stageMetadata(con: con, roots: roots, into: staging)
+            } catch {
+                Log.write("ArchiveImporter", "transcript metadata not staged: \(error)")
+            }
+        }
         Log.write("ArchiveImporter", String(
-            format: "marks %.1f s · query %.1f s · rows %.1f s (%d threads, %@ cap)",
+            format: "marks %.1f s · query %.1f s · rows %.1f s · metadata %.1f s (%d threads, %@ cap)",
             marked.timeIntervalSince(started), queried.timeIntervalSince(marked),
-            Date().timeIntervalSince(queried), Self.threads, Self.memoryLimit))
+            rowsRead.timeIntervalSince(queried), Date().timeIntervalSince(rowsRead),
+            Self.threads, Self.memoryLimit))
 
         // Once per full rebuild (an update that re-reads history), so rare.
         let importSeconds = Date().timeIntervalSince(started)
@@ -474,12 +497,245 @@ struct ArchiveImporter: BulkTranscriptImporter {
             op: "history.bulk_import", name: "import", start: started,
             phases: [("marks", marked.timeIntervalSince(started)),
                      ("query", queried.timeIntervalSince(marked)),
-                     ("rows", Date().timeIntervalSince(queried))],
+                     ("rows", rowsRead.timeIntervalSince(queried)),
+                     ("metadata", Date().timeIntervalSince(rowsRead))],
             attributes: ["entries": .int(entries.count), "files": .int(marks.count),
                          "threads": .int(Self.threads)]))
         return BulkImportResult(entries: entries,
                                 fileMarks: marks,
-                                seconds: importSeconds)
+                                seconds: importSeconds,
+                                metadata: metadata)
+    }
+
+    // MARK: - Transcript metadata (#275)
+
+    /// Stage the transcript metadata of every transcript under `roots` for
+    /// the raw archive: the turn starts, tool uses and tool results as one
+    /// parquet file in `staging` (`metadataSQL`, written whole under a
+    /// temporary name, then renamed), and the agents, read from each
+    /// subagent's `meta.json` by the line scanner's own reader, returned.
+    ///
+    /// On disk, not in memory: a large tree holds millions of these rows,
+    /// which never need to be Swift values, and a file survives a quit before
+    /// `ArchiveSync` reaches it. The second read of the transcripts (the turn
+    /// query read them once) is the price: measured in the PR for #275.
+    static func stageMetadata(con: duckdb_connection?, roots: [ClaudePathResolver.ResolvedRoot],
+                              into staging: URL) throws -> TranscriptMetadata {
+        let directories = roots.map(\.projectsDirectory.path)
+        // The transcripts as DuckDB's glob names them, which is how
+        // `read_ndjson_objects` reports each line's file: each one's kind,
+        // and hidden ones left out, as the line scanner's walk leaves them.
+        var files: [String] = []
+        for directory in directories {
+            try forEachRow(con, "SELECT file FROM glob('\(quoted(directory + "/**/*.jsonl"))')") { file in
+                files.append(file)
+            }
+        }
+        try exec(con, "CREATE OR REPLACE TABLE transcript_file(fname VARCHAR, file_kind VARCHAR)")
+        var appender: duckdb_appender?
+        guard duckdb_appender_create(con, nil, "transcript_file", &appender) == DuckDBSuccess else {
+            throw ImportError.queryFailed("appender_create transcript_file")
+        }
+        var selection = TranscriptMetadataSelection()
+        var seen: Set<String> = []
+        for file in files where seen.insert(file).inserted && !isHidden(file, under: directories) {
+            let kind = ClaudePathResolver.ResolvedRoot.root(forFile: file, among: roots)?.fileKind(forFile: file)
+            file.withCString { _ = duckdb_append_varchar(appender, $0) }
+            if let kind { kind.withCString { _ = duckdb_append_varchar(appender, $0) } }
+            else { duckdb_append_null(appender) }
+            duckdb_appender_end_row(appender)
+            if let agent = AgentMetaReader.row(forTranscript: file, fileKind: kind) { selection.offer(agent) }
+        }
+        let closed = duckdb_appender_close(appender) == DuckDBSuccess
+        duckdb_appender_destroy(&appender)
+        guard closed else { throw ImportError.queryFailed("appender_close transcript_file") }
+
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        let name = "metadata-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString)"
+        let partial = staging.appendingPathComponent(name + ".partial")
+        let whole = staging.appendingPathComponent(name + ".parquet")
+        do {
+            try exec(con, "COPY (\(metadataSQL(projectsDirectories: directories))) "
+                     + "TO '\(quoted(partial.path))' (FORMAT parquet)")
+            try FileManager.default.moveItem(at: partial, to: whole)
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
+        return selection.metadata
+    }
+
+    /// The bulk importer's half of the transcript metadata, rule for rule
+    /// with `TranscriptMetadataExtractor` (the line scanner's), in the staged
+    /// shape `RawArchive.stagedMetadataColumns` names: one row per turn start,
+    /// tool use and tool result, one per identity, the copy kept by
+    /// `SelectableMetadataRow.isKept`'s rule (earliest, then the file, then
+    /// every other value, NULL first).
+    ///
+    /// Which lines: those holding `"type":"user"`, and assistant lines
+    /// holding `"type":"tool_use"`, as Claude Code writes them. The line
+    /// scanner reads a line's structure instead, so a line spelling these
+    /// with spaces or escapes could be read by it alone; no Claude Code line
+    /// does, and the turn query draws the same line (`"assistant"`).
+    ///
+    /// Each field is read only as its JSON type (`text`, `bool`): a value of
+    /// another type reads NULL, as the line scanner reads nil. Characters
+    /// are `length()`, Unicode scalars, as the scanner counts them. Joined to
+    /// `transcript_file` for each file's kind, which also leaves out hidden
+    /// files.
+    static func metadataSQL(projectsDirectories: [String]) -> String {
+        let sources = projectsDirectories.map { "'\(quoted($0 + "/**/*.jsonl"))'" }.joined(separator: ", ")
+        func text(_ e: String) -> String { "(CASE WHEN json_type(\(e)) = 'VARCHAR' THEN \(e)->>'$' END)" }
+        func bool(_ e: String) -> String { "(CASE WHEN json_type(\(e)) = 'BOOLEAN' THEN CAST(\(e) AS BOOLEAN) END)" }
+        // A content array's `text` blocks whose text is a string.
+        func textBlocks(_ e: String) -> String {
+            "list_filter(json_extract(\(e), '$[*]'), lambda b: json_extract_string(b, '$.type') = 'text' "
+                + "AND json_type(b, '$.text') = 'VARCHAR')"
+        }
+        func textChars(_ e: String) -> String {
+            "(CASE json_type(\(e)) WHEN 'VARCHAR' THEN length(\(e)->>'$') "
+                + "WHEN 'ARRAY' THEN CAST(COALESCE(list_sum(list_transform(\(textBlocks(e)), "
+                + "lambda b: length(b->>'$.text'))), 0) AS BIGINT) END)"
+        }
+        // The first `<tag>…</tag>` with no `<` inside, when it is a token.
+        func tag(_ name: String) -> String {
+            let found = "regexp_extract(t, '<\(name)>([^<]*)</\(name)>', 1)"
+            return "(CASE WHEN is_notification AND regexp_full_match(\(found), '[A-Za-z0-9_-]{1,64}') "
+                + "THEN \(found) END)"
+        }
+        let summary = "regexp_extract(t, '<summary>([^<]*)</summary>', 1)"
+        let uuidShape = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+        let tieBreak = RawArchive.stagedMetadataColumns.dropFirst(4)
+            .map { "\($0.name) ASC NULLS FIRST" }.joined(separator: ", ")
+        let columns = RawArchive.stagedMetadataColumns.map(\.name).joined(separator: ", ")
+        return """
+        WITH lines AS (
+            SELECT json AS j, filename AS fname FROM read_ndjson_objects([\(sources)],
+                ignore_errors = true, maximum_object_size = 67108864, filename = true)
+            WHERE contains(json, '"type":"user"')
+               OR (contains(json, '"assistant"') AND contains(json, '"type":"tool_use"'))
+        ),
+        parsed AS (
+            SELECT json_extract_string(j, '$.type') AS type,
+                   epoch_us(TRY_CAST(json_extract_string(j, '$.timestamp') AS TIMESTAMPTZ)) AS ts_us,
+                   json_extract(j, ['$.uuid', '$.sessionId', '$.agentId', '$.entrypoint', '$.origin.kind',
+                                    '$.promptSource', '$.turnOrigin', '$.scheduledTaskId', '$.wakeupSource',
+                                    '$.isSidechain', '$.isMeta', '$.isCompactSummary', '$.message.id',
+                                    '$.requestId', '$.message.content']) AS x,
+                   f.fname, f.file_kind
+            FROM lines JOIN transcript_file f ON f.fname = lines.fname
+        ),
+        base AS (
+            SELECT type, ts_us, x, fname, file_kind, x[15] AS content,
+                   \(text("x[2]")) AS session_id, \(bool("x[10]")) AS is_sidechain, \(text("x[3]")) AS agent_id
+            FROM parsed WHERE ts_us IS NOT NULL AND type IN ('user', 'assistant')
+        ),
+        users AS (
+            SELECT *, COALESCE(json_type(content) = 'ARRAY' AND list_contains(list_transform(
+                       json_extract(content, '$[*]'), lambda b: json_extract_string(b, '$.type')), 'tool_result'),
+                       false) AS has_result
+            FROM base WHERE type = 'user'
+        ),
+        starts AS (
+            SELECT *, COALESCE(starts_with(t, '<task-notification>'), false) AS is_notification
+            FROM (SELECT *, CASE json_type(content) WHEN 'VARCHAR' THEN content->>'$'
+                                 WHEN 'ARRAY' THEN (\(textBlocks("content")))[1]->>'$.text' END AS t
+                  FROM users WHERE NOT has_result AND regexp_full_match(\(text("x[1]")), '\(uuidShape)'))
+        ),
+        uses AS (
+            SELECT *, \(text("b->'$.name'")) AS tool_name
+            FROM (SELECT *, unnest(json_extract(content, '$[*]')) AS b
+                  FROM base WHERE type = 'assistant' AND json_type(content) = 'ARRAY')
+            WHERE json_extract_string(b, '$.type') = 'tool_use'
+        ),
+        results AS (
+            SELECT * FROM (SELECT *, unnest(json_extract(content, '$[*]')) AS b FROM users WHERE has_result)
+            WHERE json_extract_string(b, '$.type') = 'tool_result'
+        ),
+        all_rows AS (
+            SELECT 'turn_start' AS kind, ts_us, lower(\(text("x[1]"))) AS key, fname,
+                   session_id, file_kind, is_sidechain, agent_id,
+                   \(text("x[4]")) AS entrypoint, \(text("x[5]")) AS origin_kind,
+                   \(text("x[6]")) AS prompt_source, \(text("x[7]")) AS turn_origin,
+                   \(text("x[8]")) AS scheduled_task_id, \(text("x[9]")) AS wakeup_source,
+                   \(bool("x[11]")) AS is_meta, \(bool("x[12]")) AS is_compact_summary,
+                   CASE WHEN is_notification THEN
+                       CASE WHEN contains(t, '<event>') THEN 'monitor'
+                            WHEN starts_with(\(summary), 'Background command') THEN 'background_command'
+                            WHEN starts_with(\(summary), 'Agent ') THEN 'agent_finished'
+                            ELSE 'other' END
+                   END AS notification_kind,
+                   \(tag("status")) AS notification_status,
+                   \(tag("task-id")) AS notification_task_id,
+                   \(tag("tool-use-id")) AS notification_tool_use_id,
+                   \(textChars("content")) AS text_chars
+            FROM starts
+            UNION ALL BY NAME
+            SELECT 'tool_use' AS kind, ts_us, \(text("b->'$.id'")) AS key, fname,
+                   session_id, file_kind, is_sidechain, agent_id,
+                   CASE WHEN \(text("x[13]")) IS NOT NULL AND \(text("x[14]")) IS NOT NULL
+                        THEN \(text("x[13]")) || ':' || \(text("x[14]")) END AS turn_key,
+                   tool_name AS name,
+                   CASE WHEN starts_with(tool_name, 'mcp__') AND strpos(substr(tool_name, 6), '__') > 1
+                        THEN substr(tool_name, 6, strpos(substr(tool_name, 6), '__') - 1) END AS mcp_server,
+                   \(text("b->'$.caller.type'")) AS caller_type,
+                   CASE WHEN json_extract(b, '$.input') IS NOT NULL THEN
+                       (SELECT CAST(COALESCE(SUM(length(v.value->>'$')), 0) AS BIGINT)
+                        FROM json_tree(b->'$.input') v WHERE v.type = 'VARCHAR') END AS input_chars
+            FROM uses
+            UNION ALL BY NAME
+            SELECT 'tool_result' AS kind, ts_us, \(text("b->'$.tool_use_id'")) AS key, fname,
+                   session_id, file_kind, is_sidechain, agent_id,
+                   \(textChars("b->'$.content'")) AS result_chars,
+                   \(bool("b->'$.is_error'")) AS is_error
+            FROM results
+        )
+        SELECT \(columns) FROM (SELECT *, 0::BIGINT AS ord FROM all_rows WHERE key IS NOT NULL)
+        QUALIFY row_number() OVER (PARTITION BY kind, key
+                                   ORDER BY ts_us, fname, \(tieBreak)) = 1
+        """
+    }
+
+    /// Whether `file` sits under a hidden name below its root, as the turn
+    /// query decides it (`extractionSQL`): the path below the first root it
+    /// starts with, else the whole path, holds `/.`.
+    static func isHidden(_ file: String, under directories: [String]) -> Bool {
+        var relative = file
+        for directory in directories where file.hasPrefix(directory + "/") {
+            relative = "/" + file.dropFirst(directory.count + 1)
+            break
+        }
+        return relative.contains("/.")
+    }
+
+    private static func quoted(_ s: String) -> String { s.replacingOccurrences(of: "'", with: "''") }
+
+    private static func exec(_ con: duckdb_connection?, _ sql: String) throws {
+        var result = duckdb_result()
+        let ok = sql.withCString { duckdb_query(con, $0, &result) } == DuckDBSuccess
+        defer { duckdb_destroy_result(&result) }
+        guard ok else {
+            throw ImportError.queryFailed(duckdb_result_error(&result).map { String(cString: $0) } ?? "unknown")
+        }
+    }
+
+    /// The first column of every row of `sql`, as text.
+    private static func forEachRow(_ con: duckdb_connection?, _ sql: String, _ body: (String) -> Void) throws {
+        var result = duckdb_result()
+        let ok = sql.withCString { duckdb_query(con, $0, &result) } == DuckDBSuccess
+        defer { duckdb_destroy_result(&result) }
+        guard ok else {
+            throw ImportError.queryFailed(duckdb_result_error(&result).map { String(cString: $0) } ?? "unknown")
+        }
+        let chunks = duckdb_result_chunk_count(result)
+        for index in 0..<chunks {
+            guard let chunk = duckdb_result_get_chunk(result, index) else { continue }
+            defer { var c: duckdb_data_chunk? = chunk; duckdb_destroy_data_chunk(&c) }
+            let column = Column(chunk, 0)
+            for row in 0..<Int(duckdb_data_chunk_get_size(chunk)) {
+                if let value = column.string(row) { body(value) }
+            }
+        }
     }
 
     /// Where the live scanner should resume each transcript, so the caller

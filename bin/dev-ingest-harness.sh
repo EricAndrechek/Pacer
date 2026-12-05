@@ -30,6 +30,9 @@
 #                            starts a new archive.
 #   PACER_INGEST_OBSERVATIONS=0  no observation ledger (#543): the archive's line fields are
 #                            written NULL, as before it; the control for what they cost.
+#   PACER_INGEST_METADATA=0  no transcript metadata (#275): no user record read, nothing
+#                            staged; the control for what the metadata tables cost.
+#   PACER_INGEST_LINE=1      a full scan through the line parser, not the DuckDB importer.
 #   PACER_INGEST_RESTORE=1   the launch's archive restore (#526) reads that copy first, as the
 #                            app does; with no STORE it restores into a new store, left in the
 #                            out dir (`run/pacer.sqlite`) to compare against the live one.

@@ -266,6 +266,32 @@ struct JSONLIngestBench {
         try await Self.stageAsync("scanner: scan", bytes: bytes) {
             try await JSONLScanner().scan(roots: [root]) { (_: ParsedUsageEntry) in }.progress.entriesAccepted
         }
+
+        // The transcript metadata (#275): the user records join the filter's
+        // pass, and every candidate line is walked for its rows.
+        try Self.stage("meta: filter + user", bytes: bytes) {
+            var lines = 0
+            for file in files {
+                _ = try TranscriptLineReader.read(file.url, from: 0, lines: .turnAndUserCandidates) { _, _ in
+                    lines += 1
+                }
+            }
+            return lines
+        }
+        try Self.stage("meta: filter + extract", bytes: bytes) {
+            var rows = 0
+            for file in files {
+                _ = try TranscriptLineReader.read(file.url, from: 0, lines: .turnAndUserCandidates) { line, _ in
+                    let found = TranscriptMetadataExtractor.rows(in: line, fileKind: "main")
+                    rows += (found.turnStart == nil ? 0 : 1) + found.toolUses.count + found.toolResults.count
+                }
+            }
+            return rows
+        }
+        try await Self.stageAsync("scanner: scan + metadata", bytes: bytes) {
+            try await JSONLScanner().scan(roots: [root], collectMetadata: true) { (_: ParsedUsageEntry) in }
+                .metadata.count
+        }
     }
 
     // MARK: - Differential
