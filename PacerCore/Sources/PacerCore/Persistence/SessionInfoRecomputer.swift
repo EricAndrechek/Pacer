@@ -307,10 +307,11 @@ func syncAccountSessionRows<S: AggregatableSample>(
 /// `SessionInfoRecomputer.fastPathApply`).
 ///
 /// In memory only, and only ever filled from a full recompute of the session,
-/// so it is exactly what the committed rows were written from. Anything that
-/// changes a session's samples other than a plain insert — a streamed turn's
-/// upgrade, a re-attribution, an alias merge, a cost-mode change — marks the
-/// session polluted, which drops its entry here before the full path runs.
+/// so it is exactly what the committed rows were written from. New turns, any
+/// number of them (#177), and a streamed turn's upgrade are deltas on it.
+/// Anything else that changes a session's samples — a re-attribution, an
+/// alias merge, a cost-mode change, a duplicate repair — marks the session
+/// polluted, which drops its entry here before the full path runs.
 /// Bounded by the sessions touched since launch; a few hundred small values.
 @ScanActor
 public final class SessionRollupCache {

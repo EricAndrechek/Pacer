@@ -68,7 +68,13 @@ import PacerTestSandbox
 /// `PACER_INGEST_SAVE_BATCH=<n>` (inserts per save, to compare against the
 /// default), `PACER_INGEST_PRIORITY=userInitiated` (the cycle runs at the scan loop's
 /// `.utility` otherwise, which a machine busy with builds starves for minutes;
-/// bytes and totals do not depend on it, timings do).
+/// bytes and totals do not depend on it, timings do),
+/// `PACER_INGEST_THEN_CLAUDE_DIRS=<dir>[,<dir>…]` (later freezes of the same
+/// tree, oldest first: after the first cycle, the tree the scan reads becomes
+/// each in turn and one cycle runs on it, logging the scan line. That is a live
+/// cycle with this process's rollup caches warm, which the first cycle never
+/// has: what a burst of turns costs, #177. The scan then reads a clone of
+/// `PACER_INGEST_CLAUDE_DIR` in the scratch folder, so no input is changed).
 ///
 /// Run it through `make ingest-harness`, which builds it beside the app's DuckDB
 /// importer so a full scan takes the path users are on. Plain
@@ -124,10 +130,24 @@ struct IngestHarness {
         }
         let existing = env["PACER_INGEST_STORE"] != nil
         let claudeDir: URL
+        let laterFreezes = (env["PACER_INGEST_THEN_CLAUDE_DIRS"] ?? "")
+            .split(separator: ",").map { URL(fileURLWithPath: String($0)) }
         if let dir = env["PACER_INGEST_CLAUDE_DIR"] {
-            claudeDir = URL(fileURLWithPath: dir)
-            try #require(fm.fileExists(atPath: claudeDir.appendingPathComponent("projects").path),
-                         "no projects/ under \(claudeDir.path)")
+            let given = URL(fileURLWithPath: dir)
+            try #require(fm.fileExists(atPath: given.appendingPathComponent("projects").path),
+                         "no projects/ under \(given.path)")
+            if laterFreezes.isEmpty {
+                claudeDir = given
+            } else {
+                // Later freezes replace the tree between cycles: a clone, so
+                // the caller's freeze stays as it was.
+                claudeDir = scratch.appendingPathComponent("claude")
+                try Self.cloneProjects(from: given, into: claudeDir)
+                for later in laterFreezes {
+                    try #require(fm.fileExists(atPath: later.appendingPathComponent("projects").path),
+                                 "no projects/ under \(later.path)")
+                }
+            }
         } else {
             claudeDir = scratch.appendingPathComponent("claude")
             try fm.createDirectory(at: claudeDir.appendingPathComponent("projects"),
@@ -252,6 +272,14 @@ struct IngestHarness {
             }
         }
         #endif
+
+        for (i, later) in laterFreezes.enumerated() {
+            try Self.cloneProjects(from: later, into: claudeDir)
+            let next = try await meter.phase("then \(i + 1)", into: &phases) {
+                try await Self.runCycle(coordinator)
+            }
+            log("then \(i + 1) (\(later.lastPathComponent)): \(coordinator.formatReport(next))")
+        }
 
         let steady = Int(env["PACER_INGEST_STEADY_CYCLES"] ?? "") ?? 0
         if steady > 0 {
@@ -383,6 +411,22 @@ struct IngestHarness {
         sqlite3_bind_text(stmt, 2, to, -1, transient)
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
         return Int(sqlite3_changes(db))
+    }
+
+    /// Make `dir/projects` a clone of `source/projects`, replacing what was
+    /// there. `cp -c` clones (no data copied on APFS) and keeps each file's
+    /// size and mtime, which is what the file cursors compare.
+    static func cloneProjects(from source: URL, into dir: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let projects = dir.appendingPathComponent("projects")
+        if fm.fileExists(atPath: projects.path) { try fm.removeItem(at: projects) }
+        let cp = Process()
+        cp.executableURL = URL(fileURLWithPath: "/bin/cp")
+        cp.arguments = ["-c", "-R", source.appendingPathComponent("projects").path, dir.path + "/"]
+        try cp.run()
+        cp.waitUntilExit()
+        guard cp.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     static func query(_ store: URL, _ sql: String) throws -> [[String]] {

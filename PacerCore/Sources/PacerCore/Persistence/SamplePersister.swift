@@ -303,14 +303,24 @@ public final class SamplePersister {
     /// merges in a slightly heavier per-sample loop than daily/hourly
     /// — still O(pending.count) instead of O(all samples for pair).
     public private(set) var pendingProjectSamples: [ProjectDatePair: [TokenSample]]
-    /// `sessionId` equivalent. Drives the SessionInfo rollup's fast
-    /// path. SessionInfo's `topModel` field is the tricky bit: it's
-    /// the per-model token leader, which can shift if a new sample
-    /// arrives under a different model. The recomputer's fast path
-    /// only applies when every pending sample's model equals the
-    /// existing row's `topModel` — otherwise it falls through to a
-    /// full recompute (full re-fetch of the session's samples).
+    /// `sessionId` equivalent. Drives the SessionInfo rollup's fast path,
+    /// which adds these to the session's cached totals
+    /// (`SessionRollupCache`) instead of re-fetching every sample it has.
+    ///
+    /// Not capped per session, unlike the day, hour and project lists (#177).
+    /// A session's rebuild reads every turn it has ever had, so the delta is
+    /// cheaper however many turns one scan adds: an agent wave adds hundreds
+    /// to one session in a scan, and each of those scans used to cost a
+    /// rebuild of the whole session (median 2.7 s on the scan actor). What is
+    /// bounded is the pass as a whole, by `pendingSessionBudget`.
     public private(set) var pendingSessionSamples: [String: [TokenSample]]
+    /// Every sample held in `pendingSessionSamples`, by identity: the
+    /// budget's count, and how `apply` tells a turn inserted this pass from a
+    /// stored one in one lookup rather than a walk of a list that can now be
+    /// thousands long. Always exactly the lists' contents; every change to
+    /// them goes through `appendPendingSession`, `dropPendingSession` or
+    /// `clearPendingSessions`.
+    private var pendingSessionMembers: Set<ObjectIdentifier> = []
     /// Streamed messages whose finished copy replaced a stored partial one this
     /// pass, per session: what the partial copy contributed, and the row now
     /// holding the finished counts. The session rollup applies each as a delta
@@ -334,20 +344,30 @@ public final class SamplePersister {
     public private(set) var pollutedHourBuckets: Set<DateHourModelTriple>
     /// `(projectPath, date)` equivalent of `pollutedDailyPairs`.
     public private(set) var pollutedProjectPairs: Set<ProjectDatePair>
-    /// `sessionId` equivalent of `pollutedDailyPairs`. Populated when
-    /// a session is dirtied by something other than a same-model
-    /// `insert(_:)` — recovery drain, `markEverySampleDirty`, alias
-    /// canonicalize, or an insert whose model differs from the
-    /// existing row's `topModel`. Session-recomputer fast path checks
-    /// this set first.
+    /// `sessionId` equivalent of `pollutedDailyPairs`: sessions whose stored
+    /// turns changed underneath their totals, or whose totals can't be
+    /// trusted, so only a rebuild from the samples is right. Why each one
+    /// is here is `SessionPollution`. Polluting a session drops its pending
+    /// list (`polluteSession`). Session-recomputer fast path checks this set
+    /// first.
     public private(set) var pollutedSessionIds: Set<String>
-    /// Cap on per-bucket pending list length. Past this, fast-path
-    /// gain (skipping the full fetch) is outweighed by the cost of
-    /// iterating the pending list in memory — and on a full
-    /// historical scan we accumulate thousands of samples per pair
-    /// before the cycle's recomputer runs, where the bulk-worker
-    /// path's "one fetch grouped in memory" model already wins.
+    /// Cap on per-bucket pending list length for the day, hour and project
+    /// rollups. Past this, fast-path gain (skipping the full fetch) is
+    /// outweighed by the cost of iterating the pending list in memory — and
+    /// on a full historical scan we accumulate thousands of samples per pair
+    /// before the cycle's recomputer runs, where the bulk-worker path's "one
+    /// fetch grouped in memory" model already wins.
     private static let fastPathPendingCap = 32
+    /// Most samples the session pending lists hold in one pass, across every
+    /// session. The session rollup has no per-session cap (see
+    /// `pendingSessionSamples`); this keeps what the per-bucket cap
+    /// protected, a bounded number of rows held from insert to the end of the
+    /// cycle. A full read of history inserts every turn it finds, and past
+    /// the budget each session it reaches is polluted (`cap`) and holds
+    /// nothing: with that many sessions the recomputer takes its bulk path,
+    /// which reads the samples itself and ignores the lists. A live scan
+    /// stays far below it: an agent wave is hundreds of turns. Tests shrink it.
+    var pendingSessionBudget = 4_096
     /// (date, model) pairs that have TokenSamples in the DB but no
     /// matching DailyAggregate at persister-init time. These are
     /// integrity gaps that the dirty-pair tracking will not catch: a
@@ -425,7 +445,10 @@ public final class SamplePersister {
     /// Why a session was marked polluted. The raw values are what the scan
     /// log prints.
     public enum SessionPollution: String, Sendable, CaseIterable {
-        /// More than `fastPathPendingCap` new turns for it in one cycle.
+        /// Its new turns arrived after the pass had `pendingSessionBudget`
+        /// held across every session (a read of history). Not a count per
+        /// session: until #177 it was more than 32 new turns in one cycle,
+        /// which every agent wave hit.
         case cap
         /// Marks left by a pass that died before its save.
         case carry
@@ -838,16 +861,14 @@ public final class SamplePersister {
                 pendingProjectSamples[projectPair] = list
             }
         }
+        // Sessions take every new turn as a delta, however many (#177); only
+        // the pass's total is bounded.
         if let sid = sample.sessionId, !sid.isEmpty,
            !pollutedSessionIds.contains(sid) {
-            var list = pendingSessionSamples[sid, default: []]
-            list.append(sample)
-            if list.count > Self.fastPathPendingCap {
+            if pendingSessionMembers.count >= pendingSessionBudget {
                 polluteSession(sid, .cap)
-                pendingSessionSamples[sid] = nil
-                pendingSessionUpgrades[sid] = nil
             } else {
-                pendingSessionSamples[sid] = list
+                appendPendingSession(sample, sid)
             }
         }
         pendingInsertCount += 1
@@ -1190,7 +1211,7 @@ public final class SamplePersister {
             dirtySessionIds.insert(sid)
             if pollutedSessionIds.contains(sid) {
                 // Rebuilt from its samples anyway.
-            } else if pendingSessionSamples[sid]?.contains(where: { $0 === sample }) == true {
+            } else if pendingSessionMembers.contains(ObjectIdentifier(sample)) {
                 // Inserted this pass: the pending add already reads the
                 // finished counts off the same object, so a delta too
                 // would count the upgrade twice.
@@ -1290,8 +1311,7 @@ public final class SamplePersister {
         pendingPairSamples.removeAll()
         pendingHourSamples.removeAll()
         pendingProjectSamples.removeAll()
-        pendingSessionSamples.removeAll()
-        pendingSessionUpgrades.removeAll()
+        clearPendingSessions()
         pollutedDailyPairs.removeAll()
         pollutedHourBuckets.removeAll()
         pollutedProjectPairs.removeAll()
@@ -1307,18 +1327,41 @@ public final class SamplePersister {
         dirtyProjectDates.removeAll()
         dirtySessionIds.removeAll()
         pendingProjectSamples.removeAll()
-        pendingSessionSamples.removeAll()
-        pendingSessionUpgrades.removeAll()
+        clearPendingSessions()
         pollutedProjectPairs.removeAll()
         pollutedSessionIds.removeAll()
     }
 
     /// Mark one session polluted, counting why the first time it is marked
-    /// in this pass.
+    /// in this pass. Its pending turns and upgrades go: the recomputer
+    /// rebuilds it from its samples, which include them, and they no longer
+    /// count against `pendingSessionBudget`.
     private func polluteSession(_ sid: String, _ reason: SessionPollution) {
         if pollutedSessionIds.insert(sid).inserted {
             stats.sessionPollution[reason.rawValue, default: 0] += 1
         }
+        dropPendingSession(sid)
+    }
+
+    private func appendPendingSession(_ sample: TokenSample, _ sid: String) {
+        pendingSessionSamples[sid, default: []].append(sample)
+        pendingSessionMembers.insert(ObjectIdentifier(sample))
+    }
+
+    /// The members go with the list. An identity left behind could outlive
+    /// its sample, and a stored row given the same address would then pass
+    /// `apply` as a turn inserted this pass, and lose its upgrade's delta.
+    private func dropPendingSession(_ sid: String) {
+        if let dropped = pendingSessionSamples.removeValue(forKey: sid) {
+            for sample in dropped { pendingSessionMembers.remove(ObjectIdentifier(sample)) }
+        }
+        pendingSessionUpgrades[sid] = nil
+    }
+
+    private func clearPendingSessions() {
+        pendingSessionSamples.removeAll()
+        pendingSessionMembers.removeAll()
+        pendingSessionUpgrades.removeAll()
     }
 
     /// Open a pass over the dirty sets (a scan cycle or an alias migration).
@@ -1344,8 +1387,7 @@ public final class SamplePersister {
         pendingPairSamples.removeAll()
         pendingHourSamples.removeAll()
         pendingProjectSamples.removeAll()
-        pendingSessionSamples.removeAll()
-        pendingSessionUpgrades.removeAll()
+        clearPendingSessions()
         return carried
     }
 
@@ -1640,8 +1682,6 @@ public final class SamplePersister {
             if let sid = sample.sessionId, !sid.isEmpty {
                 dirtySessionIds.insert(sid)
                 polluteSession(sid, .restamp)
-                pendingSessionSamples[sid] = nil
-                pendingSessionUpgrades[sid] = nil
             }
         }
     }
