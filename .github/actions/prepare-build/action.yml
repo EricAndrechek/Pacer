@@ -63,7 +63,7 @@ runs:
           ~/Library/Caches/org.swift.swiftpm
           ~/.swiftpm
           PacerCore/.build
-        key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml', 'PacerCore/Package.swift', 'PacerCore/Package.resolved') }}
+        key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml', 'PacerCore/Package.swift', 'Package.resolved') }}
         restore-keys: |
           spm-${{ runner.os }}-${{ runner.arch }}-
 
@@ -115,4 +115,4 @@ runs:
     - name: Generate Xcode project
       if: inputs.generate-project == 'true'
       shell: bash
-      run: xcodegen generate
+      run: bin/dev-generate.sh

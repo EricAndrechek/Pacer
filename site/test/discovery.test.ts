@@ -160,7 +160,8 @@ describe('the Agent Skill', () => {
     expect(files.map((f) => f.name)).toEqual(skill.map((f) => f.name));
     for (const [i, f] of files.entries()) {
       expect(f.bytes.equals(skill[i]!.bytes), f.name).toBe(true);
-      expect(f.mode, f.name).toBe(f.name.endsWith('.sh') ? 0o755 : 0o644);
+      // Scripts run: the `.sh` ones, and `pacer`, which finds Pacer.app's command line (#132).
+      expect(f.mode, f.name).toBe(f.name.endsWith('.sh') || f.name === 'pacer' ? 0o755 : 0o644);
     }
   });
 

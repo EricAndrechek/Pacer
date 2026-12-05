@@ -76,6 +76,27 @@ public struct ClaudePathResolver: @unchecked Sendable {
             return best?.root
         }
 
+        /// Which transcript `file` is, by where it sits under this root's
+        /// `projects/` (#222): `main` for `<project>/<session>.jsonl`,
+        /// `subagent` for `<project>/<session>/subagents/<agent>.jsonl`,
+        /// `workflow` for `…/subagents/workflows/<run>/<agent>.jsonl`, and nil
+        /// for a file outside it or any other layout. One rule for the line
+        /// scanner and the bulk importer. Paths are compared as
+        /// `root(forFile:among:)` compares them.
+        public func fileKind(forFile file: String) -> String? {
+            let filePath = URL(fileURLWithPath: file).canonicalPathURL.path
+            let directory = projectsDirectory.canonicalPathURL.path
+            let prefix = directory.hasSuffix("/") ? directory : directory + "/"
+            guard filePath.hasPrefix(prefix) else { return nil }
+            let parts = filePath.dropFirst(prefix.count).split(separator: "/")
+            switch parts.count {
+            case 2: return "main"
+            case 4 where parts[2] == "subagents": return "subagent"
+            case 6 where parts[2] == "subagents" && parts[3] == "workflows": return "workflow"
+            default: return nil
+            }
+        }
+
         /// The project a turn read from this root is counted as: the fixed one
         /// when the root has one, else its `cwd` canonicalized. One rule for
         /// the line parser and the bulk importer, so the two cannot disagree.

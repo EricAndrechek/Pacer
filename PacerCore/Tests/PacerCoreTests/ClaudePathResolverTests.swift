@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("ClaudePathResolver")
 struct ClaudePathResolverTests {
@@ -8,7 +9,7 @@ struct ClaudePathResolverTests {
     // MARK: - Test fixtures
 
     private func makeFixture(file: String = #file, function: String = #function) throws -> URL {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestSandbox.root
             .appendingPathComponent("pacer-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base

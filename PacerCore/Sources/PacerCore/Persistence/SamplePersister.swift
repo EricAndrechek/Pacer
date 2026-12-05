@@ -303,14 +303,24 @@ public final class SamplePersister {
     /// merges in a slightly heavier per-sample loop than daily/hourly
     /// — still O(pending.count) instead of O(all samples for pair).
     public private(set) var pendingProjectSamples: [ProjectDatePair: [TokenSample]]
-    /// `sessionId` equivalent. Drives the SessionInfo rollup's fast
-    /// path. SessionInfo's `topModel` field is the tricky bit: it's
-    /// the per-model token leader, which can shift if a new sample
-    /// arrives under a different model. The recomputer's fast path
-    /// only applies when every pending sample's model equals the
-    /// existing row's `topModel` — otherwise it falls through to a
-    /// full recompute (full re-fetch of the session's samples).
+    /// `sessionId` equivalent. Drives the SessionInfo rollup's fast path,
+    /// which adds these to the session's cached totals
+    /// (`SessionRollupCache`) instead of re-fetching every sample it has.
+    ///
+    /// Not capped per session, unlike the day, hour and project lists (#177).
+    /// A session's rebuild reads every turn it has ever had, so the delta is
+    /// cheaper however many turns one scan adds: an agent wave adds hundreds
+    /// to one session in a scan, and each of those scans used to cost a
+    /// rebuild of the whole session (median 2.7 s on the scan actor). What is
+    /// bounded is the pass as a whole, by `pendingSessionBudget`.
     public private(set) var pendingSessionSamples: [String: [TokenSample]]
+    /// Every sample held in `pendingSessionSamples`, by identity: the
+    /// budget's count, and how `apply` tells a turn inserted this pass from a
+    /// stored one in one lookup rather than a walk of a list that can now be
+    /// thousands long. Always exactly the lists' contents; every change to
+    /// them goes through `appendPendingSession`, `dropPendingSession` or
+    /// `clearPendingSessions`.
+    private var pendingSessionMembers: Set<ObjectIdentifier> = []
     /// Streamed messages whose finished copy replaced a stored partial one this
     /// pass, per session: what the partial copy contributed, and the row now
     /// holding the finished counts. The session rollup applies each as a delta
@@ -334,20 +344,30 @@ public final class SamplePersister {
     public private(set) var pollutedHourBuckets: Set<DateHourModelTriple>
     /// `(projectPath, date)` equivalent of `pollutedDailyPairs`.
     public private(set) var pollutedProjectPairs: Set<ProjectDatePair>
-    /// `sessionId` equivalent of `pollutedDailyPairs`. Populated when
-    /// a session is dirtied by something other than a same-model
-    /// `insert(_:)` — recovery drain, `markEverySampleDirty`, alias
-    /// canonicalize, or an insert whose model differs from the
-    /// existing row's `topModel`. Session-recomputer fast path checks
-    /// this set first.
+    /// `sessionId` equivalent of `pollutedDailyPairs`: sessions whose stored
+    /// turns changed underneath their totals, or whose totals can't be
+    /// trusted, so only a rebuild from the samples is right. Why each one
+    /// is here is `SessionPollution`. Polluting a session drops its pending
+    /// list (`polluteSession`). Session-recomputer fast path checks this set
+    /// first.
     public private(set) var pollutedSessionIds: Set<String>
-    /// Cap on per-bucket pending list length. Past this, fast-path
-    /// gain (skipping the full fetch) is outweighed by the cost of
-    /// iterating the pending list in memory — and on a full
-    /// historical scan we accumulate thousands of samples per pair
-    /// before the cycle's recomputer runs, where the bulk-worker
-    /// path's "one fetch grouped in memory" model already wins.
+    /// Cap on per-bucket pending list length for the day, hour and project
+    /// rollups. Past this, fast-path gain (skipping the full fetch) is
+    /// outweighed by the cost of iterating the pending list in memory — and
+    /// on a full historical scan we accumulate thousands of samples per pair
+    /// before the cycle's recomputer runs, where the bulk-worker path's "one
+    /// fetch grouped in memory" model already wins.
     private static let fastPathPendingCap = 32
+    /// Most samples the session pending lists hold in one pass, across every
+    /// session. The session rollup has no per-session cap (see
+    /// `pendingSessionSamples`); this keeps what the per-bucket cap
+    /// protected, a bounded number of rows held from insert to the end of the
+    /// cycle. A full read of history inserts every turn it finds, and past
+    /// the budget each session it reaches is polluted (`cap`) and holds
+    /// nothing: with that many sessions the recomputer takes its bulk path,
+    /// which reads the samples itself and ignores the lists. A live scan
+    /// stays far below it: an agent wave is hundreds of turns. Tests shrink it.
+    var pendingSessionBudget = 4_096
     /// (date, model) pairs that have TokenSamples in the DB but no
     /// matching DailyAggregate at persister-init time. These are
     /// integrity gaps that the dirty-pair tracking will not catch: a
@@ -425,7 +445,10 @@ public final class SamplePersister {
     /// Why a session was marked polluted. The raw values are what the scan
     /// log prints.
     public enum SessionPollution: String, Sendable, CaseIterable {
-        /// More than `fastPathPendingCap` new turns for it in one cycle.
+        /// Its new turns arrived after the pass had `pendingSessionBudget`
+        /// held across every session (a read of history). Not a count per
+        /// session: until #177 it was more than 32 new turns in one cycle,
+        /// which every agent wave hit.
         case cap
         /// Marks left by a pass that died before its save.
         case carry
@@ -443,6 +466,9 @@ public final class SamplePersister {
         case reprice
         /// Totals that disagree with its samples, found by the daily read (#405).
         case stale
+        /// A turn the archive restore found already stored, on a day the
+        /// launch check flagged as short in the rollups (#526).
+        case restore
     }
 
     public private(set) var stats: Stats
@@ -570,7 +596,7 @@ public final class SamplePersister {
 
     /// Claude Desktop's own record of which account each of its sessions ran
     /// under. Outranks the trail, which describes the CLI's login; see
-    /// `attributedAccount(for:at:)`. Nil attributes every turn by the trail.
+    /// `attributedAccount(for:at:hashedKey:)`. Nil attributes every turn by the trail.
     public var desktopSessions: DesktopSessionDirectory?
 
     /// How long to let the index lag before rewriting it.
@@ -712,6 +738,11 @@ public final class SamplePersister {
     /// The last Claude Code version string reported to `FormatDrift`.
     private var lastNotedClaudeCodeVersion: String?
 
+    /// Where the observations of each turn this stores or rewrites go, for
+    /// the raw archive (#543): the line fields the store doesn't keep. Nil
+    /// (tests, diagnostic runs) records nothing. See `ArchiveObservationLedger`.
+    public var observationLedger: ArchiveObservationLedger?
+
     /// Returns true if the entry was inserted, false if it was a
     /// duplicate. Marks `(date, model)` and `(projectPath, date)` dirty
     /// on insert.
@@ -733,6 +764,7 @@ public final class SamplePersister {
                        entry.breakdown.outputTokens == bestSoFar,
                        pendingUpgrades[key] == nil, patchedKeys.insert(hashed).inserted {
                         pendingUpgrades[key] = entry
+                        observationLedger?.record(entry)
                         stats.patchedPricingDetail += 1
                     }
                     stats.skippedAsDuplicate += 1
@@ -742,7 +774,14 @@ public final class SamplePersister {
                 // updates immediately so a third copy compares against what
                 // we've decided to keep, not against what's still on disk.
                 pendingUpgrades[key] = entry
+                upgradesKeepingStoredDetail.remove(key)
                 bestOutputByKey[hashed] = entry.breakdown.outputTokens
+                // The copy the row becomes, so the reconcile's re-append of
+                // it carries the finished line's observations. An entry of
+                // its own: until this cycle saves, a sync beside it still
+                // reads the stored copy, which keeps its own (the ledger's
+                // `Key`).
+                observationLedger?.record(entry)
                 stats.upgradedFromPartial += 1
                 return false
             }
@@ -766,7 +805,19 @@ public final class SamplePersister {
         // pinned to its own `CLAUDE_CONFIG_DIR` is now separable, which is
         // the whole point: with two accounts live at once the timestamp
         // alone has two answers.
-        sample.accountId = attributedAccount(for: entry, at: sample.sampledAt)
+        sample.accountId = attributedAccount(
+            for: entry, at: sample.sampledAt,
+            hashedKey: entry.dedupKey.map { DedupIndex.Key($0) })
+        observationLedger?.record(entry)
+        try track(inserted: sample)
+        return true
+    }
+
+    /// Everything an insert does after the row exists: the dedup index's
+    /// bookkeeping, every rollup bucket it dirties, the recomputers' pending
+    /// lists, and the batch save. One body for a parsed turn and a restored
+    /// one (`restore(_:projectPath:)`), so the two can't mark differently.
+    private func track(inserted sample: TokenSample) throws {
         context.insert(sample)
         if sample.sampledAt > indexWatermark { indexWatermark = sample.sampledAt }
         indexNeedsWrite = true
@@ -823,16 +874,14 @@ public final class SamplePersister {
                 pendingProjectSamples[projectPair] = list
             }
         }
+        // Sessions take every new turn as a delta, however many (#177); only
+        // the pass's total is bounded.
         if let sid = sample.sessionId, !sid.isEmpty,
            !pollutedSessionIds.contains(sid) {
-            var list = pendingSessionSamples[sid, default: []]
-            list.append(sample)
-            if list.count > Self.fastPathPendingCap {
+            if pendingSessionMembers.count >= pendingSessionBudget {
                 polluteSession(sid, .cap)
-                pendingSessionSamples[sid] = nil
-                pendingSessionUpgrades[sid] = nil
             } else {
-                pendingSessionSamples[sid] = list
+                appendPendingSession(sample, sid)
             }
         }
         pendingInsertCount += 1
@@ -841,7 +890,203 @@ public final class SamplePersister {
             try context.save()
             pendingInsertCount = 0
         }
-        return true
+    }
+
+    // MARK: - Restoring from the raw archive (#526)
+
+    /// What `restore(_:projectPath:)` did with one archived turn.
+    public enum RestoreOutcome: Sendable, Equatable {
+        /// The store lacked it: inserted.
+        case inserted
+        /// The store holds it, with at least the archived output.
+        case alreadyStored
+        /// The store holds it with LESS output: the archived copy replaces
+        /// the stored one (rule 7), in `flush()`, as any upgrade does.
+        case upgraded
+    }
+
+    /// Accounts the raw archive recorded, by dedup key, for the turns a
+    /// restore is about to bring back (#526). Consulted by
+    /// `attributedAccount` only while it is non-empty.
+    ///
+    /// For a transcript turn the archive also holds, read in the same cycle:
+    /// a store rebuilt from transcripts attributes history by a trail that
+    /// begins at this launch, so every turn before it would come out
+    /// unattributed, where the archive kept the account the store attributed
+    /// it to at the time. That recorded answer outranks a trail that never
+    /// saw the turn happen. Claude Desktop's own records still come first,
+    /// as they do for any turn. It is the account as archived: a correction
+    /// the store made later never reached the archive (#547).
+    private var archivedAccounts: [DedupIndex.Key: String] = [:]
+
+    /// Hand over the archive's recorded accounts before a cycle that re-reads
+    /// history and restores from the archive. Account ids repeat across
+    /// hundreds of thousands of turns; each distinct one is stored once.
+    public func useArchivedAccounts(_ byKey: [String: String]) {
+        var interned: [String: String] = [:]
+        var out: [DedupIndex.Key: String] = [:]
+        out.reserveCapacity(byKey.count)
+        for (key, account) in byKey {
+            let shared = interned[account] ?? account
+            interned[account] = shared
+            out[DedupIndex.Key(key)] = shared
+        }
+        archivedAccounts = out
+    }
+
+    /// Done restoring: turns read after this are new, and the archive has
+    /// nothing to say about them.
+    public func endRestore() {
+        archivedAccounts = [:]
+        keylessOffered = [:]
+    }
+
+    /// The recorded accounts it holds, for tests that check a cycle let go.
+    var archivedAccountCount: Int { archivedAccounts.count }
+
+    /// A keyless turn as the archive identifies it: model, instant to the
+    /// microsecond (what `sampled_at` keeps), tokens.
+    private struct KeylessIdentity: Hashable {
+        let micros: Int64
+        let model: String
+        let breakdown: TokenBreakdown
+    }
+    /// Keyless archived turns offered this pass, by identity.
+    private var keylessOffered: [KeylessIdentity: Int] = [:]
+
+    /// Keys whose pending upgrade came from an archived copy written before
+    /// the archive recorded `speed` and `inference_geo` (#352): NULL there is
+    /// "not recorded", so `apply` keeps what the stored row says.
+    private var upgradesKeepingStoredDetail: Set<String> = []
+
+    /// Bring one turn back from the raw archive (#526), under the same
+    /// rules a parsed turn meets: the dedup map decides (rule 1), and a
+    /// stored copy with less output is replaced by the larger (rule 7).
+    ///
+    /// The row is the archived one, field for field: its own `date` and
+    /// `localHour` (stored at the original insert, so a restore on a Mac in
+    /// another time zone files the turn where it was filed), its account
+    /// when the archive recorded one, its thinking tokens as archived (#543;
+    /// nil on a row archived before, which the store reads as "not
+    /// reported"), and `projectPath` as the caller worked it out. The
+    /// archived root and entrypoint attribute it, as they did the scan's turn,
+    /// where the archive recorded no account.
+    ///
+    /// A turn without a dedup key can't be matched by key. It is matched by
+    /// what the archive keeps of it (model, microsecond, tokens), as a count:
+    /// the n-th archived copy of one is taken when the store holds fewer than
+    /// n. Two keyless turns a millisecond apart with equal tokens are two
+    /// turns (a real archive holds such pairs), so the instant is matched
+    /// exactly, never within a tolerance.
+    @discardableResult
+    public func restore(_ turn: RestoredTurn, projectPath: String?) throws -> RestoreOutcome {
+        try ensurePreloaded()
+        let entry = ParsedUsageEntry(
+            timestamp: turn.sampledAt, model: turn.model, breakdown: turn.breakdown,
+            storedCostUSD: turn.sourceCostUSD, dedupKey: turn.dedupKey, sessionId: turn.sessionId,
+            projectPath: projectPath, originalProjectPath: turn.originalProjectPath,
+            claudeCodeVersion: turn.ccVersion, rootPath: turn.rootPath, entrypoint: turn.entrypoint,
+            speed: turn.speed, inferenceGeo: turn.inferenceGeo, thinkingTokens: turn.thinkingTokens)
+        var hashed: DedupIndex.Key?
+        if let key = turn.dedupKey {
+            let k = DedupIndex.Key(key)
+            hashed = k
+            if let bestSoFar = bestOutputByKey[k] {
+                guard turn.breakdown.outputTokens > bestSoFar else {
+                    markForRebuild(alreadyStored: turn, projectPath: projectPath)
+                    return .alreadyStored
+                }
+                pendingUpgrades[key] = entry
+                if turn.detailRecorded {
+                    upgradesKeepingStoredDetail.remove(key)
+                } else {
+                    upgradesKeepingStoredDetail.insert(key)
+                }
+                bestOutputByKey[k] = turn.breakdown.outputTokens
+                stats.upgradedFromPartial += 1
+                return .upgraded
+            }
+            bestOutputByKey[k] = turn.breakdown.outputTokens
+        } else {
+            let identity = KeylessIdentity(
+                micros: Self.micros(turn.sampledAt), model: turn.model, breakdown: turn.breakdown)
+            keylessOffered[identity, default: 0] += 1
+            if try storedTwins(of: identity, near: turn.sampledAt) >= keylessOffered[identity, default: 0] {
+                markForRebuild(alreadyStored: turn, projectPath: projectPath)
+                return .alreadyStored
+            }
+        }
+        let sample = TokenSample(from: entry)
+        sample.date = turn.date
+        if turn.localHour >= 0 { sample.localHour = turn.localHour }
+        sample.accountId = turn.accountId
+            ?? attributedAccount(for: entry, at: turn.sampledAt, hashedKey: hashed)
+        try track(inserted: sample)
+        return .inserted
+    }
+
+    /// A turn the store already holds, on a day the launch check flagged:
+    /// its buckets are rebuilt from the samples all the same.
+    ///
+    /// The check counts the store's side from the hourly rollup, so a day it
+    /// flags that turns out whole by key has rollups behind its samples by
+    /// definition. The real case: a quit part-way through a restore, after
+    /// batch saves committed the day's turns and before the cycle built
+    /// their rollups. A clean quit then writes the dedup index, so the next
+    /// launch loads it and gets no free integrity check, and the daily one
+    /// can be most of a day off. Left unmarked, that launch recorded the
+    /// day as checked with no rollups at all, History lacked it until the
+    /// daily read, and `ArchiveSync`'s hourly check, seeing more archived
+    /// turns than rollup rows, asked for a full reconcile every half hour.
+    ///
+    /// Marked as a recovery drain marks (`addDirty*`): polluted, so each
+    /// bucket is rebuilt from its samples rather than added to. Four set
+    /// inserts per turn; the rebuild is only the flagged days' buckets. They
+    /// are the archived turn's, which are the stored row's whenever a restore
+    /// inserted it (the archived date, hour and project). A transcript copy
+    /// filed under another date (a rebuild in another time zone) is the one
+    /// way they differ, and rebuilding a bucket from its samples is right
+    /// whatever it holds.
+    private func markForRebuild(alreadyStored turn: RestoredTurn, projectPath: String?) {
+        let pair = DateModelPair(date: turn.date, model: turn.model)
+        dirtyPairs.insert(pair)
+        pollutedDailyPairs.insert(pair)
+        let hour = turn.localHour >= 0 ? turn.localHour : Self.localHour(of: turn.sampledAt)
+        let hourBucket = DateHourModelTriple(date: turn.date, hour: hour, model: turn.model)
+        dirtyHourBuckets.insert(hourBucket)
+        pollutedHourBuckets.insert(hourBucket)
+        let projectPair = ProjectDatePair(
+            projectPath: projectPath ?? ProjectDailyAggregate.unknownProjectPath, date: turn.date)
+        dirtyProjectDates.insert(projectPair)
+        pollutedProjectPairs.insert(projectPair)
+        if let sid = turn.sessionId, !sid.isEmpty {
+            dirtySessionIds.insert(sid)
+            polluteSession(sid, .restore)
+        }
+    }
+
+    /// Stored keyless rows with this identity. Looked up on the `sampledAt`
+    /// index (a millisecond either side, then matched to the microsecond),
+    /// and the context's unsaved rows count, so a copy read from a transcript
+    /// earlier in the cycle, or restored earlier in this pass, is found.
+    private func storedTwins(of identity: KeylessIdentity, near instant: Date) throws -> Int {
+        let low = instant.addingTimeInterval(-0.001)
+        let high = instant.addingTimeInterval(0.001)
+        let model = identity.model
+        let candidates = try context.fetch(FetchDescriptor<TokenSample>(
+            predicate: #Predicate<TokenSample> {
+                $0.sampledAt >= low && $0.sampledAt <= high && $0.model == model
+            }))
+        return candidates.filter {
+            $0.dedupKey == nil && $0.breakdown == identity.breakdown
+                && Self.micros($0.sampledAt) == identity.micros
+        }.count
+    }
+
+    /// `sampled_at` as the archive keeps it: whole microseconds, truncated
+    /// (`ArchiveRow.micros` in the app, which writes it).
+    private static func micros(_ date: Date) -> Int64 {
+        Int64(date.timeIntervalSince1970 * 1_000_000)
     }
 
     /// Apply every upgrade collected this cycle in a single pass.
@@ -926,6 +1171,7 @@ public final class SamplePersister {
             }
         }
         pendingUpgrades.removeAll(keepingCapacity: false)
+        upgradesKeepingStoredDetail.removeAll()
     }
 
     /// Overwrite a stored row with the copy that supersedes it, and invalidate
@@ -945,8 +1191,14 @@ public final class SamplePersister {
         sample.cacheCreation5mTokens = entry.breakdown.cacheCreation5mTokens
         sample.cacheCreation1hTokens = entry.breakdown.cacheCreation1hTokens
         sample.sourceCostUSD = entry.storedCostUSD
-        sample.speed = entry.speed
-        sample.inferenceGeo = entry.inferenceGeo
+        // An archived copy from before #352 recorded neither; NULL there is
+        // "not recorded", and the stored row's markers stand (#526).
+        let keepsStoredDetail = sample.dedupKey
+            .map { upgradesKeepingStoredDetail.remove($0) != nil } ?? false
+        if !keepsStoredDetail {
+            sample.speed = entry.speed
+            sample.inferenceGeo = entry.inferenceGeo
+        }
         // The finished copy's value replaces the mid-stream one's (rule 7).
         sample.thinkingTokens = entry.thinkingTokens
 
@@ -974,7 +1226,7 @@ public final class SamplePersister {
             dirtySessionIds.insert(sid)
             if pollutedSessionIds.contains(sid) {
                 // Rebuilt from its samples anyway.
-            } else if pendingSessionSamples[sid]?.contains(where: { $0 === sample }) == true {
+            } else if pendingSessionMembers.contains(ObjectIdentifier(sample)) {
                 // Inserted this pass: the pending add already reads the
                 // finished counts off the same object, so a delta too
                 // would count the upgrade twice.
@@ -1074,8 +1326,7 @@ public final class SamplePersister {
         pendingPairSamples.removeAll()
         pendingHourSamples.removeAll()
         pendingProjectSamples.removeAll()
-        pendingSessionSamples.removeAll()
-        pendingSessionUpgrades.removeAll()
+        clearPendingSessions()
         pollutedDailyPairs.removeAll()
         pollutedHourBuckets.removeAll()
         pollutedProjectPairs.removeAll()
@@ -1091,18 +1342,41 @@ public final class SamplePersister {
         dirtyProjectDates.removeAll()
         dirtySessionIds.removeAll()
         pendingProjectSamples.removeAll()
-        pendingSessionSamples.removeAll()
-        pendingSessionUpgrades.removeAll()
+        clearPendingSessions()
         pollutedProjectPairs.removeAll()
         pollutedSessionIds.removeAll()
     }
 
     /// Mark one session polluted, counting why the first time it is marked
-    /// in this pass.
+    /// in this pass. Its pending turns and upgrades go: the recomputer
+    /// rebuilds it from its samples, which include them, and they no longer
+    /// count against `pendingSessionBudget`.
     private func polluteSession(_ sid: String, _ reason: SessionPollution) {
         if pollutedSessionIds.insert(sid).inserted {
             stats.sessionPollution[reason.rawValue, default: 0] += 1
         }
+        dropPendingSession(sid)
+    }
+
+    private func appendPendingSession(_ sample: TokenSample, _ sid: String) {
+        pendingSessionSamples[sid, default: []].append(sample)
+        pendingSessionMembers.insert(ObjectIdentifier(sample))
+    }
+
+    /// The members go with the list. An identity left behind could outlive
+    /// its sample, and a stored row given the same address would then pass
+    /// `apply` as a turn inserted this pass, and lose its upgrade's delta.
+    private func dropPendingSession(_ sid: String) {
+        if let dropped = pendingSessionSamples.removeValue(forKey: sid) {
+            for sample in dropped { pendingSessionMembers.remove(ObjectIdentifier(sample)) }
+        }
+        pendingSessionUpgrades[sid] = nil
+    }
+
+    private func clearPendingSessions() {
+        pendingSessionSamples.removeAll()
+        pendingSessionMembers.removeAll()
+        pendingSessionUpgrades.removeAll()
     }
 
     /// Open a pass over the dirty sets (a scan cycle or an alias migration).
@@ -1128,8 +1402,7 @@ public final class SamplePersister {
         pendingPairSamples.removeAll()
         pendingHourSamples.removeAll()
         pendingProjectSamples.removeAll()
-        pendingSessionSamples.removeAll()
-        pendingSessionUpgrades.removeAll()
+        clearPendingSessions()
         return carried
     }
 
@@ -1322,6 +1595,8 @@ public final class SamplePersister {
             }
             markBucketsDirty(for: keeper)
         }
+        // Counted turns are gone: the per-account totals count again.
+        if removed > 0 { AccountTotalsStore.shared.invalidate() }
         return removed
     }
 
@@ -1381,7 +1656,11 @@ public final class SamplePersister {
     /// that root sits under (#250), before anything else is asked: the root is
     /// as decisive as a pinned profile's, and unlike a session record it
     /// cannot be missing for a transcript that exists.
-    private func attributedAccount(for entry: ParsedUsageEntry, at instant: Date) -> String? {
+    ///
+    /// While a restore runs, the account the raw archive recorded for the turn
+    /// comes next (`archivedAccounts`, #526), ahead of the trail.
+    private func attributedAccount(for entry: ParsedUsageEntry, at instant: Date,
+                                   hashedKey: DedupIndex.Key?) -> String? {
         if let desktopSessions {
             if let org = desktopSessions.account(forAgentRoot: entry.rootPath) { return org }
             if entry.isFromDesktop {
@@ -1392,6 +1671,9 @@ public final class SamplePersister {
             }
         } else if entry.isFromDesktop {
             return nil
+        }
+        if !archivedAccounts.isEmpty, let hashedKey, let archived = archivedAccounts[hashedKey] {
+            return archived
         }
         return accountTrail.accountId(at: instant, rootPath: entry.rootPath)
     }
@@ -1415,8 +1697,6 @@ public final class SamplePersister {
             if let sid = sample.sessionId, !sid.isEmpty {
                 dirtySessionIds.insert(sid)
                 polluteSession(sid, .restamp)
-                pendingSessionSamples[sid] = nil
-                pendingSessionUpgrades[sid] = nil
             }
         }
     }

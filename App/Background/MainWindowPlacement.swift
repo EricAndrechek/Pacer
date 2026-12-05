@@ -469,6 +469,37 @@ enum MainWindowPlacement {
         }
     }
 
+    /// Materialize the dashboard through the reopen flow, with the reopen
+    /// event addressed to this process instead of asking Launch Services to
+    /// open our bundle.
+    ///
+    /// Opening the bundle reaches *a* running process of it, and while a
+    /// diagnostic run (`make render-live`, a probe) is going that can be the
+    /// diagnostic, which only passes it back (`LaunchHandoff`). An event sent
+    /// to the current process goes nowhere else. It takes the same path in
+    /// AppKit as a reopen from the Dock (`applicationShouldHandleReopen`, then
+    /// SwiftUI rebuilds the scene's window), and like `reopenInBackground` it
+    /// never activates. Used for an open a diagnostic run handed on; falls
+    /// back to `reopenInBackground` if the event cannot be sent.
+    static func reopenThroughOwnEvent() {
+        guard !TerminationGate.shared.isTerminating else {
+            Log.write("Placement", "not reopening the dashboard: quitting")
+            return
+        }
+        let event = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass),
+            eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: .currentProcess(),
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID))
+        do {
+            _ = try event.sendEvent(options: [.noReply], timeout: 5)
+        } catch {
+            Log.write("Placement", "reopen event not sent (\(error)); reopening through Launch Services")
+            reopenInBackground()
+        }
+    }
+
     // MARK: - Logging
 
     private static func fmt(_ r: NSRect) -> String {

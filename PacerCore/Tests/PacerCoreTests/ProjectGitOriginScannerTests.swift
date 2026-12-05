@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite struct ProjectGitOriginScannerTests {
 
@@ -61,7 +62,7 @@ import Testing
     // MARK: - End-to-end suggestion using on-disk fixtures
 
     @Test func suggestsPairWhenTwoProjectsShareOrigin() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-gitorigin-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
@@ -80,7 +81,7 @@ import Testing
     }
 
     @Test func suggestsNoneForDifferentOrigins() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-gitorigin-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
@@ -96,7 +97,7 @@ import Testing
     }
 
     @Test func skipsAlreadyAliasedSources() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-gitorigin-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
@@ -125,7 +126,7 @@ import Testing
     }
 
     @Test func deterministicIdForSamePair() async throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-gitorigin-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
 

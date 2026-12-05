@@ -335,7 +335,7 @@ assemble() { # <src tree> <package dir>
   cp "$DUCKDB/Headers/duckdb.h" "$pkg/Sources/CDuckDB/include/" || return 1
   printf 'module CDuckDB {\n    header "duckdb.h"\n    export *\n}\n' > "$pkg/Sources/CDuckDB/include/module.modulemap"
   : > "$pkg/Sources/CDuckDB/shim.c"
-  for f in ArchiveImporter RawArchive ArchiveSync; do
+  for f in ArchiveImporter RawArchive ArchiveSync ArchiveRestoreReader; do
     { echo "import CDuckDB"; cat "$src/App/Archive/$f.swift"; } > "$pkg/Tests/Matrix/$f.swift" || return 1
   done
   cp "$PROBE" "$pkg/Tests/Matrix/" || return 1
@@ -352,6 +352,7 @@ let package = Package(
         ]),
         .testTarget(name: "Matrix", dependencies: [
             "CDuckDB", .product(name: "PacerCore", package: "PacerCore"),
+            .product(name: "PacerTestSandbox", package: "PacerCore"),
         ]),
     ]
 )

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // The bug these pin down: `~/.claude.json`'s `oauthAccount` was the only
 // source for "who is the default login", and it is rewritten by any Claude
@@ -17,7 +18,7 @@ private func makeContainer() throws -> ModelContainer {
 }
 
 private func makeHome() throws -> URL {
-    let home = URL(fileURLWithPath: NSTemporaryDirectory())
+    let home = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     return home

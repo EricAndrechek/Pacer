@@ -165,6 +165,8 @@ private struct StartupCard: View {
                 Task { @MainActor in
                     do {
                         try await LoginItemController.setEnabled(newValue)
+                        // Not a defaults key, so the settings watch cannot see it.
+                        Analytics.capture(.settingChanged(key: "open_at_login", value: newValue ? "true" : "false"))
                     } catch {
                         actionError = newValue
                             ? "Could not register: \(error.localizedDescription)"
@@ -266,8 +268,10 @@ struct MenuBarCard: View {
     @State private var scopedSamples: [ScopedWindowRow] = []
     @Environment(\.modelContext) private var modelContext
 
-    /// The live window set the picker chooses from (ordered like the dashboard).
-    @Query private var menuBarAccounts: [Account]
+    /// Every account, for the account-pinned chips: read off the main actor
+    /// on `AccountList.dashboardGeneration` (`SettingsReadKey`, #577), not
+    /// through a `@Query` that re-ran this card on every save of the store.
+    @State private var menuBarAccounts: [SettingsAccount] = []
 
     private var windows: [MenuBarWindowItem] {
         MenuBarWindowSource.items(
@@ -422,6 +426,8 @@ struct MenuBarCard: View {
     }
 
     var body: some View {
+        // Read here, so an account write re-runs this body and its read.
+        let accountsKey = SettingsReadKey(parts: .accounts)
         PacerCard("Menu bar", content: {
             VStack(alignment: .leading, spacing: 14) {
                 enabledList
@@ -479,6 +485,9 @@ struct MenuBarCard: View {
             }
         })
         .onAppear { reload(); loadWindows() }
+        .settingsRead(accountsKey) { read in
+            if read.accounts != menuBarAccounts { menuBarAccounts = read.accounts }
+        }
         .onReceive(ViewRefreshGate.shared.scanCycles) { _ in
             loadWindows()
         }
@@ -922,61 +931,87 @@ struct RateLimitAlertsCard: View {
     @AppStorage(PacerSettings.Key.alertSource, store: PacerSettings.store)
     private var alertSource: String = RateLimitAlertSource.readings.rawValue
 
+    @Environment(\.modelContext) private var context
+
+    /// The accounts, the alert rules and the active login's latest scoped
+    /// windows, read off the main actor on gated signals (`SettingsReadKey`,
+    /// #577). These were three `@Query`s, the heaviest the login's last 200
+    /// `UsageLimitSample` rows, re-run on the main thread after every save of
+    /// the store, asleep or not. Read in `body`. A rule the user adds, moves
+    /// or removes is applied here as it is saved (`AlertRuleWrites`), so the
+    /// control shows it at once; the read that follows lands behind it.
+    @State private var read = SettingsReadData.empty
+
     /// Two rows on a switcher machine — cheap, and it decides whether the
     /// per-account note below is worth saying at all.
-    @Query private var alertAccounts: [Account]
+    private var alertAccounts: [SettingsAccount] { read.accounts }
     private var accountCount: Int { alertAccounts.count }
     private var allAccountsLackFiveHour: Bool {
         !alertAccounts.isEmpty && alertAccounts.allSatisfy(\.hasNoFiveHourWindow)
     }
 
-    /// Latest-poll scoped `limits[]` rows (active account) so the card can
-    /// auto-list every per-model window alongside the fixed 5h/7d ones. Bounded
-    /// so the query never scans the full append-only history.
-    @Query private var scopedSamples: [UsageLimitSample]
     /// All alert rules — filtered to this card's `rateLimitPct` scoped rules,
     /// which back the per-window threshold lists and let a window that's gone
     /// missing surface as dormant (rules kept, not deleted).
-    @Query private var alertRules: [AlertRule]
+    private var alertRules: [AlertRuleValue] { read.rules }
 
     /// The **active** login's scoped windows. Alerts evaluate against the
     /// active account and never against the window's scope — an alarm a
     /// display filter could silence is a footgun — so the card that configures
     /// them lists the same account's windows the evaluator will see.
     ///
-    /// The account is an input rather than read from defaults here: `init`
-    /// builds the query once, and a card that read it for itself kept the
-    /// previous login's windows after a switch (the new login's could not be
-    /// configured, and live rules showed as paused) until Settings was left
-    /// and reopened. `SettingsView` keys the card on it.
+    /// The account is an input rather than read from defaults here: a card
+    /// that read it for itself kept the previous login's windows after a
+    /// switch (the new login's could not be configured, and live rules showed
+    /// as paused) until Settings was left and reopened. `SettingsView` keys
+    /// the card on it, so a switch builds a new card that reads the new
+    /// login's windows for its first frame.
+    private let activeAccountId: String?
+
     init(activeAccountId: String?) {
-        _scopedSamples = Query(
-            LimitScope.usageLimits(account: activeAccountId, limit: 200))
+        self.activeAccountId = activeAccountId
     }
 
     /// The per-model windows present in the latest poll, active-first then
     /// hottest (the dashboard's `latestBatch` order), excluding the account-wide
-    /// rows the fixed 5h/7d subsections already own.
-    private var presentScoped: [UsageLimitSample] {
-        scopedSamples.latestBatch().filter { ScopedRateLimitAlerts.isModelOrSurfaceScoped($0) }
-    }
+    /// rows the fixed 5h/7d subsections already own (`SettingsRead.scopedWindows`).
+    private var presentScoped: [ScopedWindowRow] { read.scopedWindows }
 
     /// Configured scoped windows that aren't in the current poll — their rules
     /// are dormant (kept). Listed after the live windows, marked inactive.
     private var dormantIdentities: [String] {
-        ScopedRateLimitAlerts
-            .dormantIdentities(in: alertRules, present: Set(presentScoped.map(\.identity)))
-            .sorted()
+        alertRules.dormantScopedIdentities(present: Set(presentScoped.map(\.identity))).sorted()
     }
 
     /// Best display name for a dormant identity — the name stored on its rule
     /// (set to the window label when it was live), falling back to the identity.
     private func dormantTitle(_ identity: String) -> String {
-        alertRules.first { $0.metric == AlertRuleMetric.rateLimitPct && $0.scopedWindow == identity }?
-            .name ?? identity
+        alertRules.first { $0.isScopedThreshold(for: identity) }?.name ?? identity
+    }
+
+    /// The scoped thresholds' writes, each shown at once (`AlertRuleWrites`).
+    private var edits: ScopedThresholdEdits {
+        ScopedThresholdEdits(
+            add: { rule in
+                let saved = AlertRuleWrites.insert(rule, in: context)
+                read.rules.append(saved)
+            },
+            set: { id, value in
+                guard let saved = AlertRuleWrites.update(id, in: context, { $0.thresholdValue = value }),
+                      let index = read.rules.firstIndex(where: { $0.id == id }) else { return }
+                read.rules[index] = saved
+            },
+            remove: { id in
+                AlertRuleWrites.delete(id, in: context)
+                read.rules.removeAll { $0.id == id }
+            })
     }
 
     var body: some View {
+        // Read here: an account write, a poll's rate-limit rows or a rule
+        // save re-runs this body and its read.
+        let key = SettingsReadKey(parts: [.accounts, .rules, .scopedWindows], account: activeAccountId)
+        let edits = self.edits
         PacerCard("Rate-limit alerts", content: {
             VStack(alignment: .leading, spacing: 14) {
                 Toggle("Enable rate-limit notifications", isOn: $enabled)
@@ -1012,7 +1047,8 @@ struct RateLimitAlertsCard: View {
                         isActive: row.isActive,
                         isPresent: true,
                         enabled: enabled,
-                        rules: alertRules
+                        rules: alertRules,
+                        edits: edits
                     )
                 }
                 // Dormant windows: configured but absent from the current poll.
@@ -1024,7 +1060,8 @@ struct RateLimitAlertsCard: View {
                         isActive: false,
                         isPresent: false,
                         enabled: enabled,
-                        rules: alertRules
+                        rules: alertRules,
+                        edits: edits
                     )
                 }
             }
@@ -1055,6 +1092,9 @@ struct RateLimitAlertsCard: View {
                 Text("Pacer's banner style is set there — choose **Banners** or **Alerts** rather than **None**.")
             }
         })
+        .settingsRead(key) { fresh in
+            if fresh != read { read = fresh }
+        }
     }
 
     private func openNotificationsSettings() {
@@ -1204,7 +1244,6 @@ private struct ThresholdRow: View {
 /// `scopedWindow == identity`) so the rows persist ("kept, not deleted") and a
 /// window that disappears from the poll simply shows as dormant.
 private struct ScopedThresholdSubsection: View {
-    @Environment(\.modelContext) private var context
     let identity: String
     let title: String
     /// The window currently in effect for the account (server's binding limit).
@@ -1214,11 +1253,13 @@ private struct ScopedThresholdSubsection: View {
     /// Master `notificationsEnabled` — greys the controls when off.
     let enabled: Bool
     /// All alert rules; filtered to this identity's rate-limit rows below.
-    let rules: [AlertRule]
+    let rules: [AlertRuleValue]
+    /// The card's writes, which it shows as they are saved.
+    let edits: ScopedThresholdEdits
 
-    private var myRules: [AlertRule] {
+    private var myRules: [AlertRuleValue] {
         rules
-            .filter { $0.metric == AlertRuleMetric.rateLimitPct && $0.scopedWindow == identity }
+            .filter { $0.isScopedThreshold(for: identity) }
             .sorted { $0.thresholdValue < $1.thresholdValue }
     }
 
@@ -1257,7 +1298,8 @@ private struct ScopedThresholdSubsection: View {
                     ScopedThresholdRow(
                         rule: rule,
                         enabled: enabled && isPresent,
-                        onRemove: { remove(rule) }
+                        onSet: { edits.set(rule.id, $0) },
+                        onRemove: { edits.remove(rule.id) }
                     )
                 }
             }
@@ -1267,28 +1309,34 @@ private struct ScopedThresholdSubsection: View {
     private func addThreshold() {
         let highest = myRules.map { SafeInt.value($0.thresholdValue, rounding: .toNearestOrAwayFromZero) }.max()
         let defaultValue = highest.map { min(99, ($0 + 99) / 2) } ?? 75
-        context.insert(AlertRule(
+        edits.add(AlertRule(
             name: title,
             metric: AlertRuleMetric.rateLimitPct,
             thresholdValue: Double(defaultValue),
             scopedWindow: identity
         ))
-        try? context.save()
-    }
-
-    private func remove(_ rule: AlertRule) {
-        context.delete(rule)
-        try? context.save()
     }
 }
 
-/// One scoped-window threshold row — a slider bound straight through to the
-/// backing `AlertRule`, with the value and a delete button trailing. Mirrors
-/// `ThresholdRow` but persists via SwiftData rather than the CSV store.
+/// The Rate-limit alerts card's writes of its scoped thresholds: each saves
+/// on the main context (`AlertRuleWrites`) and puts what it saved on screen at
+/// once, ahead of the read the save sets off.
+private struct ScopedThresholdEdits {
+    let add: (AlertRule) -> Void
+    /// The rule's id and its new threshold.
+    let set: (String, Double) -> Void
+    let remove: (String) -> Void
+}
+
+/// One scoped-window threshold row — a slider that saves the backing
+/// `AlertRule` as it moves, with the value and a delete button trailing.
+/// Mirrors `ThresholdRow` but persists via SwiftData rather than the CSV
+/// store.
 private struct ScopedThresholdRow: View {
-    @Environment(\.modelContext) private var context
-    @Bindable var rule: AlertRule
+    let rule: AlertRuleValue
     let enabled: Bool
+    /// Saves the new threshold and shows it (`ScopedThresholdEdits.set`).
+    let onSet: (Double) -> Void
     let onRemove: () -> Void
 
     var body: some View {
@@ -1296,10 +1344,7 @@ private struct ScopedThresholdRow: View {
             Slider(
                 value: Binding(
                     get: { rule.thresholdValue },
-                    set: {
-                        rule.thresholdValue = max(1, min(99, $0.rounded()))
-                        try? context.save()
-                    }
+                    set: { onSet(max(1, min(99, $0.rounded()))) }
                 ),
                 in: 1...99
             )
@@ -1363,7 +1408,13 @@ private struct DailyCostAlertCard: View {
 
 private struct CustomRulesCard: View {
     @Environment(\.modelContext) private var context
-    @Query(sort: \AlertRule.createdAt) private var rules: [AlertRule]
+    /// The alert rules, oldest first, and the accounts, read off the main
+    /// actor on gated signals (`SettingsReadKey`, #577), not through two
+    /// `@Query`s re-run on the main thread after every save of the store.
+    /// Read in `body`. A rule added, toggled or removed here is applied as it
+    /// is saved (`AlertRuleWrites`), so the control shows it at once.
+    @State private var read = SettingsReadData.empty
+    private var rules: [AlertRuleValue] { read.rules }
     @State private var draftMetric: String = AlertRuleMetric.weeklyCost
     @State private var draftName: String = ""
     @State private var draftThreshold: Double = 100
@@ -1373,7 +1424,7 @@ private struct CustomRulesCard: View {
     @State private var draftAccount: String?
     /// Shown only when there is more than one — a picker with a single option
     /// is a question with one answer.
-    @Query private var accounts: [Account]
+    private var accounts: [SettingsAccount] { read.accounts }
 
     private var isMultiAccount: Bool { accounts.count > 1 }
 
@@ -1383,15 +1434,19 @@ private struct CustomRulesCard: View {
     }
 
     var body: some View {
+        // Read here: an account write or a rule save re-runs this body and its
+        // read.
+        let key = SettingsReadKey(parts: [.accounts, .rules])
         PacerCard("Custom alerts", content: {
             VStack(alignment: .leading, spacing: 12) {
                 // Scoped rate-limit rules (metric == rateLimitPct) are owned by
                 // the auto-listed Rate-limit alerts card above — exclude them
                 // here so they don't read as broken custom rules.
                 ForEach(rules.filter { $0.metric != AlertRuleMetric.rateLimitPct }, id: \.id) { rule in
-                    RuleRow(rule: rule, accountName: accountName(rule.accountId)) {
-                        context.delete(rule)
-                        try? context.save()
+                    RuleRow(rule: rule, accountName: accountName(rule.accountId),
+                            onToggle: { setEnabled(rule.id, $0) }) {
+                        AlertRuleWrites.delete(rule.id, in: context)
+                        read.rules.removeAll { $0.id == rule.id }
                     }
                     Divider().opacity(0.3)
                 }
@@ -1400,6 +1455,18 @@ private struct CustomRulesCard: View {
         }, footer: {
             Text("Add rules for metrics not covered by the built-in toggles — weekly cost, daily tokens, etc. Each fires at most once per day per rule.")
         })
+        .settingsRead(key) { fresh in
+            if fresh != read { read = fresh }
+        }
+    }
+
+    /// Saves the rule's switch and shows it at once. The switch wrote the
+    /// model object it was bound to and left the save to the context's
+    /// autosave; it saves now, so the read that follows sees it.
+    private func setEnabled(_ id: String, _ enabled: Bool) {
+        guard let saved = AlertRuleWrites.update(id, in: context, { $0.enabled = enabled }),
+              let index = read.rules.firstIndex(where: { $0.id == id }) else { return }
+        read.rules[index] = saved
     }
 
     @ViewBuilder
@@ -1430,13 +1497,13 @@ private struct CustomRulesCard: View {
             Button("Add") {
                 let trimmed = draftName.trimmingCharacters(in: .whitespaces)
                 guard !trimmed.isEmpty, draftThreshold > 0 else { return }
-                context.insert(AlertRule(
+                let saved = AlertRuleWrites.insert(AlertRule(
                     name: trimmed,
                     metric: draftMetric,
                     thresholdValue: draftThreshold,
                     accountId: draftAccount
-                ))
-                try? context.save()
+                ), in: context)
+                read.rules.append(saved)
                 draftName = ""
                 draftThreshold = 100
             }
@@ -1464,15 +1531,17 @@ private struct CustomRulesCard: View {
     }
 
     private struct RuleRow: View {
-        @Bindable var rule: AlertRule
+        let rule: AlertRuleValue
         /// Nil on a single-account machine, or for a rule that watches every
         /// account — in both cases there is nothing worth saying.
         let accountName: String?
+        /// Saves the switch and shows it (`CustomRulesCard.setEnabled`).
+        let onToggle: (Bool) -> Void
         let onRemove: () -> Void
 
         var body: some View {
             HStack(spacing: 12) {
-                Toggle("", isOn: $rule.enabled)
+                Toggle("", isOn: Binding(get: { rule.enabled }, set: { onToggle($0) }))
                     .labelsHidden()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rule.name)
@@ -1864,6 +1933,8 @@ private struct DesktopCredentialsCard: View {
     private func setExtraFolders(_ folders: [String]) {
         PacerSettings.store.set(folders, forKey: PacerSettings.Key.desktopExtraDataDirectories)
         extraFolders = folders
+        // The key holds paths, so the settings watch does not read it.
+        Analytics.capture(.desktopExtraDataDirsChanged(configured: !folders.isEmpty))
     }
 
     private func addFolder() {
@@ -2942,19 +3013,59 @@ private struct APIServerCard: View {
 
 // MARK: - Claude Code skill
 
-/// Install (and keep current) the `pacer` skill in `~/.claude/skills/`.
+/// The `pacer` skill, two ways (#132): Pacer's Claude Code plugin, or a copy
+/// Pacer puts in `~/.claude/skills/` on a click and keeps in step with the app.
 ///
-/// The skill ships inside the app bundle, so the only thing this card does is
-/// copy it out and report whether the copy is current — the update story is
-/// then Pacer's own: a Sparkle update replaces the bundled copy and the next
-/// launch re-syncs an unmodified installation.
-private struct ClaudeSkillCard: View {
-    @State private var status: ClaudeSkillInstaller.Status?
+/// The plugin installs three ways, all through Claude Code's own installer:
+/// the command, copied to run in Terminal; the Install button, which runs it
+/// once the user confirms what it changes (it writes Claude Code's
+/// `settings.json`, so never without that: AGENTS.md); and
+/// `pacer plugin install`. Moving from the copy to the plugin removes the copy
+/// only when it is Pacer's own and unedited, nothing the user wrote points at
+/// it, and they confirm (`SkillMigration`).
+struct ClaudeSkillCard: View {
+    /// Everything the card shows: read from disk by `refresh`, or fixed for
+    /// a render of a state this Mac is not in (`LiveRenderMode`'s `skill` page).
+    struct Snapshot {
+        var status: ClaudeSkillInstaller.Status
+        var plugin: ClaudePlugin.State
+        var offer: SkillMigration.Offer
+        /// Lines in the user's CLAUDE.md or rules that point into the copy.
+        var references: [SkillPathReference]
+        /// This app's marketing version, which a release's plugin carries.
+        var appVersion: String?
+    }
+
+    enum InstallPhase: Equatable {
+        case idle, installing
+        case installed
+        case failed(String)
+    }
+
+    private let fixed: Snapshot?
+    @State private var snapshot: Snapshot?
+    @State private var phase: InstallPhase
     @State private var failure: String?
     @State private var busy = false
-    @State private var copiedImport = false
+    /// Which line's Copy button was just pressed.
+    @State private var copied: String?
+    /// The removal the confirmation dialog is asking about: the files it lists.
+    @State private var removal: SkillMigration.Confirmation?
+    /// The install the confirmation dialog is asking about: which `claude`.
+    @State private var installPlan: ClaudePluginInstall.Plan?
+
+    init(fixed: Snapshot? = nil, phase: InstallPhase = .idle) {
+        self.fixed = fixed
+        _snapshot = State(initialValue: fixed)
+        _phase = State(initialValue: phase)
+    }
 
     private var installer: ClaudeSkillInstaller? { ClaudeSkillInstaller.bundled() }
+    private var status: ClaudeSkillInstaller.Status? { snapshot?.status }
+    private var plugin: ClaudePlugin.State { snapshot?.plugin ?? .notInstalled }
+    private var offer: SkillMigration.Offer { snapshot?.offer ?? .none }
+    private var references: [SkillPathReference] { snapshot?.references ?? [] }
+    private var pluginIsOlder: Bool { Self.isOlder(plugin.version, than: snapshot?.appVersion) }
 
     var body: some View {
         PacerCard("Claude Code skill", content: {
@@ -2964,9 +3075,10 @@ private struct ClaudeSkillCard: View {
                     Text(statusText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let status, status.state != .unavailable {
+                if hasCopy, let status {
                     Text(status.destination.path.replacingOccurrences(
                         of: NSHomeDirectory(), with: "~"))
                         .font(.system(size: 11, design: .monospaced))
@@ -2979,56 +3091,71 @@ private struct ClaudeSkillCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if isInstalled {
+                pluginSection
+
+                if hasCopy, !plugin.isDelivering {
                     Divider().opacity(0.4)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Add this line to `~/.claude/CLAUDE.md` so Claude paces long runs without being asked:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            Text(ClaudeSkillInstaller.claudeMdImportLine)
-                                .font(.system(size: 11, design: .monospaced))
-                                .textSelection(.enabled)
-                            Button(copiedImport ? "Copied" : "Copy") { copyImportLine() }
-                                .pacerDenseControl()
-                        }
+                        commandLine(ClaudeSkillInstaller.claudeMdImportLine)
                         Text("It points at a file Pacer keeps current, so it never needs re-pasting.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                HStack(spacing: 8) {
-                    Spacer(minLength: 8)
-                    if isInstalled {
-                        Button("Reveal") { reveal() }
-                            .pacerDenseControl()
-                        Button("Remove") { perform { try $0.uninstall() } }
-                            .pacerDenseControl()
+                if hasCopy || !plugin.isInstalled {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 8)
+                        if hasCopy {
+                            Button("Reveal") { reveal() }
+                                .pacerDenseControl()
+                        }
+                        if case .removeCopy(let files) = offer {
+                            Button("Remove Copy…") { removal = .init(confirming: files) }
+                                .pacerDenseControl()
+                        } else if hasCopy {
+                            // Removing the copy under an import would leave the
+                            // import broken (#132): the lines go first.
+                            Button("Remove") { perform { try $0.uninstall() } }
+                                .pacerDenseControl()
+                                .disabled(busy || !references.isEmpty)
+                                .help(references.isEmpty ? ""
+                                      : "Delete the lines in ~/.claude/CLAUDE.md that point at it first.")
+                        }
+                        // Copying beside an installed plugin would load the skill twice.
+                        if !plugin.isInstalled {
+                            Button(primaryLabel) { perform { try $0.install() } }
+                                .pacerDenseControl()
+                                .disabled(busy || installer == nil || status?.state == .upToDate)
+                        }
                     }
-                    Button(primaryLabel) { perform { try $0.install() } }
-                        .pacerDenseControl()
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(busy || installer == nil || status?.state == .upToDate)
                 }
             }
         }, footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Teaches Claude Code to read your usage from Pacer and pace a long run against it: report every window, gate a fan-out of subagents on one cheap shared read, and wait out a reset instead of losing the run. Works with the local API on or off.")
-                Text("~/.claude/skills/pacer/pacer report")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                Text("Pacer keeps the installed copy in step with the app. A file you edit yourself is left alone until you press Overwrite.")
+                Text("The plugin updates with `\(ClaudePlugin.updateCommand)`; in a terminal, `pacer plugin status` says which one Claude Code has. Pacer keeps a copy in step with the app, and leaves a file you edit alone until you press Overwrite.")
                     .padding(.top, 2)
             }
         })
+        .alert("Remove the copy in ~/.claude/skills?",
+               isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               presenting: removal) { confirmation in
+            Button("Remove Copy", role: .destructive) { removeCopy(confirmation) }
+            Button("Cancel", role: .cancel) {}
+        } message: { confirmation in
+            Text("The plugin carries the same skill. Removes \(confirmation.files.joined(separator: ", ")) and the pacer link from ~/.claude/skills/pacer. Anything that still runs ~/.claude/skills/pacer/pacer stops working: Pacer checked ~/.claude/CLAUDE.md and ~/.claude/rules, not your projects.")
+        }
         .onAppear(perform: refresh)
         // The launch-time re-sync after an update runs in the background and
         // can finish after this card appeared, and the file can be edited by
         // hand while Pacer runs. Either left "Update available" or a stale
-        // "Installed" on screen until Settings was reopened.
+        // "Installed" on screen until Settings was reopened. Installing the
+        // plugin in Terminal happens outside Pacer, so coming back re-reads too.
         .onReceive(NotificationCenter.default.publisher(for: .pacerClaudeSkillDidSync)) { _ in
             refresh()
         }
@@ -3036,24 +3163,137 @@ private struct ClaudeSkillCard: View {
             for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
     }
 
-    private var isInstalled: Bool { status?.isInstalled ?? false }
+    // MARK: Plugin
+
+    @ViewBuilder
+    private var pluginSection: some View {
+        switch (plugin, offer) {
+        case (.notInstalled, _):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(hasCopy
+                     ? "Also available as a Claude Code plugin, which needs no line in CLAUDE.md. Install it, or run this in Terminal; then remove the copy here:"
+                     : "Install it as a Claude Code plugin, or run this in Terminal:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Text(ClaudePlugin.installCommand)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(copied == ClaudePlugin.installCommand ? "Copied" : "Copy") {
+                        copy(ClaudePlugin.installCommand)
+                    }
+                    .pacerDenseControl()
+                    Button("Install…") { askToInstall() }
+                        .pacerDenseControl()
+                        .disabled(phase == .installing)
+                }
+                switch phase {
+                case .installing:
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Installing with Claude Code…").font(.caption).foregroundStyle(.secondary)
+                    }
+                case .failed(let message):
+                    Text(message).font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .idle, .installed:
+                    EmptyView()
+                }
+            }
+            .alert("Install the Pacer plugin?",
+                   isPresented: Binding(get: { installPlan != nil }, set: { if !$0 { installPlan = nil } }),
+                   presenting: installPlan) { plan in
+                // The user's yes is this button: nothing runs without it.
+                Button("Install") { install(plan) }
+                Button("Cancel", role: .cancel) {}
+            } message: { plan in
+                Text(verbatim: "Pacer runs Claude Code's own installer:\n\(plan.commandLine)\n\nIt "
+                     + ClaudePluginInstall.changes.joined(separator: ", ") + ".")
+            }
+        case (_, .blocked(let references)):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("To remove the copy, first delete these lines. The plugin loads the same note into every session:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
+                    // Verbatim: the user's own line, backticks and all.
+                    Text(verbatim: "\(ref.file.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")):\(ref.line)  \(ref.text)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        case (_, .keepEdited):
+            Text("The copy has your edits, so Pacer leaves it. Delete it yourself once you have moved them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case (.installed(_, let enabled), _) where enabled != true:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("The plugin is turned off. To turn it on:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                commandLine("claude plugin enable \(ClaudePlugin.pluginId)")
+            }
+        case (.installed, _) where pluginIsOlder:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("This Pacer is newer than the plugin. To update it:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                commandLine(ClaudePlugin.updateCommand)
+            }
+        case (.installed, _) where phase == .installed:
+            Text("New Claude Code sessions load it; /reload-plugins loads it in a running one.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        default:
+            EmptyView()
+        }
+    }
+
+    /// A command or line to paste, with its Copy button.
+    private func commandLine(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .font(.system(size: 11, design: .monospaced))
+                .textSelection(.enabled)
+            Button(copied == text ? "Copied" : "Copy") { copy(text) }
+                .pacerDenseControl()
+        }
+    }
+
+    // MARK: State
+
+    private var hasCopy: Bool { status?.isInstalled ?? false }
 
     private var dotColor: Color {
+        if plugin.isDelivering {
+            return hasCopy || pluginIsOlder ? .yellow : .green
+        }
         switch status?.state {
         case .upToDate:                 return .green
         case .outdated, .modified:      return .yellow
         case .foreign:                  return .red
-        default:                        return .secondary
+        default:                        return plugin.isInstalled ? .yellow : .secondary
         }
     }
 
     private var statusText: String {
         guard let status else { return "Checking…" }
+        if plugin.isDelivering {
+            let version = plugin.version.map { " · \($0)" } ?? ""
+            return hasCopy
+                ? "Installed twice: as the plugin\(version) and as a copy, so Claude sees the skill twice."
+                : "Installed as a plugin\(version)"
+        }
         switch status.state {
         case .unavailable:
             return "Not available in this build."
         case .notInstalled:
-            return "Not installed."
+            return plugin.isInstalled ? "Plugin installed, turned off." : "Not installed."
         case .upToDate:
             return "Installed · \(status.bundledVersion)"
         case .outdated(let installed):
@@ -3071,14 +3311,34 @@ private struct ClaudeSkillCard: View {
         case .modified:  return "Overwrite"
         case .upToDate:  return "Installed"
         case .foreign:   return "Replace"
-        default:         return "Install"
+        default:         return "Copy into ~/.claude/skills"
         }
     }
 
+    /// `0.9.12` before `0.9.13`; anything unparseable is not "older".
+    private static func isOlder(_ version: String?, than other: String?) -> Bool {
+        func parts(_ v: String?) -> [Int]? {
+            guard let v else { return nil }
+            let p = v.split(separator: ".").map { Int($0) }
+            return p.contains(nil) || p.isEmpty ? nil : p.compactMap { $0 }
+        }
+        guard let a = parts(version), let b = parts(other) else { return false }
+        return a.lexicographicallyPrecedes(b)
+    }
+
+    // MARK: Actions
+
     private func refresh() {
-        status = installer?.status()
-            ?? ClaudeSkillInstaller.Status(state: .unavailable, bundledVersion: "",
-                                           destination: URL(fileURLWithPath: "/"))
+        guard fixed == nil else { return }
+        let claude = ClaudePlugin.forUser()
+        snapshot = Snapshot(
+            status: installer?.status()
+                ?? ClaudeSkillInstaller.Status(state: .unavailable, bundledVersion: "",
+                                               destination: URL(fileURLWithPath: "/")),
+            plugin: claude.state(),
+            offer: installer.map { SkillMigration.offer(installer: $0, plugin: claude) } ?? .none,
+            references: SkillPathReference.find(under: claude.configDir),
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     }
 
     private func perform(_ action: (ClaudeSkillInstaller) throws -> Void) {
@@ -3094,15 +3354,52 @@ private struct ClaudeSkillCard: View {
         refresh()
     }
 
-    private func copyImportLine() {
+    /// Finds `claude` and asks; a Mac without it gets the reason instead.
+    private func askToInstall() {
+        switch ClaudePluginInstall.plan(environment: ProcessInfo.processInfo.environment,
+                                        home: FileManager.default.homeDirectoryForCurrentUser) {
+        case .success(let plan):
+            phase = .idle
+            installPlan = plan
+        case .failure(let why):
+            phase = .failed(why.message)
+        }
+    }
+
+    /// The confirmed install: Claude Code's installer, off the main thread
+    /// (a clone takes seconds), then a fresh read of what it recorded.
+    private func install(_ plan: ClaudePluginInstall.Plan) {
+        phase = .installing
+        let environment = ProcessInfo.processInfo.environment
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                ClaudePluginInstall.run(plan, confirmed: true, environment: environment)
+            }.value
+            switch outcome {
+            case .installed:         phase = .installed
+            case .failed(let why):   phase = .failed(why.message)
+            case .declined:          phase = .idle
+            }
+            refresh()
+        }
+    }
+
+    private func removeCopy(_ confirmation: SkillMigration.Confirmation) {
+        perform { try SkillMigration.removeCopy(confirmation, installer: $0, plugin: .forUser()) }
+        if failure != nil {
+            failure = "Nothing was removed: something changed since the question. Check the card and try again."
+        }
+    }
+
+    private func copy(_ text: String) {
         #if canImport(AppKit)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ClaudeSkillInstaller.claudeMdImportLine, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
         #endif
-        copiedImport = true
+        copied = text
         // Long enough to register as feedback, short enough that the button
         // does not read as a permanent state.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedImport = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if copied == text { copied = nil } }
     }
 
     private func reveal() {
@@ -3110,6 +3407,39 @@ private struct ClaudeSkillCard: View {
         #if canImport(AppKit)
         NSWorkspace.shared.activateFileViewerSelecting([status.destination])
         #endif
+    }
+}
+
+extension ClaudeSkillCard {
+    /// Every state the card has, for `LiveRenderMode`'s `skill` page: this
+    /// Mac's own state is on the `settings` page, and it is only ever one.
+    static var renderStates: [(name: String, snapshot: Snapshot, phase: InstallPhase)] {
+        let copyPath = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/skills/pacer")
+        let app = "0.9.13"
+        func status(_ state: ClaudeSkillInstaller.State) -> ClaudeSkillInstaller.Status {
+            .init(state: state, bundledVersion: "\(app) (1)", destination: copyPath)
+        }
+        let importLine = SkillPathReference(
+            file: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/CLAUDE.md"), line: 12,
+            text: "- **Pacing**: gate long runs with the pacer skill. @~/.claude/skills/pacer/pacing.md")
+        let files = ["SKILL.md", "pace-guard.sh", "pacing.md", "planning.md", "reference.md"]
+        let on = ClaudePlugin.State.installed(version: app, enabled: true)
+        func snap(_ copy: ClaudeSkillInstaller.State, _ plugin: ClaudePlugin.State,
+                  _ offer: SkillMigration.Offer = .none, refs: [SkillPathReference] = []) -> Snapshot {
+            Snapshot(status: status(copy), plugin: plugin, offer: offer, references: refs, appVersion: app)
+        }
+        return [
+            ("none", snap(.notInstalled, .notInstalled), .idle),
+            ("installing", snap(.notInstalled, .notInstalled), .installing),
+            ("install-failed", snap(.notInstalled, .notInstalled), .failed(ClaudePluginInstall.Failure.claudeNotFound.message)),
+            ("copied", snap(.upToDate, .notInstalled, refs: [importLine]), .idle),
+            ("plugin", snap(.notInstalled, on), .installed),
+            ("plugin-update", snap(.notInstalled, .installed(version: "0.9.12", enabled: true)), .idle),
+            ("plugin-off", snap(.notInstalled, .installed(version: app, enabled: false)), .idle),
+            ("both", snap(.upToDate, on, .removeCopy(files: files)), .idle),
+            ("both-blocked", snap(.upToDate, on, .blocked(references: [importLine]), refs: [importLine]), .idle),
+            ("both-edited", snap(.modified(installed: "\(app) (1)"), on, .keepEdited), .idle),
+        ]
     }
 }
 
@@ -3290,6 +3620,44 @@ private extension View {
         apply: @escaping @MainActor (Value) -> Void
     ) -> some View {
         modifier(AppGroupDefaultsChange(read: read, apply: apply))
+    }
+}
+
+private extension View {
+    /// A Settings card's read of the store (#577): the first frame on the main
+    /// thread, as the `@Query`s it replaces did, and every later one off it
+    /// whenever `key` moves. `apply` gets each read still wanted
+    /// (`SettingsReadKey.sameView`); a read that fails keeps what the card
+    /// shows, which is always its own view's.
+    ///
+    /// The card builds `key` in its own `body` and keeps what `apply` hands it
+    /// in its own `@State`, read in that `body`: this modifier holds only
+    /// which read is shown, which nothing draws.
+    func settingsRead(_ key: SettingsReadKey,
+                      apply: @escaping @MainActor (SettingsReadData) -> Void) -> some View {
+        modifier(SettingsReadModifier(key: key, apply: apply))
+    }
+}
+
+private struct SettingsReadModifier: ViewModifier {
+    let key: SettingsReadKey
+    let apply: @MainActor (SettingsReadData) -> Void
+    @Environment(\.modelContext) private var modelContext
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<SettingsReadKey>()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard reads.shown == nil, let ticket = reads.begin(key),
+                      let read = key.loadNow(modelContext.container), reads.land(ticket) else { return }
+                apply(read)
+            }
+            .task(id: key) {
+                guard let ticket = reads.begin(key) else { return }
+                guard let read = await key.load(modelContext.container), reads.land(ticket) else { return }
+                apply(read)
+            }
     }
 }
 

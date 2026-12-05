@@ -13,18 +13,21 @@ public struct CollectionHistoryReadKey: Hashable, Sendable {
     /// `SampleWriteSignal.attributionDashboardGeneration`: a merge moved rows
     /// between projects without writing a sample.
     public var attributions: UInt64
-    /// Each collection's members and rules, which decide its projects.
-    public var collections: [String]
+    /// `CollectionsWriteSignal.generation`: an edit to a collection, whose
+    /// members and rules decide its projects (#577; was a fingerprint of every
+    /// collection, built from a `@Query` that re-ran on every save).
+    public var collections: UInt64
 
     public init(view: CollectionHistoryData.Key, writes: UInt64 = 0, attributions: UInt64 = 0,
-                collections: [String] = []) {
+                collections: UInt64 = 0) {
         self.view = view
         self.writes = writes
         self.attributions = attributions
         self.collections = collections
     }
 
-    /// All: the account rollups, which History reads through its own queries.
+    /// All: the account rollups, which History reads on a key of their own
+    /// (`HistoryReadKey`).
     public var isAll: Bool { view.collectionId.isEmpty }
 
     /// The same collection, account and window. A read at an older write is
@@ -73,7 +76,8 @@ public enum CollectionHistoryShown: Sendable {
     }
 
     /// What to draw with `selected` picked. All draws at once: its rows are
-    /// the rollups' own queries, with nothing to wait for. A collection draws
+    /// the account rollups' read, kept current whatever is picked
+    /// (`HistoryReadKey`), with nothing to wait for. A collection draws
     /// its read once it lands, and until then whatever was drawn before (All
     /// or the previous collection), never an empty page.
     public func drawn(selected: CollectionHistoryData.Key) -> Drawn {

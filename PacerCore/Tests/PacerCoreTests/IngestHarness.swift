@@ -4,6 +4,7 @@ import SQLite3
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// AGENTS.md rule 8 for branch work (#323): run the real ingest against real
 /// data, in this test process, with no app launch and no window.
@@ -67,7 +68,13 @@ import Testing
 /// `PACER_INGEST_SAVE_BATCH=<n>` (inserts per save, to compare against the
 /// default), `PACER_INGEST_PRIORITY=userInitiated` (the cycle runs at the scan loop's
 /// `.utility` otherwise, which a machine busy with builds starves for minutes;
-/// bytes and totals do not depend on it, timings do).
+/// bytes and totals do not depend on it, timings do),
+/// `PACER_INGEST_THEN_CLAUDE_DIRS=<dir>[,<dir>…]` (later freezes of the same
+/// tree, oldest first: after the first cycle, the tree the scan reads becomes
+/// each in turn and one cycle runs on it, logging the scan line. That is a live
+/// cycle with this process's rollup caches warm, which the first cycle never
+/// has: what a burst of turns costs, #177. The scan then reads a clone of
+/// `PACER_INGEST_CLAUDE_DIR` in the scratch folder, so no input is changed).
 ///
 /// Run it through `make ingest-harness`, which builds it beside the app's DuckDB
 /// importer so a full scan takes the path users are on. Plain
@@ -82,8 +89,15 @@ struct IngestHarness {
 
     #if canImport(CDuckDB)
     static func bulkImporter() -> BulkTranscriptImporter? { ArchiveImporter() }
+    /// `PACER_INGEST_RESTORE=1`: the launch's archive restore (#526) reads
+    /// the archive copy (`PACER_INGEST_ARCHIVE`), read-only, as the app does.
+    static func archiveRestore() -> ArchiveRestoreSource? {
+        guard env["PACER_INGEST_RESTORE"] == "1", let archive = env["PACER_INGEST_ARCHIVE"] else { return nil }
+        return ArchiveRestoreReader(url: URL(fileURLWithPath: archive))
+    }
     #else
     static func bulkImporter() -> BulkTranscriptImporter? { nil }
+    static func archiveRestore() -> ArchiveRestoreSource? { nil }
     #endif
 
     func log(_ s: String) { print("[ingest] \(s)") }
@@ -93,7 +107,7 @@ struct IngestHarness {
         setvbuf(stdout, nil, _IOLBF, 0)
         let env = Self.env
         let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appendingPathComponent("pacer-ingest-\(UUID().uuidString)")
+        let scratch = TestSandbox.root.appendingPathComponent("pacer-ingest-\(UUID().uuidString)")
         try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: scratch) }
 
@@ -109,14 +123,31 @@ struct IngestHarness {
             }
             try #require(fm.fileExists(atPath: storeURL.path), "no store at \(storeURL.path)")
         } else {
-            storeURL = scratch.appendingPathComponent("pacer.sqlite")
+            // In the out dir when there is one, so a new store (a restore's,
+            // say) can be read after the run.
+            storeURL = (env["PACER_INGEST_OUT"].map(URL.init(fileURLWithPath:)) ?? scratch)
+                .appendingPathComponent("pacer.sqlite")
         }
         let existing = env["PACER_INGEST_STORE"] != nil
         let claudeDir: URL
+        let laterFreezes = (env["PACER_INGEST_THEN_CLAUDE_DIRS"] ?? "")
+            .split(separator: ",").map { URL(fileURLWithPath: String($0)) }
         if let dir = env["PACER_INGEST_CLAUDE_DIR"] {
-            claudeDir = URL(fileURLWithPath: dir)
-            try #require(fm.fileExists(atPath: claudeDir.appendingPathComponent("projects").path),
-                         "no projects/ under \(claudeDir.path)")
+            let given = URL(fileURLWithPath: dir)
+            try #require(fm.fileExists(atPath: given.appendingPathComponent("projects").path),
+                         "no projects/ under \(given.path)")
+            if laterFreezes.isEmpty {
+                claudeDir = given
+            } else {
+                // Later freezes replace the tree between cycles: a clone, so
+                // the caller's freeze stays as it was.
+                claudeDir = scratch.appendingPathComponent("claude")
+                try Self.cloneProjects(from: given, into: claudeDir)
+                for later in laterFreezes {
+                    try #require(fm.fileExists(atPath: later.appendingPathComponent("projects").path),
+                                 "no projects/ under \(later.path)")
+                }
+            }
         } else {
             claudeDir = scratch.appendingPathComponent("claude")
             try fm.createDirectory(at: claudeDir.appendingPathComponent("projects"),
@@ -129,6 +160,18 @@ struct IngestHarness {
         log("transcripts: \(env["PACER_INGEST_CLAUDE_DIR"] == nil ? "none" : claudeDir.path)")
         let importer = Self.bulkImporter()
         log("ingest: \(importer == nil ? "line parser (no DuckDB in this build; make ingest-harness has it)" : "DuckDB bulk importer")")
+        let restore = Self.archiveRestore()
+        if let restore {
+            log("archive restore: on, from the archive copy")
+            // The launch check's archive half, on its own: open read-only,
+            // GROUP BY date, close. The first is the cold one.
+            for i in 1...3 {
+                let t = Date()
+                let days = try restore.dayCounts().count
+                log(String(format: "archive check %d: %d day(s) in %.1f ms", i, days,
+                           Date().timeIntervalSince(t) * 1000))
+            }
+        }
 
         // Pricing from a fixed catalog and the bundled curated file, so two
         // runs (two builds) price identically whatever the network did.
@@ -201,7 +244,9 @@ struct IngestHarness {
                                  saveBatchSize: Int(env["PACER_INGEST_SAVE_BATCH"] ?? "")
                                      ?? ScanCoordinator.Configuration().saveBatchSize,
                                  bulkImporter: importer,
-                                 desktopSessions: DesktopSessionDirectory(dataDirectories: desktopDirs)),
+                                 archiveRestore: restore,
+                                 desktopSessions: DesktopSessionDirectory(dataDirectories: desktopDirs),
+                                 observationLedger: Self.observationLedger),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": claudeDir.path]),
             homeDirectory: home)
 
@@ -215,8 +260,8 @@ struct IngestHarness {
                    report.wasFullScan ? "full" : "incremental", report.durationSeconds,
                    report.scanProgress.entriesParsed, report.scanProgress.filesScanned,
                    report.persisterStats.inserted, report.persisterStats.upgradedFromPartial))
-        log(String(format: "  parse %.0f · cursors %.0f · daily %.0f · hourly %.0f · project %.0f · session %.0f ms",
-                   p.scanMs, p.saveCursorsMs, p.dailyRecomputeMs, p.hourlyRecomputeMs,
+        log(String(format: "  parse %.0f · restore %.0f · cursors %.0f · daily %.0f · hourly %.0f · project %.0f · session %.0f ms",
+                   p.scanMs, p.archiveRestoreMs, p.saveCursorsMs, p.dailyRecomputeMs, p.hourlyRecomputeMs,
                    p.projectRecomputeMs, p.sessionRecomputeMs))
 
         #if canImport(CDuckDB)
@@ -224,10 +269,18 @@ struct IngestHarness {
             let url = URL(fileURLWithPath: archive)
             try #require(!url.resolvingSymlinksInPath().path.contains("/Group Containers/"), "an archive copy")
             _ = try await meter.phase("archive", into: &phases) {
-                ArchiveSync(container: container, archiveURL: url).syncNewTurns()
+                await Self.archivePass(container: container, archiveURL: url)
             }
         }
         #endif
+
+        for (i, later) in laterFreezes.enumerated() {
+            try Self.cloneProjects(from: later, into: claudeDir)
+            let next = try await meter.phase("then \(i + 1)", into: &phases) {
+                try await Self.runCycle(coordinator)
+            }
+            log("then \(i + 1) (\(later.lastPathComponent)): \(coordinator.formatReport(next))")
+        }
 
         let steady = Int(env["PACER_INGEST_STEADY_CYCLES"] ?? "") ?? 0
         if steady > 0 {
@@ -273,6 +326,25 @@ struct IngestHarness {
         default: return []
         }
     }
+
+    #if canImport(CDuckDB)
+    /// One archive pass with a fresh sync, as a launch's first is, on the
+    /// archive's own actor (#527).
+    @ArchiveActor
+    static func archivePass(container: ModelContainer, archiveURL: URL) {
+        ArchiveSync(container: container, archiveURL: archiveURL,
+                    observationLedger: observationLedger).syncNewTurns()
+        print("[ingest] observation ledger: "
+              + (observationLedger.map { "\($0.count) entr(y/ies) left after the archive pass" } ?? "off"))
+    }
+    #endif
+
+    /// The run's ledger, as the app's `.shared` (#543): the cycle records each
+    /// stored turn's line observations, the archive pass archives them.
+    /// `PACER_INGEST_OBSERVATIONS=0` runs without one, as a build before #543
+    /// archived: the control for what the columns cost.
+    static let observationLedger: ArchiveObservationLedger? =
+        env["PACER_INGEST_OBSERVATIONS"] == "0" ? nil : ArchiveObservationLedger()
 
     static var cyclePriority: TaskPriority {
         env["PACER_INGEST_PRIORITY"] == "userInitiated" ? .userInitiated : ScanCoordinator.loopPriority
@@ -350,6 +422,22 @@ struct IngestHarness {
         sqlite3_bind_text(stmt, 2, to, -1, transient)
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
         return Int(sqlite3_changes(db))
+    }
+
+    /// Make `dir/projects` a clone of `source/projects`, replacing what was
+    /// there. `cp -c` clones (no data copied on APFS) and keeps each file's
+    /// size and mtime, which is what the file cursors compare.
+    static func cloneProjects(from source: URL, into dir: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let projects = dir.appendingPathComponent("projects")
+        if fm.fileExists(atPath: projects.path) { try fm.removeItem(at: projects) }
+        let cp = Process()
+        cp.executableURL = URL(fileURLWithPath: "/bin/cp")
+        cp.arguments = ["-c", "-R", source.appendingPathComponent("projects").path, dir.path + "/"]
+        try cp.run()
+        cp.waitUntilExit()
+        guard cp.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     static func query(_ store: URL, _ sql: String) throws -> [[String]] {
@@ -533,7 +621,8 @@ final class WriteMeter: @unchecked Sendable {
     func split(_ p: ScanCoordinator.PhaseTimings, from start: Double) -> [PhaseRecord] {
         let order: [(String, Double)] = [
             ("autoAlias", p.autoAliasMs), ("metaPrep", p.metaPrepMs), ("migration", p.migrationMs),
-            ("scan", p.scanMs), ("flush", p.flushMs), ("cursors", p.saveCursorsMs),
+            ("scan", p.scanMs), ("restore", p.archiveRestoreMs), ("flush", p.flushMs),
+            ("cursors", p.saveCursorsMs),
             ("daily", p.dailyRecomputeMs), ("hourly", p.hourlyRecomputeMs),
             ("project", p.projectRecomputeMs), ("session", p.sessionRecomputeMs),
             ("probe", p.probeMs), ("save", p.saveMs), ("notify", p.notifMs),

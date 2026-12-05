@@ -3,6 +3,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #295: several Claude Desktop installs at once, each its own data folder,
 // all treated alike. Fixtures only; fictional ids throughout.
@@ -13,7 +14,7 @@ private let homeOrg = "33333333-3333-4333-8333-333333333333"
 private let desktopUser = "44444444-4444-4444-8444-444444444444"
 
 private func tempDirectory(_ label: String) throws -> URL {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory())
+    let url = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-\(label)-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
