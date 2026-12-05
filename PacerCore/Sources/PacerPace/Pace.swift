@@ -31,6 +31,9 @@ public struct PaceIO: @unchecked Sendable {
     /// Default-login changes the app judged, explained or not (#382). Empty
     /// when there is none to read.
     public var loginChanges: () -> [LoginChangeAudit.Entry]
+    /// `pacer plugin` (#132): a terminal to ask at, and `claude` to run. Off
+    /// unless a caller passes it, so tests never run Claude Code.
+    public var plugin: PacePluginIO
 
     public init(out: @escaping (String) -> Void, err: @escaping (String) -> Void,
                 now: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void,
@@ -40,7 +43,8 @@ public struct PaceIO: @unchecked Sendable {
                 telemetry: PaceTelemetry = .off,
                 source: @escaping () -> CLIRunLog.Source = { .none },
                 loginMarker: @escaping () -> DefaultLoginMarker? = { nil },
-                loginChanges: @escaping () -> [LoginChangeAudit.Entry] = { [] }) {
+                loginChanges: @escaping () -> [LoginChangeAudit.Entry] = { [] },
+                plugin: PacePluginIO = .off) {
         self.out = out
         self.err = err
         self.now = now
@@ -52,6 +56,7 @@ public struct PaceIO: @unchecked Sendable {
         self.source = source
         self.loginMarker = loginMarker
         self.loginChanges = loginChanges
+        self.plugin = plugin
     }
 
     /// The real thing: stdout, stderr, the wall clock, URLSession and git.
@@ -90,7 +95,8 @@ public struct PaceIO: @unchecked Sendable {
             telemetry: .live(),
             source: { tracker.value },
             loginMarker: { DefaultLoginMarker.read(from: DefaultLoginMarker.fileURL()) },
-            loginChanges: { LoginChangeAudit.read(from: LoginChangeAudit.fileURL()) })
+            loginChanges: { LoginChangeAudit.read(from: LoginChangeAudit.fileURL()) },
+            plugin: .live)
     }
 }
 
@@ -255,10 +261,11 @@ public enum Pace {
     static let flagNames: Set<String> = [
         "cap", "margin", "interval", "window", "model", "eta", "account", "max-wait", "max-age",
         "retries", "state", "no-refresh", "resume-headroom", "help", "pacing", "switch-grace",
+        "yes",
     ]
 
     /// For the "unknown subcommand" message.
-    static let subcommands = ["report", "json", "accounts", "sessions", "gate", "status", "wait", "safecap", "feedback", "mode"]
+    static let subcommands = ["report", "json", "accounts", "sessions", "gate", "status", "wait", "safecap", "feedback", "mode", "plugin"]
 
     /// Where `pacer feedback` would have this reported.
     static let issuesURL = "https://github.com/EricAndrechek/Pacer/issues/new"
@@ -338,11 +345,14 @@ public enum Pace {
                              (--no-refresh: never ask Pacer). So is one
                              gated before the login switched. A GO runs out
                              early when a window it binds is projected to
-                             reach its limit: `go (until 22:41Z)`
+                             reach its limit: `go (until 22:41Z)`. With
+                             --model, the verdict gated for that model: a
+                             fan-out of several models gates once for each
       wait  [--cap N]        block until the tripping window resets; 0=resume
                              20=beyond --max-wait (checkpoint & stop) 2=no Pacer.
                              A login switch resumes only onto a login with
-                             --resume-headroom left below that window's limit
+                             --resume-headroom left below that window's limit,
+                             judged once Pacer's data shows the new login
       mode [gate|informed|clear]
                              print the pacing mode and where it came from, or
                              set it for this Claude Code session (set it only
@@ -354,6 +364,15 @@ public enum Pace {
                              and names). --local, PACER_FEEDBACK=local, or
                              Settings > Privacy > crash reports off keeps it on
                              this machine, with a link to file it on GitHub
+      plugin status          how Claude Code gets the pacer skill: skill: plugin,
+                             copied (Pacer's copy in ~/.claude/skills), both,
+                             or none
+      plugin install [--yes] install Pacer's Claude Code plugin with Claude
+                             Code's own installer (claude plugin install pacer
+                             --marketplace EricAndrechek/Pacer). It changes
+                             Claude Code's settings, so it says what it will do
+                             and asks y/N at a terminal; elsewhere it needs
+                             --yes. Run it only when the user asks
 
     Flags:
       --model NAME|auto|all  which per-model caps bind (account-wide windows
@@ -381,8 +400,9 @@ public enum Pace {
                              at least 5. 0 resumes on any headroom
       --pacing gate|informed this command's pacing mode (see above)
       --switch-grace S       how long `wait` holds a far-off pause for a switch
-                             a running account switcher has a target for;
-                             default 600
+                             a running account switcher has a target for, and
+                             at most for Pacer's data to follow a login
+                             switch; default 600
       --retries N            reads of Pacer before giving up; default 3
       --state FILE           the state file; default state-session-<id>.json
                              in ~/.claude/pace for a Claude Code session,
@@ -395,7 +415,9 @@ public enum Pace {
       PACE_RUN (names a per-run state file, so two orchestrations on one
       machine do not overwrite each other's verdict), PACER_PACING
       (gate|informed), PACE_ROTATION (an account switcher's heartbeat file;
-      default ~/.claude/pace/rotation.json)
+      default ~/.claude/pace/rotation.json), PACER_CLAUDE (the `claude` that
+      `plugin install` runs; default the first on PATH, then where Claude
+      Code's installers put it), CLAUDE_CONFIG_DIR (where `plugin` looks)
 
     """
 }
@@ -417,6 +439,13 @@ final class PaceRun {
     /// The state file is this session's default one (#265), which `gate`
     /// may prune old siblings of; not one a caller named.
     private var stateIsSessionDefault = false
+    /// The verdict a `status` or `wait` that named its model answers from
+    /// (#530), fixed before resolving `auto` or inheriting a gate's settings
+    /// moves `model`. Nil: the file's latest verdict.
+    private var verdictKey: String?
+    /// This run holds the lock beside the state file (a refreshing `status`),
+    /// so its write must not wait for it.
+    private var holdingStateLock = false
     private var account: String
     private var cap: PaceRules.Cap = .safe
     /// Points below each window's safe limit to stop at (#263).
@@ -529,6 +558,7 @@ final class PaceRun {
         // report of what was run, and that is what gets quoted.
         if sub == "feedback" { return try cmdFeedback(Array(args)) }
         if sub == "mode" { return try cmdMode(Array(args)) }
+        if sub == "plugin" { return try PacePluginCommand(env: env, home: home, io: io).run(Array(args)) }
         while let flag = args.popFirst() {
             func value() throws -> String {
                 guard let v = args.popFirst() else { try die("\(flag) needs a value") }
@@ -1082,7 +1112,38 @@ final class PaceRun {
             tripLimit: tripped?.limit, goUntil: lastGoUntil,
             account: judgedAccounts.joined(separator: ","), accountFlag: account,
             login: io.loginMarker()?.accountId ?? "", followsLogin: followsLogin,
-            switchOutlook: status == "paused" ? outlook.rawValue : ""), now: now)
+            switchOutlook: status == "paused" ? outlook.rawValue : ""), now: now, lockHeld: holdingStateLock)
+    }
+
+    /// The key of the verdict this caller asked for by naming its model
+    /// (#530), and any account it named: what a gate run with the same flags
+    /// keeps its verdict under. Nil when it named no model, which reads the
+    /// latest verdict, as it always did.
+    private func requestedVerdictKey() -> String? {
+        guard given.contains("model"), !model.isEmpty else { return nil }
+        return PaceStateFile.slotKey(model: model, auto: modelAuto || model == "auto", accountFlag: account)
+    }
+
+    /// The verdict this caller answers from: its model's own, where the file
+    /// keeps one (#530), else the latest. Read afresh on every call, since a
+    /// refresh rewrites the file.
+    private func callerVerdict() -> PaceStateFile {
+        let file = PaceStateFile(path: statePath)
+        return verdictKey.flatMap { file.verdict(for: $0) } ?? file
+    }
+
+    /// The login the app wrote down, while Pacer's data still names another
+    /// account and the switch is recent enough to be lag (#531): within a
+    /// gate's catch-up window, or `--switch-grace` when that is longer, as a
+    /// wait already holds that long for a switch to come. Nil once the data
+    /// names it, for a verdict that does not follow the login, and for a
+    /// lasting disagreement (a pick in Settings), which waiting will not fix
+    /// and a gate judges as it stands.
+    private func loginAhead() -> String? {
+        guard followsLogin, let marker = io.loginMarker(),
+              io.now().timeIntervalSince(marker.changedAt) < max(Self.loginCatchUpWindow, TimeInterval(switchGrace)),
+              !judgedAccounts.contains(marker.accountId) else { return nil }
+        return marker.accountId
     }
 
     /// Said when the gate's data had not caught up with a login switch.
@@ -1110,7 +1171,7 @@ final class PaceRun {
     /// the gate's line is how an agent learns the user turned it on.
     private func informedHint() -> String {
         guard mode == .informed, !(env["CLAUDE_CODE_SESSION_ID"] ?? "").isEmpty else { return "" }
-        return " Informed pacing is on: ~/.claude/skills/pacer/planning.md applies."
+        return " Informed pacing is on: the pacer skill's planning.md applies."
     }
 
     /// What went wrong, and how loudly: `off` is ordinary; `auth` and `http`
@@ -1456,16 +1517,19 @@ final class PaceRun {
     }
 
     private func cmdStatus() throws {
-        let state = PaceStateFile(path: statePath)
+        // A caller that names its model reads that model's verdict (#530):
+        // a fan-out of two models is gated once for each.
+        verdictKey = requestedVerdictKey()
         // Lanes run for 15-60 minutes and a verdict goes stale in 15, so a
         // lane that only reads went blind partway through (#266). A stale,
         // expired or missing verdict is re-gated here, by one reader for all
         // of them. Not one for another model or margin: re-gating that with
         // its own settings would give this caller the same refusal, and with
         // this caller's, would take the verdict away from its owner.
-        if !noRefresh, let stale = staleness(state) {
-            if case .missing = stale { refresh(stale) } else if mismatch(state) == nil { refresh(stale) }
+        if !noRefresh, let stale = staleness(callerVerdict()) {
+            if case .missing = stale { refresh(stale) } else if mismatch(callerVerdict()) == nil { refresh(stale) }
         }
+        let state = callerVerdict()
         guard state.exists else {
             io.out("pace: no state file (\(statePath)) — run 'gate' first.\n")
             throw PaceExit(code: 3)
@@ -1556,16 +1620,18 @@ final class PaceRun {
                 return
             case .acquired:
                 // Another reader may have re-gated while this one waited.
-                if staleness(PaceStateFile(path: statePath)) == nil { return }
+                if staleness(callerVerdict()) == nil { return }
+                holdingStateLock = true
                 regate(stale)
-                if staleness(PaceStateFile(path: statePath)) == nil {
+                holdingStateLock = false
+                if staleness(callerVerdict()) == nil {
                     io.err("pace: \(stale.reason) — re-gated.\n")
                 }
                 return
             case .held:
                 if attempt == Self.refreshNaps { return }
                 io.nap(0.1)
-                if staleness(PaceStateFile(path: statePath)) == nil {
+                if staleness(callerVerdict()) == nil {
                     io.err("pace: \(stale.reason) — another reader re-gated it.\n")
                     return
                 }
@@ -1576,7 +1642,7 @@ final class PaceRun {
     /// A gate by the stale verdict's own settings (a missing one's are this
     /// call's), its line unprinted: `status` answers from the file it writes.
     private func regate(_ stale: Staleness) {
-        if case .missing = stale { defaultModel() } else { inherit(from: PaceStateFile(path: statePath), force: true) }
+        if case .missing = stale { defaultModel() } else { inherit(from: callerVerdict(), force: true) }
         prepare()
         let shown = io
         io.out = { _ in }
@@ -1590,7 +1656,7 @@ final class PaceRun {
     /// limit alone and "resume" at once, so an orchestrator looped gate →
     /// pause → wait → resume → gate. Flags and PACE_MODEL still win.
     private func inheritFromGate() {
-        let state = PaceStateFile(path: statePath)
+        let state = callerVerdict()
         guard state.exists else { return }
         let taken = inherit(from: state, force: false)
         // Resolved after, not inside: a refresh adopts `auto` before the
@@ -1665,7 +1731,7 @@ final class PaceRun {
     /// release because the safe limit moved in between; one told another
     /// cap, margin, horizon or window is asking its own question.
     private func seededAnchor() -> PaceRules.Anchor? {
-        let state = PaceStateFile(path: statePath)
+        let state = callerVerdict()
         guard state.exists, state.quoted("status") == "paused",
               let identity = state.quoted("tripIdentity"), !identity.isEmpty,
               let limit = state.bare("tripLimit").flatMap(Double.init),
@@ -1708,10 +1774,12 @@ final class PaceRun {
     }
 
     private func cmdWait() throws {
+        // A wait for one model of a mixed fan-out takes that model's gate (#530).
+        verdictKey = requestedVerdictKey()
         inheritFromGate()
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
-        var announced = false, overruled = false, everRead = false, fails = 0
+        var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
         // A switch restores headroom at once and Pacer sees it within
         // seconds, so a waiter looks more often than a reading changes (#184).
         if !intervalSet { interval = 15 }
@@ -1738,9 +1806,33 @@ final class PaceRun {
             everRead = true
             fails = 0
             try requireSelection()
-            for row in rows {
-                if let burn = PaceRules.burnRate(row) { seenBurn[Self.burnKey(row.account, row.identity)] = burn }
+            func noteBurns() {
+                for row in rows {
+                    if let burn = PaceRules.burnRate(row) { seenBurn[Self.burnKey(row.account, row.identity)] = burn }
+                }
             }
+            noteBurns()
+            // A login switch the data has not caught up with (#531): the app
+            // has written the new login and Pacer's data still names the old
+            // one. Judged on that, a wait stopped (exit 20) on the old login's
+            // week seconds after a switch onto a login with room, while a gate
+            // a moment later said GO. Look again as a gate does, and while the
+            // data still lags, judge nothing: neither stop nor resume on the
+            // old login's reading.
+            catchUpWithLogin()
+            noteBurns()
+            if let moved = loginAhead() {
+                if !lagAnnounced {
+                    let was = judgedAccounts.map { String($0.prefix(8)) }.joined(separator: ", ")
+                    io.out(gateOnly
+                           ? "pace: the login switched — waiting for Pacer's data to follow it before judging the new login…\n"
+                           : "pace: the login moved to \(moved.prefix(8)) and Pacer's data still says \(was) — waiting for it to follow before judging the new login…\n")
+                    lagAnnounced = true
+                }
+                io.sleep(TimeInterval(interval))
+                continue
+            }
+            lagAnnounced = false
             let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta)
             let accounts = Set(rows.map(\.account))
             let nowOn = accounts.count == 1 ? accounts.first ?? "" : ""
@@ -1807,7 +1899,14 @@ final class PaceRun {
                 // When a running switcher says it has a target, hold for the
                 // switch, for `--switch-grace`.
                 let off = current.trip.account.isEmpty ? judgedAccounts : [current.trip.account]
-                let expecting = followsLogin && (rotation()?.expectsSwitch(off: off) ?? false)
+                let rotating = followsLogin ? rotation() : nil
+                // A switch this wait was already holding for, which the
+                // switcher says it has made onto a login Pacer's data does not
+                // show yet (#531), is still coming: its target is the active
+                // login now, so it is no longer offered as one.
+                let expecting = rotating.map {
+                    $0.expectsSwitch(off: off) || (graceSince != nil && $0.hasSwitched(off: judgedAccounts))
+                } ?? false
                 if expecting {
                     if graceSince == nil { graceSince = io.now() }
                 } else {
@@ -1975,7 +2074,7 @@ final class PaceRun {
         case .gate:
             io.out("Agents get go, pause and resume, and how to wait: no usage numbers. For numbers, `pacer mode informed` (this session) or PACER_PACING=informed (a repo's .claude/settings.json \"env\").\n")
         case .informed:
-            io.out("Agents get the numbers too, and ~/.claude/skills/pacer/planning.md applies. `pacer mode gate` turns them off for this session.\n")
+            io.out("Agents get the numbers too, and the pacer skill's planning.md applies. `pacer mode gate` turns them off for this session.\n")
         }
     }
 

@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #244: Claude Desktop runs its own Claude Code, writes the transcripts into
 // the same `~/.claude/projects` as the CLI, and bills its own login. Its turns
@@ -15,7 +16,7 @@ private let otherDesktopOrg = "33333333-3333-4333-8333-333333333333"
 private let desktopUser = "44444444-4444-4444-8444-444444444444"
 
 private func tempDirectory(_ label: String) throws -> URL {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory())
+    let url = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-\(label)-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url

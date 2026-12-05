@@ -59,10 +59,27 @@ public final class AccountTotalsStore {
     /// machine does no work at all.
     private static let ttl: TimeInterval = 10 * 60
 
+    /// How long an answer kept up by adding new rows (`foldNewRows`) may go
+    /// before it is counted again from every row: the backstop for a change to
+    /// existing rows that nothing reported through `invalidate`.
+    static let exactInterval: TimeInterval = 24 * 3600
+
     private var cached: [AccountTotals] = []
     private var computedAt: Date?
+    /// The newest row the totals include (`persistentModelID`, which is
+    /// `Z_PK`): every row after it is one written since. Core Data numbers a
+    /// table's rows in insertion order and never reuses a number.
+    private var through: PersistentIdentifier?
+    /// When the totals were last counted from every row.
+    private var exactAt: Date?
+    /// Refreshes still owed a count of every row. Two after `invalidate`: the
+    /// change it reports may not be saved yet when the next refresh reads, so
+    /// the one after counts again (a fresh context reads only what is saved).
+    private(set) var exactOwed = 1
+    /// Full counts made, for tests.
+    private(set) var exactCounts = 0
 
-    private init() {}
+    init() {}
 
     /// The last computed answer, without triggering work. Views render this.
     public func snapshot() -> [AccountTotals] { cached }
@@ -78,13 +95,75 @@ public final class AccountTotalsStore {
     /// show "not measured yet" indefinitely.
     public var hasNeverComputed: Bool { computedAt == nil }
 
+    /// Counted rows changed: an account's turns were restamped onto another,
+    /// or rows were removed. Adding new rows (`foldNewRows`) cannot account
+    /// for that, so the next refresh counts every row.
+    public func invalidate() { exactOwed = 2 }
+
     /// Recompute if the cache has expired. Returns true when it did work.
+    ///
+    /// Counting every account's turns read the whole `accountId` index (70 MB
+    /// on a 1.3 M-turn store, 0.1–0.2 GB measured in the app) every ten
+    /// minutes of activity. Now that is done once, then each refresh adds only
+    /// the rows written since (`foldNewRows`), and counts everything again
+    /// only after `invalidate` or a day (`exactInterval`).
     @discardableResult
-    public func refreshIfNeeded(container: ModelContainer, force: Bool = false) -> Bool {
+    public func refreshIfNeeded(container: ModelContainer, force: Bool = false, now: Date = Date()) -> Bool {
         guard force || isStale else { return false }
-        cached = Self.compute(container: container)
-        computedAt = Date()
+        if exactOwed == 0, let through, let exactAt, now.timeIntervalSince(exactAt) < Self.exactInterval,
+           let folded = Self.foldNewRows(into: cached, after: through, container: container) {
+            cached = folded.totals
+            self.through = folded.through
+        } else {
+            // The newest row first, then the counts, with no write between
+            // them: every writer of `TokenSample` runs on this actor.
+            let context = ModelContext(container)
+            through = Self.newestRow(context)
+            cached = Self.compute(container: container)
+            exactAt = now
+            exactOwed = max(0, exactOwed - 1)
+            exactCounts += 1
+        }
+        computedAt = now
         return true
+    }
+
+    /// The newest `TokenSample` row, by row number.
+    static func newestRow(_ context: ModelContext) -> PersistentIdentifier? {
+        var d = FetchDescriptor<TokenSample>(sortBy: [SortDescriptor(\.persistentModelID, order: .reverse)])
+        d.fetchLimit = 1
+        return (try? context.fetch(d))?.first?.persistentModelID
+    }
+
+    /// `totals` with every row after `after` added: a range of the table's
+    /// row numbers, so only the rows written since are read. Nil when the
+    /// read fails (the caller counts everything instead).
+    static func foldNewRows(into totals: [AccountTotals], after: PersistentIdentifier, container: ModelContainer)
+        -> (totals: [AccountTotals], through: PersistentIdentifier)? {
+        let context = ModelContext(container)
+        var d = FetchDescriptor<TokenSample>(predicate: #Predicate { $0.persistentModelID > after },
+                                             sortBy: [SortDescriptor(\.persistentModelID, order: .forward)])
+        d.propertiesToFetch = [\.accountId, \.sampledAt]
+        guard let rows = try? context.fetch(d) else { return nil }
+        guard let last = rows.last?.persistentModelID else { return (totals, after) }
+        var byId = Dictionary(totals.map { ($0.accountId, $0) }, uniquingKeysWith: { a, _ in a })
+        for row in rows {
+            let old = byId[row.accountId]
+            byId[row.accountId] = AccountTotals(
+                accountId: row.accountId, turns: (old?.turns ?? 0) + 1,
+                firstTurnAt: min(old?.firstTurnAt ?? row.sampledAt, row.sampledAt),
+                lastTurnAt: max(old?.lastTurnAt ?? row.sampledAt, row.sampledAt))
+        }
+        return (sorted(Array(byId.values)), last)
+    }
+
+    /// Accounts by turns, the unattributed bucket last.
+    static func sorted(_ totals: [AccountTotals]) -> [AccountTotals] {
+        totals.sorted {
+            if $0.isUnattributed != $1.isUnattributed { return !$0.isUnattributed }
+            if $0.turns != $1.turns { return $0.turns > $1.turns }
+            return ($0.accountId ?? "") < ($1.accountId ?? "")
+        }
     }
 
     static func compute(container: ModelContainer) -> [AccountTotals] {
@@ -137,10 +216,7 @@ public final class AccountTotalsStore {
                   "counted \(results.count) account(s) in "
                     + "\(Int(Date().timeIntervalSince(started) * 1000))ms")
 
-        return results.sorted {
-            if $0.isUnattributed != $1.isUnattributed { return !$0.isUnattributed }
-            return $0.turns > $1.turns
-        }
+        return sorted(results)
     }
 
     /// The oldest or newest turn for an account, as a single indexed row.

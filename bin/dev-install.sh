@@ -96,7 +96,8 @@ fi
 echo
 echo "==> Regenerating Pacer.xcodeproj"
 cd "${REPO_ROOT}"
-xcodegen generate
+bin/dev-seed-packages.sh
+bin/dev-generate.sh
 
 # 2. Build unsigned. project.yml sets CODE_SIGNING_ALLOWED=NO globally
 #    so xcodebuild produces unsigned bundles (no provisioning profile
@@ -163,6 +164,7 @@ xcodebuild \
     "${GIT_BUILD_SETTINGS[@]}" \
     build \
     | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
+bin/dev-generate.sh --sync
 
 # Locate the built bundle by its stable suffix. Both Xcode product-dir
 # layouts end in Products/Debug/Pacer.app, so resolving by suffix is

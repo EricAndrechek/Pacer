@@ -189,6 +189,8 @@ struct CollectionsManager: View {
             modelContext.insert(collection)
         }
         try? modelContext.save()
+        // The Projects tab reads its collections on this, not a `@Query` (#573).
+        CollectionsWriteSignal.shared.saved()
         editor = nil
         return true
     }
@@ -203,6 +205,7 @@ struct CollectionsManager: View {
         }
         modelContext.delete(collection)
         try? modelContext.save()
+        CollectionsWriteSignal.shared.saved()
     }
 }
 

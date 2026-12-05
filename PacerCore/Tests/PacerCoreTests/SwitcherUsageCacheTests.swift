@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Pacer reads what `cswap` already fetched rather than asking Anthropic for
 /// the same thing with the same token — see `SwitcherUsageCache` for why. The
@@ -9,7 +10,7 @@ import Testing
 struct SwitcherUsageCacheTests {
 
     private func write(_ json: String) throws -> URL {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("\(UUID().uuidString).json")
         try json.write(to: url, atomically: true, encoding: .utf8)
         return url

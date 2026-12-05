@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// #296: the dated price ledger, at-time pricing, the curated file, catalog
 /// change recording, and the component cost columns.
@@ -435,7 +436,7 @@ struct RollupCostComponentTests {
 
     @ScanActor
     @Test func componentsSumToTotalOnEveryRollupRow() async throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-components-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("projects/-tmp-components")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

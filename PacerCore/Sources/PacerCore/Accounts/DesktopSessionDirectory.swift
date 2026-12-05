@@ -243,6 +243,18 @@ public final class DesktopSessionDirectory: @unchecked Sendable {
             .filter { Self.isDirectory($0, fm) }
     }
 
+    /// Whether `rootPath`, a scan root's config folder as archived (#543), is
+    /// an agent-mode session's sandboxed `.claude`: what `agentRoots(in:)`
+    /// makes a root of, `…/local-agent-mode-sessions/…/local_<id>/.claude`.
+    /// By its shape alone, so it answers for a session whose folder is gone,
+    /// which is when a restore asks.
+    public static func isAgentSessionRoot(_ rootPath: String) -> Bool {
+        let parts = rootPath.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 3, parts[parts.count - 1] == ".claude",
+              parts[parts.count - 2].hasPrefix("local_") else { return false }
+        return parts.dropLast(2).contains { $0 == Substring(agentSessionsFolder) }
+    }
+
     /// Whether `path` lies under one of the agent-mode folders. No disk: the
     /// scan asks it about every hinted path that no root claims.
     public func isUnderAgentSessions(_ path: String) -> Bool {

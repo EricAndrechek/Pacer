@@ -102,7 +102,19 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // is main-actor isolated, matching the inner Task.
     private var menuBarLastChipsEmpty: Bool = false
 
+    /// Diagnostic runs only (nil for the user's Pacer): hands an open that
+    /// Launch Services routed to this process on to the user's Pacer, because
+    /// a diagnostic has no window to show (`LaunchHandoff`).
+    private lazy var launchHandoff: LaunchHandoffCoordinator? = DiagnosticLaunchHandoff.makeCoordinator()
+
     override init() {
+        // A diagnostic run's side of the single-instance gate, before any of
+        // them opens a store: the ones that need Pacer closed (the archive
+        // modes, account assignment) hold the instance lock for the run, so a
+        // real launch meanwhile exits instead of becoming a second writer.
+        // The others return without touching it (`DiagnosticInstanceGate`).
+        if LaunchMode.isDiagnosticRun { Self.enterDiagnosticGate() }
+
         // Screenshot/demo mode: never touch the user's real store, logs,
         // or the single-instance gate (we may be running alongside a live
         // Pacer). Use an in-memory container and let
@@ -200,8 +212,11 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Single-instance gate. Runs before the SwiftData container
         // opens — a second instance opening the same `pacer.sqlite`
         // would race the existing process's writes. If another Pacer
-        // is already running we activate it and exit immediately,
-        // skipping container creation and scan-loop bring-up.
+        // holds the instance lock we activate it and exit immediately,
+        // skipping container creation and scan-loop bring-up. Diagnostic
+        // runs returned above; the ones that run beside us never take the
+        // lock, so they do not stop this launch, and the ones that need us
+        // closed hold it, so they do (`DiagnosticInstanceGate`).
         Self.exitIfAnotherInstanceIsRunning()
 
         // Start the relauncher that brings Pacer back if it exits without
@@ -383,37 +398,106 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         exit(1)
     }
 
-    /// Activate the existing Pacer instance and exit if one is found.
-    /// Called from `init()` so the check runs before any SwiftData /
-    /// scan-loop work.
+    /// The instance lock, held for the life of the process and never
+    /// released by hand: the kernel releases it when the process ends,
+    /// however it ends (`InstanceLock`).
+    private static var instanceLock: InstanceLock?
+
+    /// Take the instance lock, or bring the Pacer that holds it forward and
+    /// exit. Called from `init()` so the check runs before any SwiftData /
+    /// scan-loop work, and only on a normal launch: the diagnostic modes
+    /// return before it.
     ///
-    /// Note: macOS's `open -n` deliberately bypasses Launch Services'
-    /// "is it running" gate, which is how multiple instances appeared
-    /// in the first place. The runtime check below catches that case
-    /// (and also a stray Finder double-click while the app is running
-    /// in agent mode without a Dock icon).
+    /// A lock, not a look at what Launch Services has running: every process
+    /// of the bundle is listed there, a `make render-live` or a probe
+    /// included, and while one ran the old check made every real launch exit
+    /// (the crash relauncher's `open -n -g`, Sparkle's relaunch, `make
+    /// install`'s reopen). `open -n` bypasses Launch Services' own "is it
+    /// running" routing, which is why the gate exists at all.
     private static func exitIfAnotherInstanceIsRunning() {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return }
-        let mine = ProcessInfo.processInfo.processIdentifier
-        // Not one that has terminated: Launch Services can list an instance
-        // that just crashed for a moment after it is gone.
-        let others = NSRunningApplication
-            .runningApplications(withBundleIdentifier: bundleID)
-            .filter { $0.processIdentifier != mine && !$0.isTerminated }
-        guard let other = others.first else { return }
-        // Bring the existing one forward so the user gets the same
-        // "Pacer popped open" feeling they expected from the second
-        // launch — then exit. Unless nobody launched this one: the crash
-        // relauncher (#412) lost a race with someone reopening Pacer, and
-        // activating it would take the front from whatever they are doing.
-        if !CrashRelauncher.isRelaunch {
-            other.activate(options: [.activateAllWindows])
+        let url: URL
+        do {
+            url = try InstanceLock.defaultURL()
+        } catch {
+            Log.write("Instance", "no App Group container for the instance lock (\(error)); launching ungated")
+            return
         }
-        // lint:allow stderr-write the line before exit(0), from a process that is leaving; Log's queue would not flush first
-        FileHandle.standardError.write(Data(
-            "[Pacer] another instance is running (pid \(other.processIdentifier)); exiting this one\n".utf8
-        ))
-        exit(0)
+        let attempt = InstanceLock.acquire(at: url)
+        switch InstanceGate.decide(attempt, relaunched: CrashRelauncher.isRelaunch) {
+        case .run:
+            if case .acquired(let lock) = attempt { instanceLock = lock }
+        case .runUngated(let code):
+            Log.write("Instance", "could not take the instance lock (errno \(code)); launching ungated")
+        case .exit(let holder):
+            // Bring the existing one forward so the user gets the same
+            // "Pacer popped open" feeling they expected from the second
+            // launch — then exit. Not for the crash relauncher's launch
+            // (#412), which lost a race with someone reopening Pacer:
+            // activating it would take the front from whatever they are doing
+            // (`InstanceGate` leaves `holder` nil then). The pid is the one the
+            // holder recorded; only a running Pacer other than this one is
+            // brought forward.
+            let mine = ProcessInfo.processInfo.processIdentifier
+            if let holder, holder != mine,
+               let other = NSRunningApplication(processIdentifier: holder), !other.isTerminated,
+               other.bundleIdentifier == Bundle.main.bundleIdentifier {
+                other.activate(options: [.activateAllWindows])
+            }
+            // No pid: a run that needs Pacer closed holds the lock
+            // (`DiagnosticInstanceGate`), or the holder's write failed.
+            let named = holder.map { "pid \($0)" } ?? "pid not recorded"
+            // lint:allow stderr-write the line before exit(0), from a process that is leaving; Log's queue would not flush first
+            FileHandle.standardError.write(Data(
+                "[Pacer] another instance is running (\(named)); exiting this one\n".utf8
+            ))
+            exit(0)
+        }
+    }
+
+    /// The instance lock a diagnostic run that needs Pacer closed holds for
+    /// the run (`DiagnosticInstanceGate`).
+    private static var diagnosticLock: InstanceLock?
+
+    /// Take the instance lock for a run that needs Pacer closed, or refuse
+    /// the run if the user's Pacer holds it. A run beside the app returns
+    /// without touching it. Called from `init()`, before any store opens.
+    private static func enterDiagnosticGate() {
+        guard DiagnosticInstanceGate.takesLock(LaunchMode.current) else { return }
+        let url: URL
+        do {
+            url = try InstanceLock.defaultURL()
+        } catch {
+            Log.write("Instance", "no App Group container for the instance lock (\(error)); running ungated")
+            return
+        }
+        let (lock, decision) = DiagnosticInstanceGate.enter(LaunchMode.current, at: url)
+        switch decision {
+        case .runLockFree:
+            break
+        case .runHoldingLock:
+            diagnosticLock = lock
+        case .runUngated(let code):
+            Log.write("Instance", "could not take the instance lock (errno \(code)); running ungated")
+        case .refuse(let holder):
+            // Pacer is still running (it did not quit in time, or was opened
+            // again since): writing the store or the archive beside it is the
+            // thing this lock exists to stop. The Make targets print `[Pacer]`
+            // lines and reopen Pacer after the run either way.
+            let named = holder.map { "pid \($0)" } ?? "pid not recorded"
+            // lint:allow stderr-write the line before exit(5), to the terminal that ran this mode; Log's queue would not flush first
+            FileHandle.standardError.write(Data(
+                "[Pacer] Pacer is running (\(named)) and this run needs it closed; quit Pacer and run it again\n".utf8
+            ))
+            exit(5)
+        }
+    }
+
+    /// Give the lock up before starting the Pacer an open asked for during
+    /// the run (`LaunchHandoffCoordinator.finishBeforeExit`), which would
+    /// otherwise find it held and exit.
+    private static func releaseDiagnosticLock() {
+        diagnosticLock?.release()
+        diagnosticLock = nil
     }
 
     /// Append future stderr writes (including PacerCore.Log output) to
@@ -489,6 +573,17 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL))
+        // A diagnostic run: Launch Services makes it active when it routes a
+        // user's open to it (see `LaunchHandoffBatch` for when an activation
+        // counts as one). The notification rather than the delegate method,
+        // which SwiftUI's own app delegate sits in front of.
+        if launchHandoff != nil {
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                Task { @MainActor in self?.launchHandoff?.handle(.activated) }
+            }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -555,6 +650,10 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // those problems only exist once the render has run.
                     guard ScreenshotMode.validateFixture(container) else { exit(3) }
                 }
+                // An open the user made while this ran, still on its way to
+                // their Pacer, must get there before the process ends.
+                Self.releaseDiagnosticLock()
+                await self.launchHandoff?.finishBeforeExit()
                 exit(0)
             }
             return
@@ -594,6 +693,11 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } else {
                     await ColdStartProbe.run()
                 }
+                // The archive modes and account assignment need Pacer closed,
+                // so an open made while they ran starts it only now, once the
+                // lock they held is free for it.
+                Self.releaseDiagnosticLock()
+                await self.launchHandoff?.finishBeforeExit()
                 exit(0)
             }
             return
@@ -625,7 +729,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // now. Those moves are not the user's, and recording one as the
         // dashboard's home is permanent — every later launch restores it.
         Self.observeDisplayChanges()
-        Self.observeExternalWindowRequests()
+        observeExternalWindowRequests()
 
         NotificationCoordinator.shared.clearCollectionPausedNotification()
         // Here, in the normal launch path and before this method returns: the
@@ -784,6 +888,12 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A tapped widget (`WidgetTapURL`): count it, then do what a tap did
     /// before widgets carried a URL, open the dashboard.
     private func handleOpenedURLs(_ urls: [URL]) {
+        // A diagnostic run has no dashboard to open: the tap was meant for
+        // the user's Pacer.
+        if let launchHandoff {
+            launchHandoff.handle(.open(urls))
+            return
+        }
         for url in urls {
             guard let tap = WidgetTapURL.parse(url) else { continue }
             Analytics.capture(.widgetTapped(kind: tap.kind, family: tap.family))
@@ -797,20 +907,32 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// visible window. Returning true asks AppKit to handle it via
     /// the standard "reopen the app's main window" path; combined
     /// with a SwiftUI `WindowGroup`, the main window reappears.
+    ///
+    /// In a diagnostic run, Launch Services sends it here because this is a
+    /// running process of the bundle, and the user meant their own Pacer: the
+    /// open is handed on, and `false` keeps SwiftUI from opening this
+    /// process's dashboard window (which `suppressWindowsWhileDiagnosticRuns`
+    /// would then close: a flash, and nothing shown).
     func applicationShouldHandleReopen(
         _ sender: NSApplication,
         hasVisibleWindows: Bool
     ) -> Bool {
-        if !hasVisibleWindows, [.other, .launch].contains(AnalyticsUsage.shared.nextDashboardTrigger) {
-            AnalyticsUsage.shared.nextDashboardTrigger = .dock
+        if let launchHandoff {
+            launchHandoff.handle(.reopen)
+            return false
         }
+        Self.noteDockOpen(hasVisibleWindows: hasVisibleWindows)
         return true
     }
 
-    /// Don't terminate when the last window closes — the whole point
-    /// of the agent shape is that we keep collecting data after the
-    /// user dismisses the dashboard. Quit happens via Cmd+Q or the
-    /// menu-bar Quit button.
+    /// The dashboard trigger for a reopen (the Dock, Raycast, Finder), unless
+    /// a more specific one is already waiting for the open it describes.
+    private static func noteDockOpen(hasVisibleWindows: Bool) {
+        if !hasVisibleWindows, [.other, .launch].contains(AnalyticsUsage.shared.nextDashboardTrigger) {
+            AnalyticsUsage.shared.nextDashboardTrigger = .dock
+        }
+    }
+
     /// Close or reopen the dashboard on request from outside the process —
     /// `make record SCENARIO=window` uses it to exercise window creation (the
     /// menu-bar "Open Pacer" path) under a recording.
@@ -819,13 +941,20 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `ContentView`: no input events, and reopening goes through
     /// `reopenInBackground`, which never activates, so whatever the owner is
     /// typing into keeps focus. Object: "close" or "reopen".
-    private static func observeExternalWindowRequests() {
+    ///
+    /// Also "handoff": a user's open that Launch Services delivered to a
+    /// diagnostic run, passed on here (`DiagnosticLaunchHandoff`). That one
+    /// may activate, and only when the user's own open asked to.
+    private func observeExternalWindowRequests() {
         // lint:allow main-queue-observer posted by another process; its post never waits on this one
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.ericandrechek.pacer.dashboardWindow"),
+            forName: DiagnosticLaunchHandoff.requestName,
             object: nil, queue: .main
-        ) { note in
+        ) { [weak self] note in
             let request = note.object as? String
+            let activate = note.userInfo?[DiagnosticLaunchHandoff.activateKey] as? Bool ?? false
+            let urls = (note.userInfo?[DiagnosticLaunchHandoff.urlsKey] as? [String] ?? [])
+                .compactMap { URL(string: $0) }
             MainActor.assumeIsolated {
                 switch request {
                 case "close":
@@ -834,6 +963,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case "reopen":
                     Log.write("Placement", "reopening the dashboard (external request)")
                     MainWindowPlacement.reopenInBackground()
+                case DiagnosticLaunchHandoff.handoffRequest:
+                    self?.takeHandoff(activate: activate, urls: urls)
                 default:
                     break
                 }
@@ -841,6 +972,45 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Do what an open would have done had Launch Services delivered it here
+    /// rather than to the diagnostic run that passed it on: count a widget
+    /// tap, show the dashboard, and come forward if the open asked to.
+    ///
+    /// With no dashboard window, it is opened by a reopen event addressed to
+    /// this process (`MainWindowPlacement.reopenThroughOwnEvent`), not by
+    /// opening the bundle as the menu's cold open does: Launch Services
+    /// routes that to a running process of the bundle, which can be the very
+    /// diagnostic run the request came from.
+    private func takeHandoff(activate: Bool, urls: [URL]) {
+        Log.write("Handoff", "an open that reached a diagnostic run, passed on"
+                  + (activate ? "" : " (background)"))
+        let taps = urls.compactMap(WidgetTapURL.parse)
+        for tap in taps {
+            Analytics.capture(.widgetTapped(kind: tap.kind, family: tap.family))
+        }
+        let window = NSApp.windows.first { MainWindowPlacement.isDashboard($0) }
+        if !taps.isEmpty {
+            AnalyticsUsage.shared.nextDashboardTrigger = .widget
+        } else {
+            Self.noteDockOpen(hasVisibleWindows: window?.isVisible == true)
+        }
+        if let window {
+            if activate {
+                ensureMainWindowVisible()
+            } else if !window.isVisible {
+                window.orderFront(nil)
+            }
+            return
+        }
+        // The diagnostic yielded activation to this process before posting.
+        if activate { NSApp.activate() }
+        MainWindowPlacement.reopenThroughOwnEvent()
+    }
+
+    /// Don't terminate when the last window closes — the whole point
+    /// of the agent shape is that we keep collecting data after the
+    /// user dismisses the dashboard. Quit happens via Cmd+Q or the
+    /// menu-bar Quit button.
     func applicationShouldTerminateAfterLastWindowClosed(
         _ sender: NSApplication
     ) -> Bool {
@@ -985,6 +1155,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // relaunch — only one they left open comes back.
                 if let window, MainWindowPlacement.isDashboard(window) {
                     MainWindowPlacement.wasOpen = false
+                    MainWindowPlacement.noteHidden(window)
                     AnalyticsUsage.shared.endDashboard()
                 }
             }
@@ -1004,7 +1175,19 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ///
     /// Safe to call for any window: everything below is a no-op unless the
     /// window is actually the dashboard.
+    ///
+    /// Every observer that can see the dashboard come on screen calls this,
+    /// and `noteVisibility` comes first: a window going from not visible to
+    /// visible begins a showing, and each showing is placed once (#586). The
+    /// occlusion observer is the one that matters for that: it is the only
+    /// AppKit signal that fires for a window shown in the background (`open
+    /// -g`, `reopenInBackground`, SwiftUI showing it on its own), where no
+    /// window becomes key. A swizzled `orderFront` would see the same thing
+    /// and break with the next AppKit or SwiftUI change, and `isVisible` is
+    /// not documented as key-value observable.
     private static func placeDashboardWindow(_ window: NSWindow) {
+        MainWindowPlacement.noteVisibility(
+            of: window, trigger: AnalyticsUsage.shared.nextDashboardTrigger)
         MainWindowPlacement.adopt(window)
         MainWindowPlacement.holdPlacement(for: window)
         MainWindowPlacement.rescueIfOffscreen(window)
@@ -1604,6 +1787,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            window.isVisible,
            NSApp.isActive {
             window.orderOut(nil)
+            MainWindowPlacement.noteHidden(window)
             AnalyticsUsage.shared.endDashboard()
             // Closing the last window flips us back to .accessory
             // via the willCloseNotification observer; nothing else

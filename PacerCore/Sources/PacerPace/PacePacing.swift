@@ -205,6 +205,14 @@ struct PaceRotation: Equatable, Sendable {
         !holding && !targets(excluding: accounts).isEmpty
     }
 
+    /// Whether the controller is on a login other than `accounts`: it has
+    /// switched off them. Pacer's data can still name the old login for a
+    /// moment after (#531), while the target it switched to, now the active
+    /// login, is no longer listed as a target.
+    func hasSwitched(off accounts: [String]) -> Bool {
+        !active.isEmpty && !accounts.isEmpty && !accounts.contains { Self.same($0, active) }
+    }
+
     static func same(_ a: String, _ b: String) -> Bool {
         guard !a.isEmpty, !b.isEmpty else { return false }
         return a.hasPrefix(b) || b.hasPrefix(a)

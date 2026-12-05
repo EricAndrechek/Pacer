@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// `Log.write` must not wait on the sink, and must keep order.
 @Suite("Log writes", .serialized)
@@ -85,7 +86,7 @@ struct LogAsyncTests {
     /// including one with a deliberately tiny stack.
     @Test("writeAll writes every byte from a thread with a tiny stack")
     func writeAllOnASmallStack() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestSandbox.root
             .appendingPathComponent("pacer-log-writeall-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
         let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
@@ -111,7 +112,7 @@ struct LogAsyncTests {
     /// file already held.
     @Test("a redirected stream writes each line when it ends, after what the file held")
     func redirectedStreamIsLineBuffered() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestSandbox.root
             .appendingPathComponent("pacer-log-redirect-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
         try Data("earlier\n".utf8).write(to: url)
@@ -127,7 +128,7 @@ struct LogAsyncTests {
     @Test("a redirect to a path that cannot be opened says so")
     func redirectToMissingDirectoryFails() throws {
         let stream = try #require(fopen("/dev/null", "w"))
-        let path = FileManager.default.temporaryDirectory
+        let path = TestSandbox.root
             .appendingPathComponent("pacer-no-such-dir-\(UUID().uuidString)/x.log").path
         let fd = fileno(stream)
         #expect(!Log.redirect(stream, appendingTo: path))

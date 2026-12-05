@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Gaps around `SessionRollupCache` (#144) and the per-rollup fast-path log
 /// columns (#146).
@@ -178,6 +179,49 @@ import Testing
         #expect(totals == (try await rebuiltSessionTotals(container)))
     }
 
+    /// An agent wave: 100 new turns in one session in one scan. Until #177
+    /// that was `sPol=cap:1` and a rebuild of the whole session; now the scan
+    /// line shows the session on the fast path, nothing polluted, and the row
+    /// lands where a rebuild from the samples puts it.
+    @ScanActor
+    @Test func aHundredTurnsInOneScanLeaveNoPollutedSession() async throws {
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let start = Date()
+        let first = makeGapsLine(timestamp: stamp.string(from: start), messageId: "m0", requestId: "r0")
+        let root = try makeGapsFixtureRoot(lines: [first])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try makeGapsContainer()
+        let coordinator = await makeCoordinator(container: container, root: root)
+        _ = try await coordinator.runOnce()   // seeds the session's cached totals
+
+        let wave = (1...100).map {
+            makeGapsLine(timestamp: stamp.string(from: start.addingTimeInterval(Double($0))),
+                         messageId: "m\($0)", requestId: "r\($0)", outputTokens: 200 + $0,
+                         stopReason: "end_turn")
+        }
+        let file = root.appendingPathComponent("projects/-tmp-fixture/gaps-session.jsonl")
+        try (([first] + wave).joined(separator: "\n") + "\n")
+            .write(to: file, atomically: false, encoding: .utf8)
+        let second = try await coordinator.runOnce()
+
+        #expect(second.persisterStats.inserted == 100)
+        #expect(second.persisterStats.sessionPollution.isEmpty)
+        #expect(second.sessionRecomputeStats.fastPathApplied == 1)
+        #expect(second.sessionRecomputeStats.missPolluted == 0)
+        let line = coordinator.formatReport(second)
+        #expect(line.contains(" sFast=1/1 sMiss=0/0/0 "), "\(line)")
+        #expect(!line.contains("sPol="), "\(line)")
+
+        let delta = try sessionTotals(container)
+        var batchOutput: Int64 = 0
+        for i in 1...100 { batchOutput += Int64(200 + i) }
+        let expectedOutput: Int64 = 200 + batchOutput
+        #expect(delta.output == expectedOutput)
+        #expect(delta.input == 101 * 100)
+        #expect(delta == (try await rebuiltSessionTotals(container)))
+    }
+
     @Test func pollutionTokenIsEmptyWhenNothingWasPolluted() {
         #expect(ScanCoordinator.pollutionToken([:]) == "")
         #expect(ScanCoordinator.pollutionToken(["upgrade": 2, "cap": 1]) == " sPol=cap:1,upgrade:2")
@@ -240,7 +284,7 @@ private func makeGapsContainer() throws -> ModelContainer {
 }
 
 private func makeGapsFixtureRoot(lines: [String]) throws -> URL {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+    let root = URL(fileURLWithPath: TestSandbox.path)
         .appendingPathComponent("pacer-gaps-\(UUID().uuidString)")
     let projectsDir = root.appendingPathComponent("projects/-tmp-fixture")
     try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

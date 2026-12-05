@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// `ScanCoordinator`'s use of an injected `BulkTranscriptImporter`.
 ///
@@ -38,7 +39,7 @@ import Testing
     /// a laptop — the first version of these tests did exactly that and
     /// "passed" by ingesting 55,077 of the maintainer's own rows.
     private func isolatedResolver() throws -> (ClaudePathResolver, URL) {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-bulk-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("projects"), withIntermediateDirectories: true)
@@ -144,7 +145,7 @@ import Testing
             }
         }
 
-        let base = URL(fileURLWithPath: NSTemporaryDirectory())
+        let base = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-bulk-roots-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: base) }
         let main = base.appendingPathComponent("main"), pinned = base.appendingPathComponent("pinned")

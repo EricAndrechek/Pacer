@@ -3,7 +3,9 @@
      anything written here stays current without anyone re-pasting it. Keep it
      short: an import loads into context at the start of every session.
      Local edits are preserved — Pacer will not overwrite a file you changed —
-     but they will not receive updates either. -->
+     but they will not receive updates either. The Pacer plugin loads it with a
+     SessionStart hook instead (Skills/hooks/session-start.sh), without this
+     comment and with the command pointed at the plugin's own `pacer`. -->
 
 ## Claude Code usage pacing
 
