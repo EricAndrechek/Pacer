@@ -1286,8 +1286,12 @@ never drop a read just because a newer write arrived), and the pace card reads
 its accounts on `AccountList.dashboardGeneration` in a child view, so a poll
 re-runs that child and not the card. A view that bakes `pacerModelColor` into
 rows it keeps rebuilds them on `PacerModelPaletteSignal`. A new
-card on that tab does the same; History, Projects, Models and Settings still
-hold `@Query`s and cost only while their tab is open.
+card on that tab does the same. Projects (#573) reads that way too, in one
+read keyed on `ProjectsReadKey` (scope, range, day, writes, merges and
+`CollectionsWriteSignal`, which every collection save bumps), keeping its rows
+up while a new scope's or range's read is in flight; Models keys on
+`DashboardRollupKey`. History and Settings still hold `@Query`s and cost only
+while their tab is open.
 
 ### Long-lived hosts key on every input their `init` captures
 
@@ -1454,10 +1458,11 @@ of your own the same way.
 
 - **Computed properties re-run on every body pass.** Hover state, sort
   changes, parent re-renders all trigger body re-fires. Anything more
-  expensive than O(N=10) belongs in a `@State` cache refreshed via
-  `.onChange(of: scanMeta.first?.value)` — the scan-meta tick is the
-  canonical "data changed" signal. Pattern in `TodayTimelineCard`,
-  `HeatmapCard`, `ModelsView`, `ProjectsView`, `ProjectDetailView`.
+  expensive than O(N=10) belongs in a `@State` cache refreshed when its
+  data changes: on a window that can be left open, an off-main read keyed on
+  the gated write signal (`DashboardRollupKey`, `ProjectsReadKey`; the
+  scan-meta `@Query` re-fires on every save, asleep too, #573). Pattern in
+  `TodayTimelineCard`, `ModelsView`, `ProjectsView`.
 - **A view that draws from thousands of rows reduces them off the main actor
   once per data change and once per minute tick, and assigns the reduction in
   the same turn as its data (`PaceSeriesPrep`); the body only looks values up.**

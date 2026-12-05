@@ -94,7 +94,15 @@ public enum CollectionUsageRollup {
         collections: [ProjectCollection],
         aggregates: [any ProjectDailyReadable]
     ) -> [CollectionRollupResult] {
-        let perPath = perPathTotals(from: aggregates)
+        resolveAll(collections: collections, perPath: perPathTotals(from: aggregates))
+    }
+
+    /// `resolveAll` over per-path totals already folded: the Projects tab's
+    /// read folds them once for its rows and hands the same map here (#573).
+    public static func resolveAll(
+        collections: [ProjectCollection],
+        perPath: [String: ProjectUsageTotals]
+    ) -> [CollectionRollupResult] {
         let knownPaths = Array(perPath.keys)
         let byID = Dictionary(collections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -120,7 +128,7 @@ public enum CollectionUsageRollup {
 /// Value-type result of resolving + rolling up one collection. Plain
 /// `Sendable` data (no `@Model`), so it can be cached in view `@State`
 /// and passed across the render without touching SwiftData.
-public struct CollectionRollupResult: Identifiable, Sendable {
+public struct CollectionRollupResult: Identifiable, Sendable, Equatable {
     public let id: String
     public let name: String
     public let colorSeed: String
