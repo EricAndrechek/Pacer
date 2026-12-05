@@ -8,7 +8,7 @@ user's questions about usage, and for debugging a verdict.
 ## `report`: every window, and the other logins
 
 ```
-$ ~/.claude/skills/pacer/pacer report
+$ pacer report
 5h         15.6% est · read 15% 1m ago · +33%/h now (+0 avg) · resets in 4h 48m  (Thu 6:39 PM)
 7d           81% used · +7%/h now (+2 avg) · resets in 3d 16h  (Mon 5:59 AM)
 Fable        99% used · +8%/h now (+2 avg) · full in 6h 24m · resets in 3d 16h
@@ -279,6 +279,18 @@ PACE_RUN=fable-wave pacer gate --model fable
   `CLAUDE_CONFIG_DIR` is read if the session has one, to pick the right
   account. `PACER_PACING` (gate|informed), `PACE_ROTATION` (the switcher's
   heartbeat; default `~/.claude/pace/rotation.json`).
+
+## `plugin`: how Claude Code gets this skill
+
+`pacer plugin status` prints `skill: plugin`, `copied` (Pacer's copy in
+`~/.claude/skills`), `both` (Claude Code loads the skill twice until the copy
+is removed in Pacer's Settings) or `none`, then the plugin's version and
+whether it is on, and the copy's state. `pacer plugin install` runs Claude
+Code's own installer (`claude plugin install pacer --marketplace
+EricAndrechek/Pacer`), which adds the Pacer marketplace and plugin to Claude
+Code's user settings. It prints that first and asks y/N at a terminal;
+anywhere else it needs `--yes`. Run it only when the user asks for it.
+`PACER_CLAUDE` names the `claude` to run; `CLAUDE_CONFIG_DIR` is honoured.
 
 ## Rotation: when another login ends a pause
 

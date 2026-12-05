@@ -104,7 +104,9 @@ targets:
       # into ~/.claude/skills and re-synced whenever Pacer updates itself
       # (`ClaudeSkillInstaller`). A folder reference, so the directory is
       # copied verbatim into Resources/Skills/ rather than flattened — the
-      # installer resolves `Skills/pacer/SKILL.md` by that path.
+      # installer resolves `Skills/pacer/SKILL.md` by that path. `Skills/` is
+      # also the Claude Code plugin's root (#132); its manifest and hook come
+      # along and the app does not use them.
       - path: Skills
         type: folder
         buildPhase: resources

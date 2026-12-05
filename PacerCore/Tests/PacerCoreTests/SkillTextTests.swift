@@ -26,6 +26,20 @@ struct SkillTextTests {
         try String(contentsOf: skillDirectory.appendingPathComponent(name), encoding: .utf8)
     }
 
+    /// The skill reaches Claude Code two ways (#132): copied into
+    /// `~/.claude/skills/pacer`, or as the plugin, whose files live under a
+    /// per-version cache path. A command written as the copy's path fails in
+    /// the plugin, so the skill names the `pacer` beside it through
+    /// `${CLAUDE_SKILL_DIR}`, which Claude Code fills in for either.
+    /// (`pacing.md` keeps the copy's path: it is imported from CLAUDE.md,
+    /// where nothing is filled in, and the plugin's hook rewrites it.)
+    @Test func theSkillRunsThePacerBesideItWhereverItLives() throws {
+        for name in ["SKILL.md", "reference.md", "planning.md"] {
+            #expect(!(try Self.text(name)).contains("~/.claude/skills/pacer/pacer"), "\(name)")
+        }
+        #expect(try Self.text("SKILL.md").contains("${CLAUDE_SKILL_DIR}/pacer status --model"))
+    }
+
     /// The import loads into every session, so it stays small.
     @Test func theImportIsShort() throws {
         let pacing = try Self.text(ClaudeSkillInstaller.importFileName)

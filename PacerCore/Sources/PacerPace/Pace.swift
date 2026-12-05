@@ -31,6 +31,9 @@ public struct PaceIO: @unchecked Sendable {
     /// Default-login changes the app judged, explained or not (#382). Empty
     /// when there is none to read.
     public var loginChanges: () -> [LoginChangeAudit.Entry]
+    /// `pacer plugin` (#132): a terminal to ask at, and `claude` to run. Off
+    /// unless a caller passes it, so tests never run Claude Code.
+    public var plugin: PacePluginIO
 
     public init(out: @escaping (String) -> Void, err: @escaping (String) -> Void,
                 now: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void,
@@ -40,7 +43,8 @@ public struct PaceIO: @unchecked Sendable {
                 telemetry: PaceTelemetry = .off,
                 source: @escaping () -> CLIRunLog.Source = { .none },
                 loginMarker: @escaping () -> DefaultLoginMarker? = { nil },
-                loginChanges: @escaping () -> [LoginChangeAudit.Entry] = { [] }) {
+                loginChanges: @escaping () -> [LoginChangeAudit.Entry] = { [] },
+                plugin: PacePluginIO = .off) {
         self.out = out
         self.err = err
         self.now = now
@@ -52,6 +56,7 @@ public struct PaceIO: @unchecked Sendable {
         self.source = source
         self.loginMarker = loginMarker
         self.loginChanges = loginChanges
+        self.plugin = plugin
     }
 
     /// The real thing: stdout, stderr, the wall clock, URLSession and git.
@@ -90,7 +95,8 @@ public struct PaceIO: @unchecked Sendable {
             telemetry: .live(),
             source: { tracker.value },
             loginMarker: { DefaultLoginMarker.read(from: DefaultLoginMarker.fileURL()) },
-            loginChanges: { LoginChangeAudit.read(from: LoginChangeAudit.fileURL()) })
+            loginChanges: { LoginChangeAudit.read(from: LoginChangeAudit.fileURL()) },
+            plugin: .live)
     }
 }
 
@@ -255,10 +261,11 @@ public enum Pace {
     static let flagNames: Set<String> = [
         "cap", "margin", "interval", "window", "model", "eta", "account", "max-wait", "max-age",
         "retries", "state", "no-refresh", "resume-headroom", "help", "pacing", "switch-grace",
+        "yes",
     ]
 
     /// For the "unknown subcommand" message.
-    static let subcommands = ["report", "json", "accounts", "sessions", "gate", "status", "wait", "safecap", "feedback", "mode"]
+    static let subcommands = ["report", "json", "accounts", "sessions", "gate", "status", "wait", "safecap", "feedback", "mode", "plugin"]
 
     /// Where `pacer feedback` would have this reported.
     static let issuesURL = "https://github.com/EricAndrechek/Pacer/issues/new"
@@ -354,6 +361,15 @@ public enum Pace {
                              and names). --local, PACER_FEEDBACK=local, or
                              Settings > Privacy > crash reports off keeps it on
                              this machine, with a link to file it on GitHub
+      plugin status          how Claude Code gets the pacer skill: skill: plugin,
+                             copied (Pacer's copy in ~/.claude/skills), both,
+                             or none
+      plugin install [--yes] install Pacer's Claude Code plugin with Claude
+                             Code's own installer (claude plugin install pacer
+                             --marketplace EricAndrechek/Pacer). It changes
+                             Claude Code's settings, so it says what it will do
+                             and asks y/N at a terminal; elsewhere it needs
+                             --yes. Run it only when the user asks
 
     Flags:
       --model NAME|auto|all  which per-model caps bind (account-wide windows
@@ -395,7 +411,9 @@ public enum Pace {
       PACE_RUN (names a per-run state file, so two orchestrations on one
       machine do not overwrite each other's verdict), PACER_PACING
       (gate|informed), PACE_ROTATION (an account switcher's heartbeat file;
-      default ~/.claude/pace/rotation.json)
+      default ~/.claude/pace/rotation.json), PACER_CLAUDE (the `claude` that
+      `plugin install` runs; default the first on PATH, then where Claude
+      Code's installers put it), CLAUDE_CONFIG_DIR (where `plugin` looks)
 
     """
 }
@@ -529,6 +547,7 @@ final class PaceRun {
         // report of what was run, and that is what gets quoted.
         if sub == "feedback" { return try cmdFeedback(Array(args)) }
         if sub == "mode" { return try cmdMode(Array(args)) }
+        if sub == "plugin" { return try PacePluginCommand(env: env, home: home, io: io).run(Array(args)) }
         while let flag = args.popFirst() {
             func value() throws -> String {
                 guard let v = args.popFirst() else { try die("\(flag) needs a value") }
@@ -1110,7 +1129,7 @@ final class PaceRun {
     /// the gate's line is how an agent learns the user turned it on.
     private func informedHint() -> String {
         guard mode == .informed, !(env["CLAUDE_CODE_SESSION_ID"] ?? "").isEmpty else { return "" }
-        return " Informed pacing is on: ~/.claude/skills/pacer/planning.md applies."
+        return " Informed pacing is on: the pacer skill's planning.md applies."
     }
 
     /// What went wrong, and how loudly: `off` is ordinary; `auth` and `http`
@@ -1975,7 +1994,7 @@ final class PaceRun {
         case .gate:
             io.out("Agents get go, pause and resume, and how to wait: no usage numbers. For numbers, `pacer mode informed` (this session) or PACER_PACING=informed (a repo's .claude/settings.json \"env\").\n")
         case .informed:
-            io.out("Agents get the numbers too, and ~/.claude/skills/pacer/planning.md applies. `pacer mode gate` turns them off for this session.\n")
+            io.out("Agents get the numbers too, and the pacer skill's planning.md applies. `pacer mode gate` turns them off for this session.\n")
         }
     }
 

@@ -752,9 +752,15 @@ CLI crashes are not reported.
 
 1. **Daily check-in**: one always-sampled transaction `app.heartbeat` per local day (at launch if
    not sent today, then at day rollover). Attributes: feature snapshot (menu bar style, number of
-   accounts, API server on, skill installed, notifications on, cost mode, store size bucket) and
+   accounts, API server on, skill delivery, notifications on, cost mode, store size bucket) and
    yesterday's summary (scan cycles, p50/p95/max cycle ms, stalls ≥ 250 ms, max stall ms, click
    delay p95). Gives distinct active installs by version, macOS and location in one query.
+   `settings.skill_delivery` is how Claude Code gets the `pacer` skill (#132): `none`, `copied`
+   (Pacer's copy in `~/.claude/skills`, its install manifest present), `plugin` (the Claude Code
+   plugin installed for the user and on, from `~/.claude/plugins/installed_plugins.json` and
+   `enabledPlugins`) or `both` (the skill loads twice until the copy is removed). It replaced the
+   boolean `settings.skill_installed` (true was `copied` or `both`). One word, read from two small
+   files; no path or name leaves.
    Fallback if traces can't carry location: release-health sessions for installs per version,
    plus one info-level event per Mac per week for location (~430 errors/month at 100 installs).
 2. **Lag**: `MainThreadStallWatchdog` stalls ≥ 250 ms → metric `main_thread.stall_ms`
