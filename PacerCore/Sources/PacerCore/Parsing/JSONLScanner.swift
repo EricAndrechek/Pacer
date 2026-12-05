@@ -11,14 +11,12 @@ import Foundation
 /// any active coding session. Cursors make a "one new line arrived"
 /// scan touch ~one line.
 ///
-/// The cursor is `(byteOffset, lastSeenMtime, tailHash)`. A file is
-/// fast-skipped (no open, no read) when the first two match the live
-/// values. Files past their cursor get opened, the bytes just before the
-/// offset checked against `tailHash`, and read from the saved offset to
-/// EOF; the new offset persists for the next scan. Truncation (file
-/// shorter than cursor.byteOffset) or a failed check (a file replaced
-/// by another) reads it again from 0 — deliberately rare paths; JSONL
-/// writes are append-only.
+/// The cursor is `(byteOffset, lastSeenMtime)`. A file is fast-skipped
+/// (no open, no read) when both match the live values. Files past
+/// their cursor get opened and read from the saved offset to EOF; the
+/// new offset persists for the next scan. Truncation (file shorter
+/// than cursor.byteOffset) resets the cursor to 0 — a deliberately
+/// rare path; JSONL writes are append-only.
 public actor JSONLScanner {
 
     /// One file's resume state. Caller (ScanCoordinator) loads the
@@ -28,16 +26,10 @@ public actor JSONLScanner {
     public struct CursorState: Sendable, Equatable {
         public var byteOffset: Int64
         public var lastSeenMtime: Date
-        /// `TranscriptLineReader.hash` of the up to 64 bytes before
-        /// `byteOffset`, as they were read. nil for a cursor saved before the
-        /// check existed or set by a bulk import: that one resumes unchecked,
-        /// as before, and the read gives it a hash.
-        public var tailHash: Int64?
 
-        public init(byteOffset: Int64, lastSeenMtime: Date, tailHash: Int64? = nil) {
+        public init(byteOffset: Int64, lastSeenMtime: Date) {
             self.byteOffset = byteOffset
             self.lastSeenMtime = lastSeenMtime
-            self.tailHash = tailHash
         }
     }
 
@@ -180,13 +172,13 @@ public actor JSONLScanner {
             // Determine starting offset. Truncation (file smaller than
             // saved cursor) → reset to 0. Otherwise resume from cursor,
             // or 0 for a brand-new file.
-            let resume: (offset: Int64, tailHash: Int64?) = {
+            let startOffset: Int64 = {
                 if let cur = c.cursor, cur.byteOffset <= c.size {
-                    return (cur.byteOffset, cur.tailHash)
+                    return cur.byteOffset
                 }
                 // A file that shrank under its cursor (rewritten or compacted).
                 if c.cursor != nil { TelemetryCounters.add("data.cursor_reset") }
-                return (0, nil)
+                return 0
             }()
 
             filesScanned += 1
@@ -198,8 +190,8 @@ public actor JSONLScanner {
                 // Only lines that can be a turn are decoded (`TurnLineFilter`):
                 // 85% of a real tree's bytes are request logs, tool results and
                 // attachments, which the decoder parsed in full to throw away.
-                let outcome = try TranscriptLineReader.read(
-                    c.url, from: resume.offset, expecting: resume.tailHash, lines: .turnCandidates
+                let bytesConsumed = try TranscriptLineReader.read(
+                    c.url, from: startOffset, lines: .turnCandidates
                 ) { line in
                     let lineData = Data(bytes: line.baseAddress!, count: line.count)
                     // Usually one entry; one per model call when the response
@@ -217,22 +209,13 @@ public actor JSONLScanner {
                     }
                 }
 
-                // Grown, but not by appending: the bytes before the cursor
-                // changed, so the file was replaced, and the read started
-                // over from 0. Its turns already stored are skipped by key.
-                if outcome.restarted {
-                    TelemetryCounters.add("data.cursor_replaced")
-                    Log.write("JSONLScanner", "\(c.url.lastPathComponent) no longer holds what its cursor "
-                              + "was left after: read again from the start")
-                }
-
                 // Cursor advances only by complete lines we consumed.
                 // A trailing partial write (line started, no newline yet)
                 // is left in the file; the next scan picks it up.
+                let newOffset = startOffset + bytesConsumed
                 updatedCursors[c.path] = CursorState(
-                    byteOffset: outcome.end,
-                    lastSeenMtime: c.mtime,
-                    tailHash: outcome.tailHash
+                    byteOffset: newOffset,
+                    lastSeenMtime: c.mtime
                 )
             } catch {
                 // Per ccusage: a single unreadable file shouldn't poison

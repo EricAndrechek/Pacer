@@ -16,43 +16,13 @@ import Foundation
 /// What a caller sees is what the old loop gave it (correctness rules 3, 6):
 /// - every complete line, without its `\n` (a `\r` before it stays), in file
 ///   order; an empty line is never delivered;
-/// - where the read ended: through the last `\n` read. Bytes after it are a
-///   line Claude Code has not finished writing: not delivered, not counted, so
-///   the cursor stays before them and the next scan reads that line whole.
-///
-/// And one thing it did not: a read that resumes at a cursor first checks the
-/// 64 bytes before it against a hash taken when the cursor was saved. A
-/// transcript only ever grows by appending, so they can differ only if the
-/// file was replaced; then the read starts over from byte 0 (dedup, rules 1
-/// and 7, makes the turns read twice a no-op). Without it, a replacement
-/// longer than the old file was read from the old offset, mid-line, and the
-/// turns before that offset never were. A cursor with no hash (saved before
-/// this, or by a bulk import) resumes unchecked, as before, and gets one.
+/// - the bytes consumed, through the last `\n` read. Bytes after it are a line
+///   Claude Code has not finished writing: not delivered, not counted, so the
+///   cursor stays before them and the next scan reads that line whole.
 enum TranscriptLineReader {
 
     /// Bytes asked of each read.
     static let chunkBytes = 1 << 20
-
-    /// How many bytes before a cursor its hash covers.
-    static let tailBytes = 64
-
-    /// FNV-1a, 64-bit: the same in every process and every build, which
-    /// Swift's seeded `Hasher` is not, so it can be stored.
-    static func hash(_ bytes: some Sequence<UInt8>) -> Int64 {
-        var h: UInt64 = 0xCBF2_9CE4_8422_2325
-        for byte in bytes { h = (h ^ UInt64(byte)) &* 0x0000_0100_0000_01B3 }
-        return Int64(bitPattern: h)
-    }
-
-    struct Outcome: Equatable {
-        /// Just past the last complete line: where the next read resumes.
-        let end: Int64
-        /// `hash` of the up to `tailBytes` bytes before `end`; nil at 0.
-        let tailHash: Int64?
-        /// The bytes before the offset asked for were not the ones its hash
-        /// was taken of, or the file no longer reached it: read from 0 instead.
-        let restarted: Bool
-    }
 
     /// Which lines `read` hands over.
     enum Lines {
@@ -65,32 +35,16 @@ enum TranscriptLineReader {
 
     /// Read `url` from `offset` to its end, calling `line` with each complete
     /// line `lines` asks for; the buffer it gets is valid only during the
-    /// call. `tailHash`, the cursor's, is checked first (see above). The end
-    /// returned counts every complete line, handed over or not. `chunkBytes`
-    /// is for tests.
+    /// call. Returns the bytes consumed from `offset`, every complete line
+    /// counted whether handed over or not. `chunkBytes` is for tests.
     static func read(
-        _ url: URL, from offset: Int64, expecting tailHash: Int64? = nil, lines: Lines = .all,
+        _ url: URL, from offset: Int64, lines: Lines = .all,
         chunkBytes: Int = TranscriptLineReader.chunkBytes,
         line: (UnsafeRawBufferPointer) -> Void
-    ) throws -> Outcome {
+    ) throws -> Int64 {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let fd = handle.fileDescriptor
-
-        // The bytes before the offset: checked, and the start of the tail
-        // whose hash the next cursor keeps.
-        var start = offset
-        var tail: [UInt8] = []
-        var restarted = false
-        if offset > 0 {
-            let want = Int(min(Int64(tailBytes), offset))
-            tail = try readFully(fd, count: want, at: offset - Int64(want))
-            if tail.count < want || (tailHash != nil && hash(tail) != tailHash) {
-                start = 0
-                tail = []
-                restarted = true
-            }
-        }
 
         var capacity = 2 * chunkBytes
         var buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
@@ -98,7 +52,7 @@ enum TranscriptLineReader {
         // `buffer[0..<filled]`: an unfinished line (no newline in it), then
         // whatever the last read brought.
         var filled = 0
-        var position = start
+        var position = offset
         var consumed: Int64 = 0
 
         while true {
@@ -137,33 +91,10 @@ enum TranscriptLineReader {
                 }
             }
             consumed += Int64(complete)
-            if complete >= tailBytes {
-                tail = Array(UnsafeRawBufferPointer(start: buffer + (complete - tailBytes), count: tailBytes))
-            } else {
-                tail += UnsafeRawBufferPointer(start: buffer, count: complete)
-                if tail.count > tailBytes { tail.removeFirst(tail.count - tailBytes) }
-            }
             filled -= complete
             if filled > 0 { memmove(buffer, buffer + complete, filled) }
         }
-        let end = start + consumed
-        return Outcome(end: end, tailHash: end > 0 ? hash(tail) : nil, restarted: restarted)
-    }
-
-    /// Up to `count` bytes at `offset`: fewer only where the file ends.
-    private static func readFully(_ fd: Int32, count: Int, at offset: Int64) throws -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: count)
-        var got = 0
-        while got < count {
-            let n = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress! + got, count - got, off_t(offset) + off_t(got)) }
-            if n < 0 {
-                if errno == EINTR { continue }
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-            if n == 0 { break }
-            got += n
-        }
-        return Array(bytes[..<got])
+        return consumed
     }
 
     /// Just past the last newline in `p[from..<to]`, or nil if it holds none.

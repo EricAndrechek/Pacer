@@ -15,22 +15,15 @@ import SwiftData
 /// observed size at the end of the last successful read.
 /// `lastSeenMtime` is checked against the file's current mtime so the
 /// scanner can fast-skip files that haven't changed (no open, no read).
-/// `tailHash` is a hash of the 64 bytes before `byteOffset`, checked before
-/// a read resumes there (`TranscriptLineReader`): a file replaced by a
-/// longer one with other contents is read again from the start instead of
-/// from the middle. Optional, so the column is a plain `ADD COLUMN`, and a
-/// row from before it (nil) resumes unchecked.
 @Model
 public final class JSONLFileCursor {
     @Attribute(.unique) public var path: String
     public var byteOffset: Int64
     public var lastSeenMtime: Date
-    public var tailHash: Int64?
 
-    public init(path: String, byteOffset: Int64, lastSeenMtime: Date, tailHash: Int64? = nil) {
+    public init(path: String, byteOffset: Int64, lastSeenMtime: Date) {
         self.path = path
         self.byteOffset = byteOffset
         self.lastSeenMtime = lastSeenMtime
-        self.tailHash = tailHash
     }
 }

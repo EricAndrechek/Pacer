@@ -36,10 +36,10 @@ struct TranscriptLineReaderTests {
                      chunkBytes: Int = TranscriptLineReader.chunkBytes)
         throws -> (lines: [[UInt8]], consumed: Int64) {
         var lines: [[UInt8]] = []
-        let outcome = try TranscriptLineReader.read(url, from: offset, lines: which, chunkBytes: chunkBytes) {
+        let consumed = try TranscriptLineReader.read(url, from: offset, lines: which, chunkBytes: chunkBytes) {
             lines.append(Array($0))
         }
-        return (lines, outcome.end - offset)
+        return (lines, consumed)
     }
 
     /// Random lines: empty ones, `\r\n` endings, short and long lines, a few
@@ -152,104 +152,6 @@ struct TranscriptLineReaderTests {
         let got = try Self.read(url, from: 2)
         #expect(got.lines.isEmpty)
         #expect(got.consumed == 0)
-    }
-
-    // MARK: - Resuming at a cursor
-
-    /// Read `url` from `offset`, checking `tailHash`, and keep what came.
-    static func resume(_ url: URL, at offset: Int64, expecting tailHash: Int64?, chunkBytes: Int = 64)
-        throws -> (lines: [[UInt8]], outcome: TranscriptLineReader.Outcome) {
-        var lines: [[UInt8]] = []
-        let outcome = try TranscriptLineReader.read(url, from: offset, expecting: tailHash, chunkBytes: chunkBytes) {
-            lines.append(Array($0))
-        }
-        return (lines, outcome)
-    }
-
-    /// The hash a read leaves is of the 64 bytes before where it ended (fewer
-    /// near the start), however the reads fell, from wherever it began.
-    @Test func theTailHashIsOfTheBytesBeforeTheEnd() throws {
-        var rng = SplitMix64(state: 64)
-        for chunk in [1, 5, 64, 100, 5000] {
-            for _ in 0..<30 {
-                let bytes = Self.randomFile(&rng, chunk: chunk)
-                let url = try temporaryFile(bytes)
-                defer { try? FileManager.default.removeItem(at: url) }
-                let starts = [0] + bytes.indices.filter { bytes[$0] == 0x0A }.map { $0 + 1 }
-                for offset in starts.shuffled(using: &rng).prefix(3) {
-                    let read = try Self.resume(url, at: Int64(offset), expecting: nil, chunkBytes: chunk).outcome
-                    let end = Int(read.end)
-                    #expect(!read.restarted)
-                    #expect(read.tailHash == (end == 0 ? nil
-                        : TranscriptLineReader.hash(bytes[max(0, end - TranscriptLineReader.tailBytes)..<end])))
-                }
-            }
-        }
-    }
-
-    /// Claude Code appends: the bytes before the cursor are unchanged, the
-    /// check passes, and only what was appended is read.
-    @Test func anAppendedFileResumesAtItsCursor() throws {
-        let url = try temporaryFile(Array("first line\nsecond line\n".utf8))
-        defer { try? FileManager.default.removeItem(at: url) }
-        let before = try Self.resume(url, at: 0, expecting: nil).outcome
-        let handle = try FileHandle(forWritingTo: url)
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data("third line\nunfinished".utf8))
-        try handle.close()
-
-        let after = try Self.resume(url, at: before.end, expecting: before.tailHash)
-        #expect(!after.outcome.restarted)
-        #expect(after.lines == [Array("third line".utf8)])
-        #expect(after.outcome.end == before.end + 11)
-    }
-
-    /// A longer file with other bytes before the cursor is a replacement: read
-    /// from the start. Trusting the offset read it from mid-line, and never
-    /// read the lines before it at all.
-    @Test func aReplacedFileIsReadFromTheStart() throws {
-        let url = try temporaryFile(Array("old one\nold two\n".utf8))
-        defer { try? FileManager.default.removeItem(at: url) }
-        let before = try Self.resume(url, at: 0, expecting: nil).outcome
-        let replacement = Array("new first line\nnew second line\nnew third\n".utf8)
-        try Data(replacement).write(to: url)
-
-        let after = try Self.resume(url, at: before.end, expecting: before.tailHash)
-        #expect(after.outcome.restarted)
-        #expect(after.lines == ["new first line", "new second line", "new third"].map { Array($0.utf8) })
-        #expect(after.outcome.end == Int64(replacement.count))
-        #expect(after.outcome.tailHash == TranscriptLineReader.hash(replacement.suffix(64)))
-
-        // The same file with the same size: checked, and read again too.
-        let sameSize = try temporaryFile(Array("aaaa\nbbbb\n".utf8))
-        defer { try? FileManager.default.removeItem(at: sameSize) }
-        let seen = try Self.resume(sameSize, at: 0, expecting: nil).outcome
-        try Data("cccc\ndddd\n".utf8).write(to: sameSize)
-        let reread = try Self.resume(sameSize, at: seen.end, expecting: seen.tailHash)
-        #expect(reread.outcome.restarted)
-        #expect(reread.lines == ["cccc", "dddd"].map { Array($0.utf8) })
-    }
-
-    /// A cursor saved before the check, or by a bulk import, has no hash: it
-    /// resumes where it says, as before, and comes away with one.
-    @Test func aCursorWithoutAHashResumesUnchecked() throws {
-        let url = try temporaryFile(Array("abc\ndef\nghi\n".utf8))
-        defer { try? FileManager.default.removeItem(at: url) }
-        let read = try Self.resume(url, at: 4, expecting: nil)
-        #expect(!read.outcome.restarted)
-        #expect(read.lines == ["def", "ghi"].map { Array($0.utf8) })
-        #expect(read.outcome.tailHash == TranscriptLineReader.hash(Array("abc\ndef\nghi\n".utf8)))
-    }
-
-    /// A file that no longer reaches the offset (cut short between the look
-    /// and the read) is read from the start as well.
-    @Test func aFileShorterThanTheOffsetIsReadFromTheStart() throws {
-        let url = try temporaryFile(Array("abc\n".utf8))
-        defer { try? FileManager.default.removeItem(at: url) }
-        let read = try Self.resume(url, at: 100, expecting: 42)
-        #expect(read.outcome.restarted)
-        #expect(read.lines == [Array("abc".utf8)])
-        #expect(read.outcome.end == 4)
     }
 
     @Test func throwsForAMissingFile() {
