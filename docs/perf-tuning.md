@@ -531,8 +531,10 @@ The bulk importer reads every turn's timestamp through the same function:
 `make ingest-harness` on that copy (a first launch, through DuckDB) parsed in
 2.58 s against 3.24 s, with the same TOTALS, thinking tokens and cost.
 
-The cursor also keeps a hash of the 64 bytes before its offset now, checked
-before a grown file is read from it: one `pread` of 64 bytes per opened file.
+A cursor tail hash (the 64 bytes before its offset, to notice a transcript
+replaced in place) was built with this and held back from 0.9.15: it adds a
+SwiftData attribute, and the restart it triggers re-reads from byte 0, which
+double-counts turns with no dedup key. Neither is in the shipped scanner.
 
 ## Open work (deferred from the autonomous loop)
 

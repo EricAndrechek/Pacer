@@ -150,6 +150,14 @@ fi
 # labels itself "0.9.4+14 · dev (9eb8c89)" rather than project.yml's
 # placeholder version (AppVersionLabel). Empty without git: plain "dev".
 read -r -a GIT_BUILD_SETTINGS <<< "$("${REPO_ROOT}/bin/build-git-info.sh" "${REPO_ROOT}")"
+# A local Release build reports as production (Sentry release
+# `<CFBundleShortVersionString>+<build>`, PostHog app_version): with the tag's
+# version it would pass for the last release. Keep the placeholder there; a
+# Debug build is told apart by its `@dev` release and `debug` build config.
+if [ "${BUILD_CONFIGURATION}" != Debug ]; then
+    kept=(); for s in "${GIT_BUILD_SETTINGS[@]}"; do case "$s" in MARKETING_VERSION=*) ;; *) kept+=("$s") ;; esac; done
+    GIT_BUILD_SETTINGS=("${kept[@]}")
+fi
 
 echo
 echo "==> Building Pacer.app (${BUILD_CONFIGURATION}, unsigned, build ${DEV_BUILD_VERSION})"

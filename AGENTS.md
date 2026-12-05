@@ -370,8 +370,13 @@ What it does so you do not have to remember it, all in `LiveRenderMode`,
   any diagnostic run, with an activation arriving within a second of it (one
   click is a reopen and an activation, in either order), is gathered into one
   request and passed to the owner's Pacer, told to show its dashboard, or, if
-  none is running, to a new instance of `/Applications/Pacer.app`
-  (`createsNewApplicationInstance`, so the open does not come back here). It
+  none is running, to a new instance of `/Applications/Pacer.app`, started
+  with `/usr/bin/open -n` under `LaunchMode.environmentForRealLaunch`: Launch
+  Services hands the CALLER's environment to an app it launches, and
+  `NSWorkspace.OpenConfiguration.environment` only merges over it, so a
+  Pacer started through `NSWorkspace` from a render came up as another render
+  (no window, no lock; found by the owner's on-machine check, 2026-12-05;
+  `bin/check-launch-environment.sh` shows it). It
   brings anything forward only when the open asked to (Launch Services put
   the diagnostic in front; `open -g` does not), and the diagnostic itself
   answers the reopen with no window. **An activation alone is never an
