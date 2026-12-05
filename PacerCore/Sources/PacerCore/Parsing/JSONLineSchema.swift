@@ -396,6 +396,11 @@ struct RawJSONLine: Decodable {
         /// How many elements `iterations` has as written, readable or not;
         /// nil when it is missing or not an array. Archive-only (#543).
         let iterationCount: Int?
+        /// On a single-call response, that call's `type` as written, read on
+        /// its own: a call whose token counts don't decode still says which
+        /// call it was, as the bulk importer reads it
+        /// (`ArchiveImporter.observedSQL`). Nil otherwise. Archive-only (#543).
+        let singleIterationType: String?
         /// `service_tier` and `server_tool_use`'s counts, archive-only (#543).
         let service_tier: String?
         let webSearchRequests: Int?
@@ -424,6 +429,16 @@ struct RawJSONLine: Decodable {
             let list = (try? c.decodeIfPresent(LenientList<RawIteration>.self, forKey: .iterations)) ?? nil
             iterations = list?.items
             iterationCount = list?.count
+            if list?.count != 1 {
+                singleIterationType = nil
+            } else if let call = list?.items.first {
+                singleIterationType = call.type
+            } else {
+                // The one call didn't decode (rare): its `type` on its own.
+                let typeOnly = (try? c.decodeIfPresent(LenientList<RawIterationType>.self,
+                                                       forKey: .iterations)) ?? nil
+                singleIterationType = typeOnly?.items.first?.type
+            }
             service_tier = (try? c.decodeIfPresent(String.self, forKey: .service_tier)) ?? nil
             let tools = (try? c.decodeIfPresent(RawServerToolUse.self, forKey: .server_tool_use)) ?? nil
             webSearchRequests = tools?.web_search_requests
@@ -460,6 +475,18 @@ struct RawJSONLine: Decodable {
         let cache_read_input_tokens: Int64?
         let cache_creation_input_tokens: Int64?
         let cache_creation: RawCacheCreation?
+    }
+
+    /// A call's `type` alone, decoded leniently: for a call `RawIteration`
+    /// can't read (a token count of another shape), whose `type` is still the
+    /// line's own.
+    struct RawIterationType: Decodable {
+        let type: String?
+        enum CodingKeys: String, CodingKey { case type }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            type = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil
+        }
     }
 
     /// An array whose unreadable elements are skipped rather than failing it.

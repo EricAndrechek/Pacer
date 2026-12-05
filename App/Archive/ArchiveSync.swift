@@ -733,10 +733,14 @@ final class ArchiveSync {
     /// two can't drift on something like which project path gets recorded.
     ///
     /// The line's observations come from the ledger the scan filled as it
-    /// stored or rewrote the turn (#543): the store doesn't keep them. A row
-    /// the ledger has nothing for archives them NULL, "not recorded" (a turn
-    /// stored before this launch, or before #543), except a re-append at
-    /// equal output, which takes the archived copy's (`reconcile`).
+    /// stored or rewrote the turn (#543): the store doesn't keep them. Looked
+    /// up by the copy the row holds (its output tokens), never by the turn
+    /// alone: the scan records a copy before its cycle saves it, so the ledger
+    /// may already hold the finished copy of a turn whose partial row this
+    /// is, and that copy's values are not this row's. A row the ledger has
+    /// nothing for archives them NULL, "not recorded" (a turn stored before
+    /// this launch, or before #543), except a re-append at equal output,
+    /// which takes the archived copy's (`reconcile`).
     private func row(from sample: TokenSample) -> ArchiveRow {
         let observations = observationLedger?.observations(for: ArchiveObservationLedger.key(
             dedupKey: sample.dedupKey, sampledAt: sample.sampledAt, model: sample.model,
@@ -763,12 +767,16 @@ final class ArchiveSync {
             observations: observations)
     }
 
-    /// The ledger lets go of rows now archived.
+    /// The ledger lets go of what these rows archived: each row's own copy's
+    /// entry, and only while it holds the values written. A row archived
+    /// NULL took nothing, so whatever was recorded for its copy since stays.
     private func consumeObservations(of rows: [ArchiveRow]) {
         guard let observationLedger, observationLedger.count > 0 else { return }
-        observationLedger.consume(rows.map {
-            ArchiveObservationLedger.key(dedupKey: $0.dedupKey, sampledAt: $0.sampledAt,
-                                         model: $0.model, breakdown: $0.breakdown)
+        observationLedger.consume(rows.compactMap { row in
+            row.observations.map {
+                (ArchiveObservationLedger.key(dedupKey: row.dedupKey, sampledAt: row.sampledAt,
+                                              model: row.model, breakdown: row.breakdown), $0)
+            }
         })
     }
 

@@ -66,18 +66,18 @@ public enum JSONLLineParser {
     }
 
     /// The line's archive-only observations (#543), as written. A single-call
-    /// `iterations` array names its one call's `type` here; a split response
-    /// gets each call's own in `expand`.
+    /// `iterations` array names its one call's `type` here, whether or not
+    /// that call's token counts decode (the bulk importer reads it the same
+    /// way); a split response gets each call's own in `expand`.
     static func observations(from raw: RawJSONLine, fileKind: String?) -> LineObservations {
         let usage = raw.message?.usage
-        let calls = usage?.iterations
         return LineObservations(.init(
             stopReason: raw.message?.stop_reason,
             serviceTier: usage?.service_tier,
             webSearchRequests: usage?.webSearchRequests,
             webFetchRequests: usage?.webFetchRequests,
             iterationCount: usage?.iterationCount,
-            iterationType: usage?.iterationCount == 1 && calls?.count == 1 ? calls?.first?.type : nil,
+            iterationType: usage?.singleIterationType,
             cacheMissReason: raw.message?.cacheMissReason,
             isSidechain: raw.isSidechain,
             agentId: raw.agentId,

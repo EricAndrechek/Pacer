@@ -751,7 +751,10 @@ public final class SamplePersister {
                 upgradesKeepingStoredDetail.remove(key)
                 bestOutputByKey[hashed] = entry.breakdown.outputTokens
                 // The copy the row becomes, so the reconcile's re-append of
-                // it carries the finished line's observations.
+                // it carries the finished line's observations. An entry of
+                // its own: until this cycle saves, a sync beside it still
+                // reads the stored copy, which keeps its own (the ledger's
+                // `Key`).
                 observationLedger?.record(entry)
                 stats.upgradedFromPartial += 1
                 return false

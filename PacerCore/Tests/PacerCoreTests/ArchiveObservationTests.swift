@@ -170,45 +170,84 @@ struct ArchiveObservationTests {
         ArchiveObservationLedger.key(of: e)
     }
 
-    @Test func theLedgerHoldsEachTurnsLatestCopyUntilTaken() {
+    static func taken(_ e: ParsedUsageEntry) -> [(ArchiveObservationLedger.Key, ArchiveObservations)] {
+        [(Self.key(e), ArchiveObservations(e))]
+    }
+
+    @Test func theLedgerHoldsEachCopyApartUntilTaken() {
         let ledger = ArchiveObservationLedger()
         let first = Self.entry("m1:r1", agent: "a1")
         ledger.record(first)
         #expect(ledger.observations(for: Self.key(first))
                 == ArchiveObservations(rootPath: "/u/.claude", entrypoint: "cli", line: first.observed))
-        // A later copy of the same turn replaces it.
+        // Another copy of the same turn is an entry of its own: neither copy's
+        // row is ever handed the other's values.
         let later = Self.entry("m1:r1", output: 50, agent: "a2")
         ledger.record(later)
-        #expect(ledger.count == 1)
-        #expect(ledger.observations(for: Self.key(first))?.line.fields.agentId == "a2")
+        #expect(ledger.count == 2)
+        #expect(Self.key(later) != Self.key(first))
+        #expect(ledger.observations(for: Self.key(first))?.line.fields.agentId == "a1")
+        #expect(ledger.observations(for: Self.key(later))?.line.fields.agentId == "a2")
+        // The same copy recorded again replaces its entry.
+        ledger.record(Self.entry("m1:r1", output: 50, agent: "a3"))
+        #expect(ledger.count == 2)
+        #expect(ledger.observations(for: Self.key(later))?.line.fields.agentId == "a3")
         // A keyless turn is its own entry, keyed by what the archive keeps of it.
         let keyless = Self.entry(nil, at: 5)
         ledger.record(keyless)
-        #expect(ledger.count == 2)
+        #expect(ledger.count == 3)
         #expect(Self.key(keyless) == ArchiveObservationLedger.key(
             dedupKey: nil, sampledAt: keyless.timestamp, model: keyless.model,
             breakdown: keyless.breakdown))
         #expect(Self.key(keyless) != Self.key(Self.entry(nil, output: 11, at: 5)))
-        // Taken once archived.
-        ledger.consume([Self.key(first)])
-        #expect(ledger.observations(for: Self.key(first)) == nil && ledger.count == 1)
+        // Taken once archived: that copy's entry only.
+        ledger.consume(Self.taken(first))
+        #expect(ledger.observations(for: Self.key(first)) == nil && ledger.count == 2)
+        #expect(ledger.observations(for: Self.key(later))?.line.fields.agentId == "a3")
+        // And only while it holds what was archived: a copy recorded again
+        // since with other values waits for the append that writes them.
+        ledger.consume(Self.taken(later))
+        #expect(ledger.observations(for: Self.key(later))?.line.fields.agentId == "a3")
+        ledger.consume(Self.taken(Self.entry("m1:r1", output: 50, agent: "a3")))
+        #expect(ledger.observations(for: Self.key(later)) == nil && ledger.count == 1)
     }
 
-    @Test func theLedgerDropsWhatWaitedTooLongAndTheOldestTurnsPastItsCapacity() {
+    @Test func theLedgerDropsWhatWaitedTooLongAndTheEarliestRecordedPastItsCapacity() {
         let ledger = ArchiveObservationLedger(capacity: 10)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        ledger.record(Self.entry("old:r", at: 0), now: now.addingTimeInterval(-40 * 3600))
-        ledger.record(Self.entry("new:r", at: 1), now: now)
-        #expect(ledger.evict(recordedBefore: now.addingTimeInterval(-36 * 3600)) == 1)
-        #expect(ledger.snapshot().keys.sorted { $0.hi < $1.hi }
-                == [Self.key(Self.entry("new:r"))])
+        // Generations of two records: [old0, old1], [old2, new].
+        for i in 0..<3 {
+            ledger.record(Self.entry("old\(i):r", at: Double(i)), now: now.addingTimeInterval(-40 * 3600))
+        }
+        ledger.record(Self.entry("new:r", at: 9), now: now)
+        #expect(ledger.evict(recordedBefore: now.addingTimeInterval(-36 * 3600)) == 3)
+        #expect(Array(ledger.snapshot().keys) == [Self.key(Self.entry("new:r"))])
+        #expect(ledger.count == 1)
 
-        // Eleven turns into ten places: down to eight, the oldest turns gone.
+        // Eleven copies into ten places: the earliest-recorded fifth goes.
         let full = ArchiveObservationLedger(capacity: 10)
         for i in 0..<11 { full.record(Self.entry("m\(i):r", at: Double(i)), now: now) }
-        #expect(full.count == 8)
-        for i in 0..<3 { #expect(full.observations(for: Self.key(Self.entry("m\(i):r"))) == nil) }
-        for i in 3..<11 { #expect(full.observations(for: Self.key(Self.entry("m\(i):r"))) != nil) }
+        #expect(full.count == 9)
+        for i in 0..<2 { #expect(full.observations(for: Self.key(Self.entry("m\(i):r"))) == nil) }
+        for i in 2..<11 { #expect(full.observations(for: Self.key(Self.entry("m\(i):r"))) != nil) }
+
+        // By when it was recorded, not the turn's own time: a re-read records
+        // in the order it reads.
+        let reread = ArchiveObservationLedger(capacity: 10)
+        for i in 0..<11 { reread.record(Self.entry("m\(i):r", at: Double(100 - i)), now: now) }
+        #expect(reread.observations(for: Self.key(Self.entry("m0:r"))) == nil)
+        #expect(reread.observations(for: Self.key(Self.entry("m10:r"))) != nil)
+
+        // A copy recorded again moves to the newest generation, so its old
+        // generation going doesn't take it.
+        let moved = ArchiveObservationLedger(capacity: 10)
+        moved.record(Self.entry("kept:r", agent: "a1"), now: now)
+        moved.record(Self.entry("m0:r"), now: now)
+        moved.record(Self.entry("kept:r", agent: "a2"), now: now)
+        for i in 1..<10 { moved.record(Self.entry("m\(i):r"), now: now) }
+        #expect(moved.count == 10)
+        #expect(moved.observations(for: Self.key(Self.entry("m0:r"))) == nil)
+        #expect(moved.observations(for: Self.key(Self.entry("kept:r")))?.line.fields.agentId == "a2")
     }
 
     /// The persister records the copy each stored row now holds: an insert, an
@@ -225,14 +264,17 @@ struct ArchiveObservationTests {
         let partial = Self.entry("m1:r1", output: 3, agent: "a1", complete: false)
         #expect(try persister.insert(partial))
         #expect(ledger.observations(for: Self.key(partial))?.line == partial.observed)
-        // The finished copy upgrades the row, and its observations replace.
+        // The finished copy upgrades the row, and is recorded as its own copy;
+        // the partial copy's entry stays its own, for a sync that reads the
+        // row before this cycle saves.
         let finished = Self.entry("m1:r1", output: 50, agent: "a1")
         #expect(try !persister.insert(finished))
-        #expect(ledger.observations(for: Self.key(partial))?.line == finished.observed)
+        #expect(ledger.observations(for: Self.key(finished))?.line == finished.observed)
+        #expect(ledger.observations(for: Self.key(partial))?.line == partial.observed)
         try persister.flush()
         // A replay at equal output changes no row, so nothing is recorded.
         #expect(try !persister.insert(Self.entry("m1:r1", output: 50, agent: "replayed")))
-        #expect(ledger.observations(for: Self.key(partial))?.line.fields.agentId == "a1")
+        #expect(ledger.observations(for: Self.key(finished))?.line.fields.agentId == "a1")
         // A re-read's pricing patch rewrites the row, and is recorded.
         persister.backfillsPricingDetail = true
         let fast = ParsedUsageEntry(
@@ -240,11 +282,11 @@ struct ArchiveObservationTests {
             dedupKey: "m1:r1", speed: "fast",
             observed: finished.observed.with { $0.agentId = "patched" })
         #expect(try !persister.insert(fast))
-        #expect(ledger.observations(for: Self.key(partial))?.line.fields.agentId == "patched")
+        #expect(ledger.observations(for: Self.key(finished))?.line.fields.agentId == "patched")
         persister.backfillsPricingDetail = false
         try persister.flush()
 
-        ledger.consume(ledger.snapshot().keys)
+        ledger.consume(ledger.snapshot().map { ($0.key, $0.value) })
         let restored = RestoredTurn(
             sampledAt: Date(timeIntervalSince1970: 1_790_000_100), date: "2026-09-21", localHour: 9,
             model: "claude-opus-5-5", breakdown: TokenBreakdown(outputTokens: 7), dedupKey: "m9:r9",
