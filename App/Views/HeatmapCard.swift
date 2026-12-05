@@ -25,60 +25,32 @@ struct HeatmapCard: View {
     let weekCount: Int
     let onDayTap: (String) -> Void
     /// A collection's days and sessions, when History is scoped to one (#200);
-    /// nil reads the account rollups. Handed down by value, with the scan-style
+    /// nil draws the account rollups. Handed down by value, with the serial
     /// trigger below, so a new read redraws this card.
     private let collection: CollectionHistoryData?
+    /// The account rollups' days and sessions, when History draws All: one
+    /// read off the main actor on the gated write signal for the whole page
+    /// (`HistoryReadKey`, #577), where this card held four `@Query`s and the
+    /// scan-meta probe, every one re-run on the main thread after each save
+    /// of the store, asleep or not. The read covers more than the grid; the
+    /// grid only looks up its own days.
+    private let all: HistoryRollupData?
     private let cutoffDate: Date
 
-    /// Daily rollups scoped to the heatmap's visible window — predicate
-    /// matches the sessions query below. The grid only ever renders
-    /// `weekCount * 7` cells, so materializing every historical
-    /// `DailyAggregate` was pure waste: a power user with 2+ years of
-    /// history was loading every old row into `refreshCache` only to
-    /// bucket-and-discard them when no cell matched. Sub-leading
-    /// `date` index makes the cutoff a range scan.
-    @Query private var globalAggregates: [DailyAggregate]
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
+    /// The collection's rows, or the account rollups'.
+    private var aggregates: [DailyRow] { collection?.rows ?? all?.rows ?? [] }
 
-    /// Every account, or one. Both pairs of queries are live, so switching is
-    /// a re-read rather than a recompute.
-    private var aggregates: [DailyRow] {
-        if let collection { return collection.rows }
-        return scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
-    }
+    /// Real distinct-session count per day comes from the session rollups,
+    /// the same source the day-detail modal pulls from. Iterating every
+    /// session once and bucketing across the day(s) it touched is N
+    /// (sessions) rather than D × N (days × sessions). Bounded to the
+    /// heatmap's visible window: the grid can't display older sessions.
     private var sessions: [SessionSpan] {
-        if let collection {
-            return collection.sessions.filter { $0.lastSeenAt >= cutoffDate }.map {
-                SessionSpan(sessionId: $0.sessionId, firstSeenAt: $0.firstSeenAt, lastSeenAt: $0.lastSeenAt)
-            }
+        let spans = collection?.sessions ?? all?.sessions ?? []
+        return spans.filter { $0.lastSeenAt >= cutoffDate }.map {
+            SessionSpan(sessionId: $0.sessionId, firstSeenAt: $0.firstSeenAt, lastSeenAt: $0.lastSeenAt)
         }
-        return scope.isAll
-            ? globalSessions.map {
-                SessionSpan(sessionId: $0.sessionId,
-                            firstSeenAt: $0.firstSeenAt, lastSeenAt: $0.lastSeenAt)
-              }
-            : scopedSessions.map {
-                SessionSpan(sessionId: $0.sessionId,
-                            firstSeenAt: $0.firstSeenAt, lastSeenAt: $0.lastSeenAt)
-              }
     }
-    /// Real distinct-session count per day comes from SessionInfo,
-    /// the same source the day-detail modal pulls from. Iterating
-    /// every session once and bucketing across the day(s) it touched
-    /// is N (sessions) rather than D × N (days × sessions).
-    ///
-    /// Predicate-bounded to the heatmap's visible window so we don't
-    /// pull thousands of historical `SessionInfo` rows that the grid
-    /// can't display anyway. The previous unbounded query
-    /// materialized every session in the table on every view
-    /// creation — including on tab-switch back into History, where
-    /// it dominated the re-mount cost.
-    @Query private var globalSessions: [SessionInfo]
-    @Query private var scopedSessions: [AccountSessionInfo]
-    @Query(HeatmapCard.scanMetaProbe) private var scanMeta: [ClaudeCodeMeta]
     @State private var cached = Cached()
     /// Suppress the decorative tooltip fade when the user has Reduce
     /// Motion enabled. The tooltip is informational, not load-bearing —
@@ -99,58 +71,21 @@ struct HeatmapCard: View {
 
     init(
         weekCount: Int = 52,
-        scopeAccountId: String? = nil,
         collection: CollectionHistoryData? = nil,
+        all: HistoryRollupData? = nil,
         onDayTap: @escaping (String) -> Void
     ) {
         self.weekCount = weekCount
         self.onDayTap = onDayTap
         self.collection = collection
-        // Bound both queries to the visible heatmap window. The default
-        // 52-week grid extends back 52*7 days from today; both
-        // `DailyAggregate.date` (string YYYY-MM-DD with a #Index) and
-        // `SessionInfo.lastSeenAt` (Date) are indexed so the predicates
-        // are range scans. A few extra days of leeway covers
-        // sessions/aggregates that straddle midnight on the boundary.
+        self.all = all
+        // The visible heatmap window: the default 52-week grid extends back
+        // 52*7 days from today. A few extra days of leeway covers sessions
+        // that straddle midnight on the boundary.
         let cal = Calendar(identifier: .iso8601)
-        let cutoffDate = cal.date(byAdding: .day, value: -(weekCount * 7 + 7), to: Date())
+        self.cutoffDate = cal.date(byAdding: .day, value: -(weekCount * 7 + 7), to: Date())
             ?? Date(timeIntervalSince1970: 0)
-        self.cutoffDate = cutoffDate
-        // Scoped to a collection, the account tables are unread: match nothing
-        // rather than keep them live on every save.
-        let unscoped = collection == nil
-        // No date sorts after this, so `date >= cutoff` selects no row.
-        let cutoffString = unscoped ? TokenSample.formatDate(cutoffDate) : "9999-12-31"
-        let sessionCutoff = unscoped ? cutoffDate : .distantFuture
-        _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
-            sort: \.date,
-            order: .reverse
-        )
-        _globalSessions = Query(
-            filter: #Predicate<SessionInfo> { $0.lastSeenAt >= sessionCutoff }
-        )
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedAggregates = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= cutoffString && $0.accountId == acct
-            },
-            sort: \AccountDailyAggregate.date,
-            order: .reverse
-        )
-        _scopedSessions = Query(
-            filter: #Predicate<AccountSessionInfo> {
-                $0.lastSeenAt >= sessionCutoff && $0.accountId == acct
-            }
-        )
     }
-
-    private static let scanMetaProbe: FetchDescriptor<ClaudeCodeMeta> = {
-        let key = ClaudeCodeMetaKey.lastIncrementalScanAt
-        return FetchDescriptor<ClaudeCodeMeta>(
-            predicate: #Predicate<ClaudeCodeMeta> { $0.key == key }
-        )
-    }()
 
     /// fileprivate so the HeatmapCellButton in this file can reference
     /// it. Still effectively scoped to this file via the outer struct.
@@ -172,7 +107,7 @@ struct HeatmapCard: View {
     }
 
     /// Pre-built grid + max-cap that the body reads from. Recomputed
-    /// only when the underlying data changes (via `scanMeta` tick) so
+    /// only when the underlying data changes (a new read's serial) so
     /// hover/scroll over the card don't re-iterate.
     ///
     /// `monthLabels` and `activeDaysByMetric` were moved in here from
@@ -426,15 +361,13 @@ struct HeatmapCard: View {
             }
         }
         .onAppear { refreshCache() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshCache() }
-        // The scope is an input to the cache like the data is. Without this
-        // trigger the grid, its footer and which cells open a day stayed on
-        // the previous account until a scan happened to ingest something,
-        // which on an idle machine may be never. `MonthlyChartCard` below it
-        // has the same trigger for the same reason.
-        .onChange(of: scope.accountId) { _, _ in refreshCache() }
-        // A collection's own read is an input too: it lands after the card is
-        // built, and carries no scan tick of its own.
+        // Every input arrives as a read with a serial of its own: a write, a
+        // scope switch or midnight is a new rollups read (`HistoryReadKey`),
+        // and a collection's read lands after the card is built. A scope
+        // switch must refresh it: without that the grid, its footer and which
+        // cells open a day stayed on the previous account until a scan
+        // happened to ingest something, which on an idle machine may be never.
+        .onChange(of: all?.serial) { _, _ in refreshCache() }
         .onChange(of: collection?.serial) { _, _ in refreshCache() }
     }
 

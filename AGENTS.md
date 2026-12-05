@@ -1363,8 +1363,15 @@ card on that tab does the same. Projects (#573) reads that way too, in one
 read keyed on `ProjectsReadKey` (scope, range, day, writes, merges and
 `CollectionsWriteSignal`, which every collection save bumps), keeping its rows
 up while a new scope's or range's read is in flight; Models keys on
-`DashboardRollupKey`. History and Settings still hold `@Query`s and cost only
-while their tab is open.
+`DashboardRollupKey`. History (#577) reads the account rollups for all four
+cards once, on `HistoryReadKey` (scope, window, day, writes), its chips on
+`CollectionsWriteSignal` and a collection's rows on `CollectionHistoryReadKey`.
+Settings' cards read on `SettingsReadKey`, which reads only the signals of the
+parts a card draws (`AccountList.dashboardGeneration`,
+`RateLimitWriteSignal.dashboardGeneration`, `AlertRulesWriteSignal`); a card
+that writes a rule shows what `AlertRuleWrites` saved at once, and a read that
+began before that save never lands over it. No tab holds a `@Query` now; the
+detail sheets and the managers they open still do, and cost only while open.
 
 ### Long-lived hosts key on every input their `init` captures
 
@@ -1494,8 +1501,9 @@ of your own the same way.
   Content takes `range` as an init argument and configures the @Query
   predicate accordingly. `.id(range)` on the Content forces re-init
   when the user picks a new window — the only way to bind a runtime
-  value into a property-initialized @Query. See
-  `HistoryView.LifetimeSummaryCard` / `TopDaysCard` and `ModelsView`.
+  value into a property-initialized @Query. The tabs no longer hold one
+  (they read off the main actor, keyed on the range: `ProjectsReadKey`,
+  `HistoryReadKey`); the pattern is for a sheet that still does.
 - **Probe queries get `fetchLimit = 1`.** "Is the table empty?" /
   "what's the latest sample?" checks must cap the fetch. Without it,
   every SwiftData save materializes the whole table just to answer the
