@@ -380,7 +380,8 @@ final class TelemetryController {
     }
 
     /// Debug builds are `make install` builds: they stay out of the real
-    /// numbers, and their version (0.3.0 + a timestamp) means nothing.
+    /// numbers. Their version is the last release's tag (bin/build-git-info.sh)
+    /// and their build a timestamp, so neither says which build they are.
     nonisolated static var environment: String {
         #if DEBUG
         "development"
