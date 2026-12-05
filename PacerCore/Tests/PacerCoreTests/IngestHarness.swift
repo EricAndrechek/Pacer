@@ -274,6 +274,12 @@ struct IngestHarness {
             _ = try await meter.phase("archive", into: &phases) {
                 await Self.archivePass(container: container, archiveURL: url)
             }
+            // The transcript metadata pass a full scan asks for (#275): the
+            // app runs it at the end of that archive pass; here it is a phase
+            // of its own, so its time and peak are its own.
+            _ = try await meter.phase("metadata", into: &phases) {
+                await Self.metadataPass(container: container, archiveURL: url)
+            }
         }
         #endif
 
@@ -338,12 +344,24 @@ struct IngestHarness {
         let sync = ArchiveSync(container: container, archiveURL: archiveURL,
                                observationLedger: observationLedger,
                                metadataQueue: metadataQueue, metadataStaging: metadataStaging)
+        sync.metadataPassInSync = false
         sync.syncNewTurns()
         print("[ingest] observation ledger: "
               + (observationLedger.map { "\($0.count) entr(y/ies) left after the archive pass" } ?? "off"))
-        if metadataQueue != nil, let counts = sync.metadataRowCounts() {
+    }
+
+    /// The bulk metadata pass (#275), with a sync of its own (the archive
+    /// pass's has closed the file), at `PACER_INGEST_METADATA_THREADS`.
+    @ArchiveActor
+    static func metadataPass(container: ModelContainer, archiveURL: URL) {
+        guard metadataQueue != nil else { return }
+        let sync = ArchiveSync(container: container, archiveURL: archiveURL,
+                               metadataQueue: metadataQueue, metadataStaging: metadataStaging)
+        if let threads = env["PACER_INGEST_METADATA_THREADS"].flatMap(Int.init) { sync.metadataPassThreads = threads }
+        sync.runMetadataPassIfRequested()
+        if let counts = sync.metadataRowCounts() {
             print("[ingest] metadata: turn_start=\(counts.turnStarts) tool_use=\(counts.toolUses) "
-                  + "tool_result=\(counts.toolResults) agent=\(counts.agents)")
+                  + "tool_result=\(counts.toolResults) agent=\(counts.agents) (\(sync.metadataPassThreads) thread(s))")
         }
     }
     #endif
@@ -520,12 +538,16 @@ struct PhaseRecord {
     var disk: UInt64
     var walPeak: UInt64
     var storeAfter: UInt64
+    /// The process's highest footprint during the phase, sampled; 0 for the
+    /// cycle's own phases, which are laid out after the fact.
+    var footprintPeak: UInt64 = 0
 
     var line: String {
         String(format: "%-14@ %8.2f s  %9@ MB logical  %9@ MB disk  WAL peak %8@ MB  store %8@ MB",
                name as NSString, seconds, IngestHarness.mb(logical) as NSString,
                IngestHarness.mb(disk) as NSString, IngestHarness.mb(walPeak) as NSString,
                IngestHarness.mb(storeAfter) as NSString)
+            + (footprintPeak > 0 ? "  peak \(IngestHarness.mb(footprintPeak)) MB" : "")
     }
     var tsv: String {
         "\(name.trimmingCharacters(in: .whitespaces))\t\(String(format: "%.3f", seconds))\t\(logical)\t\(disk)\t\(walPeak)\t\(storeAfter)"
@@ -536,7 +558,7 @@ struct PhaseRecord {
 /// cooperative pool, which is busy with the work being measured), with the
 /// store's WAL size beside them.
 final class WriteMeter: @unchecked Sendable {
-    struct Point { let t: Double; let logical: UInt64; let disk: UInt64; let wal: UInt64 }
+    struct Point { let t: Double; let logical: UInt64; let disk: UInt64; let wal: UInt64; var footprint: UInt64 = 0 }
 
     private let lock = NSLock()
     private var points: [Point] = []
@@ -564,13 +586,25 @@ final class WriteMeter: @unchecked Sendable {
         return ok ? (info.ri_logical_writes, info.ri_diskio_byteswritten) : (0, 0)
     }
 
+    /// This process's physical footprint now, what Activity Monitor's Memory
+    /// column shows.
+    static func footprint() -> UInt64 {
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+            }
+        } == 0
+        return ok ? info.ri_phys_footprint : 0
+    }
+
     func elapsed() -> Double { Date().timeIntervalSince(origin) }
 
     private func sample() -> Point {
         let c = Self.counters()
         var st = stat()
         let wal = stat(walPath, &st) == 0 ? UInt64(st.st_size) : 0
-        return Point(t: elapsed(), logical: c.logical, disk: c.disk, wal: wal)
+        return Point(t: elapsed(), logical: c.logical, disk: c.disk, wal: wal, footprint: Self.footprint())
     }
 
     func start() {
@@ -605,13 +639,20 @@ final class WriteMeter: @unchecked Sendable {
         let a = sample(); record(a)
         let value = try await work()
         let b = sample(); record(b)
-        let r = PhaseRecord(name: name, seconds: b.t - a.t, logical: b.logical - a.logical,
+        var r = PhaseRecord(name: name, seconds: b.t - a.t, logical: b.logical - a.logical,
                             disk: b.disk - a.disk, walPeak: walPeak(from: a.t, to: b.t),
                             storeAfter: IngestHarness.size(storeURL))
+        r.footprintPeak = footprintPeak(from: a.t, to: b.t)
         records.append(r)
         // As it ends, so a long or interrupted run still says where it got.
         print("[ingest] done: \(r.line)")
         return value
+    }
+
+    /// The highest footprint sampled in `t0...t1` (50 ms samples).
+    private func footprintPeak(from t0: Double, to t1: Double) -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return points.filter { $0.t >= t0 && $0.t <= t1 }.map(\.footprint).max() ?? 0
     }
 
     private func walPeak(from t0: Double, to t1: Double) -> UInt64 {

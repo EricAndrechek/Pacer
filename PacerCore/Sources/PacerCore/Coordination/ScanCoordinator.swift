@@ -3715,8 +3715,8 @@ public final class ScanCoordinator {
             updatedCursors: imported.fileMarks.mapValues {
                 JSONLScanner.CursorState(byteOffset: $0.size, lastSeenMtime: $0.mtime)
             },
-            // What the importer read of the transcript metadata (#275) and
-            // did not stage for the archive itself: its agents.
+            // Whatever transcript metadata the importer read itself (#275;
+            // `ArchiveImporter` defers its own to a pass after the cycle).
             metadata: imported.metadata)
     }
 

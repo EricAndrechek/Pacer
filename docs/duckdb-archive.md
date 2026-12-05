@@ -628,12 +628,25 @@ table. A full scan's staged file is checked against everything.
   rows go to `ArchiveMetadataQueue`, and `ArchiveSync` appends them on its
   next pass. A crash before that loses them until a full scan reads the lines
   again, like the #543 ledger.
-- *Full scans* (`ArchiveImporter`, after the turn query): one more DuckDB
-  query, `metadataSQL`, rule for rule with the line scanner, written as a
-  parquet file to `raw-archive-staging/` beside the archive (millions of rows
-  on a large tree, which never become Swift values), renamed when whole.
-  `ArchiveSync` ingests and removes it on its next pass, so it also survives
-  a quit. Agents are read by the same Swift reader on both paths.
+- *Full scans*: **not in the scan.** A full scan is a new user's first
+  launch, and the metadata query took as long again as the usage import
+  (the cycle went from 11.7 s to 17.1 s). So `ArchiveImporter` only records a
+  request (`raw-archive-staging/metadata-pass.json`, the projects folders and
+  an attempt count) and the cycle stores and commits exactly as it would
+  without the metadata. `ArchiveSync`'s next pass, on its own actor at
+  utility priority, after the importer's database is closed and the scan
+  has relieved its memory, runs the bulk pass: one DuckDB query,
+  `metadataSQL`, rule for rule with the line scanner, written as a parquet
+  file (millions of rows on a large tree, which never become Swift values)
+  and ingested at once; agents by the same Swift reader the scanner uses.
+  Nothing in a scan cycle waits on it, and nothing a view or an alert reads
+  comes from these tables.
+- *A pass cut short* (a quit, a crash) leaves nothing half done that
+  matters: the attempt is counted in the request before the pass starts,
+  rows already appended stay (one row per identity, so the retry adds only
+  the rest), and a half-written file is discarded. The next pass retries
+  once; a request two passes failed to finish is dropped and logged, and the
+  next full scan asks again.
   Memory shaped the query, under the importer's 1.5 GB cap: its first form
   needed 2.9 GB on 2.9 GB of real transcripts. Every `json_extract` call
   parses the whole line again, and DuckDB holds every parse of a 2,048-line
@@ -651,29 +664,32 @@ table. A full scan's staged file is checked against everything.
   against the archive, per UTC day, turn starts by origin and tool calls and
   their result characters by tool, within 0.5%.
 
-**What it costs** (2026-12-05, a frozen copy of 1,152 real transcripts,
-2.88 GB; release builds; `bin/dev-jsonl-bench.sh`, `make ingest-harness`):
+**What it costs** (2026-12-05, frozen copies of 1,152 real transcripts,
+2.88 GB; release builds; `bin/dev-jsonl-bench.sh`, `make ingest-harness`,
+whose phases now report the process's peak footprint):
 
 | | without | with |
 | --- | --- | --- |
 | line scanner, every file (bench `scanner: scan`) | 4.43 s, 89.0 G instructions | 5.68 s, 110.7 G (+24%) |
 | its filter pass alone | 0.54 s, 9.2 G | 0.56 s, 9.7 G (+5%) |
-| full scan through DuckDB: import (turn query, metadata query) | 2.6 s + 0 | 2.8 s + 4.9 s |
-| that cycle, and its peak resident | 11.7 s, 1.14 GB | 17.1 s, 1.30 GB |
+| full scan through DuckDB: the cycle, to its usage commit; its peak | 11.9 s; 1.00 GB | 11.3 s; 0.99 GB |
+| then the archive pass; its peak | 3.9 s; 0.22 GB | 3.9 s; 0.19 GB |
+| then the bulk metadata pass (one thread); its peak | none | 6.0 s; 0.81 GB |
 | full scan through the line parser: parse phase, peak resident | 12.8 s, 0.47 GB | 16.4 s, 0.64 GB |
-| archive pass | 3.85 s | 4.03 s |
 | archive file | 7.6 MB | 21.0 MB |
 
 The scanner without a queue is unchanged (88.97 G instructions before the
 branch, 88.98 G after). A live cycle costs what it did plus about a quarter,
-of the few new bytes it reads. The tables held 7,136 turn starts, 87,231 tool
-uses, 87,227 results and 885 agents: 13.4 MB, about 74 bytes a row, most of it
-`tool_use_id` (in both halves, about 22 random characters each) and
-`turn_key`. Both ingest paths left the same 182,479 rows, and the gate found
-every cell equal (191,432,745 result characters on each side). The metadata
-query runs on one thread (`ArchiveImporter.metadataThreads`): at the turn
-query's two it took 2.5 s but peaked at 1.49 GB. Full scans are rare, and
-memory pressure is what stalled Pacer before (#337), so memory wins.
+of the few new bytes it reads. The full scan's cycle is the same with the
+metadata as without it (the two runs differ by noise): the pass runs after
+it, and its own peak stays under the cycle's. At two threads it took 3.2 s
+and peaked at 1.09 GB, above the cycle's, so it runs on one. Run inside the
+cycle, as first built, it made the cycle 17.1 s (14.4 s at two threads,
+1.49 GB). The tables held 7,136 turn starts, 87,231 tool uses, 87,227 results
+and 885 agents: 13.4 MB, about 74 bytes a row, most of it `tool_use_id` (in
+both halves, about 22 random characters each) and `turn_key`. Both ingest
+paths left the same 182,479 rows, and the gate found every cell equal
+(191,432,745 result characters on each side).
 
 ## The bug the gate found (this one DID ship)
 

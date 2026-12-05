@@ -106,6 +106,12 @@ final class ArchiveSync {
     /// Once true, the metadata is no longer archived this launch: a broken
     /// metadata table costs one log line, and never the turns.
     private var metadataDisabled = false
+    /// Test seam: false leaves a requested bulk metadata pass to an explicit
+    /// `runMetadataPassIfRequested()`, so the harness can time it on its own.
+    var metadataPassInSync = true
+    /// Worker threads for that pass (`ArchiveImporter.metadataThreads`); the
+    /// harness varies it to measure.
+    var metadataPassThreads = ArchiveImporter.metadataThreads
     /// What the metadata tables gained this launch, for the sparse log line.
     private var metadataAppended: Int64 = 0
     private var nextMetadataLogAt: Int64 = 1
@@ -242,6 +248,7 @@ final class ArchiveSync {
             // retried rather than skipped.
             if !rows.isEmpty { watermark = newest }
             archiveMetadata(archive)
+            if metadataPassInSync { runMetadataPassIfRequested(archive) }
             appendedTotal += rows.count + reconciled
             // Logged sparsely — every cycle would be noise, but silence made
             // it impossible to tell "working" from "never ran".
@@ -756,20 +763,7 @@ final class ArchiveSync {
             _ = metadataQueue?.drain()
             return
         }
-        var added = RawArchive.MetadataCounts()
-        for file in stagedMetadataFiles() {
-            do {
-                let counts = try archive.ingestStagedMetadata(parquet: file)
-                added.turnStarts += counts.turnStarts
-                added.toolUses += counts.toolUses
-                added.toolResults += counts.toolResults
-                Log.write("ArchiveSync", "metadata from a full scan: \(counts.turnStarts) turn start(s), "
-                          + "\(counts.toolUses) tool use(s), \(counts.toolResults) result(s) new")
-            } catch {
-                Log.write("ArchiveSync", "metadata staged in \(file.lastPathComponent) not archived: \(error)")
-            }
-            try? FileManager.default.removeItem(at: file)
-        }
+        var added = ingestStagedFiles(archive)
         if let metadataQueue {
             let batch = metadataQueue.drain()
             if !batch.isEmpty {
@@ -785,10 +779,104 @@ final class ArchiveSync {
                 }
             }
         }
+        noteMetadataAppended(added)
+    }
+
+    private func noteMetadataAppended(_ added: RawArchive.MetadataCounts) {
         metadataAppended += added.total
         if added.total > 0, metadataAppended >= nextMetadataLogAt {
             Log.write("ArchiveSync", "archived \(metadataAppended) metadata row(s) this session")
             nextMetadataLogAt = metadataAppended + 5_000
+        }
+    }
+
+    /// Ingest, then remove, every staged parquet file.
+    private func ingestStagedFiles(_ archive: RawArchive) -> RawArchive.MetadataCounts {
+        var added = RawArchive.MetadataCounts()
+        for file in stagedMetadataFiles() {
+            do {
+                let counts = try archive.ingestStagedMetadata(parquet: file)
+                added.turnStarts += counts.turnStarts
+                added.toolUses += counts.toolUses
+                added.toolResults += counts.toolResults
+                Log.write("ArchiveSync", "metadata from a full scan: \(counts.turnStarts) turn start(s), "
+                          + "\(counts.toolUses) tool use(s), \(counts.toolResults) result(s) new")
+            } catch {
+                Log.write("ArchiveSync", "metadata staged in \(file.lastPathComponent) not archived: \(error)")
+            }
+            try? FileManager.default.removeItem(at: file)
+        }
+        return added
+    }
+
+    /// The bulk metadata pass a full scan asked for (#275): every transcript
+    /// read by `ArchiveImporter.metadataSQL` into a staged parquet file, which
+    /// is ingested here, and every subagent's meta. Here, after the scan's
+    /// cycle has committed, never in it: a full scan is a new user's first
+    /// launch, and this took as long again as the usage import. On the
+    /// archive's own actor at utility, so nothing in a scan cycle waits on
+    /// it, and nothing a view or an alert reads comes from these tables. The
+    /// importer's database is closed by now, and the scan has given its
+    /// memory back (`MemoryHygiene.relieve`), so its peak is its own.
+    ///
+    /// A quit or a crash cuts a pass short with nothing half done that
+    /// matters: the request stays, with the attempt counted before the pass
+    /// began; rows already appended are kept, and the retry adds only the
+    /// rest (each table keeps one row per identity). A second attempt that
+    /// does not finish drops the request (`maxMetadataPassAttempts`), logged:
+    /// the live scan still fills the tables going forward, and the next full
+    /// scan asks again.
+    func runMetadataPassIfRequested() {
+        guard !disabled, let archive = try? openIfNeeded() else { return }
+        runMetadataPassIfRequested(archive)
+    }
+
+    private func runMetadataPassIfRequested(_ archive: RawArchive) {
+        guard !metadataDisabled, let staging = metadataStaging,
+              var request = ArchiveImporter.metadataPassRequest(in: staging) else { return }
+        guard request.attempts < ArchiveImporter.maxMetadataPassAttempts else {
+            Log.write("ArchiveSync", "metadata pass dropped after \(request.attempts) attempt(s) that did not finish")
+            ArchiveImporter.clearMetadataPass(in: staging)
+            return
+        }
+        request.attempts += 1
+        do {
+            try ArchiveImporter.writeMetadataPass(request, in: staging)
+        } catch {
+            Log.write("ArchiveSync", "metadata pass not started: \(error)")
+            return
+        }
+        // A file a cut-short pass was writing: never ingested, and redone.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
+        where name.hasSuffix(".partial") {
+            try? FileManager.default.removeItem(at: staging.appendingPathComponent(name))
+        }
+        let started = clock()
+        let spill = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pacer-metadata-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: spill)
+            MemoryHygiene.relieve()
+        }
+        do {
+            let roots = request.directories.map {
+                ClaudePathResolver.ResolvedRoot(
+                    root: URL(fileURLWithPath: $0, isDirectory: true).deletingLastPathComponent(),
+                    projectsDirectory: URL(fileURLWithPath: $0, isDirectory: true))
+            }
+            let agents = try ArchiveImporter.stageMetadata(spill: spill, roots: roots, into: staging,
+                                                           threads: metadataPassThreads)
+            var added = ingestStagedFiles(archive)
+            added.agents += try archive.appendMetadata(agents).agents
+            ArchiveImporter.clearMetadataPass(in: staging)
+            noteMetadataAppended(added)
+            Log.write("ArchiveSync", String(
+                format: "metadata pass: %lld turn start(s), %lld tool use(s), %lld result(s), %lld agent(s) new "
+                    + "in %.1f s (attempt %d)",
+                added.turnStarts, added.toolUses, added.toolResults, added.agents,
+                clock().timeIntervalSince(started), request.attempts))
+        } catch {
+            Log.write("ArchiveSync", "metadata pass failed (attempt \(request.attempts)): \(error)")
         }
     }
 
