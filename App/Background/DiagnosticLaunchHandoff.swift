@@ -98,22 +98,60 @@ final class DiagnosticLaunchHandoff: LaunchHandoffWorkspace {
     /// The new one passes the single-instance gate: a run beside the app
     /// never holds `InstanceLock`, and one that needs the app closed starts
     /// it only at exit, after giving the lock up (`DiagnosticInstanceGate`).
+    ///
+    /// Through `/usr/bin/open` with this run's environment minus every
+    /// launch-mode variable, not `NSWorkspace`: Launch Services gives the app
+    /// it launches its caller's environment, and `OpenConfiguration.environment`
+    /// only adds to that. Started through `NSWorkspace`, the user's Pacer came
+    /// up as another render (#570; `LaunchMode.environmentForRealLaunch`).
     func launchNew(app: URL, _ request: LaunchHandoff.Request) async {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.activates = request.activate
-        configuration.addsToRecentItems = false
-        if request.activate, let id = Bundle.main.bundleIdentifier {
+        let command = LaunchHandoff.openCommand(app: app, request)
+        let id = Bundle.main.bundleIdentifier
+        let before = Set(id.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }?
+            .map(\.processIdentifier) ?? [])
+        if request.activate, let id {
             NSApp.yieldActivation(toApplicationWithBundleIdentifier: id)
         }
-        do {
-            let launched = request.urls.isEmpty
-                ? try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-                : try await NSWorkspace.shared.open(request.urls, withApplicationAt: app, configuration: configuration)
-            log("started Pacer (pid \(launched.processIdentifier))")
-        } catch {
-            log("could not start Pacer: \(error.localizedDescription)")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: command[0])
+        process.arguments = Array(command.dropFirst())
+        process.environment = LaunchMode.environmentForRealLaunch(from: ProcessInfo.processInfo.environment)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = errors
+        // Read on the termination handler's thread, not the main actor.
+        let ended: (status: Int32, said: String)? = await withCheckedContinuation { continuation in
+            process.terminationHandler = { done in
+                let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                continuation.resume(returning: (done.terminationStatus, said))
+            }
+            do {
+                // `run()` closes this process's end of the pipe itself, so the
+                // read sees end-of-file when `open` exits. Closing it again
+                // here could close a descriptor some other thread just reused.
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(returning: nil)
+            }
         }
+        guard let ended else {
+            log("could not start Pacer: /usr/bin/open did not run")
+            return
+        }
+        guard ended.status == 0 else {
+            let said = ended.said.trimmingCharacters(in: .whitespacesAndNewlines)
+            log("could not start Pacer: open exited \(ended.status)" + (said.isEmpty ? "" : " (\(said))"))
+            return
+        }
+        // For the log only: `open` does not say which process it started.
+        let started = (id.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0) } ?? [])
+            .map(\.processIdentifier)
+            .filter { $0 != ownPID && !before.contains($0) }
+        log(started.isEmpty
+            ? "started Pacer (without this run's launch-mode variables)"
+            : "started Pacer (pid \(started.map(String.init).joined(separator: ", ")); without this run's launch-mode variables)")
     }
 
     /// Not while this process is active: changing the policy then can
