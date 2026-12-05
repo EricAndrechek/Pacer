@@ -2371,5 +2371,78 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="O0TpdlW0YD1R/z/Pu9YnMA0rYcB2vI7Shtz2rZekWteb1xLtDZu+pBAuI53h4wbOKrAhtinkSnjeRTrNjoS8AQ==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.14</title>
+        <description><![CDATA[<p>History can show one project collection, and charts no longer draw across gaps.</p>
+<h2>History by collection</h2>
+<p>History now has the Projects tab's collection chips. Pick one and the summary, heatmap, monthly chart and top days cover only its projects. The choice is shared with Projects, and switching updates the cards in place.</p>
+<h2>Charts show gaps</h2>
+<p>The pace chart now breaks where Pacer wasn't reading instead of joining the two sides with a straight line.</p>
+<h2>Catch-up alerts</h2>
+<p>If Pacer wasn't reading when a limit was crossed, the alert now says what it last saw and how long ago, instead of claiming it just happened.</p>
+<h2>Your unsent feedback is kept</h2>
+<p>The Send Feedback window now keeps your message, email and attachments if you close it, and restores them next time, with a Discard button.</p>
+<h2>Smaller fixes</h2>
+<ul>
+<li>The menu bar no longer stalls at midnight while your screens sleep.</li>
+<li><code class="notranslate">pacer report</code> says how long Pacer has been reading a window when that is short.</li>
+<li>Pacer's log now writes each line as it happens.</li>
+<li>Opus 4.8 fast mode prices end on 2026-11-30, when Anthropic removed it. No past cost changes.</li>
+</ul>
+<h2>What's newly sent</h2>
+<p>With Usage data on: your language, region, currency, measurement system and hour cycle, each from a short fixed list; which share option you pick on a chart image, and when a chart's share control is first shown each day; and a daily check of whether what a point of each limit buys has changed, in coarse bands only. With Crash reports and performance on: how often the forecast's range held the outcome. Never prompts, projects, files, accounts or costs.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Sat, 05 Dec 2026 13:10:48 +0000</pubDate>
+        <sparkle:version>1796474963</sparkle:version>
+        <sparkle:shortVersionString>0.9.14</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.14/Pacer-0.9.14.dmg"
+            length="161523778"
+            type="application/octet-stream"
+            sparkle:edSignature="XHtDXmeWF0rPcqcOS/glcCj2o3QsR1R2ppg5pYriGIVUhGpV3oRaYl2E/IqJfkRPw0lsMFDoObJ/ML64bJzeAA==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.14/Pacer-0.9.14-from-0.9.13.delta"
+                sparkle:deltaFrom="1796408767"
+                length="6720826"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="RNBQaujf434EJXCuGvs6yQBsS+AqHqvXPH5OTeWl9/sWMXIfEXPVfop2PxiWuqNpIBjhmv8zlOK5WDVmeO2HAA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.14/Pacer-0.9.14-from-0.9.12.delta"
+                sparkle:deltaFrom="1796319830"
+                length="6864934"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="TPTCYIjmMcURT7hCQDWfdbvifYLwa+RFfiB9ITnrv+oHsoRTZ8w5af8hCaH5RYiR1WclYpO1dJAODhog6zsKDw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.14/Pacer-0.9.14-from-0.9.11.delta"
+                sparkle:deltaFrom="1796227705"
+                length="7448574"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="Q4oODPgJ8+DbHOFUxsmwEDTlZ4uRavicsUC2mz3ea5uAGd+MRa/Um+yGRs4pD8BTZJaghRZwi8DCCCo79uU1Dg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.14/Pacer-0.9.14-from-0.9.10.delta"
+                sparkle:deltaFrom="1796140007"
+                length="8073682"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="WO05l3MGPVjQREBpReb/fTHiUzgiujADtmcN++kqAU7AFa7mSyDQRUmxMhu/wLcKaU2zm1ahWzkYcJ82IiGhBQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.14/Pacer-0.9.14-from-0.9.9.delta"
+                sparkle:deltaFrom="1796050519"
+                length="8049930"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="q9CfIDKKMphMKoI69Ioq0zHF04jM7fYE21hRfeF8esYy5RycHuBz+Y9YsttB2YIsNIfysT5ichP8zKhYCZepCA==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
