@@ -48,4 +48,12 @@ if sha="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)"; then
 else
     sha=""
 fi
-printf 'PACER_GIT_DESCRIBE=%s PACER_GIT_SHA=%s PACER_GIT_DIRTY=%s\n' "$describe" "$sha" "$dirty"
+# The nearest release tag is also the build's CFBundleShortVersionString.
+# Without it a local build carries project.yml's placeholder (0.3.0), which is
+# what Sparkle's "You're up to date … you are running version 0.3.0" and
+# anything else reading the plist version showed. A release build is
+# unaffected: release.yml writes the tag's version into project.yml itself.
+marketing=""
+last_tag="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+case "$last_tag" in v[0-9]*) marketing="MARKETING_VERSION=${last_tag#v}" ;; esac
+printf 'PACER_GIT_DESCRIBE=%s PACER_GIT_SHA=%s PACER_GIT_DIRTY=%s %s\n' "$describe" "$sha" "$dirty" "$marketing"
