@@ -5,9 +5,9 @@ import Foundation
 /// "0.9.4+14 · dev (9eb8c89)", fourteen commits past v0.9.4, with a `*` after
 /// the commit when the build had changes not yet committed.
 ///
-/// Why not just `CFBundleShortVersionString`: a local build carries
-/// project.yml's placeholder there (the release workflow stamps the real one
-/// from the tag), so it would claim to be a release it is not. A local build
+/// Why not just `CFBundleShortVersionString`: a local Debug build carries the
+/// last release's tag there (bin/build-git-info.sh; the release workflow
+/// stamps a release's own), so it would claim to be that release. A local build
 /// gets its git state in Info.plist instead (`PacerGitDescribe`,
 /// `PacerGitSHA`, `PacerGitDirty`, from `bin/build-git-info.sh` through
 /// `bin/dev-install.sh`, `make verify` and `make app`); a release build leaves
