@@ -1,0 +1,80 @@
+name: Feeds mirror
+
+# Keeps the legacy gh-pages mirror of the update feeds equal to main's site
+# copies (#584). A PR that edits site/public/appcast.xml or price-history.json
+# on main reaches Macs on 0.9.4 and later when Workers Builds deploys it, but
+# 0.9.3 and earlier read only gh-pages, which until now was refreshed only by a
+# release (bin/publish-feeds.sh release) or the six-hourly price catalog sync.
+# This runs `bin/publish-feeds.sh mirror` after such a push. docs/releasing.md,
+# "The update feed".
+#
+# Idempotent: when `status` says the copies already match, it does nothing. It
+# overlaps harmlessly with the release and the catalog sync, which also mirror
+# (and whose own pushes, made with GITHUB_TOKEN, start no workflow, so they do
+# not start this one); a second mirror of identical bytes is a no-op. The
+# release's own feed check stays as the backstop.
+#
+# `mirror` refuses to copy until the site serves main's bytes (a copy the site's
+# check refuses never reaches the mirror), and Workers Builds takes a minute or
+# three, so the job retries for up to about 20 minutes.
+#
+# ubuntu only, no artifacts, no caches. Never put a skip-CI marker in what this
+# commits: it commits to gh-pages only.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/public/appcast.xml
+      - site/public/price-history.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feeds-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # push to gh-pages with GITHUB_TOKEN
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Off (any case: off, false, 0) freezes gh-pages for good.
+      PACER_LEGACY_PAGES_MIRROR: ${{ vars.PACER_LEGACY_PAGES_MIRROR || 'on' }}
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Mirror the feeds to gh-pages
+        run: |
+          set -euo pipefail
+          case "$(printf '%s' "$PACER_LEGACY_PAGES_MIRROR" | tr '[:upper:]' '[:lower:]')" in
+            off|false|0) echo "::notice title=Feeds mirror::the legacy mirror is off; gh-pages stays frozen"; exit 0 ;;
+          esac
+          for attempt in $(seq 1 12); do
+            if bin/publish-feeds.sh status; then
+              echo "gh-pages already matches main's site copies; nothing to do."
+              exit 0
+            fi
+            msg="appcast: copy of the site feed on main at ${GITHUB_SHA::8} (feeds-mirror)"
+            # Fails until Workers Builds has deployed main's copies.
+            if bin/publish-feeds.sh mirror --message "$msg"; then
+              bin/publish-feeds.sh status || { echo "::error title=Feeds mirror::gh-pages still differs from main after mirroring"; exit 1; }
+              exit 0
+            fi
+            echo "attempt ${attempt}/12: not mirrored yet (the site may still be deploying); waiting 90 s"
+            sleep 90
+          done
+          echo "::error title=Feeds mirror::the site never served main's feed copies within about 20 minutes, so gh-pages was not updated. Check the Workers Builds log (docs/releasing.md, \"When the site's feed did not update\"), then re-run this workflow."
+          exit 1
