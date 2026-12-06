@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The daily integrity check compares a rollup row's totals with its samples,
 /// not only whether it exists (#405). A quit between a batch save of turns and
@@ -230,7 +231,7 @@ import Testing
         let container: ModelContainer
 
         init() throws {
-            dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            dir = URL(fileURLWithPath: TestSandbox.path)
                 .appendingPathComponent("pacer-stale-\(UUID().uuidString)")
             root = dir.appendingPathComponent("claude")
             let project = root.appendingPathComponent("projects/-Users-test-alpha")

@@ -3,6 +3,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// Runs the upgrade a new build's first launch performs, on a frozen COPY of a
 /// real store, and measures what it costs the machine (AGENTS.md rule 8).
@@ -116,7 +117,7 @@ struct RealStoreUpgradeProbe {
 
         // A home of its own, so nothing reads the developer's login; the
         // config root is the frozen directory, which names no login either.
-        let home = FileManager.default.temporaryDirectory
+        let home = TestSandbox.root
             .appendingPathComponent("pacer-upgrade-home-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }

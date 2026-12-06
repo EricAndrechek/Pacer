@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 @testable import PacerCore
 @testable import PacerUI
+import PacerTestSandbox
 
 /// A model Claude Code uses before any pricing source lists it: the Sentry
 /// issue it raises, the faster price checks while it is new, the cost-cache
@@ -447,7 +448,7 @@ import Testing
     }
 
     private static func fixtureRoot(model: String) throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-unpriced-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("projects/-tmp-fixture")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

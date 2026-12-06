@@ -208,8 +208,23 @@ public actor ArenaRecordScorer {
         /// The longest a full read of an account's history waits out memory
         /// pressure before going ahead (`holdReading`).
         public var fullReadWait: TimeInterval = 5 * 60
-        /// What an incremental pass reads, as the engine's refit does.
+        /// What an incremental pass reads, as the engine's refit does: the
+        /// live tables only, which hold every row of the last
+        /// `OAuthPoller.liveWindowDays` (`ArenaHistoryBuilder.readLimits`).
         public var incrementalDays = 32
+        /// Whether an account's limit rows were written since a pass last read
+        /// them, without a read (`RateLimitWriteCounter.shared` in the app):
+        /// an account with nothing written and no cycle due is not read at
+        /// all (`quietCheck`). Nil: every pass reads the rows written since
+        /// the last instead, a few rows through the index (tests write the
+        /// store directly).
+        public var limitWrites: RateLimitWriteCounter?
+        /// The longest an account goes without a full pass (every cycle in
+        /// depth re-planned from the whole history, the archive included),
+        /// however quiet it looks: the backstop for a change nothing here
+        /// watches. A day, the same ceiling the live history's generations
+        /// have (`ArenaHistoryCache.generationCeiling`).
+        public var fullPassInterval: TimeInterval = 24 * 3600
         public var grading = EngineSelfEval.rlGrading
         /// What the pass's forecast memo keeps (`ArenaForecastMemo`, in
         /// doubles). One memo serves the whole pass and every worker in it, so
@@ -259,6 +274,12 @@ public actor ArenaRecordScorer {
         /// (budget sleeps included) and the CPU the reading thread used.
         public var readSeconds = 0.0
         public var readCPUSeconds = 0.0
+        /// Accounts this pass read nothing of (no rows written, no cycle due),
+        /// read only the rows written since the last pass of (no new cycle in
+        /// them), and read to grade, full or incremental (`quietCheck`).
+        public var accountsQuiet = 0
+        public var accountsProbed = 0
+        public var accountsRead = 0
         public init() {}
     }
 
@@ -297,8 +318,10 @@ public actor ArenaRecordScorer {
     /// pass doesn't ask again every fifteen minutes. Relaunch retries them.
     private var declined = Set<String>()
     private var loop: Task<Void, Never>?
-    /// The accounts the last full pass covered, with the roster it scored.
-    private var coveredFingerprint: [String: String] = [:]
+    /// What the last completed pass knew of each account (`Watermark`).
+    private var watermarks: [String: Watermark] = [:]
+    /// Every store read the scorer makes, by kind (tests).
+    nonisolated let reads = ArenaStoreReads()
 
     /// - Parameter services: the weights and log its models use; each worker
     ///   adds the CPU budget's checkpoint to `isCancelled` (`ArenaScoringCrew`).
@@ -318,7 +341,11 @@ public actor ArenaRecordScorer {
 
     /// The generations grades depend on, now.
     private func currentGradeInputs() -> ArenaGradeInputs {
-        config.gradeInputs ?? ArenaGradeInputs.read(container: container)
+        if let given = config.gradeInputs { return given }
+        // Two `ClaudeCodeMeta` rows by their unique key: the one read a pass
+        // with nothing new still makes, since new inputs re-grade everything.
+        reads.add(.gradeInputs)
+        return ArenaGradeInputs.read(container: container)
     }
 
     /// Each runnable model's grade fingerprint (`ArenaGradeInputs`).
@@ -593,19 +620,55 @@ public actor ArenaRecordScorer {
         // sheet had nothing to say. Say that it is reading; an account found
         // to have nothing to grade is cleared as soon as it is read.
         // Incremental passes read a few weeks and say nothing.
-        let fullPass = Set(accounts.filter { coveredFingerprint[$0] != fingerprint })
+        var fullReasons: [String: ReadReason] = [:]
+        for account in accounts {
+            if let reason = Self.fullPassReason(watermarks[account], fingerprint: fingerprint, now: now,
+                                                interval: config.fullPassInterval) {
+                fullReasons[account] = reason
+            }
+        }
+        let fullPass = Set(fullReasons.keys)
         for account in accounts where fullPass.contains(account) {
             progress.set(.reading(at: Date()), account: account)
         }
+        // What this pass learns of each account, kept only once it completes
+        // (a stopped pass leaves the next to read again).
+        var marks: [String: Watermark] = [:]
         let cpuAtStart = budget.totals.spent
         for account in accounts {
-            await holdReading(full: fullPass.contains(account))
+            let full = fullPass.contains(account)
+            let reason: ReadReason
+            if let r = fullReasons[account] {
+                reason = r
+            } else if let mark = watermarks[account] {
+                switch quietCheck(account: account, mark: mark, now: now) {
+                case .quiet(let next, let probed):
+                    marks[account] = next
+                    if probed { report.accountsProbed += 1 } else { report.accountsQuiet += 1 }
+                    TelemetryCounters.add("arena.grader.skipped")
+                    continue
+                case .read(let r):
+                    reason = r
+                }
+            } else {
+                reason = .first
+            }
+            report.accountsRead += 1
+            TelemetryCounters.add("arena.grader.ran.\(reason.rawValue)")
+            reads.ran(reason)
+            // Taken before the read: a write that lands while it runs moves
+            // the generation past these, and the next pass looks again.
+            let writes = config.limitWrites?.generation(of: account)
+            let rewrites = config.limitWrites?.historyRewrites
+            await holdReading(full: full)
             guard !cancel.isSet else { saveUnsaved(); return report }
-            let mine = await self.streams(account: account, now: now, full: fullPass.contains(account),
-                                          prints: prints)
-            if mine.isEmpty, fullPass.contains(account) { progress.set(nil, account: account) }
+            let (mine, read) = await self.streams(account: account, now: now, full: full, fresh: reason != .ceiling,
+                                                  prints: prints)
+            if mine.isEmpty, full { progress.set(nil, account: account) }
             streams += mine
-            coveredFingerprint[account] = fingerprint
+            marks[account] = Watermark(read: read, fingerprint: fingerprint,
+                                       fullAt: full ? now : watermarks[account]?.fullAt ?? now,
+                                       writes: writes, rewrites: rewrites)
         }
         let read = SuspendingClock.now - started
         report.readSeconds = Double(read.components.seconds) + Double(read.components.attoseconds) * 1e-18
@@ -616,6 +679,7 @@ public actor ArenaRecordScorer {
         }
         let depth = streams.reduce(0) { $0 + $1.cycles.count }
         guard depth > 0 else {
+            watermarks.merge(marks) { _, new in new }
             progress.setGradedThrough(accounts: accounts, fingerprint: fingerprint)
             return report
         }
@@ -660,6 +724,9 @@ public actor ArenaRecordScorer {
             log(report, phase: phase, of: planned, since: started, done: true)
         }
         await flush()
+        // Every cycle the pass read is graded (declines aside): what it read
+        // is what the next pass measures "new" against.
+        watermarks.merge(marks) { _, new in new }
         // Every account in the pass has had its whole depth graded under the
         // current grading and inputs (declines aside): the engine may stop
         // waiting on it before switching gradings (`rlGradingInUse`).
@@ -866,18 +933,31 @@ public actor ArenaRecordScorer {
                   + (slowest.isEmpty ? "" : "; slowest: \(slowest)"))
     }
 
-    /// The windows of `account` there is something to grade in.
-    private func streams(account: String, now: Date, full: Bool, prints: [String: String]) async -> [Stream] {
+    /// The windows of `account` there is something to grade in, and what the
+    /// read showed (`ReadMark`). `fresh`: a full pass builds the history
+    /// itself and hands it to the cache (the first pass, or new grade
+    /// inputs); otherwise it takes the cache's, which keeps its own
+    /// generations (`ArenaHistoryCache`).
+    private func streams(account: String, now: Date, full: Bool, fresh: Bool = true,
+                         prints: [String: String]) async -> ([Stream], ReadMark) {
         // All of this is the scorer's work, charged to the budget: the reads,
         // the build, segmenting and the record below.
         let budget = self.budget, cancel = self.cancel
         budget.mark()
         let days = full ? ArenaHistoryBuilder.depthDays : config.incrementalDays
+        // An incremental pass reads the live tables only, as the engine's
+        // refit does: they hold every row of the last 35 days
+        // (`ArenaHistoryBuilder.readLimits`).
         let limits = ArenaHistoryBuilder.readLimits(
-            container: container, account: account, since: now.addingTimeInterval(-Double(days) * 86400))
-        guard limits.count > 0 else { budget.checkpoint(cancelled: { cancel.isSet }); return [] }
+            container: container, account: account, since: now.addingTimeInterval(-Double(days) * 86400),
+            archive: full)
+        reads.add(full ? .fullLimits : .limits)
+        var read = ReadMark(limits)
+        guard limits.count > 0 else { budget.checkpoint(cancelled: { cancel.isSet }); return ([], read) }
         let store: ArenaHistoryStore
-        if full {
+        var buildHere = full
+        if full, !fresh { buildHere = !(await history.holds(account: account)) }
+        if buildHere {
             // Months of turns, priced: the pass's one burst of reading,
             // paced by the budget a day at a time.
             let built = ArenaHistoryBuilder.build(container: container, account: account, now: now, limits: limits,
@@ -890,6 +970,7 @@ public actor ArenaRecordScorer {
             budget.checkpoint(cancelled: { cancel.isSet })
             store = await history.store(account: account, now: now)
         }
+        reads.add(.history)
         // A suspension may have moved this to another thread.
         budget.mark()
         defer { budget.checkpoint(cancelled: { cancel.isSet }) }
@@ -907,6 +988,12 @@ public actor ArenaRecordScorer {
             let available = roster.specs(for: binding.target).filter { Self.weightsPresent($0, roster: roster, services: services) }
             guard !available.isEmpty else { continue }
             let (_, cycles) = BurnTrajectory.segment(samples: samples, duration: window.duration, now: now)
+            // A cycle another has followed but whose reset is still ahead
+            // (an early reset) is graded once it passes: the next pass looks
+            // then, whatever else is quiet.
+            if let soonest = cycles.lazy.filter({ $0.resetsAt > now }).map(\.resetsAt).min() {
+                read.due = min(read.due ?? soonest, soonest)
+            }
             let cap = window.isWeeklyScale ? config.weeklyCycleCap : config.sessionCycleCap
             // The cycles with a grade (#424): one whose readings show none
             // of the cuts has nothing to grade, so it does not take one of
@@ -933,6 +1020,7 @@ public actor ArenaRecordScorer {
             // Only this grading's rows of the models that can run matter:
             // what is graded, and with which inputs.
             var existing = Set<DoneKey>(), stale = Set<DoneKey>()
+            if !periodIndex.isEmpty { reads.add(.record) }
             for r in storedRecords(surface: surface, periods: Array(periodIndex.keys)) where arenaNames.contains(r.method) {
                 guard let m = modelIndex[r.method], let c = cutIndex[r.bucket], let p = periodIndex[r.periodKey]
                 else { continue }
@@ -960,7 +1048,140 @@ public actor ArenaRecordScorer {
                               store: store, surface: surface, cycles: Array(todo), depth: completed.count,
                               existing: existing, stale: stale, ungraded: ungraded, periodIndex: periodIndex))
         }
-        return out
+        return (out, read)
+    }
+
+    // MARK: Watermarks
+
+    /// Why a pass reads an account (`arena.grader.ran.<reason>`): a full pass
+    /// the first time (`first`), when the grade inputs moved (`inputs`) or a
+    /// day after the last (`ceiling`); otherwise older rows were rewritten
+    /// (`rewrite`), a cycle another had followed reached its reset (`due`),
+    /// or the rows written since show a cycle not seen before or a change in
+    /// the windows the latest poll reports (`new_cycle`).
+    enum ReadReason: String, Sendable {
+        case first, inputs, ceiling, rewrite, due
+        case newCycle = "new_cycle"
+    }
+
+    /// What one read of an account's limit rows showed: enough to tell, from
+    /// the rows written since, whether a cycle can have become gradable.
+    ///
+    /// A completed cycle is graded once another cycle has begun after it (a
+    /// window's newest reset is never graded) and its own reset has passed
+    /// (`streams`, `BurnTrajectory.segment`), in a window the latest poll
+    /// reports (`EngineFeatures.build`). Rows written later can only make a
+    /// cycle gradable by showing a reset the series had not shown, which
+    /// begins a cycle and closes the one before, or by bringing back a window
+    /// the poll the last read ended on did not report; time can only do it by
+    /// passing the reset of a cycle already followed (`due`). Nothing else a
+    /// pass reads decides it: the record's rows the engine deletes are ones
+    /// the grader skips anyway (cuts in a gap, cycles past the depth), grade
+    /// inputs are in the fingerprint, and a model's weights arriving is too.
+    struct ReadMark: Sendable, Equatable {
+        /// The newest reading read.
+        var readThrough: Date?
+        /// Every reset each series showed (a rate window, `r|five_hour`, or a
+        /// scoped identity, `s|…`), to the minute, the way segmentation groups
+        /// a cycle's readings.
+        var resets: [String: Set<Int64>] = [:]
+        /// The windows the read's latest poll reports, the only ones a pass
+        /// grades: the fixed ones (`EngineFeatures.presentFixedWindows`) and
+        /// the scoped identities (`EngineFeatures.scopedWindows`). Nil for a
+        /// kind the read had no rows of, which says nothing about its windows.
+        var fixedWindows: Set<String>?
+        var scopedWindows: Set<String>?
+        /// The soonest reset of a cycle another had followed, still ahead.
+        var due: Date?
+
+        init(_ rows: ArenaHistoryBuilder.LimitRows) {
+            var newest: Date?
+            func add(_ series: String, _ reset: Date?, _ at: Date) {
+                newest = max(newest ?? at, at)
+                guard let reset else { return }
+                resets[series, default: []].insert(Self.minute(reset))
+            }
+            for r in rows.rate { add("r|" + r.window, r.resetsAt, r.at) }
+            for r in rows.scoped { add("s|" + r.identity, r.resetsAt, r.at) }
+            readThrough = newest
+            if !rows.rate.isEmpty {
+                fixedWindows = Set(EngineFeatures.presentFixedWindows(rows.rate).map(\.key))
+            }
+            // The latest poll as `ArenaHistoryBuilder.readLimits` stamps it,
+            // from the instants alone: the probe's rows carry no stamp.
+            if let last = rows.scoped.lazy.map(\.at).max() {
+                let cutoff = last.addingTimeInterval(-ArenaHistoryBuilder.latestBatchTolerance)
+                scopedWindows = Set(rows.scoped.lazy
+                    .filter { $0.at >= cutoff && EngineFeatures.isModelScoped($0) }.map(\.identity))
+            }
+        }
+
+        /// `BurnTrajectory.segment`'s grouping key, in minutes.
+        static func minute(_ reset: Date) -> Int64 { Int64((reset.timeIntervalSince1970 / 60).rounded()) }
+    }
+
+    /// What the last completed pass knew of an account.
+    struct Watermark: Sendable {
+        var read: ReadMark
+        /// The grade inputs and roster it graded under (`fingerprint`).
+        var fingerprint: String
+        /// When its last full pass read it.
+        var fullAt: Date
+        /// `Config.limitWrites`' generations, taken before the read.
+        var writes: UInt64?
+        var rewrites: UInt64?
+    }
+
+    /// Why `mark`'s account needs a full pass, or nil.
+    static func fullPassReason(_ mark: Watermark?, fingerprint: String, now: Date,
+                               interval: TimeInterval) -> ReadReason? {
+        guard let mark else { return .first }
+        if mark.fingerprint != fingerprint { return .inputs }
+        if now.timeIntervalSince(mark.fullAt) >= interval { return .ceiling }
+        return nil
+    }
+
+    enum QuietCheck {
+        /// Nothing new to grade: the watermark to keep, and whether the rows
+        /// written since were read to tell.
+        case quiet(Watermark, probed: Bool)
+        case read(ReadReason)
+    }
+
+    /// Whether anything can have become gradable in `account` since `mark`.
+    /// No read at all when no limit row was written for it and no followed
+    /// cycle's reset has passed; when rows were written, only those (a
+    /// minute's polls through the `(accountId, sampledAt)` index), looking for
+    /// a reset the account had not shown.
+    func quietCheck(account: String, mark: Watermark, now: Date) -> QuietCheck {
+        if let due = mark.read.due, now >= due { return .read(.due) }
+        var next = mark
+        if let writes = config.limitWrites {
+            if writes.historyRewrites != mark.rewrites { return .read(.rewrite) }
+            let generation = writes.generation(of: account)
+            if generation == mark.writes { return .quiet(mark, probed: false) }
+            // Taken before the read below, as the full read's are.
+            next.writes = generation
+        }
+        // From two minutes before the last row seen: a poll saved just after
+        // a later one is still read (`ArenaHistoryBuilder.extend` allows the same).
+        let from = mark.read.readThrough ?? now.addingTimeInterval(-Double(config.incrementalDays) * 86400)
+        let fresh = ArenaHistoryBuilder.readLiveLimits(container: container, account: account,
+                                                       since: from.addingTimeInterval(-120))
+        reads.add(.probe)
+        let seen = ReadMark(fresh)
+        for (series, resets) in seen.resets where !resets.isSubset(of: mark.read.resets[series] ?? []) {
+            return .read(.newCycle)
+        }
+        // A pass grades only the latest poll's windows: one that drops out of
+        // a poll and comes back with a reset already seen shows nothing new
+        // above, and the cycles it finished meanwhile waited for its next
+        // cycle or the day's full pass (#544 review). Any change in the set
+        // reads again; a kind with no rows written since has not changed.
+        if let windows = seen.fixedWindows, windows != mark.read.fixedWindows { return .read(.newCycle) }
+        if let windows = seen.scopedWindows, windows != mark.read.scopedWindows { return .read(.newCycle) }
+        if let t = seen.readThrough { next.read.readThrough = max(next.read.readThrough ?? t, t) }
+        return .quiet(next, probed: true)
     }
 
     /// Every cut of one completed cycle, every model still missing at it: cuts
@@ -1415,7 +1636,8 @@ public final class ArenaRuntime: Sendable {
         self.speedUp = speedUp
         self.ensureWeights = ensureWeights
         self.weights = weights
-        self.presence = ArenaWeightsPresence(roster: roster, weights: weights)
+        let presence = ArenaWeightsPresence(roster: roster, weights: weights)
+        self.presence = presence
         // One thread per BLAS call, process-wide (only the arena uses BLAS),
         // from before the first live forecast: Accelerate otherwise spreads
         // each matrix product over every core, so a quarter of a core by the
@@ -1434,7 +1656,9 @@ public final class ArenaRuntime: Sendable {
         // The history pays like the rest but never waits for the urgent lane:
         // the live forecaster is often what it is building for, and waits on it.
         let history = ArenaHistoryCache(container: container, pricing: config.pricing,
-                                        pace: { budget.checkpoint(urgent: true, cancelled: { cancel.isSet }) })
+                                        pace: { budget.checkpoint(urgent: true, cancelled: { cancel.isSet }) },
+                                        inputs: Self.rebuildInputs(container: container, roster: roster,
+                                                                   pricing: config.pricing, presence: presence))
         self.history = history
         let gate = ArenaLogGate()
         // Every check a model makes for cancellation is also where it pays
@@ -1463,6 +1687,34 @@ public final class ArenaRuntime: Sendable {
     }
 
     deinit { scratchSweep.cancel() }
+
+    /// An account's inputs to its history's generation besides its rows
+    /// (`ArenaRebuildInputs`). The build, the models' code and settings and
+    /// `EngineParams` are fixed for the process; the prices, cost mode, plan
+    /// and weights are read each time (every six hours an account).
+    static func rebuildInputs(container: ModelContainer, roster: ArenaRoster, pricing: PricingTable.Snapshot?,
+                              presence: ArenaWeightsPresence) -> @Sendable (String) -> ArenaRebuildInputs {
+        let info = Bundle.main.infoDictionary
+        let build = "\(info?["CFBundleShortVersionString"] as? String ?? "0")(\(info?["CFBundleVersion"] as? String ?? "0"))"
+        let specs = roster.registry.sorted { $0.name < $1.name }
+        let version = ArenaRebuildInputs.digest(build + "|" + specs.map { "\($0.name)@\($0.version)" }.joined(separator: ","))
+        let params = ArenaRebuildInputs.digest(EngineParams.current.versionTag + "|" + specs.map { spec in
+            spec.name + ":" + spec.config.values.keys.sorted().map { "\($0)=\(spec.config.values[$0]!)" }
+                .joined(separator: ";")
+        }.joined(separator: ","))
+        return { account in
+            let context = ModelContext(container)
+            var d = FetchDescriptor<Account>(predicate: #Predicate { $0.id == account })
+            d.fetchLimit = 1
+            let row = (try? context.fetch(d))?.first
+            return ArenaRebuildInputs(
+                version: version, params: params,
+                catalog: ArenaRebuildInputs.catalog(pricing ?? ArenaHistoryBuilder.pricing(container: container),
+                                                    mode: PacerPreferences.costMode()),
+                plan: "\(row?.subscriptionType ?? "")|\(row?.rateLimitTier ?? "")",
+                models: roster.selectable.filter { presence.present($0) }.map(\.name).sorted().joined(separator: ","))
+        }
+    }
 
     /// What every engine adopts.
     public var link: ArenaEngineLink {
@@ -1548,5 +1800,24 @@ public final class ArenaRuntime: Sendable {
                       + "worker(s) still out; what they hold is graded again at the next launch")
         }
         return done
+    }
+}
+
+/// Every store read the scorer makes, by kind: what its tests hold a quiet
+/// pass to (none).
+final class ArenaStoreReads: @unchecked Sendable {
+    enum Kind: Sendable, CaseIterable { case fullLimits, limits, probe, history, record, gradeInputs }
+    private let lock = NSLock()
+    private var counts: [Kind: Int] = [:]
+    func add(_ kind: Kind) { lock.lock(); counts[kind, default: 0] += 1; lock.unlock() }
+    func count(_ kind: Kind) -> Int { lock.lock(); defer { lock.unlock() }; return counts[kind] ?? 0 }
+    var total: Int { lock.lock(); defer { lock.unlock() }; return counts.values.reduce(0, +) }
+    /// Every read of the account's rows or record: all but the grade inputs.
+    var history: Int { total - count(.gradeInputs) }
+    /// Why accounts were read, as `arena.grader.ran.<reason>` counts it.
+    private var reasons: [ArenaRecordScorer.ReadReason: Int] = [:]
+    func ran(_ reason: ArenaRecordScorer.ReadReason) { lock.lock(); reasons[reason, default: 0] += 1; lock.unlock() }
+    func count(_ reason: ArenaRecordScorer.ReadReason) -> Int {
+        lock.lock(); defer { lock.unlock() }; return reasons[reason] ?? 0
     }
 }

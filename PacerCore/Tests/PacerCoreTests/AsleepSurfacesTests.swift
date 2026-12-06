@@ -3,6 +3,7 @@ import SwiftData
 import Testing
 @testable import PacerCore
 @testable import PacerUI
+import PacerTestSandbox
 
 /// #428, second pass: what else stops while every display sleeps. The menu
 /// bar's label and dropdown key on the gated write signals, widget reload
@@ -161,7 +162,7 @@ struct AsleepSurfacesTests {
     /// capped), and printed rather than asserted: the full suite runs in
     /// parallel and starves any clock, which says nothing about the read.
     @Test func theLabelsWakeReadIsBoundedAndIndexed() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestSandbox.root
             .appendingPathComponent("pacer-428-wake-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

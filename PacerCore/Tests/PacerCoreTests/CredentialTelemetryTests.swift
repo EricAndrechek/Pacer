@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 @Suite("Credential error telemetry", .serialized)
 struct CredentialTelemetryTests {
@@ -35,7 +36,7 @@ struct CredentialTelemetryTests {
     func switcherFile() throws {
         CredentialTelemetry.resetLaunchState()
         _ = TelemetryCounters.drain()
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("pacer-cred-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("pacer-cred-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = SwitcherUsageCache.read(at: dir.appendingPathComponent("missing.json"))

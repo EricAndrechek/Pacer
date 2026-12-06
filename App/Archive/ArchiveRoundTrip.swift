@@ -66,7 +66,7 @@ enum ArchiveRoundTrip {
                 \.sampledAt, \.date, \.localHour, \.model, \.inputTokens, \.outputTokens,
                 \.cacheReadTokens, \.cacheCreation5mTokens, \.cacheCreation1hTokens,
                 \.sourceCostUSD, \.dedupKey, \.sessionId, \.originalProjectPath,
-                \.projectPath, \.ccVersion, \.accountId, \.speed, \.inferenceGeo]
+                \.projectPath, \.ccVersion, \.accountId, \.speed, \.inferenceGeo, \.thinkingTokens]
             let stored = (try? context.fetch(descriptor)) ?? []
 
             // Keyed on dedupKey — the identity the whole app already agrees on.
@@ -110,6 +110,8 @@ enum ArchiveRoundTrip {
                 if let a = row.accountId { check("accountId", a == sample.accountId) }
                 if let s = row.speed { check("speed", s == sample.speed) }
                 if let g = row.inferenceGeo { check("inferenceGeo", g == sample.inferenceGeo) }
+                // #543's, likewise: NULL is "not recorded" on an older row.
+                if let t = row.thinkingTokens { check("thinkingTokens", t == sample.thinkingTokens) }
             }
             for (key, _) in byKey where !seen.contains(key) { totalMissing += 1 }
         }

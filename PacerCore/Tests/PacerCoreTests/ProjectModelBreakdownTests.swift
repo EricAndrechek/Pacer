@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The project rollups' split by model (`modelBreakdownJSON`, cost recompute
 /// "19"): every model's five token parts and the cost of each, summed per
@@ -402,7 +403,7 @@ struct ProjectModelBreakdownTests {
         context.insert(ClaudeCodeMeta(key: ClaudeCodeMetaKey.costRecomputeVersion, value: "18"))
         try context.save()
 
-        let root = FileManager.default.temporaryDirectory
+        let root = TestSandbox.root
             .appendingPathComponent("pacer-split-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("projects"),
                                                 withIntermediateDirectories: true)

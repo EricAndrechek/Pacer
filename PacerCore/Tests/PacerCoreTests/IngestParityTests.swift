@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// The two ingest paths must leave the same rows (#334).
 ///
@@ -21,9 +22,10 @@ import Testing
 /// The fixture is one transcript tree holding every shape behind that: a
 /// streamed message, a stored mid-stream row a full scan must repair, finished
 /// copies replayed into a subagent transcript and a resumed one, a message
-/// logged twice, multi-call responses streamed and never finished, timestamps
-/// whose text order is not their time order, a line with no dedup key, and a
-/// copy under a hidden directory.
+/// logged twice, multi-call responses streamed and never finished, a single
+/// call whose token counts don't decode, timestamps whose text order is not
+/// their time order, a line with no dedup key, and a copy under a hidden
+/// directory.
 ///
 /// The line parser's half runs everywhere. The comparison runs where DuckDB
 /// is linked: `bin/dev-ingest-parity.sh --fixtures` (CI's app job runs it).
@@ -48,14 +50,21 @@ struct IngestParityTests {
         let detailsJSON: String = thinking.map {
             ",\"output_tokens_details\":{\"thinking_tokens\":\($0)}"
         } ?? ""
+        // The archive-only fields (#543): a subagent's own id, and per-line
+        // values that differ between copies of one message, so a path that
+        // kept another copy's would show.
+        let agentJSON: String = sidechain ? "\"agentId\":\"agent-\(id)\"," : ""
         // Typed pieces, joined: as one long `+` chain of interpolated
         // literals Xcode 16's type checker times out (macOS 15 CI).
         let parts: [String] = [
-            "{\"type\":\"assistant\",\"timestamp\":\"\(ts)\",\(requestJSON)",
+            "{\"type\":\"assistant\",\"timestamp\":\"\(ts)\",\(requestJSON)\(agentJSON)",
+            "\"perTurnEffort\":\"e-\(ts)\",\"gitBranch\":\"b-\(session)\",",
             "\"sessionId\":\"\(session)\",\"isSidechain\":\(sidechain),\"cwd\":\"/tmp/acme\",",
             "\"version\":\"2.1.0\",\"message\":{\"id\":\"m-\(id)\",\"model\":\"\(opus)\",",
             "\"stop_reason\":\(stopJSON),\"usage\":{\"input_tokens\":10,\"output_tokens\":\(output),",
-            "\"cache_read_input_tokens\":1000\(iterationsJSON)\(detailsJSON)}}}",
+            "\"cache_read_input_tokens\":1000,\"service_tier\":\"standard\",",
+            "\"server_tool_use\":{\"web_search_requests\":\(output % 3),\"web_fetch_requests\":0}",
+            "\(iterationsJSON)\(detailsJSON)}}}",
         ]
         return parts.joined()
     }
@@ -87,7 +96,7 @@ struct IngestParityTests {
     /// scanner reads the copies in the order that used to pick the wrong one:
     /// the resumed transcript first, the subagent's last.
     static func makeTree() throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pacer-parity-\(UUID().uuidString)", isDirectory: true)
         let project = root.appendingPathComponent("projects/-tmp-acme", isDirectory: true)
         let subagents = project.appendingPathComponent("s-main/subagents", isDirectory: true)
@@ -131,6 +140,12 @@ struct IngestParityTests {
             // E: replayed verbatim into the resumed transcript, but for its
             // session: everything ties but the file.
             line("E", "2026-03-01T11:30:00.000Z", output: 77, stop: "end_turn"),
+            // L, M: single-call responses. M's call reads; L's has a token
+            // count of another shape, so only its `type` can be read (#543).
+            line("L", "2026-03-01T11:40:00.000Z", output: 6, stop: "end_turn",
+                 iterations: "[{\"type\":\"message\",\"input_tokens\":\"ten\",\"output_tokens\":6}]"),
+            line("M", "2026-03-01T11:45:00.000Z", output: 7, stop: "end_turn",
+                 iterations: "[{\"type\":\"message\",\"input_tokens\":10,\"output_tokens\":7}]"),
         ] + noUsageLines
         let resumed: [String] = [
             line("I", "2026-03-01T11:00:00Z", output: 10, stop: "end_turn", session: "s-resumed"),
@@ -189,6 +204,9 @@ struct IngestParityTests {
         var session: String { fields[11] }
         /// "-" when the line did not report thinking tokens.
         var thinking: String { fields[18] }
+        /// What the ledger holds for the turn for the archive (#543), "-" for
+        /// nothing.
+        var observed: String { fields[19] }
     }
 
     struct Outcome {
@@ -205,10 +223,12 @@ struct IngestParityTests {
         let container = try PacerStore.makeInMemoryContainer()
         try await seed(container)
         let home = root.appendingPathComponent("home", isDirectory: true)
+        let ledger = ArchiveObservationLedger()
         let coordinator = ScanCoordinator(
             container: container,
             configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false,
-                                 bulkImporter: importer, desktopSessions: nil),
+                                 bulkImporter: importer, desktopSessions: nil,
+                                 observationLedger: ledger),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]),
             homeDirectory: home)
         let report = try await coordinator.runOnce()
@@ -225,6 +245,12 @@ struct IngestParityTests {
             f += [s.sessionId ?? "-", s.projectPath ?? "-", s.originalProjectPath ?? "-"]
             f += [s.ccVersion ?? "-", s.accountId ?? "-", s.speed ?? "-", s.inferenceGeo ?? "-"]
             f += [s.thinkingTokens.map { String($0) } ?? "-"]
+            let observed = ledger.observations(for: ArchiveObservationLedger.key(
+                dedupKey: s.dedupKey, sampledAt: s.sampledAt, model: s.model, breakdown: s.breakdown))
+            f += [observed.map { o in
+                "\(o.rootPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "-") "
+                    + "\(o.entrypoint ?? "-") \(o.line.fields)"
+            } ?? "-"]
             rows.append(Row(fields: f))
         }
         var rollups: [String] = []
@@ -294,10 +320,40 @@ struct IngestParityTests {
         #expect(try row("m-Z:r-Z").output == 64)
         #expect(outcome.rows.filter { $0.key == "-" }.map(\.output) == [5])
 
-        // Two seeded rows, twelve new (A, C, D, E, F#0, F, G#0, G, H, I, J,
-        // and the keyless K), one repair (B), nothing else touched.
-        #expect(outcome.rows.count == 14)
-        #expect(outcome.stats.inserted == 12)
+        // Two seeded rows, fourteen new (A, C, D, E, F#0, F, G#0, G, H, I, J,
+        // L, M and the keyless K), one repair (B), nothing else touched.
+        #expect(outcome.rows.count == 16)
+        // The archive's observations (#543) are the kept copy's own line's:
+        // C's and D's kept copies are the subagent's, so they say so; B's
+        // repaired row records the finished line; each call of F has its own
+        // type, and only the final call carries the response's tool counts.
+        // Z, stored before and untouched, has nothing recorded.
+        func observed(_ key: String) throws -> String { try row(key).observed }
+        #expect(try observed("m-C:r-C").contains(#"fileKind: Optional("subagent")"#))
+        #expect(try observed("m-C:r-C").contains(#"agentId: Optional("agent-C")"#))
+        #expect(try observed("m-C:r-C").contains(#"isSidechain: Optional(true)"#))
+        #expect(try observed("m-D:r-D").contains(#"stopReason: Optional("tool_use")"#))
+        #expect(try observed("m-D:r-D").contains(#"agentId: Optional("agent-D")"#))
+        #expect(try observed("m-B:r-B").contains(#"fileKind: Optional("main")"#))
+        #expect(try observed("m-B:r-B").contains(#"perTurnEffort: Optional("e-2026-03-01T10:05:00.000Z")"#))
+        #expect(try observed("m-B:r-B").contains(#"stopReason: Optional("end_turn")"#))
+        #expect(try observed("m-B:r-B").contains(#"gitBranch: Optional("b-s-main")"#))
+        #expect(try observed("m-I:r-I").contains(#"gitBranch: Optional("b-s-resumed")"#))
+        #expect(try observed("m-F:r-F#0").contains(#"iterationType: Optional("message")"#))
+        #expect(try observed("m-F:r-F#0").contains("webSearchRequests: nil"))
+        #expect(try observed("m-F:r-F").contains(#"iterationType: Optional("fallback_message")"#))
+        // F's kept final call is the 50-output line: 50 % 3 = 2 searches.
+        #expect(try observed("m-F:r-F").contains("webSearchRequests: Optional(2)"))
+        #expect(try observed("m-F:r-F").contains("iterationCount: Optional(2)"))
+        // A single call's `type` is the line's whether or not the call's
+        // token counts decode: L's don't, and both paths still keep it.
+        #expect(try observed("m-L:r-L").contains(#"iterationType: Optional("message")"#))
+        #expect(try observed("m-L:r-L").contains("iterationCount: Optional(1)"))
+        #expect(try observed("m-M:r-M").contains(#"iterationType: Optional("message")"#))
+        #expect(try observed("m-A:r-A").hasPrefix("pacer-parity-"))
+        #expect(try observed("m-Z:r-Z") == "-")
+
+        #expect(outcome.stats.inserted == 14)
         #expect(outcome.stats.upgradedFromPartial == 1)
         #expect(outcome.stats.patchedPricingDetail == 0)
     }

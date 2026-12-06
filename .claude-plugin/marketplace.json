@@ -1,0 +1,16 @@
+{
+  "name": "pacer",
+  "owner": {
+    "name": "Pacer",
+    "url": "https://pacer.andrechek.com"
+  },
+  "description": "Pacer's Claude Code plugin. Needs the Pacer app on a Mac (https://pacer.andrechek.com).",
+  "plugins": [
+    {
+      "name": "pacer",
+      "source": "./Skills",
+      "description": "Pause long autonomous runs and subagent fan-outs at a Claude Code rate limit, checkpoint, and resume when there is room again. Reads the Pacer app on this Mac.",
+      "category": "productivity"
+    }
+  ]
+}

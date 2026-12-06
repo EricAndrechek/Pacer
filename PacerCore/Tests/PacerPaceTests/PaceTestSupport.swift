@@ -1,13 +1,14 @@
 import Foundation
 import PacerCore
 @testable import PacerPace
+import PacerTestSandbox
 
 /// A scratch directory holding a `metrics` fixture, which `PACER_API=file://…`
 /// serves, and the run's state file.
 final class PaceSandbox: Sendable {
     let dir: URL
     init(metrics: String?) throws {
-        dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        dir = URL(fileURLWithPath: TestSandbox.path)
             .appendingPathComponent("pace-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if let metrics { try setMetrics(metrics) }
@@ -43,8 +44,10 @@ final class PaceCapture: @unchecked Sendable {
 ///
 /// `sleep` replaces the real one: a `wait` that sleeps calls it with the
 /// count so far, which is where a test changes the world between two polls.
-/// More than 50 sleeps ends the wait by giving it headroom and records the
-/// overrun, so a wait that misses its cue fails instead of spinning.
+/// More than 50 sleeps ends the wait by giving it headroom (and dropping the
+/// login marker, so a wait holding for Pacer's data to follow a switch, #531,
+/// judges it) and records the overrun, so a wait that misses its cue fails
+/// instead of spinning.
 ///
 /// `onGet` sees every request (to count reads of Pacer), and `nap` replaces
 /// the short pause a `status` takes while another reader refreshes. `later`
@@ -84,7 +87,7 @@ func runPace(_ box: PaceSandbox, _ args: [String], api: String? = nil,
         },
         gitBranch: { _ in nil },
         nap: nap ?? { Thread.sleep(forTimeInterval: $0) },
-        loginMarker: marker ?? { nil })
+        loginMarker: { sleeps > 50 ? nil : marker?() })
     let status = Pace.run(args, environment: env, io: io)
     return PaceResult(status: status, out: capture.text)
 }

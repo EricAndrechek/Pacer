@@ -3,6 +3,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 /// What Pacer costs in memory, stage by stage, on a frozen COPY of a real store
 /// (#389). Footprint alone hides half the answer here: the forecast networks are
@@ -134,7 +135,7 @@ struct RealStoreMemoryProbe {
         // coordinator holds to stand ready (dedup index, cursors, persister),
         // which is the steady state. A home of its own, so nothing reads the
         // developer's login.
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-mem-home-\(UUID().uuidString)")
+        let home = TestSandbox.root.appendingPathComponent("pacer-mem-home-\(UUID().uuidString)")
         let claudeDir = home.appendingPathComponent("claude")
         try FileManager.default.createDirectory(at: claudeDir.appendingPathComponent("projects"),
                                                 withIntermediateDirectories: true)

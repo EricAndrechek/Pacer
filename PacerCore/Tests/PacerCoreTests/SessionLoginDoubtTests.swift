@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Testing
 @testable import PacerCore
+import PacerTestSandbox
 
 // #357: after a `/login` in one session, the others keep the token they hold
 // and go on billing the old account. A login change a switcher made is one
@@ -70,7 +71,7 @@ struct LoginSwitchEvidenceTests {
     }
 
     @Test func aReaderKeepsItsAnswerUntilTheFilesChange() throws {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("pacer-swap-\(UUID().uuidString)")
+        let home = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("pacer-swap-\(UUID().uuidString)")
         let dir = home.appendingPathComponent(".claude-swap-backup")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
