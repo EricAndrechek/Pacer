@@ -88,6 +88,9 @@ The steps `bin/ship.sh` automates, spelled out:
    place on the first launch, from whatever release the Mac had, so a release
    that touches the schema or a one-time upgrade runs `make upgrade-matrix`
    first ([Skipped releases](#skipped-releases-the-upgrade-matrix) below).
+   Write the notes and the `plugin.json` bump INTO the release candidate,
+   before its install: `plugin.json` is app code, so a bump committed after
+   the soak makes `bin/ship.sh soak` refuse `main` (it did on 0.9.15).
 3. Tag and push:
 
    ```sh

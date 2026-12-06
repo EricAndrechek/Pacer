@@ -87,6 +87,10 @@ Pick the next item from #249 (urgent first). For each wave:
   folded. Full `make test` on a quiet machine, `make verify`, `make lint-hangs`,
   `make test-ingest-parity` when ingest changed, `make verify-data` when a stored
   number changed.
+- **Release notes and the plugin bump live in the candidate.** Write
+  `docs/release-notes/<version>.md` and bump `Skills/.claude-plugin/plugin.json` inside
+  the release candidate, before its install. `plugin.json` is app code: a bump after the
+  soak makes `bin/ship.sh soak` refuse `main` (it did on 0.9.15).
 - **An independent adversarial Opus review** of the whole diff, given the code, not the
   builders' claims. Fix what it finds; review the fixes.
 - `make install` **in the foreground** from the candidate's worktree (a backgrounded
