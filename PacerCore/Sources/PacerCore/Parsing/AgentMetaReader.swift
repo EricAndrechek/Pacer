@@ -62,17 +62,17 @@ public enum AgentMetaReader {
             guard var r = JSONBytes(buffer), r.enterObject() else { return false }
             while let key = r.nextKey() {
                 switch r.decode(key) {
-                case "agentType": row.agentType = r.text()
-                case "model": row.requestedModel = r.text()
+                case "agentType": row.agentType = TranscriptMetadataExtractor.label(r.text())
+                case "model": row.requestedModel = TranscriptMetadataExtractor.label(r.text())
                 case "isFork": row.isFork = r.bool()
                 case "isBuiltIn": row.isBuiltIn = r.bool()
                 case "spawnDepth": row.spawnDepth = r.integer()
-                case "requestShape": row.requestShape = r.text()
+                case "requestShape": row.requestShape = TranscriptMetadataExtractor.label(r.text())
                 case "requestNonInteractive": row.requestNonInteractive = r.bool()
                 case "toolUseId": row.toolUseId = r.text()
                 case "parentAgentId": row.parentAgentId = r.text()
-                case "effort": row.effort = r.text()
-                case "pickedEffortModel": row.pickedEffortModel = r.text()
+                case "effort": row.effort = TranscriptMetadataExtractor.label(r.text())
+                case "pickedEffortModel": row.pickedEffortModel = TranscriptMetadataExtractor.label(r.text())
                 case "spawnedWithWorktree": row.spawnedWithWorktree = r.bool()
                 case "inWorkflowRun": row.inWorkflowRun = r.bool()
                 default: r.skipValue()

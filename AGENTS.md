@@ -860,7 +860,10 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   `ingest-harness` and `upgrade-matrix` also take one of `PACER_HEAVY_SLOTS`
   slots (default 2) across every worktree (`bin/heavy-slot.py`, lock files in
   `~/Library/Caches/Pacer-dev-builds/slots`). A step that finds them taken says
-  who holds them and waits; the kernel frees a slot when its holder dies.
+  who holds them and waits (on the terminal, `/dev/tty`, so a grep or log redirect
+  in the recipe cannot hide it; stderr when there is none); the lock is held by
+  the wrapper, not inherited by the step, so a leftover background child cannot
+  keep a slot, and the kernel frees it when the wrapper dies.
   `PACER_HEAVY_SLOTS=0`, `PACER_FOREGROUND=1` and CI skip it; `make install`
   never uses it. `make test-heavy-slots` is its self-test.
 - **No index store** in `make verify`: a CLI build only writes it (about a

@@ -167,6 +167,41 @@ struct ArchiveMetadataTests {
                 == [["wf_run1", "workflow-subagent", "true"]])
     }
 
+    /// A free-form label over 64 characters is kept to its first 64 by both
+    /// ingest paths, the same 64 (code points, so a combining mark counts).
+    @Test func longLabelsAreCappedAlikeByBothPaths() async throws {
+        let (root, dir) = try F.makeLongLabelTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lineURL = try RawArchiveMigrationTests.tempURL()
+        let bulkURL = try RawArchiveMigrationTests.tempURL()
+        defer {
+            for url in [lineURL, bulkURL] { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        }
+        let line = try await Self.lineMetadata(root)
+        do { try RawArchive(url: lineURL).appendMetadata(line) }
+        let bulk = try Self.bulkMetadata(root, staging: dir.appendingPathComponent("staging", isDirectory: true))
+        do {
+            let archive = try RawArchive(url: bulkURL)
+            for file in bulk.files { try archive.ingestStagedMetadata(parquet: file) }
+            try archive.appendMetadata(bulk.agents)
+        }
+        for table in Self.tables {
+            let fromLines = Self.dump(lineURL, table)
+            #expect(!fromLines.isEmpty || table == "tool_result", "\(table)")
+            #expect(Self.dump(bulkURL, table) == fromLines, "\(table)")
+        }
+        let capped = Self.query(lineURL, """
+            SELECT max(length(entrypoint)), max(length(origin_kind)), max(length(prompt_source)),
+                   max(length(turn_origin)), max(length(scheduled_task_id)), max(length(wakeup_source))
+            FROM turn_start
+            """)
+        #expect(capped == [Array(repeating: "64", count: 6)])
+        #expect(Self.query(lineURL, "SELECT max(length(name)), max(length(mcp_server)), max(length(caller_type)) FROM tool_use")
+                == [["64", "64", "64"]])
+        #expect(Self.query(lineURL, "SELECT length(agent_type), length(effort), length(requested_model) FROM agent")
+                == [["64", "64", "64"]])
+    }
+
     // MARK: - One row per identity
 
     /// Read again, replayed at another instant, staged twice: nothing new. An

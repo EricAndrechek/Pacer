@@ -75,11 +75,11 @@ public enum TranscriptMetadataExtractor {
             case .uuid: header.uuid = r.text()
             case .sessionId: header.sessionId = r.text()
             case .agentId: header.agentId = r.text()
-            case .entrypoint: header.entrypoint = r.text()
-            case .promptSource: header.promptSource = r.text()
-            case .turnOrigin: header.turnOrigin = r.text()
-            case .scheduledTaskId: header.scheduledTaskId = r.text()
-            case .wakeupSource: header.wakeupSource = r.text()
+            case .entrypoint: header.entrypoint = label(r.text())
+            case .promptSource: header.promptSource = label(r.text())
+            case .turnOrigin: header.turnOrigin = label(r.text())
+            case .scheduledTaskId: header.scheduledTaskId = label(r.text())
+            case .wakeupSource: header.wakeupSource = label(r.text())
             case .requestId: header.requestId = r.text()
             case .isSidechain: header.isSidechain = r.bool()
             case .isMeta: header.isMeta = r.bool()
@@ -162,9 +162,11 @@ public enum TranscriptMetadataExtractor {
             row.isSidechain = h.isSidechain
             row.agentId = h.agentId
             row.turnKey = turnKey
-            row.name = use.name
-            row.mcpServer = use.name.flatMap(mcpServer)
-            row.callerType = use.callerType
+            row.name = label(use.name)
+            // From the whole name, then capped like any label: the bulk importer
+            // derives it the same way (`ArchiveImporter.metadataSQL`).
+            row.mcpServer = label(use.name.flatMap(mcpServer))
+            row.callerType = label(use.callerType)
             row.inputChars = use.inputChars
             out.toolUses.append(row)
         }
@@ -346,7 +348,7 @@ public enum TranscriptMetadataExtractor {
         guard r.enterObject() else { r.skipValue(); return nil }
         var found: String?
         while let key = r.nextKey() {
-            if r.equals(key, name) { found = r.text() } else { r.skipValue() }
+            if r.equals(key, name) { found = label(r.text()) } else { r.skipValue() }
         }
         return found
     }
@@ -455,6 +457,23 @@ public enum TranscriptMetadataExtractor {
             k += 1
         }
         return nil
+    }
+
+    /// The longest a free-form label is kept: an entrypoint, a prompt source,
+    /// a tool, MCP server or agent type name. They are short enums and names in
+    /// practice; a cap keeps a long or hostile value from riding into the
+    /// archive. Counted in Unicode scalars, as DuckDB's `substr` counts
+    /// characters; `ArchiveImporter.metadataSQL` and `AgentMetaReader` apply the
+    /// same cap, and `ArchiveMetadataTests` holds them together.
+    public static let maxLabelScalars = 64
+
+    static func label(_ s: String?) -> String? {
+        guard let s else { return nil }
+        let scalars = s.unicodeScalars
+        guard scalars.count > maxLabelScalars else { return s }
+        var out = String.UnicodeScalarView()
+        out.append(contentsOf: scalars.prefix(maxLabelScalars))
+        return String(out)
     }
 
     /// 1 to 64 of `A-Z a-z 0-9 _ -`: an id or a status, never a sentence.

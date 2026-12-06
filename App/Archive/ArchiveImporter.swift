@@ -636,6 +636,9 @@ struct ArchiveImporter: BulkTranscriptImporter {
                 + "WHEN 'ARRAY' THEN CAST(COALESCE(list_sum(list_transform(\(textBlocks(e)), "
                 + "lambda tc: length(tc->>'$.text'))), 0) AS BIGINT) END)"
         }
+        // A free-form label, capped at `TranscriptMetadataExtractor.maxLabelScalars`
+        // characters (`substr` counts code points, as the line scanner counts scalars).
+        func label(_ e: String) -> String { "substr(\(e), 1, \(TranscriptMetadataExtractor.maxLabelScalars))" }
         // The first `<tag>…</tag>` with no `<` inside, when it is a token.
         func tag(_ name: String) -> String {
             let found = "regexp_extract(t, '<\(name)>([^<]*)</\(name)>', 1)"
@@ -767,21 +770,21 @@ struct ArchiveImporter: BulkTranscriptImporter {
             SELECT kind, ts_us, fname,
                    CASE WHEN kind = 'turn_start' THEN lower(uuid) ELSE item.key END AS key,
                    session_id, file_kind, is_sidechain, agent_id,
-                   CASE WHEN kind = 'turn_start' THEN entrypoint END AS entrypoint,
-                   CASE WHEN kind = 'turn_start' THEN origin_kind END AS origin_kind,
-                   CASE WHEN kind = 'turn_start' THEN prompt_source END AS prompt_source,
-                   CASE WHEN kind = 'turn_start' THEN turn_origin END AS turn_origin,
-                   CASE WHEN kind = 'turn_start' THEN scheduled_task_id END AS scheduled_task_id,
-                   CASE WHEN kind = 'turn_start' THEN wakeup_source END AS wakeup_source,
+                   CASE WHEN kind = 'turn_start' THEN \(label("entrypoint")) END AS entrypoint,
+                   CASE WHEN kind = 'turn_start' THEN \(label("origin_kind")) END AS origin_kind,
+                   CASE WHEN kind = 'turn_start' THEN \(label("prompt_source")) END AS prompt_source,
+                   CASE WHEN kind = 'turn_start' THEN \(label("turn_origin")) END AS turn_origin,
+                   CASE WHEN kind = 'turn_start' THEN \(label("scheduled_task_id")) END AS scheduled_task_id,
+                   CASE WHEN kind = 'turn_start' THEN \(label("wakeup_source")) END AS wakeup_source,
                    CASE WHEN kind = 'turn_start' THEN is_meta END AS is_meta,
                    CASE WHEN kind = 'turn_start' THEN is_compact_summary END AS is_compact_summary,
                    notification_kind, notification_status, notification_task_id, notification_tool_use_id,
                    text_chars,
                    CASE WHEN kind = 'tool_use' THEN line_turn_key END AS turn_key,
-                   item.name AS name,
+                   \(label("item.name")) AS name,
                    CASE WHEN starts_with(item.name, 'mcp__') AND strpos(substr(item.name, 6), '__') > 1
-                        THEN substr(item.name, 6, strpos(substr(item.name, 6), '__') - 1) END AS mcp_server,
-                   item.caller_type AS caller_type,
+                        THEN \(label("substr(item.name, 6, strpos(substr(item.name, 6), '__') - 1)")) END AS mcp_server,
+                   \(label("item.caller_type")) AS caller_type,
                    CASE WHEN kind = 'tool_use' AND item.input IS NOT NULL
                         THEN \(stringValueChars("CAST(item.input AS VARCHAR)")) END AS input_chars,
                    item.result_chars AS result_chars,

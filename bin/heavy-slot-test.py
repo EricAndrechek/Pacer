@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-test of bin/heavy-slot.py and its build-env.sh switch. Seconds, no build.
 Run with: python3 -I bin/heavy-slot-test.py (make test-heavy-slots)."""
-import os, subprocess, sys, tempfile, time
+import os, signal, subprocess, sys, tempfile, time
 
 BIN = os.path.dirname(os.path.abspath(__file__))
 SLOT = [sys.executable, "-I", os.path.join(BIN, "heavy-slot.py")]
@@ -53,6 +53,58 @@ with tempfile.TemporaryDirectory() as tmp:
     p = step("outer", inner, e1)
     out, _ = p.communicate(timeout=10)
     check("nesting does not deadlock", "nested-ok" in out)
+
+    # The waiting line reaches the person even when stdout and stderr are
+    # piped or redirected: it goes to the controlling terminal (stood in for
+    # here by PACER_HEAVY_TTY), and to stderr when there is none.
+    e1 = dict(env, PACER_HEAVY_SLOTS="1")
+    h = step("holder", "sleep 30", e1)
+    time.sleep(0.8)
+    tty = os.path.join(tmp, "tty")
+    e2 = dict(e1, PACER_HEAVY_TTY=tty)
+    w = subprocess.Popen(SLOT + ["-l", "w", "--", "/bin/sh", "-c", "echo ran"], env=e2,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    time.sleep(0.8)
+    check("waiting line reaches the tty under a redirect",
+          os.path.exists(tty) and "waiting for a heavy-build slot" in open(tty).read())
+    # Ctrl-C while waiting: quiet exit 130, no traceback.
+    w.send_signal(signal.SIGINT)
+    check("SIGINT while waiting exits 130", w.wait(timeout=10) == 130)
+    # With no tty at all, stderr carries it.
+    w2 = subprocess.Popen(SLOT + ["-l", "w", "--", "/bin/sh", "-c", "echo ran"], env=dict(e1, PACER_HEAVY_TTY="/nonexistent/x"),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    time.sleep(0.8)
+    w2.send_signal(signal.SIGINT)
+    o, err = w2.communicate(timeout=10)
+    check("no tty: waiting line on stderr, no traceback, 130",
+          "waiting for a heavy-build slot" in err and "Traceback" not in err and w2.returncode == 130)
+    h.kill(); h.wait()
+
+    # A background grandchild that outlives its step does not keep the slot.
+    t0 = time.time()
+    g = step("bg", "sleep 4 >/dev/null 2>&1 &", e1)
+    g.communicate(timeout=10)
+    q = step("next", "echo got", e1)
+    out, _ = q.communicate(timeout=10)
+    check("grandchild does not hold the slot", "got" in out and time.time() - t0 < 3.5)
+
+    # Exit codes and signal forwarding.
+    p = step("rc", "exit 7", e1)
+    p.communicate(timeout=10)
+    check("exit status passes through", p.returncode == 7)
+    p = step("sig", "echo started; sleep 30", e1)
+    p.stdout.readline()
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=10)
+    check("SIGTERM is forwarded; 128+15", p.returncode == 143)
+    p = step("sigint", "echo started; sleep 30", e1)
+    p.stdout.readline()
+    p.send_signal(signal.SIGINT)
+    p.wait(timeout=10)
+    check("SIGINT is forwarded to the child's group", p.returncode == 130)
+    p = step("killed", "echo started; kill -9 $$", e1)
+    p.communicate(timeout=10)
+    check("child killed by a signal exits 128+N", p.returncode == 137)
 
     # build-env.sh slot: prints a prefix normally, nothing when bypassed.
     def slot_env(**kw):

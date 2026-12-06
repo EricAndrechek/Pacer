@@ -112,4 +112,23 @@ enum TranscriptMetadataFixtures {
             root: dir, projectsDirectory: dir.appendingPathComponent("projects", isDirectory: true))
         return (root, dir)
     }
+
+    /// A tree whose free-form labels are far over the cap, with multi-scalar
+    /// characters straddling it: both ingest paths must keep the same first 64.
+    static func makeLongLabelTree() throws -> (root: ClaudePathResolver.ResolvedRoot, dir: URL) {
+        let dir = TestSandbox.root.appendingPathComponent("metadata-long-\(UUID().uuidString)")
+        let project = dir.appendingPathComponent("projects/-tmp-acme", isDirectory: true)
+        let long = String(repeating: "x", count: 62) + "👍🏽é" + String(repeating: "y", count: 200)
+        let turn = #"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"44444444-2222-4333-8444-555555555551","timestamp":"2026-03-01T12:00:00.000Z","entrypoint":"\#(long)","promptSource":"\#(long)","turnOrigin":"\#(long)","scheduledTaskId":"\#(long)","wakeupSource":"\#(long)","origin":{"kind":"\#(long)"},"sessionId":"s-long"}"#
+        let use = #"{"type":"assistant","timestamp":"2026-03-01T12:00:05.000Z","requestId":"req_1","sessionId":"s-long","message":{"id":"msg_1","content":[{"type":"tool_use","id":"toolu_L","name":"mcp__\#(long)__tool","input":{},"caller":{"type":"\#(long)"}}]}}"#
+        let agent = project.appendingPathComponent("s-long/subagents", isDirectory: true)
+        let start = #"{"type":"user","isSidechain":true,"agentId":"a0123456789abcdef","message":{"role":"user","content":"go"},"uuid":"44444444-2222-4333-8444-555555555552","timestamp":"2026-03-01T12:01:00.000Z","sessionId":"s-long"}"#
+        try write([turn, use], to: project.appendingPathComponent("s-long.jsonl"))
+        try write([start], to: agent.appendingPathComponent("agent-a0123456789abcdef.jsonl"))
+        try Data(#"{"agentType":"\#(long)","effort":"\#(long)","model":"\#(long)"}"#.utf8)
+            .write(to: agent.appendingPathComponent("agent-a0123456789abcdef.meta.json"))
+        let root = ClaudePathResolver.ResolvedRoot(
+            root: dir, projectsDirectory: dir.appendingPathComponent("projects", isDirectory: true))
+        return (root, dir)
+    }
 }
