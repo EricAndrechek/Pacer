@@ -339,33 +339,40 @@ public enum JSONLLineParser {
     /// `claudeCodeTimestamp` as whole milliseconds since 1970, exact.
     static func claudeCodeMilliseconds(_ string: String) -> Int64? {
         var string = string
-        return string.withUTF8 { b -> Int64? in
-            // Typed constants and small guards: one guard of eight
-            // `UInt8(ascii:)` comparisons timed out Xcode 16's type checker.
-            let dash: UInt8 = 0x2D, colon: UInt8 = 0x3A, tee: UInt8 = 0x54, dot: UInt8 = 0x2E, zed: UInt8 = 0x5A
-            guard b.count == 24 else { return nil }
-            guard b[4] == dash, b[7] == dash, b[10] == tee else { return nil }
-            guard b[13] == colon, b[16] == colon else { return nil }
-            guard b[19] == dot, b[23] == zed else { return nil }
-            func number(_ from: Int, _ count: Int) -> Int? {
-                var value = 0
-                for i in from..<(from + count) {
-                    let digit = Int(b[i]) &- 48
-                    guard (0...9).contains(digit) else { return nil }
-                    value = value * 10 + digit
-                }
-                return value
+        return string.withUTF8(claudeCodeMilliseconds(utf8:))
+    }
+
+    /// The parse itself, a named function rather than the `withUTF8`
+    /// closure's body: Xcode 16 type-checks a multi-statement closure together
+    /// with the expression around it, and this one timed out (#580).
+    private static func claudeCodeMilliseconds(utf8 b: UnsafeBufferPointer<UInt8>) -> Int64? {
+        // Typed constants and small guards: one guard of eight
+        // `UInt8(ascii:)` comparisons timed out Xcode 16's type checker.
+        let dash: UInt8 = 0x2D, colon: UInt8 = 0x3A, tee: UInt8 = 0x54, dot: UInt8 = 0x2E, zed: UInt8 = 0x5A
+        guard b.count == 24 else { return nil }
+        guard b[4] == dash, b[7] == dash, b[10] == tee else { return nil }
+        guard b[13] == colon, b[16] == colon else { return nil }
+        guard b[19] == dot, b[23] == zed else { return nil }
+        func number(_ from: Int, _ count: Int) -> Int? {
+            var value = 0
+            for i in from..<(from + count) {
+                let digit = Int(b[i]) &- 48
+                guard (0...9).contains(digit) else { return nil }
+                value = value * 10 + digit
             }
-            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2) else { return nil }
-            guard let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2) else { return nil }
-            guard let millisecond = number(20, 3) else { return nil }
-            guard year >= 1970, year <= 2199, month >= 1, month <= 12 else { return nil }
-            let monthDays: Int = daysIn(month: month, year: year)
-            guard day >= 1, day <= monthDays else { return nil }
-            guard hour < 24, minute < 60, second < 60 else { return nil }
-            let days = daysSince1970(year: year, month: month, day: day)
-            return Int64((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond)
+            return value
         }
+        guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2) else { return nil }
+        guard let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2) else { return nil }
+        guard let millisecond = number(20, 3) else { return nil }
+        guard year >= 1970, year <= 2199, month >= 1, month <= 12 else { return nil }
+        let monthDays: Int = daysIn(month: month, year: year)
+        guard day >= 1, day <= monthDays else { return nil }
+        guard hour < 24, minute < 60, second < 60 else { return nil }
+        let days = daysSince1970(year: year, month: month, day: day)
+        let totalSeconds: Int = ((days * 24 + hour) * 60 + minute) * 60 + second
+        let totalMilliseconds: Int = totalSeconds * 1000 + millisecond
+        return Int64(totalMilliseconds)
     }
 
     /// A timestamp as whole microseconds since 1970, for the transcript
