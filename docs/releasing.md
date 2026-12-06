@@ -228,6 +228,17 @@ A re-run for a release already in the feed adds nothing. A manual
 copies it would push to be identical. `bin/publish-feeds.sh self-test` (in
 CI) runs the whole path against a throwaway local remote.
 
+**The mirror follows main.** `.github/workflows/feeds-mirror.yml` runs
+`bin/publish-feeds.sh mirror` on every push to `main` that touches
+`site/public/appcast.xml` or `price-history.json` (and by hand), so a PR that
+edits either reaches 0.9.3-and-earlier Macs through `gh-pages` without waiting
+for a release. It waits up to about 20 minutes for the site to serve the new
+bytes (`mirror` refuses before that), does nothing when `status` already says
+the copies match, and fails if they still differ afterwards. The release and
+the price catalog sync mirror too; a second mirror of identical bytes is a
+no-op, and their own pushes start no workflow. The release's feed check stays
+as the backstop.
+
 **The deploy gate.** `pnpm build` ends with `scripts/check-feeds.mjs`, which
 fails the build, so Workers Builds keeps the deployment that is live, when
 either file is missing, differs from `site/public/`, or is not fit to serve: an
