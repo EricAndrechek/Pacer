@@ -902,7 +902,7 @@ keyed by the old paths, so it saves nothing).
 | App, Widgets, CLI, Relauncher, `project.yml` | `make verify-changed` |
 | docs, research, the site, CI config | nothing to build; both targets say so |
 
-Plus `make lint-hangs` for any Swift change. `make test-changed` runs the suites
+Plus `make lint-hangs` for any Swift change; it also catches the shapes Xcode 16's type checker times out on in CI but newer compilers accept (`bin/lint-xcode16-shapes.py`, #580: long `UInt8(ascii:)` chains, big `??`/interpolation literals in untyped closures, long `withUTF8` closures, `(range).map` with a many-argument call). `make test-changed` runs the suites
 the change reaches (by the names its files declare, one level of users further,
 and tests that read changed repo files by path) plus a smoke set, and runs
 everything when it is unsure (`bin/dev-changed.py`). It is a heuristic for the

@@ -167,9 +167,11 @@ test-dev-changed:  ## Self-test of bin/dev-changed.py (what `make test-changed` 
 test-heavy-slots:  ## Self-test of the heavy-step slot lock (bin/heavy-slot.py): cap, killed holder, nesting, bypass, waiting line, signals. Seconds, no build.
 	@python3 -I bin/heavy-slot-test.py
 
-lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main). A grep; seconds. See bin/lint-hang-patterns.sh.
+lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main), and the shapes Xcode 16's type checker times out on in CI (#580). A grep; seconds. See bin/lint-hang-patterns.sh, bin/lint-xcode16-shapes.py.
 	@bin/lint-hang-patterns.sh --self-test
 	@bin/lint-hang-patterns.sh
+	@python3 -I bin/lint-xcode16-shapes.py --self-test
+	@python3 -I bin/lint-xcode16-shapes.py
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
 	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
