@@ -340,10 +340,13 @@ public enum JSONLLineParser {
     static func claudeCodeMilliseconds(_ string: String) -> Int64? {
         var string = string
         return string.withUTF8 { b -> Int64? in
-            guard b.count == 24, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-"),
-                  b[10] == UInt8(ascii: "T"), b[13] == UInt8(ascii: ":"), b[16] == UInt8(ascii: ":"),
-                  b[19] == UInt8(ascii: "."), b[23] == UInt8(ascii: "Z")
-            else { return nil }
+            // Typed constants and small guards: one guard of eight
+            // `UInt8(ascii:)` comparisons timed out Xcode 16's type checker.
+            let dash: UInt8 = 0x2D, colon: UInt8 = 0x3A, tee: UInt8 = 0x54, dot: UInt8 = 0x2E, zed: UInt8 = 0x5A
+            guard b.count == 24 else { return nil }
+            guard b[4] == dash, b[7] == dash, b[10] == tee else { return nil }
+            guard b[13] == colon, b[16] == colon else { return nil }
+            guard b[19] == dot, b[23] == zed else { return nil }
             func number(_ from: Int, _ count: Int) -> Int? {
                 var value = 0
                 for i in from..<(from + count) {
@@ -353,12 +356,13 @@ public enum JSONLLineParser {
                 }
                 return value
             }
-            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2),
-                  let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2),
-                  let millisecond = number(20, 3),
-                  (1970...2199).contains(year), (1...12).contains(month), day >= 1,
-                  day <= daysIn(month: month, year: year), hour < 24, minute < 60, second < 60
-            else { return nil }
+            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2) else { return nil }
+            guard let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2) else { return nil }
+            guard let millisecond = number(20, 3) else { return nil }
+            guard year >= 1970, year <= 2199, month >= 1, month <= 12 else { return nil }
+            let monthDays: Int = daysIn(month: month, year: year)
+            guard day >= 1, day <= monthDays else { return nil }
+            guard hour < 24, minute < 60, second < 60 else { return nil }
             let days = daysSince1970(year: year, month: month, day: day)
             return Int64((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond)
         }
