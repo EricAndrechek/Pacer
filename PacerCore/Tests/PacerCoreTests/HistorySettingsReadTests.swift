@@ -474,6 +474,27 @@ struct HistorySettingsReadTests {
         #expect(read.rules.first { $0.id == "r-old" }?.enabled == false)
     }
 
+    /// A slider reports every drag event, most of them on the whole percent
+    /// already saved: those write nothing and say nothing, so neither alert
+    /// card reads again.
+    @Test func aRuleWriteThatChangesNothingIsNotSaved() throws {
+        let container = try SettingsFixture.container()
+        let context = ModelContext(container)
+        let signal = AlertRulesWriteSignal()
+
+        let moved = AlertRuleWrites.update("r-mid", in: context, signal: signal) { $0.thresholdValue = 86 }
+        #expect(moved?.thresholdValue == 86)
+        #expect(signal.generation == 1)
+
+        let same = AlertRuleWrites.update("r-mid", in: context, signal: signal) { $0.thresholdValue = 86 }
+        #expect(same?.thresholdValue == 86)
+        #expect(signal.generation == 1)
+
+        let movedAgain = AlertRuleWrites.update("r-mid", in: context, signal: signal) { $0.thresholdValue = 87 }
+        #expect(movedAgain?.thresholdValue == 87)
+        #expect(signal.generation == 2)
+    }
+
     /// The dormant windows are worked out over values as they were over
     /// models: configured scoped windows absent from the poll.
     @Test func dormantWindowsOverValues() throws {

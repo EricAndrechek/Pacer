@@ -41,6 +41,18 @@ public struct DashboardShowing: Sendable {
         case centerHomeGone
         /// Put it at the remembered frame.
         case adopt(CGRect)
+
+        /// Whether Pacer puts the window somewhere for this decision: at the
+        /// remembered frame, or centered. Only these start the appearance
+        /// grace (`WindowPlacementGate.noteShowingPlaced`): a showing that
+        /// keeps the user's frame or leaves SwiftUI's moves nothing, so the
+        /// next move made without the mouse (keyboard, tiling) is the user's.
+        public var placesWindow: Bool {
+            switch self {
+            case .adopt, .centerHomeGone: true
+            case .alreadyPlaced, .keepUsersFrame, .leave: false
+            }
+        }
     }
 
     /// The placement a showing of the window gets.

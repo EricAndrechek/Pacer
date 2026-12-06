@@ -80,6 +80,20 @@ public struct WindowPlacementGate: Sendable {
         appearanceEndsAt = now + Self.appearanceGrace
     }
 
+    /// A showing of the dashboard was placed (`DashboardShowing`).
+    ///
+    /// Starts the appearance grace only when Pacer puts the window somewhere
+    /// for it (`Decision.placesWindow`): SwiftUI may still be moving a window
+    /// Pacer is placing, and none of those moves are the user's. A showing
+    /// that keeps the user's frame, or leaves SwiftUI's, starts nothing. The
+    /// grace drops every move not made with the mouse, so started for those
+    /// too it dropped a keyboard or tiling move made in the first seconds,
+    /// and the next showing snapped the window back to the remembered frame.
+    public mutating func noteShowingPlaced(_ decision: DashboardShowing.Decision, at now: Date = Date()) {
+        guard decision.placesWindow else { return }
+        noteWindowAppeared(at: now)
+    }
+
     /// A display was connected, disconnected, woken, or rearranged.
     public mutating func noteDisplayConfigurationChanged(at now: Date = Date()) {
         displayChangeEndsAt = max(displayChangeEndsAt, now + Self.displayChangeGrace)

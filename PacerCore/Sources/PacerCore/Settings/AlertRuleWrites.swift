@@ -106,14 +106,22 @@ public enum AlertRuleWrites {
 
     /// Change the rule `id` and save. Its value, as saved; nil when no such
     /// rule exists (removed meanwhile), and nothing is written.
+    ///
+    /// A change that leaves the rule as it was is neither saved nor
+    /// signalled: a slider reports every drag event, and each signal starts
+    /// both alert cards' reads again. Judged on `AlertRuleValue`, which
+    /// carries every stored field of `AlertRule`; a field added to one goes
+    /// in the other.
     @discardableResult
     public static func update(_ id: String, in context: ModelContext,
                               signal: AlertRulesWriteSignal = .shared,
                               _ change: (AlertRule) -> Void) -> AlertRuleValue? {
         guard let rule = fetch(id, in: context) else { return nil }
+        let before = AlertRuleValue(rule)
         change(rule)
-        save(context, signal)
-        return AlertRuleValue(rule)
+        let after = AlertRuleValue(rule)
+        if after != before { save(context, signal) }
+        return after
     }
 
     /// Remove the rule `id` and save. Nothing happens when it is already gone.

@@ -189,6 +189,67 @@ struct DashboardShowingTests {
         #expect(appeared == .adopt(remembered))
     }
 
+    // MARK: - The appearance grace
+
+    /// The #587 review's scenario: shown by the hotkey where the user left it,
+    /// tiled by keyboard within the grace, hidden and shown again. The grace
+    /// started for every showing dropped the tile (not a drag), and the next
+    /// showing adopted the remembered frame: the window snapped back.
+    @Test("a keyboard move right after a showing that kept the user's frame is the user's")
+    func keyboardMoveAfterKeepIsRecorded() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let tiled = CGRect(x: 0, y: 0, width: 756, height: 944)
+        var showing = DashboardShowing()
+        var gate = WindowPlacementGate()
+        showing.observe(isVisible: true)
+        _ = showing.place(current: swiftUIDefault, remembered: remembered, screens: allScreens)
+        showing.noteOwnMove()
+        showing.noteUserMoved(to: tucked)
+        showing.observe(isVisible: false)
+
+        // The hotkey shows it again, still where the user left it.
+        showing.observe(isVisible: true)
+        let kept = showing.place(current: tucked, remembered: remembered, screens: allScreens)
+        #expect(kept == .keepUsersFrame)
+        gate.noteShowingPlaced(kept, at: t0)
+        #expect(!gate.isPlacingNewWindow(at: t0))
+
+        // A keyboard tile half a second later: recorded, and once settled it
+        // is the user's frame.
+        let movedAt = t0.addingTimeInterval(0.5)
+        #expect(gate.shouldRecordMove(userDriven: false, at: movedAt))
+        let settled = movedAt.addingTimeInterval(WindowPlacementGate.settleDelay)
+        #expect(gate.shouldCommitSettledMove(observedAt: movedAt, at: settled))
+        showing.noteUserMoved(to: tiled)
+
+        // Hidden and shown again: it stays tiled.
+        showing.observe(isVisible: false)
+        showing.observe(isVisible: true)
+        let again = showing.place(current: tiled, remembered: remembered, screens: allScreens)
+        #expect(again == .keepUsersFrame)
+    }
+
+    @Test("only a showing Pacer places starts the appearance grace")
+    func onlyPlacingDecisionsStartTheGrace() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let soon = t0.addingTimeInterval(0.5)
+        let quiet: [DashboardShowing.Decision] = [.alreadyPlaced, .keepUsersFrame, .leave]
+        for decision in quiet {
+            var gate = WindowPlacementGate()
+            gate.noteShowingPlaced(decision, at: t0)
+            #expect(!decision.placesWindow)
+            #expect(gate.shouldRecordMove(userDriven: false, at: soon))
+        }
+        let placing: [DashboardShowing.Decision] = [.adopt(remembered), .centerHomeGone]
+        for decision in placing {
+            var gate = WindowPlacementGate()
+            gate.noteShowingPlaced(decision, at: t0)
+            #expect(decision.placesWindow)
+            #expect(gate.isPlacingNewWindow(at: soon))
+            #expect(!gate.shouldRecordMove(userDriven: false, at: soon))
+        }
+    }
+
     @Test("only an adopt holds the remembered frame")
     func onlyAdoptHolds() {
         var centered = DashboardShowing()

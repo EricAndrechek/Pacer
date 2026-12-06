@@ -997,8 +997,13 @@ struct RateLimitAlertsCard: View {
                 read.rules.append(saved)
             },
             set: { id, value in
-                guard let saved = AlertRuleWrites.update(id, in: context, { $0.thresholdValue = value }),
-                      let index = read.rules.firstIndex(where: { $0.id == id }) else { return }
+                // The slider calls this on every drag event, and most land on
+                // the whole percent already shown: nothing to write. Each write
+                // saves, signals and starts both alert cards' reads again.
+                guard let index = read.rules.firstIndex(where: { $0.id == id }),
+                      read.rules[index].thresholdValue != value,
+                      let saved = AlertRuleWrites.update(id, in: context, { $0.thresholdValue = value })
+                else { return }
                 read.rules[index] = saved
             },
             remove: { id in

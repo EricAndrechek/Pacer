@@ -29,6 +29,38 @@ public enum WindowPlacementFit {
     /// "restored into the gap where a monitor used to be".
     public static let minimumVisibleFraction: CGFloat = 0.5
 
+    /// What putting a window back at its remembered frame does now.
+    public enum Restore: Equatable, Sendable {
+        /// The window is in full screen. Its Space sizes and places it, and a
+        /// frame set on it would break full screen, so it is left alone.
+        case fullScreen
+        /// Nothing is remembered.
+        case nothingRemembered
+        /// The remembered frame is on no connected display. The window is
+        /// left where it is and the frame kept for when that display returns.
+        case homeGone(CGRect)
+        /// The window is there already.
+        case alreadyThere
+        /// Move the window to the remembered frame.
+        case move(CGRect)
+    }
+
+    /// Whether, and where, to move a window to its remembered frame.
+    ///
+    /// - Parameters:
+    ///   - current: the window's frame now.
+    ///   - remembered: the stored frame, if there is one.
+    ///   - isFullScreen: the window's style mask has `.fullScreen`.
+    ///   - visibleFrames: `NSScreen.visibleFrame` for each connected screen.
+    public static func restore(
+        current: CGRect, remembered: CGRect?, isFullScreen: Bool, onAnyOf visibleFrames: [CGRect]
+    ) -> Restore {
+        if isFullScreen { return .fullScreen }
+        guard let remembered else { return .nothingRemembered }
+        guard isRestorable(remembered, onAnyOf: visibleFrames) else { return .homeGone(remembered) }
+        return current == remembered ? .alreadyThere : .move(remembered)
+    }
+
     /// - Parameter visibleFrames: `NSScreen.visibleFrame` for each
     ///   connected screen — the menu bar and Dock already excluded.
     public static func isRestorable(_ frame: CGRect, onAnyOf visibleFrames: [CGRect]) -> Bool {

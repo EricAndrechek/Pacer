@@ -113,6 +113,15 @@ private struct HistoryCards: View {
     /// read between them, not one each. Never read in `body`.
     @State private var rollupInFlight: HistoryReadKey?
     @State private var collectionsInFlight: UInt64?
+    /// The first frame's main-thread reads have run. `.onAppear` is on the
+    /// `Group`, so it runs again for every member that appears later (the
+    /// spinner after a failed read, a card scrolled back into the lazy stack):
+    /// without this, each found nothing shown and read on the main thread
+    /// again. Never read in `body`.
+    @State private var firstFrameRead = false
+
+    /// How long a failed rollups read waits before its one retry.
+    private static let rollupRetryDelay: Duration = .seconds(2)
 
     init(range: TimeRange, scopeAccountId: String?, openDay: @escaping (String) -> Void) {
         self.range = range
@@ -202,8 +211,10 @@ private struct HistoryCards: View {
         }
         // The first frame draws the chips and All's cards, as the `@Query`s
         // did: both read here once, on the main thread. Every later read is
-        // off it, in the tasks below.
+        // off it, in the tasks below, a failed one's retry included.
         .onAppear {
+            guard !firstFrameRead else { return }
+            firstFrameRead = true
             let container = modelContext.container
             if collectionReads.shown == nil, let ticket = collectionReads.begin(collectionsKey),
                let list = HistoryRead.collections(in: ModelContext(container)),
@@ -231,18 +242,7 @@ private struct HistoryCards: View {
         // scope or window moved on, never because a newer write arrived (a
         // burst of scans faster than a read would otherwise hold the cards).
         .task(id: rollupKey) {
-            guard rollupInFlight != rollupKey, let ticket = rollupReads.begin(rollupKey) else { return }
-            rollupInFlight = rollupKey
-            let loaded = await rollupKey.load(modelContext.container)
-            if rollupInFlight == rollupKey { rollupInFlight = nil }
-            guard let read = loaded else {
-                // Failed: keep this view's rows, never another scope's under
-                // this one's name (`DashboardReadLedger.failed`).
-                if rollupReads.failed(ticket) { rollups = nil }
-                return
-            }
-            guard rollupReads.land(ticket) else { return }
-            rollups = read
+            await readRollups(rollupKey, container: modelContext.container)
         }
         .task(id: loadKey) {
             if let drawnNow = shown.recordingDrawn(loadKey.view) { shown = drawnNow }
@@ -279,6 +279,38 @@ private struct HistoryCards: View {
             case .new:           CollectionsManager(startNew: true)
             case .edit(let id):  CollectionsManager(editCollectionID: id)
             }
+        }
+    }
+
+    /// One account rollups read for `key`, off the main thread.
+    ///
+    /// A failure keeps this view's rows, never another scope's under this
+    /// one's name (`DashboardReadLedger.failed`; cleared, the spinner shows),
+    /// and is tried once more after a pause: off the main thread like every
+    /// read after the first frame. The next key change reads again anyway.
+    private func readRollups(_ key: HistoryReadKey, container: ModelContainer, retry: Bool = false) async {
+        guard rollupInFlight != key, let ticket = rollupReads.begin(key) else { return }
+        rollupInFlight = key
+        let loaded = await key.load(container)
+        if rollupInFlight == key { rollupInFlight = nil }
+        guard let read = loaded else {
+            if rollupReads.failed(ticket) { rollups = nil }
+            if !retry { retryRollups(key, container: container) }
+            return
+        }
+        if rollupReads.land(ticket) { rollups = read }
+    }
+
+    /// The one retry of a failed rollups read. Not in the view's task: that
+    /// belongs to whichever member of the `Group` started the read, and a
+    /// failure that clears the rows takes the cards away, cancelling a pause
+    /// in their task.
+    private func retryRollups(_ key: HistoryReadKey, container: ModelContainer) {
+        Task {
+            try? await Task.sleep(for: Self.rollupRetryDelay)
+            // Only while this key is still the one asked for.
+            guard rollupReads.wanted == key else { return }
+            await readRollups(key, container: container, retry: true)
         }
     }
 }
@@ -373,10 +405,16 @@ private struct LifetimeSummaryContent: View {
         var projectDays: Int?
     }
     @State private var counts = ActivityCounts()
-    /// One projects read at a time; a trigger during one asks for another
-    /// after it, rather than starting a second detached read beside it.
-    @State private var projectsLoading = false
-    @State private var projectsRerun = false
+    /// One counts read at a time; a trigger during one asks for another
+    /// after it, rather than starting a second detached read beside it. So
+    /// reads land in the order they were asked, and an older one never lands
+    /// over a newer one. Never read in `body`.
+    @State private var countsLoading = false
+    @State private var countsRerun = false
+    /// The next read counts the projects whatever the project-day count says
+    /// (a new copy of the card, a merge, back from a collection). Never read
+    /// in `body`.
+    @State private var projectsForced = false
     /// Whether `counts` was last filled from a collection's read. This card
     /// lives through a switch between All and a collection, and an All
     /// projects read started before the switch must not land over the
@@ -547,6 +585,11 @@ private struct LifetimeSummaryContent: View {
     /// Sessions every time (one COUNT); projects when the range's
     /// project-day rows moved, or when `force`. A project new to the range
     /// always brings a project-day row with it.
+    ///
+    /// All's counts are read off the main thread (`loadCounts`), as every
+    /// History read after the first frame is (#577). The one exception is a
+    /// copy of the card with no sessions count yet: that COUNT runs here, so
+    /// the card does not open on "—" for it and shift when it lands.
     private func refreshCounts(force: Bool) {
         if let collection {
             // From the collection's own read: its sessions and the projects with
@@ -562,36 +605,56 @@ private struct LifetimeSummaryContent: View {
         // Back from a collection, its projects count stays on screen until All's
         // read lands (`force` is set on the switch), rather than "—".
         if countsFromCollection { countsFromCollection = false }
-        counts.sessions = RangeActivityCounts.sessions(
-            modelContext, since: since, accountId: scopeAccountId)
-        let days = RangeActivityCounts.projectDays(
-            modelContext, since: since, accountId: scopeAccountId)
-        guard force || days != counts.projectDays else { return }
-        counts.projectDays = days
-        loadProjects()
+        if counts.sessions == nil {
+            counts.sessions = RangeActivityCounts.sessions(
+                modelContext, since: since, accountId: scopeAccountId)
+        }
+        if force { projectsForced = true }
+        loadCounts()
     }
 
-    private func loadProjects() {
-        guard !projectsLoading else {
-            projectsRerun = true
+    /// What one off-main counts read found. `projects` is nil when the
+    /// project-day count had not moved, so the projects were not read.
+    private struct AllCounts: Sendable {
+        var sessions: Int
+        var projectDays: Int
+        var projects: Int?
+    }
+
+    private func loadCounts() {
+        guard !countsLoading else {
+            countsRerun = true
             return
         }
-        projectsLoading = true
+        countsLoading = true
         let container = modelContext.container
         let since = self.since, account = scopeAccountId
+        // Forced, no count matches, so the projects are read.
+        let shownDays: Int? = projectsForced ? nil : counts.projectDays
+        projectsForced = false
         Task {
-            // Its own context, off the main actor: reading a lifetime of
-            // project-day rows faults every one of them.
-            let projects = await RenderReadiness.task("history.projects", priority: .utility) {
-                RangeActivityCounts.projects(ModelContext(container), since: since, accountId: account)
+            // Its own context, off the main actor. The projects only when the
+            // range's project-day rows moved: reading a lifetime of them
+            // faults every one.
+            let read = await RenderReadiness.task("history.counts", priority: .utility) {
+                let context = ModelContext(container)
+                let sessions = RangeActivityCounts.sessions(context, since: since, accountId: account)
+                let days = RangeActivityCounts.projectDays(context, since: since, accountId: account)
+                let projects: Int? = days == shownDays
+                    ? nil : RangeActivityCounts.projects(context, since: since, accountId: account)
+                return AllCounts(sessions: sessions, projectDays: days, projects: projects)
             }.value
-            // An All count: a collection drawn since it began has its own.
-            if !countsFromCollection { counts.projects = projects }
-            projectsLoading = false
-            if projectsRerun {
-                projectsRerun = false
+            // All's counts: a collection drawn since it began has its own.
+            if !countsFromCollection {
+                counts.sessions = read.sessions
+                counts.projectDays = read.projectDays
+                if let projects = read.projects { counts.projects = projects }
+            }
+            countsLoading = false
+            if countsRerun {
+                countsRerun = false
                 // Going back to All asks again (`force`), so none is lost.
-                if !countsFromCollection { loadProjects() }
+                if !countsFromCollection { loadCounts() }
             }
         }
     }

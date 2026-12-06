@@ -167,6 +167,7 @@ enum MainWindowPlacement {
     /// the moment that display returns. Every showing gets it, not only the
     /// launch's (`DashboardShowing.Decision.centerHomeGone`).
     private static func centerBecauseHomeDisplayIsGone(_ window: NSWindow) {
+        guard !isFullScreen(window) else { return }
         let before = window.frame
         noteOwnMove()
         window.center()
@@ -363,9 +364,12 @@ enum MainWindowPlacement {
             current: window.frame, remembered: storedFrame,
             screens: NSScreen.screens.map(\.visibleFrame))
         if decision == .alreadyPlaced { return }
-        // Whatever the decision, SwiftUI may still be placing a window that
-        // just appeared, and none of its moves are the user's.
-        gate.noteWindowAppeared()
+        // When Pacer places the window, SwiftUI may still be placing it too,
+        // and none of its moves are the user's. A showing that keeps the
+        // user's frame or leaves SwiftUI's starts no grace: the grace drops
+        // every move not made with the mouse, so a keyboard tile right after
+        // a hotkey showing was lost and the next showing snapped back.
+        gate.noteShowingPlaced(decision)
         switch decision {
         case .alreadyPlaced, .leave:
             break
@@ -387,24 +391,37 @@ enum MainWindowPlacement {
         showing.noteOwnMove()
     }
 
-    /// Apply the stored frame, if we have a usable one and the window isn't
-    /// already there.
+    /// Apply the stored frame, if we have a usable one, the window isn't
+    /// already there and it is not in full screen (`WindowPlacementFit.restore`).
     static func apply(to window: NSWindow, reason: String) {
         guard isEnabled, isDashboard(window) else { return }
-        guard let frame = storedFrame else { return }
-        guard isUsable(frame) else {
+        switch WindowPlacementFit.restore(
+            current: window.frame, remembered: storedFrame, isFullScreen: isFullScreen(window),
+            onAnyOf: NSScreen.screens.map(\.visibleFrame)) {
+        case .nothingRemembered, .alreadyThere:
+            return
+        case .fullScreen:
+            // A display change, the menu's Open Pacer or the hold would
+            // otherwise set a frame on a full-screen dashboard.
+            Log.write("Placement", "\(reason): in full screen — leaving it")
+        case .homeGone(let frame):
             // A display that has not come back yet. Leaving the window alone
             // beats dragging it somewhere arbitrary — and critically, the
             // stored frame is left untouched so it still points home when
             // the display returns.
             Log.write("Placement", "\(reason): \(fmt(frame)) is on no connected display — leaving it")
-            return
+        case .move(let frame):
+            let from = window.frame
+            noteOwnMove()
+            window.setFrame(frame, display: true)
+            Log.write("Placement", "\(reason): \(fmt(from)) → \(fmt(frame))")
         }
-        guard window.frame != frame else { return }
-        let from = window.frame
-        noteOwnMove()
-        window.setFrame(frame, display: true)
-        Log.write("Placement", "\(reason): \(fmt(from)) → \(fmt(frame))")
+    }
+
+    /// A full-screen window's frame belongs to its Space: Pacer never sets
+    /// one on it, centers it, or stores it as where the user parks it.
+    private static func isFullScreen(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.fullScreen)
     }
 
     /// Record a move the user actually made.
@@ -414,7 +431,9 @@ enum MainWindowPlacement {
     /// changed around it or the window has moved on since — AppKit can move
     /// the window *before* it reports the display change that caused it.
     static func record(_ window: NSWindow) {
-        guard isEnabled, isDashboard(window), window.isVisible else { return }
+        // Full screen is not a place the user parked it: stored, its frame
+        // would come back as a screen-sized window that is not in full screen.
+        guard isEnabled, isDashboard(window), window.isVisible, !isFullScreen(window) else { return }
         let userDriven = isUserDrivenMove()
         guard gate.shouldRecordMove(userDriven: userDriven) else { return }
         if userDriven {
@@ -433,7 +452,7 @@ enum MainWindowPlacement {
         let observedAt = Date()
         DispatchQueue.main.asyncAfter(deadline: .now() + WindowPlacementGate.settleDelay) {
             MainActor.assumeIsolated {
-                guard window.isVisible, window.frame == frame,
+                guard window.isVisible, window.frame == frame, !isFullScreen(window),
                       gate.shouldCommitSettledMove(observedAt: observedAt),
                       // Judged again against the screens as they are now:
                       // the layout it was usable in may have been transient.
@@ -530,7 +549,7 @@ enum MainWindowPlacement {
     /// is a consolation prize. Either way the move is ours, not the user's,
     /// so the stored frame survives it.
     static func rescueIfOffscreen(_ window: NSWindow) {
-        guard isEnabled, isDashboard(window) else { return }
+        guard isEnabled, isDashboard(window), !isFullScreen(window) else { return }
         guard !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) })
         else { return }
         if let frame = storedFrame, isUsable(frame) {
