@@ -2444,5 +2444,81 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="q9CfIDKKMphMKoI69Ioq0zHF04jM7fYE21hRfeF8esYy5RycHuBz+Y9YsttB2YIsNIfysT5ichP8zKhYCZepCA==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.15</title>
+        <description><![CDATA[<p>Pacer can rebuild your history from its archive, reads transcripts more cheaply, and ships its skill as a Claude Code plugin.</p>
+<h2>Restore from the archive</h2>
+<p>When Claude Code's transcripts are gone, Pacer now rebuilds your history from its own archive. The archive keeps every per-request detail, so what comes back is what was there.</p>
+<h2>Faster and lighter</h2>
+<ul>
+<li>A much cheaper transcript read.</li>
+<li>Session summaries stay fast when a scan adds many turns.</li>
+<li>The Projects and Models tabs no longer redraw while your displays sleep.</li>
+<li>The archive reconcile no longer runs inside the scan.</li>
+<li>Fewer disk reads.</li>
+</ul>
+<h2>The Pacer skill is a Claude Code plugin</h2>
+<p>Install it from Settings, with <code class="notranslate">pacer plugin install</code>, or by copying the command. An existing copy of the skill can be migrated safely.</p>
+<h2>Smaller fixes</h2>
+<ul>
+<li><code class="notranslate">pacer gate</code> and <code class="notranslate">pacer wait</code> now behave correctly across login switches and mixed-model waves.</li>
+<li>Opening Pacer while a diagnostic run is active is no longer swallowed.</li>
+<li>Format-drift sightings no longer pile up in memory.</li>
+</ul>
+<h2>What's newly sent</h2>
+<p>With Usage data on: how big your Claude Code transcripts, Pacer's database, archive and logs are, each as a size band, and how old the oldest transcript is, also as a band; and whether open-at-login and extra Desktop data folders are set (yes or no, never the paths). With either toggle on (they ride on the daily check-in, which goes to each one that is on): how Claude Code gets the Pacer skill (not installed, copied, plugin or both, replacing the old installed flag), and counts of archive restores and of transcript lines that failed to read. Pacer never reads Claude Code's settings files. Never prompts, projects, files, accounts or costs.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Sun, 06 Dec 2026 13:23:24 +0000</pubDate>
+        <sparkle:version>1796562067</sparkle:version>
+        <sparkle:shortVersionString>0.9.15</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.15/Pacer-0.9.15.dmg"
+            length="162402963"
+            type="application/octet-stream"
+            sparkle:edSignature="5d/uVL2IyK4FGH661y8Eje8KzA0OHVBAh023LF3AAtcNN6tkDeCtaDhVX+r5Um9pqkRO0BCFvJe9SMg2rG+SCw==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.15/Pacer-0.9.15-from-0.9.14.delta"
+                sparkle:deltaFrom="1796474963"
+                length="7325990"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="g5Ftleiwf6MhRD94eB8j0ups9RFEK3owzh7o7vhQqi6w5skAm8cpa0hqrAd27Z/xiQzmT/2HRdhol5QYCDYIDA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.15/Pacer-0.9.15-from-0.9.13.delta"
+                sparkle:deltaFrom="1796408767"
+                length="8552754"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="Qsrv+eA4eQ1oh9MD1AkbFis44ldL+eMm/tx16pXHmriTjH4gox0BjuCSt/qEDGRy9jHgRQuqvydpb3Xl6gGjAw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.15/Pacer-0.9.15-from-0.9.12.delta"
+                sparkle:deltaFrom="1796319830"
+                length="8670034"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="73MJawM9fhcM8ikd0piJIq52CXTjrJE2TBAaZ0j9oMyRhzUTKefYxMhRGjn64PvwhDfQClo7FZXybOU14gvVCQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.15/Pacer-0.9.15-from-0.9.11.delta"
+                sparkle:deltaFrom="1796227705"
+                length="9054874"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="T4493LD1uKoux3QnGh3/qyPYvEh4dgLOgIsb3aFRXre4FhpcM6fXSDuHAbJdzJ96pGUWlU8XZijBnRDDxe9rAw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.15/Pacer-0.9.15-from-0.9.10.delta"
+                sparkle:deltaFrom="1796140007"
+                length="9473134"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="gFBCuxvHQGbuRPjruLVXDadlmKjpsDIMAZ5430E1vAU0FAlqC4dFrhf7Bxj4u5Y2QeZwC6jIJ7o0xW6iYDbUAA==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
