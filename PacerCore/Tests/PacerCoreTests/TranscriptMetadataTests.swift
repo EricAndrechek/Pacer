@@ -189,10 +189,15 @@ struct TranscriptMetadataTests {
     }
 
     @Test func theFilterFindsUserRecordsAsAPlainSearchDoes() {
-        let pieces: [[UInt8]] = [
+        // Typed loop, not an untyped `map` over a literal: Xcode 16's type
+        // checker times out on the latter (#580).
+        let texts: [String] = [
             #""type":"user""#, #""type":"use"#, #"type":"user""#, #""type":"User""#, #""type": "user""#,
             #""assistant""#, #""t"#, #"u"#, #"""#, "x", " ", "\n", #"a"#,
-        ].map { Array($0.utf8) } + [[0x00]]
+        ]
+        var pieces: [[UInt8]] = []
+        for text in texts { pieces.append(Array(text.utf8)) }
+        pieces.append([0x00])
         var rng = TranscriptLineReaderTests.SplitMix64(state: 275)
         for _ in 0..<3000 {
             var bytes: [UInt8] = []
