@@ -629,7 +629,7 @@ main thread as the stall ends:
 - `visible`: what of Pacer was on screen: `dashboard`, `menubar` (only the
   status item) or `none`. From Pacer's own windows' occlusion as the main
   thread last heard it (`AppPresence`), and `none` whenever the screen is
-  locked.
+  locked. `?` before the app has reported anything: a hang at launch.
 - `screen locked`: asked of the window server at each reading
   (`ScreenLock`), because the main thread, being the one that is stuck, may
   never have heard that its windows were covered.

@@ -28,10 +28,11 @@ struct SchedulingSnapshotTests {
                 == " · nap no · main pri 46 max 63 qos user-interactive role background"
                 + " · visible dashboard · screen unlocked"
                 + " · app regular active · dashboard visible · menu open · thermal serious")
-        #expect(SchedulingLog.stallFragment(SchedulingSnapshot(), presence: AppPresence(), screenLocked: nil,
+        // Before the app's first report, with no word from the window server.
+        #expect(SchedulingLog.stallFragment(SchedulingSnapshot(), presence: .unreported, screenLocked: nil,
                                             thermal: .nominal)
                 == " · nap ? · main pri ? max ? qos ? role ?"
-                + " · visible none · screen ?"
+                + " · visible ? · screen ?"
                 + " · app unknown inactive · dashboard closed · menu closed · thermal nominal")
     }
 
@@ -155,11 +156,18 @@ struct HangSchedulingTallyTests {
         #expect(t.napAttribute == "unknown")
         #expect(t.visible == nil)
         #expect(t.logFragment == " · sched unread")
-        t.add(SchedulingSnapshot(), presence: AppPresence(), screenLocked: nil)
+        // A hang at launch: the app has reported nothing yet, so what was
+        // on screen is unknown, not "nothing".
+        t.add(SchedulingSnapshot(), presence: .unreported, screenLocked: nil)
         #expect(t.napAttribute == "unknown")
+        #expect(t.visible == nil)
         #expect(t.logFragment
                 == " · nap ? · main runnable 0/1 pri ? max ? qos ? role ?"
-                + " · visible none 1/1 · screen ? · app unknown inactive · dashboard closed · menu closed")
+                + " · visible ? 1/1 · screen ? · app unknown inactive · dashboard closed · menu closed")
+        #expect(HangMacState.scheduling(t) == ["nap": "unknown", "visible": "unknown"])
+        // Unless the screen is locked: then nothing is, whoever reported what.
+        t.add(SchedulingSnapshot(), presence: .unreported, screenLocked: true)
+        #expect(t.visible == .nothing)
     }
 
     @Test("event tags are prefixed hang., metric attributes are bare, all fixed words")
@@ -185,8 +193,10 @@ struct AppPresenceTests {
         // Screen saver, lock screen or every display asleep: nothing.
         #expect(AppPresence(dashboard: .occluded, appVisible: false).visible == .nothing)
         #expect(AppPresence(dashboard: .closed, appVisible: false).visible == .nothing)
-        // Before the first event the mirror claims nothing.
-        #expect(AppPresence().visible == .nothing)
+        // Before the app's first report the mirror claims nothing either way.
+        #expect(AppPresence.unreported.visible(screenLocked: nil) == nil)
+        #expect(AppPresence.unreported.visible(screenLocked: false) == nil)
+        #expect(AppPresence.unreported.visible(screenLocked: true) == .nothing)
     }
 
     @Test("a locked screen means nothing is on screen, whatever the mirror last heard")

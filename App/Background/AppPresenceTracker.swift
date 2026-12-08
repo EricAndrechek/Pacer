@@ -78,6 +78,7 @@ final class AppPresenceTracker {
             $0.policy = policy
             $0.active = active
             $0.appVisible = appVisible
+            $0.reported = true
         }
     }
 
