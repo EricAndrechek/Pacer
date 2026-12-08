@@ -211,6 +211,8 @@ public struct HangSchedulingTally: Sendable, Equatable {
     public private(set) var sawDashboard = 0
     public private(set) var sawMenubar = 0
     public private(set) var sawNothing = 0
+    /// Checks before the app had reported what is on screen (a hang at launch).
+    public private(set) var sawUnknown = 0
     public private(set) var locked = 0
     /// Checks where the window server did not say whether the screen was locked.
     public private(set) var lockUnknown = 0
@@ -241,9 +243,10 @@ public struct HangSchedulingTally: Sendable, Equatable {
         if let r = s.role, !roles.contains(r) { roles.append(r) }
         if qos == nil { qos = s.qos }
         switch presence.visible(screenLocked: screenLocked) {
-        case .dashboard: sawDashboard += 1
-        case .menubar: sawMenubar += 1
-        case .nothing: sawNothing += 1
+        case .dashboard?: sawDashboard += 1
+        case .menubar?: sawMenubar += 1
+        case .nothing?: sawNothing += 1
+        case nil: sawUnknown += 1
         }
         switch screenLocked {
         case true?: locked += 1
@@ -263,11 +266,12 @@ public struct HangSchedulingTally: Sendable, Equatable {
     }
 
     /// The most of Pacer that was on screen at any check: a hang someone could
-    /// have seen part of counts as seen. Nil with no reading.
+    /// have seen part of counts as seen. Nil with no reading, or when no
+    /// reading knew (a hang at launch, before the app reported anything).
     public var visible: AppPresence.Visible? {
-        guard checks > 0 else { return nil }
         if sawDashboard > 0 { return .dashboard }
-        return sawMenubar > 0 ? .menubar : .nothing
+        if sawMenubar > 0 { return .menubar }
+        return sawNothing > 0 ? .nothing : nil
     }
 
     /// For the hang lines:
@@ -289,7 +293,8 @@ public struct HangSchedulingTally: Sendable, Equatable {
         parts += " pri \(pri) max \(lowestCeiling.map(String.init) ?? "?") qos \(qos ?? "?")"
         parts += " role \(roles.isEmpty ? "?" : roles.joined(separator: ">"))"
 
-        let seen = [("dashboard", sawDashboard), ("menubar", sawMenubar), ("none", sawNothing)].filter { $0.1 > 0 }
+        let seen = [("dashboard", sawDashboard), ("menubar", sawMenubar), ("none", sawNothing), ("?", sawUnknown)]
+            .filter { $0.1 > 0 }
         if seen.count == 1 {
             parts += " · visible \(seen[0].0) \(seen[0].1)/\(checks)"
         } else {
@@ -343,12 +348,19 @@ public struct AppPresence: Sendable, Equatable {
     /// status item included, is at least partly on screen.
     public var appVisible: Bool
     public var menuOpen: Bool
+    /// The app has reported its state at least once. Before that (a launch
+    /// stuck in a store migration) the mirror knows nothing, and "nothing on
+    /// screen" would be a claim it cannot make.
+    public var reported: Bool
 
     public init(policy: String = "unknown", active: Bool = false, dashboard: Dashboard = .closed,
-                appVisible: Bool = false, menuOpen: Bool = false) {
+                appVisible: Bool = false, menuOpen: Bool = false, reported: Bool = true) {
         self.policy = policy; self.active = active; self.dashboard = dashboard
-        self.appVisible = appVisible; self.menuOpen = menuOpen
+        self.appVisible = appVisible; self.menuOpen = menuOpen; self.reported = reported
     }
+
+    /// The mirror before the app's first report.
+    public static let unreported = AppPresence(reported: false)
 
     public var visible: Visible {
         if dashboard == .visible { return .dashboard }
@@ -358,12 +370,14 @@ public struct AppPresence: Sendable, Equatable {
     /// `visible`, corrected by the lock screen: behind it nothing is on screen,
     /// whatever the mirror last heard. The mirror is as of the last event the
     /// main thread handled, and a main thread already stuck when the screen
-    /// locks never hears that its windows were covered.
-    public func visible(screenLocked: Bool?) -> Visible {
-        screenLocked == true ? .nothing : visible
+    /// locks never hears that its windows were covered. Nil when the app has
+    /// reported nothing yet and the screen is not known to be locked.
+    public func visible(screenLocked: Bool?) -> Visible? {
+        if screenLocked == true { return .nothing }
+        return reported ? visible : nil
     }
 
-    private static let state = Mutex(AppPresence())
+    private static let state = Mutex(AppPresence.unreported)
     public static var current: AppPresence { state.withLock { $0 } }
     public static func update(_ body: (inout AppPresence) -> Void) {
         state.withLock { body(&$0) }
@@ -417,7 +431,7 @@ public enum SchedulingLog {
     public static func stallFragment(_ snapshot: SchedulingSnapshot, presence: AppPresence,
                                      screenLocked: Bool?, thermal: ProcessInfo.ThermalState) -> String {
         snapshot.logFragment
-            + " · visible \(presence.visible(screenLocked: screenLocked).rawValue)"
+            + " · visible \(presence.visible(screenLocked: screenLocked)?.rawValue ?? "?")"
             + " · screen \(ScreenLock.word(screenLocked))"
             + presence.stateFragment + " · thermal \(thermal.telemetryName)"
     }
