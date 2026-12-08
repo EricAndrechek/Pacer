@@ -83,6 +83,15 @@ public enum HangMacState {
         return tags
     }
 
+    /// Whether macOS had napped Pacer, and what of it anyone could see (#598):
+    /// `nap` is yes/partly/no/unknown, `visible` is dashboard/menubar/none, or
+    /// unknown with no reading. Fixed words, so they can be tags and metric
+    /// attributes. `prefix` is `hang.` for the event's tags and empty for the
+    /// end-of-hang metric.
+    public static func scheduling(_ tally: HangSchedulingTally, prefix: String = "") -> [String: String] {
+        ["\(prefix)nap": tally.napAttribute, "\(prefix)visible": tally.visible?.rawValue ?? "unknown"]
+    }
+
     /// ` · load 2_4 · pressure warning · verdict starved · displays awake`
     public static func logSuffix(load: MachineLoad, pressure: MemoryPressure.Level,
                                  displaysAsleep: Bool, verdict: WorkVerdict? = nil) -> String {

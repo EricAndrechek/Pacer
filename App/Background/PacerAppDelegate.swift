@@ -769,6 +769,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // this is the main thread at launch (Sentry PACER-N).
         Task.detached(priority: .utility) { LoginItemController.reconcileAtLaunch() }
         installWindowObservers()
+        // After the window observers, which feed it (#598).
+        AppPresenceTracker.shared.start()
         installGlobalHotkey()
         // Warm the shared sample-cost cache so views (LiveActivity,
         // DayDetail, TodayTimeline) can compute per-sample cost
@@ -1108,6 +1110,11 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     MainWindowPlacement.wasOpen = true
                     AnalyticsUsage.shared.dashboardShown()
                 }
+                // Covered, uncovered, minimized, another Space, behind the
+                // lock screen: whether anyone can see the dashboard, for
+                // the hang and stall lines (#598). Reads state only;
+                // touches no window.
+                AppPresenceTracker.shared.refresh()
             }
         }
         windowObservers.append(didBecomeVisible)
@@ -1323,6 +1330,9 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // stops its TimelineView — both keep the always-running app
         // from burning CPU on UI nobody can see.
         PacerWindowVisibility.shared.setMainWindowVisible(hasVisibleMain)
+        // A window opened or closed: re-read what the hang reporter's
+        // mirror knows (#598).
+        AppPresenceTracker.shared.refresh()
     }
 
     // MARK: - Menu bar (custom NSStatusItem)
@@ -1641,6 +1651,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// meanwhile, and a change of its size is still drawn.
     func menuDidClose(_ menu: NSMenu) {
         StatusMenuOpening.shared.didClose()
+        AppPresenceTracker.shared.menu(open: false)
     }
 
     /// NSMenuDelegate — just before the status menu drops, re-measure the
@@ -1661,6 +1672,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the opening below re-reads both halves of the dropdown (#428).
         ViewRefreshGate.shared.someoneIsLooking()
         StatusMenuOpening.shared.willOpen()
+        // For the hang and stall lines: someone is looking (#598).
+        AppPresenceTracker.shared.menu(open: true)
         TelemetryCounters.add("ui.menu.open")
         Analytics.capture(.menubarOpened())
         // The menu is built once; the update can arrive at any time. Read at
