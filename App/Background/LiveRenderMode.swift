@@ -27,7 +27,8 @@ import PacerUI
 /// `ready:0.9.5` or `downloading:0.9.5,failed`, names the states instead;
 /// the first and last also in light, the last also at the sidebar's narrowest)
 /// and `feedback` (the Send Feedback window: each kind, a failed send with the
-/// GitHub fallback, filled in with attachments, sent, and two in light).
+/// GitHub fallback, filled in with attachments, sent, the form Send Another
+/// brings back, and two in light).
 ///
 /// A used limit reset (#594) shows on the `pace` page wherever the stored
 /// readings hold one. `resetMarks` draws the same thing whatever the store
@@ -161,6 +162,8 @@ enum LiveRenderMode {
                 all.append(("filled", .dark, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
                 all.append(("restored", .dark, window(FeedbackView(restoredSample: true, onClose: {}))))
                 all.append(("sent", .dark, window(FeedbackView(phase: .sent, onClose: {}))))
+                // After Send Another (#596): the kind and the email kept, the rest empty.
+                all.append(("another", .dark, window(FeedbackView(kind: .problem, anotherSample: true, onClose: {}))))
                 all.append(("idea-light", .light, window(FeedbackView(kind: .idea, onClose: {}))))
                 all.append(("filled-light", .light, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
                 return all

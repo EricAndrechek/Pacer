@@ -207,6 +207,41 @@ struct FeedbackRedactorTests {
     }
 }
 
+@Suite("Feedback sent screen: Done closes, Send Another brings the form back")
+struct FeedbackSentChoiceTests {
+
+    /// A report as it stood when it was sent, with everything a form can hold.
+    private let sent = FeedbackDraftStore.Snapshot(
+        message: "The weekly chart goes back to Monday.", email: "sam@example.com", kind: .problem,
+        files: [URL(fileURLWithPath: "/tmp/Pacer.err.log")], includeWindow: true)
+
+    @Test("Send Another, then Done: Done comes last and is the default, so Return still closes")
+    func order() {
+        #expect(FeedbackSentChoice.allCases == [.sendAnother, .done])
+        #expect(FeedbackSentChoice.allCases.filter(\.isDefault) == [.done])
+        #expect(FeedbackSentChoice.allCases.map(\.title) == ["Send Another", "Done"])
+    }
+
+    @Test("Done closes the window, whatever the form held")
+    func doneCloses() {
+        #expect(FeedbackSentChoice.done.outcome(after: sent) == .close)
+        #expect(FeedbackSentChoice.done.outcome(after: .init()) == .close)
+    }
+
+    @Test("Send Another: the kind and the email stay; the message, the files and the window picture go")
+    func sendAnother() {
+        let next = FeedbackDraftStore.Snapshot(email: "sam@example.com", kind: .problem)
+        #expect(FeedbackSentChoice.sendAnother.outcome(after: sent) == .form(next))
+        #expect(next.message.isEmpty)
+        #expect(next.files.isEmpty)
+        #expect(!next.includeWindow)
+        // Every kind is kept, the one the window opens on included.
+        for kind in FeedbackKind.allCases {
+            #expect(FeedbackDraftStore.Snapshot(message: "m", kind: kind).forAnother == .init(kind: kind))
+        }
+    }
+}
+
 @Suite("Feedback submission: the endpoint's body and the send")
 struct FeedbackSubmissionTests {
 

@@ -60,6 +60,9 @@ public enum FeedbackCopy {
     }
     public static let sentTitle = "Thank you"
     public static let sentDetail = "Sent to the developer."
+    /// The sent screen's buttons (`FeedbackSentChoice`).
+    public static let sendAnother = "Send Another"
+    public static let done = "Done"
 
     public static let tooLarge = "Over 8 MB in all. Remove a file, or open a GitHub issue."
     public static let badEmail = "That email doesn't look right."
@@ -83,6 +86,42 @@ public enum FeedbackCopy {
         case ...0: return nil
         case 1: return "1 token removed"
         default: return "\(count) tokens removed"
+        }
+    }
+}
+
+/// The sent screen's buttons, in the order they are drawn (#596).
+public enum FeedbackSentChoice: Sendable, CaseIterable, Identifiable {
+    /// Back to the form in the same window, for someone sending several.
+    case sendAnother
+    /// Closes the window. Trailing and the default, as it was when it was the
+    /// only button: Return still closes.
+    case done
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .sendAnother: return FeedbackCopy.sendAnother
+        case .done: return FeedbackCopy.done
+        }
+    }
+
+    /// The one Return presses.
+    public var isDefault: Bool { self == .done }
+
+    /// What the window does next.
+    public enum Outcome: Sendable, Equatable {
+        case close
+        /// The form again, holding this.
+        case form(FeedbackDraftStore.Snapshot)
+    }
+
+    /// `sent` is the form as it stood when its report went.
+    public func outcome(after sent: FeedbackDraftStore.Snapshot) -> Outcome {
+        switch self {
+        case .sendAnother: return .form(sent.forAnother)
+        case .done: return .close
         }
     }
 }
