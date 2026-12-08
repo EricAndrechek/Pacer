@@ -856,6 +856,8 @@ private key signs each release.
    # writes the EdDSA private key in the format `sign_update -f` consumes
    ```
 
+   CI passes the Sparkle key to `sign_update` on stdin (`-f -`), so it is never a file. The notary key and the certificate are the only secrets written to disk, as short-lived 0600 files that the step removes on exit, with a final `if: always()` step as backstop.
+
    Paste the contents of `sparkle-private.key` (it's a single line of
    base64-ish text) into the `SPARKLE_ED_PRIVATE_KEY` secret.
 
