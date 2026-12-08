@@ -295,6 +295,54 @@ struct FeedbackSubmissionTests {
         #expect(!FeedbackSubmission.isEmail(String(repeating: "a", count: 250) + "@example.com"))
     }
 
+    /// The form with one field changed from a sendable one.
+    private func canSend(message: String = "A second idea.", redacted: String? = nil, email: String = "",
+                         sizes: [Int] = [], sending: Bool = false) -> Bool {
+        FeedbackSubmission.canSend(message: message, redactedMessage: redacted ?? message, email: email,
+                                   attachmentSizes: sizes, isSending: sending)
+    }
+
+    @Test("Send and ⌘Return are on for a message that can go, and off for each thing that stops one")
+    func sendable() {
+        #expect(canSend())
+        #expect(canSend(email: " alice@example.com ", sizes: [1024, 2048]))
+        // Nothing typed, or only blank lines: Return in the box adds those.
+        #expect(!canSend(message: ""))
+        #expect(!canSend(message: " \n\n\t "))
+        // A send in flight: a second ⌘Return is not a second report.
+        #expect(!canSend(sending: true))
+        #expect(!canSend(email: "alice@example"))
+        #expect(!canSend(sizes: [1, 1, 1, 1]))
+        #expect(!canSend(sizes: [9 * 1024 * 1024]))
+    }
+
+    @Test("the length limit is on the message as it would go, in Unicode scalars")
+    func messageLength() {
+        let limit = FeedbackSubmission.maxMessageCharacters
+        #expect(canSend(message: String(repeating: "a", count: limit)))
+        #expect(!canSend(message: String(repeating: "a", count: limit + 1)))
+        // One flag is one character and two scalars; the endpoint counts scalars.
+        let flags = String(repeating: "\u{1F1E8}\u{1F1E6}", count: limit / 2)
+        #expect(flags.count == limit / 2)
+        #expect(canSend(message: flags))
+        #expect(!canSend(message: flags + "a"))
+        // A pasted key that put the raw text over is counted once it is out.
+        let pasted = String(repeating: "a", count: limit - 20) + " " + FeedbackRedactorTests.apiKey
+        let clean = FeedbackRedactor.redact(pasted).text
+        #expect(pasted.unicodeScalars.count > limit)
+        #expect(canSend(message: pasted, redacted: clean))
+        #expect(!FeedbackSubmission.isTooLong(clean))
+    }
+
+    @Test("an email is optional: none, or one in the endpoint's shape")
+    func optionalEmail() {
+        #expect(FeedbackSubmission.emailIsBlankOrValid(""))
+        #expect(FeedbackSubmission.emailIsBlankOrValid("  \n"))
+        #expect(FeedbackSubmission.emailIsBlankOrValid(" alice@example.com "))
+        #expect(!FeedbackSubmission.emailIsBlankOrValid("alice"))
+        #expect(!FeedbackSubmission.emailIsBlankOrValid("alice @example.com"))
+    }
+
     @Test("a file's type, as the endpoint accepts it, from its extension")
     func contentTypes() {
         #expect(FeedbackSubmission.contentType(forFileExtension: "png") == "image/png")
