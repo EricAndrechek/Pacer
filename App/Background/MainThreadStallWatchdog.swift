@@ -115,6 +115,7 @@ final class MainThreadStallWatchdog {
             let sched = stall.wall >= SchedulingLog.stallThreshold
                 ? SchedulingLog.stallFragment(SchedulingSnapshot.read(), presence: AppPresence.current,
                                               screenLocked: ScreenLock.isLocked(),
+                                              dataPath: DataPathActivity.shared.word,
                                               thermal: ProcessInfo.processInfo.thermalState)
                 : ""
             Log.write("MainThread",

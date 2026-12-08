@@ -328,7 +328,14 @@ final class PacerHTTPServer: @unchecked Sendable {
             respond(client, status: 200, contentType: "application/json; charset=utf-8", body: infoJSON())
         default:
             let token = config?.token
+            // From here, where the request is first understood, until its
+            // route has answered or queued a store read: a caller is waiting,
+            // often an agent asking whether it may go on, and napped behind a
+            // locked screen the worker below would wait minutes for a core
+            // (#598). A stream holds it only while it is being set up.
+            let hold = DataPathActivity.shared.begin(.apiRequest)
             workQueue.async { [self, headers] in
+                defer { DataPathActivity.shared.end(hold) }
                 route(path: path, query: query, headers: headers, token: token, client: client)
             }
         }
@@ -436,7 +443,11 @@ final class PacerHTTPServer: @unchecked Sendable {
     /// Queue a store read, shed if it waited too long to start.
     private func enqueueStoreRoute(path: String, query: [String: String], client: ClientConnection) {
         let enqueuedAt = Date()
+        // Held while it waits its turn as well as while it reads (#598): the
+        // caller is waiting through both.
+        let hold = DataPathActivity.shared.begin(.apiRequest)
         storeQueue.addOperation { [self] in
+            defer { DataPathActivity.shared.end(hold) }
             guard Date().timeIntervalSince(enqueuedAt) < Self.storeQueueShedAfter else {
                 return respond(client, status: 503, contentType: "text/plain",
                                body: Data("Busy, try again\n".utf8),

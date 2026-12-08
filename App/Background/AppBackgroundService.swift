@@ -945,6 +945,12 @@ final class AppBackgroundService {
             }
         }
         lastEngineRecomputeAt = now
+        // For the refit and the export of its answers into the store, which
+        // is what the API, the CLI and the widgets read (#598): napped behind
+        // a locked screen, one waited 206 s for a core. Not for any card's
+        // own questions (`askEngine`): those are drawn, and wait as they did.
+        let hold = DataPathActivity.shared.begin(.engine)
+        defer { DataPathActivity.shared.end(hold) }
         // Recompute OFF the main actor. `recomputeEngineIfDue` runs on
         // `@MainActor`, so `await engine.recompute(...)` would resume the
         // heavy forecast fit INLINE on the main thread (uncontended-actor

@@ -86,7 +86,7 @@ public actor JSONLWatcher {
     /// rest; set by `start` and `updateWatchedPaths`.
     private var discoveryPaths: [String] = []
     /// Live coalesce window in nanoseconds. Used by `coalesceTrigger`
-    /// for its `Task.sleep` budget. Tunable at runtime via
+    /// for its sleep budget. Tunable at runtime via
     /// `updateLiveCadence(latency:backstopInterval:)` so the
     /// coordinator can widen the window when no user-facing window is
     /// up and snap it back tight when one re-appears.
@@ -277,11 +277,16 @@ public actor JSONLWatcher {
         // walk is wasted ~800-1100 ms). Forced fire after
         // `maxBackstopsSkipped` consecutive skips bounds worst-case
         // missed-event latency.
+        //
+        // On a strict timer (`StrictTimer`, #598): this wait and the coalesce
+        // window below were `Task.sleep`, which App Nap throttles, and they
+        // are what starts a scan while Pacer is napped behind a locked
+        // screen. Leeway: a tenth of the wait, at most 5 s.
         liveBackstopSeconds = backstopInterval
         backstopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let interval = await self?.currentBackstopSeconds() else { return }
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                try? await StrictTimer.sleep(seconds: interval)
                 if Task.isCancelled { return }
                 if await self?.shouldSkipBackstop() == true { continue }
                 await self?.emitDirect()
@@ -290,7 +295,7 @@ public actor JSONLWatcher {
     }
 
     /// Actor-local read for the backstop loop. Avoids `self?` capture
-    /// shenanigans in the Task's `Task.sleep` argument.
+    /// shenanigans in the Task's sleep argument.
     private func currentBackstopSeconds() -> TimeInterval {
         liveBackstopSeconds
     }
@@ -309,7 +314,7 @@ public actor JSONLWatcher {
         let nanos = liveCoalesceNanos
         coalesceTask?.cancel()
         coalesceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanos)
+            try? await StrictTimer.sleep(seconds: Double(nanos) / 1_000_000_000)
             if Task.isCancelled { return }
             await self?.flushPending()
         }

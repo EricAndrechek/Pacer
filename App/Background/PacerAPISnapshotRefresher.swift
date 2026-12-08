@@ -136,7 +136,12 @@ final class PacerAPISnapshotRefresher: @unchecked Sendable {
             },
         ]
 
-        let newTimer = DispatchSource.makeTimerSource(queue: buildQueue)
+        // Strict (#598): this tick, and the waits between builds below, have
+        // to come on time while macOS has App-Napped Pacer behind a locked
+        // screen, which throttles ordinary timers; agents read this snapshot
+        // then. They were an ordinary dispatch timer and `asyncAfter`. The
+        // leeway is unchanged.
+        let newTimer = DispatchSource.makeTimerSource(flags: .strict, queue: buildQueue)
         newTimer.schedule(deadline: .now() + Self.interval, repeating: Self.interval,
                           leeway: .seconds(1))
         newTimer.setEventHandler { [weak self] in self?.timerFired() }
@@ -222,7 +227,7 @@ final class PacerAPISnapshotRefresher: @unchecked Sendable {
             if broadcast { pendingBroadcast = true }
             return perform(plan.request(urgent: urgent, now: PacerSnapshotSpacing.awakeNow()))
         }
-        if let next { buildQueue.asyncAfter(deadline: .now() + next.delay, execute: next.item) }
+        if let next { StrictTimer.after(next.delay, on: buildQueue, execute: next.item) }
     }
 
     /// An active-login value, from the poller or the `UsageScope` watch.
@@ -283,6 +288,11 @@ final class PacerAPISnapshotRefresher: @unchecked Sendable {
             return (generation, broadcast, urgent)
         }
         guard let job else { return }
+        // For the build and the push of what it built, and no longer (#598):
+        // napped, a build on a loaded Mac took 193 s, while agents waited on
+        // its answer.
+        let hold = DataPathActivity.shared.begin(.snapshot)
+        defer { DataPathActivity.shared.end(hold) }
 
         // Timed on the awake clock: a build the Mac slept through took
         // seconds of work, not the night, and must not earn a night's rest.
@@ -355,7 +365,7 @@ final class PacerAPISnapshotRefresher: @unchecked Sendable {
             handler(snapshot)
         }
         if let next = outcome.next {
-            buildQueue.asyncAfter(deadline: .now() + next.delay, execute: next.item)
+            StrictTimer.after(next.delay, on: buildQueue, execute: next.item)
         }
     }
 }
