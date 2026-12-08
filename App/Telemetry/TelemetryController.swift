@@ -61,6 +61,9 @@ final class TelemetryController {
         // Before the store opens (this runs in `PacerAppDelegate.init`), so a
         // migration that freezes the launch is caught while it is frozen.
         HangReporter.reportLeftover()
+        // This is the main thread (`PacerAppDelegate.init`): record it, so the
+        // hang reporter can ask the kernel about it from its own queue (#598).
+        MainThreadIdentity.capture()
         hangWatch = HangWatch(runLoop: CFRunLoopGetMain(), threshold: HangReporter.threshold,
                               heartbeat: HangReporter.heartbeat, startsBusy: true,
                               handler: HangReporter.handle)

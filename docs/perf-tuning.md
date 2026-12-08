@@ -547,6 +547,126 @@ to 110.7 G instructions (4.43 → 5.68 s); without a queue (tests, diagnostic
 runs) it is unchanged. Numbers and the bulk importer's side are in
 `docs/duckdb-archive.md`, "what a session did, beside its turns".
 
+## Starved while the screen is locked: App Nap (2026-12-08, #598)
+
+On the owner's Mac the main thread went 391 s with 208 ms of CPU, logged as
+"displays awake", under a load of about 36 that Pacer did not cause
+(Spotlight's `mds_stores` and another session's jobs). The first reading was
+that he had been looking at a frozen dashboard. He had not.
+
+**What Pacer's logs said.** About four days held 40 hangs of 10 s or more (19
+"displays awake", 21 asleep), every one with the verdict `starved`. In every
+one the main thread had 6.7% of a core or less, in 30 of them under 1%, so
+none was Pacer's own work. In 32 the stack taken 2 s in was inside Pacer's own
+code (SwiftUI, AttributeGraph, Charts, CoreText, SQLite): ready to run and not
+given a core. Two were at a load under one per core, where nothing has to
+queue. Eight were in a kernel wait (the run loop's own wait twice, Core Data's
+coordinator queue twice, a defaults lock, a disk read, a GPU submit, an XPC
+send), none of them at low load.
+
+**What the system log said.** `runningboardd` logs each change of a process's
+App Nap state, and the window server tells it when an app's windows are all
+covered. For the 391 s hang (times UTC):
+
+| When | What |
+| --- | --- |
+| 17:19:37.5 | The screen saver starts and the screen locks. |
+| 17:19:38.5 | The window server marks every app with a window on screen occluded, Pacer among them. |
+| 17:20:28.954 | `Set AppNap state: enabled:Y active:Y socket:Y disk:Y priority:Y cpu:Y timer:Tier5` for Pacer. |
+| 17:20:49 | The 391 s hang begins. Pacer logs nothing but hang lines until 17:29:48: no scan, no poll, no widget reload, no API request. |
+
+The same morning's cluster (46.9 s, 230.7 s, 128 s, 29 s) sits inside another
+nap: screen saver at 16:33:50, napped at 16:34:28.832, un-napped at
+16:46:12.950 as the screen was unlocked, and the last stall ended at
+16:46:12.959. All 19 "awake" hangs were after a lock or a screen saver start
+and before the unlock (2026-12-04 22:49:23, 2026-12-05 12:35:13 and 14:27:24,
+2026-12-08 16:33:50 and 17:19:37), with the displays still lit because the
+display-sleep timer had not run out, and each of those five times the log
+shows Pacer napped within a minute. **Not one of the 40 happened while
+anyone could see Pacer.**
+
+**The mechanism,** as the system log shows it. While an app has a visible
+window AppKit holds an assertion that keeps it out of the nap's CPU and
+priority limits (`PreventSuppressedCPU`, `PreventLowPriorirtyCPU`), in front
+or not. Some 40 to 60 s after its last window is covered (36 to 58 s in the
+five cases read) it drops them, and the process is napped: every thread clamped to priority 4, the background band (read with
+`ps -M` and `proc_pidinfo` from apps napped at the time; 46 for an app on
+screen but not in front, 47 for the front one). At 4 it runs behind every
+default (31) and utility (20) thread on the Mac, which on a loaded machine is
+almost never. That is Apple's documented design: the energy guide counts an
+app hidden when "the screen saver is on (thereby occluding all apps'
+windows)", and lists "priority reduction" first among App Nap's measures.
+
+**So no fix was built.** The one proposed, a user-initiated activity held
+while the dashboard is visible and not covered or the menu is open, would not
+have changed any of the 40: AppKit already keeps a visible Pacer out of the
+nap, and all 40 came with nothing visible. Sampled every 5 s for over half
+an hour with its window on screen, not in front, at loads of 30 to 70, Pacer
+stayed un-napped at priority 46. What the nap does cost is the data path, not the dashboard:
+while the screen is locked and the Mac is loaded (agents working unattended,
+which is when their `pacer` gates matter), Pacer records nothing and its API
+snapshot stands still, for the 9 minutes above. Keeping that alive means an
+activity held while nobody is looking, which is an energy decision of its
+own and was left to the owner.
+
+**What 0.9.17 adds: the lines say it themselves.** Both `[Hang]` lines carry
+a tally of readings taken at 2 s and then every 5 s, all of them while the
+thread is stuck:
+
+` · nap 12/12 · main runnable 12/12 pri 4 max 4 qos user-interactive role background · visible none 12/12 · screen locked 12/12 · app regular inactive · dashboard occluded · menu closed · thermal nominal`
+
+and a `[MainThread] stalled` of 2 s or more carries one reading, taken on the
+main thread as the stall ends:
+
+` · nap no · main pri 46 max 63 qos user-interactive role background · visible dashboard · screen unlocked · app regular inactive · dashboard visible · menu closed · thermal nominal`
+
+- `nap`: the process's suppressed flag (`PROC_FLAG_SUPPRESSED`), in how many
+  of the readings.
+- `main … pri`/`max`: the main thread's base priority and its ceiling (4 and
+  4 when napped; a range like `4–46` if it moved). `runnable` against
+  `waiting` separates starved from blocked. `qos` is what the thread asked
+  for, which a clamp does not change.
+- `visible`: what of Pacer was on screen: `dashboard`, `menubar` (only the
+  status item) or `none`. From Pacer's own windows' occlusion as the main
+  thread last heard it (`AppPresence`), and `none` whenever the screen is
+  locked.
+- `screen locked`: asked of the window server at each reading
+  (`ScreenLock`), because the main thread, being the one that is stuck, may
+  never have heard that its windows were covered.
+- `app … · dashboard … · menu …`: activation policy, active or not, the
+  dashboard window (`visible`, `occluded`, `closed`) and the status menu, as
+  the main thread left them before it stuck.
+
+`displays awake`, earlier on the same line, no longer has to carry "someone
+was looking", which it never meant. The cost is a few syscalls and one
+window-server read per reading, only while a hang or a long stall is being
+reported. The readings are taken on the hang watcher's queue, which a nap
+starves as well, so a napped hang has fewer than one per 5 s. The stall
+line's single reading comes after the stall: when an unlock ended it, that
+reading already says `nap no` and `screen unlocked`, and the `[Hang]` lines
+are the ones to trust.
+
+**How to read the next one.**
+- `nap N/N`, `pri 4 max 4`, `visible none`: napped behind a lock or the
+  screen saver, as above. Nobody saw it.
+- `nap 0/N`, `pri 46` or `47`, `runnable N/N`, `visible dashboard`,
+  `screen locked 0/N`: starved in front of someone without a nap. That has
+  not been seen yet, and it would be a different bug (the load itself, or a
+  priority inversion).
+- `waiting` in most readings: blocked, not starved; the stack on the "and
+  counting" line says on what.
+- `nap` above 0 with `visible dashboard N/N` and `screen locked 0/N`: macOS
+  napped a Pacer someone could see. Then the activity above is worth
+  building, scoped as proposed.
+
+To check a hang by hand: `log show --start … --end … --predicate 'process ==
+"runningboardd" AND eventMessage CONTAINS "com.ericandrechek.pacer" AND
+(eventMessage CONTAINS "AppNap" OR eventMessage CONTAINS "FUSB")'` (use
+`/usr/bin/log`: `log` is a zsh builtin). The `Set AppNap state` lines were
+gone four days later; the `AppNap adapter assertion` and
+`FUSBProcessWindowState` lines were still there, and a nap shows in them as
+the adapter's assertion shrinking to `Enable PreventTimerThrottleTier5`.
+
 ## Open work (deferred from the autonomous loop)
 
 **Queue #5 — ACHANGE / ATRANSACTION retention.** Core Data persistent

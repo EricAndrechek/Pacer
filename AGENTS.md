@@ -1326,6 +1326,19 @@ main-thread work in that stretch (`MainThreadTrail`): mark a new entry point
 that can start main-thread work, with a `StaticString`, so the next night's
 log names it.
 
+**`displays awake` on a hang line is not "someone was looking"** (#598). The
+lock screen and the screen saver cover every window while the displays stay
+lit. About a minute later macOS App-Naps Pacer, every thread at priority 4,
+and on a loaded Mac the whole process then starves, the data path with it:
+all 19 "awake" hangs of 10 s or more first studied were that, none in front
+of anyone. So the `[Hang]` lines, and a stall line of 2 s or more, also say
+`nap`, the main thread's priority and ceiling, what of Pacer was `visible`
+and whether the `screen` was `locked` (`SchedulingSnapshot`,
+`HangSchedulingTally`, `AppPresence`, `ScreenLock`): read those before
+deciding a hang was seen. `docs/perf-tuning.md`, "Starved while the screen is
+locked", has the evidence, how to read the lines, and why no App Nap
+opt-out was built.
+
 **An observer of `UserDefaults.didChangeNotification` on the App Group store
 reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
 toggle read). The notification fires on every write to the store, whatever
