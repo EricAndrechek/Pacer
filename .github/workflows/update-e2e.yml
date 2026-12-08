@@ -11,9 +11,20 @@ name: Update e2e
 # A disposable runner because the app replaces itself: never on a Mac someone
 # uses (docs/releasing.md, "Testing the update path end to end"). The release
 # EdDSA key and the signing secrets are never read here.
+#
+# A manual run can also rehearse rotating the EdDSA key, with three keys made
+# in the job (bin/update-e2e-rotation.sh; docs/releasing.md, "Rotating the
+# EdDSA key"): `gh workflow run update-e2e.yml -f scenarios=rotation`. Pull
+# requests never run it: their job takes no longer for it.
 
 on:
   workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "update: the update path. rotation: the EdDSA key-rotation rehearsal (throwaway keys). all: both."
+        type: choice
+        options: [update, rotation, all]
+        default: update
   pull_request:
     branches: [main]
     # No CI on drafts: the job below is skipped until ready_for_review.
@@ -58,8 +69,21 @@ jobs:
           duckdb: "false"
           forecast-weights: "false"
 
+      # `inputs.scenarios` is empty on a pull request: the update path only.
       - name: Build A, B and C
+        if: inputs.scenarios != 'rotation'
         run: bin/update-e2e.sh build "$RUNNER_TEMP/update-e2e"
 
       - name: Run the scenarios
+        if: inputs.scenarios != 'rotation'
         run: bin/update-e2e.sh run "$RUNNER_TEMP/update-e2e"
+
+      # One more build of the test app at most (none after the step above):
+      # every variant is that build with another version and key in Info.plist.
+      - name: Build the key-rotation variants
+        if: inputs.scenarios == 'rotation' || inputs.scenarios == 'all'
+        run: bin/update-e2e-rotation.sh build "$RUNNER_TEMP/update-e2e"
+
+      - name: Run the key-rotation rehearsal
+        if: inputs.scenarios == 'rotation' || inputs.scenarios == 'all'
+        run: bin/update-e2e-rotation.sh run "$RUNNER_TEMP/update-e2e"

@@ -71,8 +71,13 @@ abs() { mkdir -p "$1" && (cd "$1" && pwd); }
 codesign_adhoc() { codesign --force --sign - "$1" 2>&1 | (grep -v 'replacing existing signature' || true); }
 
 sign_app() {
-    # Inside-out, as bin/dev-install.sh signs Pacer, ad hoc.
-    local app="$1" sp="$1/Contents/Frameworks/Sparkle.framework" xpc name
+    # sign_app <app> [designated requirement]
+    # Inside-out, as bin/dev-install.sh signs Pacer, ad hoc. An ad hoc
+    # signature's designated requirement is its own cdhash, so no build
+    # satisfies another's. The key-rotation rehearsal passes a requirement to
+    # stand in for one signing identity across releases
+    # (bin/update-e2e-rotation.sh).
+    local app="$1" requirement="${2:-}" sp="$1/Contents/Frameworks/Sparkle.framework" xpc name
     while IFS= read -r xpc; do
         name="$(basename "${xpc}" .xpc)"
         [ -e "${xpc}/Contents/MacOS/${name}" ] && codesign_adhoc "${xpc}/Contents/MacOS/${name}"
@@ -84,8 +89,32 @@ sign_app() {
     codesign_adhoc "${sp}"
     [ -e "${app}/Contents/Resources/PacerCore_PacerCore.bundle" ] && \
         codesign_adhoc "${app}/Contents/Resources/PacerCore_PacerCore.bundle"
-    codesign_adhoc "${app}"
+    if [ -n "${requirement}" ]; then
+        codesign --force --sign - -r="designated => ${requirement}" "${app}" 2>&1 \
+            | (grep -v 'replacing existing signature' || true)
+    else
+        codesign_adhoc "${app}"
+    fi
     codesign --verify --deep --strict "${app}"
+}
+
+built_product=""
+xcode_build() {
+    # xcode_build <out> <build number> <public key>: one Release build of the
+    # test app; leaves its path in built_product.
+    local out="$1" n="$2" pub="$3"
+    xcodebuild -project "${REPO_ROOT}/UpdateE2E/${APP_NAME}.xcodeproj" -scheme "${APP_NAME}" \
+        -configuration Release -destination 'platform=macOS' -derivedDataPath "${out}/dd" \
+        MARKETING_VERSION="0.0.${n}" CURRENT_PROJECT_VERSION="${n}" \
+        E2E_PUBLIC_KEY="${pub}" E2E_FEED_URL="${FEED_URL}/appcast.xml" \
+        build 2>&1 | (grep -E '(error:|warning: .*(App/Update|UpdateE2E)|BUILD SUCCEEDED|BUILD FAILED)' || true)
+    # Where Xcode puts products under -derivedDataPath moves between
+    # versions, and a project-relative build location wins over it on some
+    # setups (AGENTS.md, "Build-path drift"): find it by its suffix.
+    local roots=() root
+    for root in "${out}/dd" "${REPO_ROOT}/UpdateE2E/Build"; do [ -d "${root}" ] && roots+=("${root}"); done
+    built_product="$(find "${roots[@]}" -type d -path "*/Products/Release/${APP_NAME}.app" -prune 2>/dev/null | head -1 || true)"
+    [ -n "${built_product}" ] || die "no ${APP_NAME}.app product for version ${n}"
 }
 
 build() {
@@ -99,23 +128,12 @@ build() {
     local pub; pub="$(swift "${REPO_ROOT}/bin/sparkle-eddsa.swift" pubkey "${out}/test.key")"
     say "test EdDSA public key ${pub} (generated here; not the release key)"
     (cd "${REPO_ROOT}" && xcodegen generate --spec UpdateE2E/project.yml --quiet)
-    local n product built
+    local n built
     for n in 1 2 3; do
         say "building version ${n} (0.0.${n})"
-        xcodebuild -project "${REPO_ROOT}/UpdateE2E/${APP_NAME}.xcodeproj" -scheme "${APP_NAME}" \
-            -configuration Release -destination 'platform=macOS' -derivedDataPath "${out}/dd" \
-            MARKETING_VERSION="0.0.${n}" CURRENT_PROJECT_VERSION="${n}" \
-            E2E_PUBLIC_KEY="${pub}" E2E_FEED_URL="${FEED_URL}/appcast.xml" \
-            build 2>&1 | (grep -E '(error:|warning: .*(App/Update|UpdateE2E)|BUILD SUCCEEDED|BUILD FAILED)' || true)
-        # Where Xcode puts products under -derivedDataPath moves between
-        # versions, and a project-relative build location wins over it on some
-        # setups (AGENTS.md, "Build-path drift"): find it by its suffix.
-        local roots=() root
-        for root in "${out}/dd" "${REPO_ROOT}/UpdateE2E/Build"; do [ -d "${root}" ] && roots+=("${root}"); done
-        product="$(find "${roots[@]}" -type d -path "*/Products/Release/${APP_NAME}.app" -prune 2>/dev/null | head -1 || true)"
-        [ -n "${product}" ] || die "no ${APP_NAME}.app product for version ${n}"
+        xcode_build "${out}" "${n}" "${pub}"
         mkdir -p "${out}/v${n}"
-        ditto "${product}" "${out}/v${n}/${APP_NAME}.app"
+        ditto "${built_product}" "${out}/v${n}/${APP_NAME}.app"
         built="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${out}/v${n}/${APP_NAME}.app/Contents/Info.plist")"
         [ "${built}" = "${n}" ] || die "version ${n} came out as build ${built}"
         [ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "${out}/v${n}/${APP_NAME}.app/Contents/Info.plist")" = "${pub}" ] \
@@ -231,14 +249,15 @@ stop_app() {
 }
 
 reset() {
-    local out="$1"
+    # reset <out> [app]: a clean Mac with that app installed (default: A).
+    local out="$1" start="${2:-$1/v1/${APP_NAME}.app}"
     stop_app
     rm -rf "${APP}" "${HANDLES}" "${HOME}/Library/Caches/${BUNDLE_ID}"
     mkdir -p "${INSTALL_DIR}" "${HANDLES}" "${out}/feed"
     rm -f "${out}/feed/"*
     defaults delete "${BUNDLE_ID}" >/dev/null 2>&1 || true
     defaults delete "${PACER_SUITE}" >/dev/null 2>&1 || true
-    ditto "${out}/v1/${APP_NAME}.app" "${APP}"
+    ditto "${start}" "${APP}"
     : > "${LOG}"
 }
 
@@ -402,6 +421,9 @@ run() {
         die "update e2e: ${failures} check(s) failed"
     fi
 }
+
+# bin/update-e2e-rotation.sh sources this file for everything above.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 case "${1:-}" in
     build) [ $# -eq 2 ] || die "usage: bin/update-e2e.sh build <dir>"; build "$2" ;;
