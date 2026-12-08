@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import SwiftData
 import PacerCore
+import PacerUI
 
 /// Renders the real dashboard, against the real store, to PNGs — so a change
 /// can be *looked at* without asking the user to look at it.
@@ -27,6 +28,17 @@ import PacerCore
 /// the first and last also in light, the last also at the sidebar's narrowest)
 /// and `feedback` (the Send Feedback window: each kind, a failed send with the
 /// GitHub fallback, filled in with attachments, sent, and two in light).
+///
+/// Limit resets (#594) have three pages. `pace` draws what the app does:
+/// each account's status as last stored, and a ring and "limit reset used"
+/// wherever the stored readings show one. `paceResets` is the same card with
+/// a made-up status on every account, so the header chip can be looked at
+/// before the read has ever answered, and under it the text each chip shows
+/// on hover (a tooltip cannot be drawn off-screen). `resetMarks` is the
+/// chart on made-up readings with a reset used in them: the account's own
+/// (ring and chip), Anthropic's reset of everyone (ring only), in light, and
+/// in a column too narrow for the time. The header chip needs several
+/// accounts on screen, so use `SCOPES=all`.
 ///
 /// Run it alongside the live app:
 ///
@@ -96,6 +108,13 @@ enum LiveRenderMode {
         /// had, under the new chip. Each one logs a verdict. Drawn only with
         /// collections to switch to.
         case historySwitch
+        /// The pace card with a made-up limit-resets status on every account
+        /// (#594), and the text of each header chip's hover under it.
+        case paceResets
+        /// The pace chart on made-up readings in which a limit reset was
+        /// used (`variants`): the detection, the ring and the chip, whatever
+        /// this Mac's store holds.
+        case resetMarks
 
         /// Wide enough that the balanced grids take their many-column layout —
         /// a narrow render exercises a fallback the user is not looking at.
@@ -104,7 +123,8 @@ enum LiveRenderMode {
             case .dashboard, .history, .projects, .models, .historySwitch: return 1200
             // Settings is a single column of cards; wider only stretches them.
             case .settings: return 820
-            case .pace: return 1100
+            case .pace, .paceResets: return 1100
+            case .resetMarks: return 480
             case .now, .badges: return 900
             case .projection, .projectionWeekly, .projectionCatchUp, .projectionSpedUp, .projectionSlowed,
                  .projectionPaused:
@@ -163,6 +183,13 @@ enum LiveRenderMode {
                 return states.map { ($0.name, .dark, card($0)) }
                     + states.filter { $0.name == "none" || $0.name == "both" }
                         .map { ("\($0.name)-light", .light, card($0)) }
+            case .resetMarks:
+                return [
+                    ("used", .dark, AnyView(ResetMarkRender(shared: false))),
+                    ("shared", .dark, AnyView(ResetMarkRender(shared: true))),
+                    ("used-light", .light, AnyView(ResetMarkRender(shared: false))),
+                    ("used-narrow", .dark, AnyView(ResetMarkRender(shared: false, width: 350))),
+                ]
             default:
                 return nil
             }
@@ -214,7 +241,12 @@ enum LiveRenderMode {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
                     )
-            case .sidebar, .feedback, .skill:
+            case .paceResets:
+                VStack(alignment: .leading, spacing: 12) {
+                    PaceChartCard(limitAccountId: UsageScope.shared.limitAccountId)
+                    ResetHoverText(accounts: LiveRenderMode.sampleResetHovers)
+                }
+            case .sidebar, .feedback, .skill, .resetMarks:
                 // Drawn through `variants`, never here.
                 EmptyView()
             case .historySwitch:
@@ -343,6 +375,23 @@ enum LiveRenderMode {
         log("live meter: \(live.values.reduce(0) { $0 + $1.values.filter(\.isEstimate).count }) estimate(s) "
             + "across \(live.count) account(s)")
 
+        // Each account's limit resets as the app last stored them (#594):
+        // nothing unless the read has been switched on and answered. No
+        // poller runs here to publish them.
+        let storedResets = LimitResetStatusStore.load()
+        LimitResetStatusBoard.shared.replace(with: storedResets)
+        log("limit resets: a stored status for \(storedResets.count) account(s)")
+        // The made-up ones `paceResets` draws instead, in the card's order.
+        let listed = (AccountHeading.all(in: context) ?? []).sorted(by: Account.listOrder)
+        let sampleResets = sampleResetStatuses(accounts: listed.map(\.id), now: Date())
+        sampleResetHovers = listed.compactMap { account in
+            sampleResets[account.id].map { status in
+                (label: account.shortLabel,
+                 chip: PacerLimitResets.countText(status.heldCount(at: Date())),
+                 lines: PacerLimitResets.helpLines(status, now: Date()))
+            }
+        }
+
         for (index, target) in targets.enumerated() {
             UsageScope.shared.selectEphemeral(target.accountId)
             // Warm this scope's engine before drawing, or every engine-powered
@@ -367,11 +416,13 @@ enum LiveRenderMode {
                     }
                     continue
                 }
+                if page == .paceResets { LimitResetStatusBoard.shared.replace(with: sampleResets) }
                 await OffscreenRenderer.render(
                     name: "live-\(page.rawValue)-\(target.label)",
                     width: page.width, scheme: .dark,
                     container: container, engines: host
                 ) { page.view }
+                if page == .paceResets { LimitResetStatusBoard.shared.replace(with: storedResets) }
             }
 
             // The pages a collection scopes, once per collection (#200): History
@@ -445,6 +496,34 @@ enum LiveRenderMode {
             + "\(describe(drawn))\(kept ? "" : " (expected \(expected))")")
     }
 
+    /// What `paceResets` writes under the card: each account's chip and the
+    /// lines of its hover.
+    static var sampleResetHovers: [(label: String, chip: String, lines: [String])] = []
+
+    /// A made-up status per account for `paceResets`, different for each so
+    /// one render shows the singular, the plural and every kind. Counts and
+    /// dates are invented; nothing here was read from Anthropic.
+    static func sampleResetStatuses(accounts: [String], now: Date) -> [String: LimitResetStatus] {
+        func grant(_ kind: LimitResetStatus.Kind, _ left: Int, days: Double?) -> LimitResetStatus.Grant {
+            LimitResetStatus.Grant(kind: kind, left: left, total: left,
+                                   endsAt: days.map { now.addingTimeInterval($0 * 86400) },
+                                   usableNow: false, paused: false)
+        }
+        let samples: [[LimitResetStatus.Grant]] = [
+            [grant(.weekly, 1, days: 2.2)],
+            [grant(.weekly, 1, days: 2.2), grant(.fable, 1, days: 90)],
+            [grant(.session, 2, days: 5), grant(.weekly, 1, days: 40)],
+            [grant(.full, 1, days: nil)],
+        ]
+        var out: [String: LimitResetStatus] = [:]
+        for (index, account) in accounts.enumerated() {
+            out[account] = LimitResetStatus(
+                grants: samples[index % samples.count], cooldownUntil: nil, eligible: true,
+                ineligibleReason: nil, readAt: now)
+        }
+        return out
+    }
+
     private static func log(_ message: String) {
         // lint:allow stderr-write diagnostic mode only (never the user's app): its output is the terminal that started the run
         FileHandle.standardError.write(Data("[Pacer live-render] \(message)\n".utf8))
@@ -494,5 +573,94 @@ private struct SidebarRender: View {
             // Set as the view appears, so each variant draws its own state
             // (the renderer draws them one after another).
             .onAppear { UpdateStatus.shared.forced = state }
+    }
+}
+
+/// The text of each account's limit-resets hover (#594), written out under
+/// the card: a tooltip cannot be drawn off-screen.
+private struct ResetHoverText: View {
+    let accounts: [(label: String, chip: String, lines: [String])]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Made-up statuses. On hover, each account's chip shows:")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(account.label) · \(account.chip)")
+                        .font(.system(size: 11, weight: .medium))
+                    ForEach(account.lines, id: \.self) { line in
+                        Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 16)
+    }
+}
+
+/// One window's chart and chip row on made-up readings in which a limit
+/// reset was used (#594): the readings go through `PaceSeriesPrep`, so the
+/// ring and the chip are what the detection made of them, not drawn by
+/// hand. `shared` adds another account's fall inside the hour: Anthropic's
+/// reset of everyone, which keeps the ring and drops the chip.
+private struct ResetMarkRender: View {
+    let shared: Bool
+    var width: CGFloat = 420
+
+    /// A 7-day window a day and a half in: up to the limit, held there,
+    /// reset, and climbing again.
+    private static func readings(now: Date) -> (points: [LimitSamplePoint], fellAt: Date) {
+        let start = now.addingTimeInterval(-1.45 * 86400)
+        let resets = start.addingTimeInterval(7 * 86400)
+        let fellAt = start.addingTimeInterval(1.3 * 86400)
+        var points: [LimitSamplePoint] = []
+        var at = start
+        while at <= now {
+            let days = at.timeIntervalSince(start) / 86400
+            let level: Double
+            if at >= fellAt {
+                level = (days - 1.3) / 0.15 * 36
+            } else {
+                level = min(100, days / 0.9 * 100)
+            }
+            points.append(LimitSamplePoint(sampledAt: at, window: RateLimitWindowName.sevenDay,
+                                           usedPercentage: level, resetsAt: resets))
+            at = at.addingTimeInterval(300)
+        }
+        return (points.reversed(), fellAt)
+    }
+
+    var body: some View {
+        let now = Date()
+        let made = Self.readings(now: now)
+        let alone = PaceSeriesPrep.prepare(fixed: made.points, scoped: [], windows: [], now: now)
+        let prep = shared
+            ? alone.resolvingResetUses(sharedWith: [made.fellAt.addingTimeInterval(600)])
+            : alone
+        let window = prep.sevenDay
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(text: shared ? "7-day · every account fell within the hour" : "7-day · a limit reset used")
+            HStack(spacing: 6) {
+                Chip(text: "+10%/hr", systemImage: "arrow.up.right", tint: .secondary, size: .compact)
+                    .fixedSize()
+                Chip(text: "may hit limit in 6 hr", tint: .orange, size: .compact)
+                    .fixedSize()
+                if let usedAt = window.resetUsedAt {
+                    PacerLimitResetUsedChip(at: usedAt)
+                }
+            }
+            if let chart = window.baseChart {
+                PaceChartView(data: chart.withResetUses(window.resetUses), style: .detailed)
+                    .frame(height: 96)
+            }
+        }
+        .padding(16)
+        .frame(width: width, alignment: .leading)
+        .background(PacerDesign.cardBackground)
+        .padding(20)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }

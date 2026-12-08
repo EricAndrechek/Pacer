@@ -323,5 +323,8 @@ record-relaunch:
 ##                                         or COLLECTION=<name or id>[,…])
 ##        make render-live PAGES=historySwitch COLLECTION=auto   (History caught mid-switch to each
 ##                                         collection, its read held; logs a ✓/✗ verdict per image)
+##        make render-live SCOPES=all PAGES=pace,paceResets,resetMarks   (limit resets, #594: the card as
+##                                         it is, with a made-up status per account, and the chart on
+##                                         made-up readings with a reset used)
 render-live:
 	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_COLLECTION="$(COLLECTION)" PACER_RENDER_UNPRICED="$(UNPRICED)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
