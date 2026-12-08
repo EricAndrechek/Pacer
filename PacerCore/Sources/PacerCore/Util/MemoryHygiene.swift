@@ -72,7 +72,12 @@ public enum MemoryHygiene {
         let memory = ProcessMemory.current()
         let load = MachineLoad.current()
         let pressure = MemoryPressure.shared.level
-        let line = memory.summary + " · " + detail(memory, load: load, pressure: pressure)
+        var line = memory.summary + " · " + detail(memory, load: load, pressure: pressure)
+        // The hourly line also says what the data-path activity cost that
+        // hour (#598): seconds held, how many times, by how many pieces of
+        // work. Last, so the head stays fixed; nothing for a process that
+        // never turned it on.
+        if context == nil { line += DataPathActivity.hourlyFragment() }
         Log.write("Memory", context.map { "\(line) · \($0)" } ?? line)
         // Launch, hourly and after a rebuild only; never a hot path. The
         // context label is mapped to a fixed set, as the log's is free text.

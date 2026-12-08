@@ -61,7 +61,8 @@ enum HangReporter {
             // whether the screen is locked. Off the main thread by
             // construction (this is `HangWatch`'s queue).
             var tally = HangSchedulingTally()
-            tally.add(.read(), presence: .current, screenLocked: ScreenLock.isLocked())
+            tally.add(.read(), presence: .current, screenLocked: ScreenLock.isLocked(),
+                      dataPathHeld: DataPathActivity.shared.isHeld)
             scheduling.withLock { $0 = tally }
             // Every thread's stack, once, for both the send and the log. The
             // log line is written for every hang, sent or not: Sentry's daily
@@ -87,7 +88,8 @@ enum HangReporter {
             let reading = SchedulingSnapshot.read()
             let presence = AppPresence.current
             let locked = ScreenLock.isLocked()
-            scheduling.withLock { $0?.add(reading, presence: presence, screenLocked: locked) }
+            let held = DataPathActivity.shared.isHeld
+            scheduling.withLock { $0?.add(reading, presence: presence, screenLocked: locked, dataPathHeld: held) }
             guard let url = HangMarker.defaultURL(), var marker = HangMarker.read(at: url) else { return }
             marker.lastSeenAt = Date()
             try? marker.write(to: url)

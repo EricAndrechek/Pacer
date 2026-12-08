@@ -597,28 +597,99 @@ almost never. That is Apple's documented design: the energy guide counts an
 app hidden when "the screen saver is on (thereby occluding all apps'
 windows)", and lists "priority reduction" first among App Nap's measures.
 
-**So no fix was built.** The one proposed, a user-initiated activity held
-while the dashboard is visible and not covered or the menu is open, would not
-have changed any of the 40: AppKit already keeps a visible Pacer out of the
-nap, and all 40 came with nothing visible. Sampled every 5 s for over half
-an hour with its window on screen, not in front, at loads of 30 to 70, Pacer
-stayed un-napped at priority 46. What the nap does cost is the data path, not the dashboard:
-while the screen is locked and the Mac is loaded (agents working unattended,
-which is when their `pacer` gates matter), Pacer records nothing and its API
-snapshot stands still, for the 9 minutes above. Keeping that alive means an
-activity held while nobody is looking, which is an energy decision of its
-own and was left to the owner.
+**No fix for the dashboard.** The first one proposed, a user-initiated
+activity held while the dashboard is visible and not covered or the menu is
+open, would not have changed any of the 40: AppKit already keeps a visible
+Pacer out of the nap, and all 40 came with nothing visible. Sampled every 5 s
+for over half an hour with its window on screen, not in front, at loads of 30
+to 70, Pacer stayed un-napped at priority 46.
+
+**A fix for the data path.** What the nap costs is the data, not the
+dashboard. While the screen is locked and the Mac is loaded, agents are
+working unattended and asking Pacer whether they may go on, and Pacer had
+stopped: no scan and no poll for the 9 minutes above, and the API snapshot
+those agents read took 565,916 ms to build across them. Four days of logs
+hold 323 snapshot builds of 10 s or more and 51 of a minute or more (193 s at
+2026-12-05 06:27Z, displays asleep). So the data path now holds an activity
+while it works, and only then (`DataPathActivity`).
+
+- **What holds it.** A scan cycle (`ScanCoordinator.runScanCycle`); the
+  poller's work between two waits, and each poll and its write
+  (`OAuthPoller.workUntilNothingIsDue`, `pollLane`); a local API request
+  until its route has answered, and a queued store read while it waits and
+  reads (`PacerHTTPServer`); an API snapshot build and its push
+  (`PacerAPISnapshotRefresher.runBuild`); a forecast refit and the export of
+  its answers into the store, which the API, the CLI and the widgets read
+  (`AppBackgroundService.recomputeEngineIfDue`). Nothing drawn: no view, no
+  card's own question of an engine, no widget reload, no menu bar. A test
+  reads the sources and fails if any other file names the holder.
+- **The option.** `.userInitiatedAllowingIdleSystemSleep`. Apple's energy
+  guide, "Prioritize Work at the App Level": a user-initiated activity
+  "prevents the system from deferring the operations or putting your app in
+  App Nap", while for `.background` work "the system efficiently puts your
+  app in App Nap". So it is the weakest documented option that lifts the nap.
+  It takes no sleep assertion: the Mac and the displays sleep as before.
+- **One activity, counted.** Nested or overlapping work is one system
+  activity, begun by the first claim and ended with the last. A claim older
+  than five minutes is dropped with a log line
+  (`[DataPath] scan still running after 300 s: no longer holding the activity
+  for it`), so work that never ends cannot keep Pacer awake; the work itself
+  goes on. The system calls are never made on the main thread.
+- **Timers that start the work are strict.** A nap also throttles timers, and
+  `dispatch/source.h` says a strict one is exempt: "the system will make a
+  best effort to strictly observe the provided 'leeway' value even if it is
+  smaller than the current lower limit", where that limit "may vary with
+  process state such as visibility of application UI". Changed
+  (`StrictTimer`): the scan's backstop (300 s) and its coalesce window after
+  a transcript changes (2 s, or 5 s with no window), both `Task.sleep`
+  before; the poller's wait between polls, `Task.sleep` before; the API
+  snapshot's 15 s tick, an ordinary dispatch timer before, and the waits
+  between builds (2 to 60 s), `asyncAfter` before. Each keeps a leeway of a
+  tenth of the wait, at most 5 s (1 s for the tick, as it had), so the
+  system can still batch the wakeup. Not changed, because they start nothing
+  on that list: the login watcher's 60 s check and its debounce, the alert
+  monitor's tick, the live meter's, and every view's.
+- **What it costs, in the log.** The hourly `[Memory]` line ends
+  ` · data path held 14 s in 212 activities (431 holds)`: seconds the
+  activity was held that hour, how many times it was begun (each one a nap
+  lifted, if Pacer was napped), and how many pieces of work claimed it. The
+  same hour goes out as a band, `energy.data_path_held.<lt10s|10_60s|1_5m|
+  5_15m|gt15m>`. Expected: seconds an hour on a quiet Mac, a few minutes
+  when agents are busy (a refit alone is about 5 s of work every 5 minutes).
+- **Off:** `defaults write com.ericandrechek.pacer dataPathActivity.disabled
+  -bool YES`, from the next launch. The line then ends
+  ` · data path activity off`.
+
+**Not yet seen working.** Nothing here was run on a napped Pacer: that takes
+a locked screen and a loaded Mac. Three things to look for after an install,
+all in Pacer's own log:
+
+1. `[Hang]` lines of 10 s or more behind a lock should stop, or shrink to
+   seconds. Each still has the readings below.
+2. `[DataPath] held N s and still napped: the activity did not lift App Nap`
+   must not appear. It is written when a hold of 2 s or more ends with the
+   process still flagged napped, which would mean the option does not do
+   what the guide says (counter `data_path.held_but_napped`).
+3. `[HTTPServer] snapshot build took …` of a minute or more should stop.
+
+What it cannot fix: the time between a trigger and the work claiming the
+activity is still spent at priority 4 (a timer fires, a task resumes, the
+cycle starts: a handful of hops, each waiting its turn). On 2026-12-08 a
+napped thread got about 5 ms every 2 s, so that should be seconds, where the
+work itself used to take minutes. And if macOS re-naps the moment each
+activity ends, every cycle pays it again; whether it does (the first nap
+came 36 to 58 s after the lock) is the other thing the system log will show.
 
 **What 0.9.17 adds: the lines say it themselves.** Both `[Hang]` lines carry
 a tally of readings taken at 2 s and then every 5 s, all of them while the
 thread is stuck:
 
-` · nap 12/12 · main runnable 12/12 pri 4 max 4 qos user-interactive role background · visible none 12/12 · screen locked 12/12 · app regular inactive · dashboard occluded · menu closed · thermal nominal`
+` · nap 12/12 · main runnable 12/12 pri 4 max 4 qos user-interactive role background · visible none 12/12 · screen locked 12/12 · data path held 0/12 · app regular inactive · dashboard occluded · menu closed · thermal nominal`
 
 and a `[MainThread] stalled` of 2 s or more carries one reading, taken on the
 main thread as the stall ends:
 
-` · nap no · main pri 46 max 63 qos user-interactive role background · visible dashboard · screen unlocked · app regular inactive · dashboard visible · menu closed · thermal nominal`
+` · nap no · main pri 46 max 63 qos user-interactive role background · visible dashboard · screen unlocked · data path idle · app regular inactive · dashboard visible · menu closed · thermal nominal`
 
 - `nap`: the process's suppressed flag (`PROC_FLAG_SUPPRESSED`), in how many
   of the readings.
@@ -633,6 +704,8 @@ main thread as the stall ends:
 - `screen locked`: asked of the window server at each reading
   (`ScreenLock`), because the main thread, being the one that is stuck, may
   never have heard that its windows were covered.
+- `data path held`: in how many of the readings some data work held the
+  activity (`idle` or `held` on a stall line; `off` when the switch is set).
 - `app … · dashboard … · menu …`: activation policy, active or not, the
   dashboard window (`visible`, `occluded`, `closed`) and the status menu, as
   the main thread left them before it stuck.
@@ -647,8 +720,17 @@ reading already says `nap no` and `screen unlocked`, and the `[Hang]` lines
 are the ones to trust.
 
 **How to read the next one.**
-- `nap N/N`, `pri 4 max 4`, `visible none`: napped behind a lock or the
-  screen saver, as above. Nobody saw it.
+- `nap N/N`, `pri 4 max 4`, `visible none`, `data path held 0/N`: napped
+  behind a lock or the screen saver with no data work in hand. Nobody saw
+  it, and nothing was waiting on it: the main thread had view work it was
+  right to be slow at.
+- `nap` above 0 in readings where `data path held` is too (`nap N/N`,
+  `data path held N/N`): the activity was held and macOS napped Pacer all
+  the same. The fix is not working; `[DataPath] … still napped` will say
+  the same.
+- `nap 0/N`, `data path held N/N`, `runnable N/N`, a high load: not napped
+  and starved anyway, on a Mac that is simply full. Then the work's own
+  priority (utility, for the scan and the refit) is what is left to look at.
 - `nap 0/N`, `pri 46` or `47`, `runnable N/N`, `visible dashboard`,
   `screen locked 0/N`: starved in front of someone without a nap. That has
   not been seen yet, and it would be a different bug (the load itself, or a
@@ -656,8 +738,8 @@ are the ones to trust.
 - `waiting` in most readings: blocked, not starved; the stack on the "and
   counting" line says on what.
 - `nap` above 0 with `visible dashboard N/N` and `screen locked 0/N`: macOS
-  napped a Pacer someone could see. Then the activity above is worth
-  building, scoped as proposed.
+  napped a Pacer someone could see. Then an activity held while the dashboard
+  is visible is worth building as well.
 
 To check a hang by hand: `log show --start … --end … --predicate 'process ==
 "runningboardd" AND eventMessage CONTAINS "com.ericandrechek.pacer" AND

@@ -216,6 +216,11 @@ public struct HangSchedulingTally: Sendable, Equatable {
     public private(set) var locked = 0
     /// Checks where the window server did not say whether the screen was locked.
     public private(set) var lockUnknown = 0
+    /// Checks where some data work held the activity that lifts App Nap
+    /// (`DataPathActivity`): napped and held at once means it is not lifting.
+    public private(set) var dataPathHeld = 0
+    /// Checks where that activity was turned off.
+    public private(set) var dataPathOff = 0
     /// The mirror at the first reading: what the main thread last wrote before
     /// it stuck. It cannot change while the thread is stuck, and by the time
     /// the hang's end is reported the freed thread may have rewritten it.
@@ -223,8 +228,14 @@ public struct HangSchedulingTally: Sendable, Equatable {
 
     public init() {}
 
-    public mutating func add(_ s: SchedulingSnapshot, presence: AppPresence, screenLocked: Bool?) {
+    public mutating func add(_ s: SchedulingSnapshot, presence: AppPresence, screenLocked: Bool?,
+                             dataPathHeld held: Bool? = false) {
         checks += 1
+        switch held {
+        case true?: dataPathHeld += 1
+        case false?: break
+        case nil: dataPathOff += 1
+        }
         switch s.napped {
         case true?: napped += 1
         case false?: break
@@ -276,7 +287,8 @@ public struct HangSchedulingTally: Sendable, Equatable {
 
     /// For the hang lines:
     /// ` · nap 12/12 · main runnable 12/12 pri 4 max 4 qos user-interactive role background`
-    /// ` · visible none 12/12 · screen locked 12/12 · app regular inactive · dashboard occluded · menu closed`.
+    /// ` · visible none 12/12 · screen locked 12/12 · data path held 0/12`
+    /// ` · app regular inactive · dashboard occluded · menu closed`.
     /// A priority that moved reads `4–46`; a hang seen for part of its length
     /// reads `visible dashboard 2 none 10`.
     public var logFragment: String {
@@ -301,6 +313,7 @@ public struct HangSchedulingTally: Sendable, Equatable {
             parts += " · visible " + seen.map { "\($0.0) \($0.1)" }.joined(separator: " ")
         }
         parts += lockUnknown == checks ? " · screen ?" : " · screen locked \(locked)/\(checks - lockUnknown)"
+        parts += dataPathOff == checks ? " · data path off" : " · data path held \(dataPathHeld)/\(checks - dataPathOff)"
         if let presence { parts += presence.stateFragment }
         return parts
     }
@@ -425,14 +438,17 @@ public enum SchedulingLog {
     public static let stallThreshold: TimeInterval = 2
 
     /// For a stall line: one reading, taken on the main thread just after the
-    /// stall.
+    /// stall. `dataPath` is `DataPathActivity.word`: held, idle or off.
     /// ` · nap no · main pri 46 max 63 qos user-interactive role background`
-    /// ` · visible dashboard · screen unlocked · app regular inactive · dashboard visible · menu closed · thermal nominal`
+    /// ` · visible dashboard · screen unlocked · data path idle`
+    /// ` · app regular inactive · dashboard visible · menu closed · thermal nominal`
     public static func stallFragment(_ snapshot: SchedulingSnapshot, presence: AppPresence,
-                                     screenLocked: Bool?, thermal: ProcessInfo.ThermalState) -> String {
+                                     screenLocked: Bool?, dataPath: String,
+                                     thermal: ProcessInfo.ThermalState) -> String {
         snapshot.logFragment
             + " · visible \(presence.visible(screenLocked: screenLocked)?.rawValue ?? "?")"
             + " · screen \(ScreenLock.word(screenLocked))"
+            + " · data path \(dataPath)"
             + presence.stateFragment + " · thermal \(thermal.telemetryName)"
     }
 

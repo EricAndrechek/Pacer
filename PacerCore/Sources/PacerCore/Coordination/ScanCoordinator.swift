@@ -325,6 +325,11 @@ public final class ScanCoordinator {
         /// drains; nil (tests, the widget, diagnostic runs) reads no user
         /// record at all, so the scan costs what it did before.
         public var metadataQueue: ArchiveMetadataQueue?
+        /// Held for the length of each scan cycle, so a Pacer macOS has
+        /// napped behind a locked screen still records (#598). The process's
+        /// own, which does nothing until the app turns it on; a test passes
+        /// one it can read.
+        public var dataPathActivity: DataPathActivity
 
         public init(
             costMode: CostMode = .auto,
@@ -339,10 +344,12 @@ public final class ScanCoordinator {
             onFirstCycleEnded: (@Sendable () -> Void)? = nil,
             onUnpricedModels: @escaping @Sendable (UnpricedModels.State) -> Void = { UnpricedModels.publish($0) },
             observationLedger: ArchiveObservationLedger? = nil,
-            metadataQueue: ArchiveMetadataQueue? = nil
+            metadataQueue: ArchiveMetadataQueue? = nil,
+            dataPathActivity: DataPathActivity = .shared
         ) {
             self.observationLedger = observationLedger
             self.metadataQueue = metadataQueue
+            self.dataPathActivity = dataPathActivity
             self.costMode = costMode
             self.watcherMode = watcherMode
             self.probeStatsCache = probeStatsCache
@@ -761,7 +768,8 @@ public final class ScanCoordinator {
                 configuration: configuration.oauthPolling,
                 poolStore: oauthPoolStore,
                 switcherCache: { readsMachine ? .empty : SwitcherUsageCache.read(at: switcherURL) },
-                signedInCredential: signedInCredential
+                signedInCredential: signedInCredential,
+                dataPathActivity: configuration.dataPathActivity
             )
         } else {
             self.oauthPoller = nil
@@ -1840,6 +1848,11 @@ public final class ScanCoordinator {
     // MARK: - Internal
 
     private func runScanCycle() async throws -> ScanReport {
+        // For the cycle and no longer: napped behind a locked screen, a cycle
+        // on a loaded Mac otherwise takes minutes to get a core (#598).
+        let activity = configuration.dataPathActivity
+        let hold = activity.begin(.scan)
+        defer { activity.end(hold) }
         let report = try await withMarksToItself {
             try throwIfStopped()
             return try await runScanCycleUnserialized()

@@ -748,6 +748,11 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         MainThreadStallWatchdog.shared.start()
         ClickLatencyProbe.shared.start()
+        // Before the scan and the poller start: from here the data path holds
+        // an activity while it works, so App Nap behind a locked screen does
+        // not stop it recording (#598). Normal launches only (the diagnostic
+        // modes returned above); `dataPathActivity.disabled` turns it off.
+        DataPathActivity.enableForApp()
         // The scan, the poller, the check-in, the menu bar item and the widget
         // bounce all need the store. On an ordinary launch it opened in `init`
         // and they start right here, as they always did; while the first

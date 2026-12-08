@@ -1271,7 +1271,13 @@ unchanged child is skipped.
 While **every** display is asleep, `ViewRefreshGate` holds the refresh signals
 of everything that is only seen on a display and delivers each once on wake
 (#407, #428). That is the only paused state: a locked screen, a hidden or
-unfocused window, another monitor, Sidecar all keep updating. Gated:
+unfocused window, another monitor, Sidecar all keep updating. A locked screen
+or the screen saver does more than that on its own, though: within a minute
+macOS App-Naps Pacer behind it, every thread at priority 4, while the log
+still says `displays awake` and nothing of Pacer is visible (#598). So the
+data path holds an activity that lifts the nap only while it works
+(`DataPathActivity`: a scan cycle, a poll, an API request, a snapshot build,
+a refit), and nothing drawn may take it. Gated:
 
 - **the dashboard window** (every tab, its sheets and its toolbar);
 - **the menu bar's label and dropdown** (#428). A time profile of a sleeping
@@ -1336,8 +1342,7 @@ of anyone. So the `[Hang]` lines, and a stall line of 2 s or more, also say
 and whether the `screen` was `locked` (`SchedulingSnapshot`,
 `HangSchedulingTally`, `AppPresence`, `ScreenLock`): read those before
 deciding a hang was seen. `docs/perf-tuning.md`, "Starved while the screen is
-locked", has the evidence, how to read the lines, and why no App Nap
-opt-out was built.
+locked", has the evidence and how to read the lines.
 
 **An observer of `UserDefaults.didChangeNotification` on the App Group store
 reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
