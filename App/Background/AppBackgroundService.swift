@@ -1102,18 +1102,27 @@ final class AppBackgroundService {
                 minAnchorLead: max(GlobalRateLimitReset.defaultMinAnchorLead, windowDuration * 0.1))
         }
         let container = self.container
-        let detections = await Task.detached(priority: .utility) {
+        let detections: [GlobalResetFinding] = await Task.detached(priority: .utility) {
             let context = ModelContext(container)
             // The **active** login's, like every other decision surface: a
             // global reset is something to be told about, not a view.
             let account = Account.activeId(in: context)
-            return checks.compactMap { check in
-                GlobalRateLimitReset.detectRecent(
+            var found: [GlobalResetFinding] = []
+            for check in checks {
+                guard let detection = GlobalRateLimitReset.detectRecent(
                     in: context, account: account, window: check.window,
                     lookback: check.lookback, highWatermark: check.highWatermark,
                     minAnchorLead: check.minAnchorLead
-                ).map { (window: check.window, account: account, detection: $0) }
+                ) else { continue }
+                // Anthropic's reset of everyone, a limit reset this account's
+                // owner spent (#594), or a fall nobody can attribute.
+                let cause = GlobalRateLimitReset.cause(
+                    of: detection, account: account, window: check.window, in: context)
+                found.append(GlobalResetFinding(
+                    window: check.window, account: account, detection: detection, cause: cause,
+                    accountLabel: Self.alertLabel(account: account, in: context)))
             }
+            return found
         }.value
         guard !detections.isEmpty else { return }
 
@@ -1122,10 +1131,29 @@ final class AppBackgroundService {
             await NotificationCoordinator.shared.handleGlobalRateLimitReset(
                 window: found.window,
                 account: found.account,
+                accountLabel: found.accountLabel,
                 detection: found.detection,
+                cause: found.cause,
                 context: context
             )
         }
+    }
+
+    /// What a banner calls `account`: nil while only one account exists, so
+    /// a single-account machine's wording is unchanged; otherwise its short
+    /// label with the client it is used from, as `AlertMonitor` names it.
+    private nonisolated static func alertLabel(account: String?, in context: ModelContext) -> String? {
+        let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
+        guard accounts.count > 1, let row = accounts.first(where: { $0.id == account }) else { return nil }
+        return AccountClientsStore.current.alertLabel(row.shortLabel, account: row.id, at: Date())
+    }
+
+    private struct GlobalResetFinding: Sendable {
+        let window: String
+        let account: String?
+        let detection: GlobalRateLimitReset.Detection
+        let cause: GlobalRateLimitReset.Cause
+        let accountLabel: String?
     }
 
     private struct GlobalResetCheck: Sendable {

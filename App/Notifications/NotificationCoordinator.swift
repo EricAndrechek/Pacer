@@ -549,10 +549,21 @@ public final class NotificationCoordinator {
     ///
     /// Dedup is keyed on the unchanged anchor so we fire at most once per
     /// cycle. A later cycle has a different anchor and fires fresh.
+    ///
+    /// `cause` is whose doing the fall was (`GlobalRateLimitReset.cause`).
+    /// Every cause ends the warning and its mute like any reset. Then:
+    /// Anthropic's reset posts the "reset early" banner; a limit reset the
+    /// account's owner spent (#594) posts nothing, since they did it
+    /// themselves; a fall nobody can attribute posts a plain "limit reset"
+    /// banner that names no cause; and one still waiting on another
+    /// account's reading posts nothing yet. `accountLabel` is the caption
+    /// the other banners carry, nil on a single-account machine.
     public func handleGlobalRateLimitReset(
         window: String,
         account: String? = nil,
+        accountLabel: String? = nil,
         detection: GlobalRateLimitReset.Detection,
+        cause: GlobalRateLimitReset.Cause = .anthropic,
         context: ModelContext
     ) async {
         let defaults = PacerSettings.store
@@ -564,21 +575,50 @@ public final class NotificationCoordinator {
         // An early reset is still a reset: the warning and its mute end here,
         // whether or not the user wants to be told about it. Once per cycle,
         // so a warning posted after the reset is not cleared on the next poll.
+        // Under a key of its own, because an undecided fall stops here
+        // without marking the banner's.
         let windowKey = Self.scopedKey(window, account: account)
-        await windowDidReset(windowKey: windowKey)
+        let clearedKey = "notif.globalreset.cleared.\(window).\(anchorKey)"
+        if !alreadyNotified(key: clearedKey, in: context) {
+            await windowDidReset(windowKey: windowKey)
+            markNotified(key: clearedKey, in: context)
+        }
+        switch cause {
+        case .undecided:
+            // Another account may yet say whose it was: decided on a later
+            // poll, with the banner's key unmarked until then.
+            return
+        case .usedReset:
+            // The owner's own limit reset: another account was read across
+            // it and did not fall, so this is final. No banner.
+            markNotified(key: cycleKey, in: context)
+            return
+        case .anthropic, .unclear:
+            break
+        }
         guard defaults.bool(forKey: PacerSettings.Key.notificationsEnabled),
               defaults.bool(forKey: PacerSettings.Key.notifyGlobalReset) else {
             markNotified(key: cycleKey, in: context)
             return
         }
+        let windowLabel: String = window == "five_hour" ? "5-hour" : "7-day"
+        guard let banner = GlobalRateLimitReset.banner(
+            for: cause, windowLabel: windowLabel, label: Self.decorate(windowLabel, with: accountLabel),
+            detection: detection)
+        else { return }
 
         await requestAuthorizationIfNeeded()
         let content = UNMutableNotificationContent()
-        let label: String = window == "five_hour" ? "5-hour" : "7-day"
-        content.title = "Pacer: \(label) limit reset early"
-        content.body = "Anthropic appears to have reset limits ahead of schedule — \(label) usage dropped from \(SafeInt.value(detection.droppedFrom, rounding: .toNearestOrAwayFromZero))% to \(SafeInt.value(detection.droppedTo, rounding: .toNearestOrAwayFromZero))% without your reset day moving. You've got headroom again."
-        content.sound = .default
-        content.interruptionLevel = .active
+        content.title = banner.title
+        content.body = banner.body
+        if cause == .anthropic {
+            content.sound = .default
+            content.interruptionLevel = .active
+        } else {
+            // A fact, like the ordinary reset banner: no need to startle.
+            content.sound = nil
+            content.interruptionLevel = .passive
+        }
 
         await postWindowAlert(kind: .globalReset, content, windowKey: windowKey, resetsAt: detection.resetsAt,
                               dedupKey: cycleKey)

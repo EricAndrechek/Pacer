@@ -54,4 +54,51 @@ extension GlobalRateLimitReset {
         }
         return detect(observations, highWatermark: highWatermark, minAnchorLead: minAnchorLead)
     }
+
+    /// `cause(of:elsewhere:now:)` with the other accounts read from the
+    /// store: every account but `account`, in `window` (the window that
+    /// fell). A few hundred rows per other account, and only once a fall has
+    /// been detected. Reads only, off the main actor.
+    ///
+    /// With no `account` to leave out (rows from before accounts were
+    /// stamped), the answer is `.anthropic`: the alert as it always was.
+    public static func cause(
+        of detection: Detection, account: String?, window: String,
+        in context: ModelContext, now: Date = Date()
+    ) -> Cause {
+        if detection.anchorCleared { return .anthropic }
+        guard let account else { return .anthropic }
+        let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
+        let others = accounts.map(\.id).filter { $0 != account }
+        let seen = elsewhere(in: context, accounts: others, window: window, at: detection.droppedAt)
+        return cause(of: detection, elsewhere: seen, now: now)
+    }
+
+    /// What `accounts` say about a fall at `at` in `window`: which of them
+    /// fell too, and which were read across it (`testimony`).
+    public static func elsewhere(
+        in context: ModelContext, accounts: [String], window: String, at: Date
+    ) -> Elsewhere {
+        var seen = Elsewhere(falls: LimitResetUse.fallsElsewhere(in: context, accounts: accounts, near: [at]))
+        let from = at.addingTimeInterval(-LimitResetUse.sharedWithin)
+        let to = at.addingTimeInterval(LimitResetUse.sharedWithin)
+        for account in accounts {
+            let predicate = #Predicate<RateLimitSample> {
+                $0.accountId == account && $0.window == window
+                    && $0.sampledAt >= from && $0.sampledAt <= to
+            }
+            var descriptor = FetchDescriptor<RateLimitSample>(predicate: predicate)
+            descriptor.fetchLimit = 2_000
+            guard let rows = try? context.fetch(descriptor) else { continue }
+            let readings = rows.map {
+                LimitResetUse.Reading(at: $0.sampledAt, percent: $0.usedPercentage, resetsAt: $0.resetsAt)
+            }
+            switch testimony(of: readings, at: at) {
+            case .witness: seen.witnesses += 1
+            case .awaiting: seen.awaiting += 1
+            case .nothing: break
+            }
+        }
+        return seen
+    }
 }
