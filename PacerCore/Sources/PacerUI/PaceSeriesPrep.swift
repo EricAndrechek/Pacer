@@ -42,6 +42,14 @@ public struct PaceSeriesPrep: Sendable, Equatable {
         public let recentBurn: Double?
         /// The projection-free actual line (`PaceChartView.Data.cycle(fixed:)`).
         public let baseChart: PaceChartView.Data?
+        /// Where the meter fell to about zero in the current cycle
+        /// (`LimitResetUse`, #594), oldest first: a ring each on the chart.
+        public var resetUses: [LimitResetUse] = []
+        /// When this window says "limit reset used": the newest use it
+        /// speaks for (`LimitResetUse.chipTimes`). Nil with no use, with one
+        /// Anthropic made for everyone, and when a sibling window of the
+        /// account says it instead.
+        public var resetUsedAt: Date?
     }
 
     /// One scoped (`limits[]`) window of one account, in `latestBatch` order.
@@ -54,6 +62,9 @@ public struct PaceSeriesPrep: Sendable, Equatable {
         public let recentBurn: Double?
         /// `PaceChartView.Data.cycle(scoped:history:)`.
         public let baseChart: PaceChartView.Data?
+        /// As `Fixed.resetUses` and `Fixed.resetUsedAt`.
+        public var resetUses: [LimitResetUse] = []
+        public var resetUsedAt: Date?
     }
 
     public let preparedAt: Date
@@ -123,12 +134,17 @@ public struct PaceSeriesPrep: Sendable, Equatable {
         }
 
         func fixedWindow(_ samples: [LimitSamplePoint], duration: TimeInterval) -> Fixed {
-            Fixed(
+            // The cycle the chart draws: the newest reading's.
+            let resets = samples.max(by: { $0.sampledAt < $1.sampledAt })?.resetsAt
+            return Fixed(
                 latest: samples.first,
                 recentBurn: RecentBurn.percentPerHour(
                     readings: samples.map { .init(at: $0.sampledAt, percent: $0.usedPercentage, resetsAt: $0.resetsAt) },
                     now: now, duration: duration),
-                baseChart: .cycle(fixed: samples, duration: duration, now: now))
+                baseChart: .cycle(fixed: samples, duration: duration, now: now),
+                resetUses: resetUses(
+                    in: samples.map { .init(at: $0.sampledAt, percent: $0.usedPercentage, resetsAt: $0.resetsAt) },
+                    resets: resets, duration: duration, now: now))
         }
 
         // The scoped bag holds every identity; each column reads its own. One
@@ -149,9 +165,15 @@ public struct PaceSeriesPrep: Sendable, Equatable {
                 recentBurn: RecentBurn.percentPerHour(
                     readings: history.map { .init(at: $0.sampledAt, percent: $0.percent, resetsAt: $0.resetsAt) },
                     now: now, duration: duration),
-                baseChart: .cycle(scoped: row, history: history, duration: duration, now: now))
+                baseChart: .cycle(scoped: row, history: history, duration: duration, now: now),
+                resetUses: resetUses(
+                    in: history.map { .init(at: $0.sampledAt, percent: $0.percent, resetsAt: $0.resetsAt) },
+                    resets: row.resetsAt, duration: duration, now: now))
         }
 
+        // Which window says "limit reset used" is decided across the account;
+        // whether another account fell too is the caller's to add
+        // (`resolvingResetUses`).
         return PaceSeriesPrep(
             preparedAt: now,
             newestFixedAt: fixed.first?.sampledAt,
@@ -160,6 +182,74 @@ public struct PaceSeriesPrep: Sendable, Equatable {
             hasReading: latest != nil || !rows.isEmpty,
             fiveHour: fixedWindow(five, duration: fiveHourDuration),
             sevenDay: fixedWindow(seven, duration: sevenDayDuration),
-            scoped: scopedWindows)
+            scoped: scopedWindows
+        ).resolvingResetUses(sharedWith: [])
+    }
+
+    // MARK: - Limit resets used (#594)
+
+    /// The uses in one window's current cycle: the readings the chart plots
+    /// (the cycle resetting at `resets`, up to `now`), oldest first, through
+    /// `LimitResetUse.detect`. None without a cycle.
+    static func resetUses(in readings: [LimitResetUse.Reading], resets: Date?,
+                          duration: TimeInterval, now: Date) -> [LimitResetUse] {
+        guard let resets else { return [] }
+        let cycleStart = resets.addingTimeInterval(-duration)
+        let cycle = readings
+            .filter {
+                $0.at >= cycleStart && $0.at <= now
+                    && RateLimitCycle.contains(sampleReset: $0.resetsAt, resets: resets, duration: duration)
+            }
+            .sorted { $0.at < $1.at }
+        return LimitResetUse.detect(in: cycle, duration: duration)
+    }
+
+    /// Every use this account's windows found, for a caller comparing
+    /// accounts.
+    public var resetUseTimes: [Date] {
+        var times: [Date] = fiveHour.resetUses.map(\.at) + sevenDay.resetUses.map(\.at)
+        for window in scoped { times += window.resetUses.map(\.at) }
+        return times
+    }
+
+    /// The same reduction with each use marked shared when one of
+    /// `elsewhere` (falls on other accounts) is within the hour, and
+    /// "limit reset used" given to one window per use
+    /// (`LimitResetUse.chipTimes`). Unchanged when no window has a use.
+    public func resolvingResetUses(sharedWith elsewhere: [Date]) -> PaceSeriesPrep {
+        let found: [[LimitResetUse]] = [fiveHour.resetUses, sevenDay.resetUses] + scoped.map(\.resetUses)
+        guard found.contains(where: { !$0.isEmpty }) else { return self }
+        let marked = found.map { LimitResetUse.marking($0, sharedWith: elsewhere) }
+        let usedAt = LimitResetUse.chipTimes(marked)
+        var five = fiveHour
+        five.resetUses = marked[0]
+        five.resetUsedAt = usedAt[0]
+        var seven = sevenDay
+        seven.resetUses = marked[1]
+        seven.resetUsedAt = usedAt[1]
+        var windows = scoped
+        for index in windows.indices {
+            windows[index].resetUses = marked[index + 2]
+            windows[index].resetUsedAt = usedAt[index + 2]
+        }
+        return PaceSeriesPrep(
+            preparedAt: preparedAt, newestFixedAt: newestFixedAt, typicalPollGap: typicalPollGap,
+            hasNoFiveHourWindow: hasNoFiveHourWindow, hasReading: hasReading,
+            fiveHour: five, sevenDay: seven, scoped: windows)
+    }
+
+    /// Several accounts' reductions, each resolved against the others' uses
+    /// and `elsewhere`: the falls of accounts that are not among them.
+    public static func resolvingResetUses(_ preps: [PaceSeriesPrep],
+                                          elsewhere: [Date] = []) -> [PaceSeriesPrep] {
+        let times: [[Date]] = preps.map(\.resetUseTimes)
+        guard times.contains(where: { !$0.isEmpty }) else { return preps }
+        var out: [PaceSeriesPrep] = []
+        for (index, prep) in preps.enumerated() {
+            var others = elsewhere
+            for (other, otherTimes) in times.enumerated() where other != index { others += otherTimes }
+            out.append(prep.resolvingResetUses(sharedWith: others))
+        }
+        return out
     }
 }
