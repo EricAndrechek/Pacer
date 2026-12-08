@@ -306,6 +306,24 @@ public struct OAuthClient: Sendable {
         }
     }
 
+    #if DEBUG
+    /// Send the one request that uses a limit reset (`LimitResetTriggers`,
+    /// #594). **Debug builds only**, and called from exactly one place:
+    /// `OAuthPoller.readRedeemTrigger`, after every guard there.
+    ///
+    /// One call of the transport and nothing around it: no retry, no token
+    /// refresh, no second attempt on a timeout or a 401. Any status comes
+    /// back as an answer; a transport failure has none.
+    func sendLimitResetRedemption(_ request: URLRequest) async -> LimitResetsProbe.Answer {
+        do {
+            let (data, response) = try await transport(request)
+            return LimitResetsProbe.Answer(status: response.statusCode, body: data)
+        } catch {
+            return LimitResetsProbe.Answer(status: nil, body: Data())
+        }
+    }
+    #endif
+
     /// All usable (non-expired, non-rejected) candidate credentials for
     /// polling, de-duplicated by access token, freshest first, each
     /// tagged with its source. The multi-token poller unions these into

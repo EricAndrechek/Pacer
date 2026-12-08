@@ -314,6 +314,23 @@ public actor OAuthPoller: TokenPoolTesting {
     /// the same way: loaded once, then written through.
     private var limitResetStatuses: [String: LimitResetStatus]?
 
+    #if DEBUG
+    /// The one-shot limit-reset triggers of a Debug build
+    /// (`LimitResetTriggers`): their ties to the machine, and what they
+    /// have in hand. None of this exists in a release.
+    private var limitResetTriggers = LimitResetTriggers.Environment.live
+    /// Each account's last probe-now listing of this launch: the only thing
+    /// a redemption may rely on.
+    private var limitResetListings: [String: LimitResetTriggers.Listing] = [:]
+    /// Accounts owed a listed read, and a usage poll, at their next free
+    /// lane, each with when it was asked.
+    private var probeNowPending: [String: Date] = [:]
+    private var pollNowPending: [String: Date] = [:]
+    /// The last value handled per trigger key, and when.
+    private var handledTriggers: [String: (value: String, at: Date)] = [:]
+    private var triggerWatch: Task<Void, Never>?
+    #endif
+
     /// The poller's executor: a serial dispatch queue of its own (#445), the
     /// shape `ArenaRuntime`'s actors use.
     ///
@@ -504,6 +521,9 @@ public actor OAuthPoller: TokenPoolTesting {
         loopTask = Task { [weak self] in
             await self?.loop()
         }
+        #if DEBUG
+        if !PacerPreferences.isTestProcess { startLimitResetTriggerWatch() }
+        #endif
     }
 
     /// Test seam: whether the loop is running.
@@ -512,6 +532,10 @@ public actor OAuthPoller: TokenPoolTesting {
     /// Cancel the loop and wait for it to unwind. Idempotent.
     public func stop() async {
         stopping = true
+        #if DEBUG
+        triggerWatch?.cancel()
+        triggerWatch = nil
+        #endif
         sleeper?.cancel()
         loopTask?.cancel()
         let task = loopTask
@@ -1041,6 +1065,12 @@ public actor OAuthPoller: TokenPoolTesting {
                 continue
             }
 
+            #if DEBUG
+            // Debug builds only: the one-shot limit-reset triggers
+            // (`LimitResetTriggers`). Nothing unless a trigger key is set.
+            await runLimitResetTriggers(now: clock.now())
+            if stopping || Task.isCancelled { break }
+            #endif
             // Off unless switched on (#594). Before the scheduler's pick,
             // because a lane is polled the moment it is ready: after it,
             // this would never find one.
@@ -1050,11 +1080,21 @@ public actor OAuthPoller: TokenPoolTesting {
             case .polled:
                 await publishStatus()
             case .wait(let wait):
-                nextPollAt = now.addingTimeInterval(wait)
+                let length = napLength(wait, now: now)
+                nextPollAt = now.addingTimeInterval(length)
                 await publishStatus()
-                await nap(wait)
+                await nap(length)
             }
         }
+    }
+
+    /// How long the loop sleeps: `wait`, or less in a Debug build while a
+    /// trigger's read or poll is waiting for a lane to free.
+    private func napLength(_ wait: TimeInterval, now: Date) -> TimeInterval {
+        #if DEBUG
+        if let sooner = limitResetWorkDue(now: now) { return min(wait, sooner) }
+        #endif
+        return wait
     }
 
     // MARK: - Limit resets (#594)
@@ -1146,6 +1186,243 @@ public actor OAuthPoller: TokenPoolTesting {
         return await probeLimitResetsIfDue(now: clock.now())
     }
 
+    // MARK: - Limit-reset triggers (Debug builds only, #594)
+
+    #if DEBUG
+    func setLimitResetTriggersForTesting(_ environment: LimitResetTriggers.Environment) {
+        limitResetTriggers = environment
+    }
+
+    /// One pass of the triggers, as the loop makes it.
+    func runLimitResetTriggersForTesting() async {
+        loadPersistedMetaIfNeeded()
+        ensureLanes()
+        await runLimitResetTriggers(now: clock.now())
+    }
+
+    /// The listing a redemption of `account` would rely on.
+    func limitResetListingForTesting(_ account: String) -> LimitResetTriggers.Listing? {
+        limitResetListings[account]
+    }
+
+    /// While the loop sleeps, look for a trigger every few seconds and wake
+    /// it for one: a nap can be ten minutes, and a trigger is asked for now.
+    /// Two defaults reads, in a Debug build of the app only.
+    private func startLimitResetTriggerWatch() {
+        guard triggerWatch == nil else { return }
+        let environment = limitResetTriggers
+        triggerWatch = Task.detached { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(LimitResetTriggers.watchInterval))
+                if Task.isCancelled { return }
+                let isSet = environment.read(LimitResetTriggers.probeNowKey) != nil
+                    || environment.read(LimitResetTriggers.redeemKey) != nil
+                if isSet { await self?.notifyActivity() }
+            }
+        }
+    }
+
+    /// Every account a lane is classified to.
+    private func limitResetAccounts() -> [String] {
+        Array(Set(lanes.compactMap(\.accountKey))).sorted()
+    }
+
+    /// A trigger key's value, taken once: the key is removed as it is read.
+    /// Nil when the key is unset, and when it holds the value handled a
+    /// moment ago (the store can hand back what was just removed).
+    /// `cleared` is whether the key was seen to be gone afterwards.
+    private func takeTrigger(_ key: String, now: Date) -> (value: String, cleared: Bool)? {
+        guard let value = limitResetTriggers.read(key) else { return nil }
+        let cleared = limitResetTriggers.clear(key)
+        if let last = handledTriggers[key], last.value == value,
+           abs(now.timeIntervalSince(last.at)) < LimitResetTriggers.repeatWindow {
+            return nil
+        }
+        handledTriggers[key] = (value, now)
+        return (value, cleared)
+    }
+
+    /// One pass: take each trigger that is set, then do one piece of the
+    /// work they queued, if its account has a lane free.
+    private func runLimitResetTriggers(now: Date) async {
+        readProbeNowTrigger(now: now)
+        await readRedeemTrigger(now: now)
+        await runPendingLimitResetWork(now: clock.now())
+    }
+
+    private func readProbeNowTrigger(now: Date) {
+        guard let trigger = takeTrigger(LimitResetTriggers.probeNowKey, now: now) else { return }
+        let log = limitResetTriggers.log
+        guard let request = LimitResetTriggers.parseProbeNow(trigger.value) else {
+            log("probe now: not understood; expected an account's four-character id, or all")
+            return
+        }
+        let known = limitResetAccounts()
+        let listed = known.map { LimitResetTriggers.shortId($0) }.joined(separator: ", ")
+        switch request {
+        case .all:
+            for account in known { probeNowPending[account] = now }
+            log("probe now: \(known.count) account(s) queued [\(listed)], each for its next free lane")
+        case .account(let fragment):
+            switch LimitResetTriggers.match(fragment, among: known) {
+            case .one(let account):
+                probeNowPending[account] = now
+                log("probe now: account \(LimitResetTriggers.shortId(account)) queued for its next free lane")
+            case .none:
+                log("probe now: no account \(fragment); the accounts are [\(listed)]")
+            case .several:
+                log("probe now: \(fragment) names more than one account; the accounts are [\(listed)]")
+            }
+        }
+    }
+
+    /// The redemption trigger: the only code that can spend a limit reset,
+    /// and the only caller of `OAuthClient.sendLimitResetRedemption`.
+    /// Every way out before that call logs why and sends nothing.
+    private func readRedeemTrigger(now: Date) async {
+        // The key is removed inside `takeTrigger`, before anything below.
+        guard let trigger = takeTrigger(LimitResetTriggers.redeemKey, now: now) else { return }
+        let log = limitResetTriggers.log
+        guard trigger.cleared else {
+            log("redeem: the trigger could not be removed; nothing sent")
+            return
+        }
+        guard let request = LimitResetTriggers.parseRedeem(trigger.value) else {
+            log("redeem: not understood; expected <account id>:<grant index>; nothing sent")
+            return
+        }
+        guard case .one(let account) = LimitResetTriggers.match(request.account, among: limitResetAccounts()) else {
+            log("redeem: \(request.account) is not exactly one account; nothing sent")
+            return
+        }
+        let who = "redeem: account \(LimitResetTriggers.shortId(account)) grant \(request.index)"
+        let decision = LimitResetTriggers.decide(
+            index: request.index, listing: limitResetListings[account], now: now)
+        guard case .send(let grantId, let type, let laneId) = decision else {
+            if case .refuse(let why) = decision { log("\(who): \(why); nothing sent") }
+            return
+        }
+        // Through the token that listed the grant, to the organization that
+        // token's own answers name.
+        guard let idx = lanes.firstIndex(where: {
+            $0.accountKey == account && Self.laneId($0.credential.accessToken) == laneId
+        }),
+              let organization = lanes[idx].resolvedOrg,
+              let urlRequest = LimitResetTriggers.redeemRequest(
+                  organizationId: organization, grantId: grantId,
+                  requestId: limitResetTriggers.newRequestId(), credential: lanes[idx].credential)
+        else {
+            log("\(who): the token that listed it is no longer usable; nothing sent")
+            return
+        }
+        // One per launch, taken before the request leaves: whatever becomes
+        // of it, this launch sends no second.
+        guard limitResetTriggers.launchGuard.take() else {
+            log("\(who): this launch has already sent its one redemption; nothing sent")
+            return
+        }
+        // The listing is spent with it: another trigger needs another probe.
+        limitResetListings[account] = nil
+        let answer = await client.sendLimitResetRedemption(urlRequest)
+        log(LimitResetTriggers.redeemLine(account: account, type: type, answer: answer))
+        // Whatever came back, nothing included: poll the account's usage and
+        // read its limit resets again, so the fall and the new count are
+        // recorded. Each at its next free lane.
+        let after = clock.now()
+        pollNowPending[account] = after
+        probeNowPending[account] = after
+    }
+
+    /// The lane to use now for `account`'s queued read or poll: one of its
+    /// lanes that is ready by the scheduler's rule, with no failure or
+    /// refusal outstanding; among several, the one polled longest ago.
+    private func freeLane(of account: String, now: Date) -> Int? {
+        let floor = configuration.scheduler.perTokenMinInterval
+        var best: Int?
+        for index in lanes.indices {
+            let lane = lanes[index]
+            guard lane.accountKey == account, lane.consecutiveFailures == 0, lane.consecutive403 == 0,
+                  scheduler.readyAt(lane.state, interval: floor, now: now) <= now
+            else { continue }
+            guard let current = best else { best = index; continue }
+            let candidate = lane.state.lastPolledAt ?? .distantPast
+            let incumbent = lanes[current].state.lastPolledAt ?? .distantPast
+            if candidate < incumbent { best = index }
+        }
+        return best
+    }
+
+    /// One queued usage poll or listed read, if its account has a free
+    /// lane: at most one request a pass. An account owed both is polled
+    /// first, so the fall is recorded before the lane is spent on the count.
+    private func runPendingLimitResetWork(now: Date) async {
+        let lifetime = LimitResetTriggers.pendingLifetime
+        for (account, since) in pollNowPending where now.timeIntervalSince(since) > lifetime {
+            pollNowPending[account] = nil
+        }
+        for (account, since) in probeNowPending where now.timeIntervalSince(since) > lifetime {
+            probeNowPending[account] = nil
+            limitResetTriggers.log(
+                "probe now: account \(LimitResetTriggers.shortId(account)) had no free lane; dropped")
+        }
+        for account in pollNowPending.keys.sorted() {
+            guard let idx = freeLane(of: account, now: now) else { continue }
+            pollNowPending[account] = nil
+            await pollLane(idx)
+            return
+        }
+        for account in probeNowPending.keys.sorted() where pollNowPending[account] == nil {
+            guard let idx = freeLane(of: account, now: now) else { continue }
+            probeNowPending[account] = nil
+            await probeLimitResetsNow(laneIndex: idx, account: account, now: now)
+            return
+        }
+    }
+
+    /// `account`'s limit resets read now through lane `idx`: listed in the
+    /// log, kept as the listing a redemption may rely on, and recorded as
+    /// its status like any other read. The lane is stamped as after any
+    /// request, so its token keeps its floor.
+    private func probeLimitResetsNow(laneIndex idx: Int, account: String, now: Date) async {
+        let credential = lanes[idx].credential
+        let laneId = Self.laneId(credential.accessToken)
+        lanes[idx].state.auxiliaryRequestAt = now
+        var attempts = loadedLimitResetsAttempts()
+        attempts[account] = LimitResetsProbe.Attempt(at: now, laneId: laneId)
+        limitResetsAttempts = attempts
+        limitResets.saveAttempts(attempts)
+        let answer = await client.fetchLimitResets(using: credential)
+        let listing = LimitResetTriggers.listing(
+            from: answer, account: account, laneId: laneId, at: clock.now())
+        limitResetListings[account] = listing
+        for line in LimitResetTriggers.logLines(for: listing) { limitResetTriggers.log(line) }
+        switch LimitResetStatus.update(from: answer, account: account, at: listing.at) {
+        case .status(let status): recordLimitResets(status, account: account)
+        case .clear: recordLimitResets(nil, account: account)
+        case .keep: break
+        }
+    }
+
+    /// How soon the loop should look again for queued work: when the first
+    /// lane that could serve it frees, and no sooner than five seconds. Nil
+    /// with nothing queued, or no lane that could serve it.
+    private func limitResetWorkDue(now: Date) -> TimeInterval? {
+        let pending = Set(probeNowPending.keys).union(pollNowPending.keys)
+        guard !pending.isEmpty else { return nil }
+        let floor = configuration.scheduler.perTokenMinInterval
+        var soonest: Date?
+        for lane in lanes {
+            guard let account = lane.accountKey, pending.contains(account),
+                  lane.consecutiveFailures == 0, lane.consecutive403 == 0
+            else { continue }
+            let ready = scheduler.readyAt(lane.state, interval: floor, now: now)
+            if soonest.map({ ready < $0 }) ?? true { soonest = ready }
+        }
+        guard let soonest else { return nil }
+        return max(5, soonest.timeIntervalSince(now))
+    }
+    #endif
+
     /// What one pass of the loop did: polled a lane, or found none due yet.
     enum ScheduledPoll: Equatable {
         case polled(PollOutcome)
@@ -1190,6 +1467,9 @@ public actor OAuthPoller: TokenPoolTesting {
         loadPersistedMetaIfNeeded()
         ensureLanes()
         _ = ingestSwitcherCache()
+        #if DEBUG
+        await runLimitResetTriggers(now: clock.now())
+        #endif
         await probeLimitResetsIfDue(now: clock.now())
         return await scheduledPoll(activity: activity, now: clock.now())
     }

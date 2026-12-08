@@ -232,3 +232,69 @@ about limit resets is sent in telemetry.
 
 To look at all of it without waiting for either: `make render-live SCOPES=all
 PAGES=pace,paceResets,resetMarks` (`LiveRenderMode`).
+
+### Two one-shot triggers, in Debug builds only
+
+`LimitResetTriggers` is compiled only under `#if DEBUG`. `make install` builds
+Debug and a release builds Release, so a released Pacer has neither trigger and
+no code that can use a limit reset. Both are defaults keys in the app's own
+domain, removed as they are read:
+
+```sh
+# List one account's limit resets now (or every account's: all)
+defaults write com.ericandrechek.pacer oauth.limitResetsProbeNow -string <account id>
+# Use the grant that listing called <index>. This spends it and cannot be undone.
+defaults write com.ericandrechek.pacer oauth.limitResetsRedeem -string <account id>:<index>
+```
+
+`<account id>` is the four characters Pacer's log names an account by (the
+first or the last four of its id); a fragment that fits two accounts does
+nothing.
+
+**Probe now** reads the account through the probe path at its next free lane,
+whatever `oauth.limitResetsProbe` says, and logs the answer and each grant:
+
+```
+[LimitResets] probe now: account 1a2b → HTTP 200; eligible=true reason=none cooldown_until=none; grants=1
+[LimitResets] probe now: account 1a2b grant 0: type=weekly label="…" resets_left=1/1 ends_at=… usable_now=true paused=false gives_back_weekly=false
+```
+
+The account's own facts, in its owner's local log: never the token, the
+organization's id, an email or a grant's id. "Next free lane" and not "this
+instant" because a second request on a token inside its five-minute floor
+risks the half-hour throttle.
+
+**Redeem** sends the request Claude Code 2.1.337 sends when a reset is used:
+
+```
+POST https://api.anthropic.com/api/organizations/<organization id>/reset_rate_limits
+Authorization: Bearer <OAuth access token>
+anthropic-beta: oauth-2025-04-20
+Content-Type: application/json
+
+{"program":"cedar_ember","grant_id":"<the grant's id>","request_id":"<a random UUID>"}
+```
+
+and expects `{"result": "reset" | "already_used" | "not_limited" | "cooldown" |
+"ineligible" | "unavailable", "reason", "resets_left", "cleared",
+"weekly_resets_at"}`. Pacer sends it under its own User-Agent, as it does every
+request; if the server serves only the CLI, the answer says so. The guards, in
+the order they apply:
+
+1. The key is removed first, and read back as gone, before anything else.
+2. The account must have been listed by a probe-now in this launch, at most
+   five minutes ago, and that listing must show the grant `usable_now` with at
+   least one reset left, not paused, on an eligible account.
+3. The request goes through the token that listed the grant.
+4. One redemption per launch, for the whole process; the guard is taken
+   before the request leaves.
+5. Exactly one request. No outcome is retried: not a timeout, a 401 or a 5xx.
+
+Whatever comes back, the log has one line, and the account's usage is then
+polled and its limit resets read again, each at the next free lane:
+
+```
+[LimitResets] redeem: account 1a2b grant weekly → HTTP 200; keys [cleared, resets_left, result]; result=reset reason=none resets_left=0
+```
+
+A refusal by any guard is a line ending `; nothing sent`.
