@@ -169,15 +169,14 @@ struct FeedbackView: View {
     }
 
     private var attachmentCount: Int { files.count + (includeWindow ? 1 : 0) }
-    private var isEmpty: Bool { message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// The picked files alone; the window picture is measured at the send.
     private var filesFit: Bool { FeedbackSubmission.attachmentsFit(sizes: files.map(\.data.count)) }
-    private var emailIsValid: Bool {
-        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        return address.isEmpty || FeedbackSubmission.isEmail(address)
-    }
-    private var tooLong: Bool {
-        redaction.text.unicodeScalars.count > FeedbackSubmission.maxMessageCharacters
+    private var emailIsValid: Bool { FeedbackSubmission.emailIsBlankOrValid(email) }
+    private var tooLong: Bool { FeedbackSubmission.isTooLong(redaction.text) }
+    /// Send, ⌘Return and `send()` itself all ask this.
+    private var canSend: Bool {
+        FeedbackSubmission.canSend(message: message, redactedMessage: redaction.text, email: email,
+                                   attachmentSizes: files.map(\.data.count), isSending: phase == .sending)
     }
     private var isFailed: Bool {
         if case .failed = phase { return true }
@@ -437,7 +436,20 @@ struct FeedbackView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(isEmpty || tooLong || !filesFit || !emailIsValid || phase == .sending)
+                // ⌘Return sends too, as in Mail and Messages (#597). Return
+                // alone is a new line while the cursor is in the box, so the
+                // default action only answers from the email field. A view
+                // takes one `.keyboardShortcut`, so the second is a button of
+                // no size behind this one, inside the same `.disabled`: it is
+                // off exactly when Send is, and gone with it when capped.
+                .background {
+                    Button("Send") { send() }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+                .disabled(!canSend)
             }
         }
     }
@@ -529,7 +541,7 @@ struct FeedbackView: View {
     }
 
     private func send() {
-        guard !isEmpty, !tooLong, filesFit, emailIsValid, phase != .sending else { return }
+        guard canSend else { return }
         // Only the person's own app sends: never a render, a probe or a test.
         guard LaunchMode.isNormalLaunch else { phase = .failed(FeedbackCopy.failure(.failed(status: nil)) ?? ""); return }
         // On the main thread: it draws a window. Everything else goes off it.

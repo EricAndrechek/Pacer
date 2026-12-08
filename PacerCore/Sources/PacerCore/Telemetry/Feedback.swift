@@ -312,6 +312,30 @@ public struct FeedbackSubmission: Sendable, Equatable {
         return text.count <= 254 && text.range(of: shape, options: .regularExpression) != nil
     }
 
+    /// Over the endpoint's limit, counted as it counts: the Unicode scalars of
+    /// the message as it would go, credentials already out.
+    public static func isTooLong(_ redactedMessage: String) -> Bool {
+        redactedMessage.unicodeScalars.count > maxMessageCharacters
+    }
+
+    /// No address, or one in the endpoint's shape: a reply is optional.
+    public static func emailIsBlankOrValid(_ text: String) -> Bool {
+        let address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return address.isEmpty || isEmail(address)
+    }
+
+    /// Whether the window's form, as it stands, can be sent. The one condition
+    /// behind the Send button, ⌘Return (#597) and the send's own guard, so a
+    /// shortcut cannot send what the button would not.
+    public static func canSend(message: String, redactedMessage: String, email: String,
+                               attachmentSizes: [Int], isSending: Bool) -> Bool {
+        !isSending
+            && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isTooLong(redactedMessage)
+            && attachmentsFit(sizes: attachmentSizes)
+            && emailIsBlankOrValid(email)
+    }
+
     /// A file name the endpoint takes (`FILENAME`): no separators, controls
     /// (C0, DEL, C1), zero-width or bidi marks (which can make `exe.txt` read as
     /// `txt.exe`), at most 128 characters with the extension kept.
