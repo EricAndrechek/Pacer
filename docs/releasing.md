@@ -676,6 +676,9 @@ log and the installed bundle:
 on any Mac. The test app's timings come from `UpdateInstallScheduler.Tuning`,
 which only it sets.
 
+A manual run can also rehearse a key rotation with the same app
+(`-f scenarios=rotation`): [Rotating the EdDSA key](#rotating-the-eddsa-key).
+
 ### Pulling a bad release
 
 1. **Take its item out of the appcast**, so Sparkle stops offering it: delete
@@ -753,6 +756,173 @@ In order of how fast they act. None of them needs a new build.
 A delta can only reach Macs on the release it was made from, and a failed
 one falls back to the full DMG in every case but the one above. The full
 `<enclosure>` of each release is never touched by any of this.
+
+## Rotating the EdDSA key
+
+The key has never rotated. This section is what a rotation would meet,
+rehearsed with a real Sparkle 2.10.1 client and throwaway keys, and the
+procedure that follows from it. Nothing in it needs the release key.
+
+### What Sparkle accepts
+
+An installed app holds one public key (`SUPublicEDKey`, 32 bytes:
+`SUSignatures.m:149`, `SUHost.m:191`) and an `<enclosure>` carries one signature
+(`sparkle:edSignature`, 64 bytes: `SUSignatures.m:25`, read at
+`SUAppcastItem.m:635`). Neither has an "old or new" form, and with two
+`<enclosure>`s in one item only the first is read (`SUAppcast.m:120`,
+`bestNodeInNodes`). A rotation is possible because an app update has two
+proofs to offer and one is enough (`SUUpdateValidator.m:304-417`, "Either DSA
+must be valid, or Apple Code Signing must be valid"; this is the path for an
+archive that is not verified before extraction, and Pacer does not set
+`SUVerifyUpdateBeforeExtraction`):
+
+1. the archive's signature verifies with the key in the **installed** app
+   (`:338-341`), or
+2. the new app is validly code signed and satisfies the **installed** app's
+   designated requirement (`:343-346`, `SUCodeSigningVerifier.m:26-137`).
+
+One condition on (2): when (1) fails and the new app embeds a key, the
+archive's signature must verify with the key in the **new** app, or the update
+is refused whatever its code signature says (`:351-359`). When (1) passes, the
+key in the new app is not looked at.
+
+A delta has only (1). It is verified before it is unarchived, with the
+installed app's key, and code signing is no fallback for it
+(`AppInstaller.m:279-291`). A refused delta is not the end of the update:
+Sparkle downloads the full archive in the same cycle
+([What a client does when a delta goes wrong](#what-a-client-does-when-a-delta-goes-wrong)).
+
+Pacer's releases are signed by one Developer ID team, and a release's
+designated requirement names only that: Developer ID, the team, the bundle
+identifier. So (2) holds between them. Checked on the published 0.8.2, 0.9.2
+and 0.9.16 without launching anything, with the calls Sparkle makes
+(`SecCodeCopyDesignatedRequirement` on the old app,
+`SecStaticCodeCheckValidityWithErrors` on the new one with
+`kSecCSCheckAllArchitectures`): 0.9.16 satisfies the designated requirement
+of 0.8.2 and of 0.9.2. All three embed Sparkle 2.10.1.
+
+### The rehearsal
+
+`bin/update-e2e-rotation.sh` runs the update end-to-end test app
+([above](#testing-the-update-path-end-to-end)) through a rotation on a
+GitHub-hosted runner. Three keys are generated in the job: `a` (old), `b`
+(new), `c` (a stranger's). Build 1 is what every Mac has, build 2 the
+*rotation release* (it embeds `b`), build 3 the release after it. The test
+apps are signed two ways, because (2) depends on it:
+
+- **adhoc**, as the harness signs today: an ad hoc signature's designated
+  requirement is its own cdhash, so no build satisfies another's and (2) never
+  holds. EdDSA alone decides.
+- **matched**: ad hoc with an explicit designated requirement (the bundle
+  identifier), so every build satisfies every other's. It stands in for one
+  Developer ID team across releases. It proves Sparkle's branch, not the
+  team's certificate, which this workflow never has.
+
+| Client holds | Offered | Code signature | Result |
+| --- | --- | --- | --- |
+| `a` | rotation release (embeds `b`), signed `a` | no match | **installs**, then trusts `b` |
+| `b` (that client) | next release, signed `b` | no match | **installs** |
+| `a` (skipped the rotation release) | next release, signed `b` | no match | **refused**, on every attempt; never falls back to the rotation release in the same feed |
+| `a` (skipped) | next release, signed `b` | matches | **installs**, then trusts `b` |
+| `a` (skipped) | the same feed, the release signed `b` carrying `sparkle:minimumUpdateVersion` 2 | no match | **installs the rotation release, then the next**, nobody clicking |
+| `a`, then `b` | the first two rows with a delta for each step (signed like its archive) | no match | **installs both by delta** |
+| `a` (skipped) | next release and a delta 1 → 3, both signed `b` | no match | delta refused, full archive **refused** |
+| `a` (skipped) | the same | matches | delta refused, full archive **installs** |
+| `a` | a release that embeds `c`, signed `c` | no match | **refused** |
+| `a` | a release that embeds `b`, signed `c` | matches | **refused** |
+| `b` | a release signed with the old key `a` | matches | **refused** |
+| `b` | one item, two enclosures, signed `a` then `b` | no match | **refused** |
+| `b` | one item, two enclosures, signed `b` then `a` | no match | **installs** |
+
+Sparkle's words for the two refusals, from the client's log: "The update
+archive has a new (Ed)DSA key that doesn't match the previous one, and the app
+is signed with a new Code Signing identity that doesn't match code signing of
+the original app", and, where the signature fits neither the installed key nor
+the one in the update, "The update has a public (Ed)DSA key, but the public
+key shipped with the update doesn't match the signature". Pacer records both
+as `error_sparkle_4005` and counts `update.arm.download_failed`, and retries
+with its usual backoff; the archive is downloaded again each time.
+
+Run it by hand; pull requests do not:
+
+```sh
+gh workflow run update-e2e.yml -f scenarios=rotation   # or all: the update path too
+```
+
+`build` makes one build of the test app and every variant from it (a
+release's version and key are only Info.plist), and launches nothing. `run`
+refuses anywhere but a disposable Mac, as `bin/update-e2e.sh run` does.
+
+What it cannot show: a Developer ID identity. `matched` shows what Sparkle
+does when the designated requirement is satisfied, and the static check above
+shows that Pacer's releases satisfy each other's. The two together on one
+client would need two builds signed by the team on a disposable Mac. The
+archives are zips, not the DMG a release ships; both are unarchived before
+they are validated, by the same code (`SUPipedUnarchiver.m:71`,
+`SUDiskImageUnarchiver.m:36`: `mustValidateBeforeExtraction` is `NO`).
+
+### The procedure
+
+Old installs do not need a rotation release to get across: they are Developer
+ID signed by the same team as anything that follows, so a release signed only
+with the new key installs on them by (2). The rotation release is there so
+that nobody depends on (2) alone: a Mac that steps through it is carried by a
+signature its own key verifies.
+
+1. **The rotation release** (R). `project.yml`'s `SUPublicEDKey` becomes the
+   new public key; the release is **signed with the old key**, its deltas
+   too. Nothing else changes: a Mac on any earlier release verifies it with
+   the key it has, and comes out trusting the new one.
+2. **Every release after R** is signed with the new key, and its item carries
+   `<sparkle:minimumUpdateVersion>` with R's `CFBundleVersion`
+   (`SUAppcastDriver.m:481-485`, Sparkle 2.9.0 and later; 0.8.2 to 0.9.16 embed
+   2.10.1). R's item stays in the feed, as every item does. A Mac below R is
+   then offered R, installs it, and finds the newest at its catch-up check two
+   minutes after it relaunches (`UpdateRetryPolicy.catchUpDelay`). A Sparkle
+   older than 2.9.0 does not know the element, so such a Mac would take the
+   newest directly, by (2); no release older than 0.8.2 was looked at.
+3. **Deltas after R** come only from R and later. A delta from an earlier
+   build would have to be signed with the old key; signed with the new one it
+   is refused and costs that Mac a second download.
+   `bin/sparkle-deltas.sh` already leaves such a delta out: it checks each
+   delta's signature against the `SUPublicEDKey` in the app it is from. A
+   tag push tolerates that. A manual Release run is strict and fails on it
+   until the last five releases are all R or later, unless it runs with
+   `-f deltas=off` or the delta step learns to start at R.
+4. **Retire the old key** once R is published and verified. Nothing after R
+   is signed with it, and nothing can be: a Mac that has rotated refuses a
+   release that embeds the new key and is signed with the old one (the
+   table's `b` rows), so R cannot be replaced by a later release signed the
+   way R was. If R's item ever has to
+   come out of the feed, take `sparkle:minimumUpdateVersion` off the later
+   items in the same reviewed edit: with it left on, a Mac below R is offered
+   nothing; without it, that Mac takes the newest directly, by (2).
+
+Watch the update outcomes after the first release signed with the new key: a
+Mac that refuses it reports `error_sparkle_4005`.
+
+Not in place yet, and needed before step 2: `bin/appcast-add-item.py` has no
+option for `sparkle:minimumUpdateVersion` (its `--critical-below` is the
+model), and the release workflow does not pass one.
+
+What `bin/ship.sh verify` must check, which it does not today (it verifies
+every signature against the working tree's `SUPublicEDKey`, "the key has
+never rotated"):
+
+- **For R:** the DMG's signature verifies with the **previous release's**
+  `SUPublicEDKey` (`git show <previous tag>:project.yml`), not with R's own.
+  Today's check would fail a correct R, and pass an R signed with the new key
+  by mistake. The published app's `SUPublicEDKey` is the new key (read it from
+  the mounted DMG, as the `pacer` CLI check already mounts it). Each delta's
+  signature verifies with the old key. R's item carries no
+  `sparkle:minimumUpdateVersion`.
+- **After R:** the DMG's signature verifies with the new key, which is also
+  the key in the published app. Each delta verifies with the key embedded in
+  the release it is from, and none is from a build below R. The item carries
+  `sparkle:minimumUpdateVersion` = R's build, as does every item newer than
+  R. R's item is still in the site copy and the mirror, and its signature
+  still verifies with the old public key: it is what a Mac below R is
+  offered.
 
 ## One-time setup
 
@@ -954,11 +1124,12 @@ When it goes green, you're ready to tag.
 - **Macs on one version stuck failing to update after a release** — check
   Sentry/PostHog update outcomes for that version, then roll back that
   release's deltas ([Rolling back delta updates](#rolling-back-delta-updates)).
-- **`SUPublicEDKey` mismatch after rotating the keypair** — clients
-  installed against the old public key will refuse the new signature
-  and you'll have to publish a one-off "manual download" build to
-  shepherd them over. Don't rotate the EdDSA keys casually; treat
-  the private key the same way you'd treat a code-signing cert.
+- **`SUPublicEDKey` mismatch after rotating the keypair** — an installed
+  Pacer verifies an update with the key it has, or else by its code
+  signature, so a release signed with a new key still installs on a Pacer
+  signed by the same team. Rotate it on purpose, with a rotation release:
+  [Rotating the EdDSA key](#rotating-the-eddsa-key). Treat the private key
+  the same way you'd treat a code-signing cert.
 
 ## Release-cadence notes
 
