@@ -21,8 +21,8 @@ import PacerUI
 /// felt like one picker was controlling the other.
 struct HistoryView: View {
     @State private var modalRoot: PacerModalDestination?
-    /// Read here so a scope change re-runs the child initialisers — a
-    /// `@Query` predicate is captured once at init.
+    /// Read here so a scope change reaches the cards' read key and rebuilds
+    /// the cards that count with the scope they were built for.
     @State private var scope = UsageScope.shared
 
     @AppStorage("pacer.history.range", store: PacerSettings.store)
@@ -36,9 +36,9 @@ struct HistoryView: View {
     var body: some View {
         // Read in this body and captured below, not read inside
         // `PageScaffold`'s stored content closure. See `ProjectsView.body`
-        // (#140). The collections, their selection and the writes the scoped
-        // read follows are read by `HistoryCards` instead, so a save that
-        // touches the collections table re-runs only that child, not the page.
+        // (#140). The collections, their selection and the writes the reads
+        // follow are read by `HistoryCards` instead, so a write re-runs only
+        // that child, not the page.
         let range = self.range, scopeAccountId = scope.accountId
         PageScaffold(
             "History",
@@ -64,8 +64,21 @@ struct HistoryView: View {
 }
 
 /// The page's cards and the collection lens over them (#200). Split from
-/// `HistoryView` so the `@Query` on collections and the scoped read's state
-/// belong to the view that draws from them.
+/// `HistoryView` so the reads and their state belong to the view that draws
+/// from them.
+///
+/// **No `@Query`** (#577). Every card read the daily rollups through a pair
+/// of them, the heatmap its sessions through two more, three cards the
+/// scan-meta probe and this view the collections: SwiftData re-ran each on the
+/// main thread after every save of the store, with every display asleep too.
+/// Now three reads run off the main actor on gated signals, each keyed in
+/// this `body`:
+///
+/// - the account rollups for All (`HistoryReadKey`: scope, window, day,
+///   writes), one read for all four cards;
+/// - a collection's rows (`CollectionHistoryReadKey`), as before #577;
+/// - the collections the chips show (`CollectionsWriteSignal`, which every
+///   collection save bumps).
 private struct HistoryCards: View {
     let range: TimeRange
     let scopeAccountId: String?
@@ -74,8 +87,6 @@ private struct HistoryCards: View {
     /// The collection scope is the Projects tab's: one selection, so the two
     /// pages are always looking through the same lens. Read in `body`.
     @State private var page = ProjectsPageState.shared
-    @Query(sort: [SortDescriptor(\ProjectCollection.sortOrder, order: .reverse)])
-    private var collections: [ProjectCollection]
     @Environment(\.modelContext) private var modelContext
     @State private var collectionsSheet: ProjectsView.CollectionsSheetRequest?
     /// What the cards draw from: All, or the collection read that landed last.
@@ -85,6 +96,32 @@ private struct HistoryCards: View {
     @State private var shown: CollectionHistoryShown
     /// Which reads reach `shown`. Never read in `body`.
     @State private var reads = CollectionHistoryReads()
+    /// The collections, as the chips show them, newest first; nil until the
+    /// first read lands.
+    @State private var collections: [ProjectsReadData.CollectionSummary]?
+    /// Which collections read is shown. Never read in `body`.
+    @State private var collectionReads = DashboardReadLedger<UInt64>()
+    /// The account rollups the cards draw with All picked; nil until the first
+    /// read lands. Kept current while a collection is picked too, so going
+    /// back to All draws at once.
+    @State private var rollups: HistoryRollupData?
+    /// Which rollups read is shown. Never read in `body`.
+    @State private var rollupReads = DashboardReadLedger<HistoryReadKey>()
+    /// The keys of the reads in flight. The modifiers below are on a `Group`,
+    /// so each of its members runs their tasks (which keeps the reads going
+    /// while any card is on screen in the lazy stack); these make that one
+    /// read between them, not one each. Never read in `body`.
+    @State private var rollupInFlight: HistoryReadKey?
+    @State private var collectionsInFlight: UInt64?
+    /// The first frame's main-thread reads have run. `.onAppear` is on the
+    /// `Group`, so it runs again for every member that appears later (the
+    /// spinner after a failed read, a card scrolled back into the lazy stack):
+    /// without this, each found nothing shown and read on the main thread
+    /// again. Never read in `body`.
+    @State private var firstFrameRead = false
+
+    /// How long a failed rollups read waits before its one retry.
+    private static let rollupRetryDelay: Duration = .seconds(2)
 
     init(range: TimeRange, scopeAccountId: String?, openDay: @escaping (String) -> Void) {
         self.range = range
@@ -95,15 +132,11 @@ private struct HistoryCards: View {
         _shown = State(initialValue: .fresh(kept: CollectionHistoryKeptRead.last))
     }
 
-    /// What one scoped read has to cover: the longest window any card shows
-    /// (the monthly chart's 13 months, the heatmap's 52 weeks), or all time
-    /// when the range is. A range inside it needs no new read.
-    private static let windowDays = 400
-
+    /// What one read has to cover: the longest window any card shows (the
+    /// monthly chart's 13 months, the heatmap's 52 weeks), or all time when
+    /// the range is. A range inside it needs no new read.
     private static func windowSince(_ range: TimeRange) -> Date? {
-        guard let since = range.since else { return nil }
-        let floor = Calendar.current.date(byAdding: .day, value: -windowDays, to: PacerClock.now)
-        return floor.map { min($0, since) } ?? since
+        HistoryRead.windowSince(range.since, now: PacerClock.now)
     }
 
     /// Every input the scoped read is built from; any change re-runs it
@@ -111,7 +144,7 @@ private struct HistoryCards: View {
     /// re-attribution that wrote no samples (a merge) and an edit to the
     /// collections (their members and rules decide the projects). With All
     /// selected nothing is read, so the key is constant: the writes are not
-    /// even looked at, and a scan cycle does not re-run this body.
+    /// even looked at.
     private func makeLoadKey(_ view: CollectionHistoryData.Key) -> CollectionHistoryReadKey {
         guard !view.collectionId.isEmpty else { return CollectionHistoryReadKey(view: view) }
         let signal = SampleWriteSignal.shared
@@ -119,49 +152,97 @@ private struct HistoryCards: View {
             view: view,
             writes: signal.dashboardGeneration,
             attributions: signal.attributionDashboardGeneration,
-            collections: collections.map {
-                "\($0.id)|\($0.includePaths)|\($0.rules)|\($0.excludePaths)|\($0.childCollectionIDs)"
-            })
+            collections: CollectionsWriteSignal.shared.generation)
     }
 
     var body: some View {
-        // A collection deleted while selected falls back to All.
         let selected = page.collectionFilter
-        let filter = collections.contains { $0.id == selected } ? selected : ""
+        let collections = self.collections
+        // A collection deleted while selected falls back to All. Until the
+        // first collections read lands the selection is trusted: a page
+        // opening on a collection must not draw All's cards first.
+        let filter = collections.map { list in list.contains { $0.id == selected } ? selected : "" } ?? selected
         let windowSince = Self.windowSince(range)
         let scopeAccountId = self.scopeAccountId
         let view = CollectionHistoryData.Key(
             collectionId: filter, accountId: scopeAccountId, since: windowSince.map(TokenSample.formatDate))
         let loadKey = makeLoadKey(view)
+        // Read here, so a write, a scope or range change, midnight or a
+        // collection edit re-runs this body and the task keyed on it.
+        let rollupKey = HistoryReadKey(view: .init(account: scopeAccountId, since: view.since))
+        let collectionsKey = CollectionsWriteSignal.shared.generation
         // While a collection's read is in flight this is what was drawn before
         // it (All, or the previous collection): the cards stay, with the old
         // numbers, and take the new ones in place when the read lands. Only a
         // page that has drawn nothing yet has nothing to keep.
         let drawn = shown.drawn(selected: view)
         let data = drawn.collection
-        let chips: [PacerCollectionFilterBar.Chip] = collections.map {
+        // The account rollups reach the cards only while they draw All, so a
+        // rollups read landing under a collection redraws none of them.
+        let all = data == nil ? rollups : nil
+        let chips: [PacerCollectionFilterBar.Chip] = (collections ?? []).map {
             .init(id: $0.id, name: $0.name,
                   hue: pacerCollectionColor(seed: $0.colorSeed, hex: $0.colorHex), cost: nil)
         }
         let range = self.range
         let openDay = self.openDay
+        let waiting: Bool = {
+            if case .placeholder = drawn { return true }
+            if case .all = drawn { return all == nil }
+            return false
+        }()
         Group {
             PacerCollectionFilterBar(
                 chips: chips, selection: filter,
                 onSelect: { page.collectionFilter = $0 },
                 onNew: { collectionsSheet = .init(mode: .new) },
                 onManage: { collectionsSheet = .init(mode: .manage) })
-            if case .placeholder = drawn {
+            if waiting {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 // The same four cards for All and for every collection, so a
                 // switch hands them new rows rather than building new cards:
                 // none of them keys its identity on the collection.
-                LifetimeSummaryCard(range: range, collection: data)
-                HeatmapCard(scopeAccountId: scopeAccountId, collection: data) { openDay($0) }
-                MonthlyChartCard(scopeAccountId: scopeAccountId, collection: data)
-                TopDaysCard(range: range, collection: data) { openDay($0) }
+                LifetimeSummaryCard(range: range, collection: data, all: all)
+                HeatmapCard(collection: data, all: all) { openDay($0) }
+                MonthlyChartCard(collection: data, all: all)
+                TopDaysCard(range: range, collection: data, all: all) { openDay($0) }
             }
+        }
+        // The first frame draws the chips and All's cards, as the `@Query`s
+        // did: both read here once, on the main thread. Every later read is
+        // off it, in the tasks below, a failed one's retry included.
+        .onAppear {
+            guard !firstFrameRead else { return }
+            firstFrameRead = true
+            let container = modelContext.container
+            if collectionReads.shown == nil, let ticket = collectionReads.begin(collectionsKey),
+               let list = HistoryRead.collections(in: ModelContext(container)),
+               collectionReads.land(ticket, sameView: { _, _ in true }) {
+                self.collections = list
+            }
+            if rollupReads.shown == nil, let ticket = rollupReads.begin(rollupKey),
+               let read = rollupKey.loadNow(container), rollupReads.land(ticket) {
+                rollups = read
+            }
+        }
+        // A collection edit (`CollectionsWriteSignal`). A read that fails
+        // keeps the chips shown: it says nothing about the collections.
+        .task(id: collectionsKey) {
+            guard collectionsInFlight != collectionsKey,
+                  let ticket = collectionReads.begin(collectionsKey) else { return }
+            collectionsInFlight = collectionsKey
+            let read = await HistoryRead.collections(modelContext.container)
+            if collectionsInFlight == collectionsKey { collectionsInFlight = nil }
+            guard let list = read, collectionReads.land(ticket, sameView: { _, _ in true }) else { return }
+            if list != self.collections { self.collections = list }
+        }
+        // The account rollups: the scope, the window, the day and the gated
+        // write signal. A read is dropped only when a newer one landed or the
+        // scope or window moved on, never because a newer write arrived (a
+        // burst of scans faster than a read would otherwise hold the cards).
+        .task(id: rollupKey) {
+            await readRollups(rollupKey, container: modelContext.container)
         }
         .task(id: loadKey) {
             if let drawnNow = shown.recordingDrawn(loadKey.view) { shown = drawnNow }
@@ -200,6 +281,38 @@ private struct HistoryCards: View {
             }
         }
     }
+
+    /// One account rollups read for `key`, off the main thread.
+    ///
+    /// A failure keeps this view's rows, never another scope's under this
+    /// one's name (`DashboardReadLedger.failed`; cleared, the spinner shows),
+    /// and is tried once more after a pause: off the main thread like every
+    /// read after the first frame. The next key change reads again anyway.
+    private func readRollups(_ key: HistoryReadKey, container: ModelContainer, retry: Bool = false) async {
+        guard rollupInFlight != key, let ticket = rollupReads.begin(key) else { return }
+        rollupInFlight = key
+        let loaded = await key.load(container)
+        if rollupInFlight == key { rollupInFlight = nil }
+        guard let read = loaded else {
+            if rollupReads.failed(ticket) { rollups = nil }
+            if !retry { retryRollups(key, container: container) }
+            return
+        }
+        if rollupReads.land(ticket) { rollups = read }
+    }
+
+    /// The one retry of a failed rollups read. Not in the view's task: that
+    /// belongs to whichever member of the `Group` started the read, and a
+    /// failure that clears the rows takes the cards away, cancelling a pause
+    /// in their task.
+    private func retryRollups(_ key: HistoryReadKey, container: ModelContainer) {
+        Task {
+            try? await Task.sleep(for: Self.rollupRetryDelay)
+            // Only while this key is still the one asked for.
+            guard rollupReads.wanted == key else { return }
+            await readRollups(key, container: container, retry: true)
+        }
+    }
 }
 
 /// The last collection read History drew, kept for the process like the
@@ -232,17 +345,17 @@ enum CollectionHistoryReadHold {
 /// `HistoryView`'s single `@AppStorage` so changing it affects this
 /// card and `TopDaysCard` together.
 ///
-/// Card vs Content split is the `.id(range)` trick: the outer Card
-/// just owns the range parameter; the inner Content takes `range` as
-/// an init argument and scopes its @Query accordingly. `.id(range)`
-/// on the content forces SwiftData to re-create the @Query each time
-/// the range changes — which is the only way to push the range
-/// predicate into the fetch layer instead of filtering 700+ rows in
-/// memory on every scan tick.
+/// Card vs Content split: the inner Content takes the range and the scope
+/// as init arguments and counts the range's projects and sessions with them,
+/// so `.id` builds a new copy when either changes rather than leave one
+/// counting the old range or account. Its rows come from the page's one read
+/// (`HistoryReadKey`), sliced to the range here.
 private struct LifetimeSummaryCard: View {
     @State private var scope = UsageScope.shared
     let range: TimeRange
     let collection: CollectionHistoryData?
+    /// The account rollups, when the page draws All.
+    let all: HistoryRollupData?
 
     var body: some View {
         // The `.id()` value is prefixed per-card so it can't collide
@@ -256,7 +369,7 @@ private struct LifetimeSummaryCard: View {
         // fingerprint and serial triggers below), it does not build a new
         // card. Keyed on it, every switch tore the card down and drew a new
         // one, its counts back to "—" until they were read again.
-        LifetimeSummaryContent(range: range, scopeAccountId: scope.accountId, collection: collection)
+        LifetimeSummaryContent(range: range, scopeAccountId: scope.accountId, collection: collection, all: all)
             .id("lifetime-summary-\(range.rawValue)-\(scope.accountId ?? "all")")
     }
 }
@@ -271,15 +384,13 @@ private struct LifetimeSummaryContent: View {
     private let scopeAccountId: String?
     /// A collection's rows, when History is scoped to one (#200).
     private let collection: CollectionHistoryData?
+    /// The account rollups over the page's window, when it draws All: read
+    /// off the main actor on the gated write signal (`HistoryReadKey`, #577).
+    /// A new read is the counts' refresh trigger too, where the scan-meta
+    /// `@Query` was.
+    private let all: HistoryRollupData?
 
-    @Query private var globalAggregates: [DailyAggregate]
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
     @Environment(\.modelContext) private var modelContext
-    /// Fires once per scan cycle: the counts' refresh trigger. They are
-    /// fetched, not `@Query`-bound — see `ActivityCounts`.
-    @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
-    private var scanMeta: [ClaudeCodeMeta]
 
     /// Projects and sessions in the range, from the project-day and session
     /// rollups (`RangeActivityCounts`). A `@Query` over either table would
@@ -294,75 +405,38 @@ private struct LifetimeSummaryContent: View {
         var projectDays: Int?
     }
     @State private var counts = ActivityCounts()
-    /// One projects read at a time; a trigger during one asks for another
-    /// after it, rather than starting a second detached read beside it.
-    @State private var projectsLoading = false
-    @State private var projectsRerun = false
+    /// One counts read at a time; a trigger during one asks for another
+    /// after it, rather than starting a second detached read beside it. So
+    /// reads land in the order they were asked, and an older one never lands
+    /// over a newer one. Never read in `body`.
+    @State private var countsLoading = false
+    @State private var countsRerun = false
+    /// The next read counts the projects whatever the project-day count says
+    /// (a new copy of the card, a merge, back from a collection). Never read
+    /// in `body`.
+    @State private var projectsForced = false
     /// Whether `counts` was last filled from a collection's read. This card
     /// lives through a switch between All and a collection, and an All
     /// projects read started before the switch must not land over the
     /// collection's count. Never read in `body`.
     @State private var countsFromCollection = false
 
-    /// Every account, or one. Both queries are live, so switching is a
-    /// re-read rather than a recompute.
+    /// The range's rows: the collection's, or the account rollups'. Either
+    /// read covers the page's longest window, so this range is a slice.
     private var aggregates: [DailyRow] {
-        if let collection {
-            // The one read covers the longest window; this range is a slice.
-            guard let since else { return collection.rows }
-            let cutoff = TokenSample.formatDate(since)
-            return collection.rows.filter { $0.date >= cutoff }
-        }
-        return scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
+        guard let rows = collection?.rows ?? all?.rows else { return [] }
+        guard let since else { return rows }
+        let cutoff = TokenSample.formatDate(since)
+        return rows.filter { $0.date >= cutoff }
     }
 
-    init(range: TimeRange, scopeAccountId: String? = nil, collection: CollectionHistoryData? = nil) {
+    init(range: TimeRange, scopeAccountId: String? = nil, collection: CollectionHistoryData? = nil,
+         all: HistoryRollupData? = nil) {
         self.range = range
         self.since = range.since
         self.scopeAccountId = scopeAccountId
         self.collection = collection
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        let noDate = UsageScope.noDateSentinel
-        if collection != nil {
-            // Scoped to a collection, both account tables are unread: match
-            // nothing rather than keep them live on every save.
-            _globalAggregates = Query(
-                filter: #Predicate<DailyAggregate> { $0.date == noDate },
-                sort: \DailyAggregate.date, order: .reverse)
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> { $0.date == noDate },
-                sort: \AccountDailyAggregate.date, order: .reverse)
-        } else if let since = range.since {
-            let cutoffString = TokenSample.formatDate(since)
-            _globalAggregates = Query(
-                filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
-                sort: \DailyAggregate.date,
-                order: .reverse
-            )
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> {
-                    $0.date >= cutoffString && $0.accountId == acct
-                },
-                sort: \AccountDailyAggregate.date,
-                order: .reverse
-            )
-        } else {
-            // `.all` still needs every row — but we can't show
-            // "lifetime since YYYY-MM-DD" without it. Acceptable
-            // because (a) .all is opt-in, and (b) it's still cached
-            // behind a scan-meta tick so the walk runs once per cycle.
-            _globalAggregates = scopeAccountId == nil
-                ? Query(sort: \DailyAggregate.date, order: .reverse)
-                : Query(
-                    filter: #Predicate<DailyAggregate> { $0.date == noDate },
-                    sort: \DailyAggregate.date, order: .reverse)
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> { $0.accountId == acct },
-                sort: \AccountDailyAggregate.date, order: .reverse
-            )
-        }
+        self.all = all
     }
 
     /// What the card draws, derived from the range's rows (`refreshSummary`),
@@ -379,21 +453,25 @@ private struct LifetimeSummaryContent: View {
     @State private var cachedSummary: Summary?
 
     /// Changes whenever a row the summary is built from changes: a new day
-    /// or model (count), a new turn (tokens, cost), a re-price (cost). The
-    /// scope picks the table, and a scope or range change builds a new copy
-    /// of this view (the parent's `.id`); the page is rebuilt at midnight, so
-    /// "today" cannot move under it.
+    /// or model (count), a new turn (tokens, cost), a re-price (cost). A
+    /// scope or range change builds a new copy of this view (the parent's
+    /// `.id`), which draws the previous scope's rows until that scope's read
+    /// lands (`view`); the page is rebuilt at midnight, so "today" cannot move
+    /// under it.
     private struct RowsFingerprint: Equatable {
         var count = 0
         var tokens: Int64 = 0
         var cost = 0.0
         /// Which read of a collection this was built from.
         var serial: UUID?
+        /// Which scope and window the account rollups were read for.
+        var view: HistoryReadKey.View?
     }
 
     private var rowsFingerprint: RowsFingerprint {
         var f = RowsFingerprint()
         f.serial = collection?.serial
+        f.view = all?.view
         for row in aggregates {
             f.count += 1
             f.tokens += row.tokens.all
@@ -491,7 +569,9 @@ private struct LifetimeSummaryContent: View {
             refreshCounts(force: true)
         }
         .onChange(of: fingerprint) { _, _ in refreshSummary() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshCounts(force: false) }
+        // A new rollups read: a scan wrote turns (or the day moved), so the
+        // range's sessions and project-days may have too.
+        .onChange(of: all?.serial) { _, _ in refreshCounts(force: false) }
         .onChange(of: collection?.serial) { _, _ in refreshCounts(force: true) }
         // A merge can fold one project into another without changing how
         // many project-day rows there are, so it re-reads regardless.
@@ -505,6 +585,11 @@ private struct LifetimeSummaryContent: View {
     /// Sessions every time (one COUNT); projects when the range's
     /// project-day rows moved, or when `force`. A project new to the range
     /// always brings a project-day row with it.
+    ///
+    /// All's counts are read off the main thread (`loadCounts`), as every
+    /// History read after the first frame is (#577). The one exception is a
+    /// copy of the card with no sessions count yet: that COUNT runs here, so
+    /// the card does not open on "—" for it and shift when it lands.
     private func refreshCounts(force: Bool) {
         if let collection {
             // From the collection's own read: its sessions and the projects with
@@ -520,36 +605,56 @@ private struct LifetimeSummaryContent: View {
         // Back from a collection, its projects count stays on screen until All's
         // read lands (`force` is set on the switch), rather than "—".
         if countsFromCollection { countsFromCollection = false }
-        counts.sessions = RangeActivityCounts.sessions(
-            modelContext, since: since, accountId: scopeAccountId)
-        let days = RangeActivityCounts.projectDays(
-            modelContext, since: since, accountId: scopeAccountId)
-        guard force || days != counts.projectDays else { return }
-        counts.projectDays = days
-        loadProjects()
+        if counts.sessions == nil {
+            counts.sessions = RangeActivityCounts.sessions(
+                modelContext, since: since, accountId: scopeAccountId)
+        }
+        if force { projectsForced = true }
+        loadCounts()
     }
 
-    private func loadProjects() {
-        guard !projectsLoading else {
-            projectsRerun = true
+    /// What one off-main counts read found. `projects` is nil when the
+    /// project-day count had not moved, so the projects were not read.
+    private struct AllCounts: Sendable {
+        var sessions: Int
+        var projectDays: Int
+        var projects: Int?
+    }
+
+    private func loadCounts() {
+        guard !countsLoading else {
+            countsRerun = true
             return
         }
-        projectsLoading = true
+        countsLoading = true
         let container = modelContext.container
         let since = self.since, account = scopeAccountId
+        // Forced, no count matches, so the projects are read.
+        let shownDays: Int? = projectsForced ? nil : counts.projectDays
+        projectsForced = false
         Task {
-            // Its own context, off the main actor: reading a lifetime of
-            // project-day rows faults every one of them.
-            let projects = await RenderReadiness.task("history.projects", priority: .utility) {
-                RangeActivityCounts.projects(ModelContext(container), since: since, accountId: account)
+            // Its own context, off the main actor. The projects only when the
+            // range's project-day rows moved: reading a lifetime of them
+            // faults every one.
+            let read = await RenderReadiness.task("history.counts", priority: .utility) {
+                let context = ModelContext(container)
+                let sessions = RangeActivityCounts.sessions(context, since: since, accountId: account)
+                let days = RangeActivityCounts.projectDays(context, since: since, accountId: account)
+                let projects: Int? = days == shownDays
+                    ? nil : RangeActivityCounts.projects(context, since: since, accountId: account)
+                return AllCounts(sessions: sessions, projectDays: days, projects: projects)
             }.value
-            // An All count: a collection drawn since it began has its own.
-            if !countsFromCollection { counts.projects = projects }
-            projectsLoading = false
-            if projectsRerun {
-                projectsRerun = false
+            // All's counts: a collection drawn since it began has its own.
+            if !countsFromCollection {
+                counts.sessions = read.sessions
+                counts.projectDays = read.projectDays
+                if let projects = read.projects { counts.projects = projects }
+            }
+            countsLoading = false
+            if countsRerun {
+                countsRerun = false
                 // Going back to All asks again (`force`), so none is lost.
-                if !countsFromCollection { loadProjects() }
+                if !countsFromCollection { loadCounts() }
             }
         }
     }
@@ -558,48 +663,24 @@ private struct LifetimeSummaryContent: View {
 // MARK: - Monthly bar chart
 
 private struct MonthlyChartCard: View {
-    /// Scoped to the chart's 12-month display window — the unbounded
-    /// query was loading every DailyAggregate row (730+ on a 2-year DB)
-    /// just so `refreshMonthly()` could group, sort, and `.suffix(12)`.
-    /// 13 months of leeway covers any partial first month inside the
-    /// chart's leftmost bar.
-    @Query private var globalAggregates: [DailyAggregate]
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
-    @Query(ScanMetaFetchDescriptor.scanCompletedProbe)
-    private var scanMeta: [ClaudeCodeMeta]
     /// A collection's rows, when History is scoped to one (#200).
     private let collection: CollectionHistoryData?
+    /// The account rollups, when the page draws All: read off the main actor
+    /// on the gated write signal (`HistoryReadKey`, #577).
+    private let all: HistoryRollupData?
+    /// The chart's 12-month display window, with 13 months of leeway for any
+    /// partial first month inside its leftmost bar. Both reads cover it.
     private let cutoffString: String
 
     private var aggregates: [DailyRow] {
-        if let collection { return collection.rows.filter { $0.date >= cutoffString } }
-        return scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
+        (collection?.rows ?? all?.rows ?? []).filter { $0.date >= cutoffString }
     }
 
-    init(scopeAccountId: String? = nil, collection: CollectionHistoryData? = nil) {
+    init(collection: CollectionHistoryData? = nil, all: HistoryRollupData? = nil) {
         self.collection = collection
-        let cutoffString = TokenSample.formatDate(
+        self.all = all
+        self.cutoffString = TokenSample.formatDate(
             Calendar.current.date(byAdding: .month, value: -13, to: Date()) ?? .distantPast
-        )
-        self.cutoffString = cutoffString
-        // Scoped to a collection the account tables are unread: no date sorts
-        // after this, so the cutoff selects nothing.
-        let queryCutoff = collection == nil ? cutoffString : "9999-12-31"
-        _globalAggregates = Query(
-            filter: #Predicate<DailyAggregate> { $0.date >= queryCutoff },
-            sort: \DailyAggregate.date,
-            order: .reverse
-        )
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _scopedAggregates = Query(
-            filter: #Predicate<AccountDailyAggregate> {
-                $0.date >= queryCutoff && $0.accountId == acct
-            },
-            sort: \AccountDailyAggregate.date,
-            order: .reverse
         )
     }
 
@@ -610,8 +691,8 @@ private struct MonthlyChartCard: View {
 
     private var monthly: [PacerChartBucket] { cachedMonthly }
 
-    /// Roll the days up into months, once per scan tick or scope switch
-    /// rather than on every body render.
+    /// Roll the days up into months, once per read (a write, a scope switch,
+    /// a collection) rather than on every body render.
     private func refreshMonthly() {
         var builder = PacerChartBucketBuilder()
         for row in aggregates {
@@ -648,13 +729,10 @@ private struct MonthlyChartCard: View {
             }
         }
         .onAppear { refreshMonthly() }
-        .onChange(of: scanMeta.first?.value) { _, _ in refreshMonthly() }
-        // The scope is a refresh trigger like any other. Without it the cache
-        // holds the previous account's numbers until the *next scan cycle*
-        // happens to fire — which on an idle machine is seven to ten seconds,
-        // and looks exactly like a very slow render rather than a stale one.
-        .onChange(of: scope.accountId) { _, _ in refreshMonthly() }
-        // A collection's read lands after the card is built, with no scan tick.
+        // Every input arrives as a read: a write, a scope switch or midnight
+        // is a new rollups read (`HistoryReadKey`), a collection's lands after
+        // the card is built. Each carries a serial of its own.
+        .onChange(of: all?.serial) { _, _ in refreshMonthly() }
         .onChange(of: collection?.serial) { _, _ in refreshMonthly() }
     }
 }
@@ -670,6 +748,8 @@ private struct TopDaysCard: View {
     @State private var scope = UsageScope.shared
     let range: TimeRange
     let collection: CollectionHistoryData?
+    /// The account rollups, when the page draws All.
+    let all: HistoryRollupData?
     let onDayTap: (String) -> Void
 
     @AppStorage("pacer.history.topDaysSort", store: PacerSettings.store)
@@ -688,8 +768,8 @@ private struct TopDaysCard: View {
         // collection is not in it.
         TopDaysContent(
             range: range,
-            scopeAccountId: scope.accountId,
             collection: collection,
+            all: all,
             sort: sort,
             descending: descending,
             onDayTap: onDayTap,
@@ -710,28 +790,23 @@ private struct TopDaysContent: View {
     let onSort: (PacerUsageSort) -> Void
     /// A collection's rows, when History is scoped to one (#200).
     private let collection: CollectionHistoryData?
+    /// The account rollups, when the page draws All: read off the main actor
+    /// on the gated write signal (`HistoryReadKey`, #577).
+    private let all: HistoryRollupData?
     private let sinceKey: String?
 
-    @Query private var globalAggregates: [DailyAggregate]
-    @Query private var scopedAggregates: [AccountDailyAggregate]
-    @State private var scope = UsageScope.shared
-
-    /// Every account, or one. Both queries are live, so switching is a
-    /// re-read rather than a recompute.
+    /// The range's rows: the collection's, or the account rollups'. Either
+    /// read covers the page's longest window, so this range is a slice.
     private var aggregates: [DailyRow] {
-        if let collection {
-            guard let sinceKey else { return collection.rows }
-            return collection.rows.filter { $0.date >= sinceKey }
-        }
-        return scope.isAll
-            ? globalAggregates.map(\.dailyRow)
-            : scopedAggregates.map(\.dailyRow)
+        guard let rows = collection?.rows ?? all?.rows else { return [] }
+        guard let sinceKey else { return rows }
+        return rows.filter { $0.date >= sinceKey }
     }
 
     init(
         range: TimeRange,
-        scopeAccountId: String? = nil,
         collection: CollectionHistoryData? = nil,
+        all: HistoryRollupData? = nil,
         sort: TopDaysSort,
         descending: Bool,
         onDayTap: @escaping (String) -> Void,
@@ -743,43 +818,8 @@ private struct TopDaysContent: View {
         self.onDayTap = onDayTap
         self.onSort = onSort
         self.collection = collection
+        self.all = all
         self.sinceKey = range.since.map(TokenSample.formatDate)
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        let noDate = UsageScope.noDateSentinel
-        if collection != nil {
-            // Scoped to a collection, both account tables are unread.
-            _globalAggregates = Query(
-                filter: #Predicate<DailyAggregate> { $0.date == noDate },
-                sort: \DailyAggregate.date, order: .reverse)
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> { $0.date == noDate },
-                sort: \AccountDailyAggregate.date, order: .reverse)
-        } else if let since = range.since {
-            let cutoffString = TokenSample.formatDate(since)
-            _globalAggregates = Query(
-                filter: #Predicate<DailyAggregate> { $0.date >= cutoffString },
-                sort: \DailyAggregate.date,
-                order: .reverse
-            )
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> {
-                    $0.date >= cutoffString && $0.accountId == acct
-                },
-                sort: \AccountDailyAggregate.date,
-                order: .reverse
-            )
-        } else {
-            // Scoped to one account, the global table is unread: match nothing.
-            _globalAggregates = scopeAccountId == nil
-                ? Query(sort: \DailyAggregate.date, order: .reverse)
-                : Query(
-                    filter: #Predicate<DailyAggregate> { $0.date == noDate },
-                    sort: \DailyAggregate.date, order: .reverse)
-            _scopedAggregates = Query(
-                filter: #Predicate<AccountDailyAggregate> { $0.accountId == acct },
-                sort: \AccountDailyAggregate.date, order: .reverse
-            )
-        }
     }
 
     /// Toggle to reveal the next 90 (showing top 100). The user flagged
@@ -790,7 +830,7 @@ private struct TopDaysContent: View {
     private typealias DayRow = DayTotal
 
     /// Days inside the active range, sorted by the user's chosen
-    /// field. Computed per body fire from the range-scoped `@Query` —
+    /// field. Computed per body fire from the range's rows —
     /// the previous `@State`-cached design populated on `.onAppear`,
     /// which fires AFTER first body and made every `.id(range)` re-init
     /// flash an empty list. The walk is O(aggregates) over a scoped

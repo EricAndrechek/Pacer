@@ -13,6 +13,37 @@ struct WindowPlacementFitTests {
 
     private var allScreens: [CGRect] { [builtIn, portrait, ultrawide] }
 
+    // MARK: - Restoring
+
+    /// A display change, the menu's Open Pacer or the hold would otherwise
+    /// set the remembered frame on a full-screen dashboard (#587 review).
+    @Test("a window in full screen is never moved to its remembered frame")
+    func fullScreenIsLeftAlone() {
+        let parked = CGRect(x: 2500, y: 551, width: 1080, height: 947)
+        let fullScreen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let inFullScreen = WindowPlacementFit.restore(
+            current: fullScreen, remembered: parked, isFullScreen: true, onAnyOf: allScreens)
+        #expect(inFullScreen == .fullScreen)
+        let windowed = WindowPlacementFit.restore(
+            current: fullScreen, remembered: parked, isFullScreen: false, onAnyOf: allScreens)
+        #expect(windowed == .move(parked))
+    }
+
+    @Test("restoring: nothing remembered, already there, home on no display")
+    func restoreOutcomes() {
+        let parked = CGRect(x: 2500, y: 551, width: 1080, height: 947)
+        let elsewhere = CGRect(x: 100, y: 0, width: 1080, height: 900)
+        let none = WindowPlacementFit.restore(
+            current: elsewhere, remembered: nil, isFullScreen: false, onAnyOf: allScreens)
+        #expect(none == .nothingRemembered)
+        let there = WindowPlacementFit.restore(
+            current: parked, remembered: parked, isFullScreen: false, onAnyOf: allScreens)
+        #expect(there == .alreadyThere)
+        let gone = WindowPlacementFit.restore(
+            current: elsewhere, remembered: parked, isFullScreen: false, onAnyOf: [builtIn])
+        #expect(gone == .homeGone(parked))
+    }
+
     @Test("a frame sitting squarely on a screen is restorable")
     func squarelyOnScreen() {
         let parked = CGRect(x: 2500, y: 551, width: 1080, height: 947)

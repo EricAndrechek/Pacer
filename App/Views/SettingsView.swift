@@ -268,8 +268,10 @@ struct MenuBarCard: View {
     @State private var scopedSamples: [ScopedWindowRow] = []
     @Environment(\.modelContext) private var modelContext
 
-    /// The live window set the picker chooses from (ordered like the dashboard).
-    @Query private var menuBarAccounts: [Account]
+    /// Every account, for the account-pinned chips: read off the main actor
+    /// on `AccountList.dashboardGeneration` (`SettingsReadKey`, #577), not
+    /// through a `@Query` that re-ran this card on every save of the store.
+    @State private var menuBarAccounts: [SettingsAccount] = []
 
     private var windows: [MenuBarWindowItem] {
         MenuBarWindowSource.items(
@@ -424,6 +426,8 @@ struct MenuBarCard: View {
     }
 
     var body: some View {
+        // Read here, so an account write re-runs this body and its read.
+        let accountsKey = SettingsReadKey(parts: .accounts)
         PacerCard("Menu bar", content: {
             VStack(alignment: .leading, spacing: 14) {
                 enabledList
@@ -481,6 +485,9 @@ struct MenuBarCard: View {
             }
         })
         .onAppear { reload(); loadWindows() }
+        .settingsRead(accountsKey) { read in
+            if read.accounts != menuBarAccounts { menuBarAccounts = read.accounts }
+        }
         .onReceive(ViewRefreshGate.shared.scanCycles) { _ in
             loadWindows()
         }
@@ -924,61 +931,92 @@ struct RateLimitAlertsCard: View {
     @AppStorage(PacerSettings.Key.alertSource, store: PacerSettings.store)
     private var alertSource: String = RateLimitAlertSource.readings.rawValue
 
+    @Environment(\.modelContext) private var context
+
+    /// The accounts, the alert rules and the active login's latest scoped
+    /// windows, read off the main actor on gated signals (`SettingsReadKey`,
+    /// #577). These were three `@Query`s, the heaviest the login's last 200
+    /// `UsageLimitSample` rows, re-run on the main thread after every save of
+    /// the store, asleep or not. Read in `body`. A rule the user adds, moves
+    /// or removes is applied here as it is saved (`AlertRuleWrites`), so the
+    /// control shows it at once; the read that follows lands behind it.
+    @State private var read = SettingsReadData.empty
+
     /// Two rows on a switcher machine — cheap, and it decides whether the
     /// per-account note below is worth saying at all.
-    @Query private var alertAccounts: [Account]
+    private var alertAccounts: [SettingsAccount] { read.accounts }
     private var accountCount: Int { alertAccounts.count }
     private var allAccountsLackFiveHour: Bool {
         !alertAccounts.isEmpty && alertAccounts.allSatisfy(\.hasNoFiveHourWindow)
     }
 
-    /// Latest-poll scoped `limits[]` rows (active account) so the card can
-    /// auto-list every per-model window alongside the fixed 5h/7d ones. Bounded
-    /// so the query never scans the full append-only history.
-    @Query private var scopedSamples: [UsageLimitSample]
     /// All alert rules — filtered to this card's `rateLimitPct` scoped rules,
     /// which back the per-window threshold lists and let a window that's gone
     /// missing surface as dormant (rules kept, not deleted).
-    @Query private var alertRules: [AlertRule]
+    private var alertRules: [AlertRuleValue] { read.rules }
 
     /// The **active** login's scoped windows. Alerts evaluate against the
     /// active account and never against the window's scope — an alarm a
     /// display filter could silence is a footgun — so the card that configures
     /// them lists the same account's windows the evaluator will see.
     ///
-    /// The account is an input rather than read from defaults here: `init`
-    /// builds the query once, and a card that read it for itself kept the
-    /// previous login's windows after a switch (the new login's could not be
-    /// configured, and live rules showed as paused) until Settings was left
-    /// and reopened. `SettingsView` keys the card on it.
+    /// The account is an input rather than read from defaults here: a card
+    /// that read it for itself kept the previous login's windows after a
+    /// switch (the new login's could not be configured, and live rules showed
+    /// as paused) until Settings was left and reopened. `SettingsView` keys
+    /// the card on it, so a switch builds a new card that reads the new
+    /// login's windows for its first frame.
+    private let activeAccountId: String?
+
     init(activeAccountId: String?) {
-        _scopedSamples = Query(
-            LimitScope.usageLimits(account: activeAccountId, limit: 200))
+        self.activeAccountId = activeAccountId
     }
 
     /// The per-model windows present in the latest poll, active-first then
     /// hottest (the dashboard's `latestBatch` order), excluding the account-wide
-    /// rows the fixed 5h/7d subsections already own.
-    private var presentScoped: [UsageLimitSample] {
-        scopedSamples.latestBatch().filter { ScopedRateLimitAlerts.isModelOrSurfaceScoped($0) }
-    }
+    /// rows the fixed 5h/7d subsections already own (`SettingsRead.scopedWindows`).
+    private var presentScoped: [ScopedWindowRow] { read.scopedWindows }
 
     /// Configured scoped windows that aren't in the current poll — their rules
     /// are dormant (kept). Listed after the live windows, marked inactive.
     private var dormantIdentities: [String] {
-        ScopedRateLimitAlerts
-            .dormantIdentities(in: alertRules, present: Set(presentScoped.map(\.identity)))
-            .sorted()
+        alertRules.dormantScopedIdentities(present: Set(presentScoped.map(\.identity))).sorted()
     }
 
     /// Best display name for a dormant identity — the name stored on its rule
     /// (set to the window label when it was live), falling back to the identity.
     private func dormantTitle(_ identity: String) -> String {
-        alertRules.first { $0.metric == AlertRuleMetric.rateLimitPct && $0.scopedWindow == identity }?
-            .name ?? identity
+        alertRules.first { $0.isScopedThreshold(for: identity) }?.name ?? identity
+    }
+
+    /// The scoped thresholds' writes, each shown at once (`AlertRuleWrites`).
+    private var edits: ScopedThresholdEdits {
+        ScopedThresholdEdits(
+            add: { rule in
+                let saved = AlertRuleWrites.insert(rule, in: context)
+                read.rules.append(saved)
+            },
+            set: { id, value in
+                // The slider calls this on every drag event, and most land on
+                // the whole percent already shown: nothing to write. Each write
+                // saves, signals and starts both alert cards' reads again.
+                guard let index = read.rules.firstIndex(where: { $0.id == id }),
+                      read.rules[index].thresholdValue != value,
+                      let saved = AlertRuleWrites.update(id, in: context, { $0.thresholdValue = value })
+                else { return }
+                read.rules[index] = saved
+            },
+            remove: { id in
+                AlertRuleWrites.delete(id, in: context)
+                read.rules.removeAll { $0.id == id }
+            })
     }
 
     var body: some View {
+        // Read here: an account write, a poll's rate-limit rows or a rule
+        // save re-runs this body and its read.
+        let key = SettingsReadKey(parts: [.accounts, .rules, .scopedWindows], account: activeAccountId)
+        let edits = self.edits
         PacerCard("Rate-limit alerts", content: {
             VStack(alignment: .leading, spacing: 14) {
                 Toggle("Enable rate-limit notifications", isOn: $enabled)
@@ -1014,7 +1052,8 @@ struct RateLimitAlertsCard: View {
                         isActive: row.isActive,
                         isPresent: true,
                         enabled: enabled,
-                        rules: alertRules
+                        rules: alertRules,
+                        edits: edits
                     )
                 }
                 // Dormant windows: configured but absent from the current poll.
@@ -1026,7 +1065,8 @@ struct RateLimitAlertsCard: View {
                         isActive: false,
                         isPresent: false,
                         enabled: enabled,
-                        rules: alertRules
+                        rules: alertRules,
+                        edits: edits
                     )
                 }
             }
@@ -1057,6 +1097,9 @@ struct RateLimitAlertsCard: View {
                 Text("Pacer's banner style is set there — choose **Banners** or **Alerts** rather than **None**.")
             }
         })
+        .settingsRead(key) { fresh in
+            if fresh != read { read = fresh }
+        }
     }
 
     private func openNotificationsSettings() {
@@ -1206,7 +1249,6 @@ private struct ThresholdRow: View {
 /// `scopedWindow == identity`) so the rows persist ("kept, not deleted") and a
 /// window that disappears from the poll simply shows as dormant.
 private struct ScopedThresholdSubsection: View {
-    @Environment(\.modelContext) private var context
     let identity: String
     let title: String
     /// The window currently in effect for the account (server's binding limit).
@@ -1216,11 +1258,13 @@ private struct ScopedThresholdSubsection: View {
     /// Master `notificationsEnabled` — greys the controls when off.
     let enabled: Bool
     /// All alert rules; filtered to this identity's rate-limit rows below.
-    let rules: [AlertRule]
+    let rules: [AlertRuleValue]
+    /// The card's writes, which it shows as they are saved.
+    let edits: ScopedThresholdEdits
 
-    private var myRules: [AlertRule] {
+    private var myRules: [AlertRuleValue] {
         rules
-            .filter { $0.metric == AlertRuleMetric.rateLimitPct && $0.scopedWindow == identity }
+            .filter { $0.isScopedThreshold(for: identity) }
             .sorted { $0.thresholdValue < $1.thresholdValue }
     }
 
@@ -1259,7 +1303,8 @@ private struct ScopedThresholdSubsection: View {
                     ScopedThresholdRow(
                         rule: rule,
                         enabled: enabled && isPresent,
-                        onRemove: { remove(rule) }
+                        onSet: { edits.set(rule.id, $0) },
+                        onRemove: { edits.remove(rule.id) }
                     )
                 }
             }
@@ -1269,28 +1314,34 @@ private struct ScopedThresholdSubsection: View {
     private func addThreshold() {
         let highest = myRules.map { SafeInt.value($0.thresholdValue, rounding: .toNearestOrAwayFromZero) }.max()
         let defaultValue = highest.map { min(99, ($0 + 99) / 2) } ?? 75
-        context.insert(AlertRule(
+        edits.add(AlertRule(
             name: title,
             metric: AlertRuleMetric.rateLimitPct,
             thresholdValue: Double(defaultValue),
             scopedWindow: identity
         ))
-        try? context.save()
-    }
-
-    private func remove(_ rule: AlertRule) {
-        context.delete(rule)
-        try? context.save()
     }
 }
 
-/// One scoped-window threshold row — a slider bound straight through to the
-/// backing `AlertRule`, with the value and a delete button trailing. Mirrors
-/// `ThresholdRow` but persists via SwiftData rather than the CSV store.
+/// The Rate-limit alerts card's writes of its scoped thresholds: each saves
+/// on the main context (`AlertRuleWrites`) and puts what it saved on screen at
+/// once, ahead of the read the save sets off.
+private struct ScopedThresholdEdits {
+    let add: (AlertRule) -> Void
+    /// The rule's id and its new threshold.
+    let set: (String, Double) -> Void
+    let remove: (String) -> Void
+}
+
+/// One scoped-window threshold row — a slider that saves the backing
+/// `AlertRule` as it moves, with the value and a delete button trailing.
+/// Mirrors `ThresholdRow` but persists via SwiftData rather than the CSV
+/// store.
 private struct ScopedThresholdRow: View {
-    @Environment(\.modelContext) private var context
-    @Bindable var rule: AlertRule
+    let rule: AlertRuleValue
     let enabled: Bool
+    /// Saves the new threshold and shows it (`ScopedThresholdEdits.set`).
+    let onSet: (Double) -> Void
     let onRemove: () -> Void
 
     var body: some View {
@@ -1298,10 +1349,7 @@ private struct ScopedThresholdRow: View {
             Slider(
                 value: Binding(
                     get: { rule.thresholdValue },
-                    set: {
-                        rule.thresholdValue = max(1, min(99, $0.rounded()))
-                        try? context.save()
-                    }
+                    set: { onSet(max(1, min(99, $0.rounded()))) }
                 ),
                 in: 1...99
             )
@@ -1365,7 +1413,13 @@ private struct DailyCostAlertCard: View {
 
 private struct CustomRulesCard: View {
     @Environment(\.modelContext) private var context
-    @Query(sort: \AlertRule.createdAt) private var rules: [AlertRule]
+    /// The alert rules, oldest first, and the accounts, read off the main
+    /// actor on gated signals (`SettingsReadKey`, #577), not through two
+    /// `@Query`s re-run on the main thread after every save of the store.
+    /// Read in `body`. A rule added, toggled or removed here is applied as it
+    /// is saved (`AlertRuleWrites`), so the control shows it at once.
+    @State private var read = SettingsReadData.empty
+    private var rules: [AlertRuleValue] { read.rules }
     @State private var draftMetric: String = AlertRuleMetric.weeklyCost
     @State private var draftName: String = ""
     @State private var draftThreshold: Double = 100
@@ -1375,7 +1429,7 @@ private struct CustomRulesCard: View {
     @State private var draftAccount: String?
     /// Shown only when there is more than one — a picker with a single option
     /// is a question with one answer.
-    @Query private var accounts: [Account]
+    private var accounts: [SettingsAccount] { read.accounts }
 
     private var isMultiAccount: Bool { accounts.count > 1 }
 
@@ -1385,15 +1439,19 @@ private struct CustomRulesCard: View {
     }
 
     var body: some View {
+        // Read here: an account write or a rule save re-runs this body and its
+        // read.
+        let key = SettingsReadKey(parts: [.accounts, .rules])
         PacerCard("Custom alerts", content: {
             VStack(alignment: .leading, spacing: 12) {
                 // Scoped rate-limit rules (metric == rateLimitPct) are owned by
                 // the auto-listed Rate-limit alerts card above — exclude them
                 // here so they don't read as broken custom rules.
                 ForEach(rules.filter { $0.metric != AlertRuleMetric.rateLimitPct }, id: \.id) { rule in
-                    RuleRow(rule: rule, accountName: accountName(rule.accountId)) {
-                        context.delete(rule)
-                        try? context.save()
+                    RuleRow(rule: rule, accountName: accountName(rule.accountId),
+                            onToggle: { setEnabled(rule.id, $0) }) {
+                        AlertRuleWrites.delete(rule.id, in: context)
+                        read.rules.removeAll { $0.id == rule.id }
                     }
                     Divider().opacity(0.3)
                 }
@@ -1402,6 +1460,18 @@ private struct CustomRulesCard: View {
         }, footer: {
             Text("Add rules for metrics not covered by the built-in toggles — weekly cost, daily tokens, etc. Each fires at most once per day per rule.")
         })
+        .settingsRead(key) { fresh in
+            if fresh != read { read = fresh }
+        }
+    }
+
+    /// Saves the rule's switch and shows it at once. The switch wrote the
+    /// model object it was bound to and left the save to the context's
+    /// autosave; it saves now, so the read that follows sees it.
+    private func setEnabled(_ id: String, _ enabled: Bool) {
+        guard let saved = AlertRuleWrites.update(id, in: context, { $0.enabled = enabled }),
+              let index = read.rules.firstIndex(where: { $0.id == id }) else { return }
+        read.rules[index] = saved
     }
 
     @ViewBuilder
@@ -1432,13 +1502,13 @@ private struct CustomRulesCard: View {
             Button("Add") {
                 let trimmed = draftName.trimmingCharacters(in: .whitespaces)
                 guard !trimmed.isEmpty, draftThreshold > 0 else { return }
-                context.insert(AlertRule(
+                let saved = AlertRuleWrites.insert(AlertRule(
                     name: trimmed,
                     metric: draftMetric,
                     thresholdValue: draftThreshold,
                     accountId: draftAccount
-                ))
-                try? context.save()
+                ), in: context)
+                read.rules.append(saved)
                 draftName = ""
                 draftThreshold = 100
             }
@@ -1466,15 +1536,17 @@ private struct CustomRulesCard: View {
     }
 
     private struct RuleRow: View {
-        @Bindable var rule: AlertRule
+        let rule: AlertRuleValue
         /// Nil on a single-account machine, or for a rule that watches every
         /// account — in both cases there is nothing worth saying.
         let accountName: String?
+        /// Saves the switch and shows it (`CustomRulesCard.setEnabled`).
+        let onToggle: (Bool) -> Void
         let onRemove: () -> Void
 
         var body: some View {
             HStack(spacing: 12) {
-                Toggle("", isOn: $rule.enabled)
+                Toggle("", isOn: Binding(get: { rule.enabled }, set: { onToggle($0) }))
                     .labelsHidden()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rule.name)
@@ -3553,6 +3625,44 @@ private extension View {
         apply: @escaping @MainActor (Value) -> Void
     ) -> some View {
         modifier(AppGroupDefaultsChange(read: read, apply: apply))
+    }
+}
+
+private extension View {
+    /// A Settings card's read of the store (#577): the first frame on the main
+    /// thread, as the `@Query`s it replaces did, and every later one off it
+    /// whenever `key` moves. `apply` gets each read still wanted
+    /// (`SettingsReadKey.sameView`); a read that fails keeps what the card
+    /// shows, which is always its own view's.
+    ///
+    /// The card builds `key` in its own `body` and keeps what `apply` hands it
+    /// in its own `@State`, read in that `body`: this modifier holds only
+    /// which read is shown, which nothing draws.
+    func settingsRead(_ key: SettingsReadKey,
+                      apply: @escaping @MainActor (SettingsReadData) -> Void) -> some View {
+        modifier(SettingsReadModifier(key: key, apply: apply))
+    }
+}
+
+private struct SettingsReadModifier: ViewModifier {
+    let key: SettingsReadKey
+    let apply: @MainActor (SettingsReadData) -> Void
+    @Environment(\.modelContext) private var modelContext
+    /// Which read is on screen (`DashboardReadLedger`). Never read in `body`.
+    @State private var reads = DashboardReadLedger<SettingsReadKey>()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard reads.shown == nil, let ticket = reads.begin(key),
+                      let read = key.loadNow(modelContext.container), reads.land(ticket) else { return }
+                apply(read)
+            }
+            .task(id: key) {
+                guard let ticket = reads.begin(key) else { return }
+                guard let read = await key.load(modelContext.container), reads.land(ticket) else { return }
+                apply(read)
+            }
     }
 }
 

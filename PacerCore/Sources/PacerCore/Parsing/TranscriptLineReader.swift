@@ -31,6 +31,10 @@ enum TranscriptLineReader {
         /// Only the lines that can hold a billable turn (`TurnLineFilter`).
         /// The others are never looked at byte by byte, let alone decoded.
         case turnCandidates
+        /// Those, and the user records (`"type":"user"`), whose metadata the
+        /// raw archive keeps (#275). Each line says whether it is a turn
+        /// candidate: exactly the lines `turnCandidates` hands over are.
+        case turnAndUserCandidates
     }
 
     /// Read `url` from `offset` to its end, calling `line` with each complete
@@ -41,6 +45,16 @@ enum TranscriptLineReader {
         _ url: URL, from offset: Int64, lines: Lines = .all,
         chunkBytes: Int = TranscriptLineReader.chunkBytes,
         line: (UnsafeRawBufferPointer) -> Void
+    ) throws -> Int64 {
+        try read(url, from: offset, lines: lines, chunkBytes: chunkBytes) { buffer, _ in line(buffer) }
+    }
+
+    /// `read`, telling each line handed over whether it is a turn candidate:
+    /// always, but for `turnAndUserCandidates`' user records.
+    static func read(
+        _ url: URL, from offset: Int64, lines: Lines = .all,
+        chunkBytes: Int = TranscriptLineReader.chunkBytes,
+        candidate line: (UnsafeRawBufferPointer, Bool) -> Void
     ) throws -> Int64 {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -86,8 +100,9 @@ enum TranscriptLineReader {
             autoreleasepool {
                 let region = UnsafeRawBufferPointer(start: buffer, count: complete)
                 switch lines {
-                case .all: forEachLine(in: region, line)
-                case .turnCandidates: forEachTurnCandidate(in: region, line)
+                case .all: forEachLine(in: region) { line($0, true) }
+                case .turnCandidates: forEachTurnCandidate(in: region) { line($0, true) }
+                case .turnAndUserCandidates: forEachTurnOrUserCandidate(in: region, line)
                 }
             }
             consumed += Int64(complete)
@@ -135,6 +150,31 @@ enum TranscriptLineReader {
             guard let newline = memchr(base + hit, 0x0A, region.count - hit) else { return }
             let end = base.distance(to: UnsafeRawPointer(newline))
             line(UnsafeRawBufferPointer(start: base + start, count: end - start))
+            from = end + 1
+        }
+    }
+
+    /// Each line of `region` (which ends with a newline) that holds one of
+    /// `TurnLineFilter`'s patterns or `"type":"user"`, with whether it holds
+    /// one of the former. One filter pass finds the first of either; a line
+    /// whose first is the user pattern is searched on for a turn pattern, so
+    /// a line is a turn candidate here exactly when `forEachTurnCandidate`
+    /// would hand it over.
+    static func forEachTurnOrUserCandidate(
+        in region: UnsafeRawBufferPointer, _ line: (UnsafeRawBufferPointer, Bool) -> Void
+    ) {
+        guard let base = region.baseAddress else { return }
+        var from = 0  // always the start of a line
+        while let hit = TurnLineFilter.firstCandidate(in: region, from: from) {
+            let start = endOfLastLine(in: base, from: from, to: hit.offset) ?? from
+            guard let newline = memchr(base + hit.offset, 0x0A, region.count - hit.offset) else { return }
+            let end = base.distance(to: UnsafeRawPointer(newline))
+            var isTurn = !hit.isUser
+            if hit.isUser {
+                let rest = UnsafeRawBufferPointer(start: base + hit.offset + 1, count: end - hit.offset - 1)
+                isTurn = TurnLineFilter.firstMatch(in: rest, from: 0) != nil
+            }
+            line(UnsafeRawBufferPointer(start: base + start, count: end - start), isTurn)
             from = end + 1
         }
     }

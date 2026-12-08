@@ -201,7 +201,7 @@ final class AppBackgroundService {
                 // Injected rather than imported by PacerCore so the widget
                 // extension never links the engine. Incremental cycles are
                 // untouched. See `BulkTranscriptImporter`.
-                bulkImporter: ArchiveImporter(),
+                bulkImporter: ArchiveImporter(metadataStaging: Self.archiveStagingURL()),
                 // Any turn the raw archive holds and the store lacks comes
                 // back on launch (#526): read-only, and only for days the
                 // check finds short. See `ArchiveRestore`.
@@ -209,7 +209,11 @@ final class AppBackgroundService {
                 onFirstCycleEnded: { gate.mark(.firstScan) },
                 // What each stored turn's line said that the store doesn't
                 // keep, handed to `ArchiveSync` for the raw archive (#543).
-                observationLedger: .shared),
+                observationLedger: .shared,
+                // And what the transcripts say about how sessions ran: turn
+                // starts, tool calls, subagents (#275). Local only. Read only
+                // when there is an archive to take it.
+                metadataQueue: Self.archiveStagingURL() == nil ? nil : .shared),
             oauthClient: oauthClient,
             oauthPoolStore: KeychainTokenPoolStore()
         )
@@ -649,10 +653,18 @@ final class AppBackgroundService {
     /// `ArchiveSync`.
     /// One definition of where the archive lives, so a diagnostic can't end up
     /// pointed at a different file than the writer uses.
-    static func archiveURL() -> URL {
+    nonisolated static func archiveURL() -> URL {
         (try? PacerStore.sharedContainerURL())?
             .appendingPathComponent("raw-archive.duckdb")
             ?? URL(fileURLWithPath: "/dev/null")
+    }
+
+    /// Where a full scan stages the transcript metadata for the archive
+    /// (#275), beside it; nil with no container.
+    nonisolated static func archiveStagingURL() -> URL? {
+        let archive = archiveURL()
+        guard archive.path != "/dev/null" else { return nil }
+        return archive.deletingLastPathComponent().appendingPathComponent("raw-archive-staging", isDirectory: true)
     }
 
     private func installArchiveObserver() {
@@ -690,7 +702,9 @@ final class AppBackgroundService {
                 requestDuplicateRepair: { [weak self] in
                     Task { @MainActor [weak self] in await self?.coordinator?.requestDuplicateRepair() }
                 },
-                observationLedger: .shared)
+                observationLedger: .shared,
+                metadataQueue: .shared,
+                metadataStaging: Self.archiveStagingURL())
         }
         archiveSync?.syncNewTurns()
     }

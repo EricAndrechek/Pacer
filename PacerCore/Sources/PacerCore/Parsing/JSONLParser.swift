@@ -333,31 +333,60 @@ public enum JSONLLineParser {
     /// (`02-30`, a leap second) is never decided here: it goes to the
     /// formatter, whatever it makes of it.
     static func claudeCodeTimestamp(_ string: String) -> Date? {
+        claudeCodeMilliseconds(string).map { Date(timeIntervalSince1970: Double($0) / 1000) }
+    }
+
+    /// `claudeCodeTimestamp` as whole milliseconds since 1970, exact.
+    static func claudeCodeMilliseconds(_ string: String) -> Int64? {
         var string = string
-        return string.withUTF8 { b -> Date? in
-            guard b.count == 24, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-"),
-                  b[10] == UInt8(ascii: "T"), b[13] == UInt8(ascii: ":"), b[16] == UInt8(ascii: ":"),
-                  b[19] == UInt8(ascii: "."), b[23] == UInt8(ascii: "Z")
-            else { return nil }
-            func number(_ from: Int, _ count: Int) -> Int? {
-                var value = 0
-                for i in from..<(from + count) {
-                    let digit = Int(b[i]) &- 48
-                    guard (0...9).contains(digit) else { return nil }
-                    value = value * 10 + digit
-                }
-                return value
+        return string.withUTF8(claudeCodeMilliseconds(utf8:))
+    }
+
+    /// The parse itself, a named function rather than the `withUTF8`
+    /// closure's body: Xcode 16 type-checks a multi-statement closure together
+    /// with the expression around it, and this one timed out (#580).
+    private static func claudeCodeMilliseconds(utf8 b: UnsafeBufferPointer<UInt8>) -> Int64? {
+        // Typed constants and small guards: one guard of eight
+        // `UInt8(ascii:)` comparisons timed out Xcode 16's type checker.
+        let dash: UInt8 = 0x2D, colon: UInt8 = 0x3A, tee: UInt8 = 0x54, dot: UInt8 = 0x2E, zed: UInt8 = 0x5A
+        guard b.count == 24 else { return nil }
+        guard b[4] == dash, b[7] == dash, b[10] == tee else { return nil }
+        guard b[13] == colon, b[16] == colon else { return nil }
+        guard b[19] == dot, b[23] == zed else { return nil }
+        func number(_ from: Int, _ count: Int) -> Int? {
+            var value = 0
+            for i in from..<(from + count) {
+                let digit = Int(b[i]) &- 48
+                guard (0...9).contains(digit) else { return nil }
+                value = value * 10 + digit
             }
-            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2),
-                  let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2),
-                  let millisecond = number(20, 3),
-                  (1970...2199).contains(year), (1...12).contains(month), day >= 1,
-                  day <= daysIn(month: month, year: year), hour < 24, minute < 60, second < 60
-            else { return nil }
-            let days = daysSince1970(year: year, month: month, day: day)
-            let milliseconds = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millisecond
-            return Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+            return value
         }
+        guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2) else { return nil }
+        guard let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2) else { return nil }
+        guard let millisecond = number(20, 3) else { return nil }
+        guard year >= 1970, year <= 2199, month >= 1, month <= 12 else { return nil }
+        let monthDays: Int = daysIn(month: month, year: year)
+        guard day >= 1, day <= monthDays else { return nil }
+        guard hour < 24, minute < 60, second < 60 else { return nil }
+        let days = daysSince1970(year: year, month: month, day: day)
+        let totalSeconds: Int = ((days * 24 + hour) * 60 + minute) * 60 + second
+        let totalMilliseconds: Int = totalSeconds * 1000 + millisecond
+        return Int64(totalMilliseconds)
+    }
+
+    /// A timestamp as whole microseconds since 1970, for the transcript
+    /// metadata (#275), which the archive stores in microseconds: exact for
+    /// the shape Claude Code writes, and the formatter's instant, rounded to
+    /// the microsecond, for any other. Going through a `Date` would not be
+    /// exact: `Double(ms) / 1000 * 1_000_000` truncates to one microsecond
+    /// short for a good share of instants. DuckDB's
+    /// `epoch_us(CAST(… AS TIMESTAMPTZ))` reads the same strings to the same
+    /// values (`ArchiveImporter.metadataSQL`).
+    public static func timestampMicros(_ string: String) -> Int64? {
+        if let ms = claudeCodeMilliseconds(string) { return ms * 1000 }
+        guard let date = parseTimestampWithFormatter(string) else { return nil }
+        return Int64((date.timeIntervalSince1970 * 1_000_000).rounded())
     }
 
     private static func daysIn(month: Int, year: Int) -> Int {

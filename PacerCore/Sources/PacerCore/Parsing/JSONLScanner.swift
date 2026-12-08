@@ -47,6 +47,10 @@ public actor JSONLScanner {
         /// scan. Files that were fast-skipped are NOT in this dict —
         /// their existing cursor is still authoritative.
         public let updatedCursors: [String: CursorState]
+        /// The transcript metadata the scan read (#275), one row per identity
+        /// (`TranscriptMetadataSelection`); empty unless it was asked to
+        /// collect it.
+        public var metadata = TranscriptMetadata()
     }
 
     private struct Candidate {
@@ -65,6 +69,16 @@ public actor JSONLScanner {
         /// The root itself, for the file's kind (#222), worked out only when
         /// the file is opened.
         let root: ClaudePathResolver.ResolvedRoot?
+    }
+
+    /// Each subagent meta file read, by path, as it was when read: read
+    /// again only once it changes (#275).
+    private var agentMetaSeen: [String: FileStamp] = [:]
+
+    private struct FileStamp: Equatable {
+        let size: Int64
+        let seconds: Int
+        let nanoseconds: Int
     }
 
     public init() {}
@@ -100,6 +114,7 @@ public actor JSONLScanner {
         cursors: [String: CursorState] = [:],
         aliases: [String: String] = [:],
         hintedPaths: Set<String>? = nil,
+        collectMetadata: Bool = false,
         emit: @Sendable (ParsedUsageEntry) async -> Void
     ) async throws -> ScanResult {
         // Buffer entries synchronously into a Sendable box, then
@@ -118,6 +133,7 @@ public actor JSONLScanner {
             cursors: cursors,
             aliases: aliases,
             hintedPaths: hintedPaths,
+            collectMetadata: collectMetadata,
             emit: { entry in box.entries.append(entry) }
         )
         for entry in box.entries { await emit(entry) }
@@ -129,6 +145,7 @@ public actor JSONLScanner {
         cursors: [String: CursorState] = [:],
         aliases: [String: String] = [:],
         hintedPaths: Set<String>? = nil,
+        collectMetadata: Bool = false,
         emit: @Sendable (ParsedUsageEntry) -> Void
     ) async throws -> ScanResult {
         let candidates: [Candidate]
@@ -155,6 +172,12 @@ public actor JSONLScanner {
         // Copies split across scans still reach the persister as an upgrade;
         // that is the persister's job.
         var kept = CopySelection()
+        // The transcript metadata (#275), when asked for: user records and
+        // tool calls, one row per identity by the bulk importer's rule.
+        var metadata = TranscriptMetadataSelection()
+        // Only the turn candidates are read unless it is: the user records
+        // are a sixth of a real tree's bytes, mostly tool results.
+        let lines: TranscriptLineReader.Lines = collectMetadata ? .turnAndUserCandidates : .turnCandidates
         var filesScanned = 0
         var filesSkipped = 0
         var entriesParsed = 0
@@ -191,8 +214,13 @@ public actor JSONLScanner {
                 // 85% of a real tree's bytes are request logs, tool results and
                 // attachments, which the decoder parsed in full to throw away.
                 let bytesConsumed = try TranscriptLineReader.read(
-                    c.url, from: startOffset, lines: .turnCandidates
-                ) { line in
+                    c.url, from: startOffset, lines: lines
+                ) { line, isTurn in
+                    if collectMetadata {
+                        let rows = TranscriptMetadataExtractor.rows(in: line, fileKind: fileKind)
+                        if !rows.isEmpty { metadata.offer(rows, from: c.path) }
+                    }
+                    guard isTurn else { return }
                     let lineData = Data(bytes: line.baseAddress!, count: line.count)
                     // Usually one entry; one per model call when the response
                     // fell back to another model (#218).
@@ -207,6 +235,10 @@ public actor JSONLScanner {
                             FormatDrift.noteUsageFields(inLine: lineData)
                         }
                     }
+                }
+
+                if collectMetadata, let agent = agentMeta(forTranscript: c.path, fileKind: fileKind) {
+                    metadata.offer(agent)
                 }
 
                 // Cursor advances only by complete lines we consumed.
@@ -235,8 +267,29 @@ public actor JSONLScanner {
                 entriesAccepted: kept.entries.count,
                 duplicatesDropped: kept.repeats
             ),
-            updatedCursors: updatedCursors
+            updatedCursors: updatedCursors,
+            metadata: metadata.metadata
         )
+    }
+
+    /// The agent row in the meta file beside a subagent or workflow
+    /// transcript this scan opened, when the file is new to this scanner or
+    /// has changed since it was read: one `stat` per opened transcript, a
+    /// read only when it moved. The archive keeps one row per distinct
+    /// content, so a meta read again after a relaunch adds nothing.
+    private func agentMeta(forTranscript path: String, fileKind: String?) -> AgentRow? {
+        guard fileKind == "subagent" || fileKind == "workflow",
+              let meta = AgentMetaReader.metaPath(forTranscript: path)
+        else { return nil }
+        var info = stat()
+        guard stat(meta, &info) == 0 else { return nil }
+        let stamp = FileStamp(size: Int64(info.st_size), seconds: info.st_mtimespec.tv_sec,
+                              nanoseconds: info.st_mtimespec.tv_nsec)
+        guard agentMetaSeen[meta] != stamp,
+              let row = AgentMetaReader.row(forTranscript: path, fileKind: fileKind)
+        else { return nil }
+        agentMetaSeen[meta] = stamp
+        return row
     }
 
     // MARK: - Internal

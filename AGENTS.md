@@ -854,6 +854,18 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   both off; `PACER_BUILD_QOS=background` brings back `-b`. CI (`CI` set) and
   `make install` are unaffected. A bare `swift build`/`swift test` is not
   wrapped: use `make test FILTER=…`, or prefix it with `taskpolicy -c utility`.
+- **A slot lock for heavy steps** (#532). Utility QoS did not stop two agents'
+  fresh-worktree builds and a DuckDB ingest of a 2.7 GB copy from starving his
+  running Pacer for 245 s, so `test`, `verify`, `test-ingest-parity`,
+  `ingest-harness` and `upgrade-matrix` also take one of `PACER_HEAVY_SLOTS`
+  slots (default 2) across every worktree (`bin/heavy-slot.py`, lock files in
+  `~/Library/Caches/Pacer-dev-builds/slots`). A step that finds them taken says
+  who holds them and waits (on the terminal, `/dev/tty`, so a grep or log redirect
+  in the recipe cannot hide it; stderr when there is none); the lock is held by
+  the wrapper, not inherited by the step, so a leftover background child cannot
+  keep a slot, and the kernel frees it when the wrapper dies.
+  `PACER_HEAVY_SLOTS=0`, `PACER_FOREGROUND=1` and CI skip it; `make install`
+  never uses it. `make test-heavy-slots` is its self-test.
 - **No index store** in `make verify`: a CLI build only writes it (about a
   tenth of the compile time, and hundreds of megabytes of small files).
 - **A compilation cache for worktrees built once.** `PACER_BUILD_CACHE=1 make
@@ -1354,8 +1366,15 @@ card on that tab does the same. Projects (#573) reads that way too, in one
 read keyed on `ProjectsReadKey` (scope, range, day, writes, merges and
 `CollectionsWriteSignal`, which every collection save bumps), keeping its rows
 up while a new scope's or range's read is in flight; Models keys on
-`DashboardRollupKey`. History and Settings still hold `@Query`s and cost only
-while their tab is open.
+`DashboardRollupKey`. History (#577) reads the account rollups for all four
+cards once, on `HistoryReadKey` (scope, window, day, writes), its chips on
+`CollectionsWriteSignal` and a collection's rows on `CollectionHistoryReadKey`.
+Settings' cards read on `SettingsReadKey`, which reads only the signals of the
+parts a card draws (`AccountList.dashboardGeneration`,
+`RateLimitWriteSignal.dashboardGeneration`, `AlertRulesWriteSignal`); a card
+that writes a rule shows what `AlertRuleWrites` saved at once, and a read that
+began before that save never lands over it. No tab holds a `@Query` now; the
+detail sheets and the managers they open still do, and cost only while open.
 
 ### Long-lived hosts key on every input their `init` captures
 
@@ -1485,8 +1504,9 @@ of your own the same way.
   Content takes `range` as an init argument and configures the @Query
   predicate accordingly. `.id(range)` on the Content forces re-init
   when the user picks a new window — the only way to bind a runtime
-  value into a property-initialized @Query. See
-  `HistoryView.LifetimeSummaryCard` / `TopDaysCard` and `ModelsView`.
+  value into a property-initialized @Query. The tabs no longer hold one
+  (they read off the main actor, keyed on the range: `ProjectsReadKey`,
+  `HistoryReadKey`); the pattern is for a sheet that still does.
 - **Probe queries get `fetchLimit = 1`.** "Is the table empty?" /
   "what's the latest sample?" checks must cap the fetch. Without it,
   every SwiftData save materializes the whole table just to answer the

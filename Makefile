@@ -37,12 +37,18 @@ LEGACY_STORE   := $(HOME)/Library/Group Containers/group.com.ericandrechek.pacer
 # half the cores (#532). PACER_FOREGROUND=1 opts out; CI is untouched; install
 # is the owner's own build and never uses these. See bin/build-env.sh.
 BG := $(shell bin/build-env.sh prefix)
+# A machine-wide cap on how many heavy steps run at once (PACER_HEAVY_SLOTS,
+# default 2): test, verify, test-ingest-parity, ingest-harness, upgrade-matrix.
+# Empty under CI, PACER_FOREGROUND=1, PACER_HEAVY_SLOTS=0, or inside a step that
+# already holds a slot. See bin/heavy-slot.py.
+HEAVY := $(shell bin/build-env.sh slot)
+SLOT = $(if $(HEAVY),$(HEAVY) -l "$(notdir $(CURDIR)) $@" --)
 
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
-.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed app install uninstall reinstall \
+.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed test-heavy-slots app install uninstall reinstall \
         logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
-        verify-archive test-ingest-parity ingest-harness upgrade-matrix lint-hangs \
+        verify-archive test-ingest-parity ingest-harness archive-metadata-gate upgrade-matrix lint-hangs \
         assign-accounts reassign-account \
         pricing-snapshot
 
@@ -78,7 +84,7 @@ verify: vendor  ## Verification build of every target (no signing, no install). 
 	@bin/dev-generate.sh
 	@# pipefail: the grep below always succeeds, so without it a failed build
 	@# exited 0 and `make verify` passed code that does not compile.
-	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+	@set -o pipefail; $(SLOT) $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
 		-derivedDataPath "$(REPO_ROOT)/Build" \
@@ -139,7 +145,7 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 	@mkdir -p PacerCore/.build; log="$(CURDIR)/PacerCore/.build/make-test.log"; snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; \
 		filter='$(value FILTER)'; filter="$${filter:-$${PACER_TEST_FILTER:-}}"; \
 		bin/test-leak-guard.sh before "$$snap"; \
-		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
+		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(SLOT) $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
 			$${filter:+--filter "$$filter"} >"$$log" 2>&1; \
 		status=$$?; tail -3 "$$log"; \
 		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
@@ -158,26 +164,32 @@ test-changed:  ## Run only the PacerCore suites the change since origin/main (BA
 test-dev-changed:  ## Self-test of bin/dev-changed.py (what `make test-changed` selects): new, untracked, renamed suites in a linked worktree. Seconds, no build.
 	@python3 -I bin/dev-changed-test.py
 
+test-heavy-slots:  ## Self-test of the heavy-step slot lock (bin/heavy-slot.py): cap, killed holder, nesting, bypass, waiting line, signals. Seconds, no build.
+	@python3 -I bin/heavy-slot-test.py
+
 lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main). A grep; seconds. See bin/lint-hang-patterns.sh.
 	@bin/lint-hang-patterns.sh --self-test
 	@bin/lint-hang-patterns.sh
 
 test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
 	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
-		$(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
+		$(SLOT) $(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
 		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
 		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
+
+archive-metadata-gate:  ## #275's differential gate: an independent Python pass over CLAUDE=<frozen claude dir> against ARCHIVE=<archive copy>'s metadata tables, per day (turn starts by origin, tool calls and result sizes by tool), within 0.5%. Needs the duckdb CLI. See bin/dev-archive-metadata-gate.py.
+	@python3 -I bin/dev-archive-metadata-gate.py "$(CLAUDE)" "$(ARCHIVE)"
 
 ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
 	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \
 		PACER_INGEST_RESTORE="$(RESTORE)" \
 		PACER_INGEST_CONFIG="$(or $(CONFIG),release)" \
-		$(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
+		$(SLOT) $(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
 
 upgrade-matrix: vendor  ## Skipped releases: open each of the last LAST=5 releases' stores (or TAGS="v0.8.0 …") with this tree in one step; rows, totals, verify-data, archive and a quiet second launch must hold. CLAUDE=<frozen claude dir> required; STORE=<a real store copy> optional; stores cached in CACHE= (outside the repo). No app launch. See bin/upgrade-matrix.sh.
 	@PACER_MATRIX_CLAUDE_DIR="$(CLAUDE)" PACER_MATRIX_TAGS="$(TAGS)" PACER_MATRIX_LAST="$(LAST)" \
 		PACER_MATRIX_CACHE="$(CACHE)" PACER_MATRIX_OUT="$(OUT)" PACER_MATRIX_STORE="$(STORE)" \
-		$(BG) bin/upgrade-matrix.sh
+		$(SLOT) $(BG) bin/upgrade-matrix.sh
 
 verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — only run it with the machine owner's explicit go-ahead, for that run. See AGENTS.md "Never take over the machine".
 	@bin/verify-menubar-tooltip.sh

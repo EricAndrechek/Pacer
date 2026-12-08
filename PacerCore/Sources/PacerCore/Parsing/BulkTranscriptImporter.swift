@@ -45,11 +45,18 @@ public struct BulkImportResult: Sendable {
     /// exercise saves nothing.
     public var fileMarks: [String: FileMark]
     public var seconds: Double
+    /// Transcript metadata the importer read, for the raw archive (#275).
+    /// `ArchiveImporter` reads none during the scan: it asks `ArchiveSync`
+    /// for a bulk metadata pass after the cycle instead, so a first launch
+    /// doesn't wait on it. Empty by default.
+    public var metadata: TranscriptMetadata
 
-    public init(entries: [ParsedUsageEntry], fileMarks: [String: FileMark], seconds: Double) {
+    public init(entries: [ParsedUsageEntry], fileMarks: [String: FileMark], seconds: Double,
+                metadata: TranscriptMetadata = TranscriptMetadata()) {
         self.entries = entries
         self.fileMarks = fileMarks
         self.seconds = seconds
+        self.metadata = metadata
     }
 
     public struct FileMark: Sendable {

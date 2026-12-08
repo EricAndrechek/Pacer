@@ -5,7 +5,8 @@
 #
 #   bin/dev-ingest-parity.sh --fixtures
 #       `IngestParityTests` over its synthetic transcript tree: both paths,
-#       compared row by row. Also `RawArchiveMigrationTests`, the archive's
+#       compared row by row; `ArchiveMetadataTests`, the transcript metadata
+#       tables (#275) both paths fill. Also `RawArchiveMigrationTests`, the archive's
 #       own schema upgrade, `RawArchiveReconcileTests`, the archive kept
 #       equal to the store (#433), and `ArchiveRestoreReaderTests`, the
 #       archive read back into a store (#526). CI's app job runs this.
@@ -57,7 +58,9 @@ make_package() {
      "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveMigrationTests.swift" \
      "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveReconcileTests.swift" \
      "$REPO/PacerCore/Tests/PacerCoreTests/ArchiveRestoreReaderTests.swift" \
-     "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveObservationTests.swift" "$pkg/Tests/IngestParity/"
+     "$REPO/PacerCore/Tests/PacerCoreTests/RawArchiveObservationTests.swift" \
+     "$REPO/PacerCore/Tests/PacerCoreTests/ArchiveMetadataTests.swift" \
+     "$REPO/PacerCore/Tests/PacerCoreTests/TranscriptMetadataFixtures.swift" "$pkg/Tests/IngestParity/"
   cat > "$pkg/Package.swift" <<EOF
 // swift-tools-version: 6.0
 import PackageDescription
@@ -86,7 +89,7 @@ if [ "${1:-}" = "--fixtures" ]; then
   # pipefail (set above): a failing test fails this script, whatever the
   # filter shows.
   PACER_ISOLATED_DEFAULTS=1 swift test --package-path "$PKG" \
-    --filter 'IngestParityTests|RawArchiveMigrationTests|RawArchiveReconcileTests|ArchiveRestoreReaderTests|RawArchiveObservationTests' 2>&1 \
+    --filter 'IngestParityTests|RawArchiveMigrationTests|RawArchiveReconcileTests|ArchiveRestoreReaderTests|RawArchiveObservationTests|ArchiveMetadataTests' 2>&1 \
     | grep -E "error:|✘|􀢄|Expectation failed|recorded an issue|passed after|failed after|Test run"
   exit 0
 fi

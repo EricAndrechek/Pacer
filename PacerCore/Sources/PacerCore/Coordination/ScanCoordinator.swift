@@ -318,6 +318,13 @@ public final class ScanCoordinator {
         /// `ArchiveObservationLedger.shared`, which `ArchiveSync` reads; nil
         /// (tests, the widget, diagnostic runs) records nothing.
         public var observationLedger: ArchiveObservationLedger?
+        /// Where the transcript metadata each cycle reads goes, for the raw
+        /// archive's writer to pick up (#275): what started each turn, each
+        /// tool call and its result's size, each subagent's spawn settings.
+        /// The app passes `ArchiveMetadataQueue.shared`, which `ArchiveSync`
+        /// drains; nil (tests, the widget, diagnostic runs) reads no user
+        /// record at all, so the scan costs what it did before.
+        public var metadataQueue: ArchiveMetadataQueue?
 
         public init(
             costMode: CostMode = .auto,
@@ -331,9 +338,11 @@ public final class ScanCoordinator {
             loginMarker: DefaultLoginMarkerPublisher = DefaultLoginMarkerPublisher(),
             onFirstCycleEnded: (@Sendable () -> Void)? = nil,
             onUnpricedModels: @escaping @Sendable (UnpricedModels.State) -> Void = { UnpricedModels.publish($0) },
-            observationLedger: ArchiveObservationLedger? = nil
+            observationLedger: ArchiveObservationLedger? = nil,
+            metadataQueue: ArchiveMetadataQueue? = nil
         ) {
             self.observationLedger = observationLedger
+            self.metadataQueue = metadataQueue
             self.costMode = costMode
             self.watcherMode = watcherMode
             self.probeStatsCache = probeStatsCache
@@ -2491,9 +2500,13 @@ public final class ScanCoordinator {
                 cursors: cursors,
                 aliases: aliases,
                 hintedPaths: hintedPaths,
+                collectMetadata: configuration.metadataQueue != nil,
                 emit: { entry in sink.consume(entry) }
             )
         }
+        // Handed over as read: the archive keeps one row per identity, so a
+        // cycle that throws below and reads these lines again adds nothing.
+        configuration.metadataQueue?.enqueue(result.metadata)
         // Bulk-insert everything the scanner collected. One MainActor
         // pass over the entries; see `InsertSink` doc for the rationale.
         try sink.flush()
@@ -3701,7 +3714,10 @@ public final class ScanCoordinator {
                 duplicatesDropped: 0),
             updatedCursors: imported.fileMarks.mapValues {
                 JSONLScanner.CursorState(byteOffset: $0.size, lastSeenMtime: $0.mtime)
-            })
+            },
+            // Whatever transcript metadata the importer read itself (#275;
+            // `ArchiveImporter` defers its own to a pass after the cycle).
+            metadata: imported.metadata)
     }
 
     /// Return the cached cursor map, loading from disk on first call.

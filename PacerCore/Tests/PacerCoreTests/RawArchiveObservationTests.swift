@@ -165,7 +165,7 @@ struct RawArchiveObservationTests {
         #expect(Self.columns(v2) == expected)
         for url in [v1, v2, fresh] {
             #expect(Self.query(url, "SELECT value FROM archive_meta WHERE key = 'schema_version'")
-                    == [["3"]])
+                    == [[String(RawArchive.schemaVersion)]])
         }
         // The old row reads NULL in every new column: not recorded.
         #expect(Self.newValues(v1, "m-old:r-old") == [Array(repeating: "∅", count: Self.newColumns.count)])
