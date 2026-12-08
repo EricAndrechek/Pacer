@@ -66,6 +66,9 @@ public enum ViewRefreshSignal: String, Sendable, CaseIterable {
     case tokenPool = "token pool"
     /// `AccountTotalsStatus.publish`, mirrored as `dashboardTotals` (#505).
     case accountTotals = "account totals"
+    /// `LimitResetStatusBoard.statuses`, mirrored as `dashboardStatuses`
+    /// (#594).
+    case limitResets = "limit resets"
 
     /// What `MainThreadTrail` calls the main-thread work this signal starts.
     var trailTag: StaticString {
@@ -79,6 +82,7 @@ public enum ViewRefreshSignal: String, Sendable, CaseIterable {
         case .widgetReload: return "widget reload"
         case .tokenPool: return "token pool"
         case .accountTotals: return "account totals"
+        case .limitResets: return "limit resets"
         }
     }
 }

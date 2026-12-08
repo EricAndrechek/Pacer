@@ -310,6 +310,9 @@ public actor OAuthPoller: TokenPoolTesting {
     /// the store straight after a write can return the value from before it
     /// (`FormatDrift`, #572).
     private var limitResetsAttempts: [String: LimitResetsProbe.Attempt]?
+    /// Each account's limit resets as last read (`LimitResetStatus`), kept
+    /// the same way: loaded once, then written through.
+    private var limitResetStatuses: [String: LimitResetStatus]?
 
     /// The poller's executor: a serial dispatch queue of its own (#445), the
     /// shape `ArenaRuntime`'s actors use.
@@ -1118,7 +1121,22 @@ public actor OAuthPoller: TokenPoolTesting {
         limitResetsAttempts = attempts
         limitResets.saveAttempts(attempts)
         limitResets.log(LimitResetsProbe.logLine(for: answer))
+        switch LimitResetStatus.update(from: answer, account: key, at: now) {
+        case .status(let status): recordLimitResets(status, account: key)
+        case .clear: recordLimitResets(nil, account: key)
+        case .keep: break
+        }
         return true
+    }
+
+    /// Keep `account`'s status as read (nil: the server gave none) and hand
+    /// it on for views.
+    private func recordLimitResets(_ status: LimitResetStatus?, account: String) {
+        var all = limitResetStatuses ?? limitResets.loadStatuses()
+        let unchanged = all[account] == status
+        all[account] = status
+        limitResetStatuses = all
+        if !unchanged { limitResets.record(all, account, status) }
     }
 
     /// One pass of the limit-resets read, as the loop makes it.

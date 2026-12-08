@@ -162,6 +162,9 @@ final class AppBackgroundService {
         gate.armSafetyNet()
         gate.mark(.store)
         RateLimitWriteSignal.shared.seedInBackground(from: container)
+        // Each account's limit resets as last read (#594): nothing unless
+        // the read has been switched on (`LimitResetsProbe`).
+        LimitResetStatusBoard.shared.seedInBackground()
         // The live meter every surface reads (#318), rebuilt on each reading
         // and each scan cycle that wrote turns.
         LiveMeterBoard.shared.start(container: container)

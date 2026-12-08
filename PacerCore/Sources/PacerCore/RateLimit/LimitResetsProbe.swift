@@ -253,31 +253,49 @@ public enum LimitResetsProbe {
 
     // MARK: - What the poller is given
 
-    /// The probe's ties to the machine: the switch, the stamps and the log.
-    /// The poller takes one so a test runs it without the app's defaults.
+    /// The probe's ties to the machine: the switch, the stamps, the log and
+    /// where a status goes. The poller takes one so a test runs it without
+    /// the app's defaults.
     public struct Environment: Sendable {
         public var isEnabled: @Sendable () -> Bool
         public var loadAttempts: @Sendable () -> [String: Attempt]
         public var saveAttempts: @Sendable ([String: Attempt]) -> Void
         public var log: @Sendable (String) -> Void
+        /// The statuses kept from earlier reads, asked once.
+        public var loadStatuses: @Sendable () -> [String: LimitResetStatus]
+        /// `account`'s status changed to `status` (nil: it has none now);
+        /// `all` is every account's, to keep.
+        public var record: @Sendable (_ all: [String: LimitResetStatus], _ account: String,
+                                      _ status: LimitResetStatus?) -> Void
 
         public init(isEnabled: @escaping @Sendable () -> Bool,
                     loadAttempts: @escaping @Sendable () -> [String: Attempt],
                     saveAttempts: @escaping @Sendable ([String: Attempt]) -> Void,
-                    log: @escaping @Sendable (String) -> Void) {
+                    log: @escaping @Sendable (String) -> Void,
+                    loadStatuses: @escaping @Sendable () -> [String: LimitResetStatus] = { [:] },
+                    record: @escaping @Sendable ([String: LimitResetStatus], String, LimitResetStatus?) -> Void
+                        = { _, _, _ in }) {
             self.isEnabled = isEnabled
             self.loadAttempts = loadAttempts
             self.saveAttempts = saveAttempts
             self.log = log
+            self.loadStatuses = loadStatuses
+            self.record = record
         }
 
-        /// The app's: the switch and the stamps in its own defaults, the
-        /// line in its log.
+        /// The app's: the switch, the stamps and the statuses in its own
+        /// defaults, the line in its log, and each status on to
+        /// `LimitResetStatusBoard` for views.
         public static let live = Environment(
             isEnabled: { LimitResetsProbe.isEnabled() },
             loadAttempts: { LimitResetsProbe.loadAttempts() },
             saveAttempts: { LimitResetsProbe.saveAttempts($0) },
-            log: { Log.write("LimitResets", $0) })
+            log: { Log.write("LimitResets", $0) },
+            loadStatuses: { LimitResetStatusStore.load() },
+            record: { all, account, status in
+                LimitResetStatusStore.save(all)
+                Task { @MainActor in LimitResetStatusBoard.shared.record(status, account: account) }
+            })
     }
 
     /// Where the stamps are kept, beside the switch.

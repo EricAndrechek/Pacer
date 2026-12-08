@@ -267,13 +267,19 @@ import Testing
         }
     }
 
-    /// The probe's switch, stamps and log lines, in memory.
+    /// The probe's switch, stamps, log lines and statuses, in memory.
     private final class Probe: @unchecked Sendable {
         private let lock = NSLock()
         private var _enabled: Bool
         private var _attempts: [String: LimitResetsProbe.Attempt] = [:]
         private var _lines: [String] = []
+        private var _statuses: [String: LimitResetStatus] = [:]
+        private var _recorded: [String] = []
         init(enabled: Bool) { _enabled = enabled }
+        /// Every account's status as last kept.
+        var statuses: [String: LimitResetStatus] { lock.lock(); defer { lock.unlock() }; return _statuses }
+        /// The account of each change handed on for views, in order.
+        var recorded: [String] { lock.lock(); defer { lock.unlock() }; return _recorded }
         var enabled: Bool {
             get { lock.lock(); defer { lock.unlock() }; return _enabled }
             set { lock.lock(); _enabled = newValue; lock.unlock() }
@@ -285,7 +291,14 @@ import Testing
                 isEnabled: { self.enabled },
                 loadAttempts: { self.attempts },
                 saveAttempts: { saved in self.lock.lock(); self._attempts = saved; self.lock.unlock() },
-                log: { line in self.lock.lock(); self._lines.append(line); self.lock.unlock() })
+                log: { line in self.lock.lock(); self._lines.append(line); self.lock.unlock() },
+                loadStatuses: { self.statuses },
+                record: { all, account, _ in
+                    self.lock.lock()
+                    self._statuses = all
+                    self._recorded.append(account)
+                    self.lock.unlock()
+                })
         }
     }
 
@@ -441,6 +454,39 @@ import Testing
         // No answer at all: tried again in half an hour. Any status: in six.
         await Self.run(rig, for: 3600)
         #expect(rig.wire.reads() == (status == 0 ? 2 : 1))
+    }
+
+    @Test("an answer with a status keeps it for the lane's account; a failure keeps what was; no block clears it")
+    func statusesAreKept() async throws {
+        let rig = try Self.rig()
+        _ = await rig.poller.runOnce()
+        rig.clock.advance(by: 301)
+        #expect(await rig.poller.probeLimitResetsForTesting())
+        let first = try #require(rig.probe.statuses["orgA"])
+        #expect(first.readAt == rig.clock.now())
+        #expect(first.heldCount(at: rig.clock.now()) == 2)
+        #expect(first.heldByKind(at: rig.clock.now()).map(\.kind) == [.weekly, .fable])
+
+        // Six hours on the read fails: the status stands.
+        rig.wire.answerReads(.status(500))
+        rig.clock.advance(by: 6 * 3600)
+        #expect(await rig.poller.probeLimitResetsForTesting())
+        #expect(rig.probe.statuses["orgA"] == first)
+
+        // An answer under another account's name says nothing about this one.
+        rig.wire.answerReads(.success(jsonBody: LimitResetsProbeTests.inferredBody,
+                                      headers: ["anthropic-organization-id": "orgZ"]))
+        rig.clock.advance(by: 6 * 3600)
+        #expect(await rig.poller.probeLimitResetsForTesting())
+        #expect(rig.probe.statuses == ["orgA": first])
+
+        // The server answers without the block: there is no status any more.
+        rig.wire.answerReads(.success(jsonBody: #"{"five_hour":null}"#))
+        rig.clock.advance(by: 6 * 3600)
+        #expect(await rig.poller.probeLimitResetsForTesting())
+        #expect(rig.probe.statuses.isEmpty)
+        #expect(rig.probe.recorded == ["orgA", "orgA"], "kept once, cleared once")
+        #expect(rig.wire.reads() == 4)
     }
 
     @Test("a lane with a failure or a refusal outstanding is not read through")
