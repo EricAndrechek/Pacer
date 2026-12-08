@@ -91,6 +91,14 @@ public struct LimitResetStatus: Sendable, Equatable, Codable {
         heldGrants(at: now).reduce(0) { $0 + $1.left }
     }
 
+    /// Whether this was read after the account's newest used reset
+    /// (`LimitResetUse`, from its readings; nil: none found). One read
+    /// before it still counts the reset that was used, so its count is one
+    /// too many until the next read.
+    public func wasRead(after usedAt: Date?) -> Bool {
+        usedAt.map { readAt >= $0 } ?? true
+    }
+
     /// One line's worth per kind: `heldGrants` of one kind added up, ending
     /// when the first of them does. In `Kind`'s order.
     public struct KindSummary: Sendable, Equatable {

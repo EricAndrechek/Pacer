@@ -73,6 +73,12 @@ public func pacerWeekdayShort(_ date: Date) -> String {
     Cached.weekday.string(from: date)
 }
 
+/// Month and day, locale-aware: `"Mar 8"` / `"8 Mar"`. For a date too far
+/// off for a weekday to name it.
+public func pacerMonthDay(_ date: Date) -> String {
+    Cached.monthDay.string(from: date)
+}
+
 // MARK: - Relative time
 
 /// Relative time string that avoids `RelativeDateTimeFormatter`'s
@@ -215,6 +221,12 @@ private enum Cached {
         let f = DateFormatter()
         f.locale = .current
         f.dateFormat = "EEE H:mm"
+        return f
+    }()
+    static let monthDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = .current
+        f.setLocalizedDateFormatFromTemplate("MMM d")
         return f
     }()
     /// One formatter per `UnitsStyle` Pacer uses. The `pacerRelative`

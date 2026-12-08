@@ -1,9 +1,19 @@
 import SwiftUI
 import PacerCore
 
-/// The words for a used limit reset (#594), in one place. "Limit reset" is
-/// Anthropic's term. "Used" comes from stored readings (`LimitResetUse`).
+/// The words for an account's limit resets (#594), in one place: the count
+/// in an account's header, its hover, and "limit reset used" on a window.
+///
+/// "Limit reset" is Anthropic's term, and the kinds are the ones Claude Code
+/// names. A count is only ever written from a status the usage endpoint
+/// gave (`LimitResetStatus`); "used" comes from stored readings
+/// (`LimitResetUse`) and needs no status.
 public enum PacerLimitResets {
+
+    /// `"1 limit reset"` / `"2 limit resets"`.
+    public static func countText(_ count: Int) -> String {
+        count == 1 ? "1 limit reset" : "\(count) limit resets"
+    }
 
     /// `"limit reset used Tue 11 AM"`: the weekday and hour the meter was
     /// first read back at zero.
@@ -17,6 +27,60 @@ public enum PacerLimitResets {
     /// The hover on "limit reset used": when, and how Pacer knows.
     public static func usedHelp(at: Date) -> String {
         "Used \(pacerWeekdayClock(at)): the meter fell to zero mid-cycle with its reset time unchanged."
+    }
+
+    /// What a kind refills, as a name.
+    public static func name(_ kind: LimitResetStatus.Kind) -> String {
+        switch kind {
+        case .session: return "5-hour limit reset"
+        case .weekly: return "Weekly limit reset"
+        case .fable: return "Fable limit reset"
+        case .full: return "Full limit reset"
+        }
+    }
+
+    /// When a grant lapses: `"Thu 5 PM"` inside the coming week, where a
+    /// weekday names one day; `"Mar 8"` beyond it.
+    public static func useByText(_ date: Date, now: Date) -> String {
+        date.timeIntervalSince(now) < 7 * 86400 ? pacerWeekdayClock(date) : pacerMonthDay(date)
+    }
+
+    /// One line for a kind: `"Weekly limit reset · 1 left · use by Thu 5 PM"`,
+    /// without the last part when the server gave no end.
+    public static func line(_ summary: LimitResetStatus.KindSummary, now: Date) -> String {
+        var parts = [name(summary.kind), "\(summary.left) left"]
+        if let useBy = summary.useBy { parts.append("use by \(useByText(useBy, now: now))") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The hover's lines: one per kind held at `now`, in Claude Code's order.
+    public static func helpLines(_ status: LimitResetStatus, now: Date) -> [String] {
+        status.heldByKind(at: now).map { line($0, now: now) }
+    }
+}
+
+/// An account's limit resets as one chip: `"2 limit resets"`, with each
+/// kind, how many are left and when they lapse on hover.
+///
+/// Draws nothing unless `status` holds a reset that can still be used at
+/// `now`, so an account without one, or one nobody has read, looks as it
+/// did.
+public struct PacerLimitResetsChip: View {
+    public let status: LimitResetStatus
+    public let now: Date
+
+    public init(status: LimitResetStatus, now: Date) {
+        self.status = status
+        self.now = now
+    }
+
+    public var body: some View {
+        let count = status.heldCount(at: now)
+        if count > 0 {
+            Chip(text: PacerLimitResets.countText(count), tint: .secondary, size: .compact)
+                .fixedSize()
+                .help(PacerLimitResets.helpLines(status, now: now).joined(separator: "\n"))
+        }
     }
 }
 

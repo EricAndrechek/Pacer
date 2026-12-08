@@ -1473,6 +1473,10 @@ struct PaceChartCard: View {
         let readingAt: Date?
         let newestAnyAccountAt: Date?
         let typicalPollGap: TimeInterval?
+        /// The newest limit reset the account's readings show it used
+        /// (#594), for the header's count: one read before it is a reset
+        /// too many.
+        let resetUsedAt: Date?
         var columns: [Column]
     }
 
@@ -1480,11 +1484,13 @@ struct PaceChartCard: View {
     /// emits each account's windows together — this only finds the boundaries.
     private func accountGroups(_ cols: [Column]) -> [AccountGroup] {
         var out: [AccountGroup] = []
+        let preps = preparedSeries()
         for col in cols {
             let key = col.accountId ?? ""
             if out.last?.id == key {
                 out[out.count - 1].columns.append(col)
             } else {
+                let prep = zip(series, preps).first { $0.0.id == key }?.1
                 out.append(AccountGroup(
                     id: key, label: accountLabel(col.accountId),
                     plan: account(col.accountId)?.planLabel,
@@ -1493,6 +1499,7 @@ struct PaceChartCard: View {
                     readingAt: col.readingAt,
                     newestAnyAccountAt: col.newestAnyAccountAt,
                     typicalPollGap: col.typicalPollGap,
+                    resetUsedAt: prep?.latestOwnResetUseAt,
                     columns: [col]))
             }
         }
@@ -1551,6 +1558,7 @@ struct PaceChartCard: View {
                     .help("Claude Code is using this account right now — these "
                           + "are the numbers your terminal reports.")
             }
+            AccountLimitResetsChip(accountId: group.id, usedAt: group.resetUsedAt)
             AccountClientChipsView(accountId: group.id)
             if let usage = group.usageSummary {
                 Text(usage)
@@ -1642,6 +1650,31 @@ private struct AccountAuthPause: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
                     .help(AuthPause.reason)
+            }
+        }
+    }
+}
+
+/// The account's limit resets (#594), in its header: "2 limit resets", each
+/// kind and when it lapses on hover. Nothing unless a status has been read
+/// for the account and holds a reset that can still be used, which needs the
+/// read switched on (`LimitResetsProbe`): until then no header changes.
+///
+/// Its own view so its own body reads `LimitResetStatusBoard`: a new status
+/// redraws this and not the whole card. On the shared minute schedule, so a
+/// reset that lapses leaves on time.
+private struct AccountLimitResetsChip: View {
+    let accountId: String
+    /// The newest limit reset the account's readings show it used. A status
+    /// read before that still counts the one it used, so it is not shown:
+    /// the next read, at most six hours on, has the count again.
+    let usedAt: Date?
+
+    var body: some View {
+        if let status = LimitResetStatusBoard.shared.dashboardStatuses[accountId],
+           status.wasRead(after: usedAt) {
+            PacerMinuteTimeline { now in
+                PacerLimitResetsChip(status: status, now: now)
             }
         }
     }
