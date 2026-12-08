@@ -2520,5 +2520,69 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="gFBCuxvHQGbuRPjruLVXDadlmKjpsDIMAZ5430E1vAU0FAlqC4dFrhf7Bxj4u5Y2QeZwC6jIJ7o0xW6iYDbUAA==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.16</title>
+        <description><![CDATA[<p>History and Settings stay quiet while your displays sleep, the dashboard reopens where you keep it, and the archive records turns, tool calls and sub-agents.</p>
+<h2>Quieter History and Settings</h2>
+<p>The History and Settings tabs no longer redraw while your displays sleep, and they catch up once when you wake them.</p>
+<h2>The dashboard reopens where you keep it</h2>
+<p>A dashboard shown again after Pacer has launched now takes its remembered position and size, instead of appearing somewhere else.</p>
+<h2>The archive records more</h2>
+<p>The archive now keeps when each turn started, which tools Claude called and how big each call and result was, and which sub-agents ran. Sizes and kinds only, never the content. It stays on your Mac.</p>
+<h2>What's newly sent</h2>
+<p>Nothing new is sent.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Tue, 08 Dec 2026 17:10:47 +0000</pubDate>
+        <sparkle:version>1796748269</sparkle:version>
+        <sparkle:shortVersionString>0.9.16</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.16/Pacer-0.9.16.dmg"
+            length="162804700"
+            type="application/octet-stream"
+            sparkle:edSignature="fbNA5HTCQp5blzyRt162XYpQwP9tncuydznF7Bb1e9kRiZ4xOZijANWujmXnS33XENNkHvHnNWA455835r5IBw==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.16/Pacer-0.9.16-from-0.9.15.delta"
+                sparkle:deltaFrom="1796562067"
+                length="6109590"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="n6GaKF4chojmIMdvEroEhswu8Mw0UIl0FS7BB4fQm3zRTp/DMeLqPYw9BkdAp+mj4aGlhZUSSQ3Xyc83ZKFXCw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.16/Pacer-0.9.16-from-0.9.14.delta"
+                sparkle:deltaFrom="1796474963"
+                length="7834386"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="fOVagu+prdXiyy+DKTDM/ZzIp5lndtmfd/GzDfIfNqB8DHLZDPEJ/SmsQbk1/Aa3n++ecl8eNI6idNbd3urWBg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.16/Pacer-0.9.16-from-0.9.13.delta"
+                sparkle:deltaFrom="1796408767"
+                length="9007458"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="3zRzfvBNv3rgXdXbOgn3xacwZRUZQ9p6vk/35M6NDP+jv7FJfaLR3gQGHbthX241e0ji+i7zWOGRl5fh9ThABg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.16/Pacer-0.9.16-from-0.9.12.delta"
+                sparkle:deltaFrom="1796319830"
+                length="9122674"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="yn0FjU3p0BmQgrPRsl+TsShrawjlPTzY+E3k6KgN7oIA+rqT/rQmXyanP7EXNA67cIuBjUYz43r9klwn/pUqCw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.16/Pacer-0.9.16-from-0.9.11.delta"
+                sparkle:deltaFrom="1796227705"
+                length="9542894"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="tDxxBzJFaKtcuI6dqm/4DzDesNUK0ehVxBb0CHNlK4yF4oHmZCW0FcISWyCnGGsgNFoo7Jl2Rsd40tPUbScjBg==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
