@@ -584,7 +584,7 @@
   ],
   "catalog": {
     "changedAt": "2026-12-01T01:09:58Z",
-    "checkedAt": "2026-12-01T01:09:58Z",
+    "checkedAt": "2026-12-08T06:46:43Z",
     "records": [
       {"model": "claude-3-5-haiku", "provider": "bedrock", "region": "eu", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 0.8, "output": 4, "cacheWrite5m": 1, "cacheWrite1h": 1.6, "cacheRead": 0.08}, "derived": ["cacheWrite1h"], "source": "litellm"},
       {"model": "claude-3-5-haiku", "provider": "bedrock", "region": "global", "effectiveFrom": "2026-11-26T13:49:43Z", "effectiveTo": null, "perMTok": {"input": 0.8, "output": 4, "cacheWrite5m": 1, "cacheWrite1h": 1.6, "cacheRead": 0.08}, "derived": ["cacheWrite1h"], "source": "litellm"},
