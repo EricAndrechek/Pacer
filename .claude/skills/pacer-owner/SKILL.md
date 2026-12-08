@@ -76,7 +76,11 @@ anywhere but its vendor.
 ## 3 · Work
 
 Pick the next item from #249 (urgent first). For each wave:
-- Gate first. Builders in their own `wt` worktrees off `main` (or a stacked branch),
+- Gate first. Builders each take a warm slot, `cd "$(bin/dev-slot.sh acquire <branch>
+  [--base <ref>])"`, so the first build is incremental, and `bin/dev-slot.sh release`
+  after pushing (AGENTS.md, "Building on a shared Mac"); a fresh `wt switch --create`
+  worktree only for a PR review or a task that must sit beside a long-running one.
+  Builders work off `main` (or a stacked branch),
   with the builder rules: no app launches, renders, installs or pushes; gate before each
   `make`; `make test-changed` / `make verify-changed`, never the full `make test`
   (AGENTS.md, "What to run for a change"). Models by task (CLAUDE.md): Sonnet for
