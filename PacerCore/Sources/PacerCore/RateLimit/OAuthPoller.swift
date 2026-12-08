@@ -302,6 +302,14 @@ public actor OAuthPoller: TokenPoolTesting {
     /// fetches on the cooperative pool instead.
     private let activityProbe: (@Sendable () async -> Date?)?
     private let random: RandomSource
+    /// The limit-resets read's switch, stamps and log (`LimitResetsProbe`,
+    /// #594). The app's reads its own defaults; off unless switched on.
+    private let limitResets: LimitResetsProbe.Environment
+    /// When each account's limit resets were last read, and through which
+    /// lane. Loaded from `limitResets` once, then written through: a read of
+    /// the store straight after a write can return the value from before it
+    /// (`FormatDrift`, #572).
+    private var limitResetsAttempts: [String: LimitResetsProbe.Attempt]?
 
     /// The poller's executor: a serial dispatch queue of its own (#445), the
     /// shape `ArenaRuntime`'s actors use.
@@ -447,8 +455,12 @@ public actor OAuthPoller: TokenPoolTesting {
         /// What the parked read made of the switcher's saved logins. In a test
         /// process nothing reads them (`OAuthClient.defaultParkedCredentials`).
         switcherLoginsRead: @escaping @Sendable () -> Bool
-            = { PacerPreferences.isTestProcess ? false : ParkedCredentialStore.shared.switcherLoginsRead }
+            = { PacerPreferences.isTestProcess ? false : ParkedCredentialStore.shared.switcherLoginsRead },
+        /// In a test process the app's reads the process's own private
+        /// defaults, where the switch is off.
+        limitResets: LimitResetsProbe.Environment = .live
     ) {
+        self.limitResets = limitResets
         self.signedInCredential = signedInCredential
         self.client = client
         self.container = container
@@ -1026,6 +1038,10 @@ public actor OAuthPoller: TokenPoolTesting {
                 continue
             }
 
+            // Off unless switched on (#594). Before the scheduler's pick,
+            // because a lane is polled the moment it is ready: after it,
+            // this would never find one.
+            if await probeLimitResetsIfDue(now: clock.now()), stopping || Task.isCancelled { break }
             let now = clock.now()
             switch await scheduledPoll(activity: activity, now: now) {
             case .polled:
@@ -1036,6 +1052,80 @@ public actor OAuthPoller: TokenPoolTesting {
                 await nap(wait)
             }
         }
+    }
+
+    // MARK: - Limit resets (#594)
+
+    /// The stamps, loaded on first use.
+    private func loadedLimitResetsAttempts() -> [String: LimitResetsProbe.Attempt] {
+        if let limitResetsAttempts { return limitResetsAttempts }
+        let loaded = limitResets.loadAttempts()
+        limitResetsAttempts = loaded
+        return loaded
+    }
+
+    /// One extra read of one account's limit resets, when the switch is on
+    /// and an account is due (`LimitResetsProbe`): at most one a pass, one
+    /// per account per `LimitResetsProbe.interval`. True when a request was
+    /// made.
+    ///
+    /// **It shares the lanes, and nothing else, with the poll.** The read
+    /// goes through a lane that is ready by the scheduler's own rule
+    /// (`readyAt`: the per-token floor, the lane's cooldown, another client's
+    /// schedule on the token) and has no failure or refusal outstanding, and
+    /// it stamps that lane's `auxiliaryRequestAt`, so the token is not asked
+    /// again inside its floor. That is the whole of what the poll can notice:
+    /// the lane's next poll comes one floor after this, where it would have
+    /// come now. What the read answers reaches no lane: not its cooldown, its
+    /// failure count, its 403 streak or its classification, and a 401 does
+    /// not drop it. A token that is dead is the poll's to find.
+    @discardableResult
+    private func probeLimitResetsIfDue(now: Date) async -> Bool {
+        guard limitResets.isEnabled() else { return false }
+        var attempts = loadedLimitResetsAttempts()
+        let floor = configuration.scheduler.perTokenMinInterval
+        let healthyKeys: [String?] = lanes.map { lane in
+            lane.consecutiveFailures == 0 && lane.consecutive403 == 0 ? lane.accountKey : nil
+        }
+        let readyAt: [Date] = lanes.map { scheduler.readyAt($0.state, interval: floor, now: now) }
+        guard let idx = LimitResetsProbe.pickLane(
+            accountKeys: healthyKeys, readyAt: readyAt, lastPolledAt: lanes.map(\.state.lastPolledAt),
+            attempts: attempts, now: now),
+              let key = lanes[idx].accountKey
+        else { return false }
+        let credential = lanes[idx].credential
+        let laneId = Self.laneId(credential.accessToken)
+        // Before the request, in memory: whatever else runs on the poller
+        // while it is in flight sees the lane spent and the account read.
+        let previous = attempts[key]
+        lanes[idx].state.auxiliaryRequestAt = now
+        attempts[key] = LimitResetsProbe.Attempt(at: now, laneId: laneId)
+        limitResetsAttempts = attempts
+
+        let answer = await client.fetchLimitResets(using: credential)
+
+        // Stopped mid-request (a quit): the cancelled request is not an
+        // answer, so the account stays as due as it was.
+        if answer.status == nil, stopping || Task.isCancelled {
+            attempts = loadedLimitResetsAttempts()
+            attempts[key] = previous
+            limitResetsAttempts = attempts
+            return true
+        }
+        attempts = loadedLimitResetsAttempts()
+        attempts[key] = LimitResetsProbe.Attempt(
+            at: LimitResetsProbe.stamp(for: answer, at: now), laneId: laneId)
+        limitResetsAttempts = attempts
+        limitResets.saveAttempts(attempts)
+        limitResets.log(LimitResetsProbe.logLine(for: answer))
+        return true
+    }
+
+    /// One pass of the limit-resets read, as the loop makes it.
+    func probeLimitResetsForTesting() async -> Bool {
+        loadPersistedMetaIfNeeded()
+        ensureLanes()
+        return await probeLimitResetsIfDue(now: clock.now())
     }
 
     /// What one pass of the loop did: polled a lane, or found none due yet.
@@ -1082,6 +1172,7 @@ public actor OAuthPoller: TokenPoolTesting {
         loadPersistedMetaIfNeeded()
         ensureLanes()
         _ = ingestSwitcherCache()
+        await probeLimitResetsIfDue(now: clock.now())
         return await scheduledPoll(activity: activity, now: clock.now())
     }
 
@@ -2557,7 +2648,13 @@ public actor OAuthPoller: TokenPoolTesting {
     /// persisted cache, so a known token doesn't show as blank/pending or
     /// get needlessly re-polled right after launch.
     private func applyPersistedMeta(to lane: inout Lane) {
-        guard let meta = persistedMeta[Self.laneId(lane.credential.accessToken)] else { return }
+        let id = Self.laneId(lane.credential.accessToken)
+        // A limit-resets read through this token just before a relaunch
+        // still counts against its floor (#594).
+        if let read = loadedLimitResetsAttempts().values.first(where: { $0.laneId == id }) {
+            lane.state.auxiliaryRequestAt = read.at
+        }
+        guard let meta = persistedMeta[id] else { return }
         lane.state.account = meta.account
         lane.state.lastPolledAt = meta.lastPolledAt
         lane.state.cooldownUntil = meta.cooldownUntil

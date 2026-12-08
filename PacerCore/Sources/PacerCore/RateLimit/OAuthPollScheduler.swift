@@ -137,6 +137,18 @@ public struct OAuthPollScheduler: Sendable {
         /// 14 minutes stale (#207).
         public var externalLastSuccessAt: Date?
 
+        /// When Pacer last spent this token's budget on a request that was
+        /// not a usage poll: the limit-resets read (`LimitResetsProbe`, #594).
+        ///
+        /// Apart from `lastPolledAt` for the reason `externalLastPollAt` is.
+        /// It took no reading, so it must not count as one
+        /// (`overdueForOwnPoll`), and it must not move the cadence gate the
+        /// account's lanes share, or one extra read would delay tokens it
+        /// never touched. It only holds this token to its own floor
+        /// (`readyAt`). In memory: the poller restores it after a relaunch
+        /// from the read's own stamp.
+        public var auxiliaryRequestAt: Date?
+
         /// Set after a 429/transport failure; the lane is ineligible until
         /// this passes. The poller grows it per-lane on repeated failures.
         public var cooldownUntil: Date?
@@ -151,8 +163,10 @@ public struct OAuthPollScheduler: Sendable {
                     externalNextPollAt: Date? = nil, externalLastPollAt: Date? = nil,
                     externalLastSuccessAt: Date? = nil,
                     account: AccountStatus = .unknown,
-                    probeFirst: Bool = false) {
+                    probeFirst: Bool = false,
+                    auxiliaryRequestAt: Date? = nil) {
             self.probeFirst = probeFirst
+            self.auxiliaryRequestAt = auxiliaryRequestAt
             self.externalNextPollAt = externalNextPollAt
             self.externalLastPollAt = externalLastPollAt
             self.externalLastSuccessAt = externalLastSuccessAt
@@ -354,7 +368,8 @@ public struct OAuthPollScheduler: Sendable {
         // wait: Pacer is owed a reading of its own. Its cooldown still applies
         // — a throttled token is not helped by asking again.
         if overdueForOwnPoll(l, now: now) {
-            let byOwnInterval = l.lastPolledAt?.addingTimeInterval(interval) ?? .distantPast
+            let ownRequest = [l.lastPolledAt, l.auxiliaryRequestAt].compactMap { $0 }.max()
+            let byOwnInterval = ownRequest?.addingTimeInterval(interval) ?? .distantPast
             // Owed a reading is not the same as owed it this second. Still step
             // around a request the other client has just made, since landing on
             // top of one is how both end up with nothing — observed at 68
@@ -370,7 +385,8 @@ public struct OAuthPollScheduler: Sendable {
 
         // The per-token invariant counts every request on the token, not just
         // Pacer's — so the interval runs from whichever client asked last.
-        let lastRequest = [l.lastPolledAt, l.externalLastPollAt].compactMap { $0 }.max()
+        let lastRequest = [l.lastPolledAt, l.externalLastPollAt, l.auxiliaryRequestAt]
+            .compactMap { $0 }.max()
         let byInterval = lastRequest?.addingTimeInterval(interval) ?? .distantPast
         let own = max(byInterval, byCooldown)
         return max(own, byExternalSchedule(l, earliest: own, interval: interval, now: now))

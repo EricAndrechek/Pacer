@@ -226,14 +226,7 @@ public struct OAuthClient: Sendable {
     /// On 401 it rejects the token; held-store cleanup is left to the
     /// caller so the specific-token path doesn't disturb resolution state.
     private func performFetch(credential: OAuthCredential) async -> Result<RateLimitSnapshot, OAuthClientError> {
-        var request = URLRequest(url: Self.endpoint)
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(credential.accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue(Self.betaHeader, forHTTPHeaderField: "anthropic-beta")
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        // Be explicit — the server defaults to JSON, but locking it in
-        // makes proxies and CDNs less likely to vary the response.
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let request = Self.usageRequest(url: Self.endpoint, credential: credential)
 
         // URLSession.data is task-cancellable so a poller stop
         // propagates here cleanly.
@@ -275,6 +268,42 @@ public struct OAuthClient: Sendable {
             return .failure(.responseSchemaMismatch(error.localizedDescription))
         }
         return .success(snapshot)
+    }
+
+    /// A GET of the usage endpoint at `url` with `credential`: the headers
+    /// every read of it sends, the poll's and the limit-resets read's alike.
+    static func usageRequest(url: URL, credential: OAuthCredential) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(credential.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue(Self.betaHeader, forHTTPHeaderField: "anthropic-beta")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        // Be explicit — the server defaults to JSON, but locking it in
+        // makes proxies and CDNs less likely to vary the response.
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    /// One read of the usage endpoint as Claude Code asks it for an
+    /// account's limit resets (`LimitResetsProbe`, #594): the same request as
+    /// a poll but for the URL's two extra query items.
+    ///
+    /// Apart from the poll on purpose. Nothing here decodes a snapshot,
+    /// and a 401 does not reject the token: whether a token is dead is the
+    /// poll's to find. Any status comes back as an answer; only a transport
+    /// failure has none.
+    public func fetchLimitResets(using credential: OAuthCredential) async -> LimitResetsProbe.Answer {
+        var request = Self.usageRequest(url: LimitResetsProbe.url, credential: credential)
+        // The poller's loop waits on this before its next poll.
+        request.timeoutInterval = LimitResetsProbe.timeout
+        do {
+            let (data, response) = try await transport(request)
+            return LimitResetsProbe.Answer(
+                status: response.statusCode, body: data,
+                organizationId: response.value(forHTTPHeaderField: "anthropic-organization-id"))
+        } catch {
+            return LimitResetsProbe.Answer(status: nil, body: Data())
+        }
     }
 
     /// All usable (non-expired, non-rejected) candidate credentials for
