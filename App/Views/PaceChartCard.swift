@@ -100,6 +100,22 @@ struct PaceChartCard: View {
     /// rather than putting older rows back on screen.
     @State private var reloadSequence: UInt64 = 0
 
+    /// When accounts that are *not* drawn here had their meter fall to zero
+    /// mid-cycle, near a fall of one that is (#594): what tells "this
+    /// account used a limit reset" from Anthropic resetting everyone, when
+    /// only one account's history is loaded. An input of the reduction, read
+    /// by `reload` and `tick`, never by `body`; under "all accounts" every
+    /// account is drawn and this stays empty.
+    @State private var fallsElsewhere: [Date] = []
+
+    /// What the store was last asked for `fallsElsewhere` (the accounts not
+    /// drawn and the uses found), kept once every one of those uses is old
+    /// enough that no later reading can change the answer. The same question
+    /// is then not asked again: a use stays on the chart for the rest of its
+    /// cycle, and without this every reload in that week would re-read the
+    /// other accounts' rows around it. Nothing displays it.
+    @State private var fallsElsewhereSettled: String?
+
     /// Body passes and reductions, summed and logged every ten minutes while
     /// the card is up, so the cost of drawing it is a number in the log
     /// rather than an inference from stalls. Nothing displays it.
@@ -263,6 +279,10 @@ struct PaceChartCard: View {
             }
             if seeded.allSatisfy({ $0.loadedThrough != nil }) {
                 _series = State(initialValue: seeded)
+                // With the series it was read for, so the first frame does
+                // not say "limit reset used" of a fall every account had.
+                _fallsElsewhere = State(
+                    initialValue: cache.resetFallsElsewhere(forPickedScope: UsageScope.shared.accountId))
             }
         }
     }
@@ -451,10 +471,41 @@ struct PaceChartCard: View {
             // Reduced before it is shown, and both assigned in one main-actor
             // turn: a body between the two would have to reduce the new series
             // itself, on the main thread, which is the work this moves off it.
-            let reduction = await Self.prepareOffMain(next, priority: .userInitiated)
+            var reduction = await Self.prepareOffMain(next, elsewhere: fallsElsewhere, priority: .userInitiated)
             drawStats.notePrep(reduction.ms, offMain: true)
             Self.logIfSlowPrep(reduction.ms, series: next, reason: "reload")
             guard loadedScopeKey == key, reloadSequence == sequence else { return }
+            // A fall on a drawn account, with other accounts not drawn: did
+            // they fall too (#594)? Rare, so the store is only asked then.
+            let drawn = Set(next.compactMap(\.accountId))
+            let others = accounts.map(\.id).filter { !drawn.contains($0) }
+            let uses = reduction.series.flatMap(\.resetUseTimes).sorted()
+            let useStamps: [String] = uses.map { String(Int($0.timeIntervalSince1970)) }
+            let asked: String = others.joined(separator: ",") + "|" + useStamps.joined(separator: ",")
+            if uses.isEmpty || others.isEmpty {
+                fallsElsewhereSettled = nil
+                if !fallsElsewhere.isEmpty {
+                    fallsElsewhere = []
+                    reduction.series = PaceSeriesPrep.resolvingResetUses(reduction.series, elsewhere: [])
+                }
+            } else if asked != fallsElsewhereSettled {
+                let found = await RenderReadiness.task("pace-chart", priority: .userInitiated) {
+                    LimitResetUse.fallsElsewhere(in: ModelContext(container), accounts: others, near: uses)
+                }.value
+                guard loadedScopeKey == key, reloadSequence == sequence else { return }
+                // Another account's fall counts within `sharedWithin` of a
+                // use, and its reading can land a poll later still: past
+                // twice that, what the store says is final.
+                let settleAfter = 2 * LimitResetUse.sharedWithin
+                let settled = uses.allSatisfy { started.timeIntervalSince($0) > settleAfter }
+                fallsElsewhereSettled = settled ? asked : nil
+                if found != fallsElsewhere {
+                    fallsElsewhere = found
+                    reduction.series = PaceSeriesPrep.resolvingResetUses(reduction.series, elsewhere: found)
+                }
+            }
+            PaceSeriesCache.shared.storeResetFallsElsewhere(
+                fallsElsewhere, forPickedScope: UsageScope.shared.accountId)
             series = next
             seriesGeneration &+= 1
             prepared = Prepared(generation: seriesGeneration, series: reduction.series)
@@ -542,18 +593,24 @@ struct PaceChartCard: View {
         return (entry, changed)
     }
 
-    /// Every series reduced at `now` (`PaceSeriesPrep`).
-    private nonisolated static func prepare(_ series: [AccountSeries], now: Date) -> [PaceSeriesPrep] {
-        series.map { PaceSeriesPrep.prepare(fixed: $0.fixed, scoped: $0.scoped, windows: $0.windows, now: now) }
+    /// Every series reduced at `now` (`PaceSeriesPrep`), and each account's
+    /// used limit resets judged against the others' and `elsewhere`
+    /// (`fallsElsewhere`).
+    private nonisolated static func prepare(_ series: [AccountSeries], elsewhere: [Date],
+                                            now: Date) -> [PaceSeriesPrep] {
+        let each = series.map {
+            PaceSeriesPrep.prepare(fixed: $0.fixed, scoped: $0.scoped, windows: $0.windows, now: now)
+        }
+        return PaceSeriesPrep.resolvingResetUses(each, elsewhere: elsewhere)
     }
 
     /// `prepare` on the cooperative pool, at the clock it starts at, with its
     /// cost.
-    private static func prepareOffMain(_ series: [AccountSeries],
+    private static func prepareOffMain(_ series: [AccountSeries], elsewhere: [Date],
                                        priority: TaskPriority) async -> (series: [PaceSeriesPrep], ms: Int) {
         await RenderReadiness.task("pace-chart", priority: priority) {
             let started = Date()
-            let built = Self.prepare(series, now: started)
+            let built = Self.prepare(series, elsewhere: elsewhere, now: started)
             return (built, Int(Date().timeIntervalSince(started) * 1000))
         }.value
     }
@@ -579,7 +636,7 @@ struct PaceChartCard: View {
             return memo.series
         }
         let started = Date()
-        let built = Self.prepare(series, now: started)
+        let built = Self.prepare(series, elsewhere: fallsElsewhere, now: started)
         let ms = Int(Date().timeIntervalSince(started) * 1000)
         firstRenderMemo.value = Prepared(generation: seriesGeneration, series: built)
         drawStats.notePrep(ms, offMain: false)
@@ -595,7 +652,7 @@ struct PaceChartCard: View {
     private func tick() async {
         let input = series
         let generation = seriesGeneration
-        let reduction = await Self.prepareOffMain(input, priority: .userInitiated)
+        let reduction = await Self.prepareOffMain(input, elsewhere: fallsElsewhere, priority: .userInitiated)
         drawStats.notePrep(reduction.ms, offMain: true)
         Self.logIfSlowPrep(reduction.ms, series: input, reason: "minute")
         // A reload that replaced the series meanwhile brought its own.
@@ -860,6 +917,12 @@ struct PaceChartCard: View {
         /// when the server flags one. nil for fixed windows and normal rows.
         let severity: SeverityTag?
         let isScoped: Bool
+        /// Where a limit reset emptied this window in its current cycle
+        /// (#594): a ring each on the chart. Empty nearly always.
+        var resetUses: [LimitResetUse] = []
+        /// When this window says "limit reset used", if it does
+        /// (`PaceSeriesPrep.Fixed.resetUsedAt`).
+        var resetUsedAt: Date?
 
         struct SeverityTag: Equatable { let text: String; let band: UsageBand }
     }
@@ -946,7 +1009,8 @@ struct PaceChartCard: View {
                     recentBurn: window.recentBurn,
                     baseChart: window.baseChart,
                     isActive: row.isActive, isActiveAccount: isActiveAccount(entry),
-                    severity: severity, isScoped: true)))
+                    severity: severity, isScoped: true,
+                    resetUses: window.resetUses, resetUsedAt: window.resetUsedAt)))
             }
             out += tagged
                 .sorted { lhs, rhs in
@@ -1013,7 +1077,8 @@ struct PaceChartCard: View {
             recentBurn: window.recentBurn,
             baseChart: window.baseChart,
             isActive: false, isActiveAccount: isActiveAccount(entry),
-            severity: nil, isScoped: false)
+            severity: nil, isScoped: false,
+            resetUses: window.resetUses, resetUsedAt: window.resetUsedAt)
     }
 
     // MARK: - Engine refresh
@@ -1665,13 +1730,17 @@ private struct PaceColumn: View {
     /// unchanged.
     private func liveChartData(base: PaceChartView.Data?) -> PaceChartView.Data? {
         guard let base else { return nil }
+        // A ring where a limit reset was used (#594). Readings, so it stays
+        // on a stale column too; layered here so the shared image, which
+        // draws `baseChart`, is as it was.
+        let marked = base.withResetUses(column.resetUses)
         // A forecast extrapolates from *now*, and a stale column's "now" is
         // whenever the account was last read. Drawing the dashed line anyway
         // projects from a point that has already moved.
-        guard !isStale else { return base }
+        guard !isStale else { return marked }
         // The live meter's dotted stretch past the last reading (#318).
         // `base` itself stays readings-only for the shared image.
-        let withLive = column.readout.map { base.withLive($0, now: base.points.last?.time ?? Date()) } ?? base
+        let withLive = column.readout.map { marked.withLive($0, now: marked.points.last?.time ?? Date()) } ?? marked
         guard let projection else { return withLive }
         // Re-anchor the forecast onto the line's tip (the live value, else
         // the reading) so the dashed line continues it without a step.
@@ -1732,15 +1801,22 @@ private struct PaceColumn: View {
         // have been sitting untouched since, or may have been hammered by
         // whatever `cswap` switched *to*. The caption says when the number is
         // from; that is the only honest claim left.
-        if isStale {
-            EmptyView()
-        } else if let used = column.usedPct, let cycle, !cycle.isAwaiting {
-            // Moving: the burn rate and the forecast. Idle: the forecast only
-            // ("holds until reset"), and at 0% nothing (`RecentBurn.chipRow`).
-            let row = RecentBurn.chipRow(percentPerHour: column.recentBurn, shownPercent: used)
+        //
+        // "limit reset used" is not one of those: it is a reading, of the
+        // moment the meter fell, and stays beside the ring it names.
+        if let cycle, !cycle.isAwaiting {
             HStack(spacing: 6) {
-                burnRateChip(row.burn)
-                if row.showsForecast { forecastChipView }
+                if !isStale, let used = column.usedPct {
+                    // Moving: the burn rate and the forecast. Idle: the
+                    // forecast only ("holds until reset"), and at 0% nothing
+                    // (`RecentBurn.chipRow`).
+                    let row = RecentBurn.chipRow(percentPerHour: column.recentBurn, shownPercent: used)
+                    burnRateChip(row.burn)
+                    if row.showsForecast { forecastChipView }
+                }
+                if let usedAt = column.resetUsedAt {
+                    PacerLimitResetUsedChip(at: usedAt)
+                }
             }
         }
     }
