@@ -46,7 +46,7 @@ SLOT = $(if $(HEAVY),$(HEAVY) -l "$(notdir $(CURDIR)) $@" --)
 
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
-.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed test-heavy-slots app install uninstall reinstall \
+.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed test-heavy-slots test-dev-slots app install uninstall reinstall \
         logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
         verify-archive test-ingest-parity ingest-harness archive-metadata-gate upgrade-matrix lint-hangs \
         assign-accounts reassign-account \
@@ -166,6 +166,9 @@ test-dev-changed:  ## Self-test of bin/dev-changed.py (what `make test-changed` 
 
 test-heavy-slots:  ## Self-test of the heavy-step slot lock (bin/heavy-slot.py): cap, killed holder, nesting, bypass, waiting line, signals. Seconds, no build.
 	@python3 -I bin/heavy-slot-test.py
+
+test-dev-slots:  ## Self-test of the warm builder slots (bin/dev-slot.sh) in a throwaway repo: distinct slots, held not reissued, release refuses unpushed work, stale-lock reclaim, clean keeps build products, stdout contract. Seconds, no build.
+	@python3 -I bin/dev-slot-test.py
 
 lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main). A grep; seconds. See bin/lint-hang-patterns.sh.
 	@bin/lint-hang-patterns.sh --self-test

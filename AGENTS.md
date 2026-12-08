@@ -885,6 +885,20 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   resolved `Build/SourcePackages` and `Package.resolved` from another worktree,
   main first (`bin/dev-seed-packages.sh`): an APFS clone, no extra disk, where
   resolving downloaded 3.7 GB again.
+- **Warm builder slots** (`bin/dev-slot.sh`, #605). A fresh worktree's first
+  `make test-changed` compiles all of PacerCore (about 6 CPU-minutes). A slot is
+  one of a few persistent worktrees (`.worktrees/slot-1…N`, `PACER_DEV_SLOTS`,
+  default 3) that keep `PacerCore/.build` and `Build/` between tasks.
+  `cd "$(bin/dev-slot.sh acquire <branch> [--base <ref>])"` locks a free,
+  clean slot for the task, switches it to the branch and removes stray
+  untracked files (never ignored build products); the first build recompiles
+  only what differs. After pushing, `bin/dev-slot.sh release` detaches it at
+  `origin/main` and frees it (it refuses unpushed or dirty work; `--force-keep`
+  frees the lock and leaves the branch). `list` shows holders; `warm [n]` builds
+  an empty slot once under the heavy-step lock. A lock older than 24 h, or whose
+  branch is gone, is reclaimed with a message. A fresh `wt` worktree is still
+  right for a PR review (`wt switch pr:N`) and for a task that must sit beside a
+  long-running one. `make test-dev-slots` is the self-test.
 - **SourceKit-LSP.** `.sourcekit-lsp/config.json` caps its background indexing
   at a quarter of the cores; it cannot exclude `.worktrees/`, so open one
   worktree per editor window, not the main checkout over all of them.
