@@ -144,3 +144,91 @@ the token whatever its lane's label (#494). Desktop tokens for the same account
 are separate credentials with separate budgets and are left alone
 (`sharesBudgetWithSwitcher`); an early version marked every lane of the account
 and collapsed the multi-token stagger that makes the fast cadence possible.
+
+## Limit resets (#594)
+
+Anthropic gives some accounts "limit resets": a grant that refills a limit
+now, at a time the owner picks. Pacer shows them in two ways, from two
+sources, and neither needs anything stored in SwiftData.
+
+**A reset that was used** comes from readings Pacer already stores. The meter
+falls from a real level to about zero from one reading to the next, in the
+middle of a cycle, with the window's reset time unchanged (`LimitResetUse`;
+the reset time jitters between polls, so the cycle test is
+`RateLimitCycle.contains`, never `==`). The pace chart draws a small ring on
+the top of the fall, and that window's chip row says "limit reset used Tue 11
+AM", for the current cycle. When another account fell within the hour,
+Anthropic reset everyone and nobody used anything: the ring stays and the
+chip does not. This ships on, for everyone: it is the readings.
+
+Three things follow from the rule. The level before must be at least 10% and
+the reading after at most 1%, so a reset that gives back only part of a limit
+is not marked on that limit's chart. It is 1% and no looser because a plan
+upgrade divides the meter without moving the reset time (100% on Pro is 5% on
+Max 20×); the cost is a use missed when the first reading after it is already
+at 2% or more. And the reading after the fall has to stay down, so a use shows
+one poll late.
+
+**How many are left** comes from the usage endpoint itself, asked the way
+Claude Code 2.1.337 asks it:
+
+```
+GET /api/oauth/usage?cedar_ember=1&skip_spend=1
+```
+
+The answer carries a top-level `cedar_ember` object: `eligible`,
+`ineligible_reason` (values include `surface` and `cli_version`), `grants[]`
+and `cooldown_until`; each grant has `label`, `resets_total`, `resets_left`,
+`ends_at`, `clears[]`, `type` (`session`, `weekly`, `full`),
+`gives_back_weekly`, `usable_now` and `paused`. Those names are read from
+Claude Code's bundle. **Whether the server answers this for Pacer's client is
+not known**, which is why the read ships off (`LimitResetsProbe`):
+
+```sh
+defaults write com.ericandrechek.pacer oauth.limitResetsProbe -bool YES   # on
+defaults delete com.ericandrechek.pacer oauth.limitResetsProbe            # off
+```
+
+The poller reads the switch on every pass, so neither needs a relaunch. On, it
+makes one extra read per account at most every six hours, through a lane that
+is ready by the scheduler's own rule, and writes one line per read to
+`~/Library/Logs/Pacer/Pacer.err.log`:
+
+```
+[LimitResets] probe: HTTP 200; top-level keys: [...]; cedar_ember keys: [...]; grant keys: [...]; eligible=true reason=none; grants=2
+```
+
+Field names, enum words and counts only: never a date, a label or an id. How
+to read it:
+
+| The line says | It means |
+| --- | --- |
+| `cedar_ember keys: absent` | The server ignored the two query items for this client. |
+| `eligible=false reason=surface` (or `cli_version`) | It answered, and will not serve this client. |
+| `eligible=true … grants=N` | It answered with N grants; a status is kept and the header chip can show. |
+| `HTTP 4xx/5xx` | Refused or failed. The next try is in six hours. |
+| `probe: no HTTP answer` | Offline or timed out. The next try is in half an hour. |
+
+What the read may never do is change the normal poll. That poll's URL is the
+same. The read's outcome reaches no lane: no cooldown, no failure count, no 403
+streak, and a 401 does not reject the token. The two share only the token's
+budget, which the server counts per token whoever asks, so the lane the read
+went through waits out its floor before its next poll
+(`LaneState.auxiliaryRequestAt`), across a relaunch too. An account's reading
+can therefore land one slot later, once per six hours, while the switch is on.
+
+An answer with the object becomes a `LimitResetStatus`, parsed as Claude Code
+parses it (no boolean `eligible`: no status; a grant without a whole
+`resets_left`: dropped; a default for everything else). The latest per account
+is kept in the app's own defaults (`LimitResetStatusStore`), not the store,
+and reaches views through `LimitResetStatusBoard`, gated like every other
+signal of something drawn. An account whose status holds a reset that can
+still be used gets one chip in its header on the pace card, "2 limit resets",
+with a line per kind on hover ("Weekly limit reset · 1 left · use by Thu 5
+PM"). A status is shown for at most a day without being read again, an answer
+without the object clears it, and one read before the account's newest used
+reset is not shown, so turning the switch off leaves nothing stale. Nothing
+about limit resets is sent in telemetry.
+
+To look at all of it without waiting for either: `make render-live SCOPES=all
+PAGES=pace,paceResets,resetMarks` (`LiveRenderMode`).
