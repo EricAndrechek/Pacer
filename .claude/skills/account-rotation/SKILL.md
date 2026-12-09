@@ -91,6 +91,7 @@ the controller would bridge onto a sliver again. With no burn from Pacer,
 | stagger | active window has <= `STAGGER` left and another account is idle (5h at 0%) | that idle account, soonest 7d reset first |
 | reserve | **off** unless `RESERVE_SLOT` is set. A bridge only: never a normal target. Used when the active is at its 5h or 7d limit and nothing else qualifies | the reserve, while its 5h is under `RESERVE_5H_MAX` (or its switch point, if lower) and its 7d under `RESERVE_WEEK_MAX`; past a cap, one `ERROR` line and the owner decides |
 | off the reserve | on the reserve and any normal account qualifies (first rule checked) | that account |
+| spend first | `PREFER_SLOT` qualifies as a target, the login is elsewhere, and `PREFER_UNTIL` (an epoch, usually that slot's 7d reset) has not passed | that slot. While on it, stagger and expiring are off, so only its limits move the login away, and it comes back when its window resets. While this lasts the slot is not the reserve, even if it is `RESERVE_SLOT`; it becomes the reserve again by itself at `PREFER_UNTIL` |
 | hold | near/at a limit (within 3 points of the switch point) and **nothing qualifies** | stays; one `HOLD` line per episode, a quiet `holding:` every 30 min, `hold over` when it ends |
 
 **Ranking is expiring-first.** Among qualifying targets, the room that is lost

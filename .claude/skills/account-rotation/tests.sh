@@ -221,6 +221,39 @@ t "R5 on the reserve past its 5h cap, nowhere to go: ERROR" '^[0-9:]{8} no switc
   'ERROR reserve 3 at 5h 52%, 7d 20% \(caps 50% / 97%\)'
 t "R6 the reserve's weekly cap: 60 of 50 is not a bridge" '^[0-9:]{8} HOLD 1 at 95%' \
   1 "1:95:26:63:ok 3:0:-:60:ok $RS" $'RESERVE_SLOT=3\nRESERVE_WEEK_MAX=50'
+# --- spend first (owner, 2026-12-09: use up the Team seat's week before its reset) ---
+QS="2:0:-:99:ok 4:0:-:100:ok"
+QC="PREFER_SLOT=5
+PREFER_UNTIL=$(( NOW + 86400 ))"
+t "Q1 spend first: the slot with room takes the login" 'WOULD SWITCH → 5 .*\[spend first: 5 at 0%, 7d 40%, until ' \
+  1 "1:null:-:20:ok 5:0:-:40:ok $QS" "$QC" "" ' 5: 5h 0% .*spend first until '
+t "Q2 spend first ends at PREFER_UNTIL" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:20:ok 5:0:-:40:ok $QS" "PREFER_SLOT=5
+PREFER_UNTIL=$(( NOW - 60 ))"
+t "Q3 spend first needs room on the slot" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:20:ok 5:95:100:40:ok $QS" "$QC"
+t "Q4 on the spend-first slot, no stagger to an idle account" '^[0-9:]{8} no switch: 5 at 50%' \
+  5 "5:50:100:40:ok 1:0:-:20:ok $QS" "$QC"
+t "Q4' without spend first, the same is a stagger" 'WOULD SWITCH → 1 .*\[stagger: 1 is idle' \
+  5 "5:50:100:40:ok 1:0:-:20:ok $QS"
+t "Q5 on the spend-first slot at its 5h limit: limit switch off it" 'WOULD SWITCH → 1 .*\[limit: 5 at 96%' \
+  5 "5:96:100:40:ok 1:0:-:20:ok $QS" "$QC"
+t "Q6 spend first waits for the slot's window to reset after leaving it" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:20:ok 5:96:100:40:ok $QS" "$QC" "$(( NOW - 120 )) 5 - 96 1"
+t "Q7 spend first outranks being the reserve while it lasts" 'WOULD SWITCH → 5 .*\[spend first: 5 at 0%' \
+  1 "1:null:-:20:ok 5:0:-:40:ok $QS" "$QC
+RESERVE_SLOT=5
+RESERVE_5H_MAX=50
+RESERVE_WEEK_MAX=50"
+t "Q7' once it ends, the same slot is the reserve again" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:20:ok 5:0:-:40:ok $QS" "PREFER_SLOT=5
+PREFER_UNTIL=$(( NOW - 60 ))
+RESERVE_SLOT=5
+RESERVE_5H_MAX=50
+RESERVE_WEEK_MAX=50" "" ' 5: 5h 0% .*reserve to 5h 50 7d 50'
+t "Q8 on the spend-first slot that is also the reserve: no off-the-reserve" '^[0-9:]{8} no switch: 5 at 30%' \
+  5 "5:30:200:40:ok 1:0:-:20:ok $QS" "$QC
+RESERVE_SLOT=5"
 t "10g 7-day rule" 'WOULD SWITCH → 2 .*\[7-day: 1 at 91% on its 7d' \
   1 "1:30:200:91:ok 2:50:120:10:ok 3:0:-:99:ok 4:0:-:100:ok"
 t "10h a passed 7d reset counts as 0%" 'WOULD SWITCH → 2 .*\[limit:' \
