@@ -217,6 +217,34 @@ struct LiveMeterDisplayTests {
         #expect(PacerMeterFormat.number(51, isEstimate: false) == "51")
     }
 
+    /// At a reading of 100 the live meter is capped, so it adds nothing: the
+    /// card shows the reading, not "100.0%, estimate". 99 is still an estimate,
+    /// and a value restarted past a reset is unchanged.
+    @Test func atAReadingOf100TheCardShowsTheReadingNotAnEstimate() throws {
+        func value(_ read: Double, shown: Double, restarted: Bool = false, reading: MeterReading) -> LiveMeterValue {
+            LiveMeterValue(percent: shown.rounded(.down), reading: reading, addedPoints: 0, exactAdded: 0.4, spendUSD: 5,
+                           rateSource: .perModel, restarted: restarted, asOf: Self.now, exactPercent: shown)
+        }
+        let at100 = MeterReading(at: Self.now.addingTimeInterval(-480), percent: 100, resetsAt: nil)
+        let r = LiveMeterReadout(reading: at100, live: value(100, shown: 100, reading: at100), now: Self.now)
+        #expect(r.live?.isEstimate == true)
+        #expect(!r.isEstimate)
+        #expect(r.percent == 100)
+        #expect(r.text == "100%")
+        #expect(r.captionParts.lead == "read" && r.captionParts.trail == "")
+        #expect(r.caption(age: "8m ago") == "read 8m ago")
+
+        let at99 = MeterReading(at: Self.now.addingTimeInterval(-480), percent: 99, resetsAt: nil)
+        let e = LiveMeterReadout(reading: at99, live: value(99, shown: 99.4, reading: at99), now: Self.now)
+        #expect(e.isEstimate)
+        #expect(e.text == "99.4%")
+
+        let past = LiveMeterReadout(reading: at100, live: value(100, shown: 3.2, restarted: true, reading: at100),
+                                    now: Self.now)
+        #expect(past.isEstimate)
+        #expect(past.text == "3.2%")
+    }
+
     // MARK: - The shared schedule
 
     /// Every age label and its hover are drawn on the wall clock's whole
