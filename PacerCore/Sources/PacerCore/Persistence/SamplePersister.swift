@@ -505,6 +505,26 @@ public final class SamplePersister {
     /// Whether the one-time store walk has run for this persister.
     private var preloaded = false
 
+    /// Whether the dedup map is in memory. Until it is, the first insert
+    /// loads it from the index, or walks the store to rebuild it; the scan
+    /// runs that cycle at utility (`ScanCoordinator.CycleKind.backfill`, #608).
+    public var isPreloaded: Bool { preloaded }
+
+    /// Whether the next pass has buckets to rebuild that no new turn asked
+    /// for: found missing, stale or stranded by a walk or the integrity check,
+    /// or still marked by a pass that died before its save. A rebuild can take
+    /// the bulk path over thousands of buckets, so the scan runs that pass at
+    /// utility (`ScanCoordinator.CycleKind.backfill`, #608). Reads sets only.
+    public var hasPendingRebuild: Bool {
+        !missingAggregatePairs.isEmpty || !missingProjectAggregatePairs.isEmpty
+            || !missingHourBuckets.isEmpty || !missingSessionIds.isEmpty
+            || !strandedHourBuckets.isEmpty
+            || !staleAggregatePairs.isEmpty || !staleProjectAggregatePairs.isEmpty
+            || !staleHourBuckets.isEmpty || !staleSessionIds.isEmpty
+            || !dirtyPairs.isEmpty || !dirtyProjectDates.isEmpty
+            || !dirtyHourBuckets.isEmpty || !dirtySessionIds.isEmpty
+    }
+
     /// Run the store walk if it hasn't run yet.
     ///
     /// Deferred rather than done in `init` because the walk costs 9-16 s on a

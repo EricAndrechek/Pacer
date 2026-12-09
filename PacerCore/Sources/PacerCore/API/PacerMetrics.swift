@@ -216,6 +216,15 @@ public struct PacerMetrics: Sendable {
         }
         m.append(PacerMetric("pacer_forecast_fresh", s.dataSource.forecastFresh ? 1 : 0,
                              help: "1 if a fresh engine projection backs the forecast metrics, else 0."))
+        // How far ingest runs behind the transcripts (#608). The live meter
+        // counts only ingested turns, so a consumer acting on
+        // `pacer_rate_limit_live_*` should trust it only while this is small.
+        // One series, no account label: one scan reads every account. Omitted
+        // where nothing watches the transcripts (the CLI's own reads).
+        if let lag = s.dataSource.ingestLagSeconds {
+            m.append(PacerMetric("pacer_ingest_lag_seconds", Double(lag),
+                                 help: "Seconds the oldest unread transcript change has waited to be ingested; 0 when caught up."))
+        }
 
         // Per-model breakdown for today (omitted when no usage yet).
         let modelCostHelp = "Today's spend per model in USD."

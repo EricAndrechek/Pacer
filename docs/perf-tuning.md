@@ -47,7 +47,10 @@ later overnight loops, so don't put durable knowledge there.
    underneath; `sPol=` names the rule, e.g. `restamp:1`), expired
    (`SessionRollupCache.maxAge`), or uncached (first touch). New turns and
    streamed upgrades are deltas, however many arrive in one scan (#180,
-   #177), so `sPol=cap` only shows on a read of history.
+   #177), so `sPol=cap` only shows on a read of history. `lag=N`, after
+   `ms=`, is how far the store ran behind the transcripts: seconds from the
+   newest turn the cycle inserted to its commit (#608, "Scan priority on a
+   loaded Mac", below).
 2. **`make perf-snapshot`.** One-shot CLI: 10 s `sample(1)` CPU
    profile, 5× `top` snapshots, last 500 log lines distilled into
    P50/P90/P99 + per-phase median, sqlite row counts. Output:
@@ -546,6 +549,65 @@ result's bytes are skipped eight at a time. A whole-tree scan went from 89.0 G
 to 110.7 G instructions (4.43 → 5.68 s); without a queue (tests, diagnostic
 runs) it is unchanged. Numbers and the bulk importer's side are in
 `docs/duckdb-archive.md`, "what a session did, beside its turns".
+
+## Scan priority on a loaded Mac (2026-12-09, #608)
+
+Every cycle used to run at `ScanCoordinator.loopPriority`, utility (#326).
+On a Mac held at a load of 40 to 500 by other jobs at default QoS, incremental
+cycles took `ms=18158`, `47780`, `85398` and `513887`, and the newest turn in
+the store was 13 minutes older than the latest usage reading. The live meter
+adds the spend of turns stamped after a reading, and only turns already in
+the store, so it counted nothing and sat under every new reading. Pacer's
+worker threads were at priority 20, everyone else's at 31.
+
+Now each cycle gets the priority its kind needs (`ScanCyclePriority.swift`):
+
+| Kind | What it does | Priority |
+| --- | --- | --- |
+| `incremental` | the lines appended since the last cycle | default (`.medium`) |
+| `coldStart` | the launch's first cycle (or the next, if it failed) | utility |
+| `fullRescan` | `currentScanVersion` bump: every transcript from byte zero | utility |
+| `versionBump` | cost or path version bump, or a cost-mode change | utility |
+| `backfill` | dedup map load or rebuild, integrity rebuilds, the duplicate repair | utility |
+
+Default, not user-initiated: a cycle needs a fair share beside the jobs
+loading the Mac, not precedence over them. The integrity read, the history
+prune and the archive sync were already detached at utility and stay there.
+
+**How the loop does it.** The loop task stays at utility and runs the launch's
+cycle itself. A second task at default reads the watcher's triggers and runs
+incremental cycles; a trigger for any other kind ends it, the loop runs that
+cycle at utility, then starts another reader. Two things ruled out the obvious
+shapes, both measured on Swift 6.4:
+
+- A task-group child given a higher priority than its parent runs at the
+  parent's. "Each cycle as a child task" leaves every cycle at utility.
+- Awaiting a task raises it to the waiter's priority. A default-priority loop
+  awaiting a utility task for a rebuild would run the rebuild at default.
+
+The quit raises the loop to wait for the pass in flight; that reaches the
+reader through the loop's await, and the cycle inside it.
+
+**What still runs at default inside an incremental cycle.** The kind is decided
+before the cycle reads anything, from memory. Work a cycle only finds once it
+has read its lines runs at its priority: 64 or more sessions written at once
+take a rollup's bulk path, new prices re-price the buckets they touch, and the
+daily recount of per-account totals reads the `accountId` index. Each is
+seconds at most, rare, and nothing can lower a running task.
+
+**Measuring it.**
+
+- The scan line carries ` lag=N` after `ms=`: whole seconds from the newest
+  turn the cycle inserted to its commit. Absent on a cycle that inserted
+  nothing.
+- A hand-off logs `cycle: <kind> - at utility` once per run of one kind.
+- The local API exports `pacer_ingest_lag_seconds` on `/metrics` and
+  `dataSource.ingestLagSeconds` on `/v1/snapshot`: how long the oldest
+  transcript change FSEvents reported has waited for the cycle that reads it
+  to commit. 0 when nothing is waiting, so an idle account reads as caught up.
+  One value for every account. Absent where no watcher runs (the `pacer`
+  command line's own reads). Read when the answer is served, never from the
+  background build. `IngestBacklog` holds it.
 
 ## Open work (deferred from the autonomous loop)
 

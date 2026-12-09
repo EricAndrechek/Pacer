@@ -213,7 +213,10 @@ final class AppBackgroundService {
                 // And what the transcripts say about how sessions ran: turn
                 // starts, tool calls, subagents (#275). Local only. Read only
                 // when there is an archive to take it.
-                metadataQueue: Self.archiveStagingURL() == nil ? nil : .shared),
+                metadataQueue: Self.archiveStagingURL() == nil ? nil : .shared,
+                // How long transcript changes wait to be ingested, for the
+                // local API's `pacer_ingest_lag_seconds` (#608).
+                ingestBacklog: .shared),
             oauthClient: oauthClient,
             oauthPoolStore: KeychainTokenPoolStore()
         )
@@ -272,9 +275,10 @@ final class AppBackgroundService {
         if let coord = coordinator {
             // Raise the scan loop to the quit's priority while its pass is
             // waited for: it runs at `loopPriority` (utility), which a starved
-            // Mac barely schedules, and awaiting a task's result escalates
-            // that task, the cycle in flight with it. The waiting task
-            // ends when the loop does, right after.
+            // Mac barely schedules, and its incremental cycles at default
+            // (#608). Awaiting a task's result escalates that task, the cycle
+            // in flight with it (the loop's trigger reader too, which the loop
+            // awaits). The waiting task ends when the loop does, right after.
             if let loop = coordinatorTask {
                 Task(priority: .userInitiated) { _ = await loop.result }
             }
