@@ -49,12 +49,23 @@ public struct LiveMeterReadout: Sendable, Equatable {
 
     /// Whether the number shown is the live meter's estimate rather than
     /// Anthropic's reading (`LiveMeterValue.isEstimate`).
-    public var isEstimate: Bool { live?.isEstimate ?? false }
+    public var isEstimate: Bool { (live?.isEstimate ?? false) && !readingIsTheLimit }
+
+    /// The reading is at the limit and the live value has not restarted past
+    /// a reset. The live meter is capped at 100, so spend since the reading
+    /// adds nothing: the card showed "100.0%" captioned "estimate · Anthropic
+    /// read 100%", an estimate of a number that cannot move (owner's report).
+    /// This is the display's rule only: `LiveMeterValue.isEstimate`,
+    /// `/metrics` and the drift log keep their meaning (spend was added).
+    var readingIsTheLimit: Bool {
+        guard let live else { return false }
+        return !live.restarted && reading.percent >= 100
+    }
 
     /// The number to show: the estimate to one decimal, else the reading
     /// (`PacerMeterFormat`).
     public var percent: Double {
-        guard let live, live.isEstimate else { return reading.percent }
+        guard let live, isEstimate else { return reading.percent }
         return live.shownPercent
     }
 
