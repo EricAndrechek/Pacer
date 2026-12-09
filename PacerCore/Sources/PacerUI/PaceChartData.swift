@@ -96,9 +96,9 @@ public extension PaceChartView.Data {
 
     /// The same line with a ring at each mid-cycle fall to zero (#594): the
     /// top of each fall, inside this chart's cycle. A ring marks the reset,
-    /// whoever made it; only the "limit reset used" chip says it was the
-    /// account's own (a fall Anthropic made for everyone keeps the ring and
-    /// gets no chip, `LimitResetUse.isShared`). Layered on by the
+    /// whoever made it, and the "reset early" chip says only that it
+    /// happened: Pacer cannot tell whose it was (`LimitResetUse.isShared`
+    /// still says whether another account fell too). Layered on by the
     /// dashboard only, like the forecast, so the base stays what the share
     /// image and the widgets draw.
     func withResetUses(_ uses: [LimitResetUse]) -> PaceChartView.Data {

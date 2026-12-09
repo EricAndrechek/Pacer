@@ -280,7 +280,7 @@ struct PaceChartCard: View {
             if seeded.allSatisfy({ $0.loadedThrough != nil }) {
                 _series = State(initialValue: seeded)
                 // With the series it was read for, so the first frame does
-                // not say "limit reset used" of a fall every account had.
+                // not mark a fall every account had as shared.
                 _fallsElsewhere = State(
                     initialValue: cache.resetFallsElsewhere(forPickedScope: UsageScope.shared.accountId))
             }
@@ -920,9 +920,9 @@ struct PaceChartCard: View {
         /// Where a limit reset emptied this window in its current cycle
         /// (#594): a ring each on the chart. Empty nearly always.
         var resetUses: [LimitResetUse] = []
-        /// When this window says "limit reset used", if it does
-        /// (`PaceSeriesPrep.Fixed.resetUsedAt`).
-        var resetUsedAt: Date?
+        /// When this window says "reset early", if it does
+        /// (`PaceSeriesPrep.Fixed.resetEarlyAt`).
+        var resetEarlyAt: Date?
 
         struct SeverityTag: Equatable { let text: String; let band: UsageBand }
     }
@@ -1010,7 +1010,7 @@ struct PaceChartCard: View {
                     baseChart: window.baseChart,
                     isActive: row.isActive, isActiveAccount: isActiveAccount(entry),
                     severity: severity, isScoped: true,
-                    resetUses: window.resetUses, resetUsedAt: window.resetUsedAt)))
+                    resetUses: window.resetUses, resetEarlyAt: window.resetEarlyAt)))
             }
             out += tagged
                 .sorted { lhs, rhs in
@@ -1078,7 +1078,7 @@ struct PaceChartCard: View {
             baseChart: window.baseChart,
             isActive: false, isActiveAccount: isActiveAccount(entry),
             severity: nil, isScoped: false,
-            resetUses: window.resetUses, resetUsedAt: window.resetUsedAt)
+            resetUses: window.resetUses, resetEarlyAt: window.resetEarlyAt)
     }
 
     // MARK: - Engine refresh
@@ -1802,7 +1802,7 @@ private struct PaceColumn: View {
         // whatever `cswap` switched *to*. The caption says when the number is
         // from; that is the only honest claim left.
         //
-        // "limit reset used" is not one of those: it is a reading, of the
+        // "reset early" is not one of those: it is a reading, of the
         // moment the meter fell, and stays beside the ring it names.
         if let cycle, !cycle.isAwaiting {
             HStack(spacing: 6) {
@@ -1814,8 +1814,8 @@ private struct PaceColumn: View {
                     burnRateChip(row.burn)
                     if row.showsForecast { forecastChipView }
                 }
-                if let usedAt = column.resetUsedAt {
-                    PacerLimitResetUsedChip(at: usedAt)
+                if let usedAt = column.resetEarlyAt {
+                    PacerLimitResetEarlyChip(at: usedAt)
                 }
             }
         }

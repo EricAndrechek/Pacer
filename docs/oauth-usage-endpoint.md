@@ -152,9 +152,11 @@ asked for (`LimitResetUse`): the meter falls from at least 10% to at most 1%
 from one reading to the next, mid-cycle, with the window's reset time unchanged
 (the same cycle by `RateLimitCycle.contains`, never `==`) and the next reading
 still down. The pace chart rings the top of the fall and that window says
-"limit reset used Tue 11 AM". When another account fell within the hour it was
-Anthropic resetting everyone: the ring stays, the chip does not, and the
-early-reset alert says Anthropic reset limits. When another account was read
+"reset early Tue 11 AM". The chip does not say whose reset it was: Pacer can't
+tell one the owner used from one Anthropic made, so a fall another account
+shared gets the same ring and chip. The early-reset alert does use that: when
+another account fell within the hour it was Anthropic resetting everyone, and
+the alert says Anthropic reset limits. When another account was read
 across the fall and did not move, the owner used a reset and no banner is
 posted; when no account can tell (a single-account Mac), a plain "limit reset"
 banner states the fall and names no cause. How many resets an account holds is not

@@ -150,9 +150,9 @@ import Testing
         // A full reset from the same level on both: the first column.
         #expect(LimitResetUse.chipTimes([[Self.use(1)], [Self.use(0)]])
                 == [at.addingTimeInterval(60), nil])
-        // Anthropic's reset is said by nobody.
+        // A shared reset is said too: the chip does not claim whose it was.
         #expect(LimitResetUse.chipTimes([[Self.use(0, shared: true)], [Self.use(0, shared: true)]])
-                == [nil, nil])
+                == [at, nil])
         // Two uses a day apart in one window: its newest.
         #expect(LimitResetUse.chipTimes([[Self.use(0), Self.use(1440, from: 60)]])
                 == [at.addingTimeInterval(1440 * 60)])
@@ -193,7 +193,7 @@ import Testing
         let fellAt = Self.now.addingTimeInterval(-600 * 60)
         #expect(prep.sevenDay.resetUses.map(\.at) == [fellAt])
         #expect(prep.sevenDay.resetUses.first?.droppedFrom == 100)
-        #expect(prep.sevenDay.resetUsedAt == fellAt)
+        #expect(prep.sevenDay.resetEarlyAt == fellAt)
         #expect(prep.fiveHour.resetUses.isEmpty)
         // The line itself is the one the share image draws: no ring until
         // the dashboard layers it on.
@@ -211,7 +211,7 @@ import Testing
     func noUseNoMark() {
         let prep = Self.prep(fallMinutesAgo: nil)
         #expect(prep.sevenDay.resetUses.isEmpty)
-        #expect(prep.sevenDay.resetUsedAt == nil)
+        #expect(prep.sevenDay.resetEarlyAt == nil)
         #expect(prep.resetUseTimes.isEmpty)
         #expect(prep.resolvingResetUses(sharedWith: [Self.now]) == prep)
     }
@@ -229,7 +229,7 @@ import Testing
         #expect(prep.sevenDay.resetUses.isEmpty)
     }
 
-    @Test("several accounts falling within the hour: rings, and nobody says used")
+    @Test("several accounts falling within the hour: rings, and the chip says it as well")
     func severalAccountsAtOnce() {
         let a = Self.prep(fallMinutesAgo: 600)
         let b = Self.prep(fallMinutesAgo: 585)
@@ -237,20 +237,20 @@ import Testing
         let together = PaceSeriesPrep.resolvingResetUses([a, b, quiet])
         #expect(together[0].sevenDay.resetUses.map(\.isShared) == [true])
         #expect(together[1].sevenDay.resetUses.map(\.isShared) == [true])
-        #expect(together[0].sevenDay.resetUsedAt == nil)
-        #expect(together[1].sevenDay.resetUsedAt == nil)
+        #expect(together[0].sevenDay.resetEarlyAt == Self.now.addingTimeInterval(-600 * 60))
+        #expect(together[1].sevenDay.resetEarlyAt == Self.now.addingTimeInterval(-585 * 60))
         #expect(together[2] == quiet)
         // One account alone: its own use.
         let alone = PaceSeriesPrep.resolvingResetUses([a, quiet])
-        #expect(alone[0].sevenDay.resetUsedAt == Self.now.addingTimeInterval(-600 * 60))
+        #expect(alone[0].sevenDay.resetEarlyAt == Self.now.addingTimeInterval(-600 * 60))
         // Two accounts a day apart: each its own.
         let apart = PaceSeriesPrep.resolvingResetUses([a, Self.prep(fallMinutesAgo: 2040)])
-        #expect(apart.allSatisfy { $0.sevenDay.resetUsedAt != nil })
+        #expect(apart.allSatisfy { $0.sevenDay.resetEarlyAt != nil })
         // An account that is not loaded fell too: the same answer.
         let elsewhere = PaceSeriesPrep.resolvingResetUses(
             [a], elsewhere: [Self.now.addingTimeInterval(-590 * 60)])
         #expect(elsewhere[0].sevenDay.resetUses.map(\.isShared) == [true])
-        #expect(elsewhere[0].sevenDay.resetUsedAt == nil)
+        #expect(elsewhere[0].sevenDay.resetEarlyAt == Self.now.addingTimeInterval(-600 * 60))
         // Resolved again with nothing elsewhere, it is the account's own again.
         #expect(PaceSeriesPrep.resolvingResetUses(elsewhere)[0] == a)
     }
@@ -272,8 +272,8 @@ import Testing
                                           windows: [row], now: Self.now)
         #expect(prep.sevenDay.resetUses.map(\.at) == [fellAt])
         #expect(prep.scoped.first?.resetUses.map(\.at) == [fellAt])
-        #expect(prep.sevenDay.resetUsedAt == fellAt)
-        #expect(prep.scoped.first?.resetUsedAt == nil)
+        #expect(prep.sevenDay.resetEarlyAt == fellAt)
+        #expect(prep.scoped.first?.resetEarlyAt == nil)
     }
 
     // MARK: - The words
@@ -281,9 +281,10 @@ import Testing
     @Test("the chip's words")
     func words() {
         let at = Self.now
-        #expect(PacerLimitResets.usedText(at: at) == "limit reset used \(pacerWeekdayClock(at))")
-        #expect(PacerLimitResets.usedShortText == "limit reset used")
-        #expect(PacerLimitResets.usedHelp(at: at).hasPrefix("Used \(pacerWeekdayClock(at)): "))
+        #expect(PacerLimitResets.earlyText(at: at) == "reset early \(pacerWeekdayClock(at))")
+        #expect(PacerLimitResets.earlyShortText == "reset early")
+        #expect(PacerLimitResets.earlyHelp(at: at)
+            == "Reset before its scheduled time, \(pacerWeekdayClock(at)): the meter fell to zero mid-cycle with its reset time unchanged. Pacer can't tell a limit reset you used from one Anthropic made.")
     }
 
     // MARK: - Accounts that are not loaded

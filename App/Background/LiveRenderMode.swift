@@ -33,8 +33,8 @@ import PacerUI
 /// A used limit reset (#594) shows on the `pace` page wherever the stored
 /// readings hold one. `resetMarks` draws the same thing whatever the store
 /// holds: the chart on made-up readings with a reset used in them, as the
-/// account's own (ring and chip), as Anthropic's reset of everyone (ring
-/// only), in light, and in a column too narrow for the time.
+/// account's own, as Anthropic's reset of everyone (ring and chip alike,
+/// since the chip no longer says whose), in light, and in a column too narrow for the time.
 ///
 /// Run it alongside the live app:
 ///
@@ -560,14 +560,14 @@ private struct ResetMarkRender: View {
             : alone
         let window = prep.sevenDay
         VStack(alignment: .leading, spacing: 8) {
-            Eyebrow(text: shared ? "7-day · every account fell within the hour" : "7-day · a limit reset used")
+            Eyebrow(text: shared ? "7-day · every account fell within the hour" : "7-day · a reset early")
             HStack(spacing: 6) {
                 Chip(text: "+10%/hr", systemImage: "arrow.up.right", tint: .secondary, size: .compact)
                     .fixedSize()
                 Chip(text: "may hit limit in 6 hr", tint: .orange, size: .compact)
                     .fixedSize()
-                if let usedAt = window.resetUsedAt {
-                    PacerLimitResetUsedChip(at: usedAt)
+                if let usedAt = window.resetEarlyAt {
+                    PacerLimitResetEarlyChip(at: usedAt)
                 }
             }
             if let chart = window.baseChart {
