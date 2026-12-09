@@ -133,8 +133,13 @@ import PacerTestSandbox
     /// End to end through `runForever`, from a loop started at utility as the
     /// app starts it: the launch's cycle and a backfill run at utility, an
     /// incremental cycle at default.
+    ///
+    /// Slow in a full run, by design: every test's coordinator shares the
+    /// scan actor, which serves its default-priority jobs first, so this
+    /// loop's utility cycles wait for them — #608's starvation, in miniature.
     @ScanActor
-    @Test func theLoopRunsIncrementalCyclesAtDefaultAndTheRestAtUtility() async throws {
+    @Test(.timeLimit(.minutes(5)))
+    func theLoopRunsIncrementalCyclesAtDefaultAndTheRestAtUtility() async throws {
         let r = try root(files: ["a.jsonl": [line("1", at: Date().addingTimeInterval(-60))]])
         defer { try? FileManager.default.removeItem(at: r) }
         let transcript = r.appendingPathComponent("projects/-tmp-priority/a.jsonl")
@@ -246,10 +251,11 @@ import PacerTestSandbox
     }
 
     /// Polls, without awaiting the loop's task: awaiting it would raise its
-    /// priority, which is what the test measures.
+    /// priority, which is what the test measures. The deadline is generous
+    /// because a utility cycle in a full parallel run waits behind the rest.
     @ScanActor
     private func waitFor(_ condition: @ScanActor () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(30)
+        let deadline = Date().addingTimeInterval(240)
         while !condition() {
             guard Date() < deadline else {
                 Issue.record("timed out waiting for the scan loop")
