@@ -45,11 +45,10 @@ public struct PaceSeriesPrep: Sendable, Equatable {
         /// Where the meter fell to about zero in the current cycle
         /// (`LimitResetUse`, #594), oldest first: a ring each on the chart.
         public var resetUses: [LimitResetUse] = []
-        /// When this window says "limit reset used": the newest use it
-        /// speaks for (`LimitResetUse.chipTimes`). Nil with no use, with one
-        /// Anthropic made for everyone, and when a sibling window of the
-        /// account says it instead.
-        public var resetUsedAt: Date?
+        /// When this window says "reset early": the newest use it speaks
+        /// for (`LimitResetUse.chipTimes`), shared or not. Nil with no use,
+        /// and when a sibling window of the account says it instead.
+        public var resetEarlyAt: Date?
     }
 
     /// One scoped (`limits[]`) window of one account, in `latestBatch` order.
@@ -62,9 +61,9 @@ public struct PaceSeriesPrep: Sendable, Equatable {
         public let recentBurn: Double?
         /// `PaceChartView.Data.cycle(scoped:history:)`.
         public let baseChart: PaceChartView.Data?
-        /// As `Fixed.resetUses` and `Fixed.resetUsedAt`.
+        /// As `Fixed.resetUses` and `Fixed.resetEarlyAt`.
         public var resetUses: [LimitResetUse] = []
-        public var resetUsedAt: Date?
+        public var resetEarlyAt: Date?
     }
 
     public let preparedAt: Date
@@ -171,7 +170,7 @@ public struct PaceSeriesPrep: Sendable, Equatable {
                     resets: row.resetsAt, duration: duration, now: now))
         }
 
-        // Which window says "limit reset used" is decided across the account;
+        // Which window says "reset early" is decided across the account;
         // whether another account fell too is the caller's to add
         // (`resolvingResetUses`).
         return PaceSeriesPrep(
@@ -214,7 +213,7 @@ public struct PaceSeriesPrep: Sendable, Equatable {
 
     /// The same reduction with each use marked shared when one of
     /// `elsewhere` (falls on other accounts) is within the hour, and
-    /// "limit reset used" given to one window per use
+    /// "reset early" given to one window per use
     /// (`LimitResetUse.chipTimes`). Unchanged when no window has a use.
     public func resolvingResetUses(sharedWith elsewhere: [Date]) -> PaceSeriesPrep {
         let found: [[LimitResetUse]] = [fiveHour.resetUses, sevenDay.resetUses] + scoped.map(\.resetUses)
@@ -223,14 +222,14 @@ public struct PaceSeriesPrep: Sendable, Equatable {
         let usedAt = LimitResetUse.chipTimes(marked)
         var five = fiveHour
         five.resetUses = marked[0]
-        five.resetUsedAt = usedAt[0]
+        five.resetEarlyAt = usedAt[0]
         var seven = sevenDay
         seven.resetUses = marked[1]
-        seven.resetUsedAt = usedAt[1]
+        seven.resetEarlyAt = usedAt[1]
         var windows = scoped
         for index in windows.indices {
             windows[index].resetUses = marked[index + 2]
-            windows[index].resetUsedAt = usedAt[index + 2]
+            windows[index].resetEarlyAt = usedAt[index + 2]
         }
         return PaceSeriesPrep(
             preparedAt: preparedAt, newestFixedAt: newestFixedAt, typicalPollGap: typicalPollGap,

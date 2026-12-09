@@ -116,18 +116,18 @@ public struct LimitResetUse: Sendable, Equatable {
     }
 
     /// For each of one account's windows (`windows[i]` its uses), when it
-    /// says "limit reset used", or nil.
+    /// says "reset early", or nil.
     ///
     /// One reset can empty several windows at once: a weekly one takes the
     /// 7-day meter and a model's weekly meter down together. Each chart gets
     /// its ring, and one window says it in words: the one that fell
     /// furthest, the earlier in column order on a tie, so the time is not
     /// written twice. A window speaks for its newest such use. A shared use
-    /// is said by nobody.
+    /// is said too: the chip does not claim whose reset it was.
     public static func chipTimes(_ windows: [[LimitResetUse]]) -> [Date?] {
         var own: [(window: Int, use: LimitResetUse)] = []
         for (index, uses) in windows.enumerated() {
-            for use in uses where !use.isShared { own.append((index, use)) }
+            for use in uses { own.append((index, use)) }
         }
         own.sort { $0.use.at != $1.use.at ? $0.use.at < $1.use.at : $0.window < $1.window }
         var times = [Date?](repeating: nil, count: windows.count)
