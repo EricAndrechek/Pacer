@@ -98,7 +98,7 @@ load_conf() {
   local -A def=([EARLY]=2 [STAGGER]=9000 [MIN_SWITCH_GAP]=300 [BRIDGE_MIN_PTS]=6
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
-    [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990)
+    [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; RESERVE_SLOT=""
@@ -314,6 +314,9 @@ safe7() {
     if (m < 1) m = 1; m = (m == int(m)) ? m : int(m) + 1; print 100 - m }'
 }
 switch_at() { echo $(( $(safe5 "$1") - EARLY )); }
+# The reserve's 5h ceiling as a bridge: its switch point, or RESERVE_5H_MAX if
+# lower, so the work it is kept for still has its window.
+rsv_at() { local a; a=$(switch_at "$1"); [ "$RESERVE_5H_MAX" -lt "$a" ] && a=$RESERVE_5H_MAX; echo "$a"; }
 active_slot() { cswap status 2>/dev/null | awk 'NR == 1 { if (match($0, /Account-[0-9]+/)) print substr($0, RSTART + 8, RLENGTH - 8) }'; }
 fmt_left() {
   local s=$1; [ "$s" = - ] && { echo -; return; }
@@ -712,6 +715,7 @@ while :; do
       else h5="5h $(eff5 "$sid")% (sw $(switch_at "$sid")) left $(fmt_left "$(left5 "$sid")")"; fi
       if [ "$s" = "$act" ] && [ -n "$wk10" ]; then lim7="live $(tenths "$wk10")%, lim $(tenths "$wklim10")"
       else lim7="lim $(wkmax "$s")"; fi
+      [ "$s" = "${RESERVE_SLOT:-}" ] && lim7+="; reserve to 5h ${RESERVE_5H_MAX} 7d ${RESERVE_WEEK_MAX}"
       line+=" | $s: $h5 7d $(eff7 "$sid")% ($lim7) left $(fmt_left "$(left7 "$sid")") [${STAT[$sid]} $(( ${AGE[$sid]:-0} / 60 ))m]"
     done
     line+=" | burn ${burn}%/h ($burn_src): a target needs ${need} points, expiring ${xneed}; 7d burn ${burn7:-?}%/h ($burn7_src): a target needs ${n7} points of 7d room"
@@ -756,6 +760,10 @@ while :; do
       room=-; [ "$v" != - ] && room=$(( $(switch_at "$sid") - v ))
       why=""
       if excluded "$s"; then why=excluded
+      # The reserve is a bridge, never a normal target: an account kept for
+      # other work (2026-12-09: a Team seat with a quarter of an Ultra's
+      # allowance) had full room and would otherwise be picked first.
+      elif [ "$s" = "${RESERVE_SLOT:-}" ]; then why="reserve: a bridge only"
       elif [ "${STAT[$sid]:-?}" != ok ]; then why=${STAT[$sid]:-?}
       # A missing figure is never 0% and room.
       elif [ "$v" = - ] || [ "$w" = - ]; then why="no reading"
@@ -790,20 +798,23 @@ while :; do
     done
     others=${others% | }
     hb_targets=$qual
-    # The reserve: only when the active account is at its 5h limit and no
-    # normal account has room. Never chosen by the stagger or expiring rules.
+    # The reserve: only when the active account is at its 5h or 7d limit and
+    # no normal account has room, and only up to its own caps: RESERVE_5H_MAX
+    # (or its switch point, if lower) and RESERVE_WEEK_MAX. Never chosen by the
+    # stagger or expiring rules, and left as soon as a normal account has room.
     rsv=""
     if [ -n "$RESERVE_SLOT" ] && [ -n "${ID[$RESERVE_SLOT]:-}" ] && [ -z "$best" ] && [ "$RESERVE_SLOT" != "$act" ]; then
       rsid=${ID[$RESERVE_SLOT]}; rv=$(eff5 "$rsid"); rw=$(eff7 "$rsid")
       if [ "$rv" != - ] && [ "$rw" != - ] && [ "${STAT[$rsid]}" = ok ] \
-         && [ $(( $(switch_at "$rsid") - rv )) -ge "$need" ] && [ "$rw" -lt "$RESERVE_WEEK_MAX" ] \
+         && [ $(( $(rsv_at "$rsid") - rv )) -ge "$need" ] && [ "$rw" -lt "$RESERVE_WEEK_MAX" ] \
          && ! just_left "$RESERVE_SLOT"; then
         rsv=$RESERVE_SLOT
       fi
     fi
-    # On the reserve past its cap with nowhere to go: the owner decides, loudly, once.
-    if [ -n "$RESERVE_SLOT" ] && [ "$act" = "$RESERVE_SLOT" ] && [ "$mywk" -ge "$RESERVE_WEEK_MAX" ] && [ -z "$best" ]; then
-      [ "$rsv_err" = 0 ] && say "ERROR reserve $act at 7d ${mywk}% (cap ${RESERVE_WEEK_MAX}%) and nowhere with room — the owner's call"
+    # On the reserve past a cap with nowhere to go: the owner decides, loudly, once.
+    if [ -n "$RESERVE_SLOT" ] && [ "$act" = "$RESERVE_SLOT" ] && [ -z "$best" ] \
+       && { [ "$mywk" -ge "$RESERVE_WEEK_MAX" ] || [ "$mine" -ge "$RESERVE_5H_MAX" ]; }; then
+      [ "$rsv_err" = 0 ] && say "ERROR reserve $act at 5h ${mine}%, 7d ${mywk}% (caps ${RESERVE_5H_MAX}% / ${RESERVE_WEEK_MAX}%) and nowhere with room — the owner's call"
       rsv_err=1
     else
       rsv_err=0
@@ -828,7 +839,11 @@ while :; do
     # Same margin as the safe limit: the burn until the reset plus one poll.
     b0=$(( burn < 0 ? 0 : burn )); outlasts=0
     if [ "$myleft" != - ] && [ $(( mine * 3600 + b0 * (myleft + 300) )) -lt 360000 ]; then outlasts=1; fi
-    if [ "$outlasts" = 1 ] && [ "$mine" -ge $(( at - 3 )) ]; then
+    # Off the reserve as soon as a normal account has room, whatever the
+    # reserve's own figures: it is kept for other work (owner, 2026-12-09).
+    if [ -n "$RESERVE_SLOT" ] && [ "$act" = "$RESERVE_SLOT" ] && [ -n "$best" ]; then
+      switch_to "$pick" "off the reserve: $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}")); reserve $act at ${mine}%, 7d ${mywk}%"
+    elif [ "$outlasts" = 1 ] && [ "$mine" -ge $(( at - 3 )) ]; then
       [ "$DRY" = 1 ] && say "no switch: $act at ${mine}% rides out its reset in $(fmt_left "$myleft") (at ${burn}%/h it cannot reach 100% first)"
     # Limit: no "GAP below the active" test any more. Any target with room
     # for BRIDGE_MIN_MINUTES of burn beats pausing every session; a nearly full
@@ -836,8 +851,8 @@ while :; do
     elif [ "$mine" -ge "$at" ] && [ -n "$best" ]; then
       kind=limit; [ "$pickroom" -lt 20 ] && kind=bridge
       switch_to "$pick" "$kind: $act at ${mine}% (switch point ${at}%, 7d ${mywk}%, 5h resets in $(fmt_left "$myleft")), $pick at ${pickv}% (room ${pickroom} ≥ ${need} for ${BRIDGE_MIN_MINUTES} min at ${burn}%/h, $(win_desc "${ID[$pick]}"))"
-    elif [ "$mine" -ge "$at" ] && [ -n "$rsv" ]; then
-      switch_to "$rsv" "reserve: $act at ${mine}% and nothing else has room; $rsv at $(eff5 "${ID[$rsv]}")% (7d $(eff7 "${ID[$rsv]}")% of ${RESERVE_WEEK_MAX})"
+    elif { [ "$mine" -ge "$at" ] || week_due; } && [ -n "$rsv" ]; then
+      switch_to "$rsv" "reserve: $act at ${mine}% (7d ${mywk_show}) and nothing else has room; $rsv at $(eff5 "${ID[$rsv]}")% of ${RESERVE_5H_MAX} (7d $(eff7 "${ID[$rsv]}")% of ${RESERVE_WEEK_MAX})"
     # The 7-day gets its own test: sharing the 5h rule's "GAP points lower"
     # blocked it whenever the active 5h was low, so a 7d could run out unseen.
     elif week_due && [ -n "$best" ]; then

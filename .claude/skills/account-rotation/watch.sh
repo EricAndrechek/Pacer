@@ -85,6 +85,12 @@ while :; do
     fi
     [ "$cur" -lt "$fb_lines" ] && fb_lines=$cur
   fi
+  # A new cswap release (checked every 6 h, each reported once): the
+  # supervisor reads its notes, upgrades and runs cswap-verify.sh.
+  if [ "$eff" != room ] && [ -x "$HERE/cswap-check.sh" ]; then
+    rel=$("$HERE/cswap-check.sh" 2>/dev/null)
+    if [ -n "$rel" ]; then echo "cswap:"; printf '%s\n' "$rel"; exit 0; fi
+  fi
   # No heartbeat wake while an automatic hold lasts; it restarts after.
   [ "$eff" = room ] && [ "$MODE" != room ] && start=$now
   if [ $(( now - start )) -ge "$HB" ]; then

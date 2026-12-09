@@ -200,7 +200,27 @@ t "10e reserve when nothing else has room" 'WOULD SWITCH → 3 .*\[reserve: 1 at
   1 "1:95:26:63:ok 3:0:-:92:ok $SPENT" 'RESERVE_SLOT=3'
 t "10f reserve past its cap: ERROR + HOLD" '^[0-9:]{8} HOLD 3 at 95%' \
   3 "1:94:26:63:ok 3:95:100:97:ok $SPENT" 'RESERVE_SLOT=3' "" \
-  'ERROR reserve 3 at 7d 97% \(cap 97%\)'
+  'ERROR reserve 3 at 5h 95%, 7d 97% \(caps 99% / 97%\)'
+# --- the reserve as a bridge only (owner, 2026-12-09: a Team seat kept for other work) ---
+RS="2:0:-:99:ok 4:0:-:100:ok"
+t "R1 the reserve is never a normal target, even with the most room" 'WOULD SWITCH → 4 .*\[limit: 1 at 95%' \
+  1 "1:95:26:63:ok 3:0:-:20:ok 4:30:200:50:ok 2:0:-:99:ok" 'RESERVE_SLOT=3'
+t "R1' nothing else has room: the reserve bridges" 'WOULD SWITCH → 3 .*\[reserve: 1 at 95% \(7d 63%\)' \
+  1 "1:95:26:63:ok 3:0:-:20:ok $RS" 'RESERVE_SLOT=3'
+t "R2 a 7d limit with no 5h window also bridges" 'WOULD SWITCH → 3 .*\[reserve: 1 at 0% \(7d 91%\)' \
+  1 "1:null:-:91:ok 3:0:-:20:ok $RS" 'RESERVE_SLOT=3'
+t "R3 off the reserve as soon as a normal account has room" 'WOULD SWITCH → 4 .*\[off the reserve: 4 at 10%' \
+  3 "3:30:200:40:ok 1:95:26:63:ok 4:10:250:40:ok 2:0:-:99:ok" 'RESERVE_SLOT=3'
+t "R4 the reserve's 5h cap: 40 of 50 is too little room" '^[0-9:]{8} HOLD 1 at 95%' \
+  1 "1:95:26:63:ok 3:40:200:20:ok $RS" $'RESERVE_SLOT=3\nRESERVE_5H_MAX=50' "" \
+  '3: 5h 40% .*reserve to 5h 50 7d 97'
+t "R4' the reserve's 5h cap: 30 of 50 bridges" 'WOULD SWITCH → 3 .*\[reserve: 1 at 95%.*3 at 30% of 50' \
+  1 "1:95:26:63:ok 3:30:200:20:ok $RS" $'RESERVE_SLOT=3\nRESERVE_5H_MAX=50'
+t "R5 on the reserve past its 5h cap, nowhere to go: ERROR" '^[0-9:]{8} no switch: 3 at 52%' \
+  3 "3:52:200:20:ok 1:95:26:63:ok $RS" $'RESERVE_SLOT=3\nRESERVE_5H_MAX=50' "" \
+  'ERROR reserve 3 at 5h 52%, 7d 20% \(caps 50% / 97%\)'
+t "R6 the reserve's weekly cap: 60 of 50 is not a bridge" '^[0-9:]{8} HOLD 1 at 95%' \
+  1 "1:95:26:63:ok 3:0:-:60:ok $RS" $'RESERVE_SLOT=3\nRESERVE_WEEK_MAX=50'
 t "10g 7-day rule" 'WOULD SWITCH → 2 .*\[7-day: 1 at 91% on its 7d' \
   1 "1:30:200:91:ok 2:50:120:10:ok 3:0:-:99:ok 4:0:-:100:ok"
 t "10h a passed 7d reset counts as 0%" 'WOULD SWITCH → 2 .*\[limit:' \
