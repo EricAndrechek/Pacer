@@ -98,7 +98,7 @@ load_conf() {
   local -A def=([EARLY]=2 [STAGGER]=9000 [MIN_SWITCH_GAP]=300 [BRIDGE_MIN_PTS]=6
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
-    [NO5_STALE]=600)
+    [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; RESERVE_SLOT=""
@@ -135,17 +135,47 @@ load_conf() {
 # (hours) lifts that cap to the slot's normal limit for the last that-many hours
 # before its 7d reset, so the held-back room gets spent instead of wasted.
 wkmax() {
-  local v="WEEK_MAX_$1" r="WEEK_RELEASE_$1" base l
+  local base
   if [[ ${WEEK_MAX:-auto} =~ ^[0-9]+$ ]]; then base=$WEEK_MAX
   else base=$(( $(safe7 "${ID[$1]:-}") - EARLY )); fi
-  if [ -n "${!v:-}" ]; then
-    if [ -n "${!r:-}" ] && [ "$base" -gt "${!v}" ]; then
-      l=$(left7 "${ID[$1]:-}")
-      if [ "$l" != - ] && [ "$l" -le $(( ${!r} * 3600 )) ]; then echo "$base"; return; fi
-    fi
-    echo "${!v}"
-  else echo "$base"; fi
+  echo $(( $(cap10 "$1" $(( base * 10 ))) / 10 ))
 }
+# A slot's own cap applied to a base limit, both in tenths of a point.
+cap10() {  # slot base10
+  local v="WEEK_MAX_$1" r="WEEK_RELEASE_$1" l
+  if [ -n "${!v:-}" ]; then
+    if [ -n "${!r:-}" ] && [ "$2" -gt $(( ${!v} * 10 )) ]; then
+      l=$(left7 "${ID[$1]:-}")
+      if [ "$l" != - ] && [ "$l" -le $(( ${!r} * 3600 )) ]; then echo "$2"; return; fi
+    fi
+    echo $(( ${!v} * 10 ))
+  else echo "$2"; fi
+}
+# The active account's 7d limit in tenths of a point, from Pacer's decimal
+# estimate; fails when that estimate can't be trusted, and the whole-point rule
+# (wkmax) decides. The whole rule's margin is burn × (reading age + 5 min) on a
+# whole reading up to 5 min old: 3-4 points at 20-30 %/h, so accounts left the
+# login at 96-97% (owner, 2026-12-09: "closer to 99% without hitting the
+# limit"). The estimate is the reading plus the usage counted since, to a
+# tenth, so the margin is only its own error (LIVE_ERR tenths; 2026-11-25 to
+# 12-09 near the top, p99 0.7 and at most 0.9 points under the next reading)
+# plus the burn over its age and LIVE_LAG (one loop plus the switch). It is
+# trusted only as an estimate (live_estimate 1), with Pacer's ingest under
+# LIVE_FRESH seconds behind: under load the scan fell 10+ min behind, counted
+# nothing since each reading, and the estimate sat 1-2 points low (2026-12-09,
+# Pacer #608). Never past LIVE_TOP. A fixed WEEK_MAX keeps whole points.
+live7_lim() {  # slot
+  local id=${ID[$1]:-} base
+  [ -n "$id" ] && [ "${LE7[$id]:-0}" = 1 ] && [ -n "${L7T[$id]:-}" ] || return 1
+  [ -n "$ING_LAG" ] && [ "$ING_LAG" -le "$LIVE_FRESH" ] || return 1
+  [ -n "${burn7:-}" ] && [ "$(left7 "$id")" != - ] || return 1
+  [ "${WEEK_MAX:-auto}" = auto ] || return 1
+  base=$(awk -v b="$burn7" -v a="${LA7[$id]:-60}" -v lag="$LIVE_LAG" -v e="$LIVE_ERR" \
+    -v top="$LIVE_TOP" -v early="$EARLY" 'BEGIN { if (b < 0) b = 0; m = e + b * (a + lag) / 360
+    m = (m == int(m)) ? m : int(m) + 1; l = 1000 - m - early * 10; if (l > top) l = top; print l }')
+  cap10 "$1" "$base"
+}
+tenths() { printf '%d.%d' $(( $1 / 10 )) $(( $1 % 10 )); }
 # Weekly room a target needs: BRIDGE_MIN_MINUTES at the active's 7d burn,
 # rounded up, at least WEEK_ROOM_MIN.
 need7() {  # [minutes, default BRIDGE_MIN_MINUTES]
@@ -162,12 +192,16 @@ say() { if [ "$DRY" = 1 ]; then echo "$(ts) $*"; else echo "$(ts) $*" >>"$LOG"; 
 
 declare -A U5=() R5=() U7=() R7=() RESET_AT=() RESET7_AT=() B5=() A5=() B7=() A7=() ID=() STAT=() AGE=() LEXP=()
 declare -A CU5=() CR5=() CU7=() CR7=()
+# Pacer's decimal 7d estimate (#318), in tenths of a point, whether it is an
+# estimate (1) or just the reading (0), its age, Pacer's own whole 7d reading
+# (RU7: U7 also takes the rounded estimate), and its ingest lag (#608).
+declare -A L7T=() LE7=() LA7=() RU7=(); ING_LAG=""
 SLOTS=(); CACT=""
 read_metrics() {
   local body
   body=$(curl -s -m 8 "$API/metrics") || return 1
   [ -n "$body" ] || return 1
-  U5=(); R5=(); U7=(); B5=(); A5=(); B7=(); A7=()
+  U5=(); R5=(); U7=(); B5=(); A5=(); B7=(); A7=(); L7T=(); LE7=(); LA7=(); RU7=(); ING_LAG=""
   while read -r kind acct win val; do
     case "$kind:$win" in
       # The live estimate counts tokens since the last poll; whole-percent
@@ -178,6 +212,7 @@ read_metrics() {
         if [ -z "${U5[$acct]:-}" ] || [ "$val" -gt "${U5[$acct]}" ]; then U5[$acct]=$val; fi;;
       reset:five_hour) R5[$acct]=$val;;
       used:seven_day|live:seven_day)
+        [ "$kind" = used ] && RU7[$acct]=$val
         if [ -z "${U7[$acct]:-}" ] || [ "$val" -gt "${U7[$acct]}" ]; then U7[$acct]=$val; fi;;
       recent:five_hour) B5[$acct]=$val;;
       model:five_hour) [ -n "${B5[$acct]:-}" ] || B5[$acct]=$val;;
@@ -185,6 +220,10 @@ read_metrics() {
       recent:seven_day) B7[$acct]=$val;;
       model:seven_day) [ -n "${B7[$acct]:-}" ] || B7[$acct]=$val;;
       age:seven_day)   A7[$acct]=$val;;
+      live10:seven_day) L7T[$acct]=$val;;
+      est:seven_day)   LE7[$acct]=$val;;
+      lage:seven_day)  LA7[$acct]=$val;;
+      lag:-)           ING_LAG=$val;;
     esac
   done < <(printf '%s\n' "$body" | awk -F'"' '
     /^pacer_rate_limit_used_ratio\{account="[^"]+",window="(five_hour|seven_day)"\}/ {
@@ -204,7 +243,14 @@ read_metrics() {
     /^pacer_rate_limit_burn_percent_per_hour\{account="[^"]+",window="seven_day"\}/ {
       split($0, v, " "); printf "model %s %s %.3f\n", substr($2,1,8), $4, v[2] }
     /^pacer_rate_limit_sample_age_seconds\{account="[^"]+",window="seven_day"\}/ {
-      split($0, v, " "); printf "age %s %s %d\n", substr($2,1,8), $4, v[2] }')
+      split($0, v, " "); printf "age %s %s %d\n", substr($2,1,8), $4, v[2] }
+    /^pacer_rate_limit_live_used_ratio\{account="[^"]+",window="seven_day"\}/ {
+      split($0, v, " "); printf "live10 %s %s %d\n", substr($2,1,8), $4, v[2]*1000 + 0.5 }
+    /^pacer_rate_limit_live_estimate\{account="[^"]+",window="seven_day"\}/ {
+      split($0, v, " "); printf "est %s %s %d\n", substr($2,1,8), $4, v[2] }
+    /^pacer_rate_limit_live_age_seconds\{account="[^"]+",window="seven_day"\}/ {
+      split($0, v, " "); printf "lage %s %s %d\n", substr($2,1,8), $4, v[2] }
+    /^pacer_ingest_lag_seconds[ {]/ { n = split($0, v, " "); printf "lag - - %d\n", v[n] }')
   # The loop's status is its last command's: a reading that raised nothing used
   # to end it on a false test, the caller took that as "Pacer unreachable", and
   # every Pacer figure was dropped (2026-10-28 to 10-31, unseen by the tests,
@@ -639,6 +685,16 @@ while :; do
   burn7=${B7[$actid]:-}; burn7_src=pacer
   if [ "$DRY" = 1 ] && [ -n "${BURN7_OVERRIDE:-}" ]; then burn7=$BURN7_OVERRIDE; burn7_src=override; fi
   [ -n "$burn7" ] || burn7_src=unknown
+  # The active's 7d in tenths against its decimal limit, when Pacer's estimate
+  # is usable (live7_lim); a whole reading above it (cswap's can be fresher)
+  # wins. Empty: the whole-point rule.
+  wk10=""; wklim10=""
+  if wklim10=$(live7_lim "$act"); then
+    wk10=${L7T[$actid]}
+    for wr in "${CU7[$actid]:-}" "${RU7[$actid]:-}"; do
+      [ -n "$wr" ] && [ $(( wr * 10 )) -gt "$wk10" ] && wk10=$(( wr * 10 ))
+    done
+  else wklim10=""; fi
   n7=$(need7)
   # An idle account is started to carry the next window (the stagger rule, and
   # the churn guard's preference for an idle target), so it needs weekly room
@@ -654,7 +710,9 @@ while :; do
       sid=${ID[$s]}
       if [ -n "${NO5[$sid]:-}" ]; then h5="5h none"
       else h5="5h $(eff5 "$sid")% (sw $(switch_at "$sid")) left $(fmt_left "$(left5 "$sid")")"; fi
-      line+=" | $s: $h5 7d $(eff7 "$sid")% (lim $(wkmax "$s")) left $(fmt_left "$(left7 "$sid")") [${STAT[$sid]} $(( ${AGE[$sid]:-0} / 60 ))m]"
+      if [ "$s" = "$act" ] && [ -n "$wk10" ]; then lim7="live $(tenths "$wk10")%, lim $(tenths "$wklim10")"
+      else lim7="lim $(wkmax "$s")"; fi
+      line+=" | $s: $h5 7d $(eff7 "$sid")% ($lim7) left $(fmt_left "$(left7 "$sid")") [${STAT[$sid]} $(( ${AGE[$sid]:-0} / 60 ))m]"
     done
     line+=" | burn ${burn}%/h ($burn_src): a target needs ${need} points, expiring ${xneed}; 7d burn ${burn7:-?}%/h ($burn7_src): a target needs ${n7} points of 7d room"
     say "$line"
@@ -662,6 +720,14 @@ while :; do
   fi
 
   mine=$(eff5 "$actid"); mywk=$(eff7 "$actid"); myleft=$(left5 "$actid"); at=$(switch_at "$actid")
+  # The active's 7d at its limit, or within $1 points of it (the hold band):
+  # in tenths when the decimal estimate is usable, else whole points.
+  week_due() {  # [points below the limit, default 0]
+    local p=${1:-0}
+    if [ -n "$wk10" ]; then [ "$wk10" -ge $(( wklim10 - p * 10 )) ]
+    else [ "$mywk" -ge $(( $(wkmax "$act") - p )) ]; fi
+  }
+  mywk_show="${mywk}%"; [ -n "$wk10" ] && mywk_show="$(tenths "$wk10")% (live; limit $(tenths "$wklim10")%)"
   if [ "$mine" = - ] || [ "$mywk" = - ]; then
     if [ "$mywk" != - ] && [ -n "${NO5_SINCE[$actid]:-}" ]; then
       gap_warn_due "$now" && say "WARN no 5h window reported for the active account $act yet; holding until that has lasted $(( NO5_TRUST / 60 )) min"
@@ -774,8 +840,8 @@ while :; do
       switch_to "$rsv" "reserve: $act at ${mine}% and nothing else has room; $rsv at $(eff5 "${ID[$rsv]}")% (7d $(eff7 "${ID[$rsv]}")% of ${RESERVE_WEEK_MAX})"
     # The 7-day gets its own test: sharing the 5h rule's "GAP points lower"
     # blocked it whenever the active 5h was low, so a 7d could run out unseen.
-    elif [ "$mywk" -ge "$(wkmax "$act")" ] && [ -n "$best" ]; then
-      switch_to "$pick" "7-day: $act at ${mywk}% on its 7d, $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}"))"
+    elif week_due && [ -n "$best" ]; then
+      switch_to "$pick" "7-day: $act at ${mywk_show} on its 7d, $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}"))"
     elif [ -n "$exp" ] && [ "$myexp" = 0 ]; then
       switch_to "$exp" "expiring: $exp has ${exproom} points of room (at ${expv}%) that reset in $(fmt_left "$expleft"); $act at ${mine}% resets in $(fmt_left "$myleft")"
     elif [ -n "$idle" ] && [ "$myleft" != - ] && [ "$myleft" -le "$STAGGER" ] && [ "$myexp" = 0 ]; then
@@ -787,17 +853,16 @@ while :; do
     # test gets the same band: the weekly limit moves with the weekly burn, and
     # an account at 97-98% flipped HOLD/"hold over" every few minutes
     # (2026-11-07 23:43Z-23:55Z) as that limit wobbled a point either side.
-    elif [ -z "$best" ] && { [ "$mine" -ge $(( at - 3 )) ] || [ "$mywk" -ge "$(wkmax "$act")" ] \
-         || { [ "$hold_said" = 1 ] && { [ "$mine" -ge $(( at - 8 )) ] \
-              || [ "$mywk" -ge $(( $(wkmax "$act") - 8 )) ]; }; }; }; then
+    elif [ -z "$best" ] && { [ "$mine" -ge $(( at - 3 )) ] || week_due \
+         || { [ "$hold_said" = 1 ] && { [ "$mine" -ge $(( at - 8 )) ] || week_due 8; }; }; }; then
       held=1
       # One HOLD per episode (the watcher relays it), then a quiet reminder
       # every 30 min so a long hold is still visible in the log.
       if [ "$hold_said" = 0 ]; then
-        say "HOLD $act at ${mine}% (switch point ${at}%, 7d ${mywk}%, 5h resets in $(fmt_left "$myleft")); nowhere with ${need}+ points of room (${BRIDGE_MIN_MINUTES} min at ${burn}%/h, $burn_src) ($others)"
+        say "HOLD $act at ${mine}% (switch point ${at}%, 7d ${mywk_show}, 5h resets in $(fmt_left "$myleft")); nowhere with ${need}+ points of room (${BRIDGE_MIN_MINUTES} min at ${burn}%/h, $burn_src) ($others)"
         hold_said=1; hold_since=$now; hold_burn=$burn
       elif [ $(( now - hold_since )) -ge 1800 ]; then
-        say "holding: $act at ${mine}%, 7d ${mywk}%, resets in $(fmt_left "$myleft") ($others)"
+        say "holding: $act at ${mine}%, 7d ${mywk_show}, resets in $(fmt_left "$myleft") ($others)"
         hold_since=$now
       fi
     elif [ "$DRY" = 1 ]; then

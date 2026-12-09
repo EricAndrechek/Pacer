@@ -114,6 +114,20 @@ the active account's 7d burn x (reading age + 5 min) / 3600, at least 1 point
 target too, since the workload moves with the switch. `WEEK_MAX=<n>` fixes it
 for all slots and `WEEK_MAX_<slot>=<n>` for one; both win over auto.
 
+**The active account's 7d in tenths (2026-12-09).** Whole readings that are
+minutes old left accounts at 96-97%. When Pacer's decimal estimate can be
+trusted, the active account is judged on it instead: `live_estimate` 1,
+`pacer_ingest_lag_seconds` at most `LIVE_FRESH` (60 s; the gauge comes with
+Pacer #608, and until then the whole rule applies), a 7d burn known and a
+running window. Its limit is 100 minus `LIVE_ERR` tenths (10 = 1.0 point; the
+estimate was at most 0.9 under the next reading near the top over two weeks)
+minus the 7d burn over the estimate's age plus `LIVE_LAG` (90 s: one loop and
+the switch), never above `LIVE_TOP` (990 = 99.0%), with `WEEK_MAX_<slot>` caps
+applied in tenths. About 98.2% at 24 %/h. A whole reading above the estimate
+(cswap's, or Pacer's own) wins. The status line shows
+`7d 97% (live 96.5%, lim 98.2)` for the active slot then. A fixed `WEEK_MAX`
+keeps whole points.
+
 A target also needs: not in `EXCLUDE`, `usageStatus` ok, both readings present
 (a missing figure is never read as 0%), and 7d below its 7d limit by more than
 `need7` = `max(WEEK_ROOM_MIN, BRIDGE_MIN_MINUTES of the active 7d burn)` points

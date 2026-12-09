@@ -395,6 +395,55 @@ sed -i '' 's/ 600$/ 7200/' "$T/www/metrics"
 API=http://127.0.0.1:$port t "F2 Pacer's 5h is 2 h old: ignored, so no 5h limit" '^[0-9:]{8} no switch: 1 at 0%' \
   1 "1:null:-:40:ok 3:20:250:40:ok $SPENT" "" "" \
   ' 1: 5h none 7d 40%'
+# --- the decimal 7d estimate (#318) once Pacer's ingest is fresh (#608) ---
+# Active 1: reading 96%, 3 min old, 7d burn 24 %/h. Whole rule: limit
+# 100 - ceil(24 × 480 s / 3600) = 96, and the live 96.5% rounds to 97: switch.
+# Decimal rule: limit 100 - (1.0 + 24 × (30 + 90) s / 3600) = 98.2.
+m7() {  # live estimate? ingest-lag-line [reading, default 0.96]
+  cat >"$T/www/metrics" <<M
+pacer_rate_limit_used_ratio{account="acc1acc0-0000",window="seven_day"} ${4:-0.96}
+pacer_rate_limit_recent_burn_percent_per_hour{account="acc1acc0-0000",window="seven_day"} 24
+pacer_rate_limit_sample_age_seconds{account="acc1acc0-0000",window="seven_day"} 180
+pacer_rate_limit_live_used_ratio{account="acc1acc0-0000",window="seven_day"} $1
+pacer_rate_limit_live_estimate{account="acc1acc0-0000",window="seven_day"} $2
+pacer_rate_limit_live_age_seconds{account="acc1acc0-0000",window="seven_day"} 30
+$3
+M
+}
+DA="1:20:200:96:ok 3:20:250:40:ok $SPENT"
+m7 0.965 1 'pacer_ingest_lag_seconds 0'
+AUTO=1 API=http://127.0.0.1:$port t "D1 decimal 96.5 < limit 98.2: stays (whole rule: switch)" '^[0-9:]{8} no switch: 1 at 20%' \
+  1 "$DA" 'EARLY=0' "" ' 1: 5h 20% .* 7d 97% \(live 96\.5%, lim 98\.2\)'
+m7 0.983 1 'pacer_ingest_lag_seconds 0'
+AUTO=1 API=http://127.0.0.1:$port t "D2 decimal 98.3 >= 98.2: 7-day switch" 'WOULD SWITCH → 3 .*\[7-day: 1 at 98\.3% \(live; limit 98\.2%\) on its 7d' \
+  1 "$DA" 'EARLY=0'
+m7 0.965 1 'pacer_ingest_lag_seconds 300'
+AUTO=1 API=http://127.0.0.1:$port t "D3 ingest 5 min behind: whole rule" 'WOULD SWITCH → 3 .*\[7-day: 1 at 97% on its 7d' \
+  1 "$DA" 'EARLY=0'
+m7 0.96 0 'pacer_ingest_lag_seconds 0'
+AUTO=1 API=http://127.0.0.1:$port t "D4 not an estimate (nothing counted): whole rule" 'WOULD SWITCH → 3 .*\[7-day: 1 at 96% on its 7d' \
+  1 "$DA" 'EARLY=0'
+m7 0.965 1 ''
+AUTO=1 API=http://127.0.0.1:$port t "D5 no ingest gauge (Pacer before #608): whole rule" 'WOULD SWITCH → 3 .*\[7-day: 1 at 97% on its 7d' \
+  1 "$DA" 'EARLY=0'
+m7 0.965 1 'pacer_ingest_lag_seconds{scope="all"} 12'
+AUTO=1 API=http://127.0.0.1:$port t "D6 a fresher whole cswap 99 beats the estimate" 'WOULD SWITCH → 3 .*\[7-day: 1 at 99\.0% \(live; limit 98\.2%\)' \
+  1 "1:20:200:99:ok 3:20:250:40:ok $SPENT" 'EARLY=0'
+m7 0.897 1 'pacer_ingest_lag_seconds 0' 0.89
+AUTO=1 API=http://127.0.0.1:$port t "D7 the owner's slot cap 90 holds in tenths: 89.7 stays" '^[0-9:]{8} no switch: 1 at 20%' \
+  1 "1:20:200:89:ok 3:20:250:40:ok $SPENT" $'EARLY=0\nWEEK_MAX_1=90' "" '\(live 89\.7%, lim 90\.0\)'
+m7 0.901 1 'pacer_ingest_lag_seconds 0' 0.89
+AUTO=1 API=http://127.0.0.1:$port t "D8 slot cap 90: 90.1 switches" 'WOULD SWITCH → 3 .*\[7-day: 1 at 90\.1% \(live; limit 90\.0%\)' \
+  1 "1:20:200:89:ok 3:20:250:40:ok $SPENT" $'EARLY=0\nWEEK_MAX_1=90'
+m7 0.983 1 'pacer_ingest_lag_seconds 0'
+AUTO=1 API=http://127.0.0.1:$port t "D9 nowhere with room: HOLD with the decimal" '^[0-9:]{8} HOLD 1 at 20% .*7d 98\.3% \(live; limit 98\.2%\)' \
+  1 "1:20:200:96:ok 3:20:250:99:ok $SPENT" 'EARLY=0'
+m7 0.965 1 'pacer_ingest_lag_seconds 0'
+API=http://127.0.0.1:$port t "D10 a fixed WEEK_MAX keeps whole points" 'WOULD SWITCH → 3 .*\[7-day: 1 at 97% on its 7d' \
+  1 "$DA"
+m7 0.965 1 'pacer_ingest_lag_seconds 0' 0.99
+AUTO=1 API=http://127.0.0.1:$port t "D11 Pacer's whole reading above its estimate wins" 'WOULD SWITCH → 3 .*\[7-day: 1 at 99\.0% \(live; limit 98\.2%\)' \
+  1 "$DA" 'EARLY=0'
 kill "$srv" 2>/dev/null
 
 # --- the heartbeat Pacer reads (Skills/pacer/reference.md, "Rotation") -------------
