@@ -327,12 +327,22 @@ public struct PacerSnapshotPayload: Codable, Sendable {
         public let ageSeconds: Int?
         /// True when a fresh (≤30 min) engine projection backs the forecast fields.
         public let forecastFresh: Bool
+        /// Seconds the oldest transcript change Pacer has heard about has
+        /// waited to be ingested; 0 when caught up (#608). The live meter
+        /// counts only turns already ingested, so while this climbs the live
+        /// fields run behind the real usage. One value for every account:
+        /// one scan reads them all. Absent where nothing is watching the
+        /// transcripts — the `pacer` command line's own reads, or before the
+        /// app's scan has started. Additive: older readers ignore it.
+        public let ingestLagSeconds: Int?
 
-        public init(source: String?, lastSampleAt: Date?, ageSeconds: Int?, forecastFresh: Bool) {
+        public init(source: String?, lastSampleAt: Date?, ageSeconds: Int?, forecastFresh: Bool,
+                    ingestLagSeconds: Int? = nil) {
             self.source = source
             self.lastSampleAt = lastSampleAt
             self.ageSeconds = ageSeconds
             self.forecastFresh = forecastFresh
+            self.ingestLagSeconds = ingestLagSeconds
         }
     }
 
@@ -409,11 +419,15 @@ public extension PacerSnapshotPayload.Limits {
 }
 
 public extension PacerSnapshotPayload.DataSource {
+    /// `ingestLagSeconds` is kept as built: it has no date to recompute it
+    /// from. What serves a payload later reads the live value instead
+    /// (`PacerSnapshotPayload.withIngestLag`).
     func rebased(to now: Date) -> Self {
         Self(source: source, lastSampleAt: lastSampleAt,
              ageSeconds: lastSampleAt.map { PacerSnapshotPayload.seconds(from: $0, until: now) }
                 ?? ageSeconds,
-             forecastFresh: forecastFresh)
+             forecastFresh: forecastFresh,
+             ingestLagSeconds: ingestLagSeconds)
     }
 }
 
@@ -428,6 +442,21 @@ public extension PacerSnapshotPayload {
              limits: limits.rebased(to: now), cost: cost, tokens: tokens, pace: pace,
              session: session, overageUSD: overageUSD,
              dataSource: dataSource.rebased(to: now))
+    }
+
+    /// This payload with `dataSource.ingestLagSeconds` as `seconds`, or as
+    /// built when `seconds` is nil (#608). The lag is the scan's live state,
+    /// not the store's, so an answer served from a payload built earlier
+    /// reads it when served (`PacerAPISnapshot`), never from the build.
+    func withIngestLag(_ seconds: Int?) -> Self {
+        guard let seconds else { return self }
+        let d = dataSource
+        return Self(schemaVersion: schemaVersion, generatedAt: generatedAt, account: account,
+                    limits: limits, cost: cost, tokens: tokens, pace: pace,
+                    session: session, overageUSD: overageUSD,
+                    dataSource: .init(source: d.source, lastSampleAt: d.lastSampleAt,
+                                      ageSeconds: d.ageSeconds, forecastFresh: d.forecastFresh,
+                                      ingestLagSeconds: seconds))
     }
 
     /// Whole seconds from `start` to `end`, floored at zero — the builder's
@@ -574,7 +603,9 @@ public enum PacerSnapshotBuilder {
             source: freshestSample?.source,
             lastSampleAt: freshestSample?.sampledAt,
             ageSeconds: freshestSample.map { PacerSnapshotPayload.seconds(from: $0.sampledAt, until: now) },
-            forecastFresh: costSnapshot != nil)
+            forecastFresh: costSnapshot != nil,
+            // The app's scan, when it runs in this process (#608).
+            ingestLagSeconds: IngestBacklog.shared.lagSeconds(at: now))
 
         return PacerSnapshotPayload(
             schemaVersion: 1,

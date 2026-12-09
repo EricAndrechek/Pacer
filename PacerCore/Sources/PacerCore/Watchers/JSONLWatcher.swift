@@ -96,9 +96,19 @@ public actor JSONLWatcher {
     /// each loop iteration, so the next sleep picks up the new value
     /// without restarting the task.
     private var liveBackstopSeconds: TimeInterval = 60
+    /// How long the oldest change heard here has waited for a cycle to commit
+    /// it (#608). Kept beside `changedPaths`, under `pathsLock`, so the two
+    /// never disagree about what is waiting. `IngestBacklog.shared` in the
+    /// app, one of its own otherwise.
+    let backlog: IngestBacklog
+    /// Whether `start` has counted this watcher in `backlog`, so `stop`, which
+    /// can run more than once, uncounts it once.
+    private var countedInBacklog = false
 
-    public init(mode: Mode = .live(latencySeconds: 0.5, backstopInterval: 60)) {
+    public init(mode: Mode = .live(latencySeconds: 0.5, backstopInterval: 60),
+                backlog: IngestBacklog = IngestBacklog()) {
         self.mode = mode
+        self.backlog = backlog
         // Seed the dynamic knobs from the initial config so tests and
         // production share the same start-state semantics.
         if case .live(let lat, let backstop) = mode {
@@ -135,7 +145,8 @@ public actor JSONLWatcher {
             // latency change).
             let watcher = FSEventStreamWrapper(handler: { [weak self] paths in
                 guard let self else { return }
-                Task { await self.recordChangedPathsAndCoalesce(paths) }
+                let heardAt = Date()
+                Task { await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt) }
             })
             if watcher.start(paths: liveRootPaths, latencySeconds: latencySeconds) {
                 fsEvents = watcher
@@ -163,6 +174,10 @@ public actor JSONLWatcher {
     /// `extraPaths` are watched too, for transcripts of roots that do not exist
     /// yet; see `discoveryPaths`.
     public func start(roots: [ClaudePathResolver.ResolvedRoot], extraPaths: [String] = []) {
+        if !countedInBacklog {
+            countedInBacklog = true
+            backlog.watcherStarted()
+        }
         switch mode {
         case .live(let latency, let backstop):
             startLive(roots: roots, extraPaths: extraPaths,
@@ -185,7 +200,10 @@ public actor JSONLWatcher {
         fsEvents = nil
         let watcher = FSEventStreamWrapper(handler: { [weak self] paths in
             guard let self else { return }
-            Task { await self.recordChangedPathsAndCoalesce(paths) }
+            // Stamped here, on the callback's queue, not after the hop onto
+            // this actor: on a loaded Mac the hop is part of the wait.
+            let heardAt = Date()
+            Task { await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt) }
         })
         if watcher.start(paths: paths, latencySeconds: TimeInterval(liveCoalesceNanos) / 1_000_000_000) {
             fsEvents = watcher
@@ -216,6 +234,10 @@ public actor JSONLWatcher {
         continuation?.finish()
         continuation = nil
         liveRootPaths = []
+        if countedInBacklog {
+            countedInBacklog = false
+            backlog.watcherStopped()
+        }
     }
 
     /// Run a cycle now, for a change no transcript shows: a login switch.
@@ -234,11 +256,18 @@ public actor JSONLWatcher {
 
     /// Test hook: record changed paths as FSEvents would, without a
     /// trigger. `.manual` mode only.
-    func noteChangedPathsForTesting(_ paths: [String]) {
+    func noteChangedPathsForTesting(_ paths: [String], heardAt: Date = Date()) {
         guard case .manual = mode else { return }
         pathsLock.lock()
         changedPaths.formUnion(paths)
+        if !paths.isEmpty { backlog.heard(at: heardAt) }
         pathsLock.unlock()
+    }
+
+    /// The cycle that took the changes it drained has committed them to the
+    /// store (#608). Called by `ScanCoordinator` after its terminal save.
+    public nonisolated func ingestCommitted() {
+        backlog.committed()
     }
 
     // MARK: - Live mode
@@ -259,7 +288,10 @@ public actor JSONLWatcher {
         // because the FS callback fires on its own dispatch queue.
         let watcher = FSEventStreamWrapper(handler: { [weak self] paths in
             guard let self else { return }
-            Task { await self.recordChangedPathsAndCoalesce(paths) }
+            // Stamped here, on the callback's queue, not after the hop onto
+            // this actor: on a loaded Mac the hop is part of the wait.
+            let heardAt = Date()
+            Task { await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt) }
         })
         let started = watcher.start(paths: pathStrings, latencySeconds: latency)
         if started {
@@ -326,7 +358,7 @@ public actor JSONLWatcher {
     /// instead of walking the whole projects tree — the difference
     /// between a ~300ms scan floor and a single-digit-ms one on a
     /// machine with ~900 cursored JSONL files.
-    private func recordChangedPathsAndCoalesce(_ paths: [String]) {
+    private func recordChangedPathsAndCoalesce(_ paths: [String], heardAt: Date) {
         // FSEvents reports any path under the watched root —
         // directories, renames, attribute changes, non-jsonl
         // files. Filter to `.jsonl` here so the hint set never
@@ -354,6 +386,7 @@ public actor JSONLWatcher {
             changedPaths.insert(path)
             foundJsonl = true
         }
+        if foundJsonl { backlog.heard(at: heardAt) }
         pathsLock.unlock()
         if foundJsonl {
             // Stamp here, not inside coalesceTrigger, because we
@@ -422,6 +455,8 @@ public actor JSONLWatcher {
         pathsLock.lock()
         let out = changedPaths
         changedPaths.removeAll(keepingCapacity: true)
+        // What was waiting is this cycle's now, until it commits (#608).
+        backlog.taken()
         pathsLock.unlock()
         return out
     }
