@@ -80,9 +80,9 @@ struct DataPathActivityTests {
         let scan = activity.begin(.scan)
         let poll = activity.begin(.poll)
         activity.end(scan)
-        #expect([machine.begun, machine.ended] == [1, 0])
+        #expect(machine.begun == 1); #expect(machine.ended == 0)
         activity.end(poll)
-        #expect([machine.begun, machine.ended] == [1, 1])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
         // Work that starts after it ended begins a new one.
         let build = activity.begin(.snapshot)
         #expect(machine.begun == 2)
@@ -122,7 +122,7 @@ struct DataPathActivityTests {
         let (activity, machine) = make()
         let hold = activity.begin(.engine)
         activity.setEnabled(false)
-        #expect([machine.begun, machine.ended] == [1, 1])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
         activity.setEnabled(true)
         #expect(machine.begun == 2)
         activity.end(hold)
@@ -136,7 +136,7 @@ struct DataPathActivityTests {
         #expect(machine.scheduledDelays == [300])
         machine.advance(300)
         machine.fireNext()
-        #expect([machine.begun, machine.ended] == [1, 1])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
         #expect(activity.outstanding == 0)
         #expect(machine.logs == ["scan still running after 300 s: no longer holding the activity for it"])
         #expect(machine.count("data_path.hold_expired.scan") == 1)
@@ -188,7 +188,7 @@ struct DataPathActivityTests {
         #expect(machine.scheduledDelays == [300])
         machine.fireNext()
         #expect(machine.logs.isEmpty)
-        #expect([machine.begun, machine.ended] == [50, 50])
+        #expect(machine.begun == 50); #expect(machine.ended == 50)
     }
 
     @Test("on the main thread the system call is handed to a queue, never made inline")
@@ -300,9 +300,9 @@ struct DataPathActivityTests {
         let (activity, machine) = make()
         let seven = activity.hold(.snapshot) { 7 }
         #expect(seven == 7)
-        #expect([machine.begun, machine.ended] == [1, 1])
-        #expect(throws: Failed.self) { try activity.hold(.snapshot) { throw Failed() } }
-        #expect([machine.begun, machine.ended] == [2, 2])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
+        #expect(throws: Failed.self) { try activity.hold(.snapshot) { () throws -> Void in throw Failed() } }
+        #expect(machine.begun == 2); #expect(machine.ended == 2)
         #expect(activity.outstanding == 0)
     }
 
@@ -346,12 +346,12 @@ struct DataPathEntryPointTests {
         #expect(report.persisterStats.inserted == 1)
         #expect(activity.begins(of: .scan) == 1)
         #expect(activity.outstanding == 0)
-        #expect([machine.begun, machine.ended] == [1, 1])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
 
         // Each cycle its own hold.
         _ = try await coordinator.runOnce()
         #expect(activity.begins(of: .scan) == 2)
-        #expect([machine.begun, machine.ended] == [2, 2])
+        #expect(machine.begun == 2); #expect(machine.ended == 2)
     }
 
     private static func poller(_ activity: DataPathActivity) throws -> OAuthPoller {
@@ -380,7 +380,7 @@ struct DataPathEntryPointTests {
         _ = await poller.runOnce()
         #expect(activity.begins(of: .poll) == 1)
         #expect(activity.outstanding == 0)
-        #expect([machine.begun, machine.ended] == [1, 1])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
     }
 
     @Test("the poller's loop holds it across a stretch of work as one activity, and not while it waits")
@@ -394,7 +394,7 @@ struct DataPathEntryPointTests {
         #expect(wait > 0)
         #expect(activity.begins(of: .poll) >= 2)
         #expect(activity.outstanding == 0)
-        #expect([machine.begun, machine.ended] == [1, 1])
+        #expect(machine.begun == 1); #expect(machine.ended == 1)
     }
 }
 
@@ -508,34 +508,33 @@ struct StrictTimerTests {
         let items = Mutex<[String]>([])
     }
 
-    @Test("a sleep lasts about as long as asked")
+    // No upper bound on any wall time here. A full `make test` saturates the
+    // test process: in one run a test with no wait at all was reported 571 s
+    // after it started, and a 0.05 s sleep resumed after 1,034 s, waiting for
+    // a thread of the cooperative pool, not for the timer. What is checked is
+    // what the timer decides: not early, and ended by a cancellation rather
+    // than by its own deadline.
+
+    @Test("a sleep never ends early, and returns")
     func sleeps() async throws {
         let start = ContinuousClock.now
         try await StrictTimer.sleep(seconds: 0.05)
-        let elapsed = start.duration(to: .now)
-        #expect(elapsed >= .milliseconds(45))
-        // Generous: the suite runs on loaded machines. A minute would mean it
-        // never fired and something else woke it.
-        #expect(elapsed < .seconds(30))
+        #expect(start.duration(to: .now) >= .milliseconds(45))
     }
 
-    @Test("zero or less returns at once")
+    @Test("zero or less returns without waiting on a timer")
     func zero() async throws {
-        let start = ContinuousClock.now
         try await StrictTimer.sleep(seconds: 0)
         try await StrictTimer.sleep(seconds: -3)
-        #expect(start.duration(to: .now) < .seconds(5))
     }
 
-    @Test("cancelling the task ends the sleep at once, with CancellationError")
+    @Test("cancelling the task ends the sleep with CancellationError, not at its deadline")
     func cancellation() async {
-        let task = Task { try await StrictTimer.sleep(seconds: 600) }
-        // Let it reach the timer, then cancel.
+        // An hour: had it run to its deadline it would return, not throw.
+        let task = Task { try await StrictTimer.sleep(seconds: 3600) }
         try? await StrictTimer.sleep(seconds: 0.05)
         task.cancel()
-        let start = ContinuousClock.now
         let result = await task.result
-        #expect(start.duration(to: .now) < .seconds(30))
         #expect(throws: CancellationError.self) { try result.get() }
     }
 
@@ -543,7 +542,7 @@ struct StrictTimerTests {
     func cancelledBeforehand() async {
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            try await StrictTimer.sleep(seconds: 600)
+            try await StrictTimer.sleep(seconds: 3600)
         }
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
