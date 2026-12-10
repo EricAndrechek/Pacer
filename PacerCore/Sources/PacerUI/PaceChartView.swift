@@ -302,8 +302,8 @@ public struct PaceChartView: View {
             }
 
             // Where the meter was reset mid-cycle (#594), by a limit reset
-            // or by Anthropic for everyone (the chip, not the ring, says
-            // which): a ring on the top of the fall, hollow so the line's
+            // or by Anthropic for everyone (neither the ring nor the chip
+            // says which; the chip reads "reset early" for any): a ring on the top of the fall, hollow so the line's
             // corner shows through, in the text
             // colour so it belongs to no pace band.
             ForEach(data.resetUses) { use in

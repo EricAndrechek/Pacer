@@ -100,22 +100,6 @@ struct PaceChartCard: View {
     /// rather than putting older rows back on screen.
     @State private var reloadSequence: UInt64 = 0
 
-    /// When accounts that are *not* drawn here had their meter fall to zero
-    /// mid-cycle, near a fall of one that is (#594): what tells "this
-    /// account used a limit reset" from Anthropic resetting everyone, when
-    /// only one account's history is loaded. An input of the reduction, read
-    /// by `reload` and `tick`, never by `body`; under "all accounts" every
-    /// account is drawn and this stays empty.
-    @State private var fallsElsewhere: [Date] = []
-
-    /// What the store was last asked for `fallsElsewhere` (the accounts not
-    /// drawn and the uses found), kept once every one of those uses is old
-    /// enough that no later reading can change the answer. The same question
-    /// is then not asked again: a use stays on the chart for the rest of its
-    /// cycle, and without this every reload in that week would re-read the
-    /// other accounts' rows around it. Nothing displays it.
-    @State private var fallsElsewhereSettled: String?
-
     /// Body passes and reductions, summed and logged every ten minutes while
     /// the card is up, so the cost of drawing it is a number in the log
     /// rather than an inference from stalls. Nothing displays it.
@@ -279,10 +263,6 @@ struct PaceChartCard: View {
             }
             if seeded.allSatisfy({ $0.loadedThrough != nil }) {
                 _series = State(initialValue: seeded)
-                // With the series it was read for, so the first frame does
-                // not mark a fall every account had as shared.
-                _fallsElsewhere = State(
-                    initialValue: cache.resetFallsElsewhere(forPickedScope: UsageScope.shared.accountId))
             }
         }
     }
@@ -471,41 +451,10 @@ struct PaceChartCard: View {
             // Reduced before it is shown, and both assigned in one main-actor
             // turn: a body between the two would have to reduce the new series
             // itself, on the main thread, which is the work this moves off it.
-            var reduction = await Self.prepareOffMain(next, elsewhere: fallsElsewhere, priority: .userInitiated)
+            let reduction = await Self.prepareOffMain(next, priority: .userInitiated)
             drawStats.notePrep(reduction.ms, offMain: true)
             Self.logIfSlowPrep(reduction.ms, series: next, reason: "reload")
             guard loadedScopeKey == key, reloadSequence == sequence else { return }
-            // A fall on a drawn account, with other accounts not drawn: did
-            // they fall too (#594)? Rare, so the store is only asked then.
-            let drawn = Set(next.compactMap(\.accountId))
-            let others = accounts.map(\.id).filter { !drawn.contains($0) }
-            let uses = reduction.series.flatMap(\.resetUseTimes).sorted()
-            let useStamps: [String] = uses.map { String(Int($0.timeIntervalSince1970)) }
-            let asked: String = others.joined(separator: ",") + "|" + useStamps.joined(separator: ",")
-            if uses.isEmpty || others.isEmpty {
-                fallsElsewhereSettled = nil
-                if !fallsElsewhere.isEmpty {
-                    fallsElsewhere = []
-                    reduction.series = PaceSeriesPrep.resolvingResetUses(reduction.series, elsewhere: [])
-                }
-            } else if asked != fallsElsewhereSettled {
-                let found = await RenderReadiness.task("pace-chart", priority: .userInitiated) {
-                    LimitResetUse.fallsElsewhere(in: ModelContext(container), accounts: others, near: uses)
-                }.value
-                guard loadedScopeKey == key, reloadSequence == sequence else { return }
-                // Another account's fall counts within `sharedWithin` of a
-                // use, and its reading can land a poll later still: past
-                // twice that, what the store says is final.
-                let settleAfter = 2 * LimitResetUse.sharedWithin
-                let settled = uses.allSatisfy { started.timeIntervalSince($0) > settleAfter }
-                fallsElsewhereSettled = settled ? asked : nil
-                if found != fallsElsewhere {
-                    fallsElsewhere = found
-                    reduction.series = PaceSeriesPrep.resolvingResetUses(reduction.series, elsewhere: found)
-                }
-            }
-            PaceSeriesCache.shared.storeResetFallsElsewhere(
-                fallsElsewhere, forPickedScope: UsageScope.shared.accountId)
             series = next
             seriesGeneration &+= 1
             prepared = Prepared(generation: seriesGeneration, series: reduction.series)
@@ -594,23 +543,23 @@ struct PaceChartCard: View {
     }
 
     /// Every series reduced at `now` (`PaceSeriesPrep`), and each account's
-    /// used limit resets judged against the others' and `elsewhere`
-    /// (`fallsElsewhere`).
-    private nonisolated static func prepare(_ series: [AccountSeries], elsewhere: [Date],
-                                            now: Date) -> [PaceSeriesPrep] {
+    /// used limit resets judged against the others' drawn here. Nothing is
+    /// read from the store for falls on accounts not drawn: no chip says whose
+    /// reset it was, so the answer would show nowhere.
+    private nonisolated static func prepare(_ series: [AccountSeries], now: Date) -> [PaceSeriesPrep] {
         let each = series.map {
             PaceSeriesPrep.prepare(fixed: $0.fixed, scoped: $0.scoped, windows: $0.windows, now: now)
         }
-        return PaceSeriesPrep.resolvingResetUses(each, elsewhere: elsewhere)
+        return PaceSeriesPrep.resolvingResetUses(each)
     }
 
     /// `prepare` on the cooperative pool, at the clock it starts at, with its
     /// cost.
-    private static func prepareOffMain(_ series: [AccountSeries], elsewhere: [Date],
+    private static func prepareOffMain(_ series: [AccountSeries],
                                        priority: TaskPriority) async -> (series: [PaceSeriesPrep], ms: Int) {
         await RenderReadiness.task("pace-chart", priority: priority) {
             let started = Date()
-            let built = Self.prepare(series, elsewhere: elsewhere, now: started)
+            let built = Self.prepare(series, now: started)
             return (built, Int(Date().timeIntervalSince(started) * 1000))
         }.value
     }
@@ -636,7 +585,7 @@ struct PaceChartCard: View {
             return memo.series
         }
         let started = Date()
-        let built = Self.prepare(series, elsewhere: fallsElsewhere, now: started)
+        let built = Self.prepare(series, now: started)
         let ms = Int(Date().timeIntervalSince(started) * 1000)
         firstRenderMemo.value = Prepared(generation: seriesGeneration, series: built)
         drawStats.notePrep(ms, offMain: false)
@@ -652,7 +601,7 @@ struct PaceChartCard: View {
     private func tick() async {
         let input = series
         let generation = seriesGeneration
-        let reduction = await Self.prepareOffMain(input, elsewhere: fallsElsewhere, priority: .userInitiated)
+        let reduction = await Self.prepareOffMain(input, priority: .userInitiated)
         drawStats.notePrep(reduction.ms, offMain: true)
         Self.logIfSlowPrep(reduction.ms, series: input, reason: "minute")
         // A reload that replaced the series meanwhile brought its own.

@@ -89,17 +89,4 @@ final class PaceSeriesCache {
     func storeTargets(_ targets: [(accountId: String?, label: String?)], forPickedScope scope: String?) {
         targetsByScope[Self.key(scope)] = targets
     }
-
-    /// The card's `fallsElsewhere` for a picked scope (#594), kept with the
-    /// targets it was read for, so a card rebuilt from this cache judges a
-    /// used limit reset on its first frame as it did on its last.
-    private var resetFallsByScope: [String: [Date]] = [:]
-
-    func resetFallsElsewhere(forPickedScope scope: String?) -> [Date] {
-        resetFallsByScope[Self.key(scope)] ?? []
-    }
-
-    func storeResetFallsElsewhere(_ falls: [Date], forPickedScope scope: String?) {
-        resetFallsByScope[Self.key(scope)] = falls
-    }
 }
