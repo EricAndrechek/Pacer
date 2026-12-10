@@ -38,16 +38,30 @@ public struct ArenaBudgetSignals: Sendable, Equatable {
     public var thermal: ProcessInfo.ThermalState
     /// Seconds since the user last used a keyboard, mouse or trackpad.
     public var idleSeconds: Double
+    /// The 1-minute load average divided by the active cores. Above 1 the
+    /// Mac has more runnable work than cores (#616: a Mac at a load of ~400
+    /// is not idle because nobody is typing).
+    public var loadPerCore: Double
 
-    public init(onACPower: Bool, lowPowerMode: Bool, thermal: ProcessInfo.ThermalState, idleSeconds: Double) {
+    public init(onACPower: Bool, lowPowerMode: Bool, thermal: ProcessInfo.ThermalState, idleSeconds: Double,
+                loadPerCore: Double = 0) {
         self.onACPower = onACPower; self.lowPowerMode = lowPowerMode; self.thermal = thermal
-        self.idleSeconds = idleSeconds
+        self.idleSeconds = idleSeconds; self.loadPerCore = loadPerCore
     }
 
     /// This Mac, now.
     public static func current() -> ArenaBudgetSignals {
         ArenaBudgetSignals(onACPower: Self.onACPower(), lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                           thermal: ProcessInfo.processInfo.thermalState, idleSeconds: Self.idleSeconds())
+                           thermal: ProcessInfo.processInfo.thermalState, idleSeconds: Self.idleSeconds(),
+                           loadPerCore: Self.loadPerCore())
+    }
+
+    /// `getloadavg`'s 1-minute figure per active core: one syscall, no timer.
+    /// Zero when it cannot be read (not busy).
+    static func loadPerCore() -> Double {
+        var load = [Double](repeating: 0, count: 3)
+        guard getloadavg(&load, 3) >= 1, load[0].isFinite, load[0] >= 0 else { return 0 }
+        return load[0] / Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
     }
 
     /// IOKit's providing power source. Unknown counts as battery: the full
@@ -149,6 +163,9 @@ public struct ArenaMemoryHold: Sendable, Equatable {
 public enum ArenaBudgetPolicy {
     /// How long nobody has to have touched the Mac.
     public static let idleSeconds: Double = 120
+    /// 1-minute load per core above which the Mac is busy, whoever is at the
+    /// keyboard (#616).
+    public static let busyLoadPerCore: Double = 1.0
 
     public enum Mode: Sendable, Equatable {
         case fullCore
@@ -161,7 +178,8 @@ public enum ArenaBudgetPolicy {
     }
 
     public enum Reason: String, Sendable, Equatable {
-        case thermal, lowPower = "low power mode", lowMemory = "low memory", battery = "on battery", inUse = "in use"
+        case thermal, lowPower = "low power mode", lowMemory = "low memory", battery = "on battery", inUse = "in use",
+             busy = "busy Mac"
     }
 
     /// What the live lane may make: every model drawn, each window's pick
@@ -182,6 +200,8 @@ public enum ArenaBudgetPolicy {
         public var spedUp = false
         /// Sped up, and held to fewer workers by memory at `.warning`.
         public var lowMemory = false
+        /// Sped up, and held to half its workers by a busy Mac.
+        public var busy = false
         /// The QoS the scorer works at (`scorerQoS`).
         public var qos: qos_class_t = QOS_CLASS_BACKGROUND
     }
@@ -192,6 +212,13 @@ public enum ArenaBudgetPolicy {
     /// forecast sheet is no place to overrule them. `lowMemory`: macOS reports
     /// memory pressure, which holds an unrequested rate to the share; a
     /// speed-up is held by it through `workers` (`decide`) instead.
+    ///
+    /// **A busy Mac** (`loadPerCore` above `busyLoadPerCore`) is held to the
+    /// share like heat: plugged in and HID-idle says nobody is typing, not
+    /// that the cores are free, and at a load of ~400 a full core made the
+    /// stalls worse (#616). It comes after heat and Low Power Mode and before
+    /// the speed-up and the idle check. A speed-up is the user's own ask and
+    /// still goes ahead, as with `lowMemory`, at half its workers (`decide`).
     public static func mode(_ s: ArenaBudgetSignals, spedUp: Bool = false, workers: Int = 1,
                             lowMemory: Bool = false) -> Mode {
         // The first reason that holds, the machine's own state before the
@@ -199,6 +226,7 @@ public enum ArenaBudgetPolicy {
         if s.thermal == .serious || s.thermal == .critical { return .share(.thermal) }
         if s.lowPowerMode { return .share(.lowPower) }
         if lowMemory && !spedUp { return .share(.lowMemory) }
+        if s.loadPerCore > busyLoadPerCore && !spedUp { return .share(.busy) }
         if spedUp { return s.onACPower && workers > 1 ? .cores(workers) : .fullCore }
         if !s.onACPower { return .share(.battery) }
         if !(s.idleSeconds >= idleSeconds) { return .share(.inUse) }
@@ -231,15 +259,19 @@ public enum ArenaBudgetPolicy {
                             qos: scorerQoS(.paused, spedUp: false))
         }
         let warned = hold.level > .normal
-        let workers = hold.workers(now: now, maxWorkers: maxWorkers, floor: spedUp ? max(1, maxWorkers / 2) : 1)
+        let busy = s.loadPerCore > busyLoadPerCore
+        var workers = hold.workers(now: now, maxWorkers: maxWorkers, floor: spedUp ? max(1, maxWorkers / 2) : 1)
+        // A speed-up on a busy Mac gets half its workers, as at `.warning` (#616).
+        if spedUp && busy { workers = min(workers, max(1, maxWorkers / 2)) }
         let mode = mode(s, spedUp: spedUp, workers: workers, lowMemory: warned)
         switch mode {
         case .cores(let n):
             return Decision(mode: mode, workers: n, rate: Double(n) * fullRate, liveLane: lane, spedUp: true,
-                            lowMemory: warned, qos: scorerQoS(mode, spedUp: true))
+                            lowMemory: warned, busy: busy, qos: scorerQoS(mode, spedUp: true))
         case .fullCore:
             return Decision(mode: mode, workers: 1, rate: fullRate, liveLane: lane, spedUp: spedUp,
-                            lowMemory: warned && spedUp, qos: scorerQoS(mode, spedUp: spedUp))
+                            lowMemory: warned && spedUp, busy: busy && spedUp,
+                            qos: scorerQoS(mode, spedUp: spedUp))
         case .share, .paused:
             return Decision(mode: mode, workers: 1, rate: shareRate, liveLane: lane,
                             qos: scorerQoS(mode, spedUp: false))

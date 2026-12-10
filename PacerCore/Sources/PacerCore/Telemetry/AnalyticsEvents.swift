@@ -268,7 +268,7 @@ extension AnalyticsEvent {
     /// What the arena's budget was held to when the speed-up started
     /// (`ArenaBudgetPolicy`): in use, on battery, or already the full core.
     public enum SpeedUpFrom: String, Sendable, CaseIterable {
-        case inUse = "in_use", battery, lowPower = "low_power", thermal, full, lowMemory = "low_memory", unknown
+        case inUse = "in_use", battery, lowPower = "low_power", thermal, full, lowMemory = "low_memory", busy, unknown
     }
 
     /// `from` and the most workers this Mac can run (`workers`, as a band:
