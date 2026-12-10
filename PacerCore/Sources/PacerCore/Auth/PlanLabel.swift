@@ -25,6 +25,16 @@ public enum PlanLabel {
     /// informative than dropping it — the same rule Pacer applies to every
     /// other open vocabulary the server owns.
     public static func describe(subscriptionType: String?, rateLimitTier: String?) -> String? {
+        // A Team or Enterprise seat reports its organisation's plan family in
+        // `subscriptionType`, but its `rateLimitTier` is the seat's budget
+        // (`default_claude_max_5x` on a Team seat), so the tier alone would
+        // label it "Max", a personal plan it is not. Personal plans keep
+        // being named by tier below.
+        switch subscriptionType?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "team": return "Team"
+        case "enterprise": return "Enterprise"
+        default: break
+        }
         guard let tier = rateLimitTier?.trimmingCharacters(in: .whitespaces), !tier.isEmpty else {
             return subscriptionType.map { $0.capitalized }
         }
