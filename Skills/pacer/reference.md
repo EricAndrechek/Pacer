@@ -260,6 +260,15 @@ own `PACE_RUN`; that still works.)
 - `--interval S` (default 15, floor 5): how often `wait` looks. Readings
   change about every 5 minutes, but a login switch shows up within seconds,
   and each look is a request to this machine.
+- `--through-next-pause` (`wait` only): a wait armed before any pause. While
+  the gate's rules say GO it re-gates every `--interval`, prints nothing and
+  writes no verdict; once they trip it is `wait`: it records the pause and
+  holds it until the reset or a switch with room, within `--max-wait` and
+  `--switch-grace`. It exits 0 when room is back, 20 beyond `--max-wait`,
+  2 with no Pacer, printing one line, which on a resume says to arm the next
+  one. Run it in the background at session start and after each resume: a
+  session that reaches the real limit mid-step cannot start a wait of its
+  own, and the armed one is what wakes it.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
   of sleeping for days.

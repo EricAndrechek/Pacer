@@ -40,6 +40,15 @@ per wave: the one read of Pacer, which writes a state file. Every subagent runs
 `pacer status`, a file read, and obeys it. A stale verdict is re-gated by one
 reader for all of them, so a hundred lanes cost one read.
 
+0. **At session start, and again after each resume, arm a wake-up:** run
+   `${CLAUDE_SKILL_DIR}/pacer wait --through-next-pause` with
+   `run_in_background: true`. While there is room it only watches, quietly,
+   re-gating every `--interval`. Once the gate trips it holds the pause exactly
+   as `wait` does, and exits when room is back with one line:
+   `… Resume. Re-arm …`. Why: a step that runs past its GO, or a burst from
+   other sessions on the same login, can reach the real limit mid-step, and a
+   session stopped there cannot run anything, so nothing would wake it. The
+   armed wait already running is what does. Its exit codes are `wait`'s.
 1. **Before each wave or long step:** `pacer gate --model <the model it runs>`.
    - exit 0 (`pace: GO.`) → dispatch the wave, as wide as the task calls for,
      and give every subagent the clause in §2.
@@ -55,12 +64,13 @@ reader for all of them, so a hundred lanes cost one read.
      you resume;
    - tell the user what the pause line said.
 3. **Wait without burning turns:** run `${CLAUDE_SKILL_DIR}/pacer wait`
-   with `run_in_background: true`. It judges by the gate's own settings,
+   with `run_in_background: true` (or, if the armed wait from step 0 is still
+   running, let it be: it covers this pause). It judges by the gate's own settings,
    blocks across turns, and **exits when there is room again — which
    re-invokes you**: `pace: room is back — … Resume.` A switch to a login with
    room ends it within seconds. Then read the manifest, re-dispatch the
    in-flight and pending items (in-flight ones resume from their checkpoint
-   commits), and carry on.
+   commits), re-arm step 0, and carry on.
    - **Exit 20:** the limit resets further out than a wait sleeps through
      (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
      manifest, tell the user when it resets, and stop. When an account
