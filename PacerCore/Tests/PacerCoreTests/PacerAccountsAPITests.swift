@@ -335,6 +335,16 @@ struct PlanLabelTests {
         #expect(credential(subscription: "max", tier: nil).planLabel == "Max")
     }
 
+    /// A Team seat reports a Max tier; the label names the plan it is on.
+    @Test func teamAndEnterpriseSeatsAreLabelledByTheirSubscriptionFamily() {
+        #expect(credential(subscription: "team", tier: "default_claude_max_5x").planLabel == "Team")
+        #expect(credential(subscription: "Team", tier: nil).planLabel == "Team")
+        #expect(credential(subscription: "enterprise", tier: "default_claude_max_20x").planLabel == "Enterprise")
+        #expect(credential(subscription: "ENTERPRISE", tier: "default_claude_pro").planLabel == "Enterprise")
+        #expect(credential(subscription: "max", tier: "default_claude_max_20x").planLabel == "Ultra")
+        #expect(credential(subscription: "max", tier: "default_claude_max_5x").planLabel == "Max")
+    }
+
     @Test func tiersWithoutAMultiplierReadAsTheirFamily() {
         #expect(credential(subscription: "pro", tier: "default_claude_pro").planLabel == "Pro")
         #expect(credential(subscription: "free", tier: "default_claude_free").planLabel == "Free")
