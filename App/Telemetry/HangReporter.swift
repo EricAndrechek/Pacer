@@ -54,16 +54,18 @@ enum HangReporter {
         switch event {
         case .began(let hang):
             guard !isBeingTraced else { return }
+            // The window server is asked on its own thread: if it is what is
+            // stuck, the marker and the report must not wait for it. It is
+            // collected after both, with a short wait; unknown if it is not in.
+            let lockRead = ScreenLock.PendingRead()
             writeMarker(for: hang)
             span.withLock { $0 = WorkMeter() }
             // While it is stuck: App-Napped or not, the main thread's priority
             // and ceiling, runnable or waiting, what of Pacer is on screen,
             // whether the screen is locked. Off the main thread by
             // construction (this is `HangWatch`'s queue).
-            var tally = HangSchedulingTally()
-            tally.add(.read(), presence: .current, screenLocked: ScreenLock.isLocked(),
-                      dataPathHeld: DataPathActivity.shared.isHeld)
-            scheduling.withLock { $0 = tally }
+            let reading = SchedulingSnapshot.read()
+            let presence = AppPresence.current
             // Every thread's stack, once, for both the send and the log. The
             // log line is written for every hang, sent or not: Sentry's daily
             // cap leaves most hangs with no stack anywhere otherwise.
@@ -74,6 +76,10 @@ enum HangReporter {
             let threads = SentrySDK.isEnabled
                 ? SentryDependencyContainer.sharedInstance().threadInspector.getCurrentThreadsWithStackTrace()
                 : []
+            var tally = HangSchedulingTally()
+            tally.add(reading, presence: presence, screenLocked: lockRead.value(waitingUpTo: 0.1),
+                      dataPathHeld: DataPathActivity.shared.isHeld)
+            scheduling.withLock { $0 = tally }
             // Displays asleep: counted, not sent (`HangReportPolicy`). The marker
             // and log line stay, so a real force-quit is still reported.
             if TelemetryController.crashAllowed, HangReportPolicy.admit() {
@@ -87,12 +93,16 @@ enum HangReporter {
             // One more reading per heartbeat (5 s), only while stuck.
             let reading = SchedulingSnapshot.read()
             let presence = AppPresence.current
-            let locked = ScreenLock.isLocked()
             let held = DataPathActivity.shared.isHeld
+            let lockRead = ScreenLock.PendingRead()
+            // The marker first: it is what a force-quit leaves behind, and the
+            // window server is the one thing a hang may be waiting on.
+            if let url = HangMarker.defaultURL(), var marker = HangMarker.read(at: url) {
+                marker.lastSeenAt = Date()
+                try? marker.write(to: url)
+            }
+            let locked = lockRead.value(waitingUpTo: 0.5)
             scheduling.withLock { $0?.add(reading, presence: presence, screenLocked: locked, dataPathHeld: held) }
-            guard let url = HangMarker.defaultURL(), var marker = HangMarker.read(at: url) else { return }
-            marker.lastSeenAt = Date()
-            try? marker.write(to: url)
         case .ended(let hang):
             if let url = HangMarker.defaultURL() { HangMarker.remove(at: url) }
             let ms = hang.duration * 1000

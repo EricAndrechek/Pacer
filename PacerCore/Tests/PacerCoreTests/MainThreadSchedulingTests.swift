@@ -235,6 +235,18 @@ struct AppPresenceTests {
         #expect(ScreenLock.word(nil) == "?")
     }
 
+    @Test("a pending lock reading never holds the caller past its timeout")
+    func pendingLockRead() {
+        #expect(ScreenLock.PendingRead(reader: { true }).value(waitingUpTo: 5) == true)
+        #expect(ScreenLock.PendingRead(reader: { false }).value(waitingUpTo: 5) == false)
+        #expect(ScreenLock.PendingRead(reader: { nil }).value(waitingUpTo: 5) == nil)
+        // A window server that never answers: unknown, after the wait.
+        let stuck = DispatchSemaphore(value: 0)
+        let read = ScreenLock.PendingRead(reader: { stuck.wait(); return true })
+        #expect(read.value(waitingUpTo: 0.05) == nil)
+        stuck.signal()
+    }
+
     @Test("the mirror round-trips")
     func mirror() {
         let before = AppPresence.current

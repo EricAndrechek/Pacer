@@ -426,6 +426,30 @@ public enum ScreenLock {
         return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
 
+    /// A reading started on its own thread, so asking the window server never
+    /// holds the caller: a hang caused by a stuck window server must not hold
+    /// back the report or the marker. `reader` is injected for the test.
+    public final class PendingRead: Sendable {
+        private let result = Mutex<Bool??>(nil)
+        private let done = DispatchSemaphore(value: 0)
+
+        public init(reader: @escaping @Sendable () -> Bool? = { ScreenLock.isLocked() }) {
+            Thread.detachNewThread { [self] in
+                let value = reader()
+                result.withLock { $0 = .some(value) }
+                done.signal()
+            }
+        }
+
+        /// The reading, or nil if it is not in yet after `timeout` (or the
+        /// window server gave no session): "unknown" either way.
+        public func value(waitingUpTo timeout: TimeInterval) -> Bool? {
+            if done.wait(timeout: .now() + timeout) == .success { done.signal() }
+            let reading: Bool?? = result.withLock { $0 }
+            return reading.flatMap { $0 }
+        }
+    }
+
     static func word(_ locked: Bool?) -> String {
         locked.map { $0 ? "locked" : "unlocked" } ?? "?"
     }
