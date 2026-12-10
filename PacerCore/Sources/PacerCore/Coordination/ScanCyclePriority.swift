@@ -86,12 +86,14 @@ extension ScanCoordinator {
 
     /// The kind of the next cycle. The heaviest thing it may do decides.
     ///
-    /// Decided before the cycle reads anything, so a cycle taken as
-    /// incremental can still find heavier work once it has read its lines:
-    /// 64 sessions written at once take a rollup's bulk path, and new prices
-    /// re-price the buckets they touch. That work runs at the cycle's
-    /// priority. A running task cannot be lowered, and handing the work to a
-    /// utility task would not help: awaiting it raises it to the cycle's.
+    /// Decided before the cycle starts, so a cycle taken as incremental can
+    /// still find heavier work once under way: 64 sessions written at once
+    /// take a rollup's bulk path, new prices re-price the buckets they touch,
+    /// and an integrity read that lands, or a duplicate repair asked for,
+    /// while the cycle is suspended before its check is handled by that
+    /// cycle. That work runs at the cycle's priority. A running task cannot be
+    /// lowered, and handing the work to a utility task would not help:
+    /// awaiting it raises it to the cycle's.
     public nonisolated static func cycleKind(_ outlook: CycleOutlook) -> CycleKind {
         if outlook.rereadsHistory { return .fullRescan }
         if outlook.repricesHistory { return .versionBump }

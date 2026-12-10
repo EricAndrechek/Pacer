@@ -1,4 +1,6 @@
 import Foundation
+import SwiftData
+import Synchronization
 import Testing
 @testable import PacerCore
 
@@ -112,6 +114,142 @@ import Testing
         await watcher.stop()
         await watcher.stop()
         #expect(backlog.lagSeconds(at: t0) == nil)
+    }
+
+    /// Between an FSEvent and the scan's reader: the callback queue and the
+    /// record, coalesce and backstop tasks all run at the incremental cycles'
+    /// priority, not utility (#608). Each was one more wait on a loaded Mac,
+    /// and all of them came before the change was stamped as heard.
+    @Test func theWatchersTriggerPathRunsAtDefault() {
+        #expect(JSONLWatcher.triggerPriority == ScanCoordinator.incrementalPriority)
+        #expect(JSONLWatcher.fsEventsQoS == .default)
+        #expect(FSEventStreamWrapper(handler: { _ in }, qos: JSONLWatcher.fsEventsQoS).queueQoS == .default)
+        // The wrapper's own default is unchanged for any other user.
+        #expect(FSEventStreamWrapper(handler: { _ in }).queueQoS == .utility)
+    }
+
+    // MARK: - Through the coordinator
+
+    /// A real cycle's commit clears what its drain took.
+    @ScanActor
+    @Test func aCoordinatorCommitClearsTheBacklog() async throws {
+        let r = try ScanCyclePriorityTests.root(files: ["a.jsonl": [ScanCyclePriorityTests.line("1", at: Date())]])
+        defer { try? FileManager.default.removeItem(at: r) }
+        let backlog = IngestBacklog()
+        let coordinator = ScanCyclePriorityTests.coordinator(
+            root: r, container: try PacerStore.makeInMemoryContainer(), backlog: backlog)
+        let watcher = coordinator.watcherForTesting
+        await watcher.start(roots: [])
+        await watcher.noteChangedPathsForTesting([Self.transcript(in: r, "a.jsonl").path],
+                                                 heardAt: Date().addingTimeInterval(-20))
+        #expect((backlog.lagSeconds(at: Date()) ?? 0) >= 20)
+
+        let report = try await coordinator.runOnce()
+        #expect(report.persisterStats.inserted == 1)
+        #expect(backlog.lagSeconds(at: Date()) == 0)
+        await watcher.stop()
+    }
+
+    /// The transcripts written while Pacer was down count as waiting from
+    /// launch until the cold start commits them: the gauge must not read 0
+    /// (caught up) through a catch-up that takes minutes on a loaded Mac.
+    @Test(.timeLimit(.minutes(5)))
+    func theLaunchsCatchUpIsWaitingUntilTheColdStartCommits() async throws {
+        let r = try ScanCyclePriorityTests.root(files: ["a.jsonl": [ScanCyclePriorityTests.line("1", at: Date())]])
+        defer { try? FileManager.default.removeItem(at: r) }
+        let backlog = IngestBacklog()
+        let ended = Flag()
+        let coordinator = ScanCoordinator(
+            container: try PacerStore.makeInMemoryContainer(),
+            configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false,
+                                 onFirstCycleEnded: { ended.set() }, ingestBacklog: backlog),
+            resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": r.path]))
+        let during = LagLog()
+        await Self.recordLag(of: backlog, in: coordinator, into: during)
+        #expect(backlog.lagSeconds(at: Date()) == nil)
+
+        let run = Task.detached(priority: ScanCoordinator.loopPriority) {
+            try await coordinator.runForever()
+        }
+        try await ScanCyclePriorityTests.waitFor { ended.isSet }
+        // Before the cold start, and inside it once its drain has taken the
+        // launch's mark: waiting since launch (asked 10 s on, so at least 10).
+        let seen = during.values
+        #expect(seen.count == 2)
+        #expect(seen.allSatisfy { ($0 ?? 0) >= 10 }, "\(seen)")
+        // Its commit: caught up.
+        #expect(backlog.lagSeconds(at: Date().addingTimeInterval(10)) == 0)
+
+        await coordinator.stop()
+        _ = try await run.value
+        #expect(backlog.lagSeconds(at: Date()) == nil)
+    }
+
+    /// A cycle that fails after draining the watcher's hints used to lose
+    /// them: the next cycle read only what was heard since, and its commit
+    /// cleared the lag over a transcript nothing had read. Now the cycle
+    /// after a failure walks every file, and the lag holds until it commits.
+    @ScanActor
+    @Test func aCycleThatFailsAfterTakingItsHintsWalksEveryFileNext() async throws {
+        let r = try ScanCyclePriorityTests.root(files: ["a.jsonl": [ScanCyclePriorityTests.line("1", at: Date())]])
+        defer { try? FileManager.default.removeItem(at: r) }
+        let container = try PacerStore.makeInMemoryContainer()
+        let backlog = IngestBacklog()
+        let coordinator = ScanCyclePriorityTests.coordinator(root: r, container: container, backlog: backlog)
+        let watcher = coordinator.watcherForTesting
+        await watcher.start(roots: [])
+        _ = try await coordinator.runOnce()
+        #expect(!coordinator.walkEveryFileNextCycleForTesting)
+
+        // `a` gains a turn, heard 30 s ago; its cycle fails after reading it.
+        let a = Self.transcript(in: r, "a.jsonl")
+        try ScanCyclePriorityTests.append(ScanCyclePriorityTests.line("2", at: Date()), to: a)
+        await watcher.noteChangedPathsForTesting([a.path], heardAt: Date().addingTimeInterval(-30))
+        coordinator.afterTranscriptReadHook = { throw Boom() }
+        await #expect(throws: Boom.self) { try await coordinator.runOnce() }
+        coordinator.afterTranscriptReadHook = nil
+        #expect(coordinator.walkEveryFileNextCycleForTesting)
+        #expect((backlog.lagSeconds(at: Date()) ?? 0) >= 30)
+
+        // Only `b` is heard next. The walk reads `a` again too.
+        let b = Self.transcript(in: r, "b.jsonl")
+        try (ScanCyclePriorityTests.line("3", at: Date()) + "\n").write(to: b, atomically: true, encoding: .utf8)
+        await watcher.noteChangedPathsForTesting([b.path])
+        let next = try await coordinator.runOnce()
+        #expect(next.scanProgress.filesScanned == 2)
+        #expect(!coordinator.walkEveryFileNextCycleForTesting)
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<TokenSample>()) == 3)
+        #expect(backlog.lagSeconds(at: Date()) == 0)
+        await watcher.stop()
+    }
+
+    struct Boom: Error {}
+
+    private static func transcript(in root: URL, _ name: String) -> URL {
+        root.appendingPathComponent("projects/-tmp-priority/\(name)")
+    }
+
+    @ScanActor
+    private static func recordLag(of backlog: IngestBacklog, in coordinator: ScanCoordinator,
+                                  into log: LagLog) {
+        coordinator.beforeStartupPruneHook = {
+            log.append(backlog.lagSeconds(at: Date().addingTimeInterval(10)))
+        }
+        coordinator.afterTranscriptReadHook = {
+            log.append(backlog.lagSeconds(at: Date().addingTimeInterval(10)))
+        }
+    }
+
+    final class Flag: Sendable {
+        private let value = Mutex(false)
+        func set() { value.withLock { $0 = true } }
+        var isSet: Bool { value.withLock { $0 } }
+    }
+
+    final class LagLog: Sendable {
+        private let entries = Mutex<[Int?]>([])
+        func append(_ lag: Int?) { entries.withLock { $0.append(lag) } }
+        var values: [Int?] { entries.withLock { $0 } }
     }
 
     // MARK: - On the API

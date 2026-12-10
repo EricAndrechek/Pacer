@@ -105,6 +105,20 @@ public actor JSONLWatcher {
     /// can run more than once, uncounts it once.
     private var countedInBacklog = false
 
+    /// The QoS of the queue FSEvents calls back on, and the priority of the
+    /// tasks between that callback and the scan loop's trigger: recording the
+    /// paths, the coalesce timer, the backstop (#608).
+    ///
+    /// The scan's incremental cycles run at default
+    /// (`ScanCoordinator.incrementalPriority`), and a turn reaches one only
+    /// through these. At utility each was one more wait for a thread on a
+    /// loaded Mac, three of them before the cycle's reader heard a trigger,
+    /// and all before the change was stamped as heard, so
+    /// `pacer_ingest_lag_seconds` missed them too. Each is microseconds of
+    /// work, so default costs nothing to anyone else.
+    static let fsEventsQoS: DispatchQoS = .default
+    static let triggerPriority: TaskPriority = ScanCoordinator.incrementalPriority
+
     public init(mode: Mode = .live(latencySeconds: 0.5, backstopInterval: 60),
                 backlog: IngestBacklog = IngestBacklog()) {
         self.mode = mode
@@ -146,8 +160,10 @@ public actor JSONLWatcher {
             let watcher = FSEventStreamWrapper(handler: { [weak self] paths in
                 guard let self else { return }
                 let heardAt = Date()
-                Task { await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt) }
-            })
+                Task(priority: Self.triggerPriority) {
+                    await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt)
+                }
+            }, qos: Self.fsEventsQoS)
             if watcher.start(paths: liveRootPaths, latencySeconds: latencySeconds) {
                 fsEvents = watcher
             } else {
@@ -203,8 +219,10 @@ public actor JSONLWatcher {
             // Stamped here, on the callback's queue, not after the hop onto
             // this actor: on a loaded Mac the hop is part of the wait.
             let heardAt = Date()
-            Task { await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt) }
-        })
+            Task(priority: Self.triggerPriority) {
+                await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt)
+            }
+        }, qos: Self.fsEventsQoS)
         if watcher.start(paths: paths, latencySeconds: TimeInterval(liveCoalesceNanos) / 1_000_000_000) {
             fsEvents = watcher
         } else {
@@ -270,6 +288,18 @@ public actor JSONLWatcher {
         backlog.committed()
     }
 
+    /// Count as waiting, from `date`, what FSEvents cannot report: the
+    /// transcripts written while Pacer was not running (#608). The scan
+    /// loop calls this as it starts the watcher, so `pacer_ingest_lag_seconds`
+    /// climbs through the launch's catch-up instead of reading 0 while a
+    /// cold start on a loaded Mac takes minutes. The cold start's drain
+    /// takes it and its commit clears it, like any heard change.
+    public nonisolated func noteUnreadSince(_ date: Date) {
+        pathsLock.lock()
+        backlog.heard(at: date)
+        pathsLock.unlock()
+    }
+
     // MARK: - Live mode
 
     private func startLive(
@@ -291,8 +321,10 @@ public actor JSONLWatcher {
             // Stamped here, on the callback's queue, not after the hop onto
             // this actor: on a loaded Mac the hop is part of the wait.
             let heardAt = Date()
-            Task { await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt) }
-        })
+            Task(priority: Self.triggerPriority) {
+                await self.recordChangedPathsAndCoalesce(paths, heardAt: heardAt)
+            }
+        }, qos: Self.fsEventsQoS)
         let started = watcher.start(paths: pathStrings, latencySeconds: latency)
         if started {
             self.fsEvents = watcher
@@ -315,7 +347,9 @@ public actor JSONLWatcher {
         // are what starts a scan while Pacer is napped behind a locked
         // screen. Leeway: a tenth of the wait, at most 5 s.
         liveBackstopSeconds = backstopInterval
-        backstopTask = Task { [weak self] in
+        // At `triggerPriority`, not the utility it would inherit from the
+        // scan loop that starts the watcher (#608).
+        backstopTask = Task(priority: Self.triggerPriority) { [weak self] in
             while !Task.isCancelled {
                 guard let interval = await self?.currentBackstopSeconds() else { return }
                 try? await StrictTimer.sleep(seconds: interval)
@@ -345,7 +379,7 @@ public actor JSONLWatcher {
         pendingFSEventArrivedAt = Date()
         let nanos = liveCoalesceNanos
         coalesceTask?.cancel()
-        coalesceTask = Task { [weak self] in
+        coalesceTask = Task(priority: Self.triggerPriority) { [weak self] in
             try? await StrictTimer.sleep(seconds: Double(nanos) / 1_000_000_000)
             if Task.isCancelled { return }
             await self?.flushPending()
