@@ -89,7 +89,9 @@ the controller would bridge onto a sliver again. With no burn from Pacer,
 | 7-day | active 7d >= its 7d limit (see below) | the best-ranked target |
 | expiring | another account's running 5h window resets within `EXPIRE_WINDOW`, before the active's own, and has room for the bar (at least `EXPIRE_MIN_PTS`), **and the room is spendable**: burn x minutes to its reset / 60 >= `EXPIRE_MIN_PTS` | that account: use it or lose it. Blocked while the active's own room is about to expire first |
 | stagger | active window has <= `STAGGER` left and another account is idle (5h at 0%) | that idle account, soonest 7d reset first |
-| reserve | **off** unless `RESERVE_SLOT` is set: active at its limit and nothing else qualifies | the reserve, up to `RESERVE_WEEK_MAX`; past that, one `ERROR` line and the owner decides |
+| reserve | **off** unless `RESERVE_SLOT` is set. A bridge only: never a normal target. Used when the active is at its 5h or 7d limit and nothing else qualifies | the reserve, while its 5h is under `RESERVE_5H_MAX` (or its switch point, if lower) and its 7d under `RESERVE_WEEK_MAX`; past a cap, one `ERROR` line and the owner decides |
+| off the reserve | on the reserve and any normal account qualifies (first rule checked) | that account |
+| spend first | `PREFER_SLOT` qualifies as a target, the login is elsewhere, and `PREFER_UNTIL` (an epoch, usually that slot's 7d reset) has not passed | that slot. While on it, stagger and expiring are off, so only its limits move the login away, and it comes back when its window resets. While this lasts the slot is not the reserve, even if it is `RESERVE_SLOT`; it becomes the reserve again by itself at `PREFER_UNTIL` |
 | hold | near/at a limit (within 3 points of the switch point) and **nothing qualifies** | stays; one `HOLD` line per episode, a quiet `holding:` every 30 min, `hold over` when it ends |
 
 **Ranking is expiring-first.** Among qualifying targets, the room that is lost
@@ -206,6 +208,26 @@ started with, so they go on billing the old account while Pacer (which follows
 the default login) credits the new one and their gates say GO toward the wrong
 limit. `cswap switch` reaches them within ~30 s. The stale-login WARN above
 catches it; a switch away and back re-applies the login.
+
+### Keeping cswap current
+
+The controller parses `cswap list --json`, `cswap status` and `cswap switch`
+output, so an upgrade is reviewed, never automatic. `watch.sh` runs
+`cswap-check.sh` every 6 h, which asks PyPI for the latest `claude-swap` and
+wakes the supervisor once per new release (`cswap:` line). Then:
+
+1. Read the release notes:
+   `gh api repos/realiti4/claude-swap/releases/tags/v<version> --jq .body`.
+   Look for changes to the list JSON (`schemaVersion`), the status line, the
+   foreign-credential note, switch output, and auto-switch defaults. The menu
+   bar's own auto-switch must stay off (`~/.claude-swap-backup/menubar_settings.json`)
+   or it fights the controller.
+2. `cswap upgrade` (it restarts the menu bar app).
+3. `cswap-verify.sh` checks every field `read_cswap` reads, the status line and
+   the foreign-credential phrase, then runs one dry pass on the live accounts
+   with a throwaway state dir. Any FAIL: fix `rotate.sh` before the controller
+   is trusted again (`rotate.sh stop` meanwhile if it could switch wrongly).
+4. Tell the owner what changed.
 
 ## Other sessions
 
