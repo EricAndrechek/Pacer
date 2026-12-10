@@ -137,6 +137,16 @@ public struct PacerSnapshotPayload: Codable, Sendable {
             /// two readings landed in the window, which is the honest answer
             /// on an account with one token polled every five minutes.
             public let recentBurnPercentPerHour: Double?
+            /// The same measurement over the last ten minutes of readings
+            /// (#614): first to last across the readings in the 10 minutes up
+            /// to the newest, in one cycle, when they span at least 5 minutes
+            /// and climbed at least 2 points (`RecentBurn.shortTermPercentPerHour`).
+            /// `nil` otherwise: a window climbing under 12%/h over those
+            /// minutes, or read for less than 5 of them. Higher than
+            /// `recentBurnPercentPerHour` when usage is surging, because the
+            /// half hour lags a surge; `pacer gate` pads its stop point, and a
+            /// GO's expiry, by the faster of the two.
+            public let shortBurnPercentPerHour: Double?
             /// How long this window has been read without a gap (#427): the
             /// span of `ReadingCoverage.continuousRun` behind the current
             /// reading, capped by how far back the burn reads. Under
@@ -193,6 +203,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                         limitEtaAt: Date? = nil, limitEtaInSeconds: Int? = nil,
                         burnPercentPerHour: Double? = nil,
                         recentBurnPercentPerHour: Double? = nil,
+                        shortBurnPercentPerHour: Double? = nil,
                         readingCoverageSeconds: Int? = nil,
                         isActive: Bool? = nil, severity: String? = nil,
                         sampledAt: Date? = nil, sampleAgeSeconds: Int? = nil,
@@ -213,6 +224,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                 self.limitEtaInSeconds = limitEtaInSeconds
                 self.burnPercentPerHour = burnPercentPerHour
                 self.recentBurnPercentPerHour = recentBurnPercentPerHour
+                self.shortBurnPercentPerHour = shortBurnPercentPerHour
                 self.readingCoverageSeconds = readingCoverageSeconds
                 self.isActive = isActive
                 self.severity = severity
@@ -374,6 +386,7 @@ public extension PacerSnapshotPayload.Limits.Window {
             limitEtaAt: etaAt, limitEtaInSeconds: etaSeconds,
             burnPercentPerHour: burnPercentPerHour,
             recentBurnPercentPerHour: recentBurnPercentPerHour,
+            shortBurnPercentPerHour: shortBurnPercentPerHour,
             readingCoverageSeconds: readingCoverageSeconds,
             isActive: isActive, severity: severity,
             sampledAt: sampledAt,
@@ -731,14 +744,16 @@ public enum PacerSnapshotBuilder {
             now: now, duration: duration)
     }
 
-    /// A window's measured burn and how long it has been read without a gap
-    /// (#427), both from the one set of readings.
+    /// A window's measured burn, its short-term burn (#614) and how long it
+    /// has been read without a gap (#427), all from the one set of readings.
     private struct BurnReading {
         let recentBurn: Double?
+        let shortBurn: Double?
         let coverage: Int?
 
         init(readings: [RecentBurn.Reading], now: Date, duration: TimeInterval) {
             recentBurn = RecentBurn.percentPerHour(readings: readings, now: now, duration: duration)
+            shortBurn = RecentBurn.shortTermPercentPerHour(readings: readings, now: now, duration: duration)
             coverage = RecentBurn.coverageSeconds(readings: readings, now: now, duration: duration)
                 .map { Int($0.rounded()) }
         }
@@ -815,6 +830,7 @@ public enum PacerSnapshotBuilder {
             limitEtaInSeconds: crossingAt.map { PacerSnapshotPayload.seconds(from: now, until: $0) },
             burnPercentPerHour: burn,
             recentBurnPercentPerHour: readingBurn.recentBurn,
+            shortBurnPercentPerHour: readingBurn.shortBurn,
             readingCoverageSeconds: readingBurn.coverage,
             isActive: isActive,
             severity: severity,

@@ -532,5 +532,36 @@ struct PacerSnapshotAPITests {
         #expect(abs((limits.sevenDay?.recentBurnPercentPerHour ?? 0) - 1.5) < 1e-9)
         // 30% → 42% over the half hour.
         #expect(abs((limits.fiveHour?.recentBurnPercentPerHour ?? 0) - 24) < 1e-9)
+        // Neither climbed two points in its last 10 minutes: no surge (#614).
+        #expect(limits.fiveHour?.shortBurnPercentPerHour == nil)
+        #expect(limits.sevenDay?.shortBurnPercentPerHour == nil)
+    }
+
+    /// 2026-12-09's climb, as the readings landed (#614): a point every few
+    /// minutes, then 73% → 77% → 88% in the last seven. The half hour reads
+    /// 55% → 88% over 26 minutes; the last 10 minutes 73% → 88% over 403 s.
+    @MainActor
+    @Test func aSurgeIsServedBesideTheHalfHour() throws {
+        let container = try Self.makeContainer()
+        let context = ModelContext(container)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        context.insert(Account(id: Self.work, organizationId: Self.work, displayName: "Work",
+                               isActive: true, firstSeenAt: .distantPast, lastSeenAt: now))
+        let reset = now.addingTimeInterval(2 * 3600)
+        let climb: [(TimeInterval, Double)] = [
+            (-2053, 54), (-1861, 54), (-1570, 55), (-1381, 56), (-1193, 60), (-1011, 61),
+            (-828, 64), (-604, 65), (-403, 73), (-181, 77), (0, 88),
+        ]
+        for (ago, percent) in climb {
+            context.insert(RateLimitSample(
+                sampledAt: now.addingTimeInterval(ago), window: RateLimitWindowName.fiveHour,
+                usedPercentage: percent, resetsAt: reset,
+                source: RateLimitSource.oauth, accountId: Self.work))
+        }
+        try context.save()
+
+        let five = try #require(try Self.build(container, account: Self.work, now: now).limits.fiveHour)
+        #expect(abs((five.recentBurnPercentPerHour ?? 0) - 33.0 / 1570 * 3600) < 1e-9)
+        #expect(abs((five.shortBurnPercentPerHour ?? 0) - 15.0 / 403 * 3600) < 1e-9)
     }
 }

@@ -894,6 +894,7 @@ final class PaceRun {
             "pacer_rate_limit_will_hit", "pacer_rate_limit_burn_percent_per_hour",
             "pacer_rate_limit_recent_burn_percent_per_hour", "pacer_rate_limit_sample_age_seconds",
             "pacer_rate_limit_live_age_seconds", "pacer_rate_limit_coverage_seconds",
+            "pacer_rate_limit_short_burn_percent_per_hour",
         ]
         for p in points {
             if p.name == "pacer_account_info" {
@@ -948,7 +949,8 @@ final class PaceRun {
                 reading: livePercent == nil ? nil : reading,
                 liveAge: livePercent == nil ? nil : f("pacer_rate_limit_live_age_seconds"),
                 estimate: estimate,
-                coverage: f("pacer_rate_limit_coverage_seconds"))
+                coverage: f("pacer_rate_limit_coverage_seconds"),
+                shortBurn: f("pacer_rate_limit_short_burn_percent_per_hour"))
         }
     }
 
@@ -1219,6 +1221,12 @@ final class PaceRun {
             var rate = ""
             if let recent = row.recentBurn {
                 rate = " · \(PaceFormat.signed(recent))%/h now"
+                // The last 10 minutes beside it when they climb faster (#614):
+                // the rate the gate pads for while usage surges.
+                if let short = row.shortBurn,
+                   PaceFormat.number(short) - PaceFormat.number(recent) > 5 {
+                    rate += " (\(PaceFormat.signed(short)) last 10m)"
+                }
                 // The engine's smoothed slope beside the measured half-hour
                 // rate, when they disagree enough to tell a burst from a climb.
                 if let burn = row.burn,
@@ -1398,6 +1406,9 @@ final class PaceRun {
             + "\"willHitLimit\": \(PaceFormat.number(row.willHit) == 1 ? "true" : "false"), "
             + "\"hitEtaSeconds\": \(row.hitEta ?? "null"), \"burnPercentPerHour\": \(row.burn ?? "null"), "
             + "\"recentBurnPercentPerHour\": \(row.recentBurn ?? "null"), "
+            // Only when Pacer resolved one (#614), so a window without a surge
+            // reads as it always did.
+            + (row.shortBurn.map { "\"shortBurnPercentPerHour\": \($0), " } ?? "")
             + "\"sampleAgeSeconds\": \(row.sampleAge ?? "null"), \"safeLimit\": \(PaceRules.safeLimit(row)), "
             + "\"binds\": \(PaceRules.binds(windowModel: row.model, wanted: model) ? "true" : "false")}"
         }.joined(separator: ",\n")
