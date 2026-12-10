@@ -795,7 +795,10 @@ the FSEvents callback queue, a task that records the paths on the watcher, the
 coalesce timer and (when FSEvents is quiet) the backstop. All four were
 utility, so on a loaded Mac each turn waited for a utility thread three times
 before the reader heard a trigger. They are default now
-(`JSONLWatcher.fsEventsQoS`, `triggerPriority`). So are login passes, which a
+(`JSONLWatcher.fsEventsQoS`, `triggerPriority`); the coalesce and backstop
+waits go through `StrictTimer`, whose timer queue takes the sleeping task's
+priority (`StrictTimer.queueQoS`), so a default task is resumed from a default
+thread. So are login passes, which a
 cycle waits for on a continuation that raises nothing. cswap's cache goes
 straight to the poller without a hop onto the scan actor, where a default job
 would raise a utility rebuild in progress.

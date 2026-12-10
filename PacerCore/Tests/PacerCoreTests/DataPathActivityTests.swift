@@ -515,6 +515,16 @@ struct StrictTimerTests {
     // what the timer decides: not early, and ended by a cancellation rather
     // than by its own deadline.
 
+    @Test("the timer's queue follows the caller's priority")
+    func queueFollowsPriority() {
+        #expect(StrictTimer.queueQoS(for: .high) == .userInitiated)
+        #expect(StrictTimer.queueQoS(for: .userInitiated) == .userInitiated)
+        #expect(StrictTimer.queueQoS(for: .medium) == .default)
+        #expect(StrictTimer.queueQoS(for: .low) == .utility)
+        #expect(StrictTimer.queueQoS(for: .utility) == .utility)
+        #expect(StrictTimer.queueQoS(for: .background) == .background)
+    }
+
     @Test("a sleep never ends early, and returns")
     func sleeps() async throws {
         let start = ContinuousClock.now

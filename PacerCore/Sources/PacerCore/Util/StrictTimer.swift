@@ -27,16 +27,31 @@ public enum StrictTimer {
         .milliseconds(Int(min(5, max(0.05, seconds / 10)) * 1000))
     }
 
+    /// The queue the timer fires on follows the caller: a timer on a utility
+    /// queue made a `.medium` task wait for a utility thread before it could
+    /// resume, which undid the data path's priority raise (#608).
+    public static func queueQoS(for priority: TaskPriority) -> DispatchQoS.QoSClass {
+        switch priority.rawValue {
+        case TaskPriority.high.rawValue...: .userInitiated
+        case TaskPriority.medium.rawValue...: .default
+        case TaskPriority.low.rawValue...: .utility
+        default: .background
+        }
+    }
+
     /// Suspend for `seconds`. Throws `CancellationError` at once if the task
     /// is, or becomes, cancelled, as `Task.sleep` does.
     public static func sleep(seconds: TimeInterval, leeway: DispatchTimeInterval? = nil) async throws {
         try Task.checkCancellation()
         guard seconds > 0 else { return }
         let waiter = Waiter()
+        // Read once, here: inside the continuation body the priority is the
+        // caller's too, but this says where the choice is made.
+        let qos = queueQoS(for: Task.currentPriority)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 waiter.start(seconds: seconds, leeway: leeway ?? defaultLeeway(for: seconds),
-                             continuation: continuation)
+                             qos: qos, continuation: continuation)
             }
         } onCancel: {
             waiter.cancel()
@@ -85,7 +100,7 @@ public enum StrictTimer {
 
         private let state = Mutex(State())
 
-        func start(seconds: TimeInterval, leeway: DispatchTimeInterval,
+        func start(seconds: TimeInterval, leeway: DispatchTimeInterval, qos: DispatchQoS.QoSClass,
                    continuation: CheckedContinuation<Void, any Error>) {
             // Cancelled before the continuation existed: the handler has run
             // already and found nothing to resume.
@@ -98,7 +113,7 @@ public enum StrictTimer {
                 continuation.resume(throwing: CancellationError())
                 return
             }
-            let box = TimerBox(DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .utility)))
+            let box = TimerBox(DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: qos)))
             box.timer.schedule(deadline: .now() + seconds, repeating: .never, leeway: leeway)
             box.timer.setEventHandler { [self] in finish(throwing: nil) }
             box.timer.resume()
