@@ -80,7 +80,7 @@ struct GlobalResetCauseTests {
         let fall = detection()
         let droppedAt = fall.droppedAt
         func cause(_ elsewhere: G.Elsewhere, at: Date? = nil) -> G.Cause {
-            G.cause(of: fall, elsewhere: elsewhere, now: at ?? now)
+            G.cause(of: fall, elsewhere: elsewhere, window: RateLimitWindowName.sevenDay, now: at ?? now)
         }
         // Another account fell within the hour, either side: Anthropic's,
         // whatever any witness says.
@@ -97,7 +97,18 @@ struct GlobalResetCauseTests {
         #expect(cause(.init(awaiting: 1), at: droppedAt.addingTimeInterval(G.witnessWait)) == .unclear)
         // A spent reset never clears the reset time: that one is Anthropic's
         // whoever else was read.
-        #expect(G.cause(of: detection(cleared: true), elsewhere: .init(witnesses: 3), now: now) == .anthropic)
+        #expect(G.cause(of: detection(cleared: true), elsewhere: .init(witnesses: 3),
+                        window: RateLimitWindowName.sevenDay, now: now) == .anthropic)
+        // The 5-hour window reports no reset time when empty, so the owner's
+        // own used reset can clear it: no proof there. The others decide.
+        let fiveHour = RateLimitWindowName.fiveHour
+        #expect(G.cause(of: detection(cleared: true), elsewhere: .init(), window: fiveHour, now: now) == .unclear)
+        #expect(G.cause(of: detection(cleared: true), elsewhere: .init(witnesses: 1), window: fiveHour,
+                        now: now) == .usedReset)
+        #expect(G.cause(of: detection(cleared: true),
+                        elsewhere: .init(falls: [fall.droppedAt]), window: fiveHour, now: now) == .anthropic)
+        #expect(G.cause(of: detection(cleared: true), elsewhere: .init(), window: RateLimitWindowName.sevenDay,
+                        now: now) == .anthropic)
     }
 
     @Test("an account testifies only when it stood high enough before and was read again after")

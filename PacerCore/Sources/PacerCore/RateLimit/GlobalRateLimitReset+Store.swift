@@ -66,12 +66,12 @@ extension GlobalRateLimitReset {
         of detection: Detection, account: String?, window: String,
         in context: ModelContext, now: Date = Date()
     ) -> Cause {
-        if detection.anchorCleared { return .anthropic }
+        if detection.anchorCleared, clearedAnchorProvesAnthropic(window: window) { return .anthropic }
         guard let account else { return .anthropic }
         let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
         let others = accounts.map(\.id).filter { $0 != account }
         let seen = elsewhere(in: context, accounts: others, window: window, at: detection.droppedAt)
-        return cause(of: detection, elsewhere: seen, now: now)
+        return cause(of: detection, elsewhere: seen, window: window, now: now)
     }
 
     /// What `accounts` say about a fall at `at` in `window`: which of them

@@ -68,8 +68,8 @@ public enum GlobalRateLimitReset {
         /// `sampledAt` of the first low sample: when the fall was seen.
         public let droppedAt: Date
         /// A reading after the fall carried no reset time. A limit reset the
-        /// account's owner spends leaves the reset time where it was, so a
-        /// cleared one is Anthropic's doing (`cause`).
+        /// account's owner spends leaves a weekly reset time where it was, so a
+        /// cleared one is Anthropic's doing for the 7-day windows (`cause`).
         public let anchorCleared: Bool
 
         public init(droppedFrom: Double, droppedTo: Double, resetsAt: Date?, confirmedAt: Date,
@@ -161,13 +161,20 @@ public enum GlobalRateLimitReset {
     /// On one account the two look the same: the meter at about zero, the
     /// reset time unmoved. What tells them apart is everyone else. Anthropic
     /// resets every account at once, so a fall with another account's within
-    /// `LimitResetUse.sharedWithin` is Anthropic's; so is one that cleared
-    /// the reset time, which a spent reset never does. One that another
+    /// `LimitResetUse.sharedWithin` is Anthropic's; so is a 7-day one that cleared
+    /// the reset time, which a spent weekly reset never does. One that another
     /// account was read across without falling is the owner's. With no such
     /// account, nobody can say (`unclear`), and the banner says only what
     /// happened.
-    public static func cause(of detection: Detection, elsewhere: Elsewhere, now: Date) -> Cause {
-        if detection.anchorCleared { return .anthropic }
+    ///
+    /// A cleared reset time proves Anthropic's doing for the 7-day windows
+    /// only: a used weekly reset keeps its reset time (seen 2026-12-08). An
+    /// empty 5-hour window reports no reset time at all, so the owner's own
+    /// used 5-hour reset can clear it too; there it proves nothing, and the
+    /// other accounts decide.
+    public static func cause(of detection: Detection, elsewhere: Elsewhere, window: String,
+                             now: Date) -> Cause {
+        if detection.anchorCleared, clearedAnchorProvesAnthropic(window: window) { return .anthropic }
         let shared = elsewhere.falls.contains {
             abs($0.timeIntervalSince(detection.droppedAt)) <= LimitResetUse.sharedWithin
         }
@@ -177,6 +184,12 @@ public enum GlobalRateLimitReset {
             return .undecided
         }
         return .unclear
+    }
+
+    /// Whether a reset time gone missing after a fall says Anthropic did it
+    /// (`cause`): backed for the 7-day windows only.
+    public static func clearedAnchorProvesAnthropic(window: String) -> Bool {
+        window.hasPrefix(RateLimitWindowName.sevenDay)
     }
 
     /// A banner's words.
