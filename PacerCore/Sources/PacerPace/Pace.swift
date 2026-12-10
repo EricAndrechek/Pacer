@@ -261,7 +261,7 @@ public enum Pace {
     static let flagNames: Set<String> = [
         "cap", "margin", "interval", "window", "model", "eta", "account", "max-wait", "max-age",
         "retries", "state", "no-refresh", "resume-headroom", "help", "pacing", "switch-grace",
-        "yes",
+        "yes", "through-next-pause",
     ]
 
     /// For the "unknown subcommand" message.
