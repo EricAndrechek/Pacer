@@ -286,7 +286,7 @@ frame or forecast):
 | `api_request` | daily, tallied per route and client | `endpoint` (allow-listed route), `client` (family from User-Agent: `curl`, `python`, `prometheus`, …; the header is never sent), `count` |
 | `notification_shown` | after a banner is posted | `kind` (`threshold`, `reset`, `burn_rate`, `global_reset`, `daily_cost`, `project_budget`, `custom_rule`, `daily_summary`, `test`), `window` (kind) |
 | `notification_action` | notification response | `action`: `mute`, `open`, `click`, `dismiss`; `window` |
-| `arena_speed_up` | compare sheet's Speed up (`ArenaSpeedUp`), and when a speed-up ends on its own | `action`: `start`, `stop`, `caught_up`, `time_up`; `from` (start only): `in_use`, `battery`, `low_power`, `thermal`, `low_memory`, `full`, `unknown`; `workers` (start only, this Mac's most, as a band): `1`, `2-4`, `5-8`, `9+`; `minutes` (every end, coarse) |
+| `arena_speed_up` | compare sheet's Speed up (`ArenaSpeedUp`), and when a speed-up ends on its own | `action`: `start`, `stop`, `caught_up`, `time_up`; `from` (start only): `in_use`, `battery`, `low_power`, `thermal`, `low_memory`, `busy`, `full`, `unknown`; `workers` (start only, this Mac's most, as a band): `1`, `2-4`, `5-8`, `9+`; `minutes` (every end, coarse) |
 | `daily_checkin` | daily check-in | every field the Sentry `checkin.snapshot` carried until 2026-11 (settings, clients, accounts and plans, usage bands, lifecycle, environment, install, widgets, models present, `counter.*`) |
 | `allowance_day`, `allowance_ratio_day`, `allowance_alarm`, `allowance_early_reset`, `cost_rate_day` | once a day, after the spend → meter fit | bands only; see "Allowance detector" above |
 

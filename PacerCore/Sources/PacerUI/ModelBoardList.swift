@@ -291,6 +291,7 @@ public enum ModelBoardList {
         case .share(.lowMemory): return "slowed: low memory"
         case .share(.lowPower): return "slowed in Low Power Mode"
         case .share(.thermal): return "slowed while the Mac is hot"
+        case .share(.busy): return "slowed while the Mac is busy"
         }
     }
 
@@ -311,7 +312,7 @@ public enum ModelBoardList {
         if pace.mode == .share(.lowPower) { return nil }
         if pace.isSpedUp { return .on }
         switch pace.mode {
-        case .fullCore, .cores, .share(.inUse), .share(.battery): return .offered
+        case .fullCore, .cores, .share(.inUse), .share(.battery), .share(.busy): return .offered
         case .share(.lowPower), .share(.thermal), .share(.lowMemory), .paused: return nil
         }
     }
