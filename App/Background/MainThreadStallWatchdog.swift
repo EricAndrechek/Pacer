@@ -58,6 +58,10 @@ final class MainThreadStallWatchdog {
 
     func start() {
         guard observer == nil else { return }
+        // On main, so stall and hang lines can say how the kernel was
+        // treating the main thread (#598). The telemetry controller captured
+        // it already if it started; this covers a launch with telemetry off.
+        MainThreadIdentity.capture()
         // Seeded from the main display: a launch while the displays sleep (an
         // install over a locked screen) gets no `screensDidSleep` of its own.
         displaysAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
@@ -100,9 +104,24 @@ final class MainThreadStallWatchdog {
             // marks the rare stretch the system reported sleep but a display
             // was still on, so the dashboard kept refreshing. ` · ran: …` goes
             // last, so neither prefix moves.
+            // A stall of 2 s or more also says how macOS was treating Pacer
+            // (#598): App-Napped or not, the main thread's priority and
+            // ceiling, what of Pacer was on screen, the thermal state.
+            // Read here, on main, just after the stall: a few syscalls,
+            // and only for stalls this long. If the nap ended with the
+            // stall (an unlock lifts it), `nap` reads no and the `[Hang]`
+            // line, which read it while stuck, has the answer. Before
+            // ` · ran: …`, after the displays part, so neither prefix moves.
+            let sched = stall.wall >= SchedulingLog.stallThreshold
+                ? SchedulingLog.stallFragment(SchedulingSnapshot.read(), presence: AppPresence.current,
+                                              screenLocked: ScreenLock.isLocked(),
+                                              dataPath: DataPathActivity.shared.word,
+                                              thermal: ProcessInfo.processInfo.thermalState)
+                : ""
             Log.write("MainThread",
                       "stalled \(Int(stall.wall * 1000))ms (cpu \(Int(stall.cpu * 1000))ms)"
                         + (asleep ? " · displays asleep" + (holding ? "" : " · views live") : "")
+                        + sched
                         + (ran.isEmpty ? "" : " · ran: " + ran.joined(separator: ", ")))
             // The log keeps every stall over 100 ms; telemetry sends only the
             // ones a person would feel (250 ms and up). The rest are one

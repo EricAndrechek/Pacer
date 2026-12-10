@@ -112,6 +112,70 @@ import Testing
         #expect(store(defaults).hasRestoredDraft)
     }
 
+    /// A report as it stood when it was sent, with everything a form can hold
+    /// but a file.
+    private let sent = FeedbackDraftStore.Snapshot(message: "the first idea", email: "sam@example.com",
+                                                   kind: .problem, includeWindow: true)
+
+    @Test func anEmailAloneIsADraft() {
+        // Typed for this report, so it is kept. It is also why Send Another
+        // has to tell the store about the email it carries over.
+        let defaults = TestDefaults(prefix: "draft")
+        let first = store(defaults)
+        first.update(.init(email: "sam@example.com"))
+        first.flush()
+        #expect(store(defaults).restoredEmail == "sam@example.com")
+        #expect(store(defaults).hasRestoredDraft)
+    }
+
+    @Test func sendAnotherLeavesNoDraft() {
+        let defaults = TestDefaults(prefix: "draft")
+        let first = store(defaults)
+        first.update(sent)
+        first.flush()
+        first.clear() // the send
+        let next = sent.forAnother
+        first.startAnother(next)
+        // The window's own edits (the box emptied, the picture off) arrive
+        // carrying the kept email: before the reset's second clear, or after.
+        first.update(next)
+        first.clear()
+        first.update(next)
+        first.flush() // the window closing
+        let second = store(defaults)
+        #expect(!second.hasRestoredDraft)
+        #expect(second.restoredEmail.isEmpty)
+        #expect(second.restoredMessage.isEmpty)
+        #expect(!second.restoredIncludeWindow)
+    }
+
+    @Test func afterSendAnotherWhatIsTypedIsADraftAgain() {
+        let defaults = TestDefaults(prefix: "draft")
+        let first = store(defaults)
+        let next = sent.forAnother
+        first.startAnother(next)
+        var typed = next
+        typed.message = "a second one"
+        first.update(typed)
+        first.flush()
+        let second = store(defaults)
+        #expect(second.restoredMessage == "a second one")
+        #expect(second.restoredEmail == "sam@example.com")
+        #expect(second.restoredKind == .problem)
+        // Deleted again: only what was carried over, so nothing to restore.
+        first.update(next)
+        first.flush()
+        #expect(!store(defaults).hasRestoredDraft)
+        // Another kind alone changes nothing: the kind is never a draft.
+        first.update(.init(email: next.email, kind: .idea))
+        first.flush()
+        #expect(!store(defaults).hasRestoredDraft)
+        // A different email is the person's own edit, kept like any other.
+        first.update(.init(email: "alex@example.com", kind: next.kind))
+        first.flush()
+        #expect(store(defaults).restoredEmail == "alex@example.com")
+    }
+
     @Test func clearForgetsEverything() throws {
         let defaults = TestDefaults(prefix: "draft")
         let file = try tempFile("a.txt")

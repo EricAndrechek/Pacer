@@ -1,11 +1,10 @@
 <!-- Imported into a CLAUDE.md with:  @~/.claude/skills/pacer/pacing.md
-     This file ships inside Pacer.app and is replaced when Pacer updates, so
-     anything written here stays current without anyone re-pasting it. Keep it
-     short: an import loads into context at the start of every session.
-     Local edits are preserved — Pacer will not overwrite a file you changed —
-     but they will not receive updates either. The Pacer plugin loads it with a
-     SessionStart hook instead (Skills/hooks/session-start.sh), without this
-     comment and with the command pointed at the plugin's own `pacer`. -->
+     It ships inside Pacer.app and is replaced when Pacer updates, so it stays
+     current without anyone re-pasting it. Keep it short: an import loads into
+     context at the start of every session. Local edits are kept (Pacer will
+     not overwrite a file you changed) but get no updates. The Pacer plugin
+     loads it with a SessionStart hook (Skills/hooks/session-start.sh), minus
+     this comment and with the command pointed at the plugin's own `pacer`. -->
 
 ## Claude Code usage pacing
 
@@ -17,10 +16,12 @@ at a rate limit.** It is not a budget to plan with.
 - **Before each long step or subagent wave:**
   `~/.claude/skills/pacer/pacer gate --model <model>` (0 go, 10 pause), and give
   every subagent the `pacer status` clause from the **`pacer`** skill.
+- **At session start and after each resume:** `pacer wait --through-next-pause`
+  in the background. Quiet until a pause, it exits when room is back.
 - **On a pause:** commit work in progress, update the resume manifest, dispatch
-  CI that can run meanwhile, then run `pacer wait` in the background. Its exit
-  means room is back (a reset, or a switch to another login): resume. Exit 20:
-  checkpoint, stop, tell the user.
+  CI that can run meanwhile, then run `pacer wait` in the background (or keep
+  the armed one). Its exit means room is back (a reset, or a switch to another
+  login): resume. Exit 20: checkpoint, stop, tell the user.
 - **Exit 2 is no signal, not no budget:** proceed ungated.
 - Run `pacer report` or `accounts` only when the user asks about usage. If the
   gate says informed pacing is on, the skill's `planning.md` applies.

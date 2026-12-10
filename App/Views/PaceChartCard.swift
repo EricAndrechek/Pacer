@@ -542,9 +542,15 @@ struct PaceChartCard: View {
         return (entry, changed)
     }
 
-    /// Every series reduced at `now` (`PaceSeriesPrep`).
+    /// Every series reduced at `now` (`PaceSeriesPrep`), and each account's
+    /// used limit resets judged against the others' drawn here. Nothing is
+    /// read from the store for falls on accounts not drawn: no chip says whose
+    /// reset it was, so the answer would show nowhere.
     private nonisolated static func prepare(_ series: [AccountSeries], now: Date) -> [PaceSeriesPrep] {
-        series.map { PaceSeriesPrep.prepare(fixed: $0.fixed, scoped: $0.scoped, windows: $0.windows, now: now) }
+        let each = series.map {
+            PaceSeriesPrep.prepare(fixed: $0.fixed, scoped: $0.scoped, windows: $0.windows, now: now)
+        }
+        return PaceSeriesPrep.resolvingResetUses(each)
     }
 
     /// `prepare` on the cooperative pool, at the clock it starts at, with its
@@ -860,6 +866,12 @@ struct PaceChartCard: View {
         /// when the server flags one. nil for fixed windows and normal rows.
         let severity: SeverityTag?
         let isScoped: Bool
+        /// Where a limit reset emptied this window in its current cycle
+        /// (#594): a ring each on the chart. Empty nearly always.
+        var resetUses: [LimitResetUse] = []
+        /// When this window says "reset early", if it does
+        /// (`PaceSeriesPrep.Fixed.resetEarlyAt`).
+        var resetEarlyAt: Date?
 
         struct SeverityTag: Equatable { let text: String; let band: UsageBand }
     }
@@ -946,7 +958,8 @@ struct PaceChartCard: View {
                     recentBurn: window.recentBurn,
                     baseChart: window.baseChart,
                     isActive: row.isActive, isActiveAccount: isActiveAccount(entry),
-                    severity: severity, isScoped: true)))
+                    severity: severity, isScoped: true,
+                    resetUses: window.resetUses, resetEarlyAt: window.resetEarlyAt)))
             }
             out += tagged
                 .sorted { lhs, rhs in
@@ -1013,7 +1026,8 @@ struct PaceChartCard: View {
             recentBurn: window.recentBurn,
             baseChart: window.baseChart,
             isActive: false, isActiveAccount: isActiveAccount(entry),
-            severity: nil, isScoped: false)
+            severity: nil, isScoped: false,
+            resetUses: window.resetUses, resetEarlyAt: window.resetEarlyAt)
     }
 
     // MARK: - Engine refresh
@@ -1665,13 +1679,17 @@ private struct PaceColumn: View {
     /// unchanged.
     private func liveChartData(base: PaceChartView.Data?) -> PaceChartView.Data? {
         guard let base else { return nil }
+        // A ring where a limit reset was used (#594). Readings, so it stays
+        // on a stale column too; layered here so the shared image, which
+        // draws `baseChart`, is as it was.
+        let marked = base.withResetUses(column.resetUses)
         // A forecast extrapolates from *now*, and a stale column's "now" is
         // whenever the account was last read. Drawing the dashed line anyway
         // projects from a point that has already moved.
-        guard !isStale else { return base }
+        guard !isStale else { return marked }
         // The live meter's dotted stretch past the last reading (#318).
         // `base` itself stays readings-only for the shared image.
-        let withLive = column.readout.map { base.withLive($0, now: base.points.last?.time ?? Date()) } ?? base
+        let withLive = column.readout.map { marked.withLive($0, now: marked.points.last?.time ?? Date()) } ?? marked
         guard let projection else { return withLive }
         // Re-anchor the forecast onto the line's tip (the live value, else
         // the reading) so the dashed line continues it without a step.
@@ -1732,15 +1750,22 @@ private struct PaceColumn: View {
         // have been sitting untouched since, or may have been hammered by
         // whatever `cswap` switched *to*. The caption says when the number is
         // from; that is the only honest claim left.
-        if isStale {
-            EmptyView()
-        } else if let used = column.usedPct, let cycle, !cycle.isAwaiting {
-            // Moving: the burn rate and the forecast. Idle: the forecast only
-            // ("holds until reset"), and at 0% nothing (`RecentBurn.chipRow`).
-            let row = RecentBurn.chipRow(percentPerHour: column.recentBurn, shownPercent: used)
+        //
+        // "reset early" is not one of those: it is a reading, of the
+        // moment the meter fell, and stays beside the ring it names.
+        if let cycle, !cycle.isAwaiting {
             HStack(spacing: 6) {
-                burnRateChip(row.burn)
-                if row.showsForecast { forecastChipView }
+                if !isStale, let used = column.usedPct {
+                    // Moving: the burn rate and the forecast. Idle: the
+                    // forecast only ("holds until reset"), and at 0% nothing
+                    // (`RecentBurn.chipRow`).
+                    let row = RecentBurn.chipRow(percentPerHour: column.recentBurn, shownPercent: used)
+                    burnRateChip(row.burn)
+                    if row.showsForecast { forecastChipView }
+                }
+                if let usedAt = column.resetEarlyAt {
+                    PacerLimitResetEarlyChip(at: usedAt)
+                }
             }
         }
     }

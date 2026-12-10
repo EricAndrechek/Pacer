@@ -213,7 +213,10 @@ final class AppBackgroundService {
                 // And what the transcripts say about how sessions ran: turn
                 // starts, tool calls, subagents (#275). Local only. Read only
                 // when there is an archive to take it.
-                metadataQueue: Self.archiveStagingURL() == nil ? nil : .shared),
+                metadataQueue: Self.archiveStagingURL() == nil ? nil : .shared,
+                // How long transcript changes wait to be ingested, for the
+                // local API's `pacer_ingest_lag_seconds` (#608).
+                ingestBacklog: .shared),
             oauthClient: oauthClient,
             oauthPoolStore: KeychainTokenPoolStore()
         )
@@ -272,9 +275,10 @@ final class AppBackgroundService {
         if let coord = coordinator {
             // Raise the scan loop to the quit's priority while its pass is
             // waited for: it runs at `loopPriority` (utility), which a starved
-            // Mac barely schedules, and awaiting a task's result escalates
-            // that task, the cycle in flight with it. The waiting task
-            // ends when the loop does, right after.
+            // Mac barely schedules, and its incremental cycles at default
+            // (#608). Awaiting a task's result escalates that task, the cycle
+            // in flight with it (the loop's trigger reader too, which the loop
+            // awaits). The waiting task ends when the loop does, right after.
             if let loop = coordinatorTask {
                 Task(priority: .userInitiated) { _ = await loop.result }
             }
@@ -945,6 +949,12 @@ final class AppBackgroundService {
             }
         }
         lastEngineRecomputeAt = now
+        // For the refit and the export of its answers into the store, which
+        // is what the API, the CLI and the widgets read (#598): napped behind
+        // a locked screen, one waited 206 s for a core. Not for any card's
+        // own questions (`askEngine`): those are drawn, and wait as they did.
+        let hold = DataPathActivity.shared.begin(.engine)
+        defer { DataPathActivity.shared.end(hold) }
         // Recompute OFF the main actor. `recomputeEngineIfDue` runs on
         // `@MainActor`, so `await engine.recompute(...)` would resume the
         // heavy forecast fit INLINE on the main thread (uncontended-actor
@@ -1096,18 +1106,27 @@ final class AppBackgroundService {
                 minAnchorLead: max(GlobalRateLimitReset.defaultMinAnchorLead, windowDuration * 0.1))
         }
         let container = self.container
-        let detections = await Task.detached(priority: .utility) {
+        let detections: [GlobalResetFinding] = await Task.detached(priority: .utility) {
             let context = ModelContext(container)
             // The **active** login's, like every other decision surface: a
             // global reset is something to be told about, not a view.
             let account = Account.activeId(in: context)
-            return checks.compactMap { check in
-                GlobalRateLimitReset.detectRecent(
+            var found: [GlobalResetFinding] = []
+            for check in checks {
+                guard let detection = GlobalRateLimitReset.detectRecent(
                     in: context, account: account, window: check.window,
                     lookback: check.lookback, highWatermark: check.highWatermark,
                     minAnchorLead: check.minAnchorLead
-                ).map { (window: check.window, account: account, detection: $0) }
+                ) else { continue }
+                // Anthropic's reset of everyone, a limit reset this account's
+                // owner spent (#594), or a fall nobody can attribute.
+                let cause = GlobalRateLimitReset.cause(
+                    of: detection, account: account, window: check.window, in: context)
+                found.append(GlobalResetFinding(
+                    window: check.window, account: account, detection: detection, cause: cause,
+                    accountLabel: Self.alertLabel(account: account, in: context)))
             }
+            return found
         }.value
         guard !detections.isEmpty else { return }
 
@@ -1116,10 +1135,29 @@ final class AppBackgroundService {
             await NotificationCoordinator.shared.handleGlobalRateLimitReset(
                 window: found.window,
                 account: found.account,
+                accountLabel: found.accountLabel,
                 detection: found.detection,
+                cause: found.cause,
                 context: context
             )
         }
+    }
+
+    /// What a banner calls `account`: nil while only one account exists, so
+    /// a single-account machine's wording is unchanged; otherwise its short
+    /// label with the client it is used from, as `AlertMonitor` names it.
+    private nonisolated static func alertLabel(account: String?, in context: ModelContext) -> String? {
+        let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
+        guard accounts.count > 1, let row = accounts.first(where: { $0.id == account }) else { return nil }
+        return AccountClientsStore.current.alertLabel(row.shortLabel, account: row.id, at: Date())
+    }
+
+    private struct GlobalResetFinding: Sendable {
+        let window: String
+        let account: String?
+        let detection: GlobalRateLimitReset.Detection
+        let cause: GlobalRateLimitReset.Cause
+        let accountLabel: String?
     }
 
     private struct GlobalResetCheck: Sendable {

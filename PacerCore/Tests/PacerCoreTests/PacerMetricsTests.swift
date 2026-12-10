@@ -191,6 +191,23 @@ struct PacerMetricsTests {
         #expect(!text(nil).contains("pacer_rate_limit_coverage_seconds"))
     }
 
+    /// The climb over the last 10 minutes (#614), beside the half hour's, and
+    /// absent when the readings did not resolve one.
+    @Test func theShortBurnIsAGaugeAndAbsentWhenUnresolved() {
+        func text(_ short: Double?) -> String {
+            let five = PacerSnapshotPayload.Limits.Window(
+                identity: "five_hour", label: "5-hour", group: "session",
+                usedPercent: 88, resetsAt: nil, resetsInSeconds: 7200,
+                recentBurnPercentPerHour: 76, shortBurnPercentPerHour: short)
+            return PacerMetrics(snapshot: sampleSnapshot(limits: .init(fiveHour: five, sevenDay: nil)),
+                                version: "1.0", build: "1").prometheusText()
+        }
+        #expect(text(134).contains("pacer_rate_limit_short_burn_percent_per_hour{window=\"five_hour\"} 134"))
+        #expect(text(134).contains("# TYPE pacer_rate_limit_short_burn_percent_per_hour gauge"))
+        #expect(text(134).contains("pacer_rate_limit_recent_burn_percent_per_hour{window=\"five_hour\"} 76"))
+        #expect(!text(nil).contains("pacer_rate_limit_short_burn"))
+    }
+
     @Test func noLiveValueNoLiveSeries() {
         let text = PacerMetrics(snapshot: sampleSnapshot(), version: "1.0", build: "1").prometheusText()
         #expect(!text.contains("pacer_rate_limit_live_"))

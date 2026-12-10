@@ -14,6 +14,13 @@ struct RuntimeBudgetGovernorTests {
         ArenaBudgetSignals(onACPower: ac, lowPowerMode: lowPower, thermal: thermal, idleSeconds: idle)
     }
 
+    /// `signals` with a load, kept apart: other suites take `signals` as a function value.
+    static func loadedSignals(load: Double, lowPower: Bool = false,
+                        thermal: ProcessInfo.ThermalState = .nominal) -> ArenaBudgetSignals {
+        ArenaBudgetSignals(onACPower: true, lowPowerMode: lowPower, thermal: thermal, idleSeconds: 600,
+                           loadPerCore: load)
+    }
+
     @Test func theFullCoreNeedsEveryConditionAtOnce() {
         typealias P = ArenaBudgetPolicy
         #expect(P.mode(Self.signals()) == .fullCore)
@@ -31,6 +38,43 @@ struct RuntimeBudgetGovernorTests {
         #expect(P.describe(.fullCore, shareRate: 0.2) == "full core (plugged in, idle)")
         #expect(P.describe(.share(.battery), shareRate: 0.2) == "20% of a core (on battery)")
         #expect(P.describe(.share(.inUse), shareRate: 0.2) == "20% of a core (in use)")
+    }
+
+    /// #616: a Mac at a load of ~400 is not idle because nobody is typing.
+    @Test func aBusyMacIsHeldToTheShareWhateverTheIdleClockSays() {
+        typealias P = ArenaBudgetPolicy
+        #expect(P.mode(Self.loadedSignals(load: 0.5)) == .fullCore)
+        #expect(P.mode(Self.loadedSignals(load: 1.0)) == .fullCore)
+        #expect(P.mode(Self.loadedSignals(load: 3)) == .share(.busy))
+        // Heat and Low Power Mode are named first.
+        #expect(P.mode(Self.loadedSignals(load: 30, thermal: .serious)) == .share(.thermal))
+        #expect(P.mode(Self.loadedSignals(load: 30, lowPower: true)) == .share(.lowPower))
+        #expect(P.describe(.share(.busy), shareRate: 0.2) == "20% of a core (busy Mac)")
+        #expect(P.scorerQoS(.share(.busy), spedUp: false) == QOS_CLASS_BACKGROUND)
+    }
+
+    /// A speed-up is the user's own ask: it goes ahead on a busy Mac at half
+    /// its workers, as at `.warning`.
+    @Test func aSpeedUpOnABusyMacRunsAtHalfItsWorkers() {
+        typealias P = ArenaBudgetPolicy
+        #expect(P.mode(Self.loadedSignals(load: 30), spedUp: true, workers: 4) == .cores(4))
+        let d = P.decide(Self.loadedSignals(load: 30), spedUp: true, maxWorkers: 8, shareRate: 0.2)
+        #expect(d.mode == .cores(4))
+        #expect(d.workers == 4 && d.spedUp && d.busy)
+        let calm = P.decide(Self.loadedSignals(load: 0.5), spedUp: true, maxWorkers: 8, shareRate: 0.2)
+        #expect(calm.mode == .cores(8) && !calm.busy)
+        let plain = P.decide(Self.loadedSignals(load: 30), maxWorkers: 8, shareRate: 0.2)
+        #expect(plain.mode == .share(.busy) && plain.workers == 1 && plain.rate == 0.2)
+    }
+
+    @Test func theGovernorLogsTheBusyMac() {
+        let script = RuntimeBudgetTests.Script()
+        let budget = ArenaCPUBudget(rate: 0.2, burst: 0, clock: script.clock)
+        let s = Signals()
+        s.set(Self.loadedSignals(load: 400))
+        let g = ArenaBudgetGovernor(budget: budget, shareRate: 0.2, fullRate: 1, read: { s.get() }, log: { s.log($0) })
+        #expect(g.evaluate() == .share(.busy))
+        #expect(s.logged == ["budget: 20% of a core (busy Mac)"])
     }
 
     final class Signals: @unchecked Sendable {

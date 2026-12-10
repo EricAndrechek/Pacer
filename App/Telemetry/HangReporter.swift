@@ -38,6 +38,11 @@ enum HangReporter {
     /// line, not the event's tags. A lock: `HangWatch`'s queue writes it.
     private static let span = Mutex<WorkMeter?>(nil)
 
+    /// How macOS was treating Pacer while it was stuck (#598): a reading at
+    /// `.began` and one per heartbeat, summed for the end-of-hang line and
+    /// metric. Same lifetime and lock discipline as `span`.
+    private static let scheduling = Mutex<HangSchedulingTally?>(nil)
+
     static let threshold: TimeInterval = 2
     static let heartbeat: TimeInterval = 5
 
@@ -49,8 +54,18 @@ enum HangReporter {
         switch event {
         case .began(let hang):
             guard !isBeingTraced else { return }
+            // The window server is asked on its own thread: if it is what is
+            // stuck, the marker and the report must not wait for it. It is
+            // collected after both, with a short wait; unknown if it is not in.
+            let lockRead = ScreenLock.PendingRead.start()
             writeMarker(for: hang)
             span.withLock { $0 = WorkMeter() }
+            // While it is stuck: App-Napped or not, the main thread's priority
+            // and ceiling, runnable or waiting, what of Pacer is on screen,
+            // whether the screen is locked. Off the main thread by
+            // construction (this is `HangWatch`'s queue).
+            let reading = SchedulingSnapshot.read()
+            let presence = AppPresence.current
             // Every thread's stack, once, for both the send and the log. The
             // log line is written for every hang, sent or not: Sentry's daily
             // cap leaves most hangs with no stack anywhere otherwise.
@@ -61,16 +76,33 @@ enum HangReporter {
             let threads = SentrySDK.isEnabled
                 ? SentryDependencyContainer.sharedInstance().threadInspector.getCurrentThreadsWithStackTrace()
                 : []
+            var tally = HangSchedulingTally()
+            tally.add(reading, presence: presence, screenLocked: lockRead.value(waitingUpTo: 0.1),
+                      dataPathHeld: DataPathActivity.shared.isHeld)
+            scheduling.withLock { $0 = tally }
             // Displays asleep: counted, not sent (`HangReportPolicy`). The marker
             // and log line stay, so a real force-quit is still reported.
-            if TelemetryController.crashAllowed, HangReportPolicy.admit() { capture(hang, threads: threads) }
+            if TelemetryController.crashAllowed, HangReportPolicy.admit() {
+                capture(hang, threads: threads, schedulingTags: HangMacState.scheduling(tally, prefix: "hang."))
+            }
             Log.write("Hang", "main thread stuck \(Int(hang.duration * 1000)) ms and counting (\(phase(hang)))"
                       + macSuffix(verdict: nil)
+                      + SchedulingLog.hangFragment(tally, thermal: ProcessInfo.processInfo.thermalState)
                       + (topFrames(of: threads).map { " · top frames: \($0)" } ?? ""))
         case .continuing:
-            guard let url = HangMarker.defaultURL(), var marker = HangMarker.read(at: url) else { return }
-            marker.lastSeenAt = Date()
-            try? marker.write(to: url)
+            // One more reading per heartbeat (5 s), only while stuck.
+            let reading = SchedulingSnapshot.read()
+            let presence = AppPresence.current
+            let held = DataPathActivity.shared.isHeld
+            let lockRead = ScreenLock.PendingRead.start()
+            // The marker first: it is what a force-quit leaves behind, and the
+            // window server is the one thing a hang may be waiting on.
+            if let url = HangMarker.defaultURL(), var marker = HangMarker.read(at: url) {
+                marker.lastSeenAt = Date()
+                try? marker.write(to: url)
+            }
+            let locked = lockRead.value(waitingUpTo: 0.5)
+            scheduling.withLock { $0?.add(reading, presence: presence, screenLocked: locked, dataPathHeld: held) }
         case .ended(let hang):
             if let url = HangMarker.defaultURL() { HangMarker.remove(at: url) }
             let ms = hang.duration * 1000
@@ -82,9 +114,22 @@ enum HangReporter {
             }
             var attributes: Telemetry.Attributes = ["phase": .string(phase(hang)), "ended": .string("recovered")]
             if let verdict { attributes["verdict"] = .string(verdict.rawValue) }
+            // Every reading was taken while it was stuck, never now: an unlock
+            // lifts the nap and uncovers the windows as it frees the thread.
+            // Omitted, like the verdict, if no `.began` reached this process.
+            let tally = scheduling.withLock { tally -> HangSchedulingTally? in
+                defer { tally = nil }
+                return tally
+            }
+            var schedulingSuffix = ""
+            if let tally {
+                for (key, value) in HangMacState.scheduling(tally) { attributes[key] = .string(value) }
+                schedulingSuffix = SchedulingLog.hangFragment(tally, thermal: ProcessInfo.processInfo.thermalState)
+            }
             Telemetry.distribution("main_thread.hang_ms", ms, unit: .millisecond, attributes: attributes)
             Telemetry.breadcrumb("hang", "\(Int(ms)) ms (\(phase(hang)))")
-            Log.write("Hang", "main thread was stuck \(Int(ms)) ms (\(phase(hang)))" + macSuffix(verdict: verdict))
+            Log.write("Hang", "main thread was stuck \(Int(ms)) ms (\(phase(hang)))" + macSuffix(verdict: verdict)
+                      + schedulingSuffix)
         }
     }
 
@@ -121,7 +166,7 @@ enum HangReporter {
     /// The event `SentryHangTrackingIntegration.anrDetected` builds on macOS,
     /// with a phase tag. Sent even without stacks: a hang with no stack still
     /// says that and when it happened.
-    private static func capture(_ hang: HangWatch.Hang, threads: [SentryThread]) {
+    private static func capture(_ hang: HangWatch.Hang, threads: [SentryThread], schedulingTags: [String: String]) {
         let container = SentryDependencyContainer.sharedInstance()
         // Index 0 is the main thread (the inspector puts it first).
         let exception = Exception(value: message, type: "App Hanging")
@@ -143,6 +188,8 @@ enum HangReporter {
         var tags = HangMacState.tags(load: .current(), pressure: MemoryPressure.shared.level,
                                      displaysAsleep: HangReportPolicy.displaysAsleepNow())
         tags["hang.phase"] = phase(hang)
+        // `hang.nap` and `hang.visible` (#598), fixed words.
+        tags.merge(schedulingTags) { _, new in new }
         // Idle main thread (#507): the process was not scheduled, so one issue
         // for all of them instead of one per set of system frames.
         let frames = threads.first?.stacktrace?.frames.map {

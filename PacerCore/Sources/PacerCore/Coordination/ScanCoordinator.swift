@@ -66,16 +66,26 @@ public final class ScanCoordinator {
     public static let currentScanVersion = "5"
 
     /// The priority the app runs the scan loop at (`AppBackgroundService`),
-    /// and everything it hangs off the loop's results.
+    /// and everything it hangs off the loop's results. The cycles that rebuild
+    /// history run at it; ordinary incremental cycles do not (#608, below).
     ///
     /// Utility, not the user-initiated priority a bare `Task {}` started from
-    /// the main thread inherits. An incremental cycle is tens of milliseconds
-    /// and doesn't notice. The first cycle after a `currentScanVersion` or
-    /// `costRecomputeVersion` bump re-reads every transcript and rebuilds
+    /// the main thread inherits. The first cycle after a `currentScanVersion`
+    /// or `costRecomputeVersion` bump re-reads every transcript and rebuilds
     /// every rollup — minutes of CPU — and at user-initiated it competed on
     /// equal terms with whatever the user was doing (#326). Utility is the
     /// class for long-running work the user isn't waiting on; the engine
     /// refit and the history prune already run there.
+    ///
+    /// **Not for every cycle (#608).** An incremental cycle is tens of
+    /// milliseconds, but at utility (thread priority 20) it loses to every
+    /// default-QoS thread (31): on a Mac held at a load of 40–500 by builds and
+    /// simulators, cycles took 18 s to 514 s and the store fell 13 minutes
+    /// behind the transcripts. The live meter only counts turns that are in
+    /// the store, so it sat still. `incrementalPriority` is what those cycles
+    /// run at; `priority(for:)` decides, per cycle. Don't flatten the two back
+    /// into one: one priority either starves ingest or lets an upgrade's
+    /// minutes of CPU compete with the user.
     public nonisolated static let loopPriority: TaskPriority = .utility
 
     /// Bumped when a code change requires recomputing the cost columns
@@ -325,6 +335,16 @@ public final class ScanCoordinator {
         /// drains; nil (tests, the widget, diagnostic runs) reads no user
         /// record at all, so the scan costs what it did before.
         public var metadataQueue: ArchiveMetadataQueue?
+        /// Held for the length of each scan cycle, so a Pacer macOS has
+        /// napped behind a locked screen still records (#598). The process's
+        /// own, which does nothing until the app turns it on; a test passes
+        /// one it can read.
+        public var dataPathActivity: DataPathActivity
+        /// Where the watcher reports how long transcript changes wait to be
+        /// ingested (#608), for the local API's `pacer_ingest_lag_seconds`.
+        /// The app passes `IngestBacklog.shared`, which the API reads; nil
+        /// (tests, diagnostic runs) gives the watcher one nothing reads.
+        public var ingestBacklog: IngestBacklog?
 
         public init(
             costMode: CostMode = .auto,
@@ -339,10 +359,14 @@ public final class ScanCoordinator {
             onFirstCycleEnded: (@Sendable () -> Void)? = nil,
             onUnpricedModels: @escaping @Sendable (UnpricedModels.State) -> Void = { UnpricedModels.publish($0) },
             observationLedger: ArchiveObservationLedger? = nil,
-            metadataQueue: ArchiveMetadataQueue? = nil
+            metadataQueue: ArchiveMetadataQueue? = nil,
+            dataPathActivity: DataPathActivity = .shared,
+            ingestBacklog: IngestBacklog? = nil
         ) {
+            self.ingestBacklog = ingestBacklog
             self.observationLedger = observationLedger
             self.metadataQueue = metadataQueue
+            self.dataPathActivity = dataPathActivity
             self.costMode = costMode
             self.watcherMode = watcherMode
             self.probeStatsCache = probeStatsCache
@@ -368,6 +392,11 @@ public final class ScanCoordinator {
         public let probeResult: StatsCacheProbe.ProbeResult?
         public let durationSeconds: Double
         public let phaseTimings: PhaseTimings
+        /// Seconds from the newest turn this cycle inserted to its commit:
+        /// how far ingest ran behind the transcripts (#608), the scan line's
+        /// `lag=`. nil when the cycle inserted nothing, so an idle stretch
+        /// never reads as lag.
+        public let ingestLagSeconds: Double?
     }
 
     /// Per-phase wall-clock breakdown of one scan cycle. Captured by
@@ -534,6 +563,14 @@ public final class ScanCoordinator {
     /// catches up on whatever changed while Pacer wasn't running — even
     /// though the watcher is already running and may have heard a write.
     private var walkEveryFileNextCycle = false
+    /// Set once a cycle has committed (#608). Until then the launch's own
+    /// work (a version bump's re-read or rebuild, the archive restore) may
+    /// still be owed: the cycle that ran it may have failed before its save,
+    /// so the next one repeats it, and runs at `loopPriority`.
+    private var launchWorkSettled = false
+    /// What the last cycle `runForever` ran was taken to be (#608). Read by
+    /// tests, and so a run of hand-offs of one kind logs once.
+    private(set) var lastCycleKind: CycleKind?
     /// Increments on every `HistoryRebuildStatus` publish, so the main actor
     /// applies them in order.
     private var rebuildStatusGeneration: UInt64 = 0
@@ -740,7 +777,8 @@ public final class ScanCoordinator {
         self.fastRejectRecheckDelay = fastRejectRecheckDelay
         self.fastRejectLateRecheckDelay = fastRejectLateRecheckDelay
         self.scanner = JSONLScanner()
-        self.watcher = JSONLWatcher(mode: configuration.watcherMode)
+        self.watcher = JSONLWatcher(mode: configuration.watcherMode,
+                                    backlog: configuration.ingestBacklog ?? IngestBacklog())
         self.resolver = resolver
         if configuration.probeStatsCache {
             self.probe = StatsCacheProbe(fileURL: statsCacheURL ?? StatsCacheProbe.defaultLocation())
@@ -761,7 +799,8 @@ public final class ScanCoordinator {
                 configuration: configuration.oauthPolling,
                 poolStore: oauthPoolStore,
                 switcherCache: { readsMachine ? .empty : SwitcherUsageCache.read(at: switcherURL) },
-                signedInCredential: signedInCredential
+                signedInCredential: signedInCredential,
+                dataPathActivity: configuration.dataPathActivity
             )
         } else {
             self.oauthPoller = nil
@@ -1164,6 +1203,8 @@ public final class ScanCoordinator {
     /// overtake a startup step still queued behind them.
     public func runForever() async throws {
         guard !stopRequested else { return }
+        // What changed while Pacer was not running is unread from here (#608).
+        let launchedAt = Date()
         resolvedRoots = try resolveAllRoots()
         let stream = await watcher.triggers()
         if await abandonIfStopped() { return }
@@ -1193,6 +1234,11 @@ public final class ScanCoordinator {
         walkEveryFileNextCycle = true
         watchedExtraPaths = extraWatchPaths
         await watcher.start(roots: resolvedRoots, extraPaths: watchedExtraPaths)
+        // The transcripts written while Pacer was down count as waiting from
+        // launch until the cold start below commits them (#608): no FSEvent
+        // reports them, and without this `pacer_ingest_lag_seconds` read 0
+        // through a catch-up that takes minutes on a loaded Mac.
+        watcher.noteUnreadSince(launchedAt)
         if await abandonIfStopped() { return }
         // Apply whatever visibility state we already have at startup —
         // a login-at-launch invocation has no window, so this widens
@@ -1207,7 +1253,8 @@ public final class ScanCoordinator {
         // was measured, up to the 5-minute backstop on a quiet one (#184).
         let watcher = self.watcher
         signedInCredential.setOnAccountChange {
-            Task { await watcher.requestScan() }
+            // At the incremental cycles' priority: it is their trigger (#608).
+            Task(priority: ScanCoordinator.incrementalPriority) { await watcher.requestScan() }
         }
         // And the login itself, pushed rather than found (#192). A change
         // seen during the first cycle queues behind it (`followLoginChange`).
@@ -1240,6 +1287,10 @@ public final class ScanCoordinator {
         } catch {
             log("startup: stale-cursor prune failed: \(error)")
         }
+        // The launch's first cycle is a cold start, run here at the loop's
+        // own priority (`loopPriority`, #326): it walks every file, checks
+        // the archive and carries any version bump's re-read or rebuild.
+        lastCycleKind = .coldStart
         do {
             let report = try await runScanCycle()
             log("startup: \(formatReport(report))")
@@ -1249,28 +1300,129 @@ public final class ScanCoordinator {
         }
         configuration.onFirstCycleEnded?()
 
-        for await _ in stream {
-            // A finished stream still hands over the trigger it buffered
-            // before `stop()`; that is not a cycle to run.
-            if stopRequested { break }
-            // Skip if a scan is already underway. The watcher fires
-            // both on FSEvents (debounced 500ms) and the 60s backstop
-            // — they CAN overlap during a long scan. Skipping is
-            // correct: anything new since the in-flight scan started
-            // will be picked up by the next trigger.
-            if scanInFlight {
-                continue
+        // Every later cycle, at the priority its kind gets (#608). Triggers
+        // are read by a task at `incrementalPriority`, which runs incremental
+        // cycles itself and keeps reading. A cycle of any other kind ends it,
+        // and this task, still at `loopPriority`, runs that cycle and starts
+        // another reader.
+        //
+        // Why a reader of its own, rather than each cycle as a child task of
+        // this loop: a child task runs at its parent's priority whatever
+        // priority it is given (measured, Swift 6.4), and this loop's own
+        // turn on a starved Mac — waking on each trigger, at utility — would
+        // be the same wait #608 is about. And why the heavy cycles run here
+        // and not in a utility task the reader awaits: awaiting a task raises
+        // it to the waiter's priority, which would take #326's rebuilds back
+        // up to default. Raising this loop (the quit does, to wait for the
+        // pass in flight) reaches the reader through its await, and the
+        // cycle in it.
+        while !stopRequested {
+            guard case .cycle(let kind) = await readTriggersAtIncrementalPriority(stream) else { break }
+            // Once per run of one kind: until the first turn after launch
+            // loads the dedup map, every backstop tick on an idle Mac is a
+            // backfill, and a line a minute would say nothing new.
+            if kind != lastCycleKind {
+                log("cycle: \(kind.rawValue) - at utility")
             }
-            do {
-                let report = try await runScanCycle()
-                logIfInteresting(report)
-            } catch {
-                log("incremental scan failed: \(error)")
-                // A cycle that died part-way may have advanced the cache
-                // past what the store holds; start every session afresh.
-                sessionRollupCache.forgetAll()
-            }
+            lastCycleKind = kind
+            await runLoopCycle()
         }
+    }
+
+    /// What `readTriggersAtIncrementalPriority` hands back to the loop.
+    private enum TriggerReaderEnd: Sendable {
+        /// A trigger for a cycle that does not run at `incrementalPriority`.
+        case cycle(CycleKind)
+        /// The stream ended, or `stop()` was asked for.
+        case finished
+    }
+
+    /// Read triggers at `incrementalPriority` and run each incremental cycle
+    /// at it, until a trigger needs a cycle of another kind (#608).
+    ///
+    /// An unstructured task, awaited with its cancellation forwarded, so it
+    /// gets the priority it is given (a child task would not) and is still
+    /// cancelled and raised with the loop. It reads the same stream the loop
+    /// did: one reader at a time, the next started only after this one ends.
+    private func readTriggersAtIncrementalPriority(_ stream: AsyncStream<Date>) async -> TriggerReaderEnd {
+        let reader = Task(priority: Self.incrementalPriority) { @ScanActor [self] () -> TriggerReaderEnd in
+            for await _ in stream {
+                // A finished stream still hands over the trigger it buffered
+                // before `stop()`; that is not a cycle to run.
+                if stopRequested { return .finished }
+                // Skip if a scan is already underway. The watcher fires
+                // both on FSEvents (debounced 500ms) and the 60s backstop
+                // — they CAN overlap during a long scan. Skipping is
+                // correct: anything new since the in-flight scan started
+                // will be picked up by the next trigger.
+                if scanInFlight {
+                    continue
+                }
+                let kind = Self.cycleKind(nextCycleOutlook())
+                guard Self.priority(for: kind) == Self.incrementalPriority else { return .cycle(kind) }
+                lastCycleKind = kind
+                await runLoopCycle()
+            }
+            return .finished
+        }
+        return await withTaskCancellationHandler {
+            await reader.value
+        } onCancel: {
+            reader.cancel()
+        }
+    }
+
+    /// One cycle after the startup one, logged as the loop always has.
+    private func runLoopCycle() async {
+        do {
+            let report = try await runScanCycle()
+            logIfInteresting(report)
+        } catch {
+            log("incremental scan failed: \(error)")
+            // A cycle that died part-way may have advanced the cache
+            // past what the store holds; start every session afresh.
+            sessionRollupCache.forgetAll()
+        }
+    }
+
+    /// The state `cycleKind(_:)` decides the next cycle from (#608).
+    ///
+    /// Read from memory once a cycle has committed, so deciding costs the
+    /// trigger nothing: the reader runs this before every cycle, and a store
+    /// read here would be one more wait in the path it exists to keep short.
+    /// Before that — the launch's first cycle failed — the three version
+    /// records are read, and whatever they say, the cycle runs at utility.
+    func nextCycleOutlook() -> CycleOutlook {
+        var outlook = CycleOutlook()
+        outlook.launchWorkSettled = launchWorkSettled
+        if !launchWorkSettled {
+            // Read as the cycle reads them. A read that fails, like a store
+            // that never recorded one, counts as a bump: the safe side.
+            func differs(_ key: String, from current: String) -> Bool {
+                (try? fetchMeta(key)) != current
+            }
+            outlook.rereadsHistory = differs(ClaudeCodeMetaKey.scanVersion, from: Self.currentScanVersion)
+            let storedMode = try? fetchMeta(ClaudeCodeMetaKey.rollupCostMode)
+            outlook.repricesHistory =
+                differs(ClaudeCodeMetaKey.costRecomputeVersion, from: Self.currentCostRecomputeVersion)
+                || differs(ClaudeCodeMetaKey.pathCanonicalizationVersion,
+                           from: Self.currentPathCanonicalizationVersion)
+                || (storedMode.map { $0 != configuration.costMode.rawValue } ?? false)
+        }
+        // The first cycle that inserts a turn loads the dedup map, or walks
+        // the store to rebuild it (9–16 s on a real one) when the saved index
+        // does not match.
+        outlook.dedupMapLoaded = persister?.isPreloaded ?? false
+        // Buckets to rebuild that no new turn asked for: the daily integrity
+        // read's result waiting to be compared, and what a walk or a check
+        // found missing, stale or stranded, or a dead pass left marked.
+        outlook.rebuildPending = integrityReadResult != nil || (persister?.hasPendingRebuild ?? false)
+        // Two full walks of the sample table once it runs (#487).
+        outlook.duplicateRepairDue = duplicateRepairRequested
+            && (firstRepairCheckAt.map {
+                repairClock().timeIntervalSince($0) >= Self.duplicateRepairWarmUp
+            } ?? false)
+        return outlook
     }
 
     /// Stop, and wait for the pass in flight to finish: for at most
@@ -1437,6 +1589,8 @@ public final class ScanCoordinator {
     var oauthPollerForTesting: OAuthPoller? { oauthPoller }
     /// Test seam: the watcher this coordinator owns.
     var watcherForTesting: JSONLWatcher { watcher }
+    /// Test seam: whether the next cycle walks every file.
+    var walkEveryFileNextCycleForTesting: Bool { walkEveryFileNextCycle }
 
     private func trailRecorder() -> AccountTrailRecorder {
         if let accountTrailRecorder { return accountTrailRecorder }
@@ -1722,8 +1876,24 @@ public final class ScanCoordinator {
             configCandidates: candidates,
             keychainFile: polling ? LoginChangeWatcher.defaultKeychainFile(homeDirectory: homeDirectory) : nil,
             switcherCache: polling ? SwitcherUsageCache.defaultURL(homeDirectory: homeDirectory) : nil,
-            onSignal: { [weak self] signal, seenAt in
-                Task { await self?.followLoginChange(signal, seenAt: seenAt) }
+            onSignal: { [weak self, oauthPoller] signal, seenAt in
+                // cswap's cache goes straight to the poller, as
+                // `followLoginChange` sends it, without a hop onto this actor:
+                // a default-priority job queued there would raise whatever
+                // utility rebuild was running on it (#608).
+                if signal == .switcher {
+                    Task(priority: ScanCoordinator.incrementalPriority) {
+                        await oauthPoller?.ingestSwitcherCacheNow(seenAt: seenAt)
+                    }
+                    return
+                }
+                // At the incremental cycles' priority, not the watcher
+                // queue's utility (#608): a cycle waits for a login pass in
+                // flight (`withMarksToItself`) on a continuation, which raises
+                // nothing, so a utility pass would hold a cycle at utility.
+                Task(priority: ScanCoordinator.incrementalPriority) {
+                    await self?.followLoginChange(signal, seenAt: seenAt)
+                }
             })
         loginWatcher = watcher
         watcher.start()
@@ -1840,10 +2010,18 @@ public final class ScanCoordinator {
     // MARK: - Internal
 
     private func runScanCycle() async throws -> ScanReport {
+        // For the cycle and no longer: napped behind a locked screen, a cycle
+        // on a loaded Mac otherwise takes minutes to get a core (#598).
+        let activity = configuration.dataPathActivity
+        let hold = activity.begin(.scan)
+        defer { activity.end(hold) }
         let report = try await withMarksToItself {
             try throwIfStopped()
             return try await runScanCycleUnserialized()
         }
+        // Its save carried the version records and the launch's checks, so
+        // nothing the launch owed is left for the next cycle (#608).
+        launchWorkSettled = true
         // After the cycle's locals are gone, so what is reported is what the
         // rebuild left behind: the floor the app then sits on for hours (#337).
         if lastCycleRebuilt {
@@ -2443,6 +2621,14 @@ public final class ScanCoordinator {
         // recent write would otherwise leave the other 700+ files
         // unscanned until their next individual FSEvent.
         var hintedPaths: Set<String>?
+        // From here the watcher's hints are this cycle's. One that fails
+        // before committing used to drop them: the next cycle read only what
+        // was heard after, and a transcript hinted here waited for its next
+        // write or the backstop, while the next commit told
+        // `pacer_ingest_lag_seconds` it was read (#608). The cycle after a
+        // failure walks every file instead.
+        var drainCommitted = false
+        defer { if !drainCommitted { walkEveryFileNextCycle = true } }
         if isFullScan || walkEveryFileNextCycle {
             _ = watcher.consumeChangedPaths()  // drain anyway
             hintedPaths = nil
@@ -2848,6 +3034,12 @@ public final class ScanCoordinator {
         // Only now: the rebuilt rollups are committed, so the marks are spent.
         // A throw anywhere above leaves them for the next cycle.
         activePersister.clearDirtyPairs()
+        // The transcript changes this cycle took from the watcher are in the
+        // store now: `pacer_ingest_lag_seconds` stops counting them (#608).
+        // Measured here too, against the commit, for the scan line's `lag=`.
+        watcher.ingestCommitted()
+        drainCommitted = true
+        let ingestLag = sink.newestInserted.map { max(0, Date().timeIntervalSince($0)) }
         // And the duplicate repair's request, now that its stamp is saved (#487).
         if settlesRepairRequest, duplicateRepairRequests == requestsRead {
             duplicateRepairRequested = false
@@ -2902,7 +3094,8 @@ public final class ScanCoordinator {
             sessionRecomputeStats: sessionRecomputeStats,
             probeResult: probeResult,
             durationSeconds: Date().timeIntervalSince(started),
-            phaseTimings: phase
+            phaseTimings: phase,
+            ingestLagSeconds: ingestLag
         )
         reportCycleTelemetry(
             report, started: started,
@@ -4047,9 +4240,11 @@ public final class ScanCoordinator {
     ///
     /// Format:
     ///   `<kind> files=N skipped=N parsed=N inserted=N dups=N
-    ///    aggs=N hourAggs=N projAggs=N sess=N ms=N
+    ///    aggs=N hourAggs=N projAggs=N sess=N ms=N lag=N
     ///    [autoA=N prep=N mig=N scan=N flush=N curs=N
     ///     dailyR=N hourR=N projR=N sessR=N probe=N save=N notif=N]`
+    ///
+    /// `lag=` only on a cycle that inserted a turn (`lagToken`).
     ///
     /// The bracketed phase tail is what makes "the 1500ms cycle"
     /// debuggable post-hoc — without it the log only tells you the
@@ -4069,10 +4264,19 @@ public final class ScanCoordinator {
         let h = r.hourlyRecomputeStats, pj = r.projectRecomputeStats, ss = r.sessionRecomputeStats
         let otherFast = "hFast=\(h.fastPathApplied)/\(h.bucketsRecomputed) pFast=\(pj.fastPathApplied)/\(pj.pairsRecomputed) sFast=\(ss.fastPathApplied)/\(ss.sessionsRecomputed) sMiss=\(ss.missPolluted)/\(ss.missExpired)/\(ss.missUncached)"
             + Self.pollutionToken(r.persisterStats.sessionPollution)
-        let base = "\(kind) files=\(r.scanProgress.filesScanned) skipped=\(r.scanProgress.filesSkipped) parsed=\(r.scanProgress.entriesParsed) inserted=\(r.persisterStats.inserted) dups=\(r.persisterStats.skippedAsDuplicate) upg=\(r.persisterStats.upgradedFromPartial) aggs=\(r.recomputeStats.aggregatesUpserted) hourAggs=\(r.hourlyRecomputeStats.aggregatesUpserted) projAggs=\(r.projectRecomputeStats.aggregatesUpserted) sess=\(r.sessionRecomputeStats.sessionsUpserted) fast=\(dailyFast)/\(dailyPairs) \(otherFast) ms=\(Int(r.durationSeconds * 1000))"
+        let base = "\(kind) files=\(r.scanProgress.filesScanned) skipped=\(r.scanProgress.filesSkipped) parsed=\(r.scanProgress.entriesParsed) inserted=\(r.persisterStats.inserted) dups=\(r.persisterStats.skippedAsDuplicate) upg=\(r.persisterStats.upgradedFromPartial) aggs=\(r.recomputeStats.aggregatesUpserted) hourAggs=\(r.hourlyRecomputeStats.aggregatesUpserted) projAggs=\(r.projectRecomputeStats.aggregatesUpserted) sess=\(r.sessionRecomputeStats.sessionsUpserted) fast=\(dailyFast)/\(dailyPairs) \(otherFast) ms=\(Int(r.durationSeconds * 1000))\(Self.lagToken(r.ingestLagSeconds))"
         let p = r.phaseTimings
         let phases = "[autoA=\(Self.fmtMs(p.autoAliasMs)) prep=\(Self.fmtMs(p.metaPrepMs)) mig=\(Self.fmtMs(p.migrationMs)) consume=\(Self.fmtMs(p.consumeChangedPathsMs)) scan=\(Self.fmtMs(p.scanMs)) flush=\(Self.fmtMs(p.flushMs)) curs=\(Self.fmtMs(p.saveCursorsMs)) dailyR=\(Self.fmtMs(p.dailyRecomputeMs)) hourR=\(Self.fmtMs(p.hourlyRecomputeMs)) projR=\(Self.fmtMs(p.projectRecomputeMs)) sessR=\(Self.fmtMs(p.sessionRecomputeMs)) probe=\(Self.fmtMs(p.probeMs)) save=\(Self.fmtMs(p.saveMs)) notif=\(Self.fmtMs(p.notifMs))\(p.archiveRestoreMs > 0 ? " restore=\(Self.fmtMs(p.archiveRestoreMs))" : "")]"
         return "\(base) \(phases)"
+    }
+
+    /// ` lag=N` — whole seconds from the newest turn the cycle inserted to its
+    /// commit (#608): how far the store ran behind the transcripts, which is
+    /// how far behind the live meter was. Empty when the cycle inserted
+    /// nothing. After `ms=`, so the `ms=` greps still read the cycle's time.
+    nonisolated static func lagToken(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite else { return "" }
+        return " lag=\(Int(max(0, seconds).rounded()))"
     }
 
     /// ` sPol=upgrade:2,cap:1` — why sessions were marked polluted this cycle,
@@ -4154,7 +4358,9 @@ private final class InsertSink: @unchecked Sendable {
         toInsert.reverse()
         while let entry = toInsert.popLast() {
             do {
-                _ = try persister.insert(entry)
+                if try persister.insert(entry), newestInserted.map({ entry.timestamp > $0 }) ?? true {
+                    newestInserted = entry.timestamp
+                }
             } catch {
                 firstError = error
                 break
@@ -4162,6 +4368,11 @@ private final class InsertSink: @unchecked Sendable {
         }
         if let firstError { throw firstError }
     }
+
+    /// The newest turn this sink inserted, by its transcript timestamp: what
+    /// the scan line's `lag=` is measured from (#608). A turn the store
+    /// already held, or a copy that only upgraded one, doesn't count.
+    @ScanActor private(set) var newestInserted: Date?
 }
 
 /// Shared ISO-8601 formatter for ClaudeCodeMeta date round-trips. Apple

@@ -289,23 +289,41 @@ fileprivate final class Fixture {
             [c.input, c.output, c.cacheRead, c.cacheWrite5m, c.cacheWrite1h]
                 .map { String(Int64(($0 * 1e9).rounded())) }.joined(separator: ",")
         }
-        let global = try context.fetch(FetchDescriptor<SessionInfo>()).map {
-            ["S", $0.sessionId, "\($0.firstSeenAt.timeIntervalSince1970)",
-             "\($0.lastSeenAt.timeIntervalSince1970)", $0.projectPath, $0.ccVersion ?? "-",
-             "\(Int64(($0.cumulativeCostUSD * 1e9).rounded()))", fields($0.costComponents),
-             $0.pricedByRecordIds.replacingOccurrences(of: "\n", with: ";"),
-             "\($0.cumulativeInputTokens)", "\($0.cumulativeOutputTokens)",
-             "\($0.cumulativeCacheReadTokens)", "\($0.cumulativeCacheCreation5mTokens)",
-             "\($0.cumulativeCacheCreation1hTokens)", $0.topModel].joined(separator: " ")
+        // Appended field by field into a typed array: one big literal of
+        // interpolations and `??` in an untyped closure can time out Xcode 16's
+        // type checker (CI), as ArchiveRestoreTests.dump once did.
+        let global = try context.fetch(FetchDescriptor<SessionInfo>()).map { (s: SessionInfo) -> String in
+            var f: [String] = ["S", s.sessionId]
+            f.append("\(s.firstSeenAt.timeIntervalSince1970)")
+            f.append("\(s.lastSeenAt.timeIntervalSince1970)")
+            f.append(s.projectPath)
+            f.append(s.ccVersion ?? "-")
+            f.append("\(Int64((s.cumulativeCostUSD * 1e9).rounded()))")
+            f.append(fields(s.costComponents))
+            f.append(s.pricedByRecordIds.replacingOccurrences(of: "\n", with: ";"))
+            f.append("\(s.cumulativeInputTokens)")
+            f.append("\(s.cumulativeOutputTokens)")
+            f.append("\(s.cumulativeCacheReadTokens)")
+            f.append("\(s.cumulativeCacheCreation5mTokens)")
+            f.append("\(s.cumulativeCacheCreation1hTokens)")
+            f.append(s.topModel)
+            return f.joined(separator: " ")
         }
-        let perAccount = try context.fetch(FetchDescriptor<AccountSessionInfo>()).map {
-            ["A", $0.accountSessionKey, $0.accountId, $0.sessionId,
-             "\($0.firstSeenAt.timeIntervalSince1970)", "\($0.lastSeenAt.timeIntervalSince1970)",
-             $0.projectPath, $0.ccVersion ?? "-",
-             "\(Int64(($0.cumulativeCostUSD * 1e9).rounded()))", fields($0.costComponents),
-             "\($0.cumulativeInputTokens)", "\($0.cumulativeOutputTokens)",
-             "\($0.cumulativeCacheReadTokens)", "\($0.cumulativeCacheCreation5mTokens)",
-             "\($0.cumulativeCacheCreation1hTokens)", $0.topModel].joined(separator: " ")
+        let perAccount = try context.fetch(FetchDescriptor<AccountSessionInfo>()).map { (s: AccountSessionInfo) -> String in
+            var f: [String] = ["A", s.accountSessionKey, s.accountId, s.sessionId]
+            f.append("\(s.firstSeenAt.timeIntervalSince1970)")
+            f.append("\(s.lastSeenAt.timeIntervalSince1970)")
+            f.append(s.projectPath)
+            f.append(s.ccVersion ?? "-")
+            f.append("\(Int64((s.cumulativeCostUSD * 1e9).rounded()))")
+            f.append(fields(s.costComponents))
+            f.append("\(s.cumulativeInputTokens)")
+            f.append("\(s.cumulativeOutputTokens)")
+            f.append("\(s.cumulativeCacheReadTokens)")
+            f.append("\(s.cumulativeCacheCreation5mTokens)")
+            f.append("\(s.cumulativeCacheCreation1hTokens)")
+            f.append(s.topModel)
+            return f.joined(separator: " ")
         }
         return (global + perAccount).sorted()
     }

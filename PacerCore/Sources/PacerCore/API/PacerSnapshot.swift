@@ -137,6 +137,16 @@ public struct PacerSnapshotPayload: Codable, Sendable {
             /// two readings landed in the window, which is the honest answer
             /// on an account with one token polled every five minutes.
             public let recentBurnPercentPerHour: Double?
+            /// The same measurement over the last ten minutes of readings
+            /// (#614): first to last across the readings in the 10 minutes up
+            /// to the newest, in one cycle, when they span at least 5 minutes
+            /// and climbed at least 2 points (`RecentBurn.shortTermPercentPerHour`).
+            /// `nil` otherwise: a window climbing under 12%/h over those
+            /// minutes, or read for less than 5 of them. Higher than
+            /// `recentBurnPercentPerHour` when usage is surging, because the
+            /// half hour lags a surge; `pacer gate` pads its stop point, and a
+            /// GO's expiry, by the faster of the two.
+            public let shortBurnPercentPerHour: Double?
             /// How long this window has been read without a gap (#427): the
             /// span of `ReadingCoverage.continuousRun` behind the current
             /// reading, capped by how far back the burn reads. Under
@@ -193,6 +203,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                         limitEtaAt: Date? = nil, limitEtaInSeconds: Int? = nil,
                         burnPercentPerHour: Double? = nil,
                         recentBurnPercentPerHour: Double? = nil,
+                        shortBurnPercentPerHour: Double? = nil,
                         readingCoverageSeconds: Int? = nil,
                         isActive: Bool? = nil, severity: String? = nil,
                         sampledAt: Date? = nil, sampleAgeSeconds: Int? = nil,
@@ -213,6 +224,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                 self.limitEtaInSeconds = limitEtaInSeconds
                 self.burnPercentPerHour = burnPercentPerHour
                 self.recentBurnPercentPerHour = recentBurnPercentPerHour
+                self.shortBurnPercentPerHour = shortBurnPercentPerHour
                 self.readingCoverageSeconds = readingCoverageSeconds
                 self.isActive = isActive
                 self.severity = severity
@@ -315,12 +327,22 @@ public struct PacerSnapshotPayload: Codable, Sendable {
         public let ageSeconds: Int?
         /// True when a fresh (≤30 min) engine projection backs the forecast fields.
         public let forecastFresh: Bool
+        /// Seconds the oldest transcript change Pacer has heard about has
+        /// waited to be ingested; 0 when caught up (#608). The live meter
+        /// counts only turns already ingested, so while this climbs the live
+        /// fields run behind the real usage. One value for every account:
+        /// one scan reads them all. Absent where nothing is watching the
+        /// transcripts — the `pacer` command line's own reads, or before the
+        /// app's scan has started. Additive: older readers ignore it.
+        public let ingestLagSeconds: Int?
 
-        public init(source: String?, lastSampleAt: Date?, ageSeconds: Int?, forecastFresh: Bool) {
+        public init(source: String?, lastSampleAt: Date?, ageSeconds: Int?, forecastFresh: Bool,
+                    ingestLagSeconds: Int? = nil) {
             self.source = source
             self.lastSampleAt = lastSampleAt
             self.ageSeconds = ageSeconds
             self.forecastFresh = forecastFresh
+            self.ingestLagSeconds = ingestLagSeconds
         }
     }
 
@@ -374,6 +396,7 @@ public extension PacerSnapshotPayload.Limits.Window {
             limitEtaAt: etaAt, limitEtaInSeconds: etaSeconds,
             burnPercentPerHour: burnPercentPerHour,
             recentBurnPercentPerHour: recentBurnPercentPerHour,
+            shortBurnPercentPerHour: shortBurnPercentPerHour,
             readingCoverageSeconds: readingCoverageSeconds,
             isActive: isActive, severity: severity,
             sampledAt: sampledAt,
@@ -396,11 +419,15 @@ public extension PacerSnapshotPayload.Limits {
 }
 
 public extension PacerSnapshotPayload.DataSource {
+    /// `ingestLagSeconds` is kept as built: it has no date to recompute it
+    /// from. What serves a payload later reads the live value instead
+    /// (`PacerSnapshotPayload.withIngestLag`).
     func rebased(to now: Date) -> Self {
         Self(source: source, lastSampleAt: lastSampleAt,
              ageSeconds: lastSampleAt.map { PacerSnapshotPayload.seconds(from: $0, until: now) }
                 ?? ageSeconds,
-             forecastFresh: forecastFresh)
+             forecastFresh: forecastFresh,
+             ingestLagSeconds: ingestLagSeconds)
     }
 }
 
@@ -415,6 +442,21 @@ public extension PacerSnapshotPayload {
              limits: limits.rebased(to: now), cost: cost, tokens: tokens, pace: pace,
              session: session, overageUSD: overageUSD,
              dataSource: dataSource.rebased(to: now))
+    }
+
+    /// This payload with `dataSource.ingestLagSeconds` as `seconds`, or as
+    /// built when `seconds` is nil (#608). The lag is the scan's live state,
+    /// not the store's, so an answer served from a payload built earlier
+    /// reads it when served (`PacerAPISnapshot`), never from the build.
+    func withIngestLag(_ seconds: Int?) -> Self {
+        guard let seconds else { return self }
+        let d = dataSource
+        return Self(schemaVersion: schemaVersion, generatedAt: generatedAt, account: account,
+                    limits: limits, cost: cost, tokens: tokens, pace: pace,
+                    session: session, overageUSD: overageUSD,
+                    dataSource: .init(source: d.source, lastSampleAt: d.lastSampleAt,
+                                      ageSeconds: d.ageSeconds, forecastFresh: d.forecastFresh,
+                                      ingestLagSeconds: seconds))
     }
 
     /// Whole seconds from `start` to `end`, floored at zero — the builder's
@@ -561,7 +603,9 @@ public enum PacerSnapshotBuilder {
             source: freshestSample?.source,
             lastSampleAt: freshestSample?.sampledAt,
             ageSeconds: freshestSample.map { PacerSnapshotPayload.seconds(from: $0.sampledAt, until: now) },
-            forecastFresh: costSnapshot != nil)
+            forecastFresh: costSnapshot != nil,
+            // The app's scan, when it runs in this process (#608).
+            ingestLagSeconds: IngestBacklog.shared.lagSeconds(at: now))
 
         return PacerSnapshotPayload(
             schemaVersion: 1,
@@ -731,14 +775,16 @@ public enum PacerSnapshotBuilder {
             now: now, duration: duration)
     }
 
-    /// A window's measured burn and how long it has been read without a gap
-    /// (#427), both from the one set of readings.
+    /// A window's measured burn, its short-term burn (#614) and how long it
+    /// has been read without a gap (#427), all from the one set of readings.
     private struct BurnReading {
         let recentBurn: Double?
+        let shortBurn: Double?
         let coverage: Int?
 
         init(readings: [RecentBurn.Reading], now: Date, duration: TimeInterval) {
             recentBurn = RecentBurn.percentPerHour(readings: readings, now: now, duration: duration)
+            shortBurn = RecentBurn.shortTermPercentPerHour(readings: readings, now: now, duration: duration)
             coverage = RecentBurn.coverageSeconds(readings: readings, now: now, duration: duration)
                 .map { Int($0.rounded()) }
         }
@@ -815,6 +861,7 @@ public enum PacerSnapshotBuilder {
             limitEtaInSeconds: crossingAt.map { PacerSnapshotPayload.seconds(from: now, until: $0) },
             burnPercentPerHour: burn,
             recentBurnPercentPerHour: readingBurn.recentBurn,
+            shortBurnPercentPerHour: readingBurn.shortBurn,
             readingCoverageSeconds: readingBurn.coverage,
             isActive: isActive,
             severity: severity,

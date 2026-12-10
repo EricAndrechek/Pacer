@@ -137,6 +137,13 @@ public struct PacerMetrics: Sendable {
                                      help: "Measured burn in percentage points of the window per hour: the last 30 minutes, or the last whole-point ticks (up to a tenth of the window back) when those 30 minutes rose under 2 points.",
                                      labels: labels))
             }
+            // #614: the half hour lags a surge, so the gate pads by the faster
+            // of this and recent_burn. Absent unless the 10 minutes resolve one.
+            if let short = w.shortBurnPercentPerHour {
+                m.append(PacerMetric("pacer_rate_limit_short_burn_percent_per_hour", short,
+                                     help: "Measured burn over the last 10 minutes of readings, in percentage points of the window per hour: first to last up to the newest reading, in one cycle. Absent when those readings span under 5 minutes or rose under 2 points. Above recent_burn while usage surges.",
+                                     labels: labels))
+            }
             if let covered = w.readingCoverageSeconds {
                 m.append(PacerMetric("pacer_rate_limit_coverage_seconds", Double(covered),
                                      help: "How long this window has been read without a gap (two polls over 30 minutes apart), back to how far the burn reads (30 minutes on a session window, 16.8 h on a weekly one). Under 5 minutes there is no measured recent_burn yet: the account has just come back.",
@@ -216,6 +223,15 @@ public struct PacerMetrics: Sendable {
         }
         m.append(PacerMetric("pacer_forecast_fresh", s.dataSource.forecastFresh ? 1 : 0,
                              help: "1 if a fresh engine projection backs the forecast metrics, else 0."))
+        // How far ingest runs behind the transcripts (#608). The live meter
+        // counts only ingested turns, so a consumer acting on
+        // `pacer_rate_limit_live_*` should trust it only while this is small.
+        // One series, no account label: one scan reads every account. Omitted
+        // where nothing watches the transcripts (the CLI's own reads).
+        if let lag = s.dataSource.ingestLagSeconds {
+            m.append(PacerMetric("pacer_ingest_lag_seconds", Double(lag),
+                                 help: "Seconds the oldest unread transcript change has waited to be ingested; 0 when caught up."))
+        }
 
         // Per-model breakdown for today (omitted when no usage yet).
         let modelCostHelp = "Today's spend per model in USD."

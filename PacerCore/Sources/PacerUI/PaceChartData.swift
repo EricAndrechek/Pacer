@@ -91,7 +91,26 @@ public extension PaceChartView.Data {
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
             points: self.points, usedPct: usedPct,
             projection: points, projectionCrossesFullAt: crossesFullAt,
-            projectionClaimed: claimed, live: live)
+            projectionClaimed: claimed, live: live, resetUses: resetUses)
+    }
+
+    /// The same line with a ring at each mid-cycle fall to zero (#594): the
+    /// top of each fall, inside this chart's cycle. A ring marks the reset,
+    /// whoever made it, and the "reset early" chip says only that it
+    /// happened: Pacer cannot tell whose it was (`LimitResetUse.isShared`
+    /// still says whether another account fell too). Layered on by the
+    /// dashboard only, like the forecast, so the base stays what the share
+    /// image and the widgets draw.
+    func withResetUses(_ uses: [LimitResetUse]) -> PaceChartView.Data {
+        let marks = uses
+            .filter { $0.topAt >= cycleStart && $0.topAt <= resetsAt }
+            .map { Point(time: $0.topAt, value: $0.droppedFrom) }
+        guard marks != resetUses else { return self }
+        return PaceChartView.Data(
+            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
+            points: points, usedPct: usedPct,
+            projection: projection, projectionCrossesFullAt: projectionCrossesFullAt,
+            projectionClaimed: projectionClaimed, live: live, resetUses: marks)
     }
 
     /// The same line ending at the live meter's value (#318): the readings
@@ -110,7 +129,7 @@ public extension PaceChartView.Data {
             points: readings, usedPct: usedPct,
             projection: projection, projectionCrossesFullAt: projectionCrossesFullAt,
             projectionClaimed: projectionClaimed,
-            live: Point(time: now, value: readout.percent))
+            live: Point(time: now, value: readout.percent), resetUses: resetUses)
     }
 
     /// Clip to the cycle, sort ascending, and pin a tail at "now" so the line

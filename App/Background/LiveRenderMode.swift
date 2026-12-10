@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import SwiftData
 import PacerCore
+import PacerUI
 
 /// Renders the real dashboard, against the real store, to PNGs — so a change
 /// can be *looked at* without asking the user to look at it.
@@ -26,7 +27,14 @@ import PacerCore
 /// `ready:0.9.5` or `downloading:0.9.5,failed`, names the states instead;
 /// the first and last also in light, the last also at the sidebar's narrowest)
 /// and `feedback` (the Send Feedback window: each kind, a failed send with the
-/// GitHub fallback, filled in with attachments, sent, and two in light).
+/// GitHub fallback, filled in with attachments, sent, the form Send Another
+/// brings back, and two in light).
+///
+/// A used limit reset (#594) shows on the `pace` page wherever the stored
+/// readings hold one. `resetMarks` draws the same thing whatever the store
+/// holds: the chart on made-up readings with a reset used in them, as the
+/// account's own, as Anthropic's reset of everyone (ring and chip alike,
+/// since the chip no longer says whose), in light, and in a column too narrow for the time.
 ///
 /// Run it alongside the live app:
 ///
@@ -96,6 +104,10 @@ enum LiveRenderMode {
         /// had, under the new chip. Each one logs a verdict. Drawn only with
         /// collections to switch to.
         case historySwitch
+        /// The pace chart on made-up readings in which a limit reset was
+        /// used (`variants`): the detection, the ring and the chip, whatever
+        /// this Mac's store holds.
+        case resetMarks
 
         /// Wide enough that the balanced grids take their many-column layout —
         /// a narrow render exercises a fallback the user is not looking at.
@@ -105,6 +117,7 @@ enum LiveRenderMode {
             // Settings is a single column of cards; wider only stretches them.
             case .settings: return 820
             case .pace: return 1100
+            case .resetMarks: return 480
             case .now, .badges: return 900
             case .projection, .projectionWeekly, .projectionCatchUp, .projectionSpedUp, .projectionSlowed,
                  .projectionPaused:
@@ -149,6 +162,8 @@ enum LiveRenderMode {
                 all.append(("filled", .dark, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
                 all.append(("restored", .dark, window(FeedbackView(restoredSample: true, onClose: {}))))
                 all.append(("sent", .dark, window(FeedbackView(phase: .sent, onClose: {}))))
+                // After Send Another (#596): the kind and the email kept, the rest empty.
+                all.append(("another", .dark, window(FeedbackView(kind: .problem, anotherSample: true, onClose: {}))))
                 all.append(("idea-light", .light, window(FeedbackView(kind: .idea, onClose: {}))))
                 all.append(("filled-light", .light, window(FeedbackView(kind: .problem, sample: true, onClose: {}))))
                 return all
@@ -163,6 +178,13 @@ enum LiveRenderMode {
                 return states.map { ($0.name, .dark, card($0)) }
                     + states.filter { $0.name == "none" || $0.name == "both" }
                         .map { ("\($0.name)-light", .light, card($0)) }
+            case .resetMarks:
+                return [
+                    ("used", .dark, AnyView(ResetMarkRender(shared: false))),
+                    ("shared", .dark, AnyView(ResetMarkRender(shared: true))),
+                    ("used-light", .light, AnyView(ResetMarkRender(shared: false))),
+                    ("used-narrow", .dark, AnyView(ResetMarkRender(shared: false, width: 350))),
+                ]
             default:
                 return nil
             }
@@ -214,7 +236,7 @@ enum LiveRenderMode {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
                     )
-            case .sidebar, .feedback, .skill:
+            case .sidebar, .feedback, .skill, .resetMarks:
                 // Drawn through `variants`, never here.
                 EmptyView()
             case .historySwitch:
@@ -494,5 +516,69 @@ private struct SidebarRender: View {
             // Set as the view appears, so each variant draws its own state
             // (the renderer draws them one after another).
             .onAppear { UpdateStatus.shared.forced = state }
+    }
+}
+
+/// One window's chart and chip row on made-up readings in which a limit
+/// reset was used (#594): the readings go through `PaceSeriesPrep`, so the
+/// ring and the chip are what the detection made of them, not drawn by
+/// hand. `shared` adds another account's fall inside the hour: Anthropic's
+/// reset of everyone, which keeps the ring and drops the chip.
+private struct ResetMarkRender: View {
+    let shared: Bool
+    var width: CGFloat = 420
+
+    /// A 7-day window a day and a half in: up to the limit, held there,
+    /// reset, and climbing again.
+    private static func readings(now: Date) -> (points: [LimitSamplePoint], fellAt: Date) {
+        let start = now.addingTimeInterval(-1.45 * 86400)
+        let resets = start.addingTimeInterval(7 * 86400)
+        let fellAt = start.addingTimeInterval(1.3 * 86400)
+        var points: [LimitSamplePoint] = []
+        var at = start
+        while at <= now {
+            let days = at.timeIntervalSince(start) / 86400
+            let level: Double
+            if at >= fellAt {
+                level = (days - 1.3) / 0.15 * 36
+            } else {
+                level = min(100, days / 0.9 * 100)
+            }
+            points.append(LimitSamplePoint(sampledAt: at, window: RateLimitWindowName.sevenDay,
+                                           usedPercentage: level, resetsAt: resets))
+            at = at.addingTimeInterval(300)
+        }
+        return (points.reversed(), fellAt)
+    }
+
+    var body: some View {
+        let now = Date()
+        let made = Self.readings(now: now)
+        let alone = PaceSeriesPrep.prepare(fixed: made.points, scoped: [], windows: [], now: now)
+        let prep = shared
+            ? alone.resolvingResetUses(sharedWith: [made.fellAt.addingTimeInterval(600)])
+            : alone
+        let window = prep.sevenDay
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(text: shared ? "7-day · every account fell within the hour" : "7-day · a reset early")
+            HStack(spacing: 6) {
+                Chip(text: "+10%/hr", systemImage: "arrow.up.right", tint: .secondary, size: .compact)
+                    .fixedSize()
+                Chip(text: "may hit limit in 6 hr", tint: .orange, size: .compact)
+                    .fixedSize()
+                if let usedAt = window.resetEarlyAt {
+                    PacerLimitResetEarlyChip(at: usedAt)
+                }
+            }
+            if let chart = window.baseChart {
+                PaceChartView(data: chart.withResetUses(window.resetUses), style: .detailed)
+                    .frame(height: 96)
+            }
+        }
+        .padding(16)
+        .frame(width: width, alignment: .leading)
+        .background(PacerDesign.cardBackground)
+        .padding(20)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }

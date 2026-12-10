@@ -47,12 +47,24 @@ public final class FeedbackDraftStore {
         var isEmpty: Bool {
             message.isEmpty && email.isEmpty && files.isEmpty && !includeWindow
         }
+
+        /// The form for the next report in the same window (#596). Who is
+        /// writing and the kind stay: someone sending several mostly sends
+        /// the same sort of thing, and a second problem must not go as an
+        /// idea. The report itself goes, its files with it, and so does the
+        /// window picture: it shows costs and project names, so each report
+        /// asks for it again.
+        public var forAnother: Snapshot { Snapshot(email: email, kind: kind) }
     }
 
     private let store: UserDefaults
     private let debounce: Duration
     private var pending: Snapshot?
     private var timer: Task<Void, Never>?
+    /// The email Send Another carried into the form on screen (#596). With
+    /// nothing typed or attached beside it, it is not a draft: it was written
+    /// for the report already sent.
+    private var carriedEmail: String?
 
     /// What was saved before this instance, for the window to prefill.
     public let restoredMessage: String
@@ -91,9 +103,27 @@ public final class FeedbackDraftStore {
         restoredIncludeWindow = store.bool(forKey: Self.includeWindowKey)
     }
 
+    /// Starts the next report in the same window with `form`
+    /// (`Snapshot.forAnother`): forgets the draft, and from here a form that
+    /// holds nothing but the email carried over is no draft either. A clear
+    /// alone would not do: the window's own edits reach `update` after the
+    /// click, in an order nothing promises, and one of them carries that email.
+    public func startAnother(_ form: Snapshot) {
+        clear()
+        carriedEmail = form.email
+    }
+
+    /// Nothing but what Send Another carried over.
+    private func isCarriedOnly(_ snapshot: Snapshot) -> Bool {
+        guard let carriedEmail else { return false }
+        return snapshot.email == carriedEmail && snapshot.message.isEmpty && snapshot.files.isEmpty
+            && !snapshot.includeWindow
+    }
+
     /// Records the current form; written after `debounce` of quiet.
     public func update(_ snapshot: Snapshot) {
-        pending = snapshot
+        // Like an emptied form: nothing to restore, and nothing left stored.
+        pending = isCarriedOnly(snapshot) ? Snapshot(kind: snapshot.kind) : snapshot
         timer?.cancel()
         let wait = debounce
         timer = Task { [weak self] in

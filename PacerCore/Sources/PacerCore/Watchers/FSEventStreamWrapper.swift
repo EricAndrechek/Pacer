@@ -22,10 +22,16 @@ public final class FSEventStreamWrapper: @unchecked Sendable {
     /// `FSEventStreamRelease` in `stop()`.
     private var stream: FSEventStreamRef?
 
-    public init(handler: @escaping EventHandler, queueLabel: String = "com.ericandrechek.pacer.fsevents") {
+    /// `qos` is the callback queue's. The JSONL watcher passes default: its
+    /// callbacks start the scan's incremental cycles (#608).
+    public init(handler: @escaping EventHandler, queueLabel: String = "com.ericandrechek.pacer.fsevents",
+                qos: DispatchQoS = .utility) {
         self.handler = handler
-        self.queue = DispatchQueue(label: queueLabel, qos: .utility)
+        self.queue = DispatchQueue(label: queueLabel, qos: qos)
     }
+
+    /// The callback queue's QoS, for tests.
+    var queueQoS: DispatchQoS { queue.qos }
 
     deinit {
         // Defensive: if the owner forgot to call stop(), make sure the

@@ -18,6 +18,9 @@
 #   --key-file FILE    EdDSA private key in `sign_update -f` format. Without
 #                      it, deltas are built and verified but not signed, and no
 #                      deltas.xml is written.
+#   --key-env          Read the EdDSA key from $SPARKLE_ED_PRIVATE_KEY and hand it
+#                      to `sign_update -f -` on stdin: no key file is written.
+#                      Use this in CI; --key-file is for local runs.
 #   --public-key B64   Check signatures against this key instead of each old
 #                      app's SUPublicEDKey. Only for throwaway-key tests: a
 #                      client checks the delta with the key in the app it has.
@@ -64,7 +67,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-NEW=""; OUT=""; FROM=""; COUNT=5; KEY_FILE=""; PUBLIC_KEY=""; URL_BASE=""; VERSION=""
+NEW=""; OUT=""; FROM=""; COUNT=5; KEY_FILE=""; KEY_ENV=0; PUBLIC_KEY=""; URL_BASE=""; VERSION=""
 SPARKLE_BIN="${SPARKLE_BIN:-}"; DMG_CACHE=""; WORK=""; KEEP_WORK=0; STRICT=0
 REPO="${GITHUB_REPOSITORY:-EricAndrechek/Pacer}"
 
@@ -76,6 +79,7 @@ while [ $# -gt 0 ]; do
     --from) FROM="$2"; shift 2 ;;
     --count) COUNT="$2"; shift 2 ;;
     --key-file) KEY_FILE="$2"; shift 2 ;;
+    --key-env) KEY_ENV=1; shift ;;
     --public-key) PUBLIC_KEY="$2"; shift 2 ;;
     --url-base) URL_BASE="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
@@ -98,6 +102,10 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true; }
 
 [ -n "$NEW" ] && [ -e "$NEW" ] || die "--new must name an existing DMG or app"
 [ -n "$OUT" ] || die "--out is required"
+if [ "$KEY_ENV" = 1 ]; then
+  [ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ] || die "--key-env needs SPARKLE_ED_PRIVATE_KEY set"
+  [ -z "$KEY_FILE" ] || die "--key-env and --key-file are exclusive"
+fi
 if [ -n "$KEY_FILE" ] && [ ! -s "$KEY_FILE" ]; then die "--key-file $KEY_FILE is missing or empty"; fi
 case "$COUNT" in ''|*[!0-9]*) die "--count must be a number" ;; esac
 
@@ -121,7 +129,7 @@ find_tool() {
 BINARY_DELTA="$(find_tool BinaryDelta || true)"
 [ -n "$BINARY_DELTA" ] || die "BinaryDelta not found. Pass --sparkle-bin <dir>, or resolve packages first: xcodegen generate && xcodebuild -resolvePackageDependencies -project Pacer.xcodeproj -clonedSourcePackagesDirPath build/SourcePackages"
 SIGN_UPDATE=""
-if [ -n "$KEY_FILE" ]; then
+if [ -n "$KEY_FILE" ] || [ "$KEY_ENV" = 1 ]; then
   SIGN_UPDATE="$(find_tool sign_update || true)"
   [ -n "$SIGN_UPDATE" ] || die "sign_update not found next to BinaryDelta"
 fi
@@ -266,7 +274,7 @@ log "new app team: ${NEW_TEAM:-none}; notarized: $([ "$NEW_NOTARIZED" = 1 ] && e
 manifest "$NEW_APP" > "$WORK/new.manifest" || die "could not list the new app"
 
 EDDSA=""
-if [ -n "$KEY_FILE" ]; then
+if [ -n "$KEY_FILE" ] || [ "$KEY_ENV" = 1 ]; then
   EDDSA="$WORK/sparkle-eddsa"
   swiftc -O -o "$EDDSA" "$REPO_ROOT/bin/sparkle-eddsa.swift" >/dev/null 2>&1 \
     || die "could not build bin/sparkle-eddsa.swift (needs the Xcode toolchain)"
@@ -369,7 +377,7 @@ build_delta() {
   locales="$(find "$old_app/Contents/Frameworks/Sparkle.framework/Resources/" -maxdepth 1 -name '*.lproj' -type d 2>/dev/null \
              | sed 's|.*/||; s|\.lproj$||' | grep -vxE 'en|Base' | sort | head -7 | paste -sd, - || true)"
 
-  if [ -z "$KEY_FILE" ]; then
+  if [ -z "$KEY_FILE" ] && [ "$KEY_ENV" != 1 ]; then
     if ! cp "$delta" "$OUT/$name" || [ "$(stat -f%z "$OUT/$name" 2>/dev/null)" != "$size" ]; then
       rm -f "$OUT/$name"; fail "copying the delta into --out failed or is the wrong size"; return 1
     fi
@@ -380,7 +388,10 @@ build_delta() {
     return 0
   fi
 
-  if ! sig_out="$("$SIGN_UPDATE" -f "$KEY_FILE" "$delta" 2>&1)"; then fail "sign_update failed"; return 1; fi
+  # The key reaches sign_update on stdin (`-f -`) in CI: no file, nothing in argv.
+  if [ "$KEY_ENV" = 1 ]; then
+    if ! sig_out="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" -f - "$delta" 2>&1)"; then fail "sign_update failed"; return 1; fi
+  elif ! sig_out="$("$SIGN_UPDATE" -f "$KEY_FILE" "$delta" 2>&1)"; then fail "sign_update failed"; return 1; fi
   sig="$(printf '%s' "$sig_out" | sed -nE 's/.*sparkle:edSignature="([^"]+)".*/\1/p')"
   [ -n "$sig" ] || { fail "sign_update printed no signature"; return 1; }
   if [ -n "$PUBLIC_KEY" ]; then

@@ -261,7 +261,7 @@ public enum Pace {
     static let flagNames: Set<String> = [
         "cap", "margin", "interval", "window", "model", "eta", "account", "max-wait", "max-age",
         "retries", "state", "no-refresh", "resume-headroom", "help", "pacing", "switch-grace",
-        "yes",
+        "yes", "through-next-pause",
     ]
 
     /// For the "unknown subcommand" message.
@@ -352,7 +352,13 @@ public enum Pace {
                              20=beyond --max-wait (checkpoint & stop) 2=no Pacer.
                              A login switch resumes only onto a login with
                              --resume-headroom left below that window's limit,
-                             judged once Pacer's data shows the new login
+                             judged once Pacer's data shows the new login.
+                             --through-next-pause: armed while there is room,
+                             it re-gates quietly every --interval, then waits
+                             out the next pause as wait does and prints one
+                             line when it exits. Run it in the background at
+                             session start and after each resume, so a session
+                             a limit stops mid-step is woken when room is back
       mode [gate|informed|clear]
                              print the pacing mode and where it came from, or
                              set it for this Claude Code session (set it only
@@ -388,6 +394,7 @@ public enum Pace {
                              default all
       --account ID|all       whose windows; default this session's login
       --interval S           how often `wait` looks; default 15, floor 5
+      --through-next-pause   `wait` armed before a pause (see wait)
       --max-wait S           longest reset `wait` sleeps for; default 21600
       --max-age S            how old a verdict may be before `status` calls
                              it stale; default 900. A GO's projected expiry
@@ -482,6 +489,9 @@ final class PaceRun {
     /// How long a `wait` holds a pause whose window resets beyond
     /// `--max-wait` while an account switcher says a switch is coming.
     private var switchGrace = 600
+    /// `wait --through-next-pause` (#612): armed before any pause, it watches
+    /// a GO quietly and waits out the next pause instead of exiting at once.
+    private var throughNextPause = false
     /// Since when this `wait` has held for an expected switch.
     private var graceSince: Date?
     /// Whether a switch can end this run's pause, worked out on a PAUSE.
@@ -580,6 +590,7 @@ final class PaceRun {
             case "--resume-headroom": resumeHeadroom = try room(try value(), flag); given.insert("resume-headroom")
             case "--pacing":   pacingFlag = try value()
             case "--switch-grace": switchGrace = try integer(try value(), flag)
+            case "--through-next-pause": throughNextPause = true
             case "-h", "--help":
                 io.out(Pace.help)
                 throw PaceExit(code: 0)
@@ -894,6 +905,7 @@ final class PaceRun {
             "pacer_rate_limit_will_hit", "pacer_rate_limit_burn_percent_per_hour",
             "pacer_rate_limit_recent_burn_percent_per_hour", "pacer_rate_limit_sample_age_seconds",
             "pacer_rate_limit_live_age_seconds", "pacer_rate_limit_coverage_seconds",
+            "pacer_rate_limit_short_burn_percent_per_hour",
         ]
         for p in points {
             if p.name == "pacer_account_info" {
@@ -948,7 +960,8 @@ final class PaceRun {
                 reading: livePercent == nil ? nil : reading,
                 liveAge: livePercent == nil ? nil : f("pacer_rate_limit_live_age_seconds"),
                 estimate: estimate,
-                coverage: f("pacer_rate_limit_coverage_seconds"))
+                coverage: f("pacer_rate_limit_coverage_seconds"),
+                shortBurn: f("pacer_rate_limit_short_burn_percent_per_hour"))
         }
     }
 
@@ -1219,6 +1232,12 @@ final class PaceRun {
             var rate = ""
             if let recent = row.recentBurn {
                 rate = " · \(PaceFormat.signed(recent))%/h now"
+                // The last 10 minutes beside it when they climb faster (#614):
+                // the rate the gate pads for while usage surges.
+                if let short = row.shortBurn,
+                   PaceFormat.number(short) - PaceFormat.number(recent) > 5 {
+                    rate += " (\(PaceFormat.signed(short)) last 10m)"
+                }
                 // The engine's smoothed slope beside the measured half-hour
                 // rate, when they disagree enough to tell a burst from a climb.
                 if let burn = row.burn,
@@ -1398,6 +1417,9 @@ final class PaceRun {
             + "\"willHitLimit\": \(PaceFormat.number(row.willHit) == 1 ? "true" : "false"), "
             + "\"hitEtaSeconds\": \(row.hitEta ?? "null"), \"burnPercentPerHour\": \(row.burn ?? "null"), "
             + "\"recentBurnPercentPerHour\": \(row.recentBurn ?? "null"), "
+            // Only when Pacer resolved one (#614), so a window without a surge
+            // reads as it always did.
+            + (row.shortBurn.map { "\"shortBurnPercentPerHour\": \($0), " } ?? "")
             + "\"sampleAgeSeconds\": \(row.sampleAge ?? "null"), \"safeLimit\": \(PaceRules.safeLimit(row)), "
             + "\"binds\": \(PaceRules.binds(windowModel: row.model, wanted: model) ? "true" : "false")}"
         }.joined(separator: ",\n")
@@ -1663,8 +1685,21 @@ final class PaceRun {
         // session has been looked up.
         resolveAutoModel()
         if !taken.isEmpty {
-            io.out("pace: waiting by the gate's settings (\(taken.joined(separator: ", "))).\n")
+            progress("pace: waiting by the gate's settings (\(taken.joined(separator: ", "))).\n")
         }
+    }
+
+    /// A `wait`'s running commentary. An armed wait (`--through-next-pause`,
+    /// #612) runs in the background for a whole session, and everything it
+    /// prints reaches the agent when it exits: it says one thing, its exit
+    /// line.
+    private func progress(_ line: String) {
+        if !throughNextPause { io.out(line) }
+    }
+
+    /// What an armed wait adds to its exit line: arm the next one.
+    private var rearmText: String {
+        throughNextPause ? " Re-arm `pacer wait --through-next-pause` in the background." : ""
     }
 
     /// Take a verdict's gating settings: those this call was not given, or
@@ -1792,7 +1827,7 @@ final class PaceRun {
                     fails += 1
                     if fails * interval < maxAge {
                         if fails == 1 {
-                            io.out("pace: Pacer stopped answering (\(fetchReason ?? "off")) — holding the pause, not resuming.\n")
+                            progress("pace: Pacer stopped answering (\(fetchReason ?? "off")) — holding the pause, not resuming.\n")
                         }
                         io.sleep(TimeInterval(interval))
                         continue
@@ -1800,7 +1835,7 @@ final class PaceRun {
                 }
                 writeState("unknown", note: "Pacer unreadable while waiting (\(fetchReason ?? "off"))")
                 apiOffNote()
-                if (fetchReason ?? "off") == "off" { io.out("pace: cannot gate; proceeding ungated.\n") }
+                if (fetchReason ?? "off") == "off", !throughNextPause { io.out("pace: cannot gate; proceeding ungated.\n") }
                 throw PaceExit(code: offExitCode)
             }
             everRead = true
@@ -1824,7 +1859,7 @@ final class PaceRun {
             if let moved = loginAhead() {
                 if !lagAnnounced {
                     let was = judgedAccounts.map { String($0.prefix(8)) }.joined(separator: ", ")
-                    io.out(gateOnly
+                    progress(gateOnly
                            ? "pace: the login switched — waiting for Pacer's data to follow it before judging the new login…\n"
                            : "pace: the login moved to \(moved.prefix(8)) and Pacer's data still says \(was) — waiting for it to follow before judging the new login…\n")
                     lagAnnounced = true
@@ -1841,8 +1876,15 @@ final class PaceRun {
             if let anchored = held {
                 current = anchored
             } else {
-                // Headroom at the first look: no pause to wait out.
+                // Headroom at the first look: no pause to wait out. An armed
+                // wait (#612) has one coming, and watches for it: quietly,
+                // writing nothing, so the gate's own verdict stands until it
+                // trips. Then it holds the pause as any wait does.
                 guard let trip else {
+                    if throughNextPause {
+                        io.sleep(TimeInterval(interval))
+                        continue
+                    }
                     writeState("go", note: "headroom restored (\(summary()))")
                     throw PaceExit(code: 0)
                 }
@@ -1863,9 +1905,9 @@ final class PaceRun {
                     held = current
                     let left = remaining(current) ?? current.trip.resetsIn
                     if gateOnly {
-                        io.out("pace: switched login, but the new one is short of room — still waiting, for more room or its reset (\(PaceFormat.clock(left, now: io.now()))).\n")
+                        progress("pace: switched login, but the new one is short of room — still waiting, for more room or its reset (\(PaceFormat.clock(left, now: io.now()))).\n")
                     } else {
-                        io.out("pace: account switched (\(from) → \(nowOn.prefix(8))), but \(tripReason(current.trip))\(short.why) — holding for more room or its reset in ~\(PaceFormat.human(left)) (\(PaceFormat.clock(left, now: io.now()))).\n")
+                        progress("pace: account switched (\(from) → \(nowOn.prefix(8))), but \(tripReason(current.trip))\(short.why) — holding for more room or its reset in ~\(PaceFormat.human(left)) (\(PaceFormat.clock(left, now: io.now()))).\n")
                     }
                     announced = true
                     // Said: the "would pass the limit now" line is this one.
@@ -1876,7 +1918,7 @@ final class PaceRun {
                     }
                     // Cleared, and the gate's rules still trip: wait that out.
                     if switched {
-                        io.out(gateOnly
+                        progress(gateOnly
                                ? "pace: switched login, but the new one is at its limit too — still waiting.\n"
                                : "pace: account switched (\(current.trip.account.prefix(8)) → \(nowOn.prefix(8))), but \(tripReason(trip)).\n")
                     }
@@ -1918,7 +1960,7 @@ final class PaceRun {
                                note: "waiting for a login switch: \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
                                tripped: current.trip)
                     if !announced {
-                        io.out(gateOnly
+                        progress(gateOnly
                                ? "pace: paused — waiting for the account switcher to move to a login with room…\n"
                                : "pace: \(tripReason(shown)) — the account switcher has a login with room; waiting up to \(PaceFormat.human(switchGrace)) for the switch (the window itself resets \(PaceFormat.clock(left, now: io.now())))…\n")
                         announced = true
@@ -1937,7 +1979,7 @@ final class PaceRun {
                     io.out("pace: the limit resets \(PaceFormat.clock(left, now: io.now())), beyond --max-wait. Checkpoint and stop; tell the user when it resets.\(room)\(missed)\n")
                 } else {
                     io.out("pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)) — beyond max-wait. Checkpoint and stop; resume after \(PaceFormat.clock(left, now: io.now())).\(missed)\n")
-                    io.out(informedOthers(others))
+                    progress(informedOthers(others))
                 }
                 throw PaceExit(code: 20)
             }
@@ -1949,14 +1991,14 @@ final class PaceRun {
             writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
                        note: note, tripped: current.trip)
             if !announced {
-                io.out(gateOnly
+                progress(gateOnly
                        ? "pace: paused — waiting for room: a switch to a login with room, or the reset (\(PaceFormat.clock(left, now: io.now())))…\n"
                        : "pace: \(tripReason(shown)) — waiting ~\(PaceFormat.human(left)) for reset (\(PaceFormat.clock(left, now: io.now())))…\n")
                 announced = true
             }
             if trip == nil, !overruled, !gateOnly,
                let row = rows.first(where: { $0.identity == current.trip.identity && $0.account == current.trip.account }) {
-                io.out("pace: \(row.label) at \(PaceFormat.percent(row.percentText))% would pass the limit now (\(PaceFormat.awkNumber(PaceRules.limit(row, cap: cap, margin: margin)))%), but it paused at \(PaceFormat.awkNumber(current.trip.limit))% — holding until that window resets or falls below it.\n")
+                progress("pace: \(row.label) at \(PaceFormat.percent(row.percentText))% would pass the limit now (\(PaceFormat.awkNumber(PaceRules.limit(row, cap: cap, margin: margin)))%), but it paused at \(PaceFormat.awkNumber(current.trip.limit))% — holding until that window resets or falls below it.\n")
                 overruled = true
             }
             io.sleep(TimeInterval(interval))
@@ -1996,7 +2038,8 @@ final class PaceRun {
         return (anchor(trip), why)
     }
 
-    /// The pause is over: say why, record it, exit 0.
+    /// The pause is over: say why, record it, exit 0. An armed wait (#612)
+    /// says to arm the next one in the same line.
     private func resume(from anchor: PaceRules.Anchor, switched newAccount: String?,
                         release: PaceRules.Release?) throws -> Never {
         let label = anchor.trip.label
@@ -2004,30 +2047,30 @@ final class PaceRun {
             // Why the headroom came back matters: a reset is the window
             // rolling over, a switch is another login's window entirely.
             writeState("go", note: "account switched — headroom on \(newAccount.prefix(8)) (\(summary()))")
-            io.out(gateOnly ? "pace: room is back — switched to a login with room. Resume.\n"
-                   : "pace: account switched (\(anchor.trip.account.prefix(8)) → \(newAccount.prefix(8))) — headroom on the new login (\(summary())). Resume.\n")
+            io.out(gateOnly ? "pace: room is back — switched to a login with room. Resume.\(rearmText)\n"
+                   : "pace: account switched (\(anchor.trip.account.prefix(8)) → \(newAccount.prefix(8))) — headroom on the new login (\(summary())). Resume.\(rearmText)\n")
         } else {
             switch release ?? .reset {
             case .reset:
                 writeState("go", note: "reset — \(label) rolled over (\(summary()))")
-                io.out(gateOnly ? "pace: room is back — the limit reset. Resume.\n"
-                       : "pace: reset — the \(label) window rolled over; headroom restored (\(summary())). Resume.\n")
+                io.out(gateOnly ? "pace: room is back — the limit reset. Resume.\(rearmText)\n"
+                       : "pace: reset — the \(label) window rolled over; headroom restored (\(summary())). Resume.\(rearmText)\n")
             case .drop where anchor.trip.why == "room":
                 let now = rows.first { $0.identity == anchor.trip.identity && $0.account == anchor.trip.account }
                 let at = now.map { PaceFormat.percent($0.percentText) } ?? "?"
                 writeState("go", note: "room on \(anchor.trip.account.prefix(8)) — \(label) at \(at)% (\(summary()))")
-                io.out(gateOnly ? "pace: room is back on the new login. Resume.\n"
-                       : "pace: room on the new login — \(label) at \(at)%, at least \(anchor.trip.room) points below its limit (\(summary())). Resume.\n")
+                io.out(gateOnly ? "pace: room is back on the new login. Resume.\(rearmText)\n"
+                       : "pace: room on the new login — \(label) at \(at)%, at least \(anchor.trip.room) points below its limit (\(summary())). Resume.\(rearmText)\n")
             case .drop:
                 let now = rows.first { $0.identity == anchor.trip.identity && $0.account == anchor.trip.account }
                 let at = now.map { PaceFormat.percent($0.percentText) } ?? "?"
                 writeState("go", note: "\(label) fell to \(at)%, below the \(PaceFormat.awkNumber(anchor.trip.limit))% it paused at (\(summary()))")
-                io.out(gateOnly ? "pace: room is back. Resume.\n"
-                       : "pace: usage fell — \(label) at \(at)%, below the \(PaceFormat.awkNumber(anchor.trip.limit))% it paused at (\(summary())). Resume.\n")
+                io.out(gateOnly ? "pace: room is back. Resume.\(rearmText)\n"
+                       : "pace: usage fell — \(label) at \(at)%, below the \(PaceFormat.awkNumber(anchor.trip.limit))% it paused at (\(summary())). Resume.\(rearmText)\n")
             case .forecast:
                 writeState("go", note: "\(label) no longer projected to fill within \(PaceFormat.human(eta)) (\(summary()))")
-                io.out(gateOnly ? "pace: room is back. Resume.\n"
-                       : "pace: forecast cleared — \(label) is no longer projected to fill within \(PaceFormat.human(eta)) (\(summary())). Resume.\n")
+                io.out(gateOnly ? "pace: room is back. Resume.\(rearmText)\n"
+                       : "pace: forecast cleared — \(label) is no longer projected to fill within \(PaceFormat.human(eta)) (\(summary())). Resume.\(rearmText)\n")
             }
         }
         throw PaceExit(code: 0)

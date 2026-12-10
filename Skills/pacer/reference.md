@@ -101,7 +101,8 @@ each curling it. So it is **one poller, many cheap readers**:
   runs for an hour never goes blind, and a hundred lanes still cost one read
   per staleness period. `--no-refresh` keeps the pure file read.
 - **A GO lasts only while there is room.** `gate` records when the soonest
-  binding window reaches its limit at its recent burn (within `--max-age`),
+  binding window reaches its limit at its burn (the faster of the half hour
+  and the last 10 minutes, below; within `--max-age`),
   and `status` prints `go (until 22:41Z)` and re-gates after that: near a
   limit, every few minutes instead of every 15.
 
@@ -219,8 +220,17 @@ own `PACE_RUN`; that still works.)
   the spend since it adds), the gate judges that, and the safe limit is 100%
   minus the live value's own error at the window's burn: 1 point under 20%/h,
   2 up to 60%/h, 3 above. Otherwise (no fit yet, or a reading over 15 minutes
-  old) it judges the reading: 100% minus the window's recent burn × (the
+  old) it judges the reading: 100% minus the window's burn × (the
   reading's age + one worst-case 5-minute poll). Always at least 1 point.
+  The burn is the faster of the half-hour rate and the climb over the last
+  10 minutes of readings, when those resolve one (at least 2 points over at
+  least 5 minutes; `report` shows it as `(+134 last 10m)` when it is the
+  faster, `json` as `shortBurnPercentPerHour`). The half hour lags a surge:
+  on one login shared by a dozen sessions a 5-hour window went from 73% to
+  100% in 16 minutes, and padded for the half hour's 76%/h the gate let them
+  run on at 88% and 91% while the last minutes climbed at 134%/h. A surge now
+  pulls the stop point down within a reading or two; a lull never lifts it
+  above what the half hour allows.
   Heavy use stops near 97% with a live value and near 90% without; light use
   near 99%. The gate judges the estimate's whole points (`15.6% est` is 15).
   `report` shows the estimate with the reading beside it, `json` gives
@@ -250,6 +260,15 @@ own `PACE_RUN`; that still works.)
 - `--interval S` (default 15, floor 5): how often `wait` looks. Readings
   change about every 5 minutes, but a login switch shows up within seconds,
   and each look is a request to this machine.
+- `--through-next-pause` (`wait` only): a wait armed before any pause. While
+  the gate's rules say GO it re-gates every `--interval`, prints nothing and
+  writes no verdict; once they trip it is `wait`: it records the pause and
+  holds it until the reset or a switch with room, within `--max-wait` and
+  `--switch-grace`. It exits 0 when room is back, 20 beyond `--max-wait`,
+  2 with no Pacer, printing one line, which on a resume says to arm the next
+  one. Run it in the background at session start and after each resume: a
+  session that reaches the real limit mid-step cannot start a wait of its
+  own, and the armed one is what wakes it.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
   of sleeping for days.

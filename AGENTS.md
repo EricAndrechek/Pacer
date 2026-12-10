@@ -885,6 +885,20 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   resolved `Build/SourcePackages` and `Package.resolved` from another worktree,
   main first (`bin/dev-seed-packages.sh`): an APFS clone, no extra disk, where
   resolving downloaded 3.7 GB again.
+- **Warm builder slots** (`bin/dev-slot.sh`, #605). A fresh worktree's first
+  `make test-changed` compiles all of PacerCore (about 6 CPU-minutes). A slot is
+  one of a few persistent worktrees (`.worktrees/slot-1…N`, `PACER_DEV_SLOTS`,
+  default 3) that keep `PacerCore/.build` and `Build/` between tasks.
+  `cd "$(bin/dev-slot.sh acquire <branch> [--base <ref>])"` locks a free,
+  clean slot for the task, switches it to the branch and removes stray
+  untracked files (never ignored build products); the first build recompiles
+  only what differs. After pushing, `bin/dev-slot.sh release` detaches it at
+  `origin/main` and frees it (it refuses unpushed or dirty work; `--force-keep`
+  frees the lock and leaves the branch). `list` shows holders; `warm [n]` builds
+  an empty slot once under the heavy-step lock. A lock older than 24 h, or whose
+  branch is gone, is reclaimed with a message. A fresh `wt` worktree is still
+  right for a PR review (`wt switch pr:N`) and for a task that must sit beside a
+  long-running one. `make test-dev-slots` is the self-test.
 - **SourceKit-LSP.** `.sourcekit-lsp/config.json` caps its background indexing
   at a quarter of the cores; it cannot exclude `.worktrees/`, so open one
   worktree per editor window, not the main checkout over all of them.
@@ -902,7 +916,7 @@ keyed by the old paths, so it saves nothing).
 | App, Widgets, CLI, Relauncher, `project.yml` | `make verify-changed` |
 | docs, research, the site, CI config | nothing to build; both targets say so |
 
-Plus `make lint-hangs` for any Swift change. `make test-changed` runs the suites
+Plus `make lint-hangs` for any Swift change; it also catches the shapes Xcode 16's type checker times out on in CI but newer compilers accept (`bin/lint-xcode16-shapes.py`, #580: long `UInt8(ascii:)` chains, big `??`/interpolation literals in untyped closures, long `withUTF8` closures, `(range).map` with a many-argument call). `make test-changed` runs the suites
 the change reaches (by the names its files declare, one level of users further,
 and tests that read changed repo files by path) plus a smoke set, and runs
 everything when it is unsure (`bin/dev-changed.py`). It is a heuristic for the
@@ -1271,7 +1285,13 @@ unchanged child is skipped.
 While **every** display is asleep, `ViewRefreshGate` holds the refresh signals
 of everything that is only seen on a display and delivers each once on wake
 (#407, #428). That is the only paused state: a locked screen, a hidden or
-unfocused window, another monitor, Sidecar all keep updating. Gated:
+unfocused window, another monitor, Sidecar all keep updating. A locked screen
+or the screen saver does more than that on its own, though: within a minute
+macOS App-Naps Pacer behind it, every thread at priority 4, while the log
+still says `displays awake` and nothing of Pacer is visible (#598). So the
+data path holds an activity that lifts the nap only while it works
+(`DataPathActivity`: a scan cycle, a poll, an API request, a snapshot build,
+a refit), and nothing drawn may take it. Gated:
 
 - **the dashboard window** (every tab, its sheets and its toolbar);
 - **the menu bar's label and dropdown** (#428). A time profile of a sleeping
@@ -1325,6 +1345,18 @@ A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked startin
 main-thread work in that stretch (`MainThreadTrail`): mark a new entry point
 that can start main-thread work, with a `StaticString`, so the next night's
 log names it.
+
+**`displays awake` on a hang line is not "someone was looking"** (#598). The
+lock screen and the screen saver cover every window while the displays stay
+lit. About a minute later macOS App-Naps Pacer, every thread at priority 4,
+and on a loaded Mac the whole process then starves, the data path with it:
+all 19 "awake" hangs of 10 s or more first studied were that, none in front
+of anyone. So the `[Hang]` lines, and a stall line of 2 s or more, also say
+`nap`, the main thread's priority and ceiling, what of Pacer was `visible`
+and whether the `screen` was `locked` (`SchedulingSnapshot`,
+`HangSchedulingTally`, `AppPresence`, `ScreenLock`): read those before
+deciding a hang was seen. `docs/perf-tuning.md`, "Starved while the screen is
+locked", has the evidence and how to read the lines.
 
 **An observer of `UserDefaults.didChangeNotification` on the App Group store
 reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own

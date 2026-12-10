@@ -139,6 +139,7 @@ public final class ArenaSpeedUp: @unchecked Sendable {
         case .share(.lowPower)?: return .lowPower
         case .share(.lowMemory)?: return .lowMemory
         case .share(.thermal)?: return .thermal
+        case .share(.busy)?: return .busy
         }
     }
 }

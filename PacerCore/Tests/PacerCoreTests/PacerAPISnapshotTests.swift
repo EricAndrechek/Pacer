@@ -293,7 +293,7 @@ struct PacerSnapshotRebaseTests {
             usedPercent: 40, resetsAt: resetsAt, resetsInSeconds: resetsIn,
             projectedEndPercent: 120, projectedEndLowPercent: 100, projectedEndHighPercent: 140,
             willHitLimit: etaAt != nil, limitEtaAt: etaAt, limitEtaInSeconds: etaIn,
-            burnPercentPerHour: 12, recentBurnPercentPerHour: 18,
+            burnPercentPerHour: 12, recentBurnPercentPerHour: 18, shortBurnPercentPerHour: 30,
             isActive: true, severity: "warning",
             sampledAt: sampledAt, sampleAgeSeconds: age)
     }
@@ -320,6 +320,7 @@ struct PacerSnapshotRebaseTests {
         #expect(w.projectedEndPercent == 120)
         #expect(w.burnPercentPerHour == 12)
         #expect(w.recentBurnPercentPerHour == 18)
+        #expect(w.shortBurnPercentPerHour == 30)
         #expect(w.severity == "warning")
     }
 

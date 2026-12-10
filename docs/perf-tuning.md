@@ -47,7 +47,10 @@ later overnight loops, so don't put durable knowledge there.
    underneath; `sPol=` names the rule, e.g. `restamp:1`), expired
    (`SessionRollupCache.maxAge`), or uncached (first touch). New turns and
    streamed upgrades are deltas, however many arrive in one scan (#180,
-   #177), so `sPol=cap` only shows on a read of history.
+   #177), so `sPol=cap` only shows on a read of history. `lag=N`, after
+   `ms=`, is how far the store ran behind the transcripts: seconds from the
+   newest turn the cycle inserted to its commit (#608, "Scan priority on a
+   loaded Mac", below).
 2. **`make perf-snapshot`.** One-shot CLI: 10 s `sample(1)` CPU
    profile, 5× `top` snapshots, last 500 log lines distilled into
    P50/P90/P99 + per-phase median, sqlite row counts. Output:
@@ -546,6 +549,294 @@ result's bytes are skipped eight at a time. A whole-tree scan went from 89.0 G
 to 110.7 G instructions (4.43 → 5.68 s); without a queue (tests, diagnostic
 runs) it is unchanged. Numbers and the bulk importer's side are in
 `docs/duckdb-archive.md`, "what a session did, beside its turns".
+
+## Starved while the screen is locked: App Nap (2026-12-08, #598)
+
+On the owner's Mac the main thread went 391 s with 208 ms of CPU, logged as
+"displays awake", under a load of about 36 that Pacer did not cause
+(Spotlight's `mds_stores` and another session's jobs). The first reading was
+that he had been looking at a frozen dashboard. He had not.
+
+**What Pacer's logs said.** About four days held 40 hangs of 10 s or more (19
+"displays awake", 21 asleep), every one with the verdict `starved`. In every
+one the main thread had 6.7% of a core or less, in 30 of them under 1%, so
+none was Pacer's own work. In 32 the stack taken 2 s in was inside Pacer's own
+code (SwiftUI, AttributeGraph, Charts, CoreText, SQLite): ready to run and not
+given a core. Two were at a load under one per core, where nothing has to
+queue. Eight were in a kernel wait (the run loop's own wait twice, Core Data's
+coordinator queue twice, a defaults lock, a disk read, a GPU submit, an XPC
+send), none of them at low load.
+
+**What the system log said.** `runningboardd` logs each change of a process's
+App Nap state, and the window server tells it when an app's windows are all
+covered. For the 391 s hang (times UTC):
+
+| When | What |
+| --- | --- |
+| 17:19:37.5 | The screen saver starts and the screen locks. |
+| 17:19:38.5 | The window server marks every app with a window on screen occluded, Pacer among them. |
+| 17:20:28.954 | `Set AppNap state: enabled:Y active:Y socket:Y disk:Y priority:Y cpu:Y timer:Tier5` for Pacer. |
+| 17:20:49 | The 391 s hang begins. Pacer logs nothing but hang lines until 17:29:48: no scan, no poll, no widget reload, no API request. |
+
+The same morning's cluster (46.9 s, 230.7 s, 128 s, 29 s) sits inside another
+nap: screen saver at 16:33:50, napped at 16:34:28.832, un-napped at
+16:46:12.950 as the screen was unlocked, and the last stall ended at
+16:46:12.959. All 19 "awake" hangs were after a lock or a screen saver start
+and before the unlock (2026-12-04 22:49:23, 2026-12-05 12:35:13 and 14:27:24,
+2026-12-08 16:33:50 and 17:19:37), with the displays still lit because the
+display-sleep timer had not run out, and each of those five times the log
+shows Pacer napped within a minute. **Not one of the 40 happened while
+anyone could see Pacer.**
+
+**The mechanism,** as the system log shows it. While an app has a visible
+window AppKit holds an assertion that keeps it out of the nap's CPU and
+priority limits (`PreventSuppressedCPU`, `PreventLowPriorirtyCPU`), in front
+or not. Some 40 to 60 s after its last window is covered (36 to 58 s in the
+five cases read) it drops them, and the process is napped: every thread clamped to priority 4, the background band (read with
+`ps -M` and `proc_pidinfo` from apps napped at the time; 46 for an app on
+screen but not in front, 47 for the front one). At 4 it runs behind every
+default (31) and utility (20) thread on the Mac, which on a loaded machine is
+almost never. That is Apple's documented design: the energy guide counts an
+app hidden when "the screen saver is on (thereby occluding all apps'
+windows)", and lists "priority reduction" first among App Nap's measures.
+
+**No fix for the dashboard.** The first one proposed, a user-initiated
+activity held while the dashboard is visible and not covered or the menu is
+open, would not have changed any of the 40: AppKit already keeps a visible
+Pacer out of the nap, and all 40 came with nothing visible. Sampled every 5 s
+for over half an hour with its window on screen, not in front, at loads of 30
+to 70, Pacer stayed un-napped at priority 46.
+
+**A fix for the data path.** What the nap costs is the data, not the
+dashboard. While the screen is locked and the Mac is loaded, agents are
+working unattended and asking Pacer whether they may go on, and Pacer had
+stopped: no scan and no poll for the 9 minutes above, and the API snapshot
+those agents read took 565,916 ms to build across them. Four days of logs
+hold 323 snapshot builds of 10 s or more and 51 of a minute or more (193 s at
+2026-12-05 06:27Z, displays asleep). So the data path now holds an activity
+while it works, and only then (`DataPathActivity`).
+
+- **What holds it.** A scan cycle (`ScanCoordinator.runScanCycle`); the
+  poller's work between two waits, and each poll and its write
+  (`OAuthPoller.workUntilNothingIsDue`, `pollLane`); a local API request
+  until its route has answered, and a queued store read while it waits and
+  reads (`PacerHTTPServer`); an API snapshot build and its push
+  (`PacerAPISnapshotRefresher.runBuild`); a forecast refit and the export of
+  its answers into the store, which the API, the CLI and the widgets read
+  (`AppBackgroundService.recomputeEngineIfDue`). Nothing drawn: no view, no
+  card's own question of an engine, no widget reload, no menu bar. A test
+  reads the sources and fails if any other file names the holder.
+- **The option.** `.userInitiatedAllowingIdleSystemSleep`. Apple's energy
+  guide, "Prioritize Work at the App Level": a user-initiated activity
+  "prevents the system from deferring the operations or putting your app in
+  App Nap", while for `.background` work "the system efficiently puts your
+  app in App Nap". So it is the weakest documented option that lifts the nap.
+  It takes no sleep assertion: the Mac and the displays sleep as before.
+- **One activity, counted.** Nested or overlapping work is one system
+  activity, begun by the first claim and ended with the last. A claim older
+  than five minutes is dropped with a log line
+  (`[DataPath] scan still running after 300 s: no longer holding the activity
+  for it`), so work that never ends cannot keep Pacer awake; the work itself
+  goes on. The system calls are never made on the main thread.
+- **Timers that start the work are strict.** A nap also throttles timers, and
+  `dispatch/source.h` says a strict one is exempt: "the system will make a
+  best effort to strictly observe the provided 'leeway' value even if it is
+  smaller than the current lower limit", where that limit "may vary with
+  process state such as visibility of application UI". Changed
+  (`StrictTimer`): the scan's backstop (300 s) and its coalesce window after
+  a transcript changes (2 s, or 5 s with no window), both `Task.sleep`
+  before; the poller's wait between polls, `Task.sleep` before; the API
+  snapshot's 15 s tick, an ordinary dispatch timer before, and the waits
+  between builds (2 to 60 s), `asyncAfter` before. Each keeps a leeway of a
+  tenth of the wait, at most 5 s (1 s for the tick, as it had), so the
+  system can still batch the wakeup. Not changed, because they start nothing
+  on that list: the login watcher's 60 s check and its debounce, the alert
+  monitor's tick, the live meter's, and every view's.
+- **What it costs, in the log.** The hourly `[Memory]` line ends
+  ` · data path held 14 s in 212 activities (431 holds)`: seconds the
+  activity was held that hour, how many times it was begun (each one a nap
+  lifted, if Pacer was napped), and how many pieces of work claimed it. The
+  same hour goes out as a band, `energy.data_path_held.<lt10s|10_60s|1_5m|
+  5_15m|gt15m>`. Expected: seconds an hour on a quiet Mac, a few minutes
+  when agents are busy (a refit alone is about 5 s of work every 5 minutes).
+- **Off:** `defaults write com.ericandrechek.pacer dataPathActivity.disabled
+  -bool YES`, from the next launch. The line then ends
+  ` · data path activity off`.
+
+**Not yet seen working.** Nothing here was run on a napped Pacer: that takes
+a locked screen and a loaded Mac. Three things to look for after an install,
+all in Pacer's own log:
+
+1. `[Hang]` lines of 10 s or more behind a lock should stop, or shrink to
+   seconds. Each still has the readings below.
+2. `[DataPath] held N s and still napped: the activity did not lift App Nap`
+   must not appear. It is written when a hold of 2 s or more ends with the
+   process still flagged napped, which would mean the option does not do
+   what the guide says (counter `data_path.held_but_napped`).
+3. `[HTTPServer] snapshot build took …` of a minute or more should stop.
+
+What it cannot fix: the time between a trigger and the work claiming the
+activity is still spent at priority 4 (a timer fires, a task resumes, the
+cycle starts: a handful of hops, each waiting its turn). On 2026-12-08 a
+napped thread got about 5 ms every 2 s, so that should be seconds, where the
+work itself used to take minutes. And if macOS re-naps the moment each
+activity ends, every cycle pays it again; whether it does (the first nap
+came 36 to 58 s after the lock) is the other thing the system log will show.
+
+**What 0.9.17 adds: the lines say it themselves.** Both `[Hang]` lines carry
+a tally of readings taken at 2 s and then every 5 s, all of them while the
+thread is stuck:
+
+` · nap 12/12 · main runnable 12/12 pri 4 max 4 qos user-interactive role background · visible none 12/12 · screen locked 12/12 · data path held 0/12 · app regular inactive · dashboard occluded · menu closed · thermal nominal`
+
+and a `[MainThread] stalled` of 2 s or more carries one reading, taken on the
+main thread as the stall ends:
+
+` · nap no · main pri 46 max 63 qos user-interactive role background · visible dashboard · screen unlocked · data path idle · app regular inactive · dashboard visible · menu closed · thermal nominal`
+
+- `nap`: the process's suppressed flag (`PROC_FLAG_SUPPRESSED`), in how many
+  of the readings.
+- `main … pri`/`max`: the main thread's base priority and its ceiling (4 and
+  4 when napped; a range like `4–46` if it moved). `runnable` against
+  `waiting` separates starved from blocked. `qos` is what the thread asked
+  for, which a clamp does not change.
+- `visible`: what of Pacer was on screen: `dashboard`, `menubar` (only the
+  status item) or `none`. From Pacer's own windows' occlusion as the main
+  thread last heard it (`AppPresence`), and `none` whenever the screen is
+  locked. `?` before the app has reported anything: a hang at launch.
+- `screen locked`: asked of the window server at each reading
+  (`ScreenLock`), because the main thread, being the one that is stuck, may
+  never have heard that its windows were covered.
+- `data path held`: in how many of the readings some data work held the
+  activity (`idle` or `held` on a stall line; `off` when the switch is set).
+- `app … · dashboard … · menu …`: activation policy, active or not, the
+  dashboard window (`visible`, `occluded`, `closed`) and the status menu, as
+  the main thread left them before it stuck.
+
+`displays awake`, earlier on the same line, no longer has to carry "someone
+was looking", which it never meant. The cost is a few syscalls and one
+window-server read per reading, only while a hang or a long stall is being
+reported. The readings are taken on the hang watcher's queue, which a nap
+starves as well, so a napped hang has fewer than one per 5 s. The stall
+line's single reading comes after the stall: when an unlock ended it, that
+reading already says `nap no` and `screen unlocked`, and the `[Hang]` lines
+are the ones to trust.
+
+**How to read the next one.**
+- `nap N/N`, `pri 4 max 4`, `visible none`, `data path held 0/N`: napped
+  behind a lock or the screen saver with no data work in hand. Nobody saw
+  it, and nothing was waiting on it: the main thread had view work it was
+  right to be slow at.
+- `nap` above 0 in readings where `data path held` is too (`nap N/N`,
+  `data path held N/N`): the activity was held and macOS napped Pacer all
+  the same. The fix is not working; `[DataPath] … still napped` will say
+  the same.
+- `nap 0/N`, `data path held N/N`, `runnable N/N`, a high load: not napped
+  and starved anyway, on a Mac that is simply full. Then the work's own
+  priority (utility, for the scan and the refit) is what is left to look at.
+- `nap 0/N`, `pri 46` or `47`, `runnable N/N`, `visible dashboard`,
+  `screen locked 0/N`: starved in front of someone without a nap. That has
+  not been seen yet, and it would be a different bug (the load itself, or a
+  priority inversion).
+- `waiting` in most readings: blocked, not starved; the stack on the "and
+  counting" line says on what.
+- `nap` above 0 with `visible dashboard N/N` and `screen locked 0/N`: macOS
+  napped a Pacer someone could see. Then an activity held while the dashboard
+  is visible is worth building as well.
+
+To check a hang by hand: `log show --start … --end … --predicate 'process ==
+"runningboardd" AND eventMessage CONTAINS "com.ericandrechek.pacer" AND
+(eventMessage CONTAINS "AppNap" OR eventMessage CONTAINS "FUSB")'` (use
+`/usr/bin/log`: `log` is a zsh builtin). The `Set AppNap state` lines were
+gone four days later; the `AppNap adapter assertion` and
+`FUSBProcessWindowState` lines were still there, and a nap shows in them as
+the adapter's assertion shrinking to `Enable PreventTimerThrottleTier5`.
+
+## Scan priority on a loaded Mac (2026-12-09, #608)
+
+Every cycle used to run at `ScanCoordinator.loopPriority`, utility (#326).
+On a Mac held at a load of 40 to 500 by other jobs at default QoS, incremental
+cycles took `ms=18158`, `47780`, `85398` and `513887`, and the newest turn in
+the store was 13 minutes older than the latest usage reading. The live meter
+adds the spend of turns stamped after a reading, and only turns already in
+the store, so it counted nothing and sat under every new reading. Pacer's
+worker threads were at priority 20, everyone else's at 31.
+
+Now each cycle gets the priority its kind needs (`ScanCyclePriority.swift`):
+
+| Kind | What it does | Priority |
+| --- | --- | --- |
+| `incremental` | the lines appended since the last cycle | default (`.medium`) |
+| `coldStart` | the launch's first cycle (or the next, if it failed) | utility |
+| `fullRescan` | `currentScanVersion` bump: every transcript from byte zero | utility |
+| `versionBump` | cost or path version bump, or a cost-mode change | utility |
+| `backfill` | dedup map load or rebuild, integrity rebuilds, the duplicate repair | utility |
+
+Default, not user-initiated: a cycle needs a fair share beside the jobs
+loading the Mac, not precedence over them. The integrity read, the history
+prune and the archive sync were already detached at utility and stay there.
+
+**How the loop does it.** The loop task stays at utility and runs the launch's
+cycle itself. A second task at default reads the watcher's triggers and runs
+incremental cycles; a trigger for any other kind ends it, the loop runs that
+cycle at utility, then starts another reader. Two things ruled out the obvious
+shapes, both measured on Swift 6.4:
+
+- A task-group child given a higher priority than its parent runs at the
+  parent's. "Each cycle as a child task" leaves every cycle at utility.
+- Awaiting a task raises it to the waiter's priority. A default-priority loop
+  awaiting a utility task for a rebuild would run the rebuild at default.
+
+The quit raises the loop to wait for the pass in flight; that reaches the
+reader through the loop's await, and the cycle inside it.
+
+**The path to the reader runs at default too.** A turn reaches a cycle through
+the FSEvents callback queue, a task that records the paths on the watcher, the
+coalesce timer and (when FSEvents is quiet) the backstop. All four were
+utility, so on a loaded Mac each turn waited for a utility thread three times
+before the reader heard a trigger. They are default now
+(`JSONLWatcher.fsEventsQoS`, `triggerPriority`); the coalesce and backstop
+waits go through `StrictTimer`, whose timer queue takes the sleeping task's
+priority (`StrictTimer.queueQoS`), so a default task is resumed from a default
+thread. So are login passes, which a
+cycle waits for on a continuation that raises nothing. cswap's cache goes
+straight to the poller without a hop onto the scan actor, where a default job
+would raise a utility rebuild in progress.
+
+**What still runs at default inside an incremental cycle.** The kind is decided
+before the cycle starts, from memory. Work a cycle only finds once it is under
+way runs at its priority, because a running task cannot be lowered and a
+utility task it awaited would be raised to it:
+
+- 64 or more sessions written at once take a rollup's bulk path;
+- new prices re-price the buckets they touch;
+- the daily recount of per-account totals reads the `accountId` index;
+- an integrity read that lands, or a duplicate repair asked for, after the
+  kind was decided and before the cycle reaches its check (the cycle suspends
+  in between) is compared, or run, in that cycle.
+
+Each is rare, and the first three are seconds at most. More of the
+classification could move earlier, at the cost of more state to keep in step
+with the cycle; not done yet.
+
+**Measuring it.**
+
+- The scan line carries ` lag=N` after `ms=`: whole seconds from the newest
+  turn the cycle inserted to its commit. Absent on a cycle that inserted
+  nothing.
+- A hand-off logs `cycle: <kind> - at utility` once per run of one kind.
+- The local API exports `pacer_ingest_lag_seconds` on `/metrics` and
+  `dataSource.ingestLagSeconds` on `/v1/snapshot`: how long the oldest
+  transcript change FSEvents reported has waited for the cycle that reads it
+  to commit. 0 when nothing is waiting, so an idle account reads as caught up.
+  One value for every account. Absent where no watcher runs (the `pacer`
+  command line's own reads). Read when the answer is served, never from the
+  background build. `IngestBacklog` holds it. At launch the transcripts
+  written while Pacer was down count as waiting from launch until the cold
+  start commits, so the catch-up does not read as 0. A cycle that fails after
+  taking its hints leaves them waiting, and the next cycle walks every file
+  (it used to read only what was heard after, and lose those hints until the
+  file's next write or the backstop).
 
 ## Open work (deferred from the autonomous loop)
 

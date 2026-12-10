@@ -44,6 +44,10 @@ public struct PacerAPISnapshot: Sendable {
     /// `pacer` asks this before every gate. Answered from the store, a stall
     /// cost each gate its 5 s timeout and then paced it on the wrong account.
     public let sessions: [String: PacerSessionLookup]
+    /// Where `dataSource.ingestLagSeconds` is read when an answer is served
+    /// (#608): the scan's live state, which a build minutes old would
+    /// misstate. `IngestBacklog.shared` unless a test passes its own.
+    public let ingestBacklog: IngestBacklog
 
     public init(builtAt: Date, unscoped: PacerSnapshotPayload,
                 byAccount: [String: PacerSnapshotPayload],
@@ -52,7 +56,9 @@ public struct PacerAPISnapshot: Sendable {
                 todayModelsByAccount: [String: [PacerDailyUsage.Row]],
                 limits: [String: PacerSnapshotPayload.Limits],
                 configRoots: [String: String],
-                sessions: [String: PacerSessionLookup] = [:]) {
+                sessions: [String: PacerSessionLookup] = [:],
+                ingestBacklog: IngestBacklog = .shared) {
+        self.ingestBacklog = ingestBacklog
         self.builtAt = builtAt
         self.unscoped = unscoped
         self.byAccount = byAccount
@@ -160,8 +166,9 @@ public struct PacerAPISnapshot: Sendable {
     /// `/v1/snapshot`'s answer at `now`. `account` is a resolved rollup key,
     /// nil for the unscoped payload; nil back means no payload for that key.
     public func payload(account: String?, at now: Date) -> PacerSnapshotPayload? {
-        guard let account else { return unscoped.rebased(to: now) }
-        return byAccount[account]?.rebased(to: now)
+        let lag = ingestBacklog.lagSeconds(at: now)
+        guard let account else { return unscoped.rebased(to: now).withIngestLag(lag) }
+        return byAccount[account]?.rebased(to: now).withIngestLag(lag)
     }
 
     /// `/v1/session?id=`'s answer at `now`, or nil for a session the snapshot
@@ -196,7 +203,8 @@ public struct PacerAPISnapshot: Sendable {
                   let windows = limits[row.id] else { return nil }
             return PacerMetrics.AccountLimits(accountId: row.id, limits: windows.rebased(to: now))
         }
-        return PacerMetrics(snapshot: unscoped.rebased(to: now), limits: accountLimits,
+        return PacerMetrics(snapshot: unscoped.rebased(to: now).withIngestLag(ingestBacklog.lagSeconds(at: now)),
+                            limits: accountLimits,
                             todayModels: todayModels, todayAccounts: todayAccounts,
                             version: version, build: build,
                             apiDataAgeSeconds: ageSeconds(at: now))

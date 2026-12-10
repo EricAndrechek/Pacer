@@ -143,7 +143,9 @@ jobs:
           CERT_PATH="${RUNNER_TEMP}/cert.p12"
           KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
 
-          echo "${MACOS_CERTIFICATE}" | base64 --decode > "${CERT_PATH}"
+          # The .p12 exists only for the import below, 0600, and goes on exit.
+          trap 'rm -f "${CERT_PATH}"' EXIT
+          ( umask 077; printf '%s' "${MACOS_CERTIFICATE}" | base64 --decode > "${CERT_PATH}" )
 
           security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
           security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
@@ -414,8 +416,11 @@ jobs:
           IDENTITY="Developer ID Application: Eric Andrechek (${APPLE_TEAM_ID})"
           codesign --force --sign "${IDENTITY}" --timestamp "${DMG_PATH}"
 
+          # notarytool takes only a file for its key: write it 0600 and
+          # remove it when this step ends, however it ends.
           export NOTARY_KEY_PATH="${RUNNER_TEMP}/notary-key.p8"
-          echo "${NOTARY_KEY_P8}" > "${NOTARY_KEY_PATH}"
+          trap 'rm -f "${NOTARY_KEY_PATH}"' EXIT
+          ( umask 077; printf '%s\n' "${NOTARY_KEY_P8}" > "${NOTARY_KEY_PATH}" )
           bin/ci-notarize.sh "${DMG_PATH}" dmg
 
           xcrun stapler staple "${DMG_PATH}"
@@ -458,16 +463,15 @@ jobs:
           fi
           echo "Using ${SIGN_UPDATE}"
 
-          KEY_FILE="${RUNNER_TEMP}/sparkle.key"
-          echo "${SPARKLE_ED_PRIVATE_KEY}" > "${KEY_FILE}"
-
-          # `sign_update -f <keyfile> <dmg>` emits both an
+          # The key goes to sign_update on stdin (`-f -`): no file, and it is
+          # not in the process arguments either.
+          # `sign_update -f - <dmg>` emits both an
           # `sparkle:edSignature="..."` AND a `length="..."` attribute. The
           # appcast <enclosure> template already sets length="${size}" from
           # stat, so keep only the edSignature here — otherwise the rendered
           # enclosure has `length` twice, which is malformed XML ("Attribute
           # length redefined") and Sparkle rejects the whole feed.
-          SIGNATURE="$("${SIGN_UPDATE}" -f "${KEY_FILE}" "${DMG_PATH}" | sed -E 's/[[:space:]]*length="[0-9]+"//')"
+          SIGNATURE="$(printf '%s' "${SPARKLE_ED_PRIVATE_KEY}" | "${SIGN_UPDATE}" -f - "${DMG_PATH}" | sed -E 's/[[:space:]]*length="[0-9]+"//')"
           echo "signature=${SIGNATURE}" >> "${GITHUB_OUTPUT}"
 
           SIZE="$(stat -f%z "${DMG_PATH}")"
@@ -510,11 +514,9 @@ jobs:
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
           SIGN_UPDATE="$(find build/SourcePackages -path '*/Sparkle/bin/sign_update' -not -path '*old_dsa_scripts*' | head -1)"
-          KEY_FILE="${RUNNER_TEMP}/sparkle.key"
-          echo "${SPARKLE_ED_PRIVATE_KEY}" > "${KEY_FILE}"
           DELTAS_DIR="${RUNNER_TEMP}/deltas"
 
-          args=(--new "${DMG_PATH}" --out "${DELTAS_DIR}" --version "${version}" --key-file "${KEY_FILE}")
+          args=(--new "${DMG_PATH}" --out "${DELTAS_DIR}" --version "${version}" --key-env)
           if [ -n "${SIGN_UPDATE}" ]; then args+=(--sparkle-bin "$(dirname "${SIGN_UPDATE}")"); fi
           strict=no
           if [ "${GITHUB_EVENT_NAME}" != push ]; then args+=(--strict); strict=yes; fi
@@ -804,8 +806,9 @@ jobs:
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Clean up ephemeral keychain
+      - name: Clean up keys and ephemeral keychain
         if: always()
         run: |
+          # Belt and braces: each step removes its own key file on exit.
           security delete-keychain "${RUNNER_TEMP}/build.keychain-db" 2>/dev/null || true
           rm -f "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}/notary-key.p8" "${RUNNER_TEMP}/sparkle.key"

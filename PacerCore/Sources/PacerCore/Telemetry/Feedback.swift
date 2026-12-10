@@ -60,6 +60,9 @@ public enum FeedbackCopy {
     }
     public static let sentTitle = "Thank you"
     public static let sentDetail = "Sent to the developer."
+    /// The sent screen's buttons (`FeedbackSentChoice`).
+    public static let sendAnother = "Send Another"
+    public static let done = "Done"
 
     public static let tooLarge = "Over 8 MB in all. Remove a file, or open a GitHub issue."
     public static let badEmail = "That email doesn't look right."
@@ -83,6 +86,42 @@ public enum FeedbackCopy {
         case ...0: return nil
         case 1: return "1 token removed"
         default: return "\(count) tokens removed"
+        }
+    }
+}
+
+/// The sent screen's buttons, in the order they are drawn (#596).
+public enum FeedbackSentChoice: Sendable, CaseIterable, Identifiable {
+    /// Back to the form in the same window, for someone sending several.
+    case sendAnother
+    /// Closes the window. Trailing and the default, as it was when it was the
+    /// only button: Return still closes.
+    case done
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .sendAnother: return FeedbackCopy.sendAnother
+        case .done: return FeedbackCopy.done
+        }
+    }
+
+    /// The one Return presses.
+    public var isDefault: Bool { self == .done }
+
+    /// What the window does next.
+    public enum Outcome: Sendable, Equatable {
+        case close
+        /// The form again, holding this.
+        case form(FeedbackDraftStore.Snapshot)
+    }
+
+    /// `sent` is the form as it stood when its report went.
+    public func outcome(after sent: FeedbackDraftStore.Snapshot) -> Outcome {
+        switch self {
+        case .sendAnother: return .form(sent.forAnother)
+        case .done: return .close
         }
     }
 }
@@ -310,6 +349,30 @@ public struct FeedbackSubmission: Sendable, Equatable {
     public static func isEmail(_ text: String) -> Bool {
         let shape = #"^[^\s@<>()\[\]\\,;:"]{1,64}@[^\s@<>()\[\]\\,;:"]+\.[^\s@<>()\[\]\\,;:"]{2,63}$"#
         return text.count <= 254 && text.range(of: shape, options: .regularExpression) != nil
+    }
+
+    /// Over the endpoint's limit, counted as it counts: the Unicode scalars of
+    /// the message as it would go, credentials already out.
+    public static func isTooLong(_ redactedMessage: String) -> Bool {
+        redactedMessage.unicodeScalars.count > maxMessageCharacters
+    }
+
+    /// No address, or one in the endpoint's shape: a reply is optional.
+    public static func emailIsBlankOrValid(_ text: String) -> Bool {
+        let address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return address.isEmpty || isEmail(address)
+    }
+
+    /// Whether the window's form, as it stands, can be sent. The one condition
+    /// behind the Send button, ⌘Return (#597) and the send's own guard, so a
+    /// shortcut cannot send what the button would not.
+    public static func canSend(message: String, redactedMessage: String, email: String,
+                               attachmentSizes: [Int], isSending: Bool) -> Bool {
+        !isSending
+            && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isTooLong(redactedMessage)
+            && attachmentsFit(sizes: attachmentSizes)
+            && emailIsBlankOrValid(email)
     }
 
     /// A file name the endpoint takes (`FILENAME`): no separators, controls

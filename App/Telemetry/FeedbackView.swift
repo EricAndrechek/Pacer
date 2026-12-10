@@ -67,7 +67,9 @@ final class FeedbackWindow {
 /// Laid out as a composer, not a form. A heading that says who reads it, the
 /// kind, then one box: the words, with what is attached and the two ways to
 /// attach in its foot, so the extras are in reach and out of the way. Under
-/// it the email and Send on one line. A one-line idea is: type, Send.
+/// it the email and Send on one line. A one-line idea is: type, Send. Once
+/// sent, Done closes the window and Send Another brings the form back in it
+/// (`FeedbackSentChoice`, #596).
 ///
 /// Sent to the site's feedback endpoint (`FeedbackSubmission`), which forwards
 /// it to Sentry user feedback: the same path whatever the crash-reports toggle
@@ -130,14 +132,15 @@ struct FeedbackView: View {
     @State private var restoredFilesLoaded = false
     @FocusState private var editorFocused: Bool
 
-    /// `phase` other than `.editing` and `sample` are for a diagnostic render,
-    /// which draws the failure, sent and filled-in states without a send.
+    /// `phase` other than `.editing` and the samples are for a diagnostic
+    /// render, which draws the failure, sent, filled-in and sent-another
+    /// states without a send.
     init(kind: FeedbackKind = .idea, phase: Phase = .editing, sample: Bool = false,
-         draft: FeedbackDraftStore? = nil, restoredSample: Bool = false,
+         draft: FeedbackDraftStore? = nil, restoredSample: Bool = false, anotherSample: Bool = false,
          onClose: @escaping () -> Void) {
         self.onClose = onClose
         self.draft = draft
-        isSample = sample || restoredSample
+        isSample = sample || restoredSample || anotherSample
         if restoredSample {
             // A diagnostic render of the note: a message that came back.
             let text = "The weekly chart goes back to Monday when I switch accounts."
@@ -166,18 +169,28 @@ struct FeedbackView: View {
             _files = State(initialValue: [PickedFile(filename: "Pacer.err.log", contentType: "text/plain",
                                                      data: Data("log".utf8), removed: 0)])
         }
+        if anotherSample {
+            // A diagnostic render of the form Send Another leaves: a report
+            // that had everything, as `forAnother` hands it on.
+            let next = FeedbackDraftStore.Snapshot(message: "The weekly chart goes back to Monday.",
+                                                   email: "sam@example.com", kind: kind,
+                                                   includeWindow: true).forAnother
+            _message = State(initialValue: next.message)
+            _redaction = State(initialValue: FeedbackRedactor.redact(next.message))
+            _email = State(initialValue: next.email)
+            _includeWindow = State(initialValue: next.includeWindow)
+        }
     }
 
     private var attachmentCount: Int { files.count + (includeWindow ? 1 : 0) }
-    private var isEmpty: Bool { message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// The picked files alone; the window picture is measured at the send.
     private var filesFit: Bool { FeedbackSubmission.attachmentsFit(sizes: files.map(\.data.count)) }
-    private var emailIsValid: Bool {
-        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        return address.isEmpty || FeedbackSubmission.isEmail(address)
-    }
-    private var tooLong: Bool {
-        redaction.text.unicodeScalars.count > FeedbackSubmission.maxMessageCharacters
+    private var emailIsValid: Bool { FeedbackSubmission.emailIsBlankOrValid(email) }
+    private var tooLong: Bool { FeedbackSubmission.isTooLong(redaction.text) }
+    /// Send, ⌘Return and `send()` itself all ask this.
+    private var canSend: Bool {
+        FeedbackSubmission.canSend(message: message, redactedMessage: redaction.text, email: email,
+                                   attachmentSizes: files.map(\.data.count), isSending: phase == .sending)
     }
     private var isFailed: Bool {
         if case .failed = phase { return true }
@@ -236,9 +249,15 @@ struct FeedbackView: View {
             Text(FeedbackCopy.sentDetail)
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Button("Done", action: onClose)
-                .keyboardShortcut(.defaultAction)
-                .padding(.top, 8)
+            // Two bordered buttons of the one size; which is the default and
+            // which comes last is `FeedbackSentChoice`'s to say.
+            HStack(spacing: 8) {
+                ForEach(FeedbackSentChoice.allCases) { choice in
+                    Button(choice.title) { choose(choice) }
+                        .keyboardShortcut(choice.isDefault ? KeyboardShortcut.defaultAction : nil)
+                }
+            }
+            .padding(.top, 8)
         }
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -437,7 +456,20 @@ struct FeedbackView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(isEmpty || tooLong || !filesFit || !emailIsValid || phase == .sending)
+                // ⌘Return sends too, as in Mail and Messages (#597). Return
+                // alone is a new line while the cursor is in the box, so the
+                // default action only answers from the email field. A view
+                // takes one `.keyboardShortcut`, so the second is a button of
+                // no size behind this one, inside the same `.disabled`: it is
+                // off exactly when Send is, and gone with it when capped.
+                .background {
+                    Button("Send") { send() }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+                .disabled(!canSend)
             }
         }
     }
@@ -469,18 +501,46 @@ struct FeedbackView: View {
         saveDraft()
     }
 
-    private func discardDraft() {
+    /// The kind stays where the person put it.
+    private func discardDraft() { reset(to: .init(kind: kind)) }
+
+    /// Puts `form` in the window and leaves no draft behind: for Discard, and
+    /// for Send Another. Neither keeps a file.
+    private func reset(to form: FeedbackDraftStore.Snapshot) {
         draft?.clear()
-        message = ""
-        email = ""
+        message = form.message
+        email = form.email
+        kind = form.kind
+        includeWindow = form.includeWindow
         files = []
         filesNote = nil
-        includeWindow = false
         restoredFilesLoaded = true
         restored = false
         // The edits above reach the store through `.onChange`; clear again
-        // after they have, so the discard is what is left.
+        // after they have, so the reset is what is left.
         DispatchQueue.main.async { draft?.clear() }
+    }
+
+    /// One of the sent screen's buttons.
+    private func choose(_ choice: FeedbackSentChoice) {
+        let sent = FeedbackDraftStore.Snapshot(message: message, email: email, kind: kind,
+                                               files: files.compactMap(\.url), includeWindow: includeWindow)
+        switch choice.outcome(after: sent) {
+        case .close: onClose()
+        case .form(let next): startAnother(next)
+        }
+    }
+
+    /// The form again, in the same window, for the next report (#596). The
+    /// store is told first: `next` carries the email over, and on its own
+    /// that must not come back as a draft (`FeedbackDraftStore.startAnother`).
+    private func startAnother(_ next: FeedbackDraftStore.Snapshot) {
+        draft?.startAnother(next)
+        reset(to: next)
+        phase = .editing
+        // Once the form is back in the window: until then there is no box
+        // to put the cursor in.
+        DispatchQueue.main.async { editorFocused = true }
     }
 
     private func refreshDashboardOpen() {
@@ -529,7 +589,7 @@ struct FeedbackView: View {
     }
 
     private func send() {
-        guard !isEmpty, !tooLong, filesFit, emailIsValid, phase != .sending else { return }
+        guard canSend else { return }
         // Only the person's own app sends: never a render, a probe or a test.
         guard LaunchMode.isNormalLaunch else { phase = .failed(FeedbackCopy.failure(.failed(status: nil)) ?? ""); return }
         // On the main thread: it draws a window. Everything else goes off it.

@@ -21,21 +21,23 @@ public protocol PollerClock: Sendable {
     func sleep(seconds: TimeInterval) async throws
 }
 
-/// Production clock — `Date()` and cooperative `Task.sleep`. Marked
-/// `@unchecked Sendable` because it has no mutable state; the
-/// `Task.sleep` call participates correctly in cooperative cancellation.
+/// Production clock — `Date()` and a cancellable sleep on a strict timer.
+///
+/// Strict because the wait between polls has to end on time while macOS has
+/// App-Napped Pacer behind a locked screen (#598): a nap throttles ordinary
+/// timers, `Task.sleep` among them, and this was one (`StrictTimer`). The
+/// leeway is a tenth of the wait, at most 5 s, so the system can still batch
+/// the wakeup with others.
 public struct SystemPollerClock: PollerClock {
     public init() {}
     public func now() -> Date { Date() }
     public func sleep(seconds: TimeInterval) async throws {
-        // Negative or zero — return immediately. Task.sleep would
-        // accept zero but on some platforms negative is undefined.
+        // Negative or zero — return immediately.
         if seconds <= 0 {
             try Task.checkCancellation()
             return
         }
-        let nanos = UInt64((seconds * 1_000_000_000).rounded())
-        try await Task.sleep(nanoseconds: nanos)
+        try await StrictTimer.sleep(seconds: seconds)
     }
 }
 
@@ -423,6 +425,9 @@ public actor OAuthPoller: TokenPoolTesting {
     /// `UsageScope` / `reconcileScopeMirror` directly.
     private var publishesScope = !PacerPreferences.isTestProcess
 
+    /// See the `dataPathActivity` init argument.
+    private let dataPath: DataPathActivity
+
     func stopPublishingScopeForTesting() { publishesScope = false }
 
     public init(
@@ -447,8 +452,12 @@ public actor OAuthPoller: TokenPoolTesting {
         /// What the parked read made of the switcher's saved logins. In a test
         /// process nothing reads them (`OAuthClient.defaultParkedCredentials`).
         switcherLoginsRead: @escaping @Sendable () -> Bool
-            = { PacerPreferences.isTestProcess ? false : ParkedCredentialStore.shared.switcherLoginsRead }
+            = { PacerPreferences.isTestProcess ? false : ParkedCredentialStore.shared.switcherLoginsRead },
+        /// Held while the loop works and for each poll, never while it waits
+        /// (#598). The process's own does nothing until the app turns it on.
+        dataPathActivity: DataPathActivity = .shared
     ) {
+        self.dataPath = dataPathActivity
         self.signedInCredential = signedInCredential
         self.client = client
         self.container = container
@@ -1012,6 +1021,25 @@ public actor OAuthPoller: TokenPoolTesting {
         }
 
         while !stopping && !Task.isCancelled {
+            let wait = await workUntilNothingIsDue()
+            await nap(wait)
+        }
+    }
+
+    /// The loop's passes, one after another, until one finds nothing due;
+    /// returns how long until something is.
+    ///
+    /// Under one hold of the data-path activity, so a Pacer macOS has napped
+    /// behind a locked screen still polls and records at speed (#598), and
+    /// let go before the wait: the nap between polls holds nothing. Publishing
+    /// the status is inside it because the loop waits for that hop to the
+    /// main actor before it can go on; it draws nothing.
+    ///
+    /// Not private only so a test can run one stretch without the loop.
+    func workUntilNothingIsDue() async -> TimeInterval {
+        let hold = dataPath.begin(.poll)
+        defer { dataPath.end(hold) }
+        while !stopping && !Task.isCancelled {
             ensureLanes()
             _ = ingestSwitcherCache()
             let activity = await currentActivity()
@@ -1022,8 +1050,7 @@ public actor OAuthPoller: TokenPoolTesting {
                 lastOutcome = .credentialsNotFound
                 await publishStatus()
                 nextPollAt = clock.now().addingTimeInterval(configuration.scheduler.idleInterval)
-                await nap(configuration.scheduler.idleInterval)
-                continue
+                return configuration.scheduler.idleInterval
             }
 
             let now = clock.now()
@@ -1033,9 +1060,10 @@ public actor OAuthPoller: TokenPoolTesting {
             case .wait(let wait):
                 nextPollAt = now.addingTimeInterval(wait)
                 await publishStatus()
-                await nap(wait)
+                return wait
             }
         }
+        return 0
     }
 
     /// What one pass of the loop did: polled a lane, or found none due yet.
@@ -1880,6 +1908,11 @@ public actor OAuthPoller: TokenPoolTesting {
     @discardableResult
     private func pollLane(_ idx: Int, manual: Bool = false) async -> PollOutcome {
         guard idx < lanes.count else { return .credentialsNotFound }
+        // The request and the write of what it returns. Inside the loop's own
+        // hold this is the same activity; a poll asked for by hand, or by a
+        // login change, has only this one (#598).
+        let hold = dataPath.begin(.poll)
+        defer { dataPath.end(hold) }
         let credential = lanes[idx].credential
         let source = lanes[idx].source
         let polledAt = Date()

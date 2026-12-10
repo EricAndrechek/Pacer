@@ -144,3 +144,24 @@ the token whatever its lane's label (#494). Desktop tokens for the same account
 are separate credentials with separate budgets and are left alone
 (`sharesBudgetWithSwitcher`); an early version marked every lane of the account
 and collapsed the multi-token stagger that makes the fast cadence possible.
+
+## Limit resets (#594)
+
+A limit reset an account's owner spends is detected from the readings, never
+asked for (`LimitResetUse`): the meter falls from at least 10% to at most 1%
+from one reading to the next, mid-cycle, with the window's reset time unchanged
+(the same cycle by `RateLimitCycle.contains`, never `==`) and the next reading
+still down. The pace chart rings the top of the fall and that window says
+"reset early Tue 11 AM". The chip does not say whose reset it was: Pacer can't
+tell one the owner used from one Anthropic made, so a fall another account
+shared gets the same ring and chip. The early-reset alert does use that: when
+another account fell within the hour it was Anthropic resetting everyone, and
+the alert says Anthropic reset limits. When another account was read
+across the fall and did not move, the owner used a reset and no banner is
+posted; when no account can tell (a single-account Mac), a plain "limit reset"
+banner states the fall and names no cause. How many resets an account holds is not
+readable. Claude Code reads that from this endpoint
+(`?cedar_ember=1&skip_spend=1`), and to a client that is not one of
+Anthropic's own the server answers `eligible=false reason=surface` (checked
+2026-12-08); Pacer does not pose as one. The probe that established this is
+parked on the branch `research/limit-resets-count`.

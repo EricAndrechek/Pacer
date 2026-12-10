@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import PacerCore
 import Sparkle
 
@@ -18,6 +19,9 @@ import Sparkle
 // - `install-now`: while it exists, the Mac reads as idle for a day and Pacer
 //   unused as long, so `UpdateInstallPolicy` itself says install (no window
 //   open: `noWindow`). Pacer's decision code is unchanged; only its inputs are.
+// - `mirror-sparkle-log`: if it exists at launch, Sparkle's own log lines from
+//   this process are copied into `app.log` as "[Sparkle] …"
+//   (`SparkleLogMirror`). Only bin/update-e2e-rotation.sh asks for it.
 //
 // Never run on a Mac someone uses: it replaces itself (docs/releasing.md).
 
@@ -41,13 +45,44 @@ Log.write("E2E", "launched build=\(info["CFBundleVersion"] as? String ?? "?") "
           + "path=\(Bundle.main.bundlePath)")
 
 
+/// Sparkle's own words, for the key-rotation rehearsal
+/// (bin/update-e2e-rotation.sh): Pacer's update code logs an error's domain
+/// and code, never its description, and the rehearsal has to show the sentence
+/// Sparkle refused an update with. Sparkle logs the whole error chain of a
+/// failed cycle in the updater's process (`SPUUpdater.m:797-800`, `SULogError`),
+/// the installer's validation error included, so this process's own log
+/// entries are enough, and reading them needs no privilege.
+@MainActor
+final class SparkleLogMirror {
+    private let store = try? OSLogStore(scope: .currentProcessIdentifier)
+    private var copied = 0
+
+    func drain() {
+        // SULog.m: os_log_create(SPARKLE_BUNDLE_IDENTIFIER, "Sparkle").
+        let sparkle = NSPredicate(format: "subsystem == %@", "org.sparkle-project.Sparkle")
+        guard let store, let entries = try? store.getEntries(matching: sparkle) else { return }
+        // From the start each time, skipping what was copied: a position by
+        // date would drop a line that shares its timestamp with the last one.
+        var index = 0
+        for case let entry as OSLogEntryLog in entries {
+            index += 1
+            guard index > copied else { continue }
+            Log.write("Sparkle", entry.composedMessage.replacingOccurrences(of: "\n", with: " "))
+        }
+        copied = max(copied, index)
+    }
+}
+
 @MainActor
 final class E2EDelegate: NSObject, NSApplicationDelegate {
     private var updater: PacerUpdater?
     private var timer: Timer?
     private var lastStatus = ""
+    private var sparkleLog: SparkleLogMirror?
+    private var ticks = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if E2E.exists("mirror-sparkle-log") { sparkleLog = SparkleLogMirror() }
         updater = PacerUpdater()
         // No store here: nothing for the policy to wait on.
         UpdateInstallScheduler.shared.noteStoreReady()
@@ -61,6 +96,10 @@ final class E2EDelegate: NSObject, NSApplicationDelegate {
 
     private func poll() {
         guard let sparkle = updater?.updater else { return }
+        // Every other second: a refused update's lines are there to copy long
+        // before the next arm.
+        ticks += 1
+        if ticks % 4 == 0 { sparkleLog?.drain() }
         if E2E.exists("check-now"), !sparkle.sessionInProgress {
             try? FileManager.default.removeItem(at: E2E.url("check-now"))
             Log.write("E2E", "check requested")
