@@ -117,6 +117,56 @@ public enum RecentBurn {
         return fromTicks(cycle)
     }
 
+    /// How far back the short-term rate reads (#614), from the newest reading.
+    public static let shortLookback: TimeInterval = 600
+
+    /// The climb over the last few readings, in points per hour (#614): first
+    /// to last across the readings in the `shortLookback` (10 minutes) up to
+    /// the newest one, inside its cycle and its continuous run. Nil when they
+    /// span under `ReadingCoverage.minRateSpan` or climbed under
+    /// `resolvingPoints`, and when the newest reading is older than
+    /// `shortLookback` or its window had closed by `now`.
+    ///
+    /// **Why a second rate.** `percentPerHour` reads half an hour, and a
+    /// surge outruns it: on 2026-12-09 a dozen sessions on one login took its
+    /// 5-hour window 73 → 77 → 88 → 91 → 97 → 100 in 16 minutes, readings
+    /// three minutes apart. At 88% the half hour read about 76%/h while the
+    /// last seven minutes climbed at 134%/h, so `pacer gate` padded for the
+    /// slower rate, said GO at 88 and 91, and the sessions ran into the hard
+    /// limit mid-step. The gate pads by the faster of the two
+    /// (`PaceRules.burnRate`), so a surge pulls the stop point down within a
+    /// reading or two and a lull never raises it above what the half hour
+    /// allows.
+    ///
+    /// **Measured from the newest reading back, not from `now`.** The gate
+    /// pads for the reading's age separately; anchoring here on `now` would
+    /// shrink the span as the reading ages and leave no rate at all a few
+    /// minutes after it.
+    ///
+    /// **Two points at least.** A 10-minute span at whole-point resolution
+    /// reads one tick as 6–12%/h. On a weekly window, whose real burn is a
+    /// point or two an hour, that would shorten every GO near its limit for
+    /// nothing; under two points the half-hour (or tick) rate already says
+    /// all the readings can. Two points in ten minutes, 12%/h, is where a
+    /// short span starts to say something the half hour cannot.
+    public static func shortTermPercentPerHour(
+        readings: [Reading],
+        now: Date = Date(),
+        duration: TimeInterval
+    ) -> Double? {
+        let sorted = ascending(readings)
+        guard let newest = sorted.last, newest.at >= now.addingTimeInterval(-shortLookback) else { return nil }
+        if let reset = newest.resetsAt, reset <= now { return nil }
+        let cutoff = newest.at.addingTimeInterval(-shortLookback)
+        let recent = sorted[(sorted.firstIndex { $0.at >= cutoff } ?? sorted.endIndex)...]
+        let cycle = currentCycle(Array(ReadingCoverage.continuousRun(recent, at: \.at)), duration: duration)
+        guard let first = cycle.first else { return nil }
+        let span = newest.at.timeIntervalSince(first.at)
+        let climb = newest.percent - first.percent
+        guard span >= ReadingCoverage.minRateSpan, climb >= resolvingPoints else { return nil }
+        return perHour(climb, over: span)
+    }
+
     /// How long the readings behind the newest have been continuous (#427):
     /// the span of `ReadingCoverage.continuousRun` over the readings within
     /// the same reach `percentPerHour` reads, newest minus oldest. Right after

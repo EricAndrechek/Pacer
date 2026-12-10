@@ -137,6 +137,13 @@ public struct PacerMetrics: Sendable {
                                      help: "Measured burn in percentage points of the window per hour: the last 30 minutes, or the last whole-point ticks (up to a tenth of the window back) when those 30 minutes rose under 2 points.",
                                      labels: labels))
             }
+            // #614: the half hour lags a surge, so the gate pads by the faster
+            // of this and recent_burn. Absent unless the 10 minutes resolve one.
+            if let short = w.shortBurnPercentPerHour {
+                m.append(PacerMetric("pacer_rate_limit_short_burn_percent_per_hour", short,
+                                     help: "Measured burn over the last 10 minutes of readings, in percentage points of the window per hour: first to last up to the newest reading, in one cycle. Absent when those readings span under 5 minutes or rose under 2 points. Above recent_burn while usage surges.",
+                                     labels: labels))
+            }
             if let covered = w.readingCoverageSeconds {
                 m.append(PacerMetric("pacer_rate_limit_coverage_seconds", Double(covered),
                                      help: "How long this window has been read without a gap (two polls over 30 minutes apart), back to how far the burn reads (30 minutes on a session window, 16.8 h on a weekly one). Under 5 minutes there is no measured recent_burn yet: the account has just come back.",

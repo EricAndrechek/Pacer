@@ -30,6 +30,10 @@ struct PaceRow: Equatable, Sendable {
     /// How long the window has been read without a gap, in seconds, as Pacer
     /// wrote it (#427). Nil from a Pacer that does not serve it.
     var coverage: String? = nil
+    /// The climb over the last 10 minutes of readings, in points per hour
+    /// (#614), as Pacer wrote it. Nil when they did not resolve one, and from
+    /// a Pacer that does not serve it.
+    var shortBurn: String? = nil
 
     /// The number is Pacer's estimate, not Anthropic's reading.
     var isEstimate: Bool { estimate != nil }
@@ -107,20 +111,35 @@ enum PaceRules {
     static let pollWorst = 300.0
 
     /// The climb a window is making, in points per hour: the measured
-    /// half-hour rate, else the engine's smoothed slope. Nil when Pacer
-    /// reported neither. The safe limit, a GO's expiry and a resume's headroom
-    /// all read it, so they cannot disagree about how fast a window fills.
+    /// half-hour rate, else the engine's smoothed slope, or the climb over the
+    /// last 10 minutes of readings when that is faster (#614). Nil when Pacer
+    /// reported none of them. The safe limit, a GO's expiry and a resume's
+    /// headroom all read it, so they cannot disagree about how fast a window
+    /// fills.
+    ///
+    /// The half hour lags a surge. On 2026-12-09 a dozen sessions on one
+    /// login took its 5-hour window from 73% to 100% in 16 minutes: at 88% the
+    /// half hour read about 76%/h and the last seven minutes 134%/h, so the
+    /// gate padded for the slower rate, said GO at 88 and 91, and the sessions
+    /// ran into the hard limit mid-step. The faster of the two pulls the stop
+    /// point down within a reading or two of a surge starting, and since a
+    /// lull only lowers the short rate, it never lifts the stop point above
+    /// what the half hour allows.
     static func burnRate(_ row: PaceRow) -> Double? {
-        if let recent = row.recentBurn, !recent.isEmpty { return PaceFormat.number(recent) }
-        if let burn = row.burn, !burn.isEmpty { return PaceFormat.number(burn) }
-        return nil
+        func number(_ text: String?) -> Double? {
+            guard let text, !text.isEmpty else { return nil }
+            return PaceFormat.number(text)
+        }
+        let measured = number(row.recentBurn) ?? number(row.burn)
+        guard let short = number(row.shortBurn) else { return measured }
+        return max(measured ?? short, short)
     }
 
     /// The safe limit for one window. 98 with no burn measured.
     ///
     /// On a reading: 100% minus how far usage can climb before a fresher
-    /// reading arrives — the recent burn times (the reading's age plus one
-    /// worst-case poll), at least 1 point.
+    /// reading arrives — the burn (`burnRate`, which follows a surge) times
+    /// (the reading's age plus one worst-case poll), at least 1 point.
     ///
     /// On a live value (#318): 100% minus how far the live value can sit
     /// under the real meter — its own error at this burn (`livePadding`),
