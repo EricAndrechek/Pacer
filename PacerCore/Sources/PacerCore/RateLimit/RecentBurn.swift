@@ -149,6 +149,18 @@ public enum RecentBurn {
     /// nothing; under two points the half-hour (or tick) rate already says
     /// all the readings can. Two points in ten minutes, 12%/h, is where a
     /// short span starts to say something the half hour cannot.
+    ///
+    /// Replayed on the owner's store (`GateSurgeReplayProbe`: the one login
+    /// with a 5-hour window, 28 hours of readings over 12-09 and 12-10, five
+    /// cycles that reached 100%, a gate every minute between readings): a GO
+    /// followed by 100% within 10 minutes went from 10 moments of 1,939 to 3,
+    /// and within the GO's own life from 10 to 5, at the cost of 9 more
+    /// pauses, 7 of which reached 100% within 10 minutes anyway. On the
+    /// cycle above the gate first stops at 88%, 9 minutes before the limit,
+    /// where it stopped at 97%, 3 minutes before. No GO was followed by 100%
+    /// at the very next reading under either rule: what ran into the limit
+    /// was work started on a GO that outlived it. On five accounts' weekly
+    /// windows (18,940 moments) it changed no verdict.
     public static func shortTermPercentPerHour(
         readings: [Reading],
         now: Date = Date(),
