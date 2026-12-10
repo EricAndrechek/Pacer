@@ -57,7 +57,7 @@ enum HangReporter {
             // The window server is asked on its own thread: if it is what is
             // stuck, the marker and the report must not wait for it. It is
             // collected after both, with a short wait; unknown if it is not in.
-            let lockRead = ScreenLock.PendingRead()
+            let lockRead = ScreenLock.PendingRead.start()
             writeMarker(for: hang)
             span.withLock { $0 = WorkMeter() }
             // While it is stuck: App-Napped or not, the main thread's priority
@@ -94,7 +94,7 @@ enum HangReporter {
             let reading = SchedulingSnapshot.read()
             let presence = AppPresence.current
             let held = DataPathActivity.shared.isHeld
-            let lockRead = ScreenLock.PendingRead()
+            let lockRead = ScreenLock.PendingRead.start()
             // The marker first: it is what a force-quit leaves behind, and the
             // window server is the one thing a hang may be waiting on.
             if let url = HangMarker.defaultURL(), var marker = HangMarker.read(at: url) {

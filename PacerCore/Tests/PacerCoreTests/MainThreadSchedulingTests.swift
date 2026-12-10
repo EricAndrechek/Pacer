@@ -247,6 +247,20 @@ struct AppPresenceTests {
         stuck.signal()
     }
 
+    @Test("a stuck window server costs one waiting thread, not one per heartbeat")
+    func pendingLockReadIsShared() {
+        let stuck = DispatchSemaphore(value: 0)
+        let first = ScreenLock.PendingRead.start(reader: { stuck.wait(); return true })
+        let second = ScreenLock.PendingRead.start(reader: { false })
+        #expect(first === second)
+        stuck.signal()
+        #expect(first.value(waitingUpTo: 5) == true)
+        // Once it has answered, the next heartbeat starts a fresh reading.
+        let third = ScreenLock.PendingRead.start(reader: { false })
+        #expect(third !== first)
+        #expect(third.value(waitingUpTo: 5) == false)
+    }
+
     @Test("the mirror round-trips")
     func mirror() {
         let before = AppPresence.current

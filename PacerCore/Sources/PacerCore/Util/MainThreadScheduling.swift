@@ -448,6 +448,28 @@ public enum ScreenLock {
             let reading: Bool?? = result.withLock { $0 }
             return reading.flatMap { $0 }
         }
+
+        /// The reader has answered.
+        var isDone: Bool { result.withLock { $0 != nil } }
+
+        /// At most one reading in flight. The hang reporter asks on every 5 s
+        /// heartbeat; a stuck window server is the case these readings exist
+        /// for, and a new thread per heartbeat would pile up blocked threads
+        /// for as long as it stays stuck. A heartbeat therefore takes the read
+        /// still waiting, and starts a new one only once that one has answered.
+        private static let inFlight = Mutex<PendingRead?>(nil)
+
+        /// A reading to collect later: the one still in flight, or a new one.
+        public static func start(
+            reader: @escaping @Sendable () -> Bool? = { ScreenLock.isLocked() }
+        ) -> PendingRead {
+            inFlight.withLock { current in
+                if let running = current, !running.isDone { return running }
+                let read = PendingRead(reader: reader)
+                current = read
+                return read
+            }
+        }
     }
 
     static func word(_ locked: Bool?) -> String {
