@@ -1195,6 +1195,8 @@ public final class ScanCoordinator {
     /// overtake a startup step still queued behind them.
     public func runForever() async throws {
         guard !stopRequested else { return }
+        // What changed while Pacer was not running is unread from here (#608).
+        let launchedAt = Date()
         resolvedRoots = try resolveAllRoots()
         let stream = await watcher.triggers()
         if await abandonIfStopped() { return }
@@ -1224,6 +1226,11 @@ public final class ScanCoordinator {
         walkEveryFileNextCycle = true
         watchedExtraPaths = extraWatchPaths
         await watcher.start(roots: resolvedRoots, extraPaths: watchedExtraPaths)
+        // The transcripts written while Pacer was down count as waiting from
+        // launch until the cold start below commits them (#608): no FSEvent
+        // reports them, and without this `pacer_ingest_lag_seconds` read 0
+        // through a catch-up that takes minutes on a loaded Mac.
+        watcher.noteUnreadSince(launchedAt)
         if await abandonIfStopped() { return }
         // Apply whatever visibility state we already have at startup —
         // a login-at-launch invocation has no window, so this widens
@@ -1238,7 +1245,8 @@ public final class ScanCoordinator {
         // was measured, up to the 5-minute backstop on a quiet one (#184).
         let watcher = self.watcher
         signedInCredential.setOnAccountChange {
-            Task { await watcher.requestScan() }
+            // At the incremental cycles' priority: it is their trigger (#608).
+            Task(priority: ScanCoordinator.incrementalPriority) { await watcher.requestScan() }
         }
         // And the login itself, pushed rather than found (#192). A change
         // seen during the first cycle queues behind it (`followLoginChange`).
@@ -1573,6 +1581,8 @@ public final class ScanCoordinator {
     var oauthPollerForTesting: OAuthPoller? { oauthPoller }
     /// Test seam: the watcher this coordinator owns.
     var watcherForTesting: JSONLWatcher { watcher }
+    /// Test seam: whether the next cycle walks every file.
+    var walkEveryFileNextCycleForTesting: Bool { walkEveryFileNextCycle }
 
     private func trailRecorder() -> AccountTrailRecorder {
         if let accountTrailRecorder { return accountTrailRecorder }
@@ -1858,7 +1868,17 @@ public final class ScanCoordinator {
             configCandidates: candidates,
             keychainFile: polling ? LoginChangeWatcher.defaultKeychainFile(homeDirectory: homeDirectory) : nil,
             switcherCache: polling ? SwitcherUsageCache.defaultURL(homeDirectory: homeDirectory) : nil,
-            onSignal: { [weak self] signal, seenAt in
+            onSignal: { [weak self, oauthPoller] signal, seenAt in
+                // cswap's cache goes straight to the poller, as
+                // `followLoginChange` sends it, without a hop onto this actor:
+                // a default-priority job queued there would raise whatever
+                // utility rebuild was running on it (#608).
+                if signal == .switcher {
+                    Task(priority: ScanCoordinator.incrementalPriority) {
+                        await oauthPoller?.ingestSwitcherCacheNow(seenAt: seenAt)
+                    }
+                    return
+                }
                 // At the incremental cycles' priority, not the watcher
                 // queue's utility (#608): a cycle waits for a login pass in
                 // flight (`withMarksToItself`) on a continuation, which raises
@@ -2588,6 +2608,14 @@ public final class ScanCoordinator {
         // recent write would otherwise leave the other 700+ files
         // unscanned until their next individual FSEvent.
         var hintedPaths: Set<String>?
+        // From here the watcher's hints are this cycle's. One that fails
+        // before committing used to drop them: the next cycle read only what
+        // was heard after, and a transcript hinted here waited for its next
+        // write or the backstop, while the next commit told
+        // `pacer_ingest_lag_seconds` it was read (#608). The cycle after a
+        // failure walks every file instead.
+        var drainCommitted = false
+        defer { if !drainCommitted { walkEveryFileNextCycle = true } }
         if isFullScan || walkEveryFileNextCycle {
             _ = watcher.consumeChangedPaths()  // drain anyway
             hintedPaths = nil
@@ -2997,6 +3025,7 @@ public final class ScanCoordinator {
         // store now: `pacer_ingest_lag_seconds` stops counting them (#608).
         // Measured here too, against the commit, for the scan line's `lag=`.
         watcher.ingestCommitted()
+        drainCommitted = true
         let ingestLag = sink.newestInserted.map { max(0, Date().timeIntervalSince($0)) }
         // And the duplicate repair's request, now that its stamp is saved (#487).
         if settlesRepairRequest, duplicateRepairRequests == requestsRead {

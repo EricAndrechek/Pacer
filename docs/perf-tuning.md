@@ -588,12 +588,31 @@ shapes, both measured on Swift 6.4:
 The quit raises the loop to wait for the pass in flight; that reaches the
 reader through the loop's await, and the cycle inside it.
 
+**The path to the reader runs at default too.** A turn reaches a cycle through
+the FSEvents callback queue, a task that records the paths on the watcher, the
+coalesce timer and (when FSEvents is quiet) the backstop. All four were
+utility, so on a loaded Mac each turn waited for a utility thread three times
+before the reader heard a trigger. They are default now
+(`JSONLWatcher.fsEventsQoS`, `triggerPriority`). So are login passes, which a
+cycle waits for on a continuation that raises nothing. cswap's cache goes
+straight to the poller without a hop onto the scan actor, where a default job
+would raise a utility rebuild in progress.
+
 **What still runs at default inside an incremental cycle.** The kind is decided
-before the cycle reads anything, from memory. Work a cycle only finds once it
-has read its lines runs at its priority: 64 or more sessions written at once
-take a rollup's bulk path, new prices re-price the buckets they touch, and the
-daily recount of per-account totals reads the `accountId` index. Each is
-seconds at most, rare, and nothing can lower a running task.
+before the cycle starts, from memory. Work a cycle only finds once it is under
+way runs at its priority, because a running task cannot be lowered and a
+utility task it awaited would be raised to it:
+
+- 64 or more sessions written at once take a rollup's bulk path;
+- new prices re-price the buckets they touch;
+- the daily recount of per-account totals reads the `accountId` index;
+- an integrity read that lands, or a duplicate repair asked for, after the
+  kind was decided and before the cycle reaches its check (the cycle suspends
+  in between) is compared, or run, in that cycle.
+
+Each is rare, and the first three are seconds at most. More of the
+classification could move earlier, at the cost of more state to keep in step
+with the cycle; not done yet.
 
 **Measuring it.**
 
@@ -607,7 +626,12 @@ seconds at most, rare, and nothing can lower a running task.
   to commit. 0 when nothing is waiting, so an idle account reads as caught up.
   One value for every account. Absent where no watcher runs (the `pacer`
   command line's own reads). Read when the answer is served, never from the
-  background build. `IngestBacklog` holds it.
+  background build. `IngestBacklog` holds it. At launch the transcripts
+  written while Pacer was down count as waiting from launch until the cold
+  start commits, so the catch-up does not read as 0. A cycle that fails after
+  taking its hints leaves them waiting, and the next cycle walks every file
+  (it used to read only what was heard after, and lose those hints until the
+  file's next write or the backstop).
 
 ## Open work (deferred from the autonomous loop)
 
