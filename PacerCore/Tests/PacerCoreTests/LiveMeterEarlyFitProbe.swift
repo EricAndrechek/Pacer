@@ -23,9 +23,10 @@ import Testing
 ///    - an early fit (`SpendMeterFitter`, relaxed to one active hour, then
 ///      gated) every 15 minutes (`SpendMeterEarlyFit.minInterval`), on the
 ///      span up to that tick (`now`) or up to the start of its hour (`hour`),
-///      under each `minActiveHours`, holding the first accepted fit (`first`,
-///      what ships: an account with a strong fit is untouched) or the latest
-///      (`latest`, a refit every tick),
+///      under each `minActiveHours`, holding the first accepted fit
+///      (`first`) or the latest (`latest`, a refit every tick: what ships,
+///      `SpendMeterFitWorker.fitEarly` refits its own early row every 15
+///      minutes until the daily fit lands),
 ///    - the fit of the first 24 hours (scored on hours 24–48),
 ///    - the tier rate (`LiveMeterTierRates`) from the other logins on the
 ///      same tier, their own daily fits of that day, the account left out,

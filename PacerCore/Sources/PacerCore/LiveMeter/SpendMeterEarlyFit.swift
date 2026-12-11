@@ -13,6 +13,9 @@ import SwiftData
 /// An account with a strong fit for every window it reports costs one fit
 /// probe per window every `minInterval` and nothing more.
 ///
+/// **Not during a history rebuild**, checked when a pass starts (see
+/// `readingsLanded`).
+///
 /// **Armed by the app.** Nothing starts until `arm(day:)` names today: the
 /// app arms it once its daily fit has run for the day (or found it already
 /// done). An early fit writes today's row, and a row for today written first
@@ -65,7 +68,10 @@ public final class SpendMeterEarlyFit: @unchecked Sendable {
             defer { finish(account: account) }
             // Not while the scan rebuilds history: the hourly rollup the fit
             // reads is half-built then. The next look, `minInterval` on, tries
-            // again.
+            // again. Checked once, as a pass starts, as the daily job checks
+            // it: a rebuild that begins during the pass's few milliseconds is
+            // not seen, and its fit stands until the next pass refits it (an
+            // early row is refitted every pass) or the daily fit replaces it.
             let rebuilding = await MainActor.run { HistoryRebuildStatus.shared.step != nil }
             guard !rebuilding else { return }
             do {
