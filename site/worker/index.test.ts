@@ -442,6 +442,22 @@ describe('the update feed and the price history', () => {
     }
   });
 
+  it('records X-Pacer-First-Today only when it is exactly 1, and X-Pacer-Build from its list', async () => {
+    serve(posthogOk());
+    await call('/price-history.json', mac(CFNETWORK_UA, { 'X-Pacer-First-Today': '1', 'X-Pacer-Build': 'debug' }));
+    await call('/appcast.xml', mac(SPARKLE_UA, { 'X-Pacer-First-Today': 'true', 'X-Pacer-Build': 'Release' }));
+    await call('/appcast.xml', mac(SPARKLE_UA, { 'X-Pacer-First-Today': '0', 'X-Pacer-Build': 'release' }));
+    await call('/appcast.xml', mac(SPARKLE_UA));
+    expect(captured[0]?.properties).toMatchObject({ first_today: true, build: 'debug' });
+    expect(captured[1]?.properties).toMatchObject({ build: 'unknown' });
+    expect('first_today' in captured[1]!.properties).toBe(false);
+    expect('first_today' in captured[2]!.properties).toBe(false);
+    expect(captured[2]?.properties).toMatchObject({ build: 'release' });
+    // An old app sends neither: nothing is added.
+    expect('first_today' in captured[3]!.properties).toBe(false);
+    expect('build' in captured[3]!.properties).toBe(false);
+  });
+
   it('joins the Mac\'s own analytics through a valid X-Pacer-Id, still without a person profile', async () => {
     serve(posthogOk());
     const id = '5E8F0C3A-1B2D-4C5E-9F60-7A8B9C0D1E2F';

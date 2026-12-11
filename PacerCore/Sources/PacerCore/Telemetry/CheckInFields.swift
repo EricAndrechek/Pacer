@@ -13,6 +13,11 @@ public enum CheckInFields {
         return names.isEmpty ? "none" : names.sorted().joined(separator: "+")
     }
 
+    /// How many project collections this Mac has, as `TelemetryBands.countBucket`
+    /// says it (exact up to 10, then 20, 50, ...): the daily check-in's
+    /// `collections.count`.
+    public static func collectionsBand(_ count: Int) -> Int { TelemetryBands.countBucket(count) }
+
     /// Whether the 5-hour window exists for the scope being reported: for one
     /// account its own flag (`scoped`, nil when that account is unknown), for
     /// all accounts only when not every one lacks it. No accounts yet is

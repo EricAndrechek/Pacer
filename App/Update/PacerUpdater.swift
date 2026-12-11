@@ -140,10 +140,19 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
         // The fallback feed (raw.githubusercontent.com) gets none of them:
         // `X-Pacer-*` reach only pacer.andrechek.com. The chooser's state
         // cannot change between here and the request.
-        updater.httpHeaders = feedChooser.usesFallback ? [:] : FeedRequestHeaders.headers(
-            check: updateCheck == .updates ? .manual : .scheduled,
-            since: last,
-            id: FeedRequestIdentity.idHeader())
+        // The first-today mark is decided only here, so a fallback check does
+        // not use up the day.
+        var headers: [String: String] = [:]
+        if !feedChooser.usesFallback {
+            headers = FeedRequestHeaders.headers(
+                check: updateCheck == .updates ? .manual : .scheduled,
+                since: last,
+                id: FeedRequestIdentity.appHeaders())
+            for (k, v) in FeedRequestHeaders.firstTodayHeader(
+                kind: .appcast, store: PacerPreferences.store, now: Date(),
+                record: LaunchMode.isNormalLaunch) { headers[k] = v }
+        }
+        updater.httpHeaders = headers
     }
 
     /// Which appcast the next check reads: `SUFeedURL` (the site) unless the

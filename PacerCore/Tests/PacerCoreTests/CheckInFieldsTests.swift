@@ -11,6 +11,14 @@ import Testing
         #expect(CheckInFields.plans(tiers: ["unknown", "default_claude_pro"]) == "pro+unknown")
     }
 
+    @Test func collectionsCountIsBanded() {
+        #expect(CheckInFields.collectionsBand(0) == 0)
+        #expect(CheckInFields.collectionsBand(7) == 7)
+        #expect(CheckInFields.collectionsBand(10) == 10)
+        #expect(CheckInFields.collectionsBand(11) == 20)
+        #expect(CheckInFields.collectionsBand(33) == 50)
+    }
+
     @Test func fiveHourGatingStaysIntact() {
         // One account: its own flag.
         #expect(!CheckInFields.reportsFiveHour(scopedHasNoFiveHour: true, allHaveNoFiveHour: [true, false], scopedToAccount: true))

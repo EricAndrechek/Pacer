@@ -142,6 +142,10 @@ public enum PacerPreferenceKeys {
     /// "now" when the delegate runs).
     public static let appcastLastCheck = "pacer.appcast.lastCheck"
     public static let priceHistoryLastFetch = "pacer.priceHistory.lastFetch"
+    /// The local day (`YYYY-MM-DD`) each feed last sent `X-Pacer-First-Today`
+    /// (`FeedRequestHeaders.firstTodayHeader`).
+    public static let appcastLastFirstToday = "pacer.appcast.lastFirstToday"
+    public static let priceHistoryLastFirstToday = "pacer.priceHistory.lastFirstToday"
     /// Set once the two-toggle migration has run (`TelemetryConsent.migrate`).
     public static let telemetryMigrated = "pacer.telemetry.migratedTwoToggles"
     /// Set by the migration when the old usage toggle was off: Sentry then
