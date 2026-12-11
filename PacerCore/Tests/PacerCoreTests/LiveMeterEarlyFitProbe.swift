@@ -126,6 +126,22 @@ struct LiveMeterEarlyFitProbe {
             for w in Self.windowKeys { Self.tierAgainstOwn(window: w, accounts: accounts) }
             // What the shipped early pass costs per account on this store, as
             // the poll would start it now (it may write a fit into the copy).
+            // The live board's build, as the app runs it on every scan cycle
+            // with turns, the tier reads included (#613).
+            print("\n=== the live board's build (LiveMeterBoard.build), every account, on the copy")
+            let newest = accounts.compactMap { a in Self.windowKeys.compactMap { a.readings[$0]?.last?.at }.max() }.max()
+            let at = (newest ?? Date()).addingTimeInterval(60)
+            var took: [Double] = []
+            var board: [String: [String: LiveMeterValue]] = [:]
+            for _ in 0..<5 {
+                let t = Date()
+                board = LiveMeterBoard.build(container: container, now: at)
+                took.append(Date().timeIntervalSince(t) * 1000)
+            }
+            let bases = board.values.flatMap(\.values).map(\.basis.rawValue)
+            let byBasis = Dictionary(grouping: bases, by: { $0 }).map { "\($0.key) \($0.value.count)" }.sorted()
+            print(String(format: "    %.1f ms median of 5 builds (first %.1f ms) · %d live values: %@",
+                         Self.quantile(took, 0.5), took[0], bases.count, byBasis.joined(separator: ", ")))
             print("\n=== the early pass per account (SpendMeterFitWorker.fitEarly), on the copy")
             let worker = SpendMeterFitWorker(modelContainer: container)
             for a in accounts {
@@ -227,7 +243,7 @@ struct LiveMeterEarlyFitProbe {
             span: SpendMeterFitter.span(endingAt: end), timeZone: tz, sufficiency: relaxed)
         else { return nil }
         return Fit(rates: LiveMeterRates(modelRates: r.modelRates, pooledRate: r.pooledRate, fittedDay: day,
-                                         r2: r.r2, totalRise: r.totalRise),
+                                         r2: r.r2, totalRise: r.totalRise, activeHours: r.activeHours),
                    active: r.activeHours, hours: r.hours, rise: r.totalRise, spend: r.totalSpendUSD)
     }
 
@@ -295,6 +311,9 @@ struct LiveMeterEarlyFitProbe {
         let started = Date()
         var rows: [String: Errs] = [:]
         var buckets: [String: Errs] = [:]
+        // Live values only, by the gate's burn band (`PaceRules.livePadding`),
+        // each beside the account's own 14-day fit on the same moments.
+        var bands: [String: Errs] = [:]
         var firstHours: [String: [Double]] = [:]
         var firstData: [String: [(active: Double, rise: Double, spend: Double)]] = [:]
         var sims = 0
@@ -383,14 +402,17 @@ struct LiveMeterEarlyFitProbe {
                     let phase = m.at.timeIntervalSince(t0) < 86_400 ? "0–24h" : "24–48h"
                     let n = min(ticks, Int(m.at.timeIntervalSince(t0) / tick))
                     var cache: [String: (Double, Bool)] = [:]
-                    func score(_ label: String, _ rates: LiveMeterRates?, cacheKey: String? = nil) {
+                    @discardableResult
+                    func score(_ label: String, _ rates: LiveMeterRates?, cacheKey: String? = nil) -> (Double, Bool) {
                         let s: (Double, Bool)
                         if let cacheKey, let hit = cache[cacheKey] { s = hit } else {
                             s = shown(a, window: w, readings: k, times: times, index: i, from: t0, rates: rates)
                             if let cacheKey { cache[cacheKey] = s }
                         }
                         rows["\(phase)|\(label)", default: Errs()].add(truth: m.percent, shown: s.0, isLive: s.1)
+                        return s
                     }
+                    var shipped: (Double, Bool) = (0, false)
                     score("reading alone", nil, cacheKey: "none")
                     for align in ["now", "hour"] {
                         for g in gates {
@@ -398,19 +420,31 @@ struct LiveMeterEarlyFitProbe {
                             let f1 = first[key].flatMap { $0 <= n ? fits[align]![$0] : nil }
                             score("early first \(key)", f1?.rates, cacheKey: f1 == nil ? "none" : "\(align)#\(first[key]!)")
                             let ln = latest[key]![n]
-                            score("early latest \(key)", ln.flatMap { fits[align]![$0] }?.rates,
-                                  cacheKey: ln.map { "\(align)#\($0)" } ?? "none")
+                            let s = score("early latest \(key)", ln.flatMap { fits[align]![$0] }?.rates,
+                                          cacheKey: ln.map { "\(align)#\($0)" } ?? "none")
+                            if align == "now", g == SpendMeterFitter.minActiveHours { shipped = s }
                         }
                     }
                     if let ln = latest["now 1"]![n], let f = fits["now"]![ln] {
                         let s = cache["now#\(ln)"]!
                         buckets[activeBucket(f.active), default: Errs()].add(truth: m.percent, shown: s.0, isLive: s.1)
                     }
+                    var young: (Double, Bool) = (0, false)
                     if phase == "24–48h" {
-                        score("first 24 h's fit", day1.flatMap { $0.rates.isStrong ? $0.rates : nil })
+                        young = score("first 24 h's fit", day1.flatMap { $0.rates.isStrong ? $0.rates : nil })
                     }
-                    score("tier rate (others' daily)", tier(a, window: w, day: m.at, accounts: accounts).rates)
-                    score("own daily 14-day fit", daily(a, window: w, day: m.at))
+                    let tierShown = score("tier rate (others' daily)", tier(a, window: w, day: m.at, accounts: accounts).rates)
+                    let own = score("own daily 14-day fit", daily(a, window: w, day: m.at))
+                    let lo = max(lowerBound(times, m.at.addingTimeInterval(-1800)), lowerBound(times, t0))
+                    let recent = lo <= i - 1 ? Array(k[lo...(i - 1)]) : []
+                    let band = burnBand(RecentBurn.percentPerHour(
+                        readings: recent.map { RecentBurn.Reading(at: $0.at, percent: $0.percent, resetsAt: $0.resetsAt) },
+                        now: m.at, duration: PaceMath.windowDuration(for: w)!))
+                    for (label, s) in [("early fit (shipped)", shipped), ("first 24 h's fit", young),
+                                       ("tier rate", tierShown)] where s.1 && own.1 {
+                        bands["\(label)|\(band)", default: Errs()].add(truth: m.percent, shown: s.0, isLive: true)
+                        bands["\(label) · own fit|\(band)", default: Errs()].add(truth: m.percent, shown: own.0, isLive: true)
+                    }
                 }
             }
         }
@@ -438,6 +472,18 @@ struct LiveMeterEarlyFitProbe {
         }
         print("    early latest (now, any strong fit), by the fit's active hours:")
         for b in ["1", "2", "3", "4–5", "6–8", "9–12", "13–24", "25+"] { line("\(b) active h", buckets[b]) }
+        print("    shortfall (reading − live) by the gate's burn band, live moments only, beside the own 14-day fit on the same moments:")
+        for label in ["early fit (shipped)", "first 24 h's fit", "tier rate"] {
+            for band in ["under 20/h", "20–40/h", "40–60/h", "60+/h"] {
+                guard let e = bands["\(label)|\(band)"], let o = bands["\(label) · own fit|\(band)"], e.short.count >= 20
+                else { print("      \(label), \(band): \(bands["\(label)|\(band)"]?.short.count ?? 0) moments (too few)"); continue }
+                print(String(format: "      %-20@ %-10@ n=%5d  shortfall p95 %.0f p99 %.0f max %.0f  |  own fit p95 %.0f p99 %.0f max %.0f  (padding %d)",
+                             label as NSString, band as NSString, e.short.count,
+                             quantile(e.short, 0.95), quantile(e.short, 0.99), e.short.max() ?? 0,
+                             quantile(o.short, 0.95), quantile(o.short, 0.99), o.short.max() ?? 0,
+                             band == "60+/h" ? 3 : band == "under 20/h" ? 1 : 2))
+            }
+        }
     }
 
     // MARK: - 2. Tier rate against the account's own fit

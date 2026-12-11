@@ -230,6 +230,26 @@ enum PaceRules {
     /// `own`, and none when Pacer did not say (a Pacer from before the basis,
     /// whose live values rested on fits of 24 observed hours or more); any
     /// word this build does not know counts as not `own`.
+    ///
+    /// Measured since on a copy of the owner's store (`LiveMeterEarlyFitProbe`,
+    /// five-hour window, every login replayed as if new, live moments only):
+    /// the shortfall (reading − live value) p95 by the gate's burn band, beside
+    /// the account's own 14-day fit on the same moments, padding in brackets:
+    ///
+    ///     burn          early fit    first-day fit   tier rate   own fit   (pad)
+    ///     under 20/h    1            1               1           1         (1)
+    ///     20–40/h       2            2               2           2         (2)
+    ///     40–60/h       3            3               2           2         (2)
+    ///     60+/h         6            8               2           2–8       (3)
+    ///                   n 344 / 109 above 40/h for the early fit, 119 / 45 for the first day's
+    ///
+    /// An early or first-day fit runs a point past the padding at 40–60/h,
+    /// where the own fit does not, so that point is needed there. The tier
+    /// rate matched the own fit in every band and would not need it; it keeps
+    /// it, as nothing measured it on a login that really was new. Above 60/h
+    /// a new login's surges outrun the padding whatever the rates rest on
+    /// (the own fit's p95 is 8 on the early fit's moments): that band's
+    /// padding, not the basis, is the open question.
     static func basisPadding(_ basis: String?) -> Int {
         guard let basis, basis != "own" else { return 0 }
         return 1
