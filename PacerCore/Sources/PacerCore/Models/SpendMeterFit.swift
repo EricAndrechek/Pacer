@@ -97,6 +97,12 @@ public final class SpendMeterFit {
     /// should take one for a settled rate.
     public var isEarly: Bool { method == SpendMeterFitter.earlyMethod }
 
+    /// A settled daily fit: not early, and on 24 or more active hours
+    /// (`LiveMeterTierRates.minOwnActiveHours`). A young login's first daily
+    /// fits, made on as few as `SpendMeterFitter.minActiveHours`, are not:
+    /// fine to show a live value from, not to measure another day against.
+    public var isMature: Bool { !isEarly && activeHours >= LiveMeterTierRates.minOwnActiveHours }
+
     public static func makeKey(accountId: String, window: String, fittedDay: String) -> String {
         "\(accountId)|\(window)|\(fittedDay)"
     }
