@@ -33,7 +33,7 @@ export const REQUIREMENTS = 'macOS 15 (Sequoia) or newer, on Apple silicon or In
 export const DEFAULT_TITLE = 'Pacer: Claude Code usage and rate limits in your Mac menu bar';
 export const DEFAULT_DESCRIPTION =
   'Pacer is a free, open-source macOS menu-bar app that tracks your Claude Code usage: tokens, cost, ' +
-  'and how close you are to your 5-hour, weekly and per-model rate limits. Your usage data stays on your Mac.';
+  'and how close you are to your 5-hour, weekly and per-model rate limits.';
 
 export const OG_IMAGE = {
   path: 'og-card.png',

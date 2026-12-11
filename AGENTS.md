@@ -270,9 +270,12 @@ promise). Read this before adding any signal.
   no-ops until the app installs its Sentry sink. Never `import Sentry` outside
   `App/Telemetry/`: the widget and the CLI link PacerCore and must never run the
   SDK.
-- **Never sent, under any toggle:** account ids (they are org ids), emails, org
-  or project names, paths, prompts, costs, exact token counts, error
-  descriptions (use domain + code), `Log.write` lines. Attributes are our own
+- **Never sent, under any toggle:** credentials, account ids (they are org ids),
+  emails, org or project names, paths, prompts or file contents, error
+  descriptions (use domain + code), `Log.write` lines. Costs, spend, fitted
+  rates and exact token counts MAY be sent under the opt-in toggles when they
+  help Pacer's numbers (owner, 2026-12-11: send what is useful to people who
+  opted in; disclosure can be light, the code is open). Attributes are our own
   enumerable values (model id, window kind, plan tier, phase, version, outcome
   class). Usage levels go in bands (`TelemetryBands`).
 - **Everything leaving goes through `TelemetryScrubber`.** The send hooks in
