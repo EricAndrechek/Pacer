@@ -99,7 +99,7 @@ load_conf() {
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
     [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99
-    [PREFER_UNTIL]=0)
+    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; RESERVE_SLOT=""; PREFER_SLOT=""
@@ -338,11 +338,25 @@ win_desc() {
 # fresh 5 h window), so it ranks as now + 5 h. Ties go to the sooner 7d reset,
 # then to the most 5h room. Lower key = better; the parts are fixed-width so
 # one integer compares all three.
+#
+# WEEK_EDF=1 ranks by the 7d reset first, the 5h window second: with mostly
+# accounts that have no 5h window (Ultra), the room that is lost soonest is the
+# week's (owner, 2026-12-11: "prioritized for when they reset").
 rank_key() {  # id room
   local l5 l7; l5=$(left5 "$1"); l7=$(left7 "$1")
   [ "$l5" = - ] && l5=18000; [ "$l5" -gt 18000 ] && l5=18000
   [ "$l7" = - ] && l7=604800; [ "$l7" -gt 604800 ] && l7=604800
+  if [ "${WEEK_EDF:-0}" = 1 ]; then echo $(( l7 * 1000000000 + l5 * 10000 + 1000 - $2 )); return; fi
   echo $(( l5 * 100000000000 + l7 * 10000 + 1000 - $2 ))
+}
+# Under WEEK_EDF, does a move to slot $1 agree with it: its week resets no later
+# than the active's (within EDF_MARGIN)? The stagger and 5h-expiring rules use
+# it, or each would hand the login to an account resetting later, and the
+# earliest-reset rule would take it back five minutes on.
+edf_ok() {
+  [ "${WEEK_EDF:-0}" = 1 ] || return 0
+  local l; l=$(left7 "${ID[$1]:-}"); [ "$l" = - ] && l=604800
+  [ "$l" -le $(( myl7 + EDF_MARGIN )) ]
 }
 # The stagger rule's idle pick: soonest 7d reset, then lowest 7d, then room.
 idle_key() {  # id room
@@ -762,6 +776,7 @@ while :; do
     # readings present, 7d below its ceiling, `need` points of 5h room, not
     # the slot just left) and one ranking (rank_key).
     best=""; bestkey=""; idle=""; idlekey=""; exp=""; expkey=""; others=""; qual=""
+    myl7=$(left7 "$actid"); [ "$myl7" = - ] && myl7=604800
     for s in "${SLOTS[@]}"; do
       [ "$s" = "$act" ] && continue
       sid=${ID[$s]}; v=$(eff5 "$sid"); w=$(eff7 "$sid"); l5=$(left5 "$sid")
@@ -833,7 +848,9 @@ while :; do
     # session) for one move (2026-10-21: 10:45Z to it, 10:51Z off it). Inside
     # EXPIRE_WINDOW the stagger rule yields to its expiring room, so keep it.
     pick=$best; pickv=${bestv:-}; pickroom=${bestroom:-}
-    if [ -n "$best" ] && [ -n "$idle" ] && [ "$idle" != "$best" ]; then
+    # Not under WEEK_EDF: the idle account resets later, and the earliest-reset
+    # rule would move straight back.
+    if [ "${WEEK_EDF:-0}" != 1 ] && [ -n "$best" ] && [ -n "$idle" ] && [ "$idle" != "$best" ]; then
       bl=$(left5 "${ID[$best]}")
       if [ "$bl" != - ] && [ "$bl" -gt "$EXPIRE_WINDOW" ] && [ "$bl" -le "$STAGGER" ]; then
         pick=$idle; pickv=$(eff5 "${ID[$idle]}"); pickroom=$(( $(switch_at "${ID[$idle]}") - pickv ))
@@ -877,9 +894,19 @@ while :; do
     # blocked it whenever the active 5h was low, so a 7d could run out unseen.
     elif week_due && [ -n "$best" ]; then
       switch_to "$pick" "7-day: $act at ${mywk_show} on its 7d, $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}"))"
-    elif [ -n "$exp" ] && [ "$myexp" = 0 ] && [ "$on_pref" = 0 ]; then
+    # Earliest weekly reset first (WEEK_EDF, owner 2026-12-11): the week whose
+    # room is lost soonest is used first, so every account's week is spent
+    # before its reset rather than one sitting idle. Under WEEK_EDF the best
+    # target is the qualifying account with the soonest 7d reset; move to it
+    # when its week resets more than EDF_MARGIN before the active's. That is at
+    # most one switch per reset: once on the earliest, nothing ranks ahead of
+    # it until it resets or fills.
+    elif [ "${WEEK_EDF:-0}" = 1 ] && [ -n "$best" ] && [ "$(left7 "${ID[$best]}")" != - ] \
+         && [ $(( $(left7 "${ID[$best]}") + EDF_MARGIN )) -lt "$myl7" ]; then
+      switch_to "$best" "earliest reset: $best's week resets in $(fmt_left "$(left7 "${ID[$best]}")") (7d $(eff7 "${ID[$best]}")%), $act's in $(fmt_left "$myl7") (7d ${mywk}%)"
+    elif [ -n "$exp" ] && [ "$myexp" = 0 ] && [ "$on_pref" = 0 ] && edf_ok "$exp"; then
       switch_to "$exp" "expiring: $exp has ${exproom} points of room (at ${expv}%) that reset in $(fmt_left "$expleft"); $act at ${mine}% resets in $(fmt_left "$myleft")"
-    elif [ -n "$idle" ] && [ "$myleft" != - ] && [ "$myleft" -le "$STAGGER" ] && [ "$myexp" = 0 ] && [ "$on_pref" = 0 ]; then
+    elif [ -n "$idle" ] && [ "$myleft" != - ] && [ "$myleft" -le "$STAGGER" ] && [ "$myexp" = 0 ] && [ "$on_pref" = 0 ] && edf_ok "$idle"; then
       switch_to "$idle" "stagger: $idle is idle (7d $(eff7 "${ID[$idle]}")%, 7d resets in $(fmt_left "$(left7 "${ID[$idle]}")")), $act has $(( myleft / 60 ))m left"
     # A hold starts within 3 points of the switch point and ends only well below
     # it (8), on a switch or a reset: the switch point moves with the burn, and
