@@ -272,6 +272,21 @@ t "EDF5 a reserve with zero caps never bridges" '^[0-9:]{8} HOLD 1 ' \
   1 "1:null:-:91:ok 5:0:-:0:ok $WS" $'RESERVE_SLOT=5\nRESERVE_5H_MAX=0\nRESERVE_WEEK_MAX=0'
 t "EDF6 on a zero-cap reserve: off it as soon as another has room" 'WOULD SWITCH → 1 .*\[off the reserve' \
   5 "5:10:200:10:ok 1:null:-:20:ok $WS" $'RESERVE_SLOT=5\nRESERVE_5H_MAX=0\nRESERVE_WEEK_MAX=0\nWEEK_EDF=1'
+# --- NEVER: a slot that is never the active login (owner, 2026-12-11: the Team seat) ---
+NS="2:0:-:99:ok 4:0:-:100:ok"
+t "N1 a NEVER slot with room is not a target: HOLD" '^[0-9:]{8} HOLD 1 at 0%' \
+  1 "1:null:-:91:ok 5:0:-:0:ok $NS" 'NEVER=5' "" '5: 0% room 93, idle, 7d 0% \[never: not for Claude Code\]'
+t "N2 on a NEVER slot: off it as soon as another has room" 'WOULD SWITCH → 1 .*\[off a NEVER slot: 1' \
+  5 "5:10:200:10:ok 1:null:-:20:ok $NS" 'NEVER=5' "" ' 5: 5h 10% .*; never\)'
+t "N3 a NEVER slot named as the reserve never bridges" '^[0-9:]{8} HOLD 1 at 0%' \
+  1 "1:null:-:91:ok 5:0:-:0:ok $NS" $'NEVER=5\nRESERVE_SLOT=5'
+t "N4 a NEVER slot named spend-first is ignored" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:20:ok 5:0:-:0:ok $NS" "NEVER=5
+PREFER_SLOT=5
+PREFER_UNTIL=$(( NOW + 86400 ))"
+FOREIGN=1 t "N5 repair never switches onto a NEVER slot: hold" \
+  '^[0-9:]{8} WARN the live credential is not active account 1.s' \
+  1 "1:null:-:79:ok 5:0:-:0:ok 4:null:-:0:ok" 'NEVER=5' "$(( NOW - 3600 )) 1 - - 5"
 t "10g 7-day rule" 'WOULD SWITCH → 2 .*\[7-day: 1 at 91% on its 7d' \
   1 "1:30:200:91:ok 2:50:120:10:ok 3:0:-:99:ok 4:0:-:100:ok"
 t "10h a passed 7d reset counts as 0%" 'WOULD SWITCH → 2 .*\[limit:' \

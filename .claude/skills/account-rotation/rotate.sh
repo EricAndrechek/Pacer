@@ -102,7 +102,7 @@ load_conf() {
     [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
-  WEEK_MAX=auto; EXCLUDE=""; RESERVE_SLOT=""; PREFER_SLOT=""
+  WEEK_MAX=auto; EXCLUDE=""; NEVER=""; RESERVE_SLOT=""; PREFER_SLOT=""
   # A WEEK_MAX_<slot> deleted from the conf must stop applying, not linger
   # from an earlier read.
   unset "${!WEEK_MAX_@}" "${!WEEK_RELEASE_@}"
@@ -187,6 +187,13 @@ need7() {  # [minutes, default BRIDGE_MIN_MINUTES]
 # least $1.
 bar() { local n=$(( ($2 * BRIDGE_MIN_MINUTES + 59) / 60 )); [ "$n" -lt "$1" ] && n=$1; echo "$n"; }
 excluded() { case " $EXCLUDE " in *" $1 "*) return 0;; esac; return 1; }
+# NEVER: slots that must never be the active login, by any path: no rule, no
+# reserve, no spend-first, no repair switches onto one, and switch_to refuses
+# it. If the login lands on one anyway (a /login), the controller leaves it as
+# soon as another account qualifies. Owner, 2026-12-11: the Team seat "will be
+# for non-claude code usage entirely". EXCLUDE only keeps a slot from being
+# chosen as a target.
+never() { case " $NEVER " in *" $1 "*) return 0;; esac; return 1; }
 
 ts() { date -u +%H:%M:%S; }
 say() { if [ "$DRY" = 1 ]; then echo "$(ts) $*"; else echo "$(ts) $*" >>"$LOG"; fi; }
@@ -397,6 +404,7 @@ note_left() {
 last_switch=$left_at; last_set=""
 switch_to() {
   local slot=$1 why=$2 out
+  if never "$slot"; then say "ERROR refusing to switch onto slot $slot (NEVER): $why"; return; fi
   if [ "$DRY" = 1 ]; then say "WOULD SWITCH → $slot (${ID[$slot]}) [$why]"; return; fi
   out=$(cswap switch "$slot" 2>&1 | tail -1 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g')
   sleep 3
@@ -575,7 +583,7 @@ while :; do
   fi
   if foreign_credential; then
     foreign_now=1; known=${last_set:-$left_to}
-    if [ -n "$known" ] && [ "$known" != "$act" ] && [ -n "${ID[$known]:-}" ]; then
+    if [ -n "$known" ] && [ "$known" != "$act" ] && [ -n "${ID[$known]:-}" ] && ! never "$known"; then
       if [ "$DRY" = 1 ]; then
         say "WOULD REPAIR → $known: the marker says $act, but the live credential is not its"
       elif [ -z "${REPAIR_STOPPED[$known]:-}" ] && [ $(( now - repair_at )) -ge 300 ]; then
@@ -727,6 +735,7 @@ while :; do
   # the window ends, with no conf edit at the reset.
   RSV=$RESERVE_SLOT
   if [ -n "$PREFER_SLOT" ] && [ "$now" -lt "$PREFER_UNTIL" ] && [ "$PREFER_SLOT" = "$RESERVE_SLOT" ]; then RSV=""; fi
+  [ -n "$RSV" ] && never "$RSV" && RSV=""
 
   if [ "$DRY" = 1 ] || [ $(( now - last_status )) -ge 600 ]; then
     line="status: on $act"
@@ -737,6 +746,7 @@ while :; do
       if [ "$s" = "$act" ] && [ -n "$wk10" ]; then lim7="live $(tenths "$wk10")%, lim $(tenths "$wklim10")"
       else lim7="lim $(wkmax "$s")"; fi
       [ "$s" = "${RSV:-}" ] && lim7+="; reserve to 5h ${RESERVE_5H_MAX} 7d ${RESERVE_WEEK_MAX}"
+      never "$s" && lim7+="; never"
       [ "$s" = "${PREFER_SLOT:-}" ] && [ "$now" -lt "$PREFER_UNTIL" ] && lim7+="; spend first until $(date -u -r "$PREFER_UNTIL" '+%a %H:%MZ')"
       line+=" | $s: $h5 7d $(eff7 "$sid")% ($lim7) left $(fmt_left "$(left7 "$sid")") [${STAT[$sid]} $(( ${AGE[$sid]:-0} / 60 ))m]"
     done
@@ -782,7 +792,8 @@ while :; do
       sid=${ID[$s]}; v=$(eff5 "$sid"); w=$(eff7 "$sid"); l5=$(left5 "$sid")
       room=-; [ "$v" != - ] && room=$(( $(switch_at "$sid") - v ))
       why=""
-      if excluded "$s"; then why=excluded
+      if never "$s"; then why="never: not for Claude Code"
+      elif excluded "$s"; then why=excluded
       # The reserve is a bridge, never a normal target: an account kept for
       # other work (2026-12-09: a Team seat with a quarter of an Ultra's
       # allowance) had full room and would otherwise be picked first.
@@ -871,13 +882,15 @@ while :; do
     # and expiring would hand an idle account the login, and this rule would
     # take it straight back.
     pref_live=0; on_pref=0
-    if [ -n "$PREFER_SLOT" ] && [ "$now" -lt "$PREFER_UNTIL" ] && [ -n "${ID[$PREFER_SLOT]:-}" ]; then
+    if [ -n "$PREFER_SLOT" ] && [ "$now" -lt "$PREFER_UNTIL" ] && [ -n "${ID[$PREFER_SLOT]:-}" ] && ! never "$PREFER_SLOT"; then
       pref_live=1; [ "$act" = "$PREFER_SLOT" ] && on_pref=1
     fi
     # Off the reserve as soon as a normal account has room, whatever the
     # reserve's own figures: it is kept for other work (owner, 2026-12-09).
     if [ -n "$RSV" ] && [ "$act" = "$RSV" ] && [ -n "$best" ]; then
       switch_to "$pick" "off the reserve: $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}")); reserve $act at ${mine}%, 7d ${mywk}%"
+    elif never "$act" && [ -n "$best" ]; then
+      switch_to "$pick" "off a NEVER slot: $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}")); $act is not for Claude Code"
     elif [ "$pref_live" = 1 ] && [ "$on_pref" = 0 ] && [[ " $qual " == *" ${ID[$PREFER_SLOT]} "* ]]; then
       switch_to "$PREFER_SLOT" "spend first: $PREFER_SLOT at $(eff5 "${ID[$PREFER_SLOT]}")%, 7d $(eff7 "${ID[$PREFER_SLOT]}")%, until $(date -u -r "$PREFER_UNTIL" '+%a %H:%MZ'); $act at ${mine}%, 7d ${mywk}%"
     elif [ "$outlasts" = 1 ] && [ "$mine" -ge $(( at - 3 )) ]; then
