@@ -2738,6 +2738,20 @@ public actor OAuthPoller: TokenPoolTesting {
         // Here, not in the task below: the save has landed, and a background
         // reader (the arena's grader) takes this before it reads.
         if wroteRows { RateLimitWriteCounter.shared.note(account: key) }
+        // An account too new for the daily fit gets one as soon as its data
+        // supports it (#613). In memory here; the fit runs detached, at most
+        // every 15 minutes per account, and only once the app has armed it.
+        if wroteRows {
+            // The windows a fit is kept for: the fixed two, and the caps
+            // scoped to a model or a surface (`SpendMeterFitWorker.readings`).
+            var fitted: [String] = meterReadings.map(\.key)
+                .filter { PaceMath.windowDuration(for: $0) != nil }
+            for limit in captured.limits {
+                let named: [String?] = [limit.scope?.model?.id, limit.scope?.model?.displayName, limit.scope?.surface]
+                if named.contains(where: { $0?.isEmpty == false }) { fitted.append(limit.identity) }
+            }
+            SpendMeterEarlyFit.shared.readingsLanded(account: key, windows: fitted, container: container)
+        }
         Task { @MainActor in
             // For every account, carrying which one. Posting only for the
             // active login left a widget scoped to the other account, and

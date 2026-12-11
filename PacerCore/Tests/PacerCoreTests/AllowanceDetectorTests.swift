@@ -610,11 +610,11 @@ struct AllowanceTelemetryTests {
     func payloadIsBandsOnly() throws {
         let events = AllowanceTelemetry.events(outcome(), label: label, at: F.at(12))
         let allowedKeys: [String: Set<String>] = [
-            "allowance_day": ["window", "drift_band", "volume_band", "top_model", "mix"],
-            "allowance_ratio_day": ["pair", "drift_band", "volume_band"],
+            "allowance_day": ["window", "drift_band", "drift_pct", "volume_band", "top_model", "mix"],
+            "allowance_ratio_day": ["pair", "drift_band", "drift_pct", "volume_band"],
             "allowance_alarm": ["series", "window", "pair", "direction", "size_band", "cause"],
             "allowance_early_reset": ["window", "from_band"],
-            "cost_rate_day": ["drift_band", "top_model"],
+            "cost_rate_day": ["drift_band", "drift_pct", "top_model"],
         ]
         let common: Set<String> = ["plan", "account_index", "day"]
         let words = Set(AllowanceDriftBand.allCases.map(\.rawValue) + AllowanceVolumeBand.allCases.map(\.rawValue)
@@ -632,6 +632,7 @@ struct AllowanceTelemetryTests {
                 case .int(let i):
                     #expect(key == "account_index" || key == "from_band", "\(e.name).\(key) = \(i)")
                     if key == "from_band" { #expect(i % 10 == 0) }
+                case .double: #expect(key == "drift_pct", "\(e.name).\(key) = \(value)")
                 default: Issue.record("\(e.name).\(key) is not a word or a band: \(value)")
                 }
             }
@@ -642,6 +643,24 @@ struct AllowanceTelemetryTests {
                 #expect(!json.contains(leak), "\(e.name) carries \(leak)")
             }
         }
+    }
+
+    @Test("drift_pct is the raw change in percent and agrees with its band")
+    func driftPct() throws {
+        let events = AllowanceTelemetry.events(outcome(), label: label, at: F.at(12))
+        var checked = 0
+        for e in events {
+            guard case .string(let band)? = e.properties["drift_band"] else { continue }
+            guard case .double(let pct)? = e.properties["drift_pct"] else {
+                Issue.record("\(e.name) has a band and no drift_pct"); continue
+            }
+            #expect(AllowanceDriftBand(percent: pct)?.rawValue == band, "\(e.name): \(pct) vs \(band)")
+            checked += 1
+        }
+        #expect(checked == 4)   // two meters' days, one ratio, one cost rate
+        #expect(events[0].properties["drift_pct"] == .double((23.456 / 19.871 - 1) * 100))
+        let cost = try #require(events.first { $0.name == "cost_rate_day" })
+        #expect(cost.properties["drift_pct"] == .double(0.1789 * 100))
     }
 
     @Test("model words: canonical versioned Claude ids, else other")
@@ -813,6 +832,96 @@ struct AllowanceWorkerTests {
         #expect(sink.events.count == report.sent)
     }
 
+    @Test("an early fit is never the reference: the newest daily fit before it is (#613)")
+    func earlyFitIsNotAReference() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        try seed(context)
+        // Nov 1's rows become early fits, and a daily fit from Oct 31 sits
+        // under them.
+        for row in try context.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == "2026-11-01" })) {
+            row.method = SpendMeterFitter.earlyMethod
+            #expect(row.isEarly)
+        }
+        let start = try #require(ISO8601DateFormatter().date(from: "2026-10-17T00:00:00Z"))
+        for (key, rate) in [("seven_day", 0.05), ("five_hour", 0.2)] {
+            let result = SpendMeterFitResult(
+                accountId: "acct-a", window: key, spanStart: start, spanEnd: start.addingTimeInterval(14 * 86_400),
+                modelRates: [F.opus: rate], interceptPerHour: 0, pooledRate: rate, r2: 1, rmse: 0, pooledR2: 1,
+                hours: 200, activeHours: 80, totalSpendUSD: 1000, totalRise: 50, unfittedSpendUSD: 0,
+                interceptShare: 0, noSpendRiseShare: 0, method: SpendMeterFitter.method)
+            let daily = SpendMeterFit(result: result, fittedDay: "2026-10-31", fittedAt: start)
+            #expect(!daily.isEarly)
+            context.insert(daily)
+        }
+        try context.save()
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let report = try #require(try await AllowanceDetectorWorker(modelContainer: c).runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { false }, emit: Recorder().record))
+        let day = try #require(report.outcomes.first?.account)
+        #expect(!day.meters.isEmpty)
+        for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-10-31") }
+    }
+
+    @Test("a new login's first, part-day fit is never the reference either (#613)")
+    func partDayFitIsNotAReference() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        try seed(context)
+        // Nov 1's fits were made on a new login's first day: 4 active hours
+        // in 20 watched. A settled fit from Oct 31 sits under them.
+        for row in try context.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == "2026-11-01" })) {
+            row.hours = 20
+            row.activeHours = 4
+            #expect(!row.isReference && !row.isEarly)
+        }
+        let start = try #require(ISO8601DateFormatter().date(from: "2026-10-17T00:00:00Z"))
+        for (key, rate) in [("seven_day", 0.05), ("five_hour", 0.2)] {
+            let result = SpendMeterFitResult(
+                accountId: "acct-a", window: key, spanStart: start, spanEnd: start.addingTimeInterval(14 * 86_400),
+                modelRates: [F.opus: rate], interceptPerHour: 0, pooledRate: rate, r2: 1, rmse: 0, pooledR2: 1,
+                hours: 200, activeHours: 24, totalSpendUSD: 1000, totalRise: 50, unfittedSpendUSD: 0,
+                interceptShare: 0, noSpendRiseShare: 0, method: SpendMeterFitter.method)
+            let mature = SpendMeterFit(result: result, fittedDay: "2026-10-31", fittedAt: start)
+            #expect(mature.isMature && mature.isReference)
+            context.insert(mature)
+        }
+        try context.save()
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let report = try #require(try await AllowanceDetectorWorker(modelContainer: c).runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { false }, emit: Recorder().record))
+        let day = try #require(report.outcomes.first?.account)
+        #expect(!day.meters.isEmpty)
+        for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-10-31") }
+    }
+
+    @Test("an established quiet window's fit stays a reference: few active hours, two weeks watched (#613)")
+    func quietEstablishedFitIsAReference() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        try seed(context)
+        // Nov 1's fits: 200 hours watched, 4 of them active, as a per-model
+        // cap or a lightly used login has. Settled, so still the reference.
+        for row in try context.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == "2026-11-01" })) {
+            row.hours = 200
+            row.activeHours = 4
+            #expect(row.isReference && !row.isMature)
+        }
+        try context.save()
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let report = try #require(try await AllowanceDetectorWorker(modelContainer: c).runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { false }, emit: Recorder().record))
+        let day = try #require(report.outcomes.first?.account)
+        #expect(!day.meters.isEmpty)
+        for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-11-01") }
+    }
+
     @Test("with Usage data off it still measures and moves on, and sends nothing")
     func usageOffSendsNothing() async throws {
         let c = try container()
@@ -826,6 +935,119 @@ struct AllowanceWorkerTests {
         #expect(report.sent == 0)
         #expect(sink.events.isEmpty)
         #expect(stateStore.load().lastDay == "2026-11-14")
+    }
+
+    // MARK: plan_rate_day (#624)
+
+    private func addFit(_ c: ModelContainer, day: String, account: String = "acct-a", window: String = "seven_day") throws {
+        let context = ModelContext(c)
+        let end = try #require(ISO8601DateFormatter().date(from: day + "T00:00:00Z"))
+        let result = SpendMeterFitResult(
+            accountId: account, window: window, spanStart: end.addingTimeInterval(-14 * 86_400), spanEnd: end,
+            modelRates: [F.opus: 0.0512345678, "acme-internal-llm": 0.9, "claude-haiku-4-5": 0.01,
+                         "claude-sonnet-5": 0.02, "claude-opus-5": 0.03, "claude-fable-1": 0.04],
+            interceptPerHour: 0.1, pooledRate: 0.0498765, r2: 0.93, rmse: 0.2, pooledR2: 0.9, hours: 210,
+            activeHours: 85, totalSpendUSD: 1260, totalRise: 62.5, unfittedSpendUSD: 63, interceptShare: 0.1,
+            noSpendRiseShare: 0.05, method: SpendMeterFitter.method)
+        context.insert(SpendMeterFit(result: result, fittedDay: day, fittedAt: end))
+        try context.save()
+    }
+
+    @Test("sends one plan_rate_day per account and window with a fit made today, once a day")
+    func planRateDay() async throws {
+        let c = try container()
+        try seed(ModelContext(c))
+        try addFit(c, day: "2026-11-15")
+        try addFit(c, day: "2026-11-15", window: "five_hour")
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let sink = Recorder()
+        let worker = AllowanceDetectorWorker(modelContainer: c)
+        _ = try #require(try await worker.runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { true }, emit: sink.record))
+        let rates = sink.events.filter { $0.name == "plan_rate_day" }
+        #expect(rates.count == 2)
+        let week = try #require(rates.first { $0.properties["window"] == .string("seven_day") })
+        let p = week.properties
+        #expect(p["plan"] == .string("default_claude_max_20x"))
+        #expect(p["rate_limit_tier"] == .string("default_claude_max_20x"))
+        #expect(p["account_index"] == .int(1))
+        #expect(p["day"] == .string("2026-11-14"))
+        #expect(p["pooled_rate"] == .double(0.0498765))
+        #expect(p["r2"] == .double(0.93))
+        #expect(p["hours"] == .int(210))
+        #expect(p["active_hours"] == .int(85))
+        #expect(p["total_spend_usd"] == .double(1260))
+        #expect(p["total_rise"] == .double(62.5))
+        #expect(p["unfitted_spend_share"] == .double(0.05))
+        #expect(p["method"] == .string(SpendMeterFitter.method))
+        // Only the opus model has spend; the rest rank by name after it.
+        guard case .object(let models)? = p["model_rates"] else { Issue.record("no model_rates"); return }
+        #expect(models.count == 5)
+        #expect(models[F.opus] == .double(0.0512345678))
+        #expect(!models.keys.contains { $0.contains("acme") })
+
+        // Same day again: nothing more.
+        let before = sink.events.count
+        #expect(try await worker.runIfDue(now: now.addingTimeInterval(3600), timeZone: F.utc,
+                                          stateStore: stateStore, usageAllowed: { true }, emit: sink.record) == nil)
+        #expect(sink.events.count == before)
+    }
+
+    @Test("a fit not made today sends no plan_rate_day, and Usage data off sends nothing")
+    func planRateGates() async throws {
+        let c = try container()
+        try seed(ModelContext(c))   // fits of the 1st and 14th only
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let sink = Recorder()
+        _ = try await AllowanceDetectorWorker(modelContainer: c).runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { true }, emit: sink.record)
+        #expect(!sink.events.contains { $0.name == "plan_rate_day" })
+
+        let c2 = try container()
+        try seed(ModelContext(c2))
+        try addFit(c2, day: "2026-11-15")
+        let (store2, cleanup2) = store()
+        defer { cleanup2() }
+        let off = Recorder()
+        let report = try #require(try await AllowanceDetectorWorker(modelContainer: c2).runIfDue(
+            now: now, timeZone: F.utc, stateStore: store2, usageAllowed: { false }, emit: off.record))
+        #expect(report.events.contains { $0.name == "plan_rate_day" })
+        #expect(off.events.isEmpty)
+    }
+
+    @Test("rate_limit_tier: default_claude_<word>[_<n>x], else other")
+    func tierAllowList() {
+        #expect(PlanRateTelemetry.tierWord("default_claude_max_20x") == "default_claude_max_20x")
+        #expect(PlanRateTelemetry.tierWord("default_claude_max_5x") == "default_claude_max_5x")
+        #expect(PlanRateTelemetry.tierWord("Default_Claude_Pro") == "default_claude_pro")
+        #expect(PlanRateTelemetry.tierWord("default_claude_ai") == "default_claude_ai")
+        #expect(PlanRateTelemetry.tierWord("acme_team_secret") == "other")
+        #expect(PlanRateTelemetry.tierWord("default_claude_max_20x/Users/someone") == "other")
+        #expect(PlanRateTelemetry.tierWord("default_claude_max_20x_extra") == "other")
+        #expect(PlanRateTelemetry.tierWord("default_claude_") == "other")
+        #expect(PlanRateTelemetry.tierWord("someone@example.com") == "other")
+        #expect(PlanRateTelemetry.tierWord(nil) == "other")
+    }
+
+    @Test("the plan rate payload carries no account id, email, org or path")
+    func planRatePayload() throws {
+        let fit = PlanRateTelemetry.Fit(
+            window: "weekly_fable", pooledRate: 0.1, r2: 0.5, hours: 10, activeHours: 5, totalSpendUSD: 0,
+            totalRise: 1, unfittedSpendUSD: 0, method: "nnls-hourly-v1",
+            modelRates: ["/Users/someone/model": 1, "gpt-4o": 2], modelSpend: [:])
+        let e = AnalyticsEvent.planRateDay(fit, label: .init(index: 1, plan: "max_20x"), tier: "x@y.com",
+                                           day: "2026-11-14", at: F.at(12))
+        #expect(e.properties["rate_limit_tier"] == .string("other"))
+        #expect(e.properties["unfitted_spend_share"] == .double(0))
+        guard case .object(let models)? = e.properties["model_rates"] else { Issue.record("no model_rates"); return }
+        #expect(Set(models.keys) == ["other"])
+        let payload = AnalyticsPayload.item(e, context: .init(
+            distinctId: "X", appVersion: "1", appBuild: "1", buildConfig: "release", macOS: "15.0"))
+        let json = String(decoding: try JSONSerialization.data(
+            withJSONObject: payload["properties"] as! [String: Any]), as: UTF8.self)
+        for leak in ["someone", "y.com", "gpt-4o", "acct-a"] { #expect(!json.contains(leak)) }
     }
 
     @Test("days away are caught up, a week at most")

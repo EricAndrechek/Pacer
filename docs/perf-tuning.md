@@ -442,6 +442,51 @@ rows, new grade inputs, and a day without a full pass read everything again.
   surface (6 MB for the busiest five-hour surface), as `EngineEvalOutcome` has
   no index on `periodKey`.
 
+## A new login's live meter: tier rate and early fit (2026-12-11, #613)
+
+A login added today, or every login on a new install, had no live meter until
+a day of readings and the next daily fit. Two things now fill that gap, and
+both are bounded so an established account pays almost nothing:
+
+- **The tier rate** (`LiveMeterTierRates`), read where the live value is
+  built (`LiveMeterSource.rates`). Per window, what a build reads:
+  - a strong own fit on 24 or more active hours: one fit probe, as before;
+  - no own fit, or a weak one short of rise: that probe and one more, the
+    window's oldest reading (`isYoung`, indexed); an established window stops
+    there, whatever its tier;
+  - a young window, or a strong own fit on fewer hours (on an established
+    install, a per-model cap fitted on few hours at most): the tier map and
+    the siblings' newest fits besides. Both are read once per source, that
+    is once per board build, snapshot or poll measurement
+    (`LiveMeterSource.TierReads`): one fetch of the few `Account` rows, and
+    one fit probe per sibling and window (`fetchLimit` 1 on the
+    `(accountId, window, fittedDay)` index), shared by every account in the
+    build that asks for the same window.
+- **The early fit** (`SpendMeterEarlyFit`, `SpendMeterFitWorker.fitEarly`):
+  started by the poll after its save, in memory there (a lock and a
+  dictionary lookup), then at most once per 15 minutes per account in a
+  detached task with its own model actor, and only once the app has run the
+  day's daily fit. It stops after one fit probe per window when every window
+  has a strong daily fit, and after one more indexed probe (the window's
+  oldest reading) when the window is older than the fit's 14-day span. Only a
+  young window with no tier rate reads its readings and hourly spend and is
+  fitted, and only a strong fit is saved: one row.
+
+Measured on a copy of the owner's store (`LiveMeterEarlyFitProbe`, six
+logins, 2026-12-11):
+
+- the live board's whole build (`LiveMeterBoard.build`, every account, the
+  turns since each reading included) took 52.5 ms median of five, 67.8 ms
+  cold, for 9 live values: 4 on an own mature fit, 4 on a young one, 1 on the
+  tier rate;
+- the early pass per account, as the poll would start it, took 0.3–1.3 ms for
+  the five logins with nothing to fit (a strong daily fit, or a history older
+  than the span) and 7.1 ms for one three hours old whose five-hour window was
+  read, fitted on 4 active hours and stored.
+
+Why these rules and thresholds: the comments on `LiveMeterTierRates`,
+`SpendMeterFitter.minActiveHours` and `SpendMeterFitWorker.fitEarly`.
+
 ## Retraining the arena models every six hours (2026-12-04)
 
 About 31% of the owner's Mac's Pacer CPU was five live-forecast rounds a day

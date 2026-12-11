@@ -89,7 +89,9 @@ public final class Z001LiveMeterOutcome {
     /// restarted at 0 plus the spend after the reset.
     public var restarted: Bool
     /// The `SpendMeterFit.fittedDay` whose rates built the value: the fit id,
-    /// with `accountId` and `window`.
+    /// with `accountId` and `window`. `tier:<day>` when the value was built
+    /// on the plan tier's other logins' rate (`LiveMeterTierRates`, #613):
+    /// no row of this account's joins it.
     public var fitDay: String
 
     // MARK: The guards

@@ -10,8 +10,10 @@ import SwiftData
 /// about ±30% across model generations, and the allowance views (#227) read
 /// how it moved. A refit on the same day replaces that day's row.
 ///
-/// Written once a day by `SpendMeterFitWorker`; read by the live meter
-/// (#318) and the allowance views (#219, #227, #277). A few rows per day.
+/// Written once a day by `SpendMeterFitWorker`, and for a login too new for
+/// that as soon as its data supports a fit (`SpendMeterFitWorker.fitEarly`,
+/// #613); read by the live meter (#318) and the allowance views (#219, #227,
+/// #277). A few rows per day.
 ///
 /// **The intercept is never added between readings.** It is "usage not on
 /// this Mac" — claude.ai, a phone, cloud routines — as points per observed
@@ -83,8 +85,32 @@ public final class SpendMeterFit {
     public var noSpendRiseShare: Double = 0
 
     /// `SpendMeterFitter.method` at fit time, e.g. `nnls-hourly-v1`, so a
-    /// later method can tell its rows from these.
+    /// later method can tell its rows from these; `SpendMeterFitter
+    /// .earlyMethod` for a new login's early fit (#613), made on a span
+    /// ending mid-day and refitted until the day's next daily fit.
     public var method: String = ""
+
+    /// A new login's early fit (`SpendMeterFitter.earlyMethod`, #613): made
+    /// on a span ending mid-day from a few hours of a young window, and
+    /// superseded by the next daily fit. Nothing that compares a day against
+    /// an earlier fit (the allowance detector's reference, a day's plan rate)
+    /// should take one for a settled rate.
+    public var isEarly: Bool { method == SpendMeterFitter.earlyMethod }
+
+    /// A settled daily fit: not early, and on 24 or more active hours
+    /// (`LiveMeterTierRates.minOwnActiveHours`). A young login's first daily
+    /// fits, made on as few as `SpendMeterFitter.minActiveHours`, are not:
+    /// fine to show a live value from, not to measure another day against.
+    public var isMature: Bool { !isEarly && activeHours >= LiveMeterTierRates.minOwnActiveHours }
+
+    /// A fit another day may be measured against (the allowance detector's
+    /// reference): a daily fit over at least a day of watching, the gate the
+    /// daily fitter had before #613 (`minHours = 24`, observed hours). Not
+    /// `isMature`: an established window that is quiet (a per-model cap, a
+    /// lightly used login) has few active hours over two weeks of watching,
+    /// and its fit is as settled as any; what must not be a reference is a
+    /// new login's first, part-day fit, or an early one.
+    public var isReference: Bool { !isEarly && hours >= 24 }
 
     public static func makeKey(accountId: String, window: String, fittedDay: String) -> String {
         "\(accountId)|\(window)|\(fittedDay)"

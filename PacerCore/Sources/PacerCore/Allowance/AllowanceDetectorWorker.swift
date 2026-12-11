@@ -105,8 +105,11 @@ public actor AllowanceDetectorWorker {
         let fitFrom = firstContext.oldestFitDay
         let fitTo = lastContext.newestFitDay
         var fits: [String: [String: [AllowanceDetector.Reference]]] = [:]
+        // Mature fits only (#613): never an early fit, nor a young login's
+        // daily fit on fewer than 24 active hours. A few hours of a new login
+        // are not the settled rate a day is measured against.
         for row in try modelContext.fetch(FetchDescriptor<SpendMeterFit>(
-            predicate: #Predicate { $0.fittedDay >= fitFrom && $0.fittedDay <= fitTo })) {
+            predicate: #Predicate { $0.fittedDay >= fitFrom && $0.fittedDay <= fitTo })) where row.isReference {
             fits[row.accountId, default: [:]][row.window, default: []].append(AllowanceDetector.Reference(
                 fittedDay: row.fittedDay,
                 spanStartDay: TokenSample.formatDate(row.spanStart, timeZone: timeZone),
@@ -153,6 +156,24 @@ public actor AllowanceDetectorWorker {
                 events += selector.events(outcome, accountId: p.accountId, label: label, at: noon, newest: newest)
             }
         }
+
+        // The plan rate (#624): the fits the daily job made today, one event
+        // per account and window, on the newest day only. This run is the
+        // day's once-only (the detector's `lastDay`), so it needs no state of
+        // its own.
+        let todayKey = TokenSample.formatDate(now, timeZone: timeZone)
+        var names: [String: [String: String]] = [:]
+        for p in prepared { names[p.accountId] = Dictionary(
+            p.windows.sorted { $0.key < $1.key }.map { ($0.key, $0.name) }, uniquingKeysWith: { a, _ in a }) }
+        // Daily fits only: an early fit (#613) covers part of a day and is
+        // refitted every 15 minutes, so it is not a plan's rate to report.
+        let todaysFits = try modelContext.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == todayKey })).filter { !$0.isEarly }
+        events += PlanRateTelemetry.events(
+            fits: todaysFits, names: names, spend: spend, labels: labels,
+            tiers: Dictionary(accounts.map { ($0.id, $0.rateLimitTier) }, uniquingKeysWith: { a, _ in a }),
+            day: lastContext.day, at: lastContext.interval.start.addingTimeInterval(12 * 3600),
+            timeZone: timeZone)
 
         // Saved before anything is sent: a crash after a send must not send
         // the same day again.

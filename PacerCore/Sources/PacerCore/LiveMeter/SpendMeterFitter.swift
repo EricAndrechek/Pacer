@@ -141,6 +141,10 @@ public struct SpendMeterFitResult: Sendable, Equatable {
 public enum SpendMeterFitter {
 
     public static let method = "nnls-hourly-v1"
+    /// The same fit made early (`SpendMeterFitWorker.fitEarly`, #613) on a
+    /// span ending mid-day: stored under this so the early path knows its own
+    /// rows, which it refits, from the daily job's, which it never touches.
+    public static let earlyMethod = "nnls-hourly-v1-early"
     /// Trailing days per fit. The owner's decision on #317: the factor
     /// drifts by about ±30% across model generations, and 14 days is what
     /// the lab replay tested.
@@ -164,9 +168,49 @@ public enum SpendMeterFitter {
 
     // Below these a fit is noise, and no fit is better than a wrong one: the
     // live meter (#318) shows the plain reading when it has no rate.
-    public static let minHours = 24
+    //
+    // **Data, not the calendar (#613).** The gate was 24 observed hours, so a
+    // login added today, and every account on a new install, had no rate
+    // until a day of readings and the next daily fit: late the next day or
+    // the day after, which is when the estimate helps most (a smaller plan's
+    // 5-hour window can climb ~50%/h, a point a minute, between readings
+    // minutes apart). What pins a rate is not how long the meter was watched
+    // but in how many separate hours it climbed or was spent against: those
+    // are the fit's rows.
+    //
+    // Four, from the replay of the owner's store (`LiveMeterEarlyFitProbe`:
+    // every account's five-hour and seven-day windows as if the login were
+    // new, 114 and 189 starts, scored against the next reading the way
+    // `LiveMeterOutcome` records it). On the five-hour window a fit from two
+    // active hours missed by as much as the bare reading (p95 5 points); from
+    // three, p95 3 and a mean of 0.88; from four or five, p95 3 and a mean of
+    // 0.71, against p95 2 and 0.66 for a fit of the first 24 hours; from six
+    // to eight, p95 2. Each step up costs one to two hours more without a
+    // value: the first fit came a median 5.2 hours after the first reading at
+    // four, 7.2 at six, against 41.6 under the old rule.
+    public static let minActiveHours = 4
     public static let minRise = 2.0
     public static let minSpendUSD = 5.0
+
+    /// The data a fit needs before it is made at all. `standard` is the
+    /// shipped gate; the early-fit replay (`LiveMeterEarlyFitProbe`) passes a
+    /// looser one to see what each threshold would have cost and bought.
+    public struct Sufficiency: Sendable, Equatable {
+        /// Observed hours in which the meter rose or counted spend landed.
+        public var minActiveHours: Int
+        public var minRise: Double
+        public var minSpendUSD: Double
+
+        public init(minActiveHours: Int, minRise: Double, minSpendUSD: Double) {
+            self.minActiveHours = minActiveHours
+            self.minRise = minRise
+            self.minSpendUSD = minSpendUSD
+        }
+
+        public static let standard = Sufficiency(
+            minActiveHours: SpendMeterFitter.minActiveHours,
+            minRise: SpendMeterFitter.minRise, minSpendUSD: SpendMeterFitter.minSpendUSD)
+    }
 
     public enum Outcome: Sendable, Equatable {
         case fitted(SpendMeterFitResult)
@@ -181,6 +225,13 @@ public enum SpendMeterFitter {
         let start = calendar.date(byAdding: .day, value: -spanDays, to: end)
             ?? end.addingTimeInterval(-Double(spanDays) * 86_400)
         return DateInterval(start: start, end: end)
+    }
+
+    /// The span an early fit (#613) covers: the `spanDays` before `end`,
+    /// which need not fall on midnight. See `SpendMeterFitWorker.fitEarly`
+    /// for where `end` falls.
+    public static func span(endingAt end: Date) -> DateInterval {
+        DateInterval(start: end.addingTimeInterval(-Double(spanDays) * 86_400), end: end)
     }
 
     /// Which models' spend can move a scoped cap: those whose id names the
@@ -215,12 +266,11 @@ public enum SpendMeterFitter {
         accountId: String, window: String, duration: TimeInterval,
         readings: [MeterReading], spend: [HourlySpend],
         span: DateInterval, timeZone: TimeZone,
-        counts: (@Sendable (String) -> Bool)? = nil
+        counts: (@Sendable (String) -> Bool)? = nil,
+        sufficiency: Sufficiency = .standard
     ) -> Outcome {
         let observed = hourlyRise(readings: readings, duration: duration, span: span, timeZone: timeZone)
-        guard observed.count >= minHours else {
-            return .skipped(reason: "\(observed.count) observed hours (need \(minHours))")
-        }
+        guard !observed.isEmpty else { return .skipped(reason: "no observed hours") }
 
         // Spend in the observed hours only. Every sum here runs in a fixed
         // order (hour, then model), never a dictionary's or the store's: the
@@ -245,11 +295,16 @@ public enum SpendMeterFitter {
         let modelNames = modelTotals.keys.sorted()
         let totalSpend = modelNames.reduce(0) { $0 + modelTotals[$1]! }
         let totalRise = hours.reduce(0) { $0 + observed[$1]!.rise }
-        guard totalSpend >= minSpendUSD else {
-            return .skipped(reason: String(format: "$%.2f spent (need $%.0f)", totalSpend, minSpendUSD))
+        guard totalSpend >= sufficiency.minSpendUSD else {
+            return .skipped(reason: String(format: "$%.2f spent (need $%.0f)", totalSpend, sufficiency.minSpendUSD))
         }
-        guard totalRise >= minRise else {
-            return .skipped(reason: String(format: "%.0f points of rise (need %.0f)", totalRise, minRise))
+        guard totalRise >= sufficiency.minRise else {
+            return .skipped(reason: String(format: "%.0f points of rise (need %.0f)", totalRise, sufficiency.minRise))
+        }
+        // The hours the error is scored over, counted before the fit is made.
+        let active = hours.filter { observed[$0]!.rise > 0 || spendByHour[$0] != nil }.count
+        guard active >= sufficiency.minActiveHours else {
+            return .skipped(reason: "\(active) active hours (need \(sufficiency.minActiveHours))")
         }
 
         let models = modelTotals

@@ -74,4 +74,6 @@ public enum AnalyticsEventName: String, Sendable, CaseIterable {
     case allowanceAlarm = "allowance_alarm"
     case allowanceEarlyReset = "allowance_early_reset"
     case costRateDay = "cost_rate_day"
+    /// Each account's fitted plan rate, once a day (#624).
+    case planRateDay = "plan_rate_day"
 }
