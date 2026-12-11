@@ -254,6 +254,24 @@ RESERVE_WEEK_MAX=50" "" ' 5: 5h 0% .*reserve to 5h 50 7d 50'
 t "Q8 on the spend-first slot that is also the reserve: no off-the-reserve" '^[0-9:]{8} no switch: 5 at 30%' \
   5 "5:30:200:40:ok 1:0:-:20:ok $QS" "$QC
 RESERVE_SLOT=5"
+# --- earliest weekly reset first (WEEK_EDF; owner, 2026-12-11) ---
+WS="2:0:-:99:ok 4:0:-:100:ok"
+t "EDF1 earliest reset: move to the week that resets first" 'WOULD SWITCH → 3 .*\[earliest reset: 3.s week resets in 1d00h \(7d 40%\)' \
+  1 "1:null:-:50:ok:8640 3:null:-:40:ok:1440 $WS" 'WEEK_EDF=1'
+t "EDF1' without WEEK_EDF: stays" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:50:ok:8640 3:null:-:40:ok:1440 $WS"
+t "EDF2 a reset under EDF_MARGIN sooner is no reason to move" '^[0-9:]{8} no switch: 1 at 0%' \
+  1 "1:null:-:50:ok:1500 3:null:-:40:ok:1470 $WS" 'WEEK_EDF=1'
+t "EDF3 no stagger onto an account that resets later" '^[0-9:]{8} no switch: 6 at 50%' \
+  6 "6:50:100:40:ok:1440 1:null:-:20:ok:8640 $WS" 'WEEK_EDF=1'
+t "EDF4 at a 7d limit EDF picks the soonest weekly reset" 'WOULD SWITCH → 3 .*\[7-day: 1 at 91%' \
+  1 "1:null:-:91:ok:8640 6:30:30:20:ok:8000 3:null:-:40:ok:1440 $WS" 'WEEK_EDF=1'
+t "EDF4' the same without EDF picks the running 5h window" 'WOULD SWITCH → 6 .*\[7-day: 1 at 91%' \
+  1 "1:null:-:91:ok:8640 6:30:30:20:ok:8000 3:null:-:40:ok:1440 $WS"
+t "EDF5 a reserve with zero caps never bridges" '^[0-9:]{8} HOLD 1 ' \
+  1 "1:null:-:91:ok 5:0:-:0:ok $WS" $'RESERVE_SLOT=5\nRESERVE_5H_MAX=0\nRESERVE_WEEK_MAX=0'
+t "EDF6 on a zero-cap reserve: off it as soon as another has room" 'WOULD SWITCH → 1 .*\[off the reserve' \
+  5 "5:10:200:10:ok 1:null:-:20:ok $WS" $'RESERVE_SLOT=5\nRESERVE_5H_MAX=0\nRESERVE_WEEK_MAX=0\nWEEK_EDF=1'
 t "10g 7-day rule" 'WOULD SWITCH → 2 .*\[7-day: 1 at 91% on its 7d' \
   1 "1:30:200:91:ok 2:50:120:10:ok 3:0:-:99:ok 4:0:-:100:ok"
 t "10h a passed 7d reset counts as 0%" 'WOULD SWITCH → 2 .*\[limit:' \
