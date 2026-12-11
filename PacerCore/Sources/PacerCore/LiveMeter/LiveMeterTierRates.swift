@@ -35,9 +35,12 @@ import Foundation
 ///
 /// **Which siblings.** Every other account reporting the same
 /// `rateLimitTier`, whatever it is called (nothing here knows a plan's
-/// name), with a strong fit (`LiveMeterRates.isStrong`) of exactly the same
-/// window key made within `maxFitAgeDays`. A five-hour window whose siblings
-/// have none gets no tier rate, and falls back to its own early fit.
+/// name), whose newest fit of exactly the same window key is a mature daily
+/// one (`isMatureSibling`: strong, on `minOwnActiveHours` active hours or
+/// more, not an early fit) made within `maxFitAgeDays`. Only those were
+/// measured as siblings in the replay; a sibling that is itself new would
+/// hand its own few hours on. A five-hour window whose siblings have none
+/// gets no tier rate, and falls back to its own early fit.
 ///
 /// **How good.** As good as the account's own fit. Each of the four logins
 /// on one tier scored with the other three's median against its own daily
@@ -112,10 +115,16 @@ public enum LiveMeterTierRates {
         return ratio > maxSpread || ratio < 1 / maxSpread
     }
 
+    /// Whether a sibling's fit may stand in the tier rate: its own mature
+    /// daily fit, strong, on `minOwnActiveHours` or more, not early.
+    public static func isMatureSibling(_ fit: LiveMeterRates) -> Bool {
+        ownFitEarned(fit) && !fit.isEarly && !fit.isTierRate && fit.pooledRate > 0
+    }
+
     /// The tier rate from the siblings' own newest fits of one window, or nil
-    /// when fewer than `minSiblings` are strong or they disagree.
+    /// when fewer than `minSiblings` are mature or they disagree.
     public static func combine(_ siblings: [LiveMeterRates], maxSpread: Double = maxSpread) -> LiveMeterRates? {
-        let strong = siblings.filter { $0.isStrong && !$0.isTierRate && $0.pooledRate > 0 }
+        let strong = siblings.filter(isMatureSibling)
         guard strong.count >= minSiblings,
               let pooled = agreed(strong.map(\.pooledRate), maxSpread: maxSpread) else { return nil }
         var rates: [String: Double] = [:]

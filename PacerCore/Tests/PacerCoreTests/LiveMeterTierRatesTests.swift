@@ -47,6 +47,15 @@ struct LiveMeterTierRatesTests {
         // A weak sibling does not count.
         #expect(LiveMeterTierRates.combine([Self.rates(0.035), Self.rates(0.034, rise: 10)]) == nil)
         #expect(LiveMeterTierRates.combine([Self.rates(0.035), Self.rates(0.034, r2: 0.3)]) == nil)
+        // Nor a sibling that is new itself: its early fit, or a daily one on
+        // fewer than 24 active hours.
+        let early = LiveMeterRates(modelRates: [:], pooledRate: 0.034, r2: 0.9, totalRise: 100,
+                                   activeHours: 40, isEarly: true)
+        let young = LiveMeterRates(modelRates: [:], pooledRate: 0.034, r2: 0.9, totalRise: 100, activeHours: 23)
+        #expect(LiveMeterTierRates.combine([Self.rates(0.035), early]) == nil)
+        #expect(LiveMeterTierRates.combine([Self.rates(0.035), young]) == nil)
+        let mature = LiveMeterRates(modelRates: [:], pooledRate: 0.034, r2: 0.9, totalRise: 100, activeHours: 24)
+        #expect(LiveMeterTierRates.combine([Self.rates(0.035), mature])?.siblings == 2)
         // 1.8× apart: not one conversion.
         #expect(LiveMeterTierRates.combine([Self.rates(0.034), Self.rates(0.062)]) == nil)
         // Within the spread: two are enough.
@@ -183,6 +192,21 @@ struct LiveMeterTierRatesTests {
         #expect(source.rates(account: "new", window: Self.week, now: Self.t0)?.isTierRate == true)
         // A window never read is not young either.
         #expect(!source.isYoung(account: "new", window: "weekly_scoped|Fable|", now: Self.t0))
+    }
+
+    @Test func siblingsThatAreNewThemselvesAreNotCounted() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        // s1's newest fit is an early one, s2's a young daily one: only s3
+        // is mature, and one sibling is not a tier.
+        let early = SpendMeterFit(result: T.fitResult(account: "s1", window: Self.week, pooled: 0.035),
+                                  fittedDay: "2026-12-31", fittedAt: Self.t0)
+        early.method = SpendMeterFitter.earlyMethod
+        context.insert(early)
+        Self.fit(context, "s2", pooled: 0.035, opus: 0.034, day: "2026-12-31", activeHours: 10)
+        try context.save()
+        let source = LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+        #expect(source.rates(account: "new", window: Self.week, now: Self.t0) == nil)
     }
 
     @Test func itsOwnStrongFitReplacesTheTierRate() throws {
