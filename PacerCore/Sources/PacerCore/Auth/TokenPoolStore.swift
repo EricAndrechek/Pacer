@@ -96,8 +96,9 @@ public final class EphemeralTokenPoolStore: TokenPoolStoring, @unchecked Sendabl
 ///
 /// This is a more sensitive secret than the tokens (it's long-lived and
 /// can decrypt all of Desktop's safeStorage), so it lives in Pacer's
-/// app-private, Secure-Enclave-protected keychain item like everything
-/// else — a capability Pacer already exercises on demand, now persisted.
+/// app-private keychain item (a generic password, `AfterFirstUnlock`; not
+/// the Secure Enclave), like the held tokens — a capability Pacer already
+/// exercises on demand, now persisted.
 public protocol DesktopKeyStoring: Sendable {
     func load() -> Data?
     func save(_ key: Data)

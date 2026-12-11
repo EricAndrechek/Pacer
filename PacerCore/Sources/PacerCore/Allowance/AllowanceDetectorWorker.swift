@@ -164,8 +164,10 @@ public actor AllowanceDetectorWorker {
         var names: [String: [String: String]] = [:]
         for p in prepared { names[p.accountId] = Dictionary(
             p.windows.sorted { $0.key < $1.key }.map { ($0.key, $0.name) }, uniquingKeysWith: { a, _ in a }) }
+        // Daily fits only: an early fit (#613) covers part of a day and is
+        // refitted every 15 minutes, so it is not a plan's rate to report.
         let todaysFits = try modelContext.fetch(FetchDescriptor<SpendMeterFit>(
-            predicate: #Predicate { $0.fittedDay == todayKey }))
+            predicate: #Predicate { $0.fittedDay == todayKey })).filter { !$0.isEarly }
         events += PlanRateTelemetry.events(
             fits: todaysFits, names: names, spend: spend, labels: labels,
             tiers: Dictionary(accounts.map { ($0.id, $0.rateLimitTier) }, uniquingKeysWith: { a, _ in a }),
