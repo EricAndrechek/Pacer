@@ -2,17 +2,18 @@ import Foundation
 
 /// The allowance detector's PostHog events (#227, #332), under the "Usage
 /// data" toggle and the daily caps like every `Analytics.capture`. Bands and
-/// our own words only: no rate, cost, token count or exact percentage, and
+/// our own words, plus each band's raw relative change (`drift_pct`, #624);
 /// accounts only as the check-in's local index. docs/telemetry-plan.md,
 /// "Allowance detector".
 extension AnalyticsEvent {
 
     public static func allowanceDay(_ label: AllowanceTelemetry.Label, day: String, window: String,
-                                    drift: AllowanceDriftBand, volume: AllowanceVolumeBand,
+                                    drift: AllowanceDriftBand, driftPct: Double, volume: AllowanceVolumeBand,
                                     topModel: String?, mix: AllowanceDetector.Mix, at: Date) -> AnalyticsEvent {
         AnalyticsEvent(.allowanceDay, properties: label.properties(day: day).merging([
             "window": .string(AnalyticsVocabulary.token(window)),
             "drift_band": .string(drift.rawValue),
+            "drift_pct": .double(driftPct),
             "volume_band": .string(volume.rawValue),
             "top_model": .string(AllowanceTelemetry.modelWord(topModel)),
             "mix": .string(mix.rawValue),
@@ -20,11 +21,12 @@ extension AnalyticsEvent {
     }
 
     public static func allowanceRatioDay(_ label: AllowanceTelemetry.Label, day: String, pair: String,
-                                         drift: AllowanceDriftBand, volume: AllowanceVolumeBand,
+                                         drift: AllowanceDriftBand, driftPct: Double, volume: AllowanceVolumeBand,
                                          at: Date) -> AnalyticsEvent {
         AnalyticsEvent(.allowanceRatioDay, properties: label.properties(day: day).merging([
             "pair": .string(AnalyticsVocabulary.token(pair)),
             "drift_band": .string(drift.rawValue),
+            "drift_pct": .double(driftPct),
             "volume_band": .string(volume.rawValue),
         ]) { _, new in new }, timestamp: at)
     }
@@ -56,9 +58,11 @@ extension AnalyticsEvent {
     /// The change in effective $ per million tokens against the account's own
     /// 14 days before (#332). Never the rate, never a cost.
     public static func costRateDay(_ label: AllowanceTelemetry.Label, day: String,
-                                   drift: AllowanceDriftBand, topModel: String?, at: Date) -> AnalyticsEvent {
+                                   drift: AllowanceDriftBand, driftPct: Double,
+                                   topModel: String?, at: Date) -> AnalyticsEvent {
         AnalyticsEvent(.costRateDay, properties: label.properties(day: day).merging([
             "drift_band": .string(drift.rawValue),
+            "drift_pct": .double(driftPct),
             "top_model": .string(AllowanceTelemetry.modelWord(topModel)),
         ]) { _, new in new }, timestamp: at)
     }
@@ -132,14 +136,14 @@ public enum AllowanceTelemetry {
         let d = o.account
         var out: [AnalyticsEvent] = []
         for m in d.meters where dayEvents && m.skip == nil {
-            guard let drift = m.drift.flatMap(AllowanceDriftBand.init(fraction:)) else { continue }
-            out.append(.allowanceDay(label, day: d.day, window: m.name, drift: drift,
+            guard let fraction = m.drift, let drift = AllowanceDriftBand(fraction: fraction) else { continue }
+            out.append(.allowanceDay(label, day: d.day, window: m.name, drift: drift, driftPct: fraction * 100,
                                      volume: AllowanceVolumeBand(points: m.rise),
                                      topModel: m.topModel, mix: m.mix, at: at))
         }
         for r in d.ratios where dayEvents && r.skip == nil {
-            guard let drift = r.drift.flatMap(AllowanceDriftBand.init(fraction:)) else { continue }
-            out.append(.allowanceRatioDay(label, day: d.day, pair: r.name, drift: drift,
+            guard let fraction = r.drift, let drift = AllowanceDriftBand(fraction: fraction) else { continue }
+            out.append(.allowanceRatioDay(label, day: d.day, pair: r.name, drift: drift, driftPct: fraction * 100,
                                           volume: AllowanceVolumeBand(points: r.volume), at: at))
         }
         for a in o.alarms {
@@ -150,8 +154,9 @@ public enum AllowanceTelemetry {
         for e in d.resets {
             out.append(.allowanceEarlyReset(label, day: d.day, window: e.name, fromPercent: e.from, at: at))
         }
-        if dayEvents, let c = d.costRate, let drift = c.drift.flatMap(AllowanceDriftBand.init(fraction:)) {
-            out.append(.costRateDay(label, day: d.day, drift: drift, topModel: c.topModel, at: at))
+        if dayEvents, let c = d.costRate, let fraction = c.drift,
+           let drift = AllowanceDriftBand(fraction: fraction) {
+            out.append(.costRateDay(label, day: d.day, drift: drift, driftPct: fraction * 100, topModel: c.topModel, at: at))
         }
         return out
     }

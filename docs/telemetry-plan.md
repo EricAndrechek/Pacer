@@ -191,13 +191,32 @@ A silent check, once a day per account, of whether what a point of each usage wi
 
 | Event | When | Properties |
 | --- | --- | --- |
-| `allowance_day` | a window's day that was not skipped (an early-reset or relearning day still sends it) | `window` (`five_hour`, `seven_day`, `weekly_<family>`), `drift_band`, `volume_band`, `top_model` (canonical versioned Claude id, else `other`), `mix` (`baselined`; `new_model` when ≥5% of the day's spend is on models the reference fit has no rate for) |
-| `allowance_ratio_day` | a pair's day that was not skipped and has a two-week reference | `pair` (`seven_day:five_hour`, `weekly_<family>:seven_day`), `drift_band`, `volume_band` |
+| `allowance_day` | a window's day that was not skipped (an early-reset or relearning day still sends it) | `window` (`five_hour`, `seven_day`, `weekly_<family>`), `drift_band`, `drift_pct`, `volume_band`, `top_model` (canonical versioned Claude id, else `other`), `mix` (`baselined`; `new_model` when ≥5% of the day's spend is on models the reference fit has no rate for) |
+| `allowance_ratio_day` | a pair's day that was not skipped and has a two-week reference | `pair` (`seven_day:five_hour`, `weekly_<family>:seven_day`), `drift_band`, `drift_pct`, `volume_band` |
 | `allowance_alarm` | a CUSUM alarm | `series` (`meter`, `ratio`), `window` or `pair`, `direction` (`less` / `more` per point: a rising series means each point buys less), `size_band`, `cause` (`new_model` when the day's mix was, for a ratio the weekly meter's; else `step`) |
 | `allowance_early_reset` | a zeroing inside one cycle | `window`, `from_band` |
-| `cost_rate_day` | a day with use on the account and in its 14 days before | `drift_band`, `top_model` |
+| `cost_rate_day` | a day with use on the account and in its 14 days before | `drift_band`, `drift_pct`, `top_model` |
 
 A day sends at most one `allowance_day` per account and window, one `allowance_ratio_day` per pair and one `cost_rate_day` per account; alarms and early resets are rare. On a catch-up after days away every day is measured (the detector's state stays right) but only the newest day (yesterday) sends its day events; an earlier day sends only its alarms and early resets, at most one alarm per account and window or pair, so a week away is not a burst past the cap. The per-name cap is 100 (debug 30). Fleet-wide, a real change shows as every account of one plan moving its `drift_band` on the same `day`.
+
+**Raw drift (#624).** Beside each `drift_band` the three events above carry `drift_pct`: the same relative change as a number in percent (`+12.5` is a 12.5% rise), unrounded. The bands stay, so queries on them keep working, and a band is always the one `drift_pct` falls in. The owner decided on 2026-12-11 that rates and costs may be sent under Usage data.
+
+### Plan rate (#624, part 1)
+`plan_rate_day`: each account's fitted live-meter rate, so a per-plan baseline can be computed from many Macs (published later, #624 part 2). Under the **Usage data** toggle, through the same door, caps and `AnalyticsPayload` cleaning as the allowance events. Sent by `AllowanceDetectorWorker`, once a day (its `lastDay` bookkeeping, so a relaunch the same day sends nothing and a catch-up sends only the newest day), per account and window that has a fit made that day by the daily spend → meter fit. Code: `PacerCore/Allowance/PlanRateTelemetry.swift`.
+
+| Property | Value |
+| --- | --- |
+| `plan`, `account_index`, `day` | as the allowance events (`day` is the last day the fit covers) |
+| `rate_limit_tier` | the raw tier string if it is `default_claude_<word>[_<n>x]` (`default_claude_max_20x`), else `other` |
+| `window` | `five_hour`, `seven_day` or `weekly_<family>` |
+| `pooled_rate` | meter percent per API-dollar, unrounded |
+| `r2`, `hours`, `active_hours` | the fit's quality and size |
+| `total_spend_usd`, `total_rise` | the fit span's spend and meter rise |
+| `unfitted_spend_share` | share of the spend on models too small to fit |
+| `method` | the fit method, e.g. `nnls-hourly-v1` |
+| `model_rates` | object: canonical Claude model id (else `other`) → rate, for the 5 models with the most spend |
+
+Never sent: an account id, email, organization or project name.
 
 ## PostHog
 
@@ -295,7 +314,8 @@ frame or forecast):
 | `notification_action` | notification response | `action`: `mute`, `open`, `click`, `dismiss`; `window` |
 | `arena_speed_up` | compare sheet's Speed up (`ArenaSpeedUp`), and when a speed-up ends on its own | `action`: `start`, `stop`, `caught_up`, `time_up`; `from` (start only): `in_use`, `battery`, `low_power`, `thermal`, `low_memory`, `busy`, `full`, `unknown`; `workers` (start only, this Mac's most, as a band): `1`, `2-4`, `5-8`, `9+`; `minutes` (every end, coarse) |
 | `daily_checkin` | daily check-in | every field the Sentry `checkin.snapshot` carried until 2026-11 (settings, clients, accounts and plans, usage bands, lifecycle, environment, install, widgets, models present, `counter.*`) |
-| `allowance_day`, `allowance_ratio_day`, `allowance_alarm`, `allowance_early_reset`, `cost_rate_day` | once a day, after the spend → meter fit | bands only; see "Allowance detector" above |
+| `allowance_day`, `allowance_ratio_day`, `allowance_alarm`, `allowance_early_reset`, `cost_rate_day` | once a day, after the spend → meter fit | bands and `drift_pct`; see "Allowance detector" above |
+| `plan_rate_day` | once a day per account and window with a fit | the fitted rate and its quality; see "Plan rate" above |
 
 **Locale and language (2026-12-04).** `daily_checkin` carries six `env.*`
 fields so the owner can decide whether translations and a display currency
