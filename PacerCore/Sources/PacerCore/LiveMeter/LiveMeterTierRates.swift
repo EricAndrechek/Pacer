@@ -14,13 +14,21 @@ import Foundation
 ///
 /// **When.** Until the account's own fit has earned it (`ownFitEarned`:
 /// strong, on `minOwnActiveHours` active hours or more), while its own data
-/// leaves room (`ownFitDefers`): no fit of the window, a strong one on fewer
-/// active hours, or a weak one made in its first days for want of rise. A
-/// weak own fit that saw enough rise is its own data saying the meter does
-/// not follow its spend; one made on a week or more of watching is a quiet
-/// window, not a new one (a per-model cap that rose 9 points in a
-/// fortnight). No other login's rate overrides either. With no tier rate to
-/// take, a young own fit is still used: it beats the bare reading.
+/// leaves room (`ownFitDefers`): a strong own fit on fewer active hours; or,
+/// for a young window (its first reading within the fit's 14-day span), no
+/// fit at all or a weak one for want of rise. A weak own fit that saw enough
+/// rise is its own data saying the meter does not follow its spend, and no
+/// other login's rate overrides that. With no tier rate to take, a young own
+/// fit is still used: it beats the bare reading.
+///
+/// **No fit is not a new login.** A fit the fitter refuses stores nothing, so
+/// an established login whose meter climbs on usage elsewhere (claude.ai, a
+/// phone) with too little spend on this Mac has no row at all, exactly like
+/// a login added an hour ago. Taking the tier rate there would show a live
+/// value its own data never supported, and move the `pacer` gate from padding
+/// the reading's age (9–15 points at 60%/h) to a live value's 1–3. So the
+/// window's age decides, by the calendar (its oldest reading), not by hours
+/// watched, which a Mac asleep half the day never piles up.
 ///
 /// **Which siblings.** Every other account reporting the same
 /// `rateLimitTier`, whatever it is called (nothing here knows a plan's
@@ -63,11 +71,6 @@ public enum LiveMeterTierRates {
     /// is refitted daily.
     public static let maxFitAgeDays = 7
 
-    /// An own fit on fewer observed hours than this is a new login's: half
-    /// the fit's span. A window watched for longer that still has too little
-    /// rise is quiet, and stays on its readings.
-    public static let maxNewHours = SpendMeterFitter.spanDays * 24 / 2
-
     /// The active hours an own fit needs to replace a tier rate there is.
     ///
     /// From the replay (`LiveMeterEarlyFitProbe`, five-hour window, whole
@@ -85,14 +88,15 @@ public enum LiveMeterTierRates {
         return own.isStrong && own.activeHours >= minOwnActiveHours
     }
 
-    /// Whether the account's own newest fit leaves room for a tier rate:
-    /// there is none; it is strong but not yet earned; or it is weak for
-    /// want of rise rather than for failing to explain the rise it saw, and
-    /// was made in the login's first days.
-    public static func ownFitDefers(_ own: LiveMeterRates?) -> Bool {
-        guard let own else { return true }
-        if own.isStrong { return !ownFitEarned(own) }
-        return own.totalRise < LiveMeter.minFitRise && own.hours < maxNewHours
+    /// Whether the account's own newest fit leaves room for a tier rate: it
+    /// is strong but not yet earned; or the window is young (`young`, asked
+    /// only then: an indexed probe of its oldest reading) and there is no fit,
+    /// or a weak one for want of rise rather than for failing to explain the
+    /// rise it saw.
+    public static func ownFitDefers(_ own: LiveMeterRates?, young: () -> Bool) -> Bool {
+        if let own, own.isStrong { return !ownFitEarned(own) }
+        if let own, own.totalRise >= LiveMeter.minFitRise { return false }
+        return young()
     }
 
     /// The tier rate from the siblings' own newest fits of one window, or nil
@@ -114,7 +118,6 @@ public enum LiveMeterTierRates {
             r2: strong.map(\.r2).min() ?? 0,
             totalRise: strong.map(\.totalRise).min() ?? 0,
             siblings: strong.count,
-            hours: strong.map(\.hours).min() ?? 0,
             activeHours: strong.map(\.activeHours).min() ?? 0)
     }
 
