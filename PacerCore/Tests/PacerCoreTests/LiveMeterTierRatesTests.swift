@@ -53,20 +53,21 @@ struct LiveMeterTierRatesTests {
         #expect(LiveMeterTierRates.combine([Self.rates(0.034), Self.rates(0.036)])?.pooledRate == 0.035)
     }
 
-    @Test func onlyAMissingOwnFitOrANewOneShortOfRiseLeavesRoomForATierRate() {
-        #expect(LiveMeterTierRates.ownFitDefers(nil))
-        // A new login's fit, weak for want of rise: its own data has not had
-        // its say.
-        #expect(LiveMeterTierRates.ownFitDefers(LiveMeterRates(
-            modelRates: [:], pooledRate: 0.05, r2: 0.9, totalRise: 12, hours: 20)))
-        // The same on a fortnight of watching: a quiet window, not a new one.
-        #expect(!LiveMeterTierRates.ownFitDefers(LiveMeterRates(
-            modelRates: [:], pooledRate: 0.05, r2: 0.9, totalRise: 12, hours: 336)))
-        // Strong: its own.
-        #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05)))
+    @Test func onlyAYoungWindowWithNoFitOrOneShortOfRiseLeavesRoomForATierRate() {
+        let short = Self.rates(0.05, rise: 12)
+        // A young window: no fit, or one weak for want of rise.
+        #expect(LiveMeterTierRates.ownFitDefers(nil, young: { true }))
+        #expect(LiveMeterTierRates.ownFitDefers(short, young: { true }))
+        // The same on a window older than the span: established, not new.
+        #expect(!LiveMeterTierRates.ownFitDefers(nil, young: { false }))
+        #expect(!LiveMeterTierRates.ownFitDefers(short, young: { false }))
+        // Strong and earned: its own, and the window's age is not asked.
+        #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05), young: {
+            Issue.record("asked for a strong fit"); return true
+        }))
         // Weak with plenty of rise: its own data says the meter does not
         // follow its spend, and nobody else's rate overrides that.
-        #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05, r2: 0.2, rise: 80)))
+        #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05, r2: 0.2, rise: 80), young: { true }))
     }
 
     // MARK: - The source
@@ -91,12 +92,22 @@ struct LiveMeterTierRatesTests {
             fittedDay: day, fittedAt: t0))
     }
 
-    /// A new login on `tier_a` beside three siblings with seven-day fits, one
-    /// login on another tier, and no five-hour fit anywhere on the tier.
+    static func reading(_ context: ModelContext, _ account: String, window: String = week,
+                        _ pct: Double, at: Date) {
+        context.insert(RateLimitSample(sampledAt: at, window: window, usedPercentage: pct,
+                                       resetsAt: t0.addingTimeInterval(window == week ? 5 * 86_400 : 5 * 3600),
+                                       source: RateLimitSource.oauth,
+                                       accountId: account))
+    }
+
+    /// A new login on `tier_a` (read for the first time an hour ago) beside
+    /// three siblings with seven-day fits, one login on another tier, and no
+    /// five-hour fit anywhere on the tier.
     static func store() throws -> ModelContainer {
         let container = try T.makeContainer()
         let context = ModelContext(container)
         account(context, "new", tier: tier)
+        for window in [week, five] { reading(context, "new", window: window, 5, at: t0.addingTimeInterval(-3600)) }
         for (id, pooled, opus) in [("s1", 0.0336, 0.031), ("s2", 0.0350, 0.034), ("s3", 0.0366, 0.033)] {
             account(context, id, tier: tier)
             fit(context, id, pooled: pooled, opus: opus)
@@ -135,6 +146,25 @@ struct LiveMeterTierRatesTests {
         #expect(abs(v.exactAdded - 3.3) < 1e-9)   // $100 × the tier's Opus rate
     }
 
+    /// No fit is not a new login: an established login whose meter climbs
+    /// on usage elsewhere, with too little spend here to fit, stores no row,
+    /// and must stay on its readings rather than borrow its tier's rate.
+    @Test func anEstablishedWindowWithNoFitTakesNoTierRate() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        Self.account(context, "old", tier: Self.tier)
+        Self.reading(context, "old", 10, at: Self.t0.addingTimeInterval(-20 * 86_400))
+        Self.reading(context, "old", 30, at: Self.t0.addingTimeInterval(-120))
+        try context.save()
+        let source = LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+        #expect(source.rates(account: "old", window: Self.week, now: Self.t0) == nil)
+        #expect(source.value(account: "old", window: Self.week, now: Self.t0) == nil)
+        // The young login beside it does take the tier's rate.
+        #expect(source.rates(account: "new", window: Self.week, now: Self.t0)?.isTierRate == true)
+        // A window never read is not young either.
+        #expect(!source.isYoung(account: "new", window: "weekly_scoped|Fable|", now: Self.t0))
+    }
+
     @Test func itsOwnStrongFitReplacesTheTierRate() throws {
         let container = try Self.store()
         let context = ModelContext(container)
@@ -151,9 +181,9 @@ struct LiveMeterTierRatesTests {
             LiveMeterRates(modelRates: [:], pooledRate: 0.04, r2: 0.9, totalRise: 60, activeHours: active)
         }
         #expect(!LiveMeterTierRates.ownFitEarned(rates(23)))
-        #expect(LiveMeterTierRates.ownFitDefers(rates(23)))
+        #expect(LiveMeterTierRates.ownFitDefers(rates(23), young: { false }))
         #expect(LiveMeterTierRates.ownFitEarned(rates(24)))
-        #expect(!LiveMeterTierRates.ownFitDefers(rates(24)))
+        #expect(!LiveMeterTierRates.ownFitDefers(rates(24), young: { true }))
         // Strong is still required.
         #expect(!LiveMeterTierRates.ownFitEarned(LiveMeterRates(
             modelRates: [:], pooledRate: 0.04, r2: 0.3, totalRise: 60, activeHours: 200)))

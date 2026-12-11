@@ -214,8 +214,34 @@ public struct LiveMeterSource {
     func rates(account: String, window: String, now: Date) -> LiveMeterRates? {
         let own = latestRates(account: account, window: window)
         if LiveMeterTierRates.ownFitEarned(own) { return own }
-        guard LiveMeterTierRates.ownFitDefers(own) else { return own }
+        guard LiveMeterTierRates.ownFitDefers(own, young: { isYoung(account: account, window: window, now: now) })
+        else { return own }
         return tierRates(account: account, window: window, now: now) ?? own
+    }
+
+    /// Whether `window` is new to this store for `account`: its oldest
+    /// reading is within the fit's span (`SpendMeterFitter.spanDays`) of
+    /// `now`. A window with no reading is not.
+    func isYoung(account: String, window: String, now: Date) -> Bool {
+        guard let first = Self.oldestReading(context: context, account: account, window: window) else { return false }
+        return first >= now.addingTimeInterval(-Double(SpendMeterFitter.spanDays) * 86_400)
+    }
+
+    /// The first reading of one window this store holds for `account`: one
+    /// indexed probe of the limit table that window lives in.
+    static func oldestReading(context: ModelContext, account: String, window key: String) -> Date? {
+        if PaceMath.windowDuration(for: key) != nil {
+            var d = FetchDescriptor<RateLimitSample>(
+                predicate: #Predicate { $0.accountId == account && $0.window == key },
+                sortBy: [SortDescriptor(\.sampledAt)])
+            d.fetchLimit = 1
+            return (try? context.fetch(d))?.first?.sampledAt
+        }
+        var d = FetchDescriptor<UsageLimitSample>(
+            predicate: #Predicate { $0.accountId == account && $0.identity == key },
+            sortBy: [SortDescriptor(\.sampledAt)])
+        d.fetchLimit = 1
+        return (try? context.fetch(d))?.first?.sampledAt
     }
 
     /// `LiveMeterTierRates` for this account and window: every other account

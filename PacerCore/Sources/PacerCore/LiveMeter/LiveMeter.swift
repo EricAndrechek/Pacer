@@ -39,10 +39,6 @@ public struct LiveMeterRates: Sendable, Equatable {
     /// How many other logins on the same plan tier the rates were taken
     /// from; 0 when they are the account's own fit.
     public let siblings: Int
-    /// The fit's observed hours (`SpendMeterFit.hours`): how long the meter
-    /// had been watched, for `LiveMeterTierRates.ownFitDefers`. Rates built
-    /// by hand default to a full span.
-    public let hours: Int
     /// The fit's active hours (`SpendMeterFit.activeHours`), for
     /// `LiveMeterTierRates.ownFitEarned`. Rates built by hand default to a
     /// full span.
@@ -50,7 +46,6 @@ public struct LiveMeterRates: Sendable, Equatable {
 
     public init(modelRates: [String: Double], pooledRate: Double, fittedDay: String = "",
                 r2: Double = 1, totalRise: Double = .infinity, siblings: Int = 0,
-                hours: Int = SpendMeterFitter.spanDays * 24,
                 activeHours: Int = SpendMeterFitter.spanDays * 24) {
         self.modelRates = modelRates
         self.pooledRate = pooledRate
@@ -58,7 +53,6 @@ public struct LiveMeterRates: Sendable, Equatable {
         self.r2 = r2
         self.totalRise = totalRise
         self.siblings = siblings
-        self.hours = hours
         self.activeHours = activeHours
     }
 
@@ -67,7 +61,7 @@ public struct LiveMeterRates: Sendable, Equatable {
 
     public init(_ fit: SpendMeterFit) {
         self.init(modelRates: fit.modelRates, pooledRate: fit.pooledRate, fittedDay: fit.fittedDay,
-                  r2: fit.r2, totalRise: fit.totalRise, hours: fit.hours, activeHours: fit.activeHours)
+                  r2: fit.r2, totalRise: fit.totalRise, activeHours: fit.activeHours)
     }
 
     /// Good enough to show a live value from (`LiveMeter.minFitRise`).

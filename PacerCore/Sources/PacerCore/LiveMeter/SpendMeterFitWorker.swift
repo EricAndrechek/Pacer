@@ -194,11 +194,10 @@ public actor SpendMeterFitWorker {
         }
         // 2. Only windows whose history is younger than the span, and that
         // no tier rate covers.
-        let youngSince = now.addingTimeInterval(-Double(SpendMeterFitter.spanDays) * 86_400)
         let source = LiveMeterSource(context: modelContext, mode: .auto)
         let young = Set(lacking.filter { key in
-            guard let first = oldestReading(account: account, window: key), first >= youngSince else { return false }
-            return source.tierRates(account: account, window: key, now: now) == nil
+            source.isYoung(account: account, window: key, now: now)
+                && source.tierRates(account: account, window: key, now: now) == nil
         })
         guard !young.isEmpty else { return [] }
 
@@ -257,23 +256,6 @@ public actor SpendMeterFitWorker {
     /// against 0.82) and came 0.5–1 hour later.
     static func earlySpanEnd(now: Date, timeZone: TimeZone) -> Date {
         now
-    }
-
-    /// The first reading of one window this store holds for `account`: one
-    /// indexed probe of the limit table that window lives in.
-    func oldestReading(account: String, window key: String) -> Date? {
-        if PaceMath.windowDuration(for: key) != nil {
-            var d = FetchDescriptor<RateLimitSample>(
-                predicate: #Predicate { $0.accountId == account && $0.window == key },
-                sortBy: [SortDescriptor(\.sampledAt)])
-            d.fetchLimit = 1
-            return (try? modelContext.fetch(d))?.first?.sampledAt
-        }
-        var d = FetchDescriptor<UsageLimitSample>(
-            predicate: #Predicate { $0.accountId == account && $0.identity == key },
-            sortBy: [SortDescriptor(\.sampledAt)])
-        d.fetchLimit = 1
-        return (try? modelContext.fetch(d))?.first?.sampledAt
     }
 
     // MARK: - Reads
