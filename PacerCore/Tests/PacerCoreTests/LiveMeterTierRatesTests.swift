@@ -201,6 +201,33 @@ struct LiveMeterTierRatesTests {
         #expect(t.pooledRate == 0.0350)
     }
 
+    @Test func aStrongYoungOwnFitThatDisagreesWithTheTierIsKept() throws {
+        let tier = Self.rates(0.035)
+        let young = { (pooled: Double) in
+            LiveMeterRates(modelRates: [:], pooledRate: pooled, r2: 0.9, totalRise: 40, activeHours: 6)
+        }
+        // Within 1.5× either way: the tier rate wins.
+        #expect(!LiveMeterTierRates.ownFitDisagrees(young(0.05), with: tier))
+        #expect(!LiveMeterTierRates.ownFitDisagrees(young(0.024), with: tier))
+        // Outside it, either way: its own.
+        #expect(LiveMeterTierRates.ownFitDisagrees(young(0.06), with: tier))
+        #expect(LiveMeterTierRates.ownFitDisagrees(young(0.02), with: tier))
+        // A weak or missing own fit never disagrees.
+        #expect(!LiveMeterTierRates.ownFitDisagrees(nil, with: tier))
+        #expect(!LiveMeterTierRates.ownFitDisagrees(LiveMeterRates(
+            modelRates: [:], pooledRate: 0.2, r2: 0.9, totalRise: 10, activeHours: 6), with: tier))
+
+        // Through the source: 1.7× the siblings' 0.035, on 10 active hours.
+        let container = try Self.store()
+        let context = ModelContext(container)
+        Self.fit(context, "new", pooled: 0.06, opus: 0.06, activeHours: 10)
+        try context.save()
+        let own = try #require(LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+            .rates(account: "new", window: Self.week, now: Self.t0))
+        #expect(!own.isTierRate)
+        #expect(own.pooledRate == 0.06)
+    }
+
     @Test func atTwentyFourActiveHoursTheOwnFitReplacesTheTierRate() throws {
         let container = try Self.store()
         let context = ModelContext(container)
