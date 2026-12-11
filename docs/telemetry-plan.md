@@ -281,7 +281,7 @@ list become `other`, free strings are tokenized (`[a-z0-9_.:+-]`).
 `menu_bar.icon_style`, `menu_bar.icon_driver` (window kind),
 `toggles.crash_reports`, `toggles.performance`, `toggles.usage_data`; on
 `daily_checkin` also `accounts.count`, `accounts.plans`, `install.age_days`,
-`env.model`, `env.model_name`; on `widget_inventory` `widgets.count`,
+`env.model`, `env.model_name`; on the `daily_checkin` event also `collections.count` (project collections, #634; `TelemetryBands.countBucket`: exact up to 10, then 20, 50, 100 ...); on `widget_inventory` `widgets.count`,
 `widgets.kinds`, `widgets.families`. `$set_once`: `install.first_seen`.
 
 **Events** (all fire on a user action or once a day; nothing per scan cycle,
@@ -370,6 +370,8 @@ updater delegate strips every `X-Pacer-*` header from those requests
 | `X-Pacer-Check` | `manual` (the user chose "Check for Updates…") or `scheduled` (Sparkle's launch and background checks, every price fetch) | every Mac, every request |
 | `X-Pacer-Since-Last-Check` | `lt1h`, `1-6h`, `6-12h`, `12-24h`, `1-7d`, `gt7d` or `never`: time since the previous request of the same kind, from Pacer's own persisted dates (`pacer.appcast.lastCheck`, `pacer.priceHistory.lastFetch`; Sparkle's `lastUpdateCheckDate` is already "now" when the delegate runs) | every Mac, every request |
 | `X-Pacer-Version` | `CFBundleShortVersionString` | price history only (the appcast's Sparkle User-Agent has it) |
+| `X-Pacer-First-Today` | `1` on the first request of each kind (appcast, price history) in the Mac's local day, absent otherwise (#634). The last day sent is persisted per kind (`pacer.appcast.lastFirstToday`, `pacer.priceHistory.lastFirstToday`), the attempt counts, a failed one included; the fallback host never gets it and does not use the day up. Not identifying (one bit a day, the same on every Mac) | every Mac, whatever the toggles; only the user's own app (not in tests or diagnostic modes, which also leave the day unused) |
+| `X-Pacer-Build` | `release` or `debug` (`TelemetryController.buildConfig`; a source build otherwise reports a release version in the User-Agent) (#634) | every Mac, both feeds, whatever the toggles; only the user's own app |
 | `X-Pacer-Id` | the install id, the same as PostHog's `distinct_id` | **only while Usage data is on**, decided for each request; absent when off, with `PACER_TELEMETRY=off`, in tests, in diagnostic launch modes, and before the id exists |
 
 The appcast headers are set on `SPUUpdater.httpHeaders` from
@@ -548,7 +550,7 @@ Not Track or Global Privacy Control.
 
 | Event | When | Properties |
 | --- | --- | --- |
-| `feed_request` | a counted GET of either file | `surface: 'feed'`; `environment` (`production` on pacer.andrechek.com, `preview` on workers.dev, else `development`); `file` (`appcast` \| `price_history`); `status` (the asset's: 200, 304, …); `app_version` (`X-Pacer-Version` when it is X.Y.Z[-pre], 20 characters at most, else the version in Sparkle's `Pacer/<version> Sparkle/<version>`, else null); `app_build` (the build in CFNetwork's `Pacer/<build> CFNetwork/<v> Darwin/<v>`, the price history's request, else null); `sparkle_version`; `darwin_major` and `macos_major` (from `Darwin/<v>`: 20–24 → 11–15, 25 → 26, 27 on → the same number; null when unknown); `country` (Cloudflare's); `window_6h` (UTC day and 6-hour window, `2026-11-25/2`); `pacer_id_present`; `check_kind` and `since_last_check` (below; left out when the header is absent); `$process_person_profile: false`, `$ip: null`, `$geoip_disable: true`, `$lib: 'pacer-site-worker'` |
+| `feed_request` | a counted GET of either file | `surface: 'feed'`; `environment` (`production` on pacer.andrechek.com, `preview` on workers.dev, else `development`); `file` (`appcast` \| `price_history`); `status` (the asset's: 200, 304, …); `app_version` (`X-Pacer-Version` when it is X.Y.Z[-pre], 20 characters at most, else the version in Sparkle's `Pacer/<version> Sparkle/<version>`, else null); `app_build` (the build in CFNetwork's `Pacer/<build> CFNetwork/<v> Darwin/<v>`, the price history's request, else null); `sparkle_version`; `darwin_major` and `macos_major` (from `Darwin/<v>`: 20–24 → 11–15, 25 → 26, 27 on → the same number; null when unknown); `country` (Cloudflare's); `window_6h` (UTC day and 6-hour window, `2026-11-25/2`); `pacer_id_present`; `check_kind`, `since_last_check`, `first_today` and `build` (below; left out when the header is absent); `$process_person_profile: false`, `$ip: null`, `$geoip_disable: true`, `$lib: 'pacer-site-worker'` |
 
 **Request headers** ("Feed requests" above has what the app sends and when):
 each value is checked against its list here, and anything else is recorded as
@@ -559,6 +561,9 @@ each value is checked against its list here, and anything else is recorded as
   `12-24h`, `1-7d`, `gt7d`, `never`).
 - `X-Pacer-Version` → `app_version`, over the User-Agent's (CFNetwork's carries
   only the build).
+- `X-Pacer-First-Today` → `first_today: true` only for the exact value `1`;
+  anything else leaves the property out.
+- `X-Pacer-Build` → `build` (`release`, `debug`; else `unknown`).
 - `X-Pacer-Id`, sent **only while the Usage data toggle is on**: taken as
   `distinct_id` verbatim (a UUID, or a hex token of 16–64 characters; anything
   else is ignored), so the count joins that Mac's own analytics;
@@ -572,7 +577,11 @@ User-Agent itself, cookies, the query string. Every property is one of the
 checked shapes above, so there is no free text for `TelemetryScrubber` to
 clean; the Worker never runs the app's code.
 
-**Reading it.** Macs with Usage data on: distinct `distinct_id` where
+**Reading it.** Macs per day, every Mac, no id (#634): count price-history
+requests with `first_today` (one per Mac per local day; a day whose first
+request never reached the site is missed, and a Mac that crosses midnight
+in another time zone can count twice; older apps send none). Tell source
+builds apart with `build` (absent on older apps). Macs with Usage data on: distinct `distinct_id` where
 `pacer_id_present`. All Macs: `check_kind = 'scheduled'` appcast requests per
 `window_6h` (each Mac checks about once per window, and a launch adds a
 check), split by `app_version` (Sparkle's User-Agent carries it); or

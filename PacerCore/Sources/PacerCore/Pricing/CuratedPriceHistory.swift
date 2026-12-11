@@ -378,9 +378,11 @@ public struct CuratedPriceHistory: Sendable, Equatable {
         let key = PacerPreferenceKeys.priceHistoryLastFetch
         let last = store.object(forKey: key) as? Date
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-        for (k, v) in headers.headers(lastFetch: last, now: now, version: version) {
-            request.setValue(v, forHTTPHeaderField: k)
+        var all = headers.headers(lastFetch: last, now: now, version: version)
+        for (k, v) in FeedRequestHeaders.firstTodayHeader(kind: .priceHistory, store: store, now: now, record: record) {
+            all[k] = v
         }
+        for (k, v) in all { request.setValue(v, forHTTPHeaderField: k) }
         if record { store.set(now, forKey: key) }
         return request
     }

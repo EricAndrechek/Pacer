@@ -21,6 +21,7 @@ enum CrashRelauncher {
 /// The `X-Pacer-Id` header. The local feed has no use for one.
 enum FeedRequestIdentity {
     static func idHeader() -> [String: String] { [:] }
+    static func appHeaders() -> [String: String] { [:] }
 }
 
 /// Pacer's README-screenshot run. Never this app.

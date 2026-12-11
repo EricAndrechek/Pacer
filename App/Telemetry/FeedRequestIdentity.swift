@@ -24,7 +24,18 @@ enum FeedRequestIdentity {
             })
     }
 
+    /// The id (Usage data on) and the build configuration (#634), which only
+    /// the user's own app sends: a test or diagnostic run is neither a
+    /// release nor a debug Mac to count.
+    static func appHeaders() -> [String: String] {
+        var h = idHeader()
+        if LaunchMode.isNormalLaunch {
+            for (k, v) in FeedRequestHeaders.buildHeader(TelemetryController.buildConfig) { h[k] = v }
+        }
+        return h
+    }
+
     static func installPriceHistoryHeaders() {
-        FeedRequestHeaderProvider.priceHistory.setExtra { idHeader() }
+        FeedRequestHeaderProvider.priceHistory.setExtra { appHeaders() }
     }
 }
