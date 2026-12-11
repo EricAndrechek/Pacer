@@ -167,6 +167,13 @@ public struct PacerMetrics: Sendable {
                 m.append(PacerMetric("pacer_rate_limit_live_estimate", (w.liveIsEstimate ?? false) ? 1 : 0,
                                      help: "1 when live_used_ratio is an estimate, 0 when it is the reading (nothing counted spent since).",
                                      labels: labels))
+                // #613: what the live value rests on, as a label; the gate
+                // pads one point more for anything but `own`.
+                if let basis = w.liveBasis {
+                    m.append(PacerMetric("pacer_rate_limit_live_basis_info", 1,
+                                         help: "What live_used_ratio's rates rest on; value is always 1. `basis` is own (this login's fit on 24+ active hours), young (its fit on fewer), early (its fit made mid-day while new) or tier (its plan tier's other logins' rate).",
+                                         labels: labels + [("basis", basis)]))
+                }
                 if let asOf = w.liveAsOf {
                     m.append(PacerMetric("pacer_rate_limit_live_age_seconds",
                                          Double(PacerSnapshotPayload.seconds(from: asOf, until: s.generatedAt)),

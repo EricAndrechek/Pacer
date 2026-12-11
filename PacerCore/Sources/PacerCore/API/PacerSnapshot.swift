@@ -193,6 +193,13 @@ public struct PacerSnapshotPayload: Codable, Sendable {
             /// `liveWholePercentage` minus the reading (minus 0 after a
             /// reset): whole points.
             public let liveAddedPoints: Double?
+            /// What the live value's rates rest on (#613, `LiveMeterBasis`):
+            /// `own` (the account's fit on 24+ active hours), `young` (its fit
+            /// on fewer), `early` (its fit made mid-day while new) or `tier`
+            /// (its plan tier's other logins' rate). Present whenever
+            /// `livePercentage` is. The `pacer` gate pads one point more for
+            /// anything but `own`; a client that ignores it reads as before.
+            public let liveBasis: String?
 
             public init(identity: String, label: String, group: String,
                         usedPercent: Double, resetsAt: Date?, resetsInSeconds: Int?,
@@ -209,7 +216,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                         sampledAt: Date? = nil, sampleAgeSeconds: Int? = nil,
                         livePercentage: Double? = nil, liveAsOf: Date? = nil,
                         liveAddedPoints: Double? = nil, liveIsEstimate: Bool? = nil,
-                        liveWholePercentage: Double? = nil) {
+                        liveWholePercentage: Double? = nil, liveBasis: String? = nil) {
                 self.identity = identity
                 self.label = label
                 self.group = group
@@ -235,6 +242,7 @@ public struct PacerSnapshotPayload: Codable, Sendable {
                 self.liveAddedPoints = liveAddedPoints
                 self.liveIsEstimate = liveIsEstimate
                 self.liveWholePercentage = liveWholePercentage
+                self.liveBasis = liveBasis
             }
         }
 
@@ -406,7 +414,7 @@ public extension PacerSnapshotPayload.Limits.Window {
             // knows no spend after it. Its age is `now − liveAsOf`.
             livePercentage: livePercentage, liveAsOf: liveAsOf,
             liveAddedPoints: liveAddedPoints, liveIsEstimate: liveIsEstimate,
-            liveWholePercentage: liveWholePercentage)
+            liveWholePercentage: liveWholePercentage, liveBasis: liveBasis)
     }
 }
 
@@ -871,7 +879,8 @@ public enum PacerSnapshotBuilder {
             liveAsOf: live?.asOf,
             liveAddedPoints: live?.addedPoints,
             liveIsEstimate: live?.isEstimate,
-            liveWholePercentage: live?.percent)
+            liveWholePercentage: live?.percent,
+            liveBasis: live?.basis.rawValue)
     }
 
     /// The most recent session for one account, or across every account when

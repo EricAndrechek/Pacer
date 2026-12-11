@@ -893,6 +893,7 @@ final class PaceRun {
         var live: [Slot: Double] = [:]
         var liveWhole: [Slot: Double] = [:]
         var liveEstimate: [Slot: Bool] = [:]
+        var liveBasis: [Slot: String] = [:]
         var fields: [String: [Slot: String]] = [:]
         func slot(_ p: PaceMetricPoint) -> Slot {
             let s = Slot(account: p.label("account"), window: p.label("window"))
@@ -919,6 +920,8 @@ final class PaceRun {
                 liveWhole[slot(p)] = (p.value * 100).rounded()
             } else if p.name == "pacer_rate_limit_live_estimate" {
                 liveEstimate[slot(p)] = p.value == 1
+            } else if p.name == "pacer_rate_limit_live_basis_info" {
+                liveBasis[slot(p)] = p.label("basis")
             } else if kept.contains(p.name) {
                 fields[p.name, default: [:]][slot(p)] = p.raw
             }
@@ -961,7 +964,8 @@ final class PaceRun {
                 liveAge: livePercent == nil ? nil : f("pacer_rate_limit_live_age_seconds"),
                 estimate: estimate,
                 coverage: f("pacer_rate_limit_coverage_seconds"),
-                shortBurn: f("pacer_rate_limit_short_burn_percent_per_hour"))
+                shortBurn: f("pacer_rate_limit_short_burn_percent_per_hour"),
+                liveBasis: livePercent == nil ? nil : liveBasis[s])
         }
     }
 

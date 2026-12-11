@@ -223,8 +223,11 @@ struct PaceCommandTests {
     /// value from the spend since: `live` percent (an estimate, to a tenth),
     /// its whole points, 4 s old.
     static func liveMetrics(live: Double, sampleAge: Int = 150, burn: Double = 45,
-                            estimate: Bool = true) -> String {
-        """
+                            estimate: Bool = true, basis: String? = nil) -> String {
+        let basisLine = basis.map {
+            "\npacer_rate_limit_live_basis_info{account=\"org\",window=\"five_hour\",basis=\"\($0)\"} 1"
+        } ?? ""
+        return """
         pacer_rate_limit_used_ratio{account="org",window="five_hour"} 0.9
         pacer_rate_limit_reset_seconds{account="org",window="five_hour"} 3600
         pacer_rate_limit_recent_burn_percent_per_hour{account="org",window="five_hour"} \(PaceFormat.awkNumber(burn))
@@ -232,9 +235,23 @@ struct PaceCommandTests {
         pacer_rate_limit_live_used_ratio{account="org",window="five_hour"} \(String(live / 100))
         pacer_rate_limit_live_whole_ratio{account="org",window="five_hour"} \(String(live.rounded(.down) / 100))
         pacer_rate_limit_live_estimate{account="org",window="five_hour"} \(estimate ? 1 : 0)
-        pacer_rate_limit_live_age_seconds{account="org",window="five_hour"} 4
+        pacer_rate_limit_live_age_seconds{account="org",window="five_hour"} 4\(basisLine)
         pacer_account_info{account="org",name="o",active="true"} 1
         """
+    }
+
+    /// A live value on anything but the account's own mature fit (#613)
+    /// pads one point more: at 45/h, 97 rather than 98.
+    @Test func aLiveValueOnATierRatePadsOnePointMore() throws {
+        let tier = try PaceSandbox(metrics: Self.liveMetrics(live: 97, basis: "tier"))
+        let pause = runPace(tier, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
+        #expect(pause.status == 10)
+        #expect(pause.out.contains("5h at 97% >= safe limit 97%"))
+
+        let own = try PaceSandbox(metrics: Self.liveMetrics(live: 97, basis: "own"))
+        let go = runPace(own, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
+        #expect(go.status == 0)
+        #expect(go.out.contains("safe limit 5h 98%"))
     }
 
     /// The reading alone at 45/h and 150 s old pads 45 × 450 s = 6 points:
@@ -313,11 +330,20 @@ struct PaceCommandTests {
     }
 
     @Test func theLivePaddingFollowsTheBurnBands() {
-        func row(burn: Double, liveAge: String = "0") -> PaceRow {
+        func row(burn: Double, liveAge: String = "0", basis: String? = nil) -> PaceRow {
             PaceRow(account: "org", identity: "five_hour", label: "5h", model: "", percent: 50,
                     resetsIn: "3600", hitEta: nil, burn: nil, willHit: "0",
                     recentBurn: PaceFormat.awkNumber(burn), sampleAge: "120",
-                    reading: 48, liveAge: liveAge)
+                    reading: 48, liveAge: liveAge, liveBasis: basis)
+        }
+        // What the rates rest on (#613): one point more for anything but the
+        // account's own mature fit, none when Pacer does not say.
+        for burn in [0.0, 30, 60] {
+            let base = PaceRules.safeLimit(row(burn: burn))
+            #expect(PaceRules.safeLimit(row(burn: burn, basis: "own")) == base)
+            for basis in ["young", "early", "tier", "something-new"] {
+                #expect(PaceRules.safeLimit(row(burn: burn, basis: basis)) == base - 1, "\(basis) at \(burn)/h")
+            }
         }
         #expect(PaceRules.safeLimit(row(burn: 0)) == 99)
         #expect(PaceRules.safeLimit(row(burn: 19.9)) == 99)
