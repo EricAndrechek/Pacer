@@ -219,10 +219,12 @@ own `PACE_RUN`; that still works.)
   When Pacer has a **live value** for a window (the last reading plus what
   the spend since it adds), the gate judges that, and the safe limit is 100%
   minus the live value's own error at the window's burn: 1 point under 20%/h,
-  2 up to 60%/h, 3 above, and one more when the live value does not rest on
-  the login's own mature fit (a new login's first fits, or the rate of the
-  other logins on its plan); from 60%/h such a value also stops no later than
-  the reading alone would. Otherwise (no fit yet, or a reading over 15 minutes
+  2 up to 60%/h, and from 60%/h four minutes of the burn (4 points at 60%/h,
+  6 at 90, 10 at 150), since a faster climb leaves the estimate further
+  behind; one more when the live value does not rest on the login's own
+  mature fit (a new login's first fits, or the rate of the other logins on
+  its plan), and from 60%/h such a value also stops no later than the
+  reading alone would. Otherwise (no fit yet, or a reading over 15 minutes
   old) it judges the reading: 100% minus the window's burn × (the
   reading's age + one worst-case 5-minute poll). Always at least 1 point.
   The burn is the faster of the half-hour rate and the climb over the last
@@ -234,8 +236,8 @@ own `PACE_RUN`; that still works.)
   run on at 88% and 91% while the last minutes climbed at 134%/h. A surge now
   pulls the stop point down within a reading or two; a lull never lifts it
   above what the half hour allows.
-  Heavy use stops near 97% with a live value and near 90% without; light use
-  near 99%. The gate judges the estimate's whole points (`15.6% est` is 15).
+  Heavy use stops near 94–96% with a live value and near 90% without; light
+  use near 99%. The gate judges the estimate's whole points (`15.6% est` is 15).
   `report` shows the estimate with the reading beside it, `json` gives
   `usedPercent` (the reading), `livePercent` (one decimal when
   `liveIsEstimate`), `liveWholePercent` (what the gate judged) and the
