@@ -122,6 +122,69 @@ struct ViewRefreshCoalescerTests {
         #expect(a.merged(with: samples) == ScanCycleSummary(
             samplesChanged: true, rateLimitsChanged: true, rateLimitAccountId: "A"))
     }
+
+    // MARK: Screen lock (#616)
+
+    @Test func anUnknownOrUnlockedScreenPassesEverythingThrough() {
+        var c = ViewRefreshCoalescer()
+        #expect(c.lock == .unknown)
+        _ = c.setDisplays(.awake, now: t0)
+        do { let passed = c.offer(.liveMeter); #expect(passed) }
+        #expect(c.setLock(.unlocked, now: t0) == nil)
+        do { let passed = c.offer(.liveMeter); #expect(passed) }
+        #expect(c.held.isEmpty)
+    }
+
+    @Test func lockedHoldsAndUnlockDeliversEachDistinctSignalOnce() {
+        var c = ViewRefreshCoalescer()
+        _ = c.setDisplays(.awake, now: t0)
+        #expect(c.setLock(.locked, now: t0) == nil)
+        #expect(c.isHolding)
+        do { let passed = c.offer(.liveMeter); #expect(!passed) }
+        do { let passed = c.offer(.scanCycle, summary: ScanCycleSummary(samplesChanged: true)); #expect(!passed) }
+        do { let passed = c.offer(.liveMeter); #expect(!passed) }
+        let flush = c.setLock(.unlocked, now: t0.addingTimeInterval(600))
+        #expect(flush?.signals == [.liveMeter, .scanCycle])
+        #expect(flush?.scanSummary == ScanCycleSummary(samplesChanged: true))
+        #expect(flush?.heldFor == 600)
+        #expect(c.held.isEmpty)
+        #expect(!c.isHolding)
+    }
+
+    /// Both reasons must end before anything is delivered: a display waking
+    /// at the lock screen shows nobody Pacer.
+    @Test func aWakeBehindTheLockDeliversNothingUntilTheUnlock() {
+        var c = ViewRefreshCoalescer()
+        _ = c.setLock(.locked, now: t0)
+        _ = c.setDisplays(.asleep, now: t0.addingTimeInterval(300))
+        do { let passed = c.offer(.rateLimitWrite); #expect(!passed) }
+        #expect(c.setDisplays(.awake, now: t0.addingTimeInterval(3600)) == nil)
+        #expect(c.isHolding)
+        do { let passed = c.offer(.tokenPool); #expect(!passed) }
+        let flush = c.setLock(.unlocked, now: t0.addingTimeInterval(3700))
+        #expect(flush?.signals == [.rateLimitWrite, .tokenPool])
+        // From the lock, the first reason to hold.
+        #expect(flush?.heldFor == 3700)
+    }
+
+    @Test func endingBothReasonsAtOnceDeliversOnce() {
+        var c = ViewRefreshCoalescer()
+        _ = c.setDisplays(.asleep, now: t0)
+        _ = c.setLock(.locked, now: t0)
+        do { let passed = c.offer(.accountTotals); #expect(!passed) }
+        let flush = c.move(displays: .awake, lock: .unlocked, now: t0.addingTimeInterval(5))
+        #expect(flush?.signals == [.accountTotals])
+        #expect(c.move(displays: .awake, lock: .unlocked, now: t0.addingTimeInterval(6)) == nil)
+    }
+
+    @Test func quitWhileLockedDropsWhatWasHeldAndDeliversNothingOnUnlock() {
+        var c = ViewRefreshCoalescer()
+        _ = c.setLock(.locked, now: t0)
+        do { let passed = c.offer(.engineRecompute); #expect(!passed) }
+        c.beginTermination()
+        #expect(c.setLock(.unlocked, now: t0) == nil)
+        do { let passed = c.offer(.engineRecompute); #expect(!passed) }
+    }
 }
 
 @Suite("View refresh gate")
@@ -133,6 +196,9 @@ struct ViewRefreshGateTests {
     private final class Rig {
         let center = NotificationCenter()
         var allAsleep = true
+        /// What the window server's session says (`ScreenLock.isLocked`).
+        var locked: Bool? = true
+        var lockReads = 0
         var lines: [String] = []
         var scans: [ScanCycleSummary?] = []
         var engines = 0
@@ -142,6 +208,7 @@ struct ViewRefreshGateTests {
         init() {
             gate = ViewRefreshGate(center: center,
                                    allDisplaysAsleep: { [unowned self] in self.allAsleep },
+                                   screenLocked: { [unowned self] in self.lockReads += 1; return self.locked },
                                    log: { [unowned self] in self.lines.append($0) })
             observers = [
                 center.addObserver(forName: .pacerViewScanCycleDidComplete, object: nil, queue: nil) { [unowned self] note in
@@ -311,6 +378,218 @@ struct ViewRefreshGateTests {
         loop.cancel()
         await loop.value
         #expect(rig.gate.isHolding)
+    }
+
+    // MARK: Screen lock (#616)
+
+    @Test func aLockedScreenHoldsUntilTheUnlockThenDeliversEachOnceMerged() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.displaysReported(asleep: false)
+        rig.gate.screenLockReported(locked: true)
+        #expect(rig.gate.isHolding)
+        #expect(rig.gate.isHoldingForLock)
+        #expect(rig.lines == ["screen locked — holding view refreshes"])
+
+        rig.postScan(ScanCycleSummary(samplesChanged: true))
+        rig.postScan(ScanCycleSummary(projectAttributionChanged: true))
+        rig.postEngine()
+        var writes = 0
+        rig.gate.offer(.rateLimitWrite) { _ in writes += 1 }
+        rig.gate.offer(.rateLimitWrite) { _ in writes += 1 }
+        #expect(rig.scans.isEmpty)
+        #expect(rig.engines == 0)
+        #expect(writes == 0)
+
+        rig.locked = false
+        rig.gate.screenLockReported(locked: false)
+        #expect(!rig.gate.isHolding)
+        #expect(!rig.gate.isHoldingForLock)
+        #expect(rig.scans == [ScanCycleSummary(samplesChanged: true, projectAttributionChanged: true)])
+        #expect(rig.engines == 1)
+        #expect(writes == 1)
+        #expect(rig.lines.last?.hasPrefix(
+            "screen unlocked — delivered 3 held signal(s): scan cycle, engine recompute, rate-limit write · held ") == true)
+
+        // A second unlock notice delivers nothing again, and awake and
+        // unlocked everything is synchronous once more.
+        rig.gate.screenLockReported(locked: false)
+        #expect(rig.scans.count == 1)
+        rig.postEngine()
+        #expect(rig.engines == 2)
+    }
+
+    /// The notice alone is not enough: the window server's session must say
+    /// locked too, or nothing is held.
+    @Test func aLockNoticeTheWindowServerDoesNotConfirmHoldsNothing() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.locked = false
+        rig.gate.screenLockReported(locked: true)
+        #expect(!rig.gate.isHolding)
+        rig.postEngine()
+        #expect(rig.engines == 1)
+        #expect(rig.lines == ["screen reported locked, but the window server does not say so — not holding for it"])
+    }
+
+    /// Unclear is unlocked: a launch whose seed had no session, a lock notice
+    /// the window server cannot answer, and a launch with no seed at all.
+    @Test func anythingUnclearCountsAsUnlocked() {
+        let seedless = Rig()
+        seedless.allAsleep = false
+        seedless.postEngine()
+        #expect(seedless.engines == 1)
+        #expect(seedless.lockReads == 0)
+
+        let noSession = Rig()
+        noSession.allAsleep = false
+        noSession.locked = nil
+        noSession.gate.screenLockReported(locked: nil)
+        #expect(!noSession.gate.isHolding)
+        noSession.gate.screenLockReported(locked: true)
+        #expect(!noSession.gate.isHolding)
+        noSession.postEngine()
+        #expect(noSession.engines == 1)
+    }
+
+    /// The unlock notice never came: the next refresh offered asks the window
+    /// server, finds the screen unlocked, and delivers everything held with it.
+    @Test func aStaleLockIsCaughtByTheNextRefresh() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.screenLockReported(locked: true)
+        rig.postScan(ScanCycleSummary(samplesChanged: true))
+        #expect(rig.scans.isEmpty)
+        // Still locked: asked, and held.
+        let readsBefore = rig.lockReads
+        var meter = 0
+        rig.gate.offer(.liveMeter) { _ in meter += 1 }
+        #expect(rig.lockReads == readsBefore + 1)
+        #expect(meter == 0)
+
+        rig.locked = false
+        rig.postEngine()
+        #expect(!rig.gate.isHolding)
+        #expect(rig.scans == [ScanCycleSummary(samplesChanged: true)])
+        #expect(meter == 1)
+        #expect(rig.engines == 1)
+        #expect(rig.lines.last?.hasPrefix(
+            "screen unlocked (window server, at a refresh) — delivered 2 held signal(s): scan cycle, live meter") == true)
+    }
+
+    /// Someone back at the screen (Pacer turning visible, active or key)
+    /// clears a stale lock at once; at a real lock screen it changes nothing.
+    @Test func activityClearsAStaleLockButNotARealOne() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.screenLockReported(locked: true)
+        var writes = 0
+        rig.gate.offer(.rateLimitWrite) { _ in writes += 1 }
+
+        // Programmatic, behind a real lock: the window server still says so.
+        rig.gate.screenMayBeUnlocked("window key")
+        #expect(rig.gate.isHolding)
+        #expect(writes == 0)
+
+        rig.locked = false
+        rig.gate.screenMayBeUnlocked("app visible")
+        #expect(!rig.gate.isHolding)
+        #expect(writes == 1)
+        #expect(rig.lines.last?.hasPrefix("screen unlocked (window server, app visible) — delivered 1 held signal(s)")
+                == true)
+    }
+
+    @Test func activityWithNoLockHeldAsksNothing() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.displaysReported(asleep: false)
+        rig.gate.screenMayBeUnlocked("app active")
+        rig.postEngine()
+        #expect(rig.lockReads == 0)
+        #expect(rig.engines == 1)
+    }
+
+    /// Nobody can open the status menu at the lock screen: its opening
+    /// delivers whatever a lost unlock left held, whatever anyone says.
+    @Test func theMenuOpeningDeliversALockHoldOutright() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.screenLockReported(locked: true)
+        rig.postEngine()
+        #expect(rig.engines == 0)
+        rig.gate.someoneIsLooking()
+        #expect(!rig.gate.isHolding)
+        #expect(rig.engines == 1)
+        #expect(rig.lines.last?.hasPrefix("someone is looking — delivered 1 held signal(s): engine recompute") == true)
+        // The next lock notice holds again.
+        rig.gate.screenLockReported(locked: true)
+        #expect(rig.gate.isHolding)
+    }
+
+    /// Lock, sleep, wake at the lock screen, unlock: one delivery, at the
+    /// unlock, and a log line at each step.
+    @Test func aDisplayWakingBehindTheLockDeliversNothingUntilTheUnlock() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.displaysReported(asleep: false)
+        rig.gate.screenLockReported(locked: true)
+        rig.allAsleep = true
+        rig.gate.displaysReported(asleep: true)
+        rig.postEngine()
+        rig.allAsleep = false
+        rig.gate.displaysReported(asleep: false)
+        #expect(rig.gate.isHolding)
+        #expect(rig.engines == 0)
+        rig.postScan(ScanCycleSummary(samplesChanged: true))
+        #expect(rig.scans.isEmpty)
+
+        rig.locked = false
+        rig.gate.screenLockReported(locked: false)
+        #expect(rig.engines == 1)
+        #expect(rig.scans == [ScanCycleSummary(samplesChanged: true)])
+        #expect(rig.lines.count == 4)
+        #expect(Array(rig.lines.prefix(3)) == [
+            "screen locked — holding view refreshes",
+            "displays asleep, screen locked — still holding view refreshes",
+            "screen locked — still holding view refreshes",
+        ])
+        #expect(rig.lines[3].hasPrefix("screen unlocked — delivered 2 held signal(s): engine recompute, scan cycle · held "))
+    }
+
+    @Test func untilAwakeWaitsForTheUnlockAndResumesOnce() async {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.screenLockReported(locked: true)
+        var resumed = 0
+        let loop = Task { @MainActor in await rig.gate.untilAwake(); resumed += 1 }
+        for _ in 0..<10 { await Task.yield() }
+        #expect(resumed == 0)
+        rig.locked = false
+        rig.gate.screenLockReported(locked: false)
+        await loop.value
+        #expect(resumed == 1)
+        // Unlocked: straight through.
+        await rig.gate.untilAwake()
+        #expect(rig.lines.last?.contains("minute tick") == true)
+    }
+
+    /// A clock loop arriving after a lost unlock looks before it waits.
+    @Test func untilAwakeChecksAStaleLockBeforeWaiting() async {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.screenLockReported(locked: true)
+        rig.locked = false
+        await rig.gate.untilAwake()
+        #expect(!rig.gate.isHolding)
+    }
+
+    @Test func aQuitWhileLockedSaysWhatHeld() {
+        let rig = Rig()
+        rig.allAsleep = false
+        rig.gate.screenLockReported(locked: true)
+        rig.gate.beginTermination()
+        #expect(rig.lines.last == "quit began — dashboard refreshes stop (they were held: screen locked)")
+        #expect(!rig.gate.isHoldingForLock)
     }
 
     @Test func durationsReadShort() {

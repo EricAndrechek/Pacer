@@ -21,6 +21,8 @@ struct AsleepSurfacesTests {
     final class Rig {
         let center = NotificationCenter()
         var allAsleep = false
+        /// What the window server's session says (#616).
+        var locked: Bool? = false
         private(set) var gate: ViewRefreshGate!
         private(set) var samples: SampleWriteSignal!
         private(set) var rateLimits: RateLimitWriteSignal!
@@ -28,6 +30,7 @@ struct AsleepSurfacesTests {
         init() {
             gate = ViewRefreshGate(center: center,
                                    allDisplaysAsleep: { [unowned self] in self.allAsleep },
+                                   screenLocked: { [unowned self] in self.locked },
                                    log: { _ in })
             samples = SampleWriteSignal(center: center)
             rateLimits = RateLimitWriteSignal(gate: gate)
@@ -41,6 +44,17 @@ struct AsleepSurfacesTests {
         func wake() {
             allAsleep = false
             gate.displaysReported(asleep: false)
+        }
+
+        /// The screen locks with the displays lit (#616).
+        func lock() {
+            locked = true
+            gate.screenLockReported(locked: true)
+        }
+
+        func unlock() {
+            locked = false
+            gate.screenLockReported(locked: false)
         }
 
         func scanWroteSamples() {
@@ -67,6 +81,53 @@ struct AsleepSurfacesTests {
         // Awake: in step with every write.
         rig.rateLimits.note(Date(), account: "orgB")
         #expect(rig.rateLimits.dashboardGeneration == 2)
+    }
+
+    /// Behind a locked screen (#616) as asleep: alerts, the live meter and
+    /// the API keep reading every write, and only what is drawn waits.
+    @Test func aRateLimitWriteMovesTheRawGenerationWhileLockedAndTheGatedOneOnceOnUnlock() {
+        let rig = Rig()
+        rig.wake()
+        rig.lock()
+        #expect(rig.gate.isHolding)
+        for _ in 0..<4 {
+            rig.rateLimits.note(Date(), account: "orgA")
+            rig.scanWroteSamples()
+        }
+        #expect(rig.rateLimits.generation == 4)
+        #expect(rig.rateLimits.generation(of: "orgA") == 4)
+        #expect(rig.samples.generation == 4)
+        #expect(rig.rateLimits.dashboardGeneration == 0)
+        #expect(rig.samples.dashboardGeneration == 0)
+
+        rig.unlock()
+        #expect(rig.rateLimits.dashboardGeneration == 1)
+        #expect(rig.samples.dashboardGeneration == 1)
+        rig.gate.screenLockReported(locked: false)
+        #expect(rig.rateLimits.dashboardGeneration == 1)
+    }
+
+    @Test func theMenuBarKeysHoldWhileLockedAndMoveOnceOnUnlock() {
+        let rig = Rig()
+        rig.wake()
+        rig.lock()
+        func limits() -> MenuBarLabelFeed.LimitsKey {
+            .current(scope: "orgA", active: "orgA", pinned: [], rateLimits: rig.rateLimits)
+        }
+        func usage() -> MenuBarLabelFeed.UsageKey {
+            .current(day: "2026-12-11", account: "orgA", today: true, model: false, samples: rig.samples)
+        }
+        let before = (limits(), usage())
+        for _ in 0..<3 {
+            rig.scanWroteSamples()
+            rig.rateLimits.note(Date(), account: "orgA")
+        }
+        // The status item lays nothing out for a lock screen.
+        #expect(limits() == before.0)
+        #expect(usage() == before.1)
+        rig.unlock()
+        #expect(limits().writes == before.0.writes &+ 1)
+        #expect(usage().writes == before.1.writes &+ 1)
     }
 
     // MARK: - The menu bar's keys
@@ -240,6 +301,20 @@ struct AsleepSurfacesTests {
         #expect(sent.count == 3)
     }
 
+    @Test func widgetReloadsAreHeldWhileLockedAndEachKindAskedOnceOnUnlock() {
+        let rig = Rig()
+        var sent: [String] = []
+        let deferral = WidgetReloadDeferral(gate: rig.gate) { sent.append($0) }
+        rig.wake()
+        rig.lock()
+        for _ in 0..<5 { deferral.request("LiveSession") }
+        deferral.request("PaceGauges")
+        #expect(sent.isEmpty)
+        rig.unlock()
+        #expect(sent == ["LiveSession", "PaceGauges"])
+        #expect(deferral.held.isEmpty)
+    }
+
     @Test func aSilentWakeSendsWhatWasHeldWithTheNextRequest() {
         let rig = Rig()
         var sent: [String] = []
@@ -394,6 +469,33 @@ struct AsleepSurfacesTests {
         await settle()
         #expect(clock.now == wakeTime)
         // One move on wake, then back to waiting for the next tick.
+        #expect(ticks.asked == 2)
+        ticks.fire(false)
+    }
+
+    /// Locked with the displays lit (#616): no age moves behind the lock
+    /// screen, and the unlock publishes the time it is then.
+    @Test func theViewClockHoldsWhileLockedAndPublishesTheUnlockTime() async {
+        let rig = Rig()
+        rig.wake()
+        let ticks = Ticks()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var wall = t0
+        let clock = PacerViewClock(start: t0, ticks: { await ticks.next() },
+                                   source: { wall }, gate: rig.gate)
+        await settle()
+        rig.lock()
+        wall = t0.addingTimeInterval(60)
+        ticks.fire()
+        await settle()
+        #expect(clock.now == t0)
+        #expect(ticks.asked == 1)
+
+        let unlockTime = t0.addingTimeInterval(40 * 60 + 3)
+        wall = unlockTime
+        rig.unlock()
+        await settle()
+        #expect(clock.now == unlockTime)
         #expect(ticks.asked == 2)
         ticks.fire(false)
     }
