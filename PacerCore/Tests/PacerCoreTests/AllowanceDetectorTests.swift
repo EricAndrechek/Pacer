@@ -813,6 +813,39 @@ struct AllowanceWorkerTests {
         #expect(sink.events.count == report.sent)
     }
 
+    @Test("an early fit is never the reference: the newest daily fit before it is (#613)")
+    func earlyFitIsNotAReference() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        try seed(context)
+        // Nov 1's rows become early fits, and a daily fit from Oct 31 sits
+        // under them.
+        for row in try context.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == "2026-11-01" })) {
+            row.method = SpendMeterFitter.earlyMethod
+            #expect(row.isEarly)
+        }
+        let start = try #require(ISO8601DateFormatter().date(from: "2026-10-17T00:00:00Z"))
+        for (key, rate) in [("seven_day", 0.05), ("five_hour", 0.2)] {
+            let result = SpendMeterFitResult(
+                accountId: "acct-a", window: key, spanStart: start, spanEnd: start.addingTimeInterval(14 * 86_400),
+                modelRates: [F.opus: rate], interceptPerHour: 0, pooledRate: rate, r2: 1, rmse: 0, pooledR2: 1,
+                hours: 200, activeHours: 80, totalSpendUSD: 1000, totalRise: 50, unfittedSpendUSD: 0,
+                interceptShare: 0, noSpendRiseShare: 0, method: SpendMeterFitter.method)
+            let daily = SpendMeterFit(result: result, fittedDay: "2026-10-31", fittedAt: start)
+            #expect(!daily.isEarly)
+            context.insert(daily)
+        }
+        try context.save()
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let report = try #require(try await AllowanceDetectorWorker(modelContainer: c).runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { false }, emit: Recorder().record))
+        let day = try #require(report.outcomes.first?.account)
+        #expect(!day.meters.isEmpty)
+        for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-10-31") }
+    }
+
     @Test("with Usage data off it still measures and moves on, and sends nothing")
     func usageOffSendsNothing() async throws {
         let c = try container()

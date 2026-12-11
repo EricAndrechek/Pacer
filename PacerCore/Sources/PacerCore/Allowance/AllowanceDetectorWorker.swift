@@ -105,8 +105,10 @@ public actor AllowanceDetectorWorker {
         let fitFrom = firstContext.oldestFitDay
         let fitTo = lastContext.newestFitDay
         var fits: [String: [String: [AllowanceDetector.Reference]]] = [:]
+        // Never an early fit (#613): a few hours of a new login, not the
+        // settled rate a day is measured against.
         for row in try modelContext.fetch(FetchDescriptor<SpendMeterFit>(
-            predicate: #Predicate { $0.fittedDay >= fitFrom && $0.fittedDay <= fitTo })) {
+            predicate: #Predicate { $0.fittedDay >= fitFrom && $0.fittedDay <= fitTo })) where !row.isEarly {
             fits[row.accountId, default: [:]][row.window, default: []].append(AllowanceDetector.Reference(
                 fittedDay: row.fittedDay,
                 spanStartDay: TokenSample.formatDate(row.spanStart, timeZone: timeZone),

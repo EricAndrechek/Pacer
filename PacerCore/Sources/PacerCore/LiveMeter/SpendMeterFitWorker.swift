@@ -160,7 +160,8 @@ public actor SpendMeterFitWorker {
     /// - and one the tier rate covers. In the replay that rate scored as well
     ///   as the account's own 14-day fit, and better than a fit from a few
     ///   hours (p95 1 point against 3 on the five-hour window), so a young
-    ///   fit does not displace it; the next daily fit does.
+    ///   fit does not displace it; a daily fit on 24 active hours or more
+    ///   does (`LiveMeterTierRates.ownFitEarned`).
     ///
     /// The rest, its own early fits included, are fitted on the `spanDays` up
     /// to now (`SpendMeterFitter.span(endingAt:)`) by the same fitter and gate
@@ -188,7 +189,7 @@ public actor SpendMeterFitWorker {
                 sortBy: [SortDescriptor(\.fittedDay, order: .reverse)])
             d.fetchLimit = 1
             if let row = try modelContext.fetch(d).first,
-               row.method != SpendMeterFitter.earlyMethod, LiveMeterRates(row).isStrong { continue }
+               !row.isEarly, LiveMeterRates(row).isStrong { continue }
             lacking.append(key)
         }
         // 2. Only windows whose history is younger than the span, and that

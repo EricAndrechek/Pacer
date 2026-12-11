@@ -449,8 +449,9 @@ a day of readings and the next daily fit. Two things now fill that gap, and
 both are bounded so an established account pays almost nothing:
 
 - **The tier rate** (`LiveMeterTierRates`), read where the live value is
-  built (`LiveMeterSource.rates`): only for a window with no strong fit of its
-  own, which on an established install is a quiet per-model cap at most. It
+  built (`LiveMeterSource.rates`): only for a window without a strong fit of
+  its own on 24 or more active hours, which on an established install is a
+  per-model cap fitted on few hours at most. It
   costs a read of the few `Account` rows by tier and one fit probe per sibling
   (`fetchLimit` 1 on the `(accountId, window, fittedDay)` index). A window
   with a strong own fit reads nothing more than before.

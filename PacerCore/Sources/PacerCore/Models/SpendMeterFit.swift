@@ -90,6 +90,13 @@ public final class SpendMeterFit {
     /// ending mid-day and refitted until the day's next daily fit.
     public var method: String = ""
 
+    /// A new login's early fit (`SpendMeterFitter.earlyMethod`, #613): made
+    /// on a span ending mid-day from a few hours of a young window, and
+    /// superseded by the next daily fit. Nothing that compares a day against
+    /// an earlier fit (the allowance detector's reference, a day's plan rate)
+    /// should take one for a settled rate.
+    public var isEarly: Bool { method == SpendMeterFitter.earlyMethod }
+
     public static func makeKey(accountId: String, window: String, fittedDay: String) -> String {
         "\(accountId)|\(window)|\(fittedDay)"
     }

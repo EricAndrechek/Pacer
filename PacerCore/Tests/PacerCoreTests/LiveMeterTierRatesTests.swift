@@ -78,13 +78,14 @@ struct LiveMeterTierRatesTests {
     }
 
     static func fit(_ context: ModelContext, _ account: String, window: String = week, pooled: Double,
-                    opus: Double? = nil, day: String = today, r2: Double = 0.95, rise: Double = 200) {
+                    opus: Double? = nil, day: String = today, r2: Double = 0.95, rise: Double = 200,
+                    activeHours: Int = 80) {
         let base = T.fitResult(account: account, window: window, rates: opus.map { [Self.opus: $0] } ?? [:],
                                pooled: pooled)
         context.insert(SpendMeterFit(result: SpendMeterFitResult(
             accountId: account, window: window, spanStart: base.spanStart, spanEnd: base.spanEnd,
             modelRates: base.modelRates, interceptPerHour: 0, pooledRate: pooled,
-            r2: r2, rmse: 1, pooledR2: r2, hours: 300, activeHours: 80,
+            r2: r2, rmse: 1, pooledR2: r2, hours: 300, activeHours: activeHours,
             totalSpendUSD: 5000, totalRise: rise, unfittedSpendUSD: 0,
             interceptShare: 0, noSpendRiseShare: 0, method: SpendMeterFitter.method),
             fittedDay: day, fittedAt: t0))
@@ -143,6 +144,56 @@ struct LiveMeterTierRatesTests {
             .rates(account: "new", window: Self.week, now: Self.t0))
         #expect(!own.isTierRate)
         #expect(own.pooledRate == 0.04)
+    }
+
+    @Test func aStrongOwnFitEarnsItsPlaceAt24ActiveHours() throws {
+        let rates = { (active: Int) in
+            LiveMeterRates(modelRates: [:], pooledRate: 0.04, r2: 0.9, totalRise: 60, activeHours: active)
+        }
+        #expect(!LiveMeterTierRates.ownFitEarned(rates(23)))
+        #expect(LiveMeterTierRates.ownFitDefers(rates(23)))
+        #expect(LiveMeterTierRates.ownFitEarned(rates(24)))
+        #expect(!LiveMeterTierRates.ownFitDefers(rates(24)))
+        // Strong is still required.
+        #expect(!LiveMeterTierRates.ownFitEarned(LiveMeterRates(
+            modelRates: [:], pooledRate: 0.04, r2: 0.3, totalRise: 60, activeHours: 200)))
+    }
+
+    @Test func aStrongOwnFitOnFewerThan24ActiveHoursGivesWayToTheTierRate() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        // The new login's first daily fit: strong, on 23 active hours.
+        Self.fit(context, "new", pooled: 0.04, opus: 0.04, activeHours: 23)
+        try context.save()
+        let source = LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+        let t = try #require(source.rates(account: "new", window: Self.week, now: Self.t0))
+        #expect(t.isTierRate)
+        #expect(t.pooledRate == 0.0350)
+    }
+
+    @Test func atTwentyFourActiveHoursTheOwnFitReplacesTheTierRate() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        Self.fit(context, "new", pooled: 0.04, opus: 0.04, activeHours: 24)
+        try context.save()
+        let own = try #require(LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+            .rates(account: "new", window: Self.week, now: Self.t0))
+        #expect(!own.isTierRate)
+        #expect(own.pooledRate == 0.04)
+    }
+
+    @Test func withNoTierRateAYoungOwnFitStillBeatsNothing() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        // No sibling has a five-hour fit: the new login's own, on 6 active
+        // hours, is what there is.
+        Self.fit(context, "new", window: Self.five, pooled: 0.3, opus: 0.3, activeHours: 6)
+        try context.save()
+        let own = try #require(LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+            .rates(account: "new", window: Self.five, now: Self.t0))
+        #expect(!own.isTierRate)
+        #expect(own.isStrong)
+        #expect(own.pooledRate == 0.3)
     }
 
     @Test func aWeakOwnFitThatSawEnoughRiseIsNotOverridden() throws {
