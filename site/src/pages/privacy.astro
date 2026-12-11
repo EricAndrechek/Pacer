@@ -14,7 +14,7 @@ import Base from '../layouts/Base.astro';
 
 <Base
   title="Privacy | Pacer"
-  description="Your usage data stays on your Mac. What Pacer sends (crash reports to Sentry, anonymous usage stats to PostHog), the two toggles that turn it off, and what this website records."
+  description="What Pacer sends (crash reports to Sentry, anonymous usage stats to PostHog), the two toggles that turn it off, and what this website records."
 >
   <header class="wrap page-head">
     <h1>Privacy</h1>
@@ -23,13 +23,13 @@ import Base from '../layouts/Base.astro';
   <div class="wrap prose">
     <section class="promise" aria-label="The short version">
       <p>
-        Your usage data stays on your Mac. Pacer reads Claude Code's own files and uses your Claude Code login only to ask
+        Pacer reads Claude Code's own files on your Mac and uses your Claude Code login only to ask
         Anthropic for your rate limits.
       </p>
       <p>
         Pacer sends crash reports to <a href="https://sentry.io">Sentry</a> and anonymous usage stats to
         <a href="https://posthog.com">PostHog</a> so I can find bugs and see what gets used. Never your prompts, projects,
-        files, accounts or costs. Turn either off in <strong>Settings → Privacy</strong>.
+        files or accounts. Turn either off in <strong>Settings → Privacy</strong>.
       </p>
     </section>
 
@@ -70,7 +70,6 @@ import Base from '../layouts/Base.astro';
         <li>your prompts, or anything Claude wrote;</li>
         <li>project names, file names or paths;</li>
         <li>account IDs, emails or organization names;</li>
-        <li>costs, or exact token counts;</li>
         <li>error messages or log lines (an error is reported as a fixed code).</li>
       </ul>
       <p>

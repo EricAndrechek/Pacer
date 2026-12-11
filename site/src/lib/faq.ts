@@ -33,7 +33,7 @@ export const FAQ: Faq[] = [
   {
     id: 'data',
     q: 'Does my usage data leave my Mac?',
-    a: 'No. Your usage data stays on your Mac. Pacer reads Claude Code\'s own files and uses your Claude Code login only to ask Anthropic for your rate limits. Crash reports and anonymous usage stats are sent, and each can be turned off: see <a href="/privacy/">Privacy</a>.',
+    a: 'Pacer reads Claude Code\'s own files on your Mac and uses your Claude Code login only to ask Anthropic for your rate limits. Crash reports and anonymous usage stats are sent, and each can be turned off: see <a href="/privacy/">Privacy</a>.',
   },
   {
     id: 'limits-source',
