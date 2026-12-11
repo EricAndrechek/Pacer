@@ -442,6 +442,36 @@ rows, new grade inputs, and a day without a full pass read everything again.
   surface (6 MB for the busiest five-hour surface), as `EngineEvalOutcome` has
   no index on `periodKey`.
 
+## A new login's live meter: tier rate and early fit (2026-12-11, #613)
+
+A login added today, or every login on a new install, had no live meter until
+a day of readings and the next daily fit. Two things now fill that gap, and
+both are bounded so an established account pays almost nothing:
+
+- **The tier rate** (`LiveMeterTierRates`), read where the live value is
+  built (`LiveMeterSource.rates`): only for a window with no strong fit of its
+  own, which on an established install is a quiet per-model cap at most. It
+  costs a read of the few `Account` rows by tier and one fit probe per sibling
+  (`fetchLimit` 1 on the `(accountId, window, fittedDay)` index). A window
+  with a strong own fit reads nothing more than before.
+- **The early fit** (`SpendMeterEarlyFit`, `SpendMeterFitWorker.fitEarly`):
+  started by the poll after its save, in memory there (a lock and a
+  dictionary lookup), then at most once per 15 minutes per account in a
+  detached task with its own model actor, and only once the app has run the
+  day's daily fit. It stops after one fit probe per window when every window
+  has a strong daily fit, and after one more indexed probe (the window's
+  oldest reading) when the window is older than the fit's 14-day span. Only a
+  young window with no tier rate reads its readings and hourly spend and is
+  fitted, and only a strong fit is saved: one row.
+
+Measured on a copy of the owner's store (`LiveMeterEarlyFitProbe`), the early
+pass per account as the poll would start it took 0.3–3.2 ms for the five
+logins with nothing to fit (a strong daily fit, or a history older than the
+span), and 6.6 ms for one an hour and a half old whose five-hour window was
+read and fitted (three active hours, one short of the gate). Why these rules
+and thresholds: the comments on `LiveMeterTierRates`,
+`SpendMeterFitter.minActiveHours` and `SpendMeterFitWorker.fitEarly`.
+
 ## Retraining the arena models every six hours (2026-12-04)
 
 About 31% of the owner's Mac's Pacer CPU was five live-forecast rounds a day

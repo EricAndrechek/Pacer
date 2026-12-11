@@ -293,15 +293,27 @@ struct SpendMeterFitterTests {
         #expect(abs(r.unfittedSpendUSD - haikuSpend) < 1e-9)
     }
 
-    @Test("too little data is not fitted")
+    @Test("data, not the calendar: one active hour short is not fitted, enough is, whatever the hours (#613)")
     func insufficientData() {
-        let few = SyntheticMeter(
-            start: spanStart, hours: 10, timeZone: utc, duration: 5 * 3600,
-            rates: [opus: 0.16], intercept: 0) { _, _ in 10 }
-        let outcome = SpendMeterFitter.fit(
-            accountId: "acct", window: "five_hour", duration: 5 * 3600,
-            readings: few.readings, spend: few.spend, span: few.span, timeZone: utc)
-        guard case .skipped = outcome else { Issue.record("fitted 10 hours"); return }
+        let need = SpendMeterFitter.minActiveHours
+        // A seven-day meter, so a few hours never cross a reset, climbing 2
+        // points per dollar on $10 an hour: plenty of rise, few hours.
+        func meter(active: Int) -> SyntheticMeter {
+            SyntheticMeter(start: spanStart, hours: active + 2, timeZone: utc, duration: 7 * 86_400,
+                           rates: [opus: 2], intercept: 0) { i, _ in i < active ? 10 + Double(i) : 0 }
+        }
+        func fit(_ m: SyntheticMeter) -> SpendMeterFitter.Outcome {
+            SpendMeterFitter.fit(accountId: "acct", window: "seven_day", duration: 7 * 86_400,
+                                 readings: m.readings, spend: m.spend, span: m.span, timeZone: utc)
+        }
+        guard case .skipped(let reason) = fit(meter(active: need - 1)) else {
+            Issue.record("fitted \(need - 1) active hours"); return
+        }
+        #expect(reason.contains("active hours"))
+        guard case .fitted(let r) = fit(meter(active: need)) else { Issue.record("not fitted at \(need)"); return }
+        #expect(r.activeHours == need)
+        #expect(r.hours == need + 2)
+        #expect(abs((r.modelRates[opus] ?? 0) - 2) < 1e-6)
 
         let idle = SyntheticMeter(
             start: spanStart, hours: 48, timeZone: utc, duration: 5 * 3600,
@@ -580,5 +592,180 @@ struct SpendMeterFitWorkerTests {
         try check(onDisk)
         #expect(onDisk.readingRows == inMemory.readingRows)
         #expect(onDisk.entries == inMemory.entries)
+    }
+}
+
+// MARK: - Early fit
+
+@Suite("Spend → meter fit: early fit (#613)")
+struct SpendMeterEarlyFitTests {
+
+    /// A login whose first reading was `hours` ago: a seven-day meter read
+    /// every five minutes, moved by `rate` points per Opus dollar, with
+    /// `spendFor(hour)` spent in each hour, and the hourly rollup behind it.
+    private func seed(_ context: ModelContext, account: String = "new", tier: String? = nil, hours: Int,
+                      rate: Double, startingAt start: Date = spanStart,
+                      spendFor: @escaping (Int) -> Double) throws -> Date {
+        context.insert(Account(id: account, organizationId: account, displayName: account,
+                               isActive: true, firstSeenAt: start, lastSeenAt: start, rateLimitTier: tier))
+        let meter = SyntheticMeter(start: start, hours: hours, timeZone: utc, duration: 7 * 86_400,
+                                   rates: [opus: rate], intercept: 0) { i, _ in spendFor(i) }
+        for r in meter.readings {
+            context.insert(RateLimitSample(sampledAt: r.at, window: "seven_day", usedPercentage: r.percent,
+                                           resetsAt: r.resetsAt, source: "oauth", accountId: account))
+        }
+        for s in meter.spend {
+            context.insert(AccountHourlyAggregate(
+                accountId: account, date: s.date, hour: s.hour, model: s.model,
+                inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+                cacheCreation5mTokens: 0, cacheCreation1hTokens: 0, totalCostUSD: s.costUSD))
+        }
+        try context.save()
+        return start.addingTimeInterval(Double(hours) * 3600)
+    }
+
+    private func container() throws -> ModelContainer {
+        try ModelContainer(for: Schema(PacerStore.allModelTypes),
+                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+
+    private func fits(_ container: ModelContainer) throws -> [SpendMeterFit] {
+        try ModelContext(container).fetch(FetchDescriptor<SpendMeterFit>(sortBy: [SortDescriptor(\.fitKey)]))
+    }
+
+    @Test("not enough data yet: nothing is fitted or stored")
+    func notEnoughData() async throws {
+        let c = try container()
+        let need = SpendMeterFitter.minActiveHours
+        let now = try seed(ModelContext(c), hours: need + 3, rate: 1) { $0 < need - 1 ? 20 + Double($0) : 0 }
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        #expect(entries.count == 1)
+        #expect(entries.allSatisfy { !$0.wrote })
+        guard case .skipped = entries.first?.outcome else { Issue.record("fitted: \(entries)"); return }
+        #expect(try fits(c).isEmpty)
+    }
+
+    @Test("enough data: a strong fit is stored as today's row, on the span up to now, and the live meter reads it")
+    func enoughData() async throws {
+        let c = try container()
+        let now = try seed(ModelContext(c), hours: 8, rate: 1) { $0 < 6 ? 5 + 3 * Double($0) : 0 }
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        #expect(entries.map(\.wrote) == [true])
+        let row = try #require(try fits(c).first)
+        #expect(row.fittedDay == TokenSample.formatDate(now, timeZone: utc))
+        #expect(row.window == "seven_day")
+        #expect(row.spanEnd == SpendMeterFitWorker.earlySpanEnd(now: now, timeZone: utc))
+        #expect(row.activeHours == 6)
+        #expect(row.method == SpendMeterFitter.earlyMethod)
+        #expect(abs((row.modelRates[opus] ?? 0) - 1) < 1e-6)
+        let rates = try #require(LiveMeterSource(context: ModelContext(c))
+            .rates(account: "new", window: "seven_day", now: now))
+        #expect(rates.isStrong && !rates.isTierRate)
+    }
+
+    @Test("a weak early fit is refused: fitted, never stored")
+    func weakFitRefused() async throws {
+        let c = try container()
+        // Enough active hours and dollars, but a slow meter: under 20 points.
+        let now = try seed(ModelContext(c), hours: 8, rate: 0.1) { $0 < 6 ? 5 + 3 * Double($0) : 0 }
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        guard case .fitted(let r) = entries.first?.outcome else { Issue.record("not fitted: \(entries)"); return }
+        #expect(r.totalRise < LiveMeter.minFitRise)
+        #expect(entries.map(\.wrote) == [false])
+        #expect(try fits(c).isEmpty)
+    }
+
+    @Test("an account with a strong fit, or with history older than the span, is untouched")
+    func accountWithAFitIsUntouched() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        let now = try seed(context, hours: 8, rate: 1) { $0 < 6 ? 5 + 3 * Double($0) : 0 }
+        // Yesterday's strong fit, rate 0.5: the early path must leave it.
+        let yesterday = TokenSample.formatDate(now.addingTimeInterval(-86_400), timeZone: utc)
+        context.insert(SpendMeterFit(result: LiveMeterTests.fitResult(
+            account: "new", window: "seven_day", rates: [opus: 0.5], pooled: 0.5),
+            fittedDay: yesterday, fittedAt: now))
+        try context.save()
+        let before = try fits(c).map { "\($0.fitKey) \($0.modelRatesJSON)" }
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        #expect(entries.isEmpty)
+        #expect(try fits(c).map { "\($0.fitKey) \($0.modelRatesJSON)" } == before)
+
+        // An old account whose window is weak (its cap is quiet) is the daily
+        // job's: no refit every quarter hour.
+        let old = try container()
+        let oldNow = try seed(ModelContext(old), account: "old", hours: 20 * 24, rate: 0.01,
+                              startingAt: spanStart.addingTimeInterval(-12 * 86_400)) { $0 % 24 == 10 ? 8 : 0 }
+        #expect(try await SpendMeterFitWorker(modelContainer: old)
+            .fitEarly(account: "old", windows: ["seven_day"], now: oldNow, timeZone: utc).isEmpty)
+    }
+
+    @Test("its own strong early fit is refitted with the data since; a daily one is not")
+    func earlyFitIsRefitted() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        let now = try seed(context, hours: 8, rate: 1) { $0 < 6 ? 5 + 3 * Double($0) : 0 }
+        let today = TokenSample.formatDate(now, timeZone: utc)
+        let early = SpendMeterFit(result: LiveMeterTests.fitResult(
+            account: "new", window: "seven_day", rates: [opus: 0.5], pooled: 0.5),
+            fittedDay: today, fittedAt: now.addingTimeInterval(-900))
+        early.method = SpendMeterFitter.earlyMethod
+        context.insert(early)
+        try context.save()
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        #expect(entries.map(\.wrote) == [true])
+        let rows = try fits(c)
+        #expect(rows.count == 1)
+        #expect(abs((rows.first?.modelRates[opus] ?? 0) - 1) < 1e-6)
+        #expect(rows.first?.fittedAt == now)
+    }
+
+    @Test("a window its plan tier's other logins have fitted is left to their rate")
+    func tierRateCoversIt() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        let now = try seed(context, tier: "tier_a", hours: 8, rate: 1) { $0 < 6 ? 5 + 3 * Double($0) : 0 }
+        let today = TokenSample.formatDate(now, timeZone: utc)
+        for id in ["s1", "s2"] {
+            context.insert(Account(id: id, organizationId: id, displayName: id, isActive: false,
+                                   firstSeenAt: spanStart, lastSeenAt: now, rateLimitTier: "tier_a"))
+            context.insert(SpendMeterFit(result: LiveMeterTests.fitResult(
+                account: id, window: "seven_day", rates: [opus: 0.9], pooled: 0.9),
+                fittedDay: today, fittedAt: now))
+        }
+        try context.save()
+        #expect(try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc).isEmpty)
+        #expect(try fits(c).filter { $0.accountId == "new" }.isEmpty)
+    }
+
+    @Test("the poll's trigger: armed for today only, at most once per 15 minutes per account, one at a time")
+    func throttle() {
+        let gate = SpendMeterEarlyFit()
+        let t = spanStart.addingTimeInterval(9 * 3600)
+        // Not armed: the daily fit has not run.
+        #expect(!gate.claim(account: "a", now: t, timeZone: utc))
+        // Armed for yesterday: still not.
+        gate.arm(day: TokenSample.formatDate(t.addingTimeInterval(-86_400), timeZone: utc))
+        #expect(!gate.claim(account: "a", now: t, timeZone: utc))
+        gate.arm(day: TokenSample.formatDate(t, timeZone: utc))
+        #expect(gate.claim(account: "a", now: t, timeZone: utc))
+        // Running, and inside the interval.
+        #expect(!gate.claim(account: "a", now: t.addingTimeInterval(60), timeZone: utc))
+        gate.finish(account: "a")
+        #expect(!gate.claim(account: "a", now: t.addingTimeInterval(14 * 60), timeZone: utc))
+        // Another account is its own.
+        #expect(gate.claim(account: "b", now: t.addingTimeInterval(60), timeZone: utc))
+        #expect(gate.claim(account: "a", now: t.addingTimeInterval(SpendMeterEarlyFit.minInterval), timeZone: utc))
+        // Past midnight, before the new day's daily fit: nothing.
+        gate.finish(account: "a")
+        #expect(!gate.claim(account: "a", now: t.addingTimeInterval(16 * 3600), timeZone: utc))
+        gate.arm(day: nil)
+        #expect(!gate.claim(account: "c", now: t, timeZone: utc))
     }
 }

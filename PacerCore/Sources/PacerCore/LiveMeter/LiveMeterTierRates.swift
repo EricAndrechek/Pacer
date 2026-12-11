@@ -1,0 +1,109 @@
+import Foundation
+
+/// Rates for a login with no usable fit of its own yet, taken from the other
+/// logins on the same plan tier (#613).
+///
+/// **Why.** A login added today, and every login on a new install, has no fit
+/// of its own until its readings support one (`SpendMeterFitter
+/// .minActiveHours`), yet how far a dollar moves a meter is set by the plan,
+/// not the login. On the owner's store the four logins reporting one tier
+/// fitted seven-day pooled rates of 0.0336–0.0366 points per API dollar, all
+/// at R² 0.95 or better, within ±4% of each other, while the one login on a
+/// smaller tier fitted 0.0621, 1.8× theirs. So the siblings' rate is known
+/// the moment the new login's first reading lands.
+///
+/// **When.** Only while the account's own data has not had its say
+/// (`ownFitDefers`): it has no fit of the window, or a weak one made in its
+/// first days, for want of rise. A weak own fit that saw enough rise is its
+/// own data saying the meter does not follow its spend; one made on a week or
+/// more of watching is a quiet window, not a new one (a per-model cap that
+/// rose 9 points in a fortnight). No other login's rate overrides either. Its
+/// own strong fit replaces the tier rate as soon as one lands: the next daily
+/// fit, or an early fit (`SpendMeterFitWorker.fitEarly`).
+///
+/// **Which siblings.** Every other account reporting the same
+/// `rateLimitTier`, whatever it is called (nothing here knows a plan's
+/// name), with a strong fit (`LiveMeterRates.isStrong`) of exactly the same
+/// window key made within `maxFitAgeDays`. A five-hour window whose siblings
+/// have none gets no tier rate, and falls back to its own early fit.
+///
+/// **How good.** As good as the account's own fit. Each of the four logins
+/// on one tier scored with the other three's median against its own daily
+/// fit, on the same moments (`LiveMeterEarlyFitProbe`, whole points against
+/// the next reading): five-hour window p50 0 / p95 1 / mean 0.43 for the tier
+/// rate, 0 / 1 / 0.44 for its own fit (5,809 busy moments; 3 against 3 at
+/// p95 above 60%/h); seven-day 0 / 1 / 0.27 for both (12,385). So a tier
+/// value is shown, and padded by the gate (`PaceRules.livePadding`), like any
+/// other.
+///
+/// **What.** The median of their pooled rates, when at least `minSiblings`
+/// of them agree within `maxSpread`; a model's own rate where at least
+/// `minSiblings` of them rate it within `maxSpread` of each other, else that
+/// model goes at the pooled median, as any model without a rate of its own
+/// does. Siblings that disagree mean the tier does not settle the conversion
+/// for this window: no tier rate.
+public enum LiveMeterTierRates {
+
+    /// `LiveMeterRates.fittedDay` of a tier rate starts with this.
+    public static let dayPrefix = "tier:"
+    /// Fewer siblings than this cannot show that the tier settles the rate.
+    public static let minSiblings = 2
+    /// The most the siblings' rates may differ, largest over smallest.
+    ///
+    /// From the leave-one-out replay (`LiveMeterEarlyFitProbe`): the four
+    /// logins on one tier, each scored on its own readings with the others'
+    /// median. Their spread was a median 1.13 on the five-hour window and
+    /// 1.09 on the seven-day, p90 1.23 and 1.18, at most 1.58; 1.5 keeps 99%
+    /// of days and refuses a smaller tier's 1.8×. Allowing any spread scored
+    /// no worse than 1.5 did; 1.25 dropped 5–8% of days to the bare reading.
+    public static let maxSpread = 1.5
+    /// A sibling's fit older than this is left out: rates drift by about
+    /// ±30% across model generations (#317), and every login this Mac polls
+    /// is refitted daily.
+    public static let maxFitAgeDays = 7
+
+    /// An own fit on fewer observed hours than this is a new login's: half
+    /// the fit's span. A window watched for longer that still has too little
+    /// rise is quiet, and stays on its readings.
+    public static let maxNewHours = SpendMeterFitter.spanDays * 24 / 2
+
+    /// Whether the account's own newest fit leaves room for a tier rate:
+    /// there is none, or it is weak for want of rise rather than for failing
+    /// to explain the rise it saw, and was made in the login's first days.
+    public static func ownFitDefers(_ own: LiveMeterRates?) -> Bool {
+        guard let own else { return true }
+        return !own.isStrong && own.totalRise < LiveMeter.minFitRise && own.hours < maxNewHours
+    }
+
+    /// The tier rate from the siblings' own newest fits of one window, or nil
+    /// when fewer than `minSiblings` are strong or they disagree.
+    public static func combine(_ siblings: [LiveMeterRates], maxSpread: Double = maxSpread) -> LiveMeterRates? {
+        let strong = siblings.filter { $0.isStrong && !$0.isTierRate && $0.pooledRate > 0 }
+        guard strong.count >= minSiblings,
+              let pooled = agreed(strong.map(\.pooledRate), maxSpread: maxSpread) else { return nil }
+        var rates: [String: Double] = [:]
+        let models = Set(strong.flatMap(\.modelRates.keys))
+        for model in models {
+            let own = strong.compactMap { $0.modelRates[model] }
+            guard own.count >= minSiblings, let rate = agreed(own, maxSpread: maxSpread) else { continue }
+            rates[model] = rate
+        }
+        return LiveMeterRates(
+            modelRates: rates, pooledRate: pooled,
+            fittedDay: dayPrefix + (strong.map(\.fittedDay).max() ?? ""),
+            r2: strong.map(\.r2).min() ?? 0,
+            totalRise: strong.map(\.totalRise).min() ?? 0,
+            siblings: strong.count,
+            hours: strong.map(\.hours).min() ?? 0)
+    }
+
+    /// The median of `values` when the largest is within `maxSpread` of the
+    /// smallest; nil otherwise. All zero agrees, at zero.
+    static func agreed(_ values: [Double], maxSpread: Double) -> Double? {
+        guard let lo = values.min(), let hi = values.max(), lo >= 0 else { return nil }
+        guard hi == 0 || (lo > 0 && hi / lo <= maxSpread) else { return nil }
+        let s = values.sorted()
+        let mid = s.count / 2
+        return s.count % 2 == 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2
+    }
+}

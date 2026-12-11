@@ -1,0 +1,165 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import PacerCore
+
+/// A login with no fit of its own takes the rate of the logins on its plan
+/// tier (#613): `LiveMeterTierRates` and where `LiveMeterSource` reads it.
+@Suite("Live meter: tier rates")
+struct LiveMeterTierRatesTests {
+
+    typealias T = LiveMeterTests
+    static let t0 = T.t0
+    static let today = TokenSample.formatDate(t0)
+    static let five = RateLimitWindowName.fiveHour
+    static let week = RateLimitWindowName.sevenDay
+    static let opus = "claude-opus-5-5"
+    static let sonnet = "claude-sonnet-5-5"
+    static let tier = "tier_a"
+
+    static func rates(_ pooled: Double, models: [String: Double] = [:], day: String = today,
+                      r2: Double = 0.9, rise: Double = 100) -> LiveMeterRates {
+        LiveMeterRates(modelRates: models, pooledRate: pooled, fittedDay: day, r2: r2, totalRise: rise)
+    }
+
+    // MARK: - Combining
+
+    @Test func theMedianOfAgreeingSiblingsWithPerModelRatesOnlyWhereTheyAgree() throws {
+        let t = try #require(LiveMeterTierRates.combine([
+            Self.rates(0.034, models: [Self.opus: 0.031, Self.sonnet: 0.10], day: "2026-10-20"),
+            Self.rates(0.036, models: [Self.opus: 0.034, Self.sonnet: 0.02], day: "2026-10-22"),
+            Self.rates(0.035, models: [Self.opus: 0.033], day: "2026-10-21"),
+        ]))
+        #expect(t.pooledRate == 0.035)
+        #expect(t.modelRates[Self.opus] == 0.033)
+        // Sonnet's two rates are 5× apart: it goes at the pooled rate.
+        #expect(t.modelRates[Self.sonnet] == nil)
+        #expect(t.rate(for: Self.sonnet).rate == 0.035)
+        #expect(t.siblings == 3)
+        #expect(t.isTierRate)
+        #expect(t.fittedDay == "tier:2026-10-22")
+        #expect(t.isStrong)
+    }
+
+    @Test func fewerThanTwoStrongSiblingsOrDisagreeingOnesGiveNoTierRate() {
+        // One sibling cannot show the tier settles the rate.
+        #expect(LiveMeterTierRates.combine([Self.rates(0.035)]) == nil)
+        // A weak sibling does not count.
+        #expect(LiveMeterTierRates.combine([Self.rates(0.035), Self.rates(0.034, rise: 10)]) == nil)
+        #expect(LiveMeterTierRates.combine([Self.rates(0.035), Self.rates(0.034, r2: 0.3)]) == nil)
+        // 1.8× apart: not one conversion.
+        #expect(LiveMeterTierRates.combine([Self.rates(0.034), Self.rates(0.062)]) == nil)
+        // Within the spread: two are enough.
+        #expect(LiveMeterTierRates.combine([Self.rates(0.034), Self.rates(0.036)])?.pooledRate == 0.035)
+    }
+
+    @Test func onlyAMissingOwnFitOrANewOneShortOfRiseLeavesRoomForATierRate() {
+        #expect(LiveMeterTierRates.ownFitDefers(nil))
+        // A new login's fit, weak for want of rise: its own data has not had
+        // its say.
+        #expect(LiveMeterTierRates.ownFitDefers(LiveMeterRates(
+            modelRates: [:], pooledRate: 0.05, r2: 0.9, totalRise: 12, hours: 20)))
+        // The same on a fortnight of watching: a quiet window, not a new one.
+        #expect(!LiveMeterTierRates.ownFitDefers(LiveMeterRates(
+            modelRates: [:], pooledRate: 0.05, r2: 0.9, totalRise: 12, hours: 336)))
+        // Strong: its own.
+        #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05)))
+        // Weak with plenty of rise: its own data says the meter does not
+        // follow its spend, and nobody else's rate overrides that.
+        #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05, r2: 0.2, rise: 80)))
+    }
+
+    // MARK: - The source
+
+    static func account(_ context: ModelContext, _ id: String, tier: String?) {
+        context.insert(Account(id: id, organizationId: id, displayName: id, isActive: false,
+                               firstSeenAt: t0.addingTimeInterval(-86_400), lastSeenAt: t0,
+                               rateLimitTier: tier))
+    }
+
+    static func fit(_ context: ModelContext, _ account: String, window: String = week, pooled: Double,
+                    opus: Double? = nil, day: String = today, r2: Double = 0.95, rise: Double = 200) {
+        let base = T.fitResult(account: account, window: window, rates: opus.map { [Self.opus: $0] } ?? [:],
+                               pooled: pooled)
+        context.insert(SpendMeterFit(result: SpendMeterFitResult(
+            accountId: account, window: window, spanStart: base.spanStart, spanEnd: base.spanEnd,
+            modelRates: base.modelRates, interceptPerHour: 0, pooledRate: pooled,
+            r2: r2, rmse: 1, pooledR2: r2, hours: 300, activeHours: 80,
+            totalSpendUSD: 5000, totalRise: rise, unfittedSpendUSD: 0,
+            interceptShare: 0, noSpendRiseShare: 0, method: SpendMeterFitter.method),
+            fittedDay: day, fittedAt: t0))
+    }
+
+    /// A new login on `tier_a` beside three siblings with seven-day fits, one
+    /// login on another tier, and no five-hour fit anywhere on the tier.
+    static func store() throws -> ModelContainer {
+        let container = try T.makeContainer()
+        let context = ModelContext(container)
+        account(context, "new", tier: tier)
+        for (id, pooled, opus) in [("s1", 0.0336, 0.031), ("s2", 0.0350, 0.034), ("s3", 0.0366, 0.033)] {
+            account(context, id, tier: tier)
+            fit(context, id, pooled: pooled, opus: opus)
+        }
+        account(context, "other", tier: "tier_b")
+        fit(context, "other", pooled: 0.0621)
+        fit(context, "other", window: five, pooled: 0.32)
+        try context.save()
+        return container
+    }
+
+    @Test func aNewLoginTakesItsTiersRateForAWindowItsSiblingsHaveFitted() throws {
+        let container = try Self.store()
+        let source = LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+        let t = try #require(source.rates(account: "new", window: Self.week, now: Self.t0))
+        #expect(t.isTierRate)
+        #expect(t.siblings == 3)
+        #expect(t.pooledRate == 0.0350)
+        #expect(t.modelRates[Self.opus] == 0.033)
+        // The other tier's five-hour fit is not this tier's: no five-hour rate.
+        #expect(source.rates(account: "new", window: Self.five, now: Self.t0) == nil)
+        // A login on a tier with one account has no siblings.
+        #expect(source.rates(account: "other", window: Self.week, now: Self.t0)?.isTierRate == false)
+
+        // A value built on it says so.
+        let context = ModelContext(container)
+        context.insert(RateLimitSample(sampledAt: Self.t0, window: Self.week, usedPercentage: 12,
+                                       resetsAt: Self.t0.addingTimeInterval(5 * 86_400),
+                                       source: RateLimitSource.oauth, accountId: "new"))
+        T.turn(context, account: "new", at: 60, usd: 100)
+        try context.save()
+        let v = try #require(LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+            .value(account: "new", window: Self.week, now: Self.t0.addingTimeInterval(120)))
+        #expect(v.isTierRate)
+        #expect(v.fittedDay == "tier:\(Self.today)")
+        #expect(abs(v.exactAdded - 3.3) < 1e-9)   // $100 × the tier's Opus rate
+    }
+
+    @Test func itsOwnStrongFitReplacesTheTierRate() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        Self.fit(context, "new", pooled: 0.04, opus: 0.04)
+        try context.save()
+        let own = try #require(LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+            .rates(account: "new", window: Self.week, now: Self.t0))
+        #expect(!own.isTierRate)
+        #expect(own.pooledRate == 0.04)
+    }
+
+    @Test func aWeakOwnFitThatSawEnoughRiseIsNotOverridden() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        Self.fit(context, "new", pooled: 0.04, r2: 0.2, rise: 60)
+        try context.save()
+        let own = try #require(LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+            .rates(account: "new", window: Self.week, now: Self.t0))
+        #expect(!own.isTierRate)
+        #expect(!own.isStrong)
+    }
+
+    @Test func siblingsFitsOlderThanAWeekAreLeftOut() throws {
+        let container = try Self.store()
+        let source = LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+        #expect(source.rates(account: "new", window: Self.week, now: Self.t0.addingTimeInterval(6 * 86_400)) != nil)
+        #expect(source.rates(account: "new", window: Self.week, now: Self.t0.addingTimeInterval(9 * 86_400)) == nil)
+    }
+}

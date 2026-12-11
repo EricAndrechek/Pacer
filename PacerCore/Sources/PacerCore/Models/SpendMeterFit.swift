@@ -10,8 +10,10 @@ import SwiftData
 /// about ±30% across model generations, and the allowance views (#227) read
 /// how it moved. A refit on the same day replaces that day's row.
 ///
-/// Written once a day by `SpendMeterFitWorker`; read by the live meter
-/// (#318) and the allowance views (#219, #227, #277). A few rows per day.
+/// Written once a day by `SpendMeterFitWorker`, and for a login too new for
+/// that as soon as its data supports a fit (`SpendMeterFitWorker.fitEarly`,
+/// #613); read by the live meter (#318) and the allowance views (#219, #227,
+/// #277). A few rows per day.
 ///
 /// **The intercept is never added between readings.** It is "usage not on
 /// this Mac" — claude.ai, a phone, cloud routines — as points per observed
@@ -83,7 +85,9 @@ public final class SpendMeterFit {
     public var noSpendRiseShare: Double = 0
 
     /// `SpendMeterFitter.method` at fit time, e.g. `nnls-hourly-v1`, so a
-    /// later method can tell its rows from these.
+    /// later method can tell its rows from these; `SpendMeterFitter
+    /// .earlyMethod` for a new login's early fit (#613), made on a span
+    /// ending mid-day and refitted until the day's next daily fit.
     public var method: String = ""
 
     public static func makeKey(accountId: String, window: String, fittedDay: String) -> String {

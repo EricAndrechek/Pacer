@@ -130,9 +130,10 @@ public enum LiveMeterDrift {
             ? "0% after the reset"
             : "\(fmt(v.anchor.percent))% \(ago >= 60 ? "\(ago / 60)m" : "\(ago)s") ago"
                 + (v.heldImplied != nil ? " held" : "")
-        return String(format: "%@ %@: read %@%% · live showed %@%% (%@ +%@, carry %.2f, $%.2f %@) · %+.0f",
+        return String(format: "%@ %@: read %@%% · live showed %@%% (%@ +%@, carry %.2f, $%.2f %@%@) · %+.0f",
                       String(account.suffix(4)), window, fmt(read), fmt(v.percent),
-                      from, fmt(v.addedPoints), v.carry, v.spendUSD, v.rateSource.rawValue, v.percent - read)
+                      from, fmt(v.addedPoints), v.carry, v.spendUSD, v.rateSource.rawValue,
+                      v.isTierRate ? ", tier rate" : "", v.percent - read)
     }
 
     private static func fmt(_ v: Double) -> String {
@@ -221,7 +222,7 @@ public extension LiveMeterDrift {
                                from since: Date, now: Date) -> Scored? {
         let source = LiveMeterSource(context: context)
         guard let latest = source.latestReading(account: account, window: key),
-              let rates = source.latestRates(account: account, window: key), rates.isStrong
+              let rates = source.rates(account: account, window: key, now: now), rates.isStrong
         else { return nil }
         let from = since.addingTimeInterval(-LiveMeter.carryLookback)
         let readings = source.readings(account: account, window: key, from: from, through: now, limit: 20_000)
