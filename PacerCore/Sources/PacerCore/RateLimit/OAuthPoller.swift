@@ -2197,7 +2197,9 @@ public actor OAuthPoller: TokenPoolTesting {
                 if lanes[idx].consecutive403 >= Self.forbidden403ParkAfter {
                     let attempt = park403(idx, body: body, now: now)
                     if attempt == .parked { return .forbiddenParked }
-                    if attempt == .declined(.noSibling, .refused) { backoff = refusedEverywhereWait(idx, now: now) }
+                    if case .declined(.noSibling, let reason?) = attempt, Self.refusedOnEveryLane(reason) {
+                        backoff = refusedEverywhereWait(idx, now: now)
+                    }
                 }
             }
             cooldownLane(idx, now: now, retryAfter: nil, refusalBackoff: backoff, after403: status == 403)
@@ -2341,6 +2343,25 @@ public actor OAuthPoller: TokenPoolTesting {
         }
     }
 
+    /// Whether a `no_sibling` decline says the account has no lane that reads:
+    /// every other lane of it is refused (`refused`), or it has no other lane
+    /// and the switcher has not read it since the streak began with a token
+    /// that could be another (`none`), so the refused lane is all of it.
+    /// Either is an account refused on every lane, and backs off
+    /// (`refusedEverywhereWait`) the same way (#482): an account whose only
+    /// token is refused used to keep hourly retries for good, active or not,
+    /// because it had no other lane to be refused too. Pure.
+    ///
+    /// The other cases are not: the switcher reads the account with a token
+    /// Pacer holds no lane for (`unstamped`), or another lane is not refused
+    /// and simply has no fresh reading (`switcherOK`, `noFreshReading`).
+    nonisolated static func refusedOnEveryLane(_ reason: NoSiblingReason) -> Bool {
+        switch reason {
+        case .refused, .none: return true
+        case .unstamped, .switcherOK, .noFreshReading: return false
+        }
+    }
+
     /// The shortest and longest wait of a refused-everywhere backoff (#482).
     /// The longest is a park's, so a backed-off lane never waits longer than
     /// a parked one.
@@ -2379,10 +2400,10 @@ public actor OAuthPoller: TokenPoolTesting {
     }
 
     /// The wait for lane `idx`, refused on its 3rd or later 403 in a row while
-    /// every other lane of its account is refused too (`no_sibling.refused`),
-    /// or nil to keep ordinary cooling: when the lane has no account (with
-    /// every lane of the Mac refused, that looks like the network), and when
-    /// its account is an active one.
+    /// every other lane of its account is refused too, or it has none
+    /// (`refusedOnEveryLane`), or nil to keep ordinary cooling: when the lane
+    /// has no account (with every lane of the Mac refused, that looks like
+    /// the network), and when its account is an active one.
     ///
     /// **Active accounts are exempt.** They are the ones the user is working
     /// in, so a refusal that lifts there is noticed within the hour, the
