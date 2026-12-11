@@ -442,12 +442,15 @@ struct PacerSnapshotAPITests {
         #expect(five.liveWholePercentage == 39)
         #expect(five.liveAddedPoints == 2)
         #expect(five.liveAsOf == now)
+        // The fit has 50 active hours: the account's own mature fit (#613).
+        #expect(five.liveBasis == "own")
 
         // No 7-day fit: no live value, and the reading alone.
         let seven = try #require(limits.sevenDay)
         #expect(seven.livePercentage == nil)
         #expect(seven.liveIsEstimate == nil)
         #expect(seven.liveAsOf == nil)
+        #expect(seven.liveBasis == nil)
         #expect(seven.usedPercent == 21)
 
         // The Fable cap counts the Fable turn only: $4 × 0.5.
@@ -488,6 +491,7 @@ struct PacerSnapshotAPITests {
         #expect(live.contains("\"liveIsEstimate\" : true"))
         #expect(live.contains("\"liveWholePercentage\" : 39"))
         #expect(live.contains("\"liveAddedPoints\" : 2"))
+        #expect(live.contains("\"liveBasis\" : \"own\""))
         #expect(live.contains("\"liveAsOf\""))
         #expect(live.contains("\"usedPercent\" : 37"))
     }

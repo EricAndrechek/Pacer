@@ -14,6 +14,21 @@ public struct LiveSpend: Sendable, Equatable {
     }
 }
 
+/// What a live value's rates rest on (#613), for the `pacer` gate: its
+/// padding (`PaceRules.livePadding`) was measured on mature fits only.
+public enum LiveMeterBasis: String, Sendable, CaseIterable {
+    /// The account's own fit, on `LiveMeterTierRates.minOwnActiveHours` active
+    /// hours or more: what the padding was measured on.
+    case own
+    /// The account's own daily fit on fewer active hours.
+    case young
+    /// The account's own early fit (`SpendMeterFitter.earlyMethod`), made on a
+    /// span ending mid-day.
+    case early
+    /// The plan tier's other logins' rate (`LiveMeterTierRates`).
+    case tier
+}
+
 /// The rates a `SpendMeterFit` row carries, decoded once: meter points per
 /// API dollar for each fitted model, and the pooled factor for any model
 /// without its own.
@@ -43,10 +58,12 @@ public struct LiveMeterRates: Sendable, Equatable {
     /// `LiveMeterTierRates.ownFitEarned`. Rates built by hand default to a
     /// full span.
     public let activeHours: Int
+    /// From an early fit (`SpendMeterFit.isEarly`).
+    public let isEarly: Bool
 
     public init(modelRates: [String: Double], pooledRate: Double, fittedDay: String = "",
                 r2: Double = 1, totalRise: Double = .infinity, siblings: Int = 0,
-                activeHours: Int = SpendMeterFitter.spanDays * 24) {
+                activeHours: Int = SpendMeterFitter.spanDays * 24, isEarly: Bool = false) {
         self.modelRates = modelRates
         self.pooledRate = pooledRate
         self.fittedDay = fittedDay
@@ -54,14 +71,22 @@ public struct LiveMeterRates: Sendable, Equatable {
         self.totalRise = totalRise
         self.siblings = siblings
         self.activeHours = activeHours
+        self.isEarly = isEarly
     }
 
     /// Taken from the plan tier's other logins, not fitted on this one.
     public var isTierRate: Bool { siblings > 0 }
 
+    /// What these rates rest on.
+    public var basis: LiveMeterBasis {
+        if isTierRate { return .tier }
+        if isEarly { return .early }
+        return activeHours >= LiveMeterTierRates.minOwnActiveHours ? .own : .young
+    }
+
     public init(_ fit: SpendMeterFit) {
         self.init(modelRates: fit.modelRates, pooledRate: fit.pooledRate, fittedDay: fit.fittedDay,
-                  r2: fit.r2, totalRise: fit.totalRise, activeHours: fit.activeHours)
+                  r2: fit.r2, totalRise: fit.totalRise, activeHours: fit.activeHours, isEarly: fit.isEarly)
     }
 
     /// Good enough to show a live value from (`LiveMeter.minFitRise`).
@@ -139,12 +164,17 @@ public struct LiveMeterValue: Sendable, Equatable {
     /// guard judges and `LiveMeterOutcome` records is the fit that was used,
     /// even when the daily fit lands in between.
     public let fittedDay: String
+    /// What the rates rest on (`LiveMeterRates.basis`): the gate pads one
+    /// point more for anything but the account's own mature fit.
+    public let basis: LiveMeterBasis
 
     public init(percent: Double, reading: MeterReading, addedPoints: Double, exactAdded: Double,
                 spendUSD: Double, rateSource: RateSource, restarted: Bool, asOf: Date,
                 carry: Double = 0, exactPercent: Double? = nil,
-                anchor: MeterReading? = nil, heldImplied: Double? = nil, fittedDay: String = "") {
+                anchor: MeterReading? = nil, heldImplied: Double? = nil, fittedDay: String = "",
+                basis: LiveMeterBasis = .own) {
         self.fittedDay = fittedDay
+        self.basis = basis
         self.percent = percent
         self.anchor = anchor ?? reading
         self.heldImplied = heldImplied
@@ -470,6 +500,7 @@ public enum LiveMeter {
             percent: percent, reading: reading, addedPoints: percent - start.base,
             exactAdded: exact, spendUSD: spent, rateSource: source,
             restarted: start.restarted, asOf: now, carry: carried, exactPercent: exactPercent,
-            anchor: anchor, heldImplied: anchor == reading ? nil : heldImplied, fittedDay: rates.fittedDay)
+            anchor: anchor, heldImplied: anchor == reading ? nil : heldImplied, fittedDay: rates.fittedDay,
+            basis: rates.basis)
     }
 }

@@ -70,6 +70,26 @@ struct LiveMeterTierRatesTests {
         #expect(!LiveMeterTierRates.ownFitDefers(Self.rates(0.05, r2: 0.2, rise: 80), young: { true }))
     }
 
+    @Test func aValueSaysWhatItsRatesRestOn() throws {
+        let rates = { (active: Int, early: Bool) in
+            LiveMeterRates(modelRates: [:], pooledRate: 0.2, r2: 0.9, totalRise: 60,
+                           activeHours: active, isEarly: early)
+        }
+        #expect(rates(24, false).basis == .own)
+        #expect(rates(23, false).basis == .young)
+        #expect(rates(300, true).basis == .early)
+        let tier = try #require(LiveMeterTierRates.combine([Self.rates(0.034), Self.rates(0.036)]))
+        #expect(tier.basis == .tier)
+        let reading = MeterReading(at: Self.t0, percent: 40, resetsAt: Self.t0.addingTimeInterval(3600))
+        let spend = [LiveSpend(at: Self.t0.addingTimeInterval(60), model: Self.opus, costUSD: 10)]
+        for (r, basis) in [(rates(30, false), LiveMeterBasis.own), (rates(5, false), .young),
+                           (rates(5, true), .early), (tier, .tier)] {
+            let v = try #require(LiveMeter.value(reading: reading, duration: 5 * 3600, rates: r, spend: spend,
+                                                 now: Self.t0.addingTimeInterval(120)))
+            #expect(v.basis == basis)
+        }
+    }
+
     // MARK: - The source
 
     static func account(_ context: ModelContext, _ id: String, tier: String?) {

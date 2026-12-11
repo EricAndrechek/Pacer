@@ -34,6 +34,10 @@ struct PaceRow: Equatable, Sendable {
     /// (#614), as Pacer wrote it. Nil when they did not resolve one, and from
     /// a Pacer that does not serve it.
     var shortBurn: String? = nil
+    /// What the live value's rates rest on (#613): `own`, `young`, `early` or
+    /// `tier`, as Pacer wrote it. Nil when `percent` is the reading, and from
+    /// a Pacer that does not serve it.
+    var liveBasis: String? = nil
 
     /// The number is Pacer's estimate, not Anthropic's reading.
     var isEstimate: Bool { estimate != nil }
@@ -151,7 +155,8 @@ enum PaceRules {
         var m: Double
         if row.isLive {
             let age = row.liveAge.flatMap { $0.isEmpty ? nil : PaceFormat.number($0) } ?? 0
-            m = Double(livePadding(burn: b)) + max(0, b) * max(0, age - liveAgeCovered) / 3600
+            m = Double(livePadding(burn: b) + basisPadding(row.liveBasis))
+                + max(0, b) * max(0, age - liveAgeCovered) / 3600
         } else {
             let age = row.sampleAge.flatMap { $0.isEmpty ? nil : PaceFormat.number($0) } ?? pollWorst
             m = max(0, b) * (age + pollWorst) / 3600
@@ -215,6 +220,18 @@ enum PaceRules {
     static func livePadding(burn: Double) -> Int {
         if burn >= 60 { return 3 }
         if burn >= 20 { return 2 }
+        return 1
+    }
+
+    /// One more point for a live value whose rates are not the account's own
+    /// mature fit (#613): a young or early fit of its own, or its plan tier's
+    /// rate. `livePadding` was calibrated on mature fits, and these bases'
+    /// error by burn band was never measured to the same standard. None for
+    /// `own`, and none when Pacer did not say (a Pacer from before the basis,
+    /// whose live values rested on fits of 24 observed hours or more); any
+    /// word this build does not know counts as not `own`.
+    static func basisPadding(_ basis: String?) -> Int {
+        guard let basis, basis != "own" else { return 0 }
         return 1
     }
 
