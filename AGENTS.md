@@ -1277,32 +1277,49 @@ Anything computed from `Date()` in `body` is only as fresh as the last redraw:
 "3m ago", "resets in 2 hr", a "live" chip, the roll into "awaiting a new
 cycle". On an idle machine that can be ten minutes (one poll), or never.
 Give it a tick: `PacerMinuteTimeline { now in … }` around the text (the
-shared minute schedule, held while every display sleeps; not a bare
-`TimelineView`, see below), a minute `@State` the body reads, or a trigger
+shared minute schedule, held while every display sleeps or the screen is
+locked; not a bare `TimelineView`, see below), a minute `@State` the body
+reads, or a trigger
 that fires when the user looks (the menu dropdown re-reads on every open).
 Pass the tick's date into a child rather than having it call `Date()`, or an
 unchanged child is skipped.
 
 ### What is drawn on a display takes the gated signals; the data path the raw ones
 
-While **every** display is asleep, `ViewRefreshGate` holds the refresh signals
-of everything that is only seen on a display and delivers each once on wake
-(#407, #428). That is the only paused state: a locked screen, a hidden or
-unfocused window, another monitor, Sidecar all keep updating. A locked screen
-or the screen saver does more than that on its own, though: within a minute
-macOS App-Naps Pacer behind it, every thread at priority 4, while the log
-still says `displays awake` and nothing of Pacer is visible (#598). So the
-data path holds an activity that lifts the nap only while it works
-(`DataPathActivity`: a scan cycle, a poll, an API request, a snapshot build,
-a refit), and nothing drawn may take it. Gated:
+While **every** display is asleep, or the screen is locked, `ViewRefreshGate`
+holds the refresh signals of everything that is only seen on a display and
+delivers each once when someone can see again (#407, #428, #616). Those are the
+only paused states: a hidden or unfocused window, another monitor, Sidecar, a
+screen saver that has not locked all keep updating. Behind a locked screen or
+the screen saver macOS also App-Naps Pacer within a minute, every thread at
+priority 4, while the log still says `displays awake` and nothing of Pacer is
+visible (#598). So the data path holds an activity that lifts the nap only
+while it works (`DataPathActivity`: a scan cycle, a poll, an API request, a
+snapshot build, a refit), and nothing drawn may take it; and what is drawn
+waits for the unlock, because a napped main thread laying out a menu bar the
+lock screen covered is what was left hanging (#616: four locked hangs of
+2.3–9.4 s between stall lines ending `ran: status item layout`).
+
+The lock holds only once loginwindow's notice (`com.apple.screenIsLocked`, or
+the launch seed) and the window server's session (`ScreenLock.isLocked`)
+agree; anything unclear is unlocked. A held lock is asked again at every
+refresh offered and whenever Pacer or one of its windows turns visible, active
+or key, and the menu opening (`someoneIsLooking()`) delivers outright, so a
+lost unlock notice never leaves a view stale in front of someone. A display
+waking behind the lock screen delivers nothing yet; the unlock delivers as a
+wake does, once, before anything else on main. The screen saver alone does
+not hold (`ViewRefreshGate.swift`'s header says why). The log names each step:
+`[ViewWork] screen locked — holding view refreshes`, `[ViewWork] screen
+unlocked — delivered 4 held signal(s): … · held 12m 5s`, and a stall behind
+the lock says ` · views held (screen locked)`. Gated:
 
 - **the dashboard window** (every tab, its sheets and its toolbar);
 - **the menu bar's label and dropdown** (#428). A time profile of a sleeping
   Mac put more than half of the main thread's time in the status item laying
   itself out and rasterizing again for every menu bar
   (`NSStatusItem _updateReplicants`) after the label redrew on a poll or a
-  live-meter publish, for a menu bar nobody could see. The wake delivers
-  before anything else runs on the main thread: the label's live estimates
+  live-meter publish, for a menu bar nobody could see. The wake (or the
+  unlock) delivers before anything else runs on the main thread: the label's live estimates
   are copied then, and its readings re-read off the main thread in one
   detached read (about 3 ms on a warm store in `AsleepSurfacesTests`; slower
   if the store was paged out overnight or the cores are busy). Until it
@@ -1316,8 +1333,8 @@ a refit), and nothing drawn may take it. Gated:
   nothing. A value it draws is read in its own `body` and handed to the
   drawn part, never read inside that part's closure, or it would redraw
   past the `.equatable()`. Opening the menu tells the gate someone is
-  looking (`someoneIsLooking()`, which delivers anything a missed wake left
-  held), and every opening re-reads both its halves. Their keys are built by
+  looking (`someoneIsLooking()`, which delivers anything a missed wake or
+  unlock left held), and every opening re-reads both its halves. Their keys are built by
   `MenuBarLabelFeed.UsageKey.current`, `MenuBarLabelFeed.LimitsKey.current`
   and `MenuDropdownFeed.LimitsKey.current`, so neither drifts back to a raw
   generation;
@@ -1338,11 +1355,13 @@ They key on `ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
 `TokenPoolStatus.dashboard` (#505: the poller republishes the pool on every
 poll, which redrew the pace card's "auth paused" line all night; the
 `dashboard…` names predate the menu bar joining), and a clock loop puts
-`await ViewRefreshGate.shared.untilAwake()` after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
+`await ViewRefreshGate.shared.untilAwake()` (which waits out a lock too)
+after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
 the widget extension's store and anything else in the data path use the raw
 notification, `generation` and `values`, which never wait: agents gate on that
-snapshot overnight. A raw signal in a view is never wrong, only wasted work
-while asleep; a gated one in the data path would be a stale alert or answer.
+snapshot overnight, and behind a locked screen. A raw signal in a view is
+never wrong, only wasted work while asleep or locked; a gated one in the data
+path would be a stale alert or answer.
 
 A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked starting
 main-thread work in that stretch (`MainThreadTrail`): mark a new entry point

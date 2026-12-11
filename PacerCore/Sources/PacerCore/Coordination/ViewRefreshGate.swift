@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Why this exists (#407)
+// MARK: - Why this exists (#407, #616)
 //
 // With every display asleep, macOS slows the whole process: on one Mac's log
 // the main thread logged 1,200–1,800 stalls an hour asleep against 2–600
@@ -9,14 +9,52 @@ import Foundation
 // compressed or swapped too, so any view work that touches them stalls. All of
 // that was dashboard work nobody could see.
 //
-// The rule this gate keeps: **nobody may ever look at a view that is not
-// current.** So it pauses exactly one thing in exactly one state:
+// A locked screen does the same a minute in (#598, #616). The lock screen
+// covers every window while the displays stay lit for as long as the
+// display-sleep timer takes, and within a minute macOS App-Naps Pacer, every
+// thread at priority 4. The data path holds an activity that lifts the nap
+// while it works (`DataPathActivity`); what was left on 2026-12-11 was drawing
+// for nobody: four hangs of 2.3–9.4 s, each `screen locked`, `visible none`
+// and napped under memory pressure, between stall lines ending
+// `ran: status item layout`, the menu bar label laying itself out for a menu
+// bar the lock screen covered.
 //
-// - **Only when every display is asleep.** Not a locked screen, an occluded or
-//   unfocused window, a minimised one, an inactive app: a dashboard on another
-//   monitor, under a translucent terminal or on a Sidecar iPad is being looked
-//   at. Asleep must be confirmed by asking CoreGraphics about every online
-//   display, and anything unclear counts as awake.
+// The rule this gate keeps: **nobody may ever look at a view that is not
+// current.** So it pauses exactly one thing in exactly two states:
+//
+// - **Only when every display is asleep, or the screen is locked.** Not an
+//   occluded or unfocused window, a minimised one, an inactive app: a
+//   dashboard on another monitor, under a translucent terminal or on a
+//   Sidecar iPad is being looked at. Each state must be confirmed, and
+//   anything unclear counts as someone looking:
+//   - asleep, by asking CoreGraphics about every online display;
+//   - locked, by loginwindow's notice (`com.apple.screenIsLocked`, or the
+//     launch seed) *and* the window server's session (`ScreenLock`) both
+//     saying so. A read that fails, a launch with no seed, or a session that
+//     does not say locked is unlocked.
+//
+//   A held lock is looked at again rather than trusted, so an unlock notice
+//   that never arrives cannot leave a stale view in front of anyone: every
+//   refresh offered while it holds asks the window server again; so does
+//   anything that says someone may be back (Pacer, or one of its windows,
+//   turning visible, active or key); and the menu opening delivers outright
+//   (`someoneIsLooking()`), since nobody can open it behind a lock. Input
+//   events are not used for this: they happen at the lock screen too (typing
+//   the password, waking a display), so they cannot tell a stale lock from a
+//   real one without that same window-server read.
+//
+//   **The screen saver alone does not hold.** It covers every window too and
+//   posts notices of its own (`com.apple.screensaver.didstart`/`didstop`).
+//   But where it locks the screen, the usual setting (on the owner's Mac the
+//   screen saver and the lock began in the same second, 2026-12-08), the lock
+//   already holds; and where it does not, any key or mouse movement takes it
+//   down with no password, putting the dashboard back in front of someone at
+//   once, while the window server keeps nothing like the lock's session flag
+//   to confirm the screen saver is still up. A lost `didstop` would then be a
+//   stale view in front of someone until a fallback noticed. App Nap comes
+//   40–60 s after the windows are covered, so an unlocked screen-saver stretch
+//   saves little, and the data path's activity already keeps recording
+//   through it.
 // - **Only what is drawn on a display.** The dashboard window's refresh
 //   signals; the menu bar's label and dropdown (#428: a time profile with
 //   every display asleep put more than half the main thread's time in the
@@ -25,15 +63,19 @@ import Foundation
 //   widget's timeline, which only says "draw again". The data path never
 //   waits: scanning, polling, persistence, the forecast engine, the local API
 //   and the CLI's snapshot, notifications, and the store the widget extension
-//   reads all keep running on the raw signals, which this does not touch.
+//   reads all keep running on the raw signals, which this does not touch,
+//   locked or asleep.
 //
-// It coalesces at the source rather than in each view. While every display is
-// asleep it remembers which signals fired (and, for a scan cycle, the union of
-// what changed) without delivering them. On wake it delivers each one exactly
-// once, at once, and lets every held minute tick run. Every view already
-// refreshes on these signals (AGENTS.md, "Every cached value needs an explicit
-// trigger"), so nothing per view decides anything, and a view that was missed
-// here simply keeps its old, always-current behaviour.
+// It coalesces at the source rather than in each view. While it holds it
+// remembers which signals fired (and, for a scan cycle, the union of what
+// changed) without delivering them. When the last reason to hold ends (a
+// display wakes with the screen unlocked, or the screen unlocks with a display
+// awake) it delivers each one exactly once, at once, before anything else runs
+// on main, and lets every held minute tick run. A display waking behind the
+// lock screen delivers nothing yet: nobody can see Pacer until the unlock.
+// Every view already refreshes on these signals (AGENTS.md, "Every cached
+// value needs an explicit trigger"), so nothing per view decides anything, and
+// a view that was missed here simply keeps its old, always-current behaviour.
 //
 // One more state holds, for good: quit (#475, `TerminationGate`). From
 // `beginTermination()` nothing is delivered again, asleep or awake, and no
@@ -42,7 +84,7 @@ import Foundation
 // that is about to go, and its refreshes would only slow the quit.
 
 /// A refresh signal of something drawn on a display, which the gate can hold
-/// while every display sleeps.
+/// while every display sleeps or the screen is locked.
 public enum ViewRefreshSignal: String, Sendable, CaseIterable {
     /// `pacerScanCycleDidComplete`, relayed as `pacerViewScanCycleDidComplete`.
     case scanCycle = "scan cycle"
@@ -86,8 +128,9 @@ public enum ViewRefreshSignal: String, Sendable, CaseIterable {
 public extension Notification.Name {
     /// `pacerScanCycleDidComplete` for views (the dashboard window, the menu
     /// bar's label and dropdown): delivered at once while any display is
-    /// awake, held while every display sleeps and then delivered once with
-    /// the union of what changed. `object` is the original
+    /// awake and the screen unlocked, held while every display sleeps or the
+    /// screen is locked and then delivered once with the union of what
+    /// changed. `object` is the original
     /// `ScanCycleSummary` (or nil) when passed straight through, and the
     /// merged summary after a hold. Data-path consumers (the widget reload
     /// queue's own trigger, the API, alerts, the live meter) keep observing
@@ -128,15 +171,21 @@ public extension ScanCycleSummary {
     }
 }
 
-/// The bookkeeping half of `ViewRefreshGate`, as a value: which display state
-/// we are in, and what is held. No clocks, no notifications, no main actor.
+/// The bookkeeping half of `ViewRefreshGate`, as a value: which display and
+/// lock state we are in, and what is held. No clocks, no notifications, no
+/// main actor.
 public struct ViewRefreshCoalescer: Sendable, Equatable {
 
     /// `unknown` until someone says; it passes everything through, as `awake`
     /// does. Only `asleep` holds.
     public enum Displays: Sendable, Equatable { case unknown, awake, asleep }
 
-    /// What leaving `asleep` delivers.
+    /// The screen lock as the gate last confirmed it (#616). `unknown` until
+    /// someone says; it passes everything through, as `unlocked` does. Only
+    /// `locked` holds.
+    public enum Lock: Sendable, Equatable { case unknown, unlocked, locked }
+
+    /// What ending the last reason to hold delivers.
     public struct Flush: Sendable, Equatable {
         /// Each distinct signal held, once, in the order it was first held.
         public let signals: [ViewRefreshSignal]
@@ -147,15 +196,21 @@ public struct ViewRefreshCoalescer: Sendable, Equatable {
     }
 
     public private(set) var displays: Displays = .unknown
+    public private(set) var lock: Lock = .unknown
     public private(set) var held: [ViewRefreshSignal] = []
     public private(set) var heldScan: ScanCycleSummary?
-    public private(set) var asleepSince: Date?
+    /// When the current hold began: the displays sleeping or the screen
+    /// locking, whichever came first.
+    public private(set) var holdingSince: Date?
     /// Quit has begun: nothing is delivered again (#475).
     public private(set) var isTerminating = false
 
     public init() {}
 
-    public var isHolding: Bool { displays == .asleep || isTerminating }
+    public var isHolding: Bool { isTerminating || nobodyCanSee }
+
+    /// Every display asleep, or the screen locked.
+    public var nobodyCanSee: Bool { displays == .asleep || lock == .locked }
 
     /// Quit has begun. Whatever was held is dropped, since nothing will be
     /// delivered again, and every later `offer` is refused.
@@ -165,9 +220,9 @@ public struct ViewRefreshCoalescer: Sendable, Equatable {
         heldScan = nil
     }
 
-    /// Offer one firing of `signal`. True: deliver it now (any display awake,
-    /// or nobody knows). False: it is held for the wake, or, once quit has
-    /// begun, dropped.
+    /// Offer one firing of `signal`. True: deliver it now (a display awake
+    /// with the screen unlocked, or nobody knows). False: it is held until
+    /// someone can see, or, once quit has begun, dropped.
     ///
     /// `summary` is a scan cycle's; nil there means "unknown", which holds as
     /// `ScanCycleSummary.everything`.
@@ -182,37 +237,53 @@ public struct ViewRefreshCoalescer: Sendable, Equatable {
         return false
     }
 
-    /// Move to `new`. Leaving `asleep` returns what to deliver (possibly
-    /// nothing) and clears it; any other move returns nil, and so does every
-    /// move once quit has begun.
+    /// Move the displays to `new`. See `move(displays:lock:now:)`.
     public mutating func setDisplays(_ new: Displays, now: Date) -> Flush? {
-        let old = displays
-        displays = new
+        move(displays: new, lock: lock, now: now)
+    }
+
+    /// Move the lock to `new`. See `move(displays:lock:now:)`.
+    public mutating func setLock(_ new: Lock, now: Date) -> Flush? {
+        move(displays: displays, lock: new, now: now)
+    }
+
+    /// Move both at once, so ending both reasons to hold delivers once. A move
+    /// that ends the last reason to hold returns what to deliver (possibly
+    /// nothing) and clears it; any other move returns nil, and so does every
+    /// move once quit has begun. A move that leaves one reason standing (a
+    /// display waking behind the lock screen) delivers nothing yet and keeps
+    /// the hold's start.
+    public mutating func move(displays newDisplays: Displays, lock newLock: Lock, now: Date) -> Flush? {
+        let wasHolding = nobodyCanSee
+        displays = newDisplays
+        lock = newLock
         guard !isTerminating else { return nil }
-        if new == .asleep {
-            if old != .asleep { asleepSince = now }
+        if nobodyCanSee {
+            if !wasHolding { holdingSince = now }
             return nil
         }
-        guard old == .asleep else { return nil }
+        guard wasHolding else { return nil }
         let flush = Flush(signals: held, scanSummary: heldScan,
-                          heldFor: asleepSince.map { max(0, now.timeIntervalSince($0)) } ?? 0)
+                          heldFor: holdingSince.map { max(0, now.timeIntervalSince($0)) } ?? 0)
         held = []
         heldScan = nil
-        asleepSince = nil
+        holdingSince = nil
         return flush
     }
 }
 
 /// Holds the refresh signals of what is drawn on a display (the dashboard
 /// window, the menu bar's label and dropdown, widget reload requests) while
-/// every display is asleep, and delivers each once on wake. See the comment
-/// at the top of this file.
+/// every display is asleep or the screen is locked, and delivers each once
+/// when someone can see again. See the comment at the top of this file.
 ///
 /// Fed by `MainThreadStallWatchdog`, which owns display-sleep detection
 /// (`screensDidSleep`/`screensDidWake`, plus a seed at launch and a recheck on
-/// display reconfiguration). Until it says anything the gate is `unknown` and
-/// passes everything straight through, which is what every diagnostic launch
-/// mode, test and headless render gets.
+/// display reconfiguration) and lock detection (loginwindow's lock and unlock
+/// notices, plus a seed at launch, and the app's visible, active and key
+/// changes as a check on a lost unlock notice). Until it says anything the
+/// gate is `unknown` on both and passes everything straight through, which is
+/// what every diagnostic launch mode, test and headless render gets.
 @MainActor
 public final class ViewRefreshGate {
 
@@ -228,27 +299,40 @@ public final class ViewRefreshGate {
     /// Holding needs this *and* every online display confirming it.
     private var reportedAsleep = false
     private var recheck: Task<Void, Never>?
+    /// What loginwindow last reported (`com.apple.screenIsLocked` vs
+    /// `…Unlocked`, or the launch seed). Holding needs this *and* the window
+    /// server's session confirming it.
+    private var reportedLocked = false
+    private var lockRecheck: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
 
     private let center: NotificationCenter
     private let allDisplaysAsleep: () -> Bool
+    private let screenLocked: () -> Bool?
     private let now: () -> Date
     private let log: (String) -> Void
 
-    /// Rechecks after a sleep report that not every display confirmed yet:
-    /// some may report asleep a moment after the notification.
+    /// Rechecks after a sleep or lock report that the system did not confirm
+    /// yet: a display may report asleep, and the session locked, a moment
+    /// after the notification.
     static let recheckDelays: [Duration] = [.seconds(2), .seconds(10), .seconds(60)]
 
-    /// `allDisplaysAsleep` is asked whenever holding would start or continue;
-    /// the app's is `DisplaySleepState.allDisplaysAsleepNow` (every online
-    /// display, via CoreGraphics). Tests pass their own, and their own
-    /// `center`, so nothing else listening is reached.
+    /// `allDisplaysAsleep` is asked whenever holding for sleep would start or
+    /// continue; the app's is `DisplaySleepState.allDisplaysAsleepNow` (every
+    /// online display, via CoreGraphics). `screenLocked` is asked whenever
+    /// holding for a lock would start or continue; the app's is
+    /// `ScreenLock.isLocked` (the window server's session), where nil, a
+    /// session that could not be read, counts as unlocked. Neither is asked
+    /// until the system has reported that state. Tests pass their own, and
+    /// their own `center`, so nothing else listening is reached.
     public init(center: NotificationCenter,
                 allDisplaysAsleep: @escaping () -> Bool = { DisplaySleepState.allDisplaysAsleepNow() },
+                screenLocked: @escaping () -> Bool? = { ScreenLock.isLocked() },
                 now: @escaping () -> Date = { Date() },
                 log: @escaping (String) -> Void = { Log.write("ViewWork", $0) }) {
         self.center = center
         self.allDisplaysAsleep = allDisplaysAsleep
+        self.screenLocked = screenLocked
         self.now = now
         self.log = log
         observers = [
@@ -276,9 +360,13 @@ public final class ViewRefreshGate {
 
     // MARK: - Reading
 
-    /// True while every display is asleep and dashboard refreshes are held,
-    /// and from the moment quit begins.
+    /// True while every display is asleep or the screen is locked and
+    /// dashboard refreshes are held, and from the moment quit begins.
     public var isHolding: Bool { coalescer.isHolding }
+
+    /// True while the gate holds for a confirmed screen lock, whatever the
+    /// displays do. For the stall line.
+    public var isHoldingForLock: Bool { coalescer.lock == .locked && !coalescer.isTerminating }
 
     /// True once quit has begun (`beginTermination`).
     public var isTerminating: Bool { coalescer.isTerminating }
@@ -298,19 +386,18 @@ public final class ViewRefreshGate {
 
     // MARK: - Offering
 
-    /// Deliver `signal` now through `deliver`, or hold it for the wake.
+    /// Deliver `signal` now through `deliver`, or hold it until someone can
+    /// see.
     ///
-    /// While awake (or unknown) `deliver` runs synchronously, before this
-    /// returns: no added latency. While holding, the latest `deliver` is kept
-    /// and run once on wake with the merged summary (scan cycles) or nil.
+    /// Unless every display is asleep or the screen is locked, `deliver` runs
+    /// synchronously, before this returns: no added latency. While holding, the latest `deliver` is kept and run once when
+    /// the hold ends, with the merged summary (scan cycles) or nil.
     public func offer(_ signal: ViewRefreshSignal, summary: ScanCycleSummary? = nil,
                       deliver: @escaping @MainActor (ScanCycleSummary?) -> Void) {
         MainThreadTrail.mark(signal.trailTag)
         // Quit has begun: never delivered, so nothing to keep.
         guard !coalescer.isTerminating else { return }
-        // A display that woke without telling us (a new one, Sidecar, a wake
-        // the main thread missed while stuck): look before holding anything.
-        if coalescer.isHolding, !allDisplaysAsleep() { setDisplays(.awake) }
+        lookAgainBeforeHolding()
         if coalescer.offer(signal, summary: summary) {
             deliver(summary)
         } else {
@@ -320,18 +407,20 @@ public final class ViewRefreshGate {
 
     /// Quit has begun (`TerminationGate`, #475): from now on no dashboard
     /// refresh is delivered, asleep or awake, and the clock loops waiting in
-    /// `untilAwake()` stay there. What was held for a wake is dropped, but
-    /// for held widget reloads, which are sent now (`deliveredAtQuit`). The
-    /// window is left as it is, drawn from what it last showed.
+    /// `untilAwake()` stay there. What was held is dropped, but for held
+    /// widget reloads, which are sent now (`deliveredAtQuit`). The window is
+    /// left as it is, drawn from what it last showed.
     public func beginTermination() {
         guard !coalescer.isTerminating else { return }
-        let wasHolding = coalescer.isHolding
+        let reason = holdReason
         let atQuit = Self.deliveredAtQuit.compactMap { deliveries[$0] }
         coalescer.beginTermination()
         deliveries.removeAll()
         recheck?.cancel()
         recheck = nil
-        log("quit began — dashboard refreshes stop" + (wasHolding ? " (they were held: displays asleep)" : ""))
+        lockRecheck?.cancel()
+        lockRecheck = nil
+        log("quit began — dashboard refreshes stop" + (reason.isEmpty ? "" : " (they were held: \(reason))"))
         for deliver in atQuit { deliver(nil) }
     }
 
@@ -341,15 +430,19 @@ public final class ViewRefreshGate {
     /// the displays slept until WidgetKit next asks on its own.
     static let deliveredAtQuit: [ViewRefreshSignal] = [.widgetReload]
 
-    /// Returns at once while any display is awake; while every display
-    /// sleeps, suspends until one wakes. For a dashboard view's clock loop,
-    /// after its sleep and before its work: the tick is held, and on wake the
-    /// loop runs exactly once, at the real time, rather than catching up.
+    /// Returns at once unless every display is asleep or the screen is
+    /// locked (confirmed, and confirmed again here); then suspends until the
+    /// hold ends. For a dashboard view's clock loop, after its sleep and
+    /// before its work: the tick is held, and when the hold ends the loop
+    /// runs exactly once, at the real time, rather than catching up.
     /// Cancelling the caller's task resumes it. Once quit has begun it
-    /// suspends until then, whatever the displays do.
+    /// suspends until then, whatever the displays and the lock do.
     public func untilAwake() async {
         guard coalescer.isHolding else { return }
-        if !coalescer.isTerminating, !allDisplaysAsleep() { setDisplays(.awake); return }
+        if !coalescer.isTerminating {
+            lookAgainBeforeHolding()
+            guard coalescer.isHolding else { return }
+        }
         _ = coalescer.offer(.minuteTick)
         nextWaiter &+= 1
         let id = nextWaiter
@@ -366,6 +459,18 @@ public final class ViewRefreshGate {
         }
     }
 
+    /// Before holding anything, check that the reasons to hold still stand.
+    /// A display that woke without telling us (a new one, Sidecar, a wake the
+    /// main thread missed while stuck), or a screen unlocked with no unlock
+    /// notice: either way someone may be looking, so look. One CoreGraphics
+    /// or window-server read each, only while that reason holds.
+    private func lookAgainBeforeHolding() {
+        if coalescer.displays == .asleep, !allDisplaysAsleep() {
+            move(displays: .awake, released: "displays awake", trail: "wake delivery")
+        }
+        screenMayBeUnlocked("at a refresh")
+    }
+
     // MARK: - Display state
 
     /// What the system reports: `screensDidSleep` (true), `screensDidWake`
@@ -379,40 +484,44 @@ public final class ViewRefreshGate {
         if asleep {
             confirmAsleep(attempt: 0)
         } else {
-            setDisplays(.awake)
+            move(displays: .awake, released: "displays awake", trail: "wake delivery")
         }
     }
 
-    /// Someone is using Pacer (the status menu is opening): a display is on,
-    /// whatever was or was not reported. Anything held is delivered now, so
-    /// a wake the main thread missed can never leave what they open stale.
-    /// The next sleep report holds again.
+    /// Someone is using Pacer (the status menu is opening): a display is on
+    /// and the screen is unlocked, whatever was or was not reported, since
+    /// nobody can open the menu behind the lock screen. Anything held is
+    /// delivered now, so a wake or an unlock the main thread missed can never
+    /// leave what they open stale. The next sleep or lock report holds again.
     public func someoneIsLooking() {
         guard !coalescer.isTerminating else { return }
         recheck?.cancel()
         recheck = nil
-        setDisplays(.awake)
+        lockRecheck?.cancel()
+        lockRecheck = nil
+        reportedLocked = false
+        move(displays: .awake, lock: .unlocked, released: "someone is looking", trail: "wake delivery")
     }
 
     /// Something about the displays changed (one added or removed, Sidecar
     /// connected, a reconfiguration): decide again from what CoreGraphics says.
     public func displaysMayHaveChanged() {
         if reportedAsleep, allDisplaysAsleep() {
-            setDisplays(.asleep)
+            move(displays: .asleep, released: "displays awake", trail: "wake delivery")
         } else {
-            setDisplays(.awake)
+            move(displays: .awake, released: "displays awake", trail: "wake delivery")
         }
     }
 
     private func confirmAsleep(attempt: Int) {
         if allDisplaysAsleep() {
-            setDisplays(.asleep)
+            move(displays: .asleep, released: "displays awake", trail: "wake delivery")
             return
         }
         if attempt == 0 {
             log("screens reported asleep, but a display is still awake — not holding")
         }
-        setDisplays(.awake)
+        move(displays: .awake, released: "displays awake", trail: "wake delivery")
         guard attempt < Self.recheckDelays.count else { return }
         let delay = Self.recheckDelays[attempt]
         recheck = Task { @MainActor [weak self] in
@@ -422,17 +531,95 @@ public final class ViewRefreshGate {
         }
     }
 
-    private func setDisplays(_ new: ViewRefreshCoalescer.Displays) {
-        let wasHolding = coalescer.isHolding
-        guard let flush = coalescer.setDisplays(new, now: now()) else {
-            if new == .asleep, !wasHolding, !coalescer.isTerminating {
-                log("displays asleep — holding view refreshes")
+    // MARK: - Screen lock (#616)
+
+    /// What loginwindow reports: `com.apple.screenIsLocked` (true),
+    /// `com.apple.screenIsUnlocked` (false), or the launch seed
+    /// (`ScreenLock.isLocked()`, nil when the window server gave no session).
+    /// Locked holds only once the window server's session confirms it; until
+    /// then it stays unlocked and looks again a few times (`recheckDelays`).
+    /// An unlock delivers exactly as a wake does: once, at once, in this call.
+    /// Nil, like any unclear answer, is unlocked.
+    public func screenLockReported(locked: Bool?) {
+        reportedLocked = locked == true
+        lockRecheck?.cancel()
+        lockRecheck = nil
+        if locked == true {
+            confirmLocked(attempt: 0)
+        } else {
+            move(lock: locked == nil ? .unknown : .unlocked, released: "screen unlocked", trail: "unlock delivery")
+        }
+    }
+
+    /// Someone may be back at the screen (Pacer or one of its windows turned
+    /// visible, active or key), or a refresh is about to be held: while the
+    /// gate holds for a lock, ask the window server again, and deliver unless
+    /// it still says locked. This is what keeps a lost unlock notice from
+    /// freezing what someone is looking at. Does nothing while no lock holds.
+    public func screenMayBeUnlocked(_ why: String) {
+        guard coalescer.lock == .locked, !coalescer.isTerminating else { return }
+        guard screenLocked() != true else { return }
+        reportedLocked = false
+        lockRecheck?.cancel()
+        lockRecheck = nil
+        move(lock: .unlocked, released: "screen unlocked (window server, \(why))", trail: "unlock delivery")
+    }
+
+    private func confirmLocked(attempt: Int) {
+        if screenLocked() == true {
+            move(lock: .locked, released: "screen unlocked", trail: "unlock delivery")
+            return
+        }
+        if attempt == 0 {
+            log("screen reported locked, but the window server does not say so — not holding for it")
+        }
+        move(lock: .unlocked, released: "screen unlocked", trail: "unlock delivery")
+        guard attempt < Self.recheckDelays.count else { return }
+        let delay = Self.recheckDelays[attempt]
+        lockRecheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.reportedLocked else { return }
+            self.confirmLocked(attempt: attempt + 1)
+        }
+    }
+
+    // MARK: - Moving
+
+    /// Why the gate holds, for the log: `displays asleep`, `screen locked`,
+    /// both, or empty.
+    private var holdReason: String {
+        switch (coalescer.displays == .asleep, coalescer.lock == .locked) {
+        case (true, true): return "displays asleep, screen locked"
+        case (true, false): return "displays asleep"
+        case (false, true): return "screen locked"
+        case (false, false): return ""
+        }
+    }
+
+    /// Move the displays and/or the lock. `released` names what ended the
+    /// hold, for the delivery's log line; `trail` the delivery's
+    /// `MainThreadTrail` mark.
+    private func move(displays: ViewRefreshCoalescer.Displays? = nil, lock: ViewRefreshCoalescer.Lock? = nil,
+                      released: String, trail: StaticString) {
+        let wasHolding = coalescer.nobodyCanSee
+        let before = holdReason
+        guard let flush = coalescer.move(displays: displays ?? coalescer.displays,
+                                         lock: lock ?? coalescer.lock, now: now()) else {
+            guard !coalescer.isTerminating, coalescer.nobodyCanSee else { return }
+            let after = holdReason
+            if !wasHolding {
+                log("\(after) — holding view refreshes")
+            } else if after != before {
+                // One reason ended and the other stands: a display woke
+                // behind the lock screen, or the screen locked while they
+                // slept. Nothing is delivered until both have ended.
+                log("\(after) — still holding view refreshes")
             }
             return
         }
         // Delivered before anything else runs on main, so the first frame
-        // after wake is drawn from current state.
-        MainThreadTrail.mark("wake delivery")
+        // anyone sees after the wake or the unlock is drawn from current state.
+        MainThreadTrail.mark(trail)
         let ticks = waiters.count
         var names: [String] = []
         for signal in flush.signals {
@@ -449,7 +636,7 @@ public final class ViewRefreshGate {
         waiters.removeAll()
         for continuation in resumed.values { continuation.resume() }
         let count = flush.signals.count
-        log("displays awake — delivered \(count) held signal(s)"
+        log("\(released) — delivered \(count) held signal(s)"
             + (names.isEmpty ? "" : ": " + names.joined(separator: ", "))
             + " · held \(Self.duration(flush.heldFor))")
     }

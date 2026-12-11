@@ -1,7 +1,9 @@
 import Foundation
 
-/// Widget timeline reload requests, held while every display is asleep and
-/// sent once per widget kind on wake (#428).
+/// Widget timeline reload requests, held while every display is asleep or the
+/// screen is locked, and sent once per widget kind when that ends (#428, #616).
+/// A widget is drawn on the desktop or in Notification Center, and neither
+/// shows through the lock screen.
 ///
 /// A reload request only tells WidgetKit "draw this widget again": the
 /// extension then reads the shared store in its own process. With every
@@ -13,9 +15,10 @@ import Foundation
 ///
 /// **The data never waits, only the "draw again".** Scans and polls keep
 /// writing the store on time; on wake each kind that asked while asleep is
-/// asked once, through `ViewRefreshGate`'s wake delivery, so the first time
-/// anyone can see a widget it is redrawn from current data. While any display
-/// is awake, or before anyone has said, a request goes straight through,
+/// asked once, through `ViewRefreshGate`'s wake (or unlock) delivery, so the
+/// first time anyone can see a widget it is redrawn from current data. While a
+/// display is awake with the screen unlocked, or before anyone has said, a
+/// request goes straight through,
 /// synchronously, exactly as before. A quit while every display sleeps sends
 /// what was held (`ViewRefreshGate.deliveredAtQuit`), and requests after it
 /// go straight through: the gate delivers nothing else then, and a widget
@@ -37,8 +40,8 @@ public final class WidgetReloadDeferral {
     /// Kinds waiting for a display to wake.
     public var held: [String] { pending }
 
-    /// Ask for `kind` to be reloaded: now while any display is awake, or once
-    /// on wake while every display sleeps.
+    /// Ask for `kind` to be reloaded: now while anyone could see it, or once
+    /// when the gate's hold ends (every display asleep, or the screen locked).
     public func request(_ kind: String) {
         if gate.isTerminating {
             send(kind)
