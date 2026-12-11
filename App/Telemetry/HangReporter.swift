@@ -29,7 +29,9 @@ import Synchronization
 ///
 /// Volume: one event per hang, under the `.hang` cap in `beforeSend` (10 a day,
 /// 3 on a Debug build); the metric under the per-name metric cap. Nothing runs
-/// while the main thread is responsive.
+/// while the main thread is responsive. A hang nobody could feel (every
+/// display asleep, or the screen locked with nothing of Pacer on screen) sends
+/// no event and is counted instead (`HangReportPolicy`, #616).
 enum HangReporter {
 
     /// Started at `.began`, read at `.ended`: the process's ledger over the
@@ -80,9 +82,14 @@ enum HangReporter {
             tally.add(reading, presence: presence, screenLocked: lockRead.value(waitingUpTo: 0.1),
                       dataPathHeld: DataPathActivity.shared.isHeld)
             scheduling.withLock { $0 = tally }
-            // Displays asleep: counted, not sent (`HangReportPolicy`). The marker
-            // and log line stay, so a real force-quit is still reported.
-            if TelemetryController.crashAllowed, HangReportPolicy.admit() {
+            // Displays asleep, or the screen locked with nothing of Pacer on
+            // screen (#616): nobody could feel it, so counted, not sent
+            // (`HangReportPolicy`). Decided from this first reading, the one
+            // the event's tags carry; a lock read not in yet is unclear, and
+            // sent. The marker and log line stay, so a real force-quit is
+            // still reported.
+            let decision = HangReportPolicy.decide(displaysAsleep: HangReportPolicy.displaysAsleepNow(), tally: tally)
+            if TelemetryController.crashAllowed, HangReportPolicy.admit(decision) {
                 capture(hang, threads: threads, schedulingTags: HangMacState.scheduling(tally, prefix: "hang."))
             }
             Log.write("Hang", "main thread stuck \(Int(hang.duration * 1000)) ms and counting (\(phase(hang)))"

@@ -5,17 +5,18 @@ import Testing
 struct HangReportPolicyTests {
     @Test("awake: sent; asleep: not sent")
     func decision() {
-        #expect(HangReportPolicy.shouldSend(displaysAsleep: false))
-        #expect(!HangReportPolicy.shouldSend(displaysAsleep: true))
+        #expect(HangReportPolicy.decide(displaysAsleep: false, visible: .dashboard, screenLocked: false) == .send)
+        #expect(HangReportPolicy.decide(displaysAsleep: true, visible: .dashboard, screenLocked: false)
+                == .displaysAsleep)
     }
 
     @Test("a held-back hang is counted, a sent one is not")
     func counting() {
         _ = TelemetryCounters.drain()
-        #expect(HangReportPolicy.admit(displaysAsleep: false))
+        #expect(HangReportPolicy.admit(.send))
         #expect(TelemetryCounters.peek()[HangReportPolicy.asleepCounter] == nil)
-        #expect(!HangReportPolicy.admit(displaysAsleep: true))
-        #expect(!HangReportPolicy.admit(displaysAsleep: true))
+        #expect(!HangReportPolicy.admit(.displaysAsleep))
+        #expect(!HangReportPolicy.admit(.displaysAsleep))
         #expect(TelemetryCounters.drain()[HangReportPolicy.asleepCounter] == 2)
     }
 
