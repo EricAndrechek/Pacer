@@ -658,6 +658,18 @@ public final class ScanCoordinator {
     /// archive restore (#526). Tests throw here. `nil` in the app.
     var afterTranscriptReadHook: (@ScanActor () async throws -> Void)?
 
+    /// Test seam (#630): stands in for a cycle's whole body, so a test of which
+    /// priority the loop starts a cycle at records `Task.currentPriority` here
+    /// and never waits for real utility-priority work, which a loaded Mac holds
+    /// back on purpose. Counts as a committed cycle (`launchWorkSettled`). `nil`
+    /// in the app.
+    var cycleBodyForTesting: (@ScanActor () async throws -> Void)?
+
+    /// Test seam (#630): the outlook `nextCycleOutlook()` answers with, so a
+    /// test picks the next cycle's kind rather than reaching it through real
+    /// cycles. `nil` in the app.
+    var outlookForTesting: CycleOutlook?
+
     var persisterForTesting: SamplePersister? { persister }
 
     /// Test seam: runs at the start of the startup stale-cursor prune. The
@@ -1292,8 +1304,9 @@ public final class ScanCoordinator {
         // the archive and carries any version bump's re-read or rebuild.
         lastCycleKind = .coldStart
         do {
-            let report = try await runScanCycle()
-            log("startup: \(formatReport(report))")
+            if let report = try await runScanCycleOrStub() {
+                log("startup: \(formatReport(report))")
+            }
         } catch {
             log("startup scan failed: \(error)")
             sessionRollupCache.forgetAll()
@@ -1375,8 +1388,7 @@ public final class ScanCoordinator {
     /// One cycle after the startup one, logged as the loop always has.
     private func runLoopCycle() async {
         do {
-            let report = try await runScanCycle()
-            logIfInteresting(report)
+            if let report = try await runScanCycleOrStub() { logIfInteresting(report) }
         } catch {
             log("incremental scan failed: \(error)")
             // A cycle that died part-way may have advanced the cache
@@ -1393,6 +1405,7 @@ public final class ScanCoordinator {
     /// Before that — the launch's first cycle failed — the three version
     /// records are read, and whatever they say, the cycle runs at utility.
     func nextCycleOutlook() -> CycleOutlook {
+        if let outlookForTesting { return outlookForTesting }
         var outlook = CycleOutlook()
         outlook.launchWorkSettled = launchWorkSettled
         if !launchWorkSettled {
@@ -2008,6 +2021,15 @@ public final class ScanCoordinator {
     }
 
     // MARK: - Internal
+
+    /// `runScanCycle`, or the test seam's stand-in for it (nil report).
+    private func runScanCycleOrStub() async throws -> ScanReport? {
+        guard let body = cycleBodyForTesting else { return try await runScanCycle() }
+        try throwIfStopped()
+        try await body()
+        launchWorkSettled = true
+        return nil
+    }
 
     private func runScanCycle() async throws -> ScanReport {
         // For the cycle and no longer: napped behind a locked screen, a cycle
