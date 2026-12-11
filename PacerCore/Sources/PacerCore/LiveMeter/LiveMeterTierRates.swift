@@ -12,14 +12,15 @@ import Foundation
 /// smaller tier fitted 0.0621, 1.8× theirs. So the siblings' rate is known
 /// the moment the new login's first reading lands.
 ///
-/// **When.** Only while the account's own data has not had its say
-/// (`ownFitDefers`): it has no fit of the window, or a weak one made in its
-/// first days, for want of rise. A weak own fit that saw enough rise is its
-/// own data saying the meter does not follow its spend; one made on a week or
-/// more of watching is a quiet window, not a new one (a per-model cap that
-/// rose 9 points in a fortnight). No other login's rate overrides either. Its
-/// own strong fit replaces the tier rate as soon as one lands: the next daily
-/// fit, or an early fit (`SpendMeterFitWorker.fitEarly`).
+/// **When.** Until the account's own fit has earned it (`ownFitEarned`:
+/// strong, on `minOwnActiveHours` active hours or more), while its own data
+/// leaves room (`ownFitDefers`): no fit of the window, a strong one on fewer
+/// active hours, or a weak one made in its first days for want of rise. A
+/// weak own fit that saw enough rise is its own data saying the meter does
+/// not follow its spend; one made on a week or more of watching is a quiet
+/// window, not a new one (a per-model cap that rose 9 points in a
+/// fortnight). No other login's rate overrides either. With no tier rate to
+/// take, a young own fit is still used: it beats the bare reading.
 ///
 /// **Which siblings.** Every other account reporting the same
 /// `rateLimitTier`, whatever it is called (nothing here knows a plan's
@@ -67,12 +68,31 @@ public enum LiveMeterTierRates {
     /// rise is quiet, and stays on its readings.
     public static let maxNewHours = SpendMeterFitter.spanDays * 24 / 2
 
+    /// The active hours an own fit needs to replace a tier rate there is.
+    ///
+    /// From the replay (`LiveMeterEarlyFitProbe`, five-hour window, whole
+    /// points against the next reading): an own fit on 25 or more active
+    /// hours scored p95 1 and a mean of 0.41, level with the tier rate's 1 and
+    /// 0.43; on 13–24, p95 2 and 0.48; the first day's fit, the one a new
+    /// login's first daily fit is, p95 2 and 0.66. Below this a tier rate is
+    /// the better estimate, so it stays.
+    public static let minOwnActiveHours = 24
+
+    /// Whether the account's own fit is the one to use whatever the tier
+    /// offers: strong, and on `minOwnActiveHours` or more.
+    public static func ownFitEarned(_ own: LiveMeterRates?) -> Bool {
+        guard let own else { return false }
+        return own.isStrong && own.activeHours >= minOwnActiveHours
+    }
+
     /// Whether the account's own newest fit leaves room for a tier rate:
-    /// there is none, or it is weak for want of rise rather than for failing
-    /// to explain the rise it saw, and was made in the login's first days.
+    /// there is none; it is strong but not yet earned; or it is weak for
+    /// want of rise rather than for failing to explain the rise it saw, and
+    /// was made in the login's first days.
     public static func ownFitDefers(_ own: LiveMeterRates?) -> Bool {
         guard let own else { return true }
-        return !own.isStrong && own.totalRise < LiveMeter.minFitRise && own.hours < maxNewHours
+        if own.isStrong { return !ownFitEarned(own) }
+        return own.totalRise < LiveMeter.minFitRise && own.hours < maxNewHours
     }
 
     /// The tier rate from the siblings' own newest fits of one window, or nil
@@ -94,7 +114,8 @@ public enum LiveMeterTierRates {
             r2: strong.map(\.r2).min() ?? 0,
             totalRise: strong.map(\.totalRise).min() ?? 0,
             siblings: strong.count,
-            hours: strong.map(\.hours).min() ?? 0)
+            hours: strong.map(\.hours).min() ?? 0,
+            activeHours: strong.map(\.activeHours).min() ?? 0)
     }
 
     /// The median of `values` when the largest is within `maxSpread` of the

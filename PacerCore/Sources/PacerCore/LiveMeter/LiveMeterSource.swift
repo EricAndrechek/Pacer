@@ -13,8 +13,9 @@ import SwiftData
 /// backstop. A reading is at most `LiveMeter.maxReadingAge` old, so that is at
 /// most two hours of one account's turns, and in steady state the hour and a
 /// few minutes since. No 14-day read: the fit is #317's daily job. A window
-/// with a strong fit of its own costs one probe; one without also reads the
-/// plan tier's other logins' fits (`rates(account:window:now:)`, #613).
+/// with an earned fit of its own (strong, on 24 active hours or more) costs
+/// one probe; any other also reads the plan tier's other logins' fits
+/// (`rates(account:window:now:)`, #613).
 ///
 /// **Priced the way the fit was.** The fit's spend is
 /// `AccountHourlyAggregate.totalCostUSD`, which `HourlyAggregateRecomputer`
@@ -201,16 +202,18 @@ public struct LiveMeterSource {
     }
 
     /// The rates a window's live value is built on: the account's own newest
-    /// fit, or, while that leaves room (`LiveMeterTierRates.ownFitDefers`),
-    /// the rate of the other logins on its plan tier. Nil, or a weak own fit,
-    /// when neither gives a usable one.
+    /// fit once it has earned it (`LiveMeterTierRates.ownFitEarned`), else,
+    /// while it leaves room (`LiveMeterTierRates.ownFitDefers`), the rate of
+    /// the other logins on its plan tier, else the own fit whatever it is (a
+    /// young strong fit beats the bare reading; a weak one shows none). Nil
+    /// when there is neither.
     ///
     /// The tier rate costs two reads of the few `Account` rows and a fit
-    /// probe per sibling, and only for a window with no strong fit of its
-    /// own: a login's first hours, a cap too quiet to fit.
+    /// probe per sibling, and only for a window without an earned fit of its
+    /// own: a login's first day or so, a per-model cap fitted on few hours.
     func rates(account: String, window: String, now: Date) -> LiveMeterRates? {
         let own = latestRates(account: account, window: window)
-        if let own, own.isStrong { return own }
+        if LiveMeterTierRates.ownFitEarned(own) { return own }
         guard LiveMeterTierRates.ownFitDefers(own) else { return own }
         return tierRates(account: account, window: window, now: now) ?? own
     }
