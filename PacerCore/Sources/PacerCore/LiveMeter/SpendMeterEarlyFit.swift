@@ -11,7 +11,8 @@ import SwiftData
 /// dictionary lookup; everything else (the fit probe, the reads, the fit)
 /// runs in a detached task with its own model actor, as the daily job does.
 /// An account with a strong fit for every window it reports costs one fit
-/// probe per window every `minInterval` and nothing more.
+/// probe per window every `minInterval` and nothing more. A young window is
+/// fitted on this same throttle whether or not a tier rate covers it (#633).
 ///
 /// **Not during a history rebuild**, checked when a pass starts (see
 /// `readingsLanded`).

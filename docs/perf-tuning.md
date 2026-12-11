@@ -469,8 +469,17 @@ both are bounded so an established account pays almost nothing:
   day's daily fit. It stops after one fit probe per window when every window
   has a strong daily fit, and after one more indexed probe (the window's
   oldest reading) when the window is older than the fit's 14-day span. Only a
-  young window with no tier rate reads its readings and hourly spend and is
-  fitted, and only a strong fit is saved: one row.
+  young window reads its readings and hourly spend and is fitted, and only a
+  strong fit is saved: one row. Since #633 that includes a young window the
+  tier rate covers, so a login borrowing it pays for a fit too, on the same
+  throttle: its account's readings for the span (at most 14 days, all of them
+  since it is young) and its hourly rollup, one NNLS fit, and the save of one
+  row, every 15 minutes while it is young and its newest fit is not a strong
+  daily one. A weak fit there is saved only when it saw enough rise to refuse
+  the tier rate (`LiveMeterTierRates.ownFitRefuses`); asking whether a tier
+  rate covers the window (the tier map and a fit probe per sibling) now
+  happens only then, not for every young window. An established install has
+  no young windows, so it pays nothing more.
 
 Measured on a copy of the owner's store (`LiveMeterEarlyFitProbe`, six
 logins, 2026-12-11):
@@ -482,7 +491,10 @@ logins, 2026-12-11):
 - the early pass per account, as the poll would start it, took 0.3–1.3 ms for
   the five logins with nothing to fit (a strong daily fit, or a history older
   than the span) and 7.1 ms for one three hours old whose five-hour window was
-  read, fitted on 4 active hours and stored.
+  read, fitted on 4 active hours and stored. A tier-covered young window
+  (#633) costs the same as that one, read, fitted and stored, where it cost
+  only the probes before; a new login on a tier has one or two such windows
+  until its first strong daily fit (usually the next day), 14 days at most.
 
 Why these rules and thresholds: the comments on `LiveMeterTierRates`,
 `SpendMeterFitter.minActiveHours` and `SpendMeterFitWorker.fitEarly`.

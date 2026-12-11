@@ -603,18 +603,24 @@ struct SpendMeterEarlyFitTests {
     /// A login whose first reading was `hours` ago: a seven-day meter read
     /// every five minutes, moved by `rate` points per Opus dollar, with
     /// `spendFor(hour)` spent in each hour, and the hourly rollup behind it.
+    /// With `climbFor`, the meter is moved by that spend instead, and only
+    /// `spendFor`'s reaches the rollup: a login used where this Mac cannot see.
     private func seed(_ context: ModelContext, account: String = "new", tier: String? = nil, hours: Int,
                       rate: Double, startingAt start: Date = spanStart,
+                      climbFor: ((Int) -> Double)? = nil,
                       spendFor: @escaping (Int) -> Double) throws -> Date {
         context.insert(Account(id: account, organizationId: account, displayName: account,
                                isActive: true, firstSeenAt: start, lastSeenAt: start, rateLimitTier: tier))
         let meter = SyntheticMeter(start: start, hours: hours, timeZone: utc, duration: 7 * 86_400,
-                                   rates: [opus: rate], intercept: 0) { i, _ in spendFor(i) }
+                                   rates: [opus: rate], intercept: 0) { i, _ in (climbFor ?? spendFor)(i) }
+        let local = climbFor == nil ? meter : SyntheticMeter(
+            start: start, hours: hours, timeZone: utc, duration: 7 * 86_400,
+            rates: [opus: rate], intercept: 0) { i, _ in spendFor(i) }
         for r in meter.readings {
             context.insert(RateLimitSample(sampledAt: r.at, window: "seven_day", usedPercentage: r.percent,
                                            resetsAt: r.resetsAt, source: "oauth", accountId: account))
         }
-        for s in meter.spend {
+        for s in local.spend {
             context.insert(AccountHourlyAggregate(
                 accountId: account, date: s.date, hour: s.hour, model: s.model,
                 inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
@@ -725,23 +731,150 @@ struct SpendMeterEarlyFitTests {
         #expect(rows.first?.fittedAt == now)
     }
 
-    @Test("a window its plan tier's other logins have fitted is left to their rate")
-    func tierRateCoversIt() async throws {
-        let c = try container()
-        let context = ModelContext(c)
-        let now = try seed(context, tier: "tier_a", hours: 8, rate: 1) { $0 < 6 ? 5 + 3 * Double($0) : 0 }
+    /// Two logins on `tier`, each with a mature daily fit of the seven-day
+    /// window at `rate` points per Opus dollar: the tier rate `rate`.
+    private func addSiblings(_ context: ModelContext, tier: String = "tier_a", rate: Double = 0.9,
+                             now: Date) throws {
         let today = TokenSample.formatDate(now, timeZone: utc)
         for id in ["s1", "s2"] {
             context.insert(Account(id: id, organizationId: id, displayName: id, isActive: false,
-                                   firstSeenAt: spanStart, lastSeenAt: now, rateLimitTier: "tier_a"))
+                                   firstSeenAt: spanStart, lastSeenAt: now, rateLimitTier: tier))
             context.insert(SpendMeterFit(result: LiveMeterTests.fitResult(
-                account: id, window: "seven_day", rates: [opus: 0.9], pooled: 0.9),
+                account: id, window: "seven_day", rates: [opus: rate], pooled: rate),
                 fittedDay: today, fittedAt: now))
         }
         try context.save()
-        #expect(try await SpendMeterFitWorker(modelContainer: c)
-            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc).isEmpty)
-        #expect(try fits(c).filter { $0.accountId == "new" }.isEmpty)
+    }
+
+    private func ownFits(_ c: ModelContainer) throws -> [SpendMeterFit] {
+        try fits(c).filter { $0.accountId == "new" }
+    }
+
+    /// The default spend: $5–$20 in each of the first six hours, $75 in all.
+    private static func sixHours(_ i: Int) -> Double { i < 6 ? 5 + 3 * Double(i) : 0 }
+
+    @Test("a tier-covered young window is fitted too: a strong fit that agrees is stored, and the tier rate still wins (#633)")
+    func strongFitUnderATierRate() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        // Own rate 1 against the siblings' 0.9: within 1.5×.
+        let now = try seed(context, tier: "tier_a", hours: 8, rate: 1, spendFor: Self.sixHours)
+        try addSiblings(context, now: now)
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        #expect(entries.map(\.wrote) == [true])
+        let row = try #require(try ownFits(c).first)
+        #expect(row.method == SpendMeterFitter.earlyMethod)
+        #expect(row.activeHours == 6)
+        #expect(abs((row.modelRates[opus] ?? 0) - 1) < 1e-6)
+        // Not earned (6 active hours of 24) and in the tier's spread: the tier.
+        let rates = try #require(LiveMeterSource(context: ModelContext(c))
+            .rates(account: "new", window: "seven_day", now: now))
+        #expect(rates.isTierRate)
+        #expect(abs(rates.pooledRate - 0.9) < 1e-9)
+
+        // One that disagrees by more than 1.5× is the login's own, as before.
+        let apart = try container()
+        let apartContext = ModelContext(apart)
+        let apartNow = try seed(apartContext, tier: "tier_a", hours: 8, rate: 2, spendFor: Self.sixHours)
+        try addSiblings(apartContext, now: apartNow)
+        _ = try await SpendMeterFitWorker(modelContainer: apart)
+            .fitEarly(account: "new", windows: ["seven_day"], now: apartNow, timeZone: utc)
+        let own = try #require(LiveMeterSource(context: ModelContext(apart))
+            .rates(account: "new", window: "seven_day", now: apartNow))
+        #expect(!own.isTierRate && own.isStrong && own.basis == .early)
+    }
+
+    @Test("a weak early fit that saw enough rise vetoes the tier rate: the window shows its reading (#633)")
+    func weakFitWithRiseVetoesTheTierRate() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        // The meter climbs 40 points on spend elsewhere (2, 9, 1, 8 … dollars
+        // an hour at 1 point each) while this Mac spends against the grain
+        // (9, 1, 8, 2, 9, 1, then nothing): $30, eight active hours, and no
+        // fit explains the one by the other.
+        let climb: [Double] = [2, 9, 1, 8, 2, 9, 1, 8]
+        let local: [Double] = [9, 1, 8, 2, 9, 1, 0, 0]
+        let now = try seed(context, tier: "tier_a", hours: 8, rate: 1,
+                           climbFor: { climb[$0] }, spendFor: { local[$0] })
+        try addSiblings(context, now: now)
+        let source = LiveMeterSource(context: ModelContext(c))
+        // Before the early fit: the borrowed rate, and a live value on it.
+        let before = try #require(source.rates(account: "new", window: "seven_day", now: now))
+        #expect(before.isTierRate)
+        #expect(source.value(account: "new", window: "seven_day", now: now) != nil)
+
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        guard case .fitted(let r) = entries.first?.outcome else { Issue.record("not fitted: \(entries)"); return }
+        #expect(r.totalRise >= LiveMeter.minFitRise)
+        #expect(r.r2 < LiveMeter.minFitR2)
+        #expect(entries.map(\.wrote) == [true])
+        let row = try #require(try ownFits(c).first)
+        #expect(row.method == SpendMeterFitter.earlyMethod)
+        #expect(!LiveMeterRates(row).isStrong)
+
+        // After: its own weak fit, as a weak daily fit with that rise gives;
+        // no live value, so every surface shows the reading.
+        let after = LiveMeterSource(context: ModelContext(c))
+        let rates = try #require(after.rates(account: "new", window: "seven_day", now: now))
+        #expect(!rates.isTierRate && !rates.isStrong)
+        #expect(LiveMeterTierRates.ownFitRefuses(rates))
+        #expect(after.value(account: "new", window: "seven_day", now: now) == nil)
+
+        // The same weak fit with no tier rate to refuse is not stored: it
+        // would only take away a usable rate.
+        let alone = try container()
+        let aloneNow = try seed(ModelContext(alone), hours: 8, rate: 1,
+                                climbFor: { climb[$0] }, spendFor: { local[$0] })
+        let aloneEntries = try await SpendMeterFitWorker(modelContainer: alone)
+            .fitEarly(account: "new", windows: ["seven_day"], now: aloneNow, timeZone: utc)
+        #expect(aloneEntries.map(\.wrote) == [false])
+        #expect(try fits(alone).isEmpty)
+    }
+
+    @Test("a weak early fit for want of rise leaves the tier rate in place (#633)")
+    func weakFitShortOfRiseKeepsTheTierRate() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        // Enough active hours and dollars, but a slow meter: under 20 points.
+        let now = try seed(context, tier: "tier_a", hours: 8, rate: 0.1, spendFor: Self.sixHours)
+        try addSiblings(context, now: now)
+        let entries = try await SpendMeterFitWorker(modelContainer: c)
+            .fitEarly(account: "new", windows: ["seven_day"], now: now, timeZone: utc)
+        guard case .fitted(let r) = entries.first?.outcome else { Issue.record("not fitted: \(entries)"); return }
+        #expect(r.totalRise < LiveMeter.minFitRise)
+        #expect(entries.map(\.wrote) == [false])
+        #expect(try ownFits(c).isEmpty)
+        let rates = try #require(LiveMeterSource(context: ModelContext(c))
+            .rates(account: "new", window: "seven_day", now: now))
+        #expect(rates.isTierRate)
+    }
+
+    @Test("a tier-covered window is fitted on the same throttle: once per 15 minutes per account (#633)")
+    func tierCoveredWindowKeepsTheThrottle() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        let t0 = try seed(context, tier: "tier_a", hours: 8, rate: 1, spendFor: Self.sixHours)
+        try addSiblings(context, now: t0)
+        let gate = SpendMeterEarlyFit()
+        gate.arm(day: TokenSample.formatDate(t0, timeZone: utc))
+        let worker = SpendMeterFitWorker(modelContainer: c)
+        // A poll every minute for half an hour, as `readingsLanded` would
+        // take it: claim, fit, finish.
+        var passes: [Int] = []
+        for minute in 0...30 {
+            let t = t0.addingTimeInterval(Double(minute) * 60)
+            guard gate.claim(account: "new", now: t, timeZone: utc) else { continue }
+            let entries = try await worker.fitEarly(account: "new", windows: ["seven_day"], now: t, timeZone: utc)
+            gate.finish(account: "new")
+            #expect(entries.map(\.wrote) == [true], "minute \(minute)")
+            passes.append(minute)
+        }
+        #expect(passes == [0, 15, 30])
+        let rows = try ownFits(c)
+        #expect(rows.count == 1)
+        #expect(rows.first?.fittedAt == t0.addingTimeInterval(30 * 60))
     }
 
     @Test("the poll's trigger: armed for today only, at most once per 15 minutes per account, one at a time")

@@ -139,16 +139,15 @@ public actor SpendMeterFitWorker {
     public struct EarlyEntry: Sendable, Equatable {
         public let window: String
         public let outcome: SpendMeterFitter.Outcome
-        /// A strong fit, upserted as today's row. A weak one is never stored.
+        /// Upserted as today's row: a strong fit, or a weak one that refuses
+        /// the tier rate covering its window (#633). Any other weak fit is
+        /// never stored.
         public let wrote: Bool
     }
 
     /// Fit `account`'s windows as soon as their data supports it, rather than
     /// at the next daily job (#613): a login added today, or a new install,
-    /// otherwise has no rate of its own until late the next day. The fallback
-    /// to the tier rate (`LiveMeterTierRates`), for a window no other login on
-    /// the plan tier has fitted: a new login's five-hour window when its
-    /// siblings report none.
+    /// otherwise has no rate of its own until late the next day.
     ///
     /// Only windows that need it; an account with fits is untouched:
     /// - a window whose newest fit is the daily job's and strong is left
@@ -156,12 +155,7 @@ public actor SpendMeterFitWorker {
     /// - so is one whose readings go back further than the fit's span
     ///   (`SpendMeterFitter.spanDays`): it is not new, and the daily job
     ///   fitted it on a full span. One more indexed probe. A quiet per-model
-    ///   cap on an old account stays weak without a refit every 15 minutes;
-    /// - and one the tier rate covers. In the replay that rate scored as well
-    ///   as the account's own 14-day fit, and better than a fit from a few
-    ///   hours (p95 1 point against 3 on the five-hour window), so a young
-    ///   fit does not displace it; a daily fit on 24 active hours or more
-    ///   does (`LiveMeterTierRates.ownFitEarned`).
+    ///   cap on an old account stays weak without a refit every 15 minutes.
     ///
     /// The rest, its own early fits included, are fitted on the `spanDays` up
     /// to now (`SpendMeterFitter.span(endingAt:)`) by the same fitter and gate
@@ -173,8 +167,37 @@ public actor SpendMeterFitWorker {
     /// is what the replay favoured: on the five-hour window p95 3 points
     /// against 4 in the first day, and 2 against 3 in the second.
     ///
-    /// A weak fit is refused, never stored: it would replace a usable rate
-    /// with none.
+    /// **Under a tier rate too (#633).** A window its plan tier's rate covers
+    /// (`LiveMeterTierRates`) is fitted as well, on the same pass and
+    /// throttle:
+    /// - a strong fit is stored like any other, and the tier rate still wins
+    ///   (`LiveMeterSource.rates`) until the own fit has earned its place (24
+    ///   active hours, `LiveMeterTierRates.ownFitEarned`) unless the two
+    ///   disagree by more than `LiveMeterTierRates.maxSpread`. In the replay
+    ///   that rate scored as well as the account's own 14-day fit, and better
+    ///   than a fit from a few hours (p95 1 point against 3 on the five-hour
+    ///   window), so a young fit that agrees with it does not displace it;
+    /// - a weak fit that saw enough rise (`LiveMeterTierRates.ownFitRefuses`)
+    ///   is stored too, under the same method. As the window's newest fit it
+    ///   makes the live meter refuse the tier rate (`ownFitDefers`), exactly
+    ///   as a weak daily fit does, so the window shows its reading.
+    ///
+    /// That weak fit is a login whose meter climbs on use this Mac cannot see
+    /// (claude.ai, a phone, another Mac). Without it the borrowed rate stood
+    /// until the first daily fit said so: replayed with readings scaled ×2
+    /// and ×3 (`LiveMeterGateBandProbe`, five-hour window), a median 1.8 and
+    /// 1.1 days; with it, 9.4 and 5.9 hours. On the readings as they were
+    /// (×1) every gate verdict was the same and live coverage moved under
+    /// half a point (88.2% and 88.6%). A gap of 1.3–1.5×, inside the
+    /// siblings' own spread, is caught by neither.
+    ///
+    /// The veto lasts while it is the newest row: the next pass refits it (an
+    /// early row is refitted on every pass), and a strong fit then takes its
+    /// place; the next daily fit supersedes it. Any other weak fit (short of
+    /// rise, or on a window no tier rate covers) is refused, never stored: it
+    /// would replace a usable rate with none. A fit the fitter skips (under
+    /// $5 of spend here, say) stores nothing either: there is no fit to veto
+    /// with.
     ///
     /// Today's row must not be written before today's daily fit has run, or
     /// `runIfDue` would take the day as done: `SpendMeterEarlyFit` only
@@ -192,13 +215,11 @@ public actor SpendMeterFitWorker {
                !row.isEarly, LiveMeterRates(row).isStrong { continue }
             lacking.append(key)
         }
-        // 2. Only windows whose history is younger than the span, and that
-        // no tier rate covers.
+        // 2. Only windows whose history is younger than the span, whether or
+        // not a tier rate covers them (#633): that is asked below, and only
+        // of a weak fit that saw enough rise.
         let source = LiveMeterSource(context: modelContext, mode: .auto)
-        let young = Set(lacking.filter { key in
-            source.isYoung(account: account, window: key, now: now)
-                && source.tierRates(account: account, window: key, now: now) == nil
-        })
+        let young = Set(lacking.filter { source.isYoung(account: account, window: $0, now: now) })
         guard !young.isEmpty else { return [] }
 
         // 3. Fit those on the span up to now.
@@ -221,10 +242,17 @@ public actor SpendMeterFitWorker {
                 accountId: account, window: w.key, duration: w.duration,
                 readings: w.readings, spend: spend, span: span, timeZone: timeZone,
                 counts: SpendMeterFitter.capCounts(modelId: w.capModelId, displayName: w.capModelName))
-            guard case .fitted(let result) = outcome, LiveMeterRates(
-                modelRates: result.modelRates, pooledRate: result.pooledRate,
-                r2: result.r2, totalRise: result.totalRise).isStrong
-            else {
+            guard case .fitted(let result) = outcome else {
+                entries.append(EarlyEntry(window: w.key, outcome: outcome, wrote: false))
+                continue
+            }
+            let rates = LiveMeterRates(modelRates: result.modelRates, pooledRate: result.pooledRate,
+                                       r2: result.r2, totalRise: result.totalRise)
+            // A weak fit is kept only as a veto: when it saw enough rise to
+            // refuse a tier rate, and there is one to refuse (#633).
+            let vetoes = LiveMeterTierRates.ownFitRefuses(rates)
+                && source.tierRates(account: account, window: w.key, now: now) != nil
+            guard rates.isStrong || vetoes else {
                 entries.append(EarlyEntry(window: w.key, outcome: outcome, wrote: false))
                 continue
             }
@@ -242,9 +270,10 @@ public actor SpendMeterFitWorker {
             row.method = SpendMeterFitter.earlyMethod
             entries.append(EarlyEntry(window: w.key, outcome: outcome, wrote: true))
             Log.write("SpendMeterFit", String(
-                format: "%@ %@: early fit from %d active hours, %.0f pts on $%.0f · pooled %.3f pts/$ R² %.2f",
+                format: "%@ %@: early fit from %d active hours, %.0f pts on $%.0f · pooled %.3f pts/$ R² %.2f%@",
                 String(account.suffix(4)), w.key, result.activeHours, result.totalRise,
-                result.totalSpendUSD, result.pooledRate, result.r2))
+                result.totalSpendUSD, result.pooledRate, result.r2,
+                vetoes ? " · weak with enough rise: the tier rate is refused" : ""))
         }
         if modelContext.hasChanges { try modelContext.save() }
         return entries
