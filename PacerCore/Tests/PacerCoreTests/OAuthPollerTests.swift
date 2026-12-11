@@ -492,23 +492,170 @@ import Testing
         #expect(t.script.count(for: "tokA") == seen, "parked: automatic polls no longer reach it")
     }
 
-    @Test("a token refused from its first poll with any body but the scope refusal still needs its own account (#482)",
-          arguments: ["{}", #"{"type":"error","error":{"type":"permission_error","message":"account disabled"}}"#])
-    func refusedFromFirstPollWithOtherBodyIsNotParked(body: String) async throws {
-        let t = try Self.twoLanes(ForbiddenScript(["tokA": [.status(403, body: body)], "tokB": [.ok]]))
-        for _ in 0..<10 { #expect(await t.poller.runOnce() != .forbiddenParked) }
+    /// The 403 bodies Anthropic answers a token with (#482): the scope refusal,
+    /// another `permission_error` (an account's refusal), and JSON that is
+    /// neither, which is treated like a permission refusal.
+    static let anthropicRefusals = [
+        #"{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}"#,
+        #"{"type":"error","error":{"type":"permission_error","message":"account disabled"}}"#,
+        "{}",
+    ]
+
+    @Test("a token refused from its first poll parks beside a lane of the account in use, whatever Anthropic's body (#482)",
+          arguments: anthropicRefusals)
+    func refusedFromFirstPollParksWhateverTheBody(body: String) async throws {
+        // tokA never reads usage, so it never has an account; tokB's is named,
+        // and as the first account read it is the login's.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(403, body: body)], "tokB": [.okOrg("orgB")]]))
+        var outcomes: [OAuthPoller.PollOutcome] = []
+        for _ in 0..<10 { outcomes.append(await t.poller.runOnce()) }
+        #expect(await t.poller.snapshot().activeAccountKey == "orgB")
+        #expect(outcomes.contains(.forbiddenParked))
+        #expect(await t.poller.snapshot().laneCount == 2, "parked, not removed")
+        #expect(t.script.count(for: "tokA") == OAuthPoller.forbidden403ParkAfter, "parked on its 3rd 403")
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
+        #expect(t.counts.under("oauth.lane_park_declined.").isEmpty)
+        let lane = await t.poller.laneStatusesForTesting().first { $0.id == OAuthPoller.laneId("tokA") }
+        #expect(lane?.refusedReason != nil, "the Tokens row says refused, not a bare HTTP 403")
+        #expect(lane?.coolingAfterRefusal == true)
+        #expect(lane?.accountKey == nil, "still no account")
     }
 
-    @Test("a token refused from its first poll parks beside a lane of another, named account (#482)")
-    func refusedFromFirstPollParksBesideAnotherAccount() async throws {
-        // tokA never reads usage, so it never has an account; tokB's is named.
+    @Test("a token refused from its first poll by a refusal that can lift is not parked while an account a client uses has no lane vouching (#482)",
+          arguments: Array(anthropicRefusals.dropFirst()))
+    func refusedFromFirstPollWaitsForEveryAccountInUse(body: String) async throws {
+        // orgB (tokB) reads fine and is the login's account, but a Claude
+        // Desktop is working on orgC, which Pacer holds no lane of: tokA may
+        // be orgC's token, refused on every lane, so it keeps hourly retries.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(403, body: body)], "tokB": [.okOrg("orgB")]]))
+        t.clients.desktop(on: "orgC", lastSeenAt: t.clock.now())
+        for _ in 0..<10 { #expect(await t.poller.runOnce() != .forbiddenParked) }
+        #expect(t.script.count(for: "tokA") > OAuthPoller.forbidden403ParkAfter, "tokA kept being polled")
+        let declined = t.counts["oauth.lane_park_declined.no_account"]
+        #expect(declined > 0)
+        #expect(t.counts.under("oauth.lane_park_declined.") == ["oauth.lane_park_declined.no_account": declined])
+        #expect(t.counts.under("oauth.lane_backoff.").isEmpty, "a lane with no account never backs off")
+        // Desktop stops: every account in use (orgB) is vouched for, and
+        // tokA's next 403 parks it, its streak long since past three.
+        t.clients.desktop(on: "orgC", lastSeenAt: t.clock.now().addingTimeInterval(-2 * AccountClients.activeWindow))
+        var outcomes: [OAuthPoller.PollOutcome] = []
+        for _ in 0..<4 { outcomes.append(await t.poller.runOnce()) }
+        #expect(outcomes.contains(.forbiddenParked))
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
+    }
+
+    @Test("the scope refusal parks a token with no account though an account in use has no lane vouching: it never lifts (#482)")
+    func scopeRefusalParksWhateverIsInUse() async throws {
         let t = try Self.twoLanes(ForbiddenScript(
             ["tokA": [.status(403, body: Self.scopeRefusal)], "tokB": [.okOrg("orgB")]]))
+        t.clients.desktop(on: "orgC", lastSeenAt: t.clock.now())
         var outcomes: [OAuthPoller.PollOutcome] = []
         for _ in 0..<10 { outcomes.append(await t.poller.runOnce()) }
         #expect(outcomes.contains(.forbiddenParked))
-        #expect(await t.poller.snapshot().laneCount == 2)
         #expect(t.script.count(for: "tokA") == OAuthPoller.forbidden403ParkAfter)
+    }
+
+    @Test("the login's account with no lane vouching holds off parking a token with no account; once it reads, the token parks (#482)")
+    func refusedFromFirstPollWaitsForTheLoginsAccount() async throws {
+        // tokB is orgB's, read fine; the login then moves to orgA, which
+        // Pacer has no reading of yet. tokA may be orgA's token.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(403, body: Self.accountRefusal)], "tokB": [.okOrg("orgB")]]))
+        for _ in 0..<2 { _ = await t.poller.runOnce() }
+        await t.poller.setActiveAccount(id: "orgA")
+        let idB = OAuthPoller.laneId("tokB")
+        for _ in 0..<6 {
+            _ = await t.poller.testLane(id: idB)   // orgB keeps reading fine
+            #expect(await t.poller.runOnce() != .forbiddenParked)
+        }
+        #expect(t.counts["oauth.lane_park_declined.no_account"] > 0)
+        // The login moves back to orgB, which tokB vouches for.
+        await t.poller.setActiveAccount(id: "orgB")
+        var outcomes: [OAuthPoller.PollOutcome] = []
+        for _ in 0..<4 { outcomes.append(await t.poller.runOnce()) }
+        #expect(outcomes.contains(.forbiddenParked))
+    }
+
+    @Test("a lane that once read usage keeps #434's rule: another account's healthy lane never parks it, whatever the body (#482)",
+          arguments: anthropicRefusals)
+    func aLaneThatReadUsageNeedsItsOwnAccount(body: String) async throws {
+        // tokA read orgA's usage once (so it has an account), then is refused
+        // every time; tokB is orgB's and healthy. orgB's health says nothing
+        // about orgA.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .status(403, body: body)], "tokB": [.okOrg("orgB")]]))
+        // tokA reads first, so orgA is the login's account and tokA stays in
+        // `runOnce`'s reach; a manual test of tokB keeps orgB healthy.
+        _ = await t.poller.runOnce()
+        #expect(await t.poller.snapshot().activeAccountKey == "orgA")
+        let idB = OAuthPoller.laneId("tokB")
+        for _ in 0..<10 {
+            _ = await t.poller.testLane(id: idB)
+            #expect(await t.poller.runOnce() != .forbiddenParked)
+        }
+        #expect(t.script.count(for: "tokA") > OAuthPoller.forbidden403ParkAfter, "tokA kept being polled")
+        #expect(t.counts["oauth.lane_parked_403"] == 0)
+        #expect(t.counts["oauth.lane_park_declined.no_sibling"] > 0)
+        #expect(t.counts["oauth.lane_park_declined.no_account"] == 0)
+    }
+
+    @Test("a token parked from its first poll is skipped for 6 h, then parked again by its first 403 after (#482)")
+    func firstPollParkExpiresAndReparks() async throws {
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(403, body: Self.accountRefusal)], "tokB": [.okOrg("orgB")]]))
+        for _ in 0..<7 { _ = await t.poller.runOnce() }
+        let seen = t.script.count(for: "tokA")
+        #expect(seen == OAuthPoller.forbidden403ParkAfter)
+        // Skipped while parked.
+        t.clock.advance(by: OAuthPoller.forbidden403Backoff - 3_600)
+        _ = await t.poller.testLane(id: OAuthPoller.laneId("tokB"))
+        for _ in 0..<4 { _ = await t.poller.runOnce() }
+        #expect(t.script.count(for: "tokA") == seen, "parked: automatic polls skip it")
+        // Due again after the 6 h; its first 403 parks it again at once.
+        t.clock.advance(by: 3_660)
+        _ = await t.poller.testLane(id: OAuthPoller.laneId("tokB"))
+        var outcomes: [OAuthPoller.PollOutcome] = []
+        for _ in 0..<4 { outcomes.append(await t.poller.runOnce()) }
+        #expect(outcomes.contains(.forbiddenParked))
+        #expect(t.script.count(for: "tokA") == seen + 1, "one poll, then parked again")
+        #expect(t.counts["oauth.lane_parked_403"] == 2)
+    }
+
+    @Test("a token parked from its first poll does not hold back the next one: a new token is a new lane, polled at once (#482)")
+    func newTokenIsPolledWhileTheRefusedOneStaysParked() async throws {
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.status(403, body: Self.accountRefusal)], "tokB": [.okOrg("orgB")], "tokC": [.okOrg("orgB")]]))
+        for _ in 0..<7 { _ = await t.poller.runOnce() }
+        let seenA = t.script.count(for: "tokA")
+        #expect(seenA == OAuthPoller.forbidden403ParkAfter)
+        // Claude Code writes a new token.
+        t.keychain.token = "tokC"
+        await t.poller.refreshSignedInCredential()
+        for _ in 0..<3 { _ = await t.poller.runOnce() }
+        #expect(t.script.count(for: "tokC") > 0, "the new token is polled at once")
+        #expect(t.script.count(for: "tokA") == seenA, "the refused one stays parked")
+    }
+
+    @Test("an account whose only lane is parked is still shown, refused, with its lane (#482)")
+    func anAccountWhoseOnlyLaneIsParkedStillShows() async throws {
+        // orgA's two lanes read; tokA is then refused while tokB vouches, so
+        // tokA parks; then tokB is dropped (401). tokA is orgA's only lane.
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgA"), .status(403, body: Self.accountRefusal)], "tokB": [.okOrg("orgA")]]))
+        for _ in 0..<7 { _ = await t.poller.runOnce() }
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
+        t.script.set("tokB", [.status(401)])
+        #expect(await t.poller.runOnce() == .unauthorized)
+        let lanes = await t.poller.laneStatusesForTesting().filter { $0.accountKey == "orgA" }
+        #expect(lanes.map(\.id) == [OAuthPoller.laneId("tokA")], "the parked lane is still orgA's")
+        #expect(lanes.first?.refusedReason != nil)
+        let now = t.clock.now()
+        #expect(LaneStallCause.decide(lanes: lanes, now: now)
+                == .refused(retryAt: now.addingTimeInterval(OAuthPoller.forbidden403Backoff)))
+        #expect(try await Self.fetchAccounts(in: t.container).map(\.id) == ["orgA"], "the account is kept")
+        #expect(await t.poller.snapshot().activeAccountKey == "orgA")
     }
 
     @Test("a lane with an account whose own lanes are all refused is not parked, though another account is healthy (#482)")
@@ -632,23 +779,47 @@ import Testing
     @Test("why a park is declined: edge page, no account to vouch within, or nothing healthy (#482)")
     func parkDeclineReasons() {
         typealias P = OAuthPoller
-        func d(_ kind: P.ForbiddenKind, scope: Bool = true, account: Bool, same: Bool, any: Bool) -> P.ParkDecline? {
-            P.parkDecline(kind: kind, scopeRefusal: scope, hasAccount: account, sameAccountHealthy: same, anyHealthy: any)
+        func d(_ kind: P.ForbiddenKind, scope: Bool = true, account: Bool, same: Bool, any: Bool,
+               inUse: Bool = false) -> P.ParkDecline? {
+            P.parkDecline(kind: kind, scopeRefusal: scope, hasAccount: account, sameAccountHealthy: same,
+                          anyHealthy: any, inUseVouched: inUse)
         }
         // An edge page is never parked, whatever stands beside it.
         #expect(d(.edge, account: true, same: true, any: true) == .edge)
+        #expect(d(.edge, account: false, same: false, any: true, inUse: true) == .edge)
         // A healthy lane of the same account always vouches (#434).
         #expect(d(.permission, account: true, same: true, any: true) == nil)
         #expect(d(.unknown, scope: false, account: true, same: true, any: true) == nil)
-        // A lane with an account: another account's lane never vouches.
+        // A lane with an account: another account's lane never vouches, in use or not.
         #expect(d(.permission, account: true, same: false, any: true) == .noSibling)
+        #expect(d(.permission, scope: false, account: true, same: false, any: true, inUse: true) == .noSibling)
         #expect(d(.unknown, scope: false, account: true, same: false, any: true) == .noSibling)
-        // No account yet: another account's lane vouches for the scope refusal only.
+        // No account yet: any account's lane vouches for the scope refusal...
         #expect(d(.permission, account: false, same: false, any: true) == nil)
         #expect(d(.permission, account: false, same: false, any: false) == .noSibling)
+        // ...and for any other Anthropic body once every account in use is vouched for.
         #expect(d(.permission, scope: false, account: false, same: false, any: true) == .noAccount)
         #expect(d(.unknown, scope: false, account: false, same: false, any: true) == .noAccount)
+        #expect(d(.permission, scope: false, account: false, same: false, any: true, inUse: true) == nil)
+        #expect(d(.unknown, scope: false, account: false, same: false, any: true, inUse: true) == nil)
+        // Nothing healthy at all looks like the network, whatever the body.
+        #expect(d(.permission, scope: false, account: false, same: false, any: false) == .noSibling)
+        #expect(d(.unknown, scope: false, account: false, same: false, any: false) == .noSibling)
         #expect(P.ParkDecline.allCases.map(\.rawValue).sorted() == ["edge", "no_account", "no_sibling"])
+        // Which accounts in use are vouched for: the login's and every one a
+        // client is active on; a doubt (none known) is not.
+        func v(_ key: String?, clients: Set<String> = [], vouched: Set<String>) -> Bool {
+            P.accountsInUseVouched(activeKey: key, clientAccounts: clients, vouchedAccounts: vouched)
+        }
+        #expect(v("orgA", vouched: ["orgA"]))
+        #expect(v("orgA", vouched: ["orgA", "orgB"]))
+        #expect(!v("orgA", vouched: ["orgB"]), "the login's account has no lane vouching")
+        #expect(!v("orgA", clients: ["orgC"], vouched: ["orgA"]), "an account a client uses has none")
+        #expect(v("orgA", clients: ["orgC"], vouched: ["orgA", "orgC"]))
+        #expect(v(nil, clients: ["orgC"], vouched: ["orgC"]))
+        #expect(!v(nil, vouched: ["orgA"]), "no account in use known: a doubt")
+        #expect(v(Account.defaultKey, vouched: [Account.defaultKey]), "one unnamed account: every lane is its")
+        #expect(!v(Account.defaultKey, vouched: []))
         #expect(P.isScopeRefusal(body: Self.scopeRefusal))
         #expect(!P.isScopeRefusal(body: #"{"type":"error","error":{"type":"permission_error"}}"#))
     }
