@@ -36,11 +36,50 @@ public enum DisplaySleepState {
 /// macOS slows the whole process then (stalls run 5-10x as often) and nobody is
 /// looking, yet those events spent the per-Mac daily hang cap and sent alert
 /// emails. They are counted instead, drained into the daily check-in.
+///
+/// So is a hang behind a locked screen with nothing of Pacer on screen (#616).
+/// The lock screen covers every window while the displays stay lit, and a
+/// minute in macOS App-Naps Pacer; on a loaded Mac its main thread then starves
+/// for seconds with nobody to feel it. On 2026-12-11 four of 2.3-9.4 s went to
+/// Sentry as errors (PACER-48, -2Y, -2W), each `screen locked`, `visible none`,
+/// napped. Both must be read, at the reading taken as the hang passes 2 s: the
+/// window server saying locked, and nothing of Pacer visible. A hang anyone
+/// might have seen, or one whose lock read did not answer, is sent as before.
 public enum HangReportPolicy {
     /// Counter for hangs not sent because every display was asleep.
     public static let asleepCounter = "main_thread.hang_displays_asleep"
+    /// Counter for hangs not sent because the screen was locked and nothing of
+    /// Pacer was on screen (#616).
+    public static let unseenLockedCounter = "main_thread.hang_unseen_locked"
 
-    public static func shouldSend(displaysAsleep: Bool) -> Bool { !displaysAsleep }
+    public enum Decision: Sendable, Equatable {
+        /// Someone could have felt it, or nothing says otherwise: an event.
+        case send
+        /// Every display asleep: counted as `asleepCounter`.
+        case displaysAsleep
+        /// The screen locked and nothing of Pacer on screen: counted as
+        /// `unseenLockedCounter`.
+        case unseenLocked
+    }
+
+    /// Displays asleep first, so a hang behind a lock with the displays off
+    /// counts once, where it always has. `screenLocked` nil (the window server
+    /// gave no answer in time) and `visible` nil (nothing reported yet) are
+    /// unclear, and unclear is sent.
+    public static func decide(displaysAsleep: Bool, visible: AppPresence.Visible?,
+                              screenLocked: Bool?) -> Decision {
+        if displaysAsleep { return .displaysAsleep }
+        if screenLocked == true, visible == .nothing { return .unseenLocked }
+        return .send
+    }
+
+    /// The same, from a hang's readings: locked only when every reading that
+    /// could ask the window server found it locked, and at least one could.
+    public static func decide(displaysAsleep: Bool, tally: HangSchedulingTally) -> Decision {
+        let known = tally.checks - tally.lockUnknown
+        let locked: Bool? = known > 0 ? tally.locked == known : nil
+        return decide(displaysAsleep: displaysAsleep, visible: tally.visible, screenLocked: locked)
+    }
 
     /// Whether the displays are asleep for this decision: the watchdog's flag,
     /// confirmed live when it says asleep (see
@@ -50,10 +89,13 @@ public enum HangReportPolicy {
         DisplaySleepState.isAsleep && DisplaySleepState.allDisplaysAsleepNow()
     }
 
-    /// Decide and, when the hang is not sent, count it. True: send it.
-    public static func admit(displaysAsleep: Bool = displaysAsleepNow()) -> Bool {
-        if shouldSend(displaysAsleep: displaysAsleep) { return true }
-        TelemetryCounters.add(asleepCounter)
+    /// Act on `decision`: true to send it; otherwise count it and return false.
+    public static func admit(_ decision: Decision) -> Bool {
+        switch decision {
+        case .send: return true
+        case .displaysAsleep: TelemetryCounters.add(asleepCounter)
+        case .unseenLocked: TelemetryCounters.add(unseenLockedCounter)
+        }
         return false
     }
 }

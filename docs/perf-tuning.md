@@ -820,7 +820,10 @@ or `status item layout` in their ` · ran: …` (a held signal's own name may
 still be there: the trail marks every offer, held or not). `screen unlocked
 (window server, …)` in place of the last line means the unlock notice never
 came and a fallback caught it. `screen reported locked, but the window server
-does not say so` means the two disagreed and nothing was held.
+does not say so` means the two disagreed and nothing was held. A hang behind
+the lock with nothing of Pacer on screen is no longer a Sentry error: it is
+counted as `main_thread.hang_unseen_locked` (`HangReportPolicy`), and its
+`[Hang]` lines are written as before.
 
 ## Scan priority on a loaded Mac (2026-12-09, #608)
 

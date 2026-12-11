@@ -1378,7 +1378,12 @@ of anyone. So the `[Hang]` lines, and a stall line of 2 s or more, also say
 and whether the `screen` was `locked` (`SchedulingSnapshot`,
 `HangSchedulingTally`, `AppPresence`, `ScreenLock`): read those before
 deciding a hang was seen. `docs/perf-tuning.md`, "Starved while the screen is
-locked", has the evidence and how to read the lines.
+locked", has the evidence and how to read the lines. A hang nobody could feel
+is not a Sentry error (`HangReportPolicy`): with every display asleep, or with
+the screen locked and nothing of Pacer on screen (#616), it is counted
+(`main_thread.hang_displays_asleep`, `main_thread.hang_unseen_locked`) and
+only the log line and the `main_thread.hang_ms` metric keep it; anything
+visible or unclear is sent.
 
 **An observer of `UserDefaults.didChangeNotification` on the App Group store
 reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
