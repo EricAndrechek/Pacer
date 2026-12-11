@@ -26,25 +26,42 @@ public struct LiveSpend: Sendable, Equatable {
 public struct LiveMeterRates: Sendable, Equatable {
     public let modelRates: [String: Double]
     public let pooledRate: Double
-    /// The local day the fit was made for, for the log line.
+    /// The local day the fit was made for, for the log line. For a tier rate
+    /// (`LiveMeterTierRates`) it is `tier:` and the newest of the siblings'
+    /// days, so the runaway guard's suspension, keyed on it, lasts until
+    /// their next daily fit, and the record (`LiveMeterOutcome.fitDay`) tells
+    /// a tier value from one on the account's own fit.
     public let fittedDay: String
     /// The fit's R² and the meter rise it saw, for `isStrong`. Rates built
     /// by hand (a test, a replay) default to strong.
     public let r2: Double
     public let totalRise: Double
+    /// How many other logins on the same plan tier the rates were taken
+    /// from; 0 when they are the account's own fit.
+    public let siblings: Int
+    /// The fit's observed hours (`SpendMeterFit.hours`): how long the meter
+    /// had been watched, for `LiveMeterTierRates.ownFitDefers`. Rates built
+    /// by hand default to a full span.
+    public let hours: Int
 
     public init(modelRates: [String: Double], pooledRate: Double, fittedDay: String = "",
-                r2: Double = 1, totalRise: Double = .infinity) {
+                r2: Double = 1, totalRise: Double = .infinity, siblings: Int = 0,
+                hours: Int = SpendMeterFitter.spanDays * 24) {
         self.modelRates = modelRates
         self.pooledRate = pooledRate
         self.fittedDay = fittedDay
         self.r2 = r2
         self.totalRise = totalRise
+        self.siblings = siblings
+        self.hours = hours
     }
+
+    /// Taken from the plan tier's other logins, not fitted on this one.
+    public var isTierRate: Bool { siblings > 0 }
 
     public init(_ fit: SpendMeterFit) {
         self.init(modelRates: fit.modelRates, pooledRate: fit.pooledRate, fittedDay: fit.fittedDay,
-                  r2: fit.r2, totalRise: fit.totalRise)
+                  r2: fit.r2, totalRise: fit.totalRise, hours: fit.hours)
     }
 
     /// Good enough to show a live value from (`LiveMeter.minFitRise`).
@@ -152,6 +169,10 @@ public struct LiveMeterValue: Sendable, Equatable {
     /// nothing, and nothing moved the number off the reading. With nothing
     /// counted, the number is the reading, whole, whatever the carry says.
     public var isEstimate: Bool { restarted || exactAdded > 0 }
+
+    /// Built on rates taken from the plan tier's other logins
+    /// (`LiveMeterTierRates`, #613), not on this account's own fit.
+    public var isTierRate: Bool { fittedDay.hasPrefix(LiveMeterTierRates.dayPrefix) }
 
     /// The number a surface shows: the reading, whole, when this is not an
     /// estimate; else `exactPercent` cut (never rounded up) to one decimal,

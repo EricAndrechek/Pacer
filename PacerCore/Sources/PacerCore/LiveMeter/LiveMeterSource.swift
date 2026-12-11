@@ -13,7 +13,8 @@ import SwiftData
 /// backstop. A reading is at most `LiveMeter.maxReadingAge` old, so that is at
 /// most two hours of one account's turns, and in steady state the hour and a
 /// few minutes since. No 14-day read: the fit is #317's daily job. A window
-/// with no fit, or a weak one, costs one probe and nothing else.
+/// with a strong fit of its own costs one probe; one without also reads the
+/// plan tier's other logins' fits (`rates(account:window:now:)`, #613).
 ///
 /// **Priced the way the fit was.** The fit's spend is
 /// `AccountHourlyAggregate.totalCostUSD`, which `HourlyAggregateRecomputer`
@@ -89,7 +90,7 @@ public struct LiveMeterSource {
         for w in windows {
             guard now.timeIntervalSince(w.reading.at) <= LiveMeter.maxReadingAge,
                   let start = LiveMeter.start(reading: w.reading, duration: w.duration, now: now),
-                  let rates = latestRates(account: account, window: w.key), rates.isStrong,
+                  let rates = rates(account: account, window: w.key, now: now), rates.isStrong,
                   // Suspended until the next daily fit after running high
                   // three readings in a row (`LiveMeterRunaway`).
                   suspended[w.key] != rates.fittedDay
@@ -169,7 +170,8 @@ public struct LiveMeterSource {
     /// ends with it either way.
     func held(account: String, latest: Window) -> (tick: MeterReading, implied: Double)? {
         let key = latest.key
-        guard hasTables, let rates = latestRates(account: account, window: key), rates.isStrong else { return nil }
+        guard hasTables, let rates = rates(account: account, window: key, now: latest.reading.at), rates.isStrong
+        else { return nil }
         let history = Self.carryHistory(readings(account: account, window: key, through: latest.reading.at),
                                         ending: latest.reading)
         guard history.count >= 2, let first = history.first,
@@ -196,6 +198,43 @@ public struct LiveMeterSource {
         let names = Set(context.container.schema.entities.map(\.name))
         return names.contains(Schema.entityName(for: SpendMeterFit.self))
             && names.contains(Schema.entityName(for: TokenSample.self))
+    }
+
+    /// The rates a window's live value is built on: the account's own newest
+    /// fit, or, while that leaves room (`LiveMeterTierRates.ownFitDefers`),
+    /// the rate of the other logins on its plan tier. Nil, or a weak own fit,
+    /// when neither gives a usable one.
+    ///
+    /// The tier rate costs two reads of the few `Account` rows and a fit
+    /// probe per sibling, and only for a window with no strong fit of its
+    /// own: a login's first hours, a cap too quiet to fit.
+    func rates(account: String, window: String, now: Date) -> LiveMeterRates? {
+        let own = latestRates(account: account, window: window)
+        if let own, own.isStrong { return own }
+        guard LiveMeterTierRates.ownFitDefers(own) else { return own }
+        return tierRates(account: account, window: window, now: now) ?? own
+    }
+
+    /// `LiveMeterTierRates` for this account and window: every other account
+    /// reporting its `rateLimitTier`, each one's own newest fit of the window
+    /// made within `LiveMeterTierRates.maxFitAgeDays` of `now`.
+    func tierRates(account: String, window: String, now: Date) -> LiveMeterRates? {
+        guard Set(context.container.schema.entities.map(\.name)).contains(Schema.entityName(for: Account.self))
+        else { return nil }
+        var mine = FetchDescriptor<Account>(predicate: #Predicate { $0.id == account })
+        mine.fetchLimit = 1
+        guard let tier = (try? context.fetch(mine))?.first?.rateLimitTier, !tier.isEmpty else { return nil }
+        let siblings = ((try? context.fetch(FetchDescriptor<Account>(
+            predicate: #Predicate { $0.rateLimitTier == tier }))) ?? [])
+            .map(\.id)
+            .filter { $0 != account && $0 != AccountDailyAggregate.unattributedKey }
+            .sorted()
+        guard siblings.count >= LiveMeterTierRates.minSiblings else { return nil }
+        let oldest = TokenSample.formatDate(
+            now.addingTimeInterval(-Double(LiveMeterTierRates.maxFitAgeDays) * 86_400))
+        let fits = siblings.compactMap { latestRates(account: $0, window: window) }
+            .filter { $0.fittedDay >= oldest }
+        return LiveMeterTierRates.combine(fits)
     }
 
     /// The newest fit for (account, window), whatever day it was made: rates

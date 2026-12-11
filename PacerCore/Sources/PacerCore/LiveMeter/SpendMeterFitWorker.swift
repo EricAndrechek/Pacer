@@ -133,6 +133,148 @@ public actor SpendMeterFitWorker {
         return report
     }
 
+    // MARK: - Early fit (#613)
+
+    /// One window's early fit, and whether it was stored.
+    public struct EarlyEntry: Sendable, Equatable {
+        public let window: String
+        public let outcome: SpendMeterFitter.Outcome
+        /// A strong fit, upserted as today's row. A weak one is never stored.
+        public let wrote: Bool
+    }
+
+    /// Fit `account`'s windows as soon as their data supports it, rather than
+    /// at the next daily job (#613): a login added today, or a new install,
+    /// otherwise has no rate of its own until late the next day. The fallback
+    /// to the tier rate (`LiveMeterTierRates`), for a window no other login on
+    /// the plan tier has fitted: a new login's five-hour window when its
+    /// siblings report none.
+    ///
+    /// Only windows that need it; an account with fits is untouched:
+    /// - a window whose newest fit is the daily job's and strong is left
+    ///   alone, at the cost of one fit probe;
+    /// - so is one whose readings go back further than the fit's span
+    ///   (`SpendMeterFitter.spanDays`): it is not new, and the daily job
+    ///   fitted it on a full span. One more indexed probe. A quiet per-model
+    ///   cap on an old account stays weak without a refit every 15 minutes;
+    /// - and one the tier rate covers. In the replay that rate scored as well
+    ///   as the account's own 14-day fit, and better than a fit from a few
+    ///   hours (p95 1 point against 3 on the five-hour window), so a young
+    ///   fit does not displace it; the next daily fit does.
+    ///
+    /// The rest, its own early fits included, are fitted on the `spanDays` up
+    /// to now (`SpendMeterFitter.span(endingAt:)`) by the same fitter and gate
+    /// as the daily job, and a strong fit is upserted as today's row, marked
+    /// `SpendMeterFitter.earlyMethod`. The live meter reads the newest fit
+    /// whatever day it was made, so it takes the new rate at once, and the
+    /// next daily fit supersedes it with one on whole days. Refitting the
+    /// early row every 15 minutes, rather than keeping the first strong one,
+    /// is what the replay favoured: on the five-hour window p95 3 points
+    /// against 4 in the first day, and 2 against 3 in the second.
+    ///
+    /// A weak fit is refused, never stored: it would replace a usable rate
+    /// with none.
+    ///
+    /// Today's row must not be written before today's daily fit has run, or
+    /// `runIfDue` would take the day as done: `SpendMeterEarlyFit` only
+    /// starts this once the app has said it has.
+    public func fitEarly(account: String, windows keys: [String], now: Date = Date(),
+                         timeZone: TimeZone = .current) throws -> [EarlyEntry] {
+        // 1. Leave alone every window whose newest fit is a strong daily one.
+        var lacking: [String] = []
+        for key in Set(keys).sorted() {
+            var d = FetchDescriptor<SpendMeterFit>(
+                predicate: #Predicate { $0.accountId == account && $0.window == key },
+                sortBy: [SortDescriptor(\.fittedDay, order: .reverse)])
+            d.fetchLimit = 1
+            if let row = try modelContext.fetch(d).first,
+               row.method != SpendMeterFitter.earlyMethod, LiveMeterRates(row).isStrong { continue }
+            lacking.append(key)
+        }
+        // 2. Only windows whose history is younger than the span, and that
+        // no tier rate covers.
+        let youngSince = now.addingTimeInterval(-Double(SpendMeterFitter.spanDays) * 86_400)
+        let source = LiveMeterSource(context: modelContext, mode: .auto)
+        let young = Set(lacking.filter { key in
+            guard let first = oldestReading(account: account, window: key), first >= youngSince else { return false }
+            return source.tierRates(account: account, window: key, now: now) == nil
+        })
+        guard !young.isEmpty else { return [] }
+
+        // 3. Fit those on the span up to now.
+        let span = SpendMeterFitter.span(endingAt: Self.earlySpanEnd(now: now, timeZone: timeZone))
+        let day = TokenSample.formatDate(now, timeZone: timeZone)
+        let since = span.start.addingTimeInterval(-SpendMeterFitter.maxPairGap)
+        let windows = readings(account: account, since: since,
+                               until: span.end.addingTimeInterval(SpendMeterFitter.maxPairGap))
+            .filter { young.contains($0.key) }
+        guard !windows.isEmpty else { return [] }
+        let startKey = TokenSample.formatDate(span.start, timeZone: timeZone)
+        let endKey = TokenSample.formatDate(span.end, timeZone: timeZone)
+        let spend = try modelContext.fetch(FetchDescriptor<AccountHourlyAggregate>(
+            predicate: #Predicate { $0.accountId == account && $0.date >= startKey && $0.date <= endKey }))
+            .map { HourlySpend(date: $0.date, hour: $0.hour, model: $0.model, costUSD: $0.totalCostUSD) }
+
+        var entries: [EarlyEntry] = []
+        for w in windows {
+            let outcome = SpendMeterFitter.fit(
+                accountId: account, window: w.key, duration: w.duration,
+                readings: w.readings, spend: spend, span: span, timeZone: timeZone,
+                counts: SpendMeterFitter.capCounts(modelId: w.capModelId, displayName: w.capModelName))
+            guard case .fitted(let result) = outcome, LiveMeterRates(
+                modelRates: result.modelRates, pooledRate: result.pooledRate,
+                r2: result.r2, totalRise: result.totalRise).isStrong
+            else {
+                entries.append(EarlyEntry(window: w.key, outcome: outcome, wrote: false))
+                continue
+            }
+            let key = SpendMeterFit.makeKey(accountId: account, window: w.key, fittedDay: day)
+            var existing = FetchDescriptor<SpendMeterFit>(predicate: #Predicate { $0.fitKey == key })
+            existing.fetchLimit = 1
+            let row: SpendMeterFit
+            if let found = try modelContext.fetch(existing).first {
+                found.apply(result, fittedAt: now)
+                row = found
+            } else {
+                row = SpendMeterFit(result: result, fittedDay: day, fittedAt: now)
+                modelContext.insert(row)
+            }
+            row.method = SpendMeterFitter.earlyMethod
+            entries.append(EarlyEntry(window: w.key, outcome: outcome, wrote: true))
+            Log.write("SpendMeterFit", String(
+                format: "%@ %@: early fit from %d active hours, %.0f pts on $%.0f · pooled %.3f pts/$ R² %.2f",
+                String(account.suffix(4)), w.key, result.activeHours, result.totalRise,
+                result.totalSpendUSD, result.pooledRate, result.r2))
+        }
+        if modelContext.hasChanges { try modelContext.save() }
+        return entries
+    }
+
+    /// Where an early fit's span ends: now, the hour under way included, its
+    /// rise and its spend both as far as they have got. Ending at the start
+    /// of the hour scored the same in the replay (five-hour p95 3, mean 0.90
+    /// against 0.82) and came 0.5–1 hour later.
+    static func earlySpanEnd(now: Date, timeZone: TimeZone) -> Date {
+        now
+    }
+
+    /// The first reading of one window this store holds for `account`: one
+    /// indexed probe of the limit table that window lives in.
+    func oldestReading(account: String, window key: String) -> Date? {
+        if PaceMath.windowDuration(for: key) != nil {
+            var d = FetchDescriptor<RateLimitSample>(
+                predicate: #Predicate { $0.accountId == account && $0.window == key },
+                sortBy: [SortDescriptor(\.sampledAt)])
+            d.fetchLimit = 1
+            return (try? modelContext.fetch(d))?.first?.sampledAt
+        }
+        var d = FetchDescriptor<UsageLimitSample>(
+            predicate: #Predicate { $0.accountId == account && $0.identity == key },
+            sortBy: [SortDescriptor(\.sampledAt)])
+        d.fetchLimit = 1
+        return (try? modelContext.fetch(d))?.first?.sampledAt
+    }
+
     // MARK: - Reads
 
     struct WindowReadings {

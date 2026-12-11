@@ -545,6 +545,10 @@ final class AppBackgroundService {
     /// Skipped while the scan is rebuilding history: the hourly rollup it
     /// reads is half-rebuilt then, and a fit made from it would stand for the
     /// whole day. The next check after the rebuild picks it up.
+    ///
+    /// Once the day's fit has run it arms the early fit (#613,
+    /// `SpendMeterEarlyFit`), which fits a login too new for this job as soon
+    /// as its readings support it.
     private func startSpendMeterFitTask() {
         guard spendMeterFitTask == nil else { return }
         let container = self.container
@@ -573,7 +577,12 @@ final class AppBackgroundService {
                         }
                         return true
                     }.value
-                    if done { fittedDay = today }
+                    if done {
+                        fittedDay = today
+                        // Early fits (#613) write today's row, so they wait
+                        // for today's daily fit; the poller starts them.
+                        SpendMeterEarlyFit.shared.arm(day: today)
+                    }
                 }
                 do { try await Task.sleep(for: Self.spendMeterFitCheckInterval) } catch { return }
             }
