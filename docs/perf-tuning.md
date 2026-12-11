@@ -449,12 +449,19 @@ a day of readings and the next daily fit. Two things now fill that gap, and
 both are bounded so an established account pays almost nothing:
 
 - **The tier rate** (`LiveMeterTierRates`), read where the live value is
-  built (`LiveMeterSource.rates`): only for a window without a strong fit of
-  its own on 24 or more active hours, which on an established install is a
-  per-model cap fitted on few hours at most. It
-  costs a read of the few `Account` rows by tier and one fit probe per sibling
-  (`fetchLimit` 1 on the `(accountId, window, fittedDay)` index). A window
-  with a strong own fit reads nothing more than before.
+  built (`LiveMeterSource.rates`). Per window, what a build reads:
+  - a strong own fit on 24 or more active hours: one fit probe, as before;
+  - no own fit, or a weak one short of rise: that probe and one more, the
+    window's oldest reading (`isYoung`, indexed); an established window stops
+    there, whatever its tier;
+  - a young window, or a strong own fit on fewer hours (on an established
+    install, a per-model cap fitted on few hours at most): the tier map and
+    the siblings' newest fits besides. Both are read once per source, that
+    is once per board build, snapshot or poll measurement
+    (`LiveMeterSource.TierReads`): one fetch of the few `Account` rows, and
+    one fit probe per sibling and window (`fetchLimit` 1 on the
+    `(accountId, window, fittedDay)` index), shared by every account in the
+    build that asks for the same window.
 - **The early fit** (`SpendMeterEarlyFit`, `SpendMeterFitWorker.fitEarly`):
   started by the poll after its save, in memory there (a lock and a
   dictionary lookup), then at most once per 15 minutes per account in a
