@@ -14,8 +14,9 @@ import SwiftData
 /// most two hours of one account's turns, and in steady state the hour and a
 /// few minutes since. No 14-day read: the fit is #317's daily job. A window
 /// with an earned fit of its own (strong, on 24 active hours or more) costs
-/// one probe; any other also reads the plan tier's other logins' fits
-/// (`rates(account:window:now:)`, #613).
+/// one probe; any other also reads the plan tier's other logins' fits and the
+/// window's oldest reading, to tell a young window from a quiet one
+/// (`rates(account:window:now:)`, `isYoung`, #613).
 ///
 /// **Priced the way the fit was.** The fit's spend is
 /// `AccountHourlyAggregate.totalCostUSD`, which `HourlyAggregateRecomputer`
@@ -224,9 +225,10 @@ public struct LiveMeterSource {
     /// whatever it is (a young strong fit beats the bare reading; a weak one
     /// shows none). Nil when there is neither.
     ///
-    /// The tier rate costs two reads of the few `Account` rows and a fit
-    /// probe per sibling, and only for a window without an earned fit of its
-    /// own: a login's first day or so, a per-model cap fitted on few hours.
+    /// The tier rate costs one read of the few `Account` rows and a fit
+    /// probe per sibling per source (`TierReads`, so once per build), and only
+    /// for a window without an earned fit of its own: a login's first day or
+    /// so, a per-model cap fitted on few hours.
     func rates(account: String, window: String, now: Date) -> LiveMeterRates? {
         let own = latestRates(account: account, window: window)
         if LiveMeterTierRates.ownFitEarned(own) { return own }

@@ -103,6 +103,15 @@ public final class SpendMeterFit {
     /// fine to show a live value from, not to measure another day against.
     public var isMature: Bool { !isEarly && activeHours >= LiveMeterTierRates.minOwnActiveHours }
 
+    /// A fit another day may be measured against (the allowance detector's
+    /// reference): a daily fit over at least a day of watching, the gate the
+    /// daily fitter had before #613 (`minHours = 24`, observed hours). Not
+    /// `isMature`: an established window that is quiet (a per-model cap, a
+    /// lightly used login) has few active hours over two weeks of watching,
+    /// and its fit is as settled as any; what must not be a reference is a
+    /// new login's first, part-day fit, or an early one.
+    public var isReference: Bool { !isEarly && hours >= 24 }
+
     public static func makeKey(accountId: String, window: String, fittedDay: String) -> String {
         "\(accountId)|\(window)|\(fittedDay)"
     }

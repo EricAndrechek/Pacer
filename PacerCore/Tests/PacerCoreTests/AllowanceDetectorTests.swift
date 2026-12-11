@@ -865,17 +865,18 @@ struct AllowanceWorkerTests {
         for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-10-31") }
     }
 
-    @Test("a young daily fit is never the reference either: under 24 active hours (#613)")
-    func youngFitIsNotAReference() async throws {
+    @Test("a new login's first, part-day fit is never the reference either (#613)")
+    func partDayFitIsNotAReference() async throws {
         let c = try container()
         let context = ModelContext(c)
         try seed(context)
-        // Nov 1's fits were made on 4 active hours, as a new login's first
-        // daily fit can be; a mature fit from Oct 31 sits under them.
+        // Nov 1's fits were made on a new login's first day: 4 active hours
+        // in 20 watched. A settled fit from Oct 31 sits under them.
         for row in try context.fetch(FetchDescriptor<SpendMeterFit>(
             predicate: #Predicate { $0.fittedDay == "2026-11-01" })) {
+            row.hours = 20
             row.activeHours = 4
-            #expect(!row.isMature && !row.isEarly)
+            #expect(!row.isReference && !row.isEarly)
         }
         let start = try #require(ISO8601DateFormatter().date(from: "2026-10-17T00:00:00Z"))
         for (key, rate) in [("seven_day", 0.05), ("five_hour", 0.2)] {
@@ -885,7 +886,7 @@ struct AllowanceWorkerTests {
                 hours: 200, activeHours: 24, totalSpendUSD: 1000, totalRise: 50, unfittedSpendUSD: 0,
                 interceptShare: 0, noSpendRiseShare: 0, method: SpendMeterFitter.method)
             let mature = SpendMeterFit(result: result, fittedDay: "2026-10-31", fittedAt: start)
-            #expect(mature.isMature)
+            #expect(mature.isMature && mature.isReference)
             context.insert(mature)
         }
         try context.save()
@@ -896,6 +897,29 @@ struct AllowanceWorkerTests {
         let day = try #require(report.outcomes.first?.account)
         #expect(!day.meters.isEmpty)
         for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-10-31") }
+    }
+
+    @Test("an established quiet window's fit stays a reference: few active hours, two weeks watched (#613)")
+    func quietEstablishedFitIsAReference() async throws {
+        let c = try container()
+        let context = ModelContext(c)
+        try seed(context)
+        // Nov 1's fits: 200 hours watched, 4 of them active, as a per-model
+        // cap or a lightly used login has. Settled, so still the reference.
+        for row in try context.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == "2026-11-01" })) {
+            row.hours = 200
+            row.activeHours = 4
+            #expect(row.isReference && !row.isMature)
+        }
+        try context.save()
+        let (stateStore, cleanup) = store()
+        defer { cleanup() }
+        let report = try #require(try await AllowanceDetectorWorker(modelContainer: c).runIfDue(
+            now: now, timeZone: F.utc, stateStore: stateStore, usageAllowed: { false }, emit: Recorder().record))
+        let day = try #require(report.outcomes.first?.account)
+        #expect(!day.meters.isEmpty)
+        for meter in day.meters { #expect(meter.reference?.fittedDay == "2026-11-01") }
     }
 
     @Test("with Usage data off it still measures and moves on, and sends nothing")

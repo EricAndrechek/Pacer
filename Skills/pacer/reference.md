@@ -221,7 +221,8 @@ own `PACE_RUN`; that still works.)
   minus the live value's own error at the window's burn: 1 point under 20%/h,
   2 up to 60%/h, 3 above, and one more when the live value does not rest on
   the login's own mature fit (a new login's first fits, or the rate of the
-  other logins on its plan). Otherwise (no fit yet, or a reading over 15 minutes
+  other logins on its plan); from 60%/h such a value also stops no later than
+  the reading alone would. Otherwise (no fit yet, or a reading over 15 minutes
   old) it judges the reading: 100% minus the window's burn × (the
   reading's age + one worst-case 5-minute poll). Always at least 1 point.
   The burn is the faster of the half-hour rate and the climb over the last

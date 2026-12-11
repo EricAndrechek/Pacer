@@ -157,14 +157,34 @@ enum PaceRules {
             let age = row.liveAge.flatMap { $0.isEmpty ? nil : PaceFormat.number($0) } ?? 0
             m = Double(livePadding(burn: b) + basisPadding(row.liveBasis))
                 + max(0, b) * max(0, age - liveAgeCovered) / 3600
+            // Above `unprovenBurn`, a value not resting on a mature own fit
+            // has no measured padding (its p95 ran to 6–8 points, `basisPadding`),
+            // so it is never trusted further than the reading alone would be:
+            // the gate stops at the lower of the two. Before #613 these windows
+            // showed no live value and padded by the reading rule, so this is
+            // never looser than that.
+            if basisPadding(row.liveBasis) > 0, b >= unprovenBurn {
+                m = max(m, readingMargin(row, burn: b))
+            }
         } else {
-            let age = row.sampleAge.flatMap { $0.isEmpty ? nil : PaceFormat.number($0) } ?? pollWorst
-            m = max(0, b) * (age + pollWorst) / 3600
+            m = readingMargin(row, burn: b)
         }
         if m < 1 { m = 1 }
         let points = m == m.rounded(.towardZero) ? Int(m) : Int(m) + 1
         return 100 - points
     }
+
+    /// How far usage can climb before a fresher reading arrives: the burn
+    /// times (the reading's age plus one worst-case poll).
+    static func readingMargin(_ row: PaceRow, burn b: Double) -> Double {
+        let age = row.sampleAge.flatMap { $0.isEmpty ? nil : PaceFormat.number($0) } ?? pollWorst
+        return max(0, b) * (age + pollWorst) / 3600
+    }
+
+    /// The burn from which a live value not resting on a mature own fit is
+    /// held to the reading rule as well (`safeLimit`): the band where its
+    /// replayed error outran every padding (`basisPadding`, #631).
+    static let unprovenBurn = 60.0
 
     /// The oldest reading a live value is judged on. Past it the gate goes
     /// back to the reading and the old padding: the replay below measured the
@@ -248,8 +268,9 @@ enum PaceRules {
     /// rate matched the own fit in every band and would not need it; it keeps
     /// it, as nothing measured it on a login that really was new. Above 60/h
     /// a new login's surges outrun the padding whatever the rates rest on
-    /// (the own fit's p95 is 8 on the early fit's moments): that band's
-    /// padding, not the basis, is the open question.
+    /// (the own fit's p95 is 8 on the early fit's moments), so there a value
+    /// on any basis but `own` is also held to the reading rule
+    /// (`unprovenBurn`, in `safeLimit`); the band's padding itself is #631.
     static func basisPadding(_ basis: String?) -> Int {
         guard let basis, basis != "own" else { return 0 }
         return 1

@@ -338,12 +338,27 @@ struct PaceCommandTests {
         }
         // What the rates rest on (#613): one point more for anything but the
         // account's own mature fit, none when Pacer does not say.
-        for burn in [0.0, 30, 60] {
+        for burn in [0.0, 30, 59] {
             let base = PaceRules.safeLimit(row(burn: burn))
             #expect(PaceRules.safeLimit(row(burn: burn, basis: "own")) == base)
             for basis in ["young", "early", "tier", "something-new"] {
                 #expect(PaceRules.safeLimit(row(burn: burn, basis: basis)) == base - 1, "\(basis) at \(burn)/h")
             }
+        }
+        // From 60/h, where no padding was measured for them, those bases also
+        // stop where the reading alone would (2-minute-old reading plus a
+        // worst-case poll: 60 × 420 / 3600 = 7 points → 93), never looser.
+        let readingOnly = PaceRow(account: "org", identity: "five_hour", label: "5h", model: "", percent: 48,
+                                  resetsIn: "3600", hitEta: nil, burn: nil, willHit: "0",
+                                  recentBurn: PaceFormat.awkNumber(60), sampleAge: "120")
+        #expect(PaceRules.safeLimit(readingOnly) == 93)
+        #expect(PaceRules.safeLimit(row(burn: 60, basis: "own")) == 97)
+        for basis in ["young", "early", "tier", "something-new"] {
+            #expect(PaceRules.safeLimit(row(burn: 60, basis: basis)) == 93, "\(basis) at 60/h")
+            #expect(PaceRules.safeLimit(row(burn: 150, basis: basis)) == PaceRules.safeLimit(
+                PaceRow(account: "org", identity: "five_hour", label: "5h", model: "", percent: 48,
+                        resetsIn: "3600", hitEta: nil, burn: nil, willHit: "0",
+                        recentBurn: PaceFormat.awkNumber(150), sampleAge: "120")), "\(basis) at 150/h")
         }
         #expect(PaceRules.safeLimit(row(burn: 0)) == 99)
         #expect(PaceRules.safeLimit(row(burn: 19.9)) == 99)

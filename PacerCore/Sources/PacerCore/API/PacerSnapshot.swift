@@ -172,9 +172,10 @@ public struct PacerSnapshotPayload: Codable, Sendable {
             /// model's fitted rate, cut (not rounded) to a tenth, capped at
             /// 100, restarted at a reset. With `liveIsEstimate` false nothing
             /// counted has been spent since the reading and it is `usedPercent`
-            /// itself, whole. `nil` with no fit yet (a new login, under 14 days
-            /// of history), a weak one, or no reading in the last hour: read
-            /// `usedPercent` then. Never stored as a reading.
+            /// itself, whole. `nil` with no usable rate (no fit of its own yet
+            /// and no plan-tier rate to borrow, see `liveBasis`), a weak fit, or
+            /// no reading in the last hour: read `usedPercent` then. Never
+            /// stored as a reading.
             ///
             /// `usedPercent` keeps meaning the last reading, so a client that
             /// never reads these sees exactly what it did before. Anthropic's

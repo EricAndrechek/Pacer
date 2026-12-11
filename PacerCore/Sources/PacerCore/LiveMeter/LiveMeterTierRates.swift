@@ -48,8 +48,9 @@ import Foundation
 /// the next reading): five-hour window p50 0 / p95 1 / mean 0.43 for the tier
 /// rate, 0 / 1 / 0.44 for its own fit (5,809 busy moments; 3 against 3 at
 /// p95 above 60%/h); seven-day 0 / 1 / 0.27 for both (12,385). So a tier
-/// value is shown, and padded by the gate (`PaceRules.livePadding`), like any
-/// other.
+/// value is shown. The gate pads it a point more than an own mature fit's
+/// (`PaceRules.basisPadding`), as nothing measured it on a login that really
+/// was new, and from 60%/h holds it to the reading rule as well.
 ///
 /// **What.** The median of their pooled rates, when at least `minSiblings`
 /// of them agree within `maxSpread`; a model's own rate where at least
