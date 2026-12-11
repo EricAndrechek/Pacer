@@ -1208,14 +1208,17 @@ import Testing
     /// no lane of orgB can vouch for the other (`no_sibling.refused`). The
     /// real cooling (5 min doubling to the 1 h cap). orgA is the active
     /// account, unless `orgBActive` switches to orgB after the first readings.
+    /// `onlyLane` leaves tokC out: tokB is then orgB's only lane, refused
+    /// with no other lane to be refused too (`no_sibling.none`).
     private static func orgBRefusedEverywhere(
-        orgBActive: Bool = false, tokC: [ForbiddenScript.Step]? = nil
+        orgBActive: Bool = false, tokC: [ForbiddenScript.Step]? = nil, onlyLane: Bool = false
     ) async throws -> TwoLanes {
         let refused: [ForbiddenScript.Step] = [.okOrg("orgB"), .status(403, body: Self.accountRefusal)]
         let t = try Self.twoLanes(ForbiddenScript(
             ["tokA": [.okOrg("orgA")], "tokB": refused, "tokC": tokC ?? refused]),
-            parked: ["tokC"], configuration: .init())
-        for _ in 0..<3 { _ = await t.poller.runOnce() }   // tokA (so orgA is active), tokB, tokC
+            parked: onlyLane ? [] : ["tokC"], configuration: .init())
+        // tokA (so orgA is active), tokB, then tokC.
+        for _ in 0..<(onlyLane ? 2 : 3) { _ = await t.poller.runOnce() }
         if orgBActive { await t.poller.setActiveAccount(id: "orgB") }
         return t
     }
@@ -1289,10 +1292,10 @@ import Testing
                 == .coolingDown(retryAt: t.clock.now().addingTimeInterval(600)))
     }
 
-    @Test("an account refused on every lane reads as refused at every wait, backed off or not, active or not (#500)",
-          arguments: [false, true])
-    func refusedEverywhereReadsAsRefusedThroughout(orgBActive: Bool) async throws {
-        let t = try await Self.orgBRefusedEverywhere(orgBActive: orgBActive)
+    @Test("an account refused on every lane, or on its only one, reads as refused at every wait, backed off or not, active or not (#500, #482)",
+          arguments: [false, true], [false, true])
+    func refusedEverywhereReadsAsRefusedThroughout(orgBActive: Bool, onlyLane: Bool) async throws {
+        let t = try await Self.orgBRefusedEverywhere(orgBActive: orgBActive, onlyLane: onlyLane)
         var waits = 0
         for _ in 0..<(10 * 30) {   // 10 h of passes, 2 min apart
             t.clock.advance(by: 120)
@@ -1351,6 +1354,43 @@ import Testing
             #expect(Self.gaps(times).max() ?? 0 >= 4 * Self.hour, "\(token) reached the longer waits")
         }
         #expect(backedOff.counts["oauth.lane_backoff.active_exempt"] == 0)
+    }
+
+    @Test("an account whose only lane is refused backs off as one refused on every lane does, unless it is in use (#482)")
+    func anAccountsOnlyRefusedLaneBacksOff() async throws {
+        let backedOff = try await Self.orgBRefusedEverywhere(onlyLane: true)
+        let day = await Self.passes(["tokB"], backedOff, for: 24 * Self.hour)
+        let exempt = try await Self.orgBRefusedEverywhere(orgBActive: true, onlyLane: true)
+        let exemptDay = await Self.passes(["tokB"], exempt, for: 24 * Self.hour)
+        let times = day.times("tokB")
+        // In use: hourly retries all day, as before.
+        let exemptGaps = Self.gaps(exemptDay.times("tokB"))
+        #expect(exemptDay.times("tokB").count >= 24, "in use: \(exemptDay.times("tokB").count) polls")
+        #expect(exemptGaps.allSatisfy { $0 <= Self.hour + 600 }, "in use: \(exemptGaps.map { Int($0 / 60) }) min")
+        // Not in use: a quarter of the streak's age between retries.
+        #expect(times.count < exemptDay.times("tokB").count - 8, "not in use: \(times.count) polls")
+        guard let start = times.first, times.count > 4 else {
+            Issue.record("tokB polled \(times.count) times"); return
+        }
+        for (i, gap) in Self.gaps(times).enumerated() where i >= 2 {
+            let want = OAuthPoller.refusalBackoff(streakAge: times[i].timeIntervalSince(start))
+            #expect(gap >= want && gap <= want + 600, "wait \(i): \(Int(gap / 60)) min, rule \(Int(want / 60))")
+        }
+        #expect(Self.gaps(times).max() ?? 0 >= 4 * Self.hour, "reached the longer waits")
+        // Counted as the backoff of a `no_sibling.none` decline, one per reschedule.
+        let declined = backedOff.counts["oauth.lane_park_no_sibling.none"]
+        #expect(declined > 0)
+        #expect(backedOff.counts["oauth.lane_park_no_sibling.refused"] == 0)
+        #expect(backedOff.counts.under("oauth.lane_backoff.").values.reduce(0, +) == declined)
+        #expect(backedOff.counts["oauth.lane_backoff.active_exempt"] == 0)
+        #expect(exempt.counts["oauth.lane_backoff.active_exempt"] == exempt.counts["oauth.lane_park_no_sibling.none"])
+        #expect(backedOff.counts["oauth.lane_parked_403"] == 0, "an account's only lane is never parked")
+    }
+
+    @Test("which no_sibling cases are an account refused on every lane (#482)")
+    func whichCasesAreRefusedOnEveryLane() {
+        let onEvery = OAuthPoller.NoSiblingReason.allCases.filter(OAuthPoller.refusedOnEveryLane)
+        #expect(onEvery.map(\.rawValue).sorted() == ["none", "refused"])
     }
 
     @Test("the active account refused on every lane keeps hourly retries (#482)")
