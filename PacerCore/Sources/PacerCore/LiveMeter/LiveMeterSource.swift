@@ -69,6 +69,21 @@ public struct LiveMeterSource {
     /// judging the estimate while it is not shown.
     var ignoresRunaway = false
 
+    /// What the tier rate reads, kept for the life of this source: one build
+    /// of the board, the snapshot's limits, a poll's measurement. A class, so
+    /// a copy of the source (the drift log takes one) shares it.
+    final class TierReads {
+        /// Account → its `rateLimitTier`, every account that reports one; nil
+        /// until first asked.
+        var tiers: [String: String]?
+        /// "account|window" → that account's newest fit of the window.
+        var newest: [String: LiveMeterRates?] = [:]
+        /// Fetches made, for the test that pins this.
+        var accountReads = 0
+        var fitReads = 0
+    }
+    let tierReads = TierReads()
+
     /// `mode` defaults to the user's setting, the one the scan priced the
     /// rollups with. `pricing` defaults to the store's ledger: the process's
     /// `SampleCostCache` once the scan has installed it there, else read from
@@ -249,23 +264,46 @@ public struct LiveMeterSource {
     /// `LiveMeterTierRates` for this account and window: every other account
     /// reporting its `rateLimitTier`, each one's own newest fit of the window
     /// made within `LiveMeterTierRates.maxFitAgeDays` of `now`.
+    ///
+    /// Reads, once per source (`tierReads`): the `Account` rows' tiers, one
+    /// fetch of the few rows; then each sibling's newest fit of the window,
+    /// one indexed probe per sibling and window, kept for the next account
+    /// that asks.
     func tierRates(account: String, window: String, now: Date) -> LiveMeterRates? {
-        guard Set(context.container.schema.entities.map(\.name)).contains(Schema.entityName(for: Account.self))
-        else { return nil }
-        var mine = FetchDescriptor<Account>(predicate: #Predicate { $0.id == account })
-        mine.fetchLimit = 1
-        guard let tier = (try? context.fetch(mine))?.first?.rateLimitTier, !tier.isEmpty else { return nil }
-        let siblings = ((try? context.fetch(FetchDescriptor<Account>(
-            predicate: #Predicate { $0.rateLimitTier == tier }))) ?? [])
-            .map(\.id)
-            .filter { $0 != account && $0 != AccountDailyAggregate.unattributedKey }
-            .sorted()
+        let tiers = accountTiers()
+        guard let tier = tiers[account] else { return nil }
+        let siblings = tiers.filter { $0.value == tier && $0.key != account }.map(\.key).sorted()
         guard siblings.count >= LiveMeterTierRates.minSiblings else { return nil }
         let oldest = TokenSample.formatDate(
             now.addingTimeInterval(-Double(LiveMeterTierRates.maxFitAgeDays) * 86_400))
-        let fits = siblings.compactMap { latestRates(account: $0, window: window) }
+        let fits = siblings.compactMap { newestFit(account: $0, window: window) }
             .filter { $0.fittedDay >= oldest }
         return LiveMeterTierRates.combine(fits)
+    }
+
+    /// Every account's reported tier, read once per source.
+    private func accountTiers() -> [String: String] {
+        if let tiers = tierReads.tiers { return tiers }
+        var tiers: [String: String] = [:]
+        if Set(context.container.schema.entities.map(\.name)).contains(Schema.entityName(for: Account.self)) {
+            tierReads.accountReads += 1
+            for row in (try? context.fetch(FetchDescriptor<Account>())) ?? []
+            where row.id != AccountDailyAggregate.unattributedKey {
+                if let tier = row.rateLimitTier, !tier.isEmpty { tiers[row.id] = tier }
+            }
+        }
+        tierReads.tiers = tiers
+        return tiers
+    }
+
+    /// `latestRates`, kept for the life of this source.
+    private func newestFit(account: String, window: String) -> LiveMeterRates? {
+        let key = "\(account)|\(window)"
+        if let hit = tierReads.newest[key] { return hit }
+        tierReads.fitReads += 1
+        let rates = latestRates(account: account, window: window)
+        tierReads.newest[key] = rates
+        return rates
     }
 
     /// The newest fit for (account, window), whatever day it was made: rates

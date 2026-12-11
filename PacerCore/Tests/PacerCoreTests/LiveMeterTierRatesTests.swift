@@ -209,6 +209,23 @@ struct LiveMeterTierRatesTests {
         #expect(source.rates(account: "new", window: Self.week, now: Self.t0) == nil)
     }
 
+    /// The tier map and the siblings' fits are read once per source (one
+    /// board build), however many accounts and windows ask.
+    @Test func aSourceReadsTheTierMapOnce() throws {
+        let container = try Self.store()
+        let context = ModelContext(container)
+        Self.account(context, "new2", tier: Self.tier)
+        Self.reading(context, "new2", 3, at: Self.t0.addingTimeInterval(-600))
+        try context.save()
+        let source = LiveMeterSource(context: ModelContext(container), mode: .auto, pricing: T.storedCosts)
+        #expect(source.rates(account: "new", window: Self.week, now: Self.t0)?.isTierRate == true)
+        #expect(source.rates(account: "new2", window: Self.week, now: Self.t0)?.isTierRate == true)
+        #expect(source.rates(account: "new", window: Self.week, now: Self.t0)?.isTierRate == true)
+        #expect(source.tierReads.accountReads == 1)
+        // new's siblings new2, s1, s2, s3; then new2's adds only new.
+        #expect(source.tierReads.fitReads == 5)
+    }
+
     @Test func itsOwnStrongFitReplacesTheTierRate() throws {
         let container = try Self.store()
         let context = ModelContext(container)
