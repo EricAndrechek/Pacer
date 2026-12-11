@@ -1747,9 +1747,10 @@ public actor OAuthPoller: TokenPoolTesting {
     enum ParkDecline: String, CaseIterable {
         /// The body is an edge page (WAF, proxy, region block), not Anthropic's.
         case edge
-        /// The lane has never had a good reading, so it has no account whose
-        /// other lanes could vouch, and the body is not the scope refusal that
-        /// lets another account's lane vouch instead.
+        /// The lane has never had a good reading, so Pacer cannot say whose
+        /// token it is; the body is not the scope refusal; and some account in
+        /// use now has no lane vouching, so the token may be that account's,
+        /// refused on every lane, which keeps its hourly retries (#482).
         case noAccount = "no_account"
         /// No lane that could vouch took a good reading during the streak.
         case noSibling = "no_sibling"
@@ -1760,24 +1761,59 @@ public actor OAuthPoller: TokenPoolTesting {
     /// A park needs another lane that is healthy and took a good reading since
     /// the streak began, as evidence that the network and the endpoint work and
     /// only this token is refused (`vouches`: Pacer's own reading, or the
-    /// account switcher's of another token). A lane of the same account always may
-    /// vouch (#434). Another account's lane may vouch only for a lane that has
-    /// no account yet, refused from its first poll with Anthropic's own scope
-    /// refusal (a `permission_error` body naming the scope): such a token has
-    /// never read usage and never will, the field case behind #482, which was
-    /// polled about 24 times a day for ever because no lane could vouch for it.
+    /// account switcher's of another token). A lane of the same account always
+    /// may vouch (#434).
     ///
-    /// A lane with an account has read usage before, so a later refusal is not
-    /// that one: a refusal of the whole account, or the server's, which another
-    /// account's health says nothing about. Letting that vouch would park every
-    /// lane of the account, the active one's included, for 6 h.
+    /// **A lane with an account** has read usage before, so a later refusal is
+    /// a refusal of the whole account, or the server's, which another
+    /// account's health says nothing about. Letting that vouch would park
+    /// every lane of the account, the active one's included, for 6 h. An
+    /// account refused on every lane backs off instead, unless it is in use
+    /// (`refusedEverywhereWait`).
+    ///
+    /// **A lane with no account yet** was refused from its first poll, so it
+    /// has never read usage and Pacer cannot tell whose token it is. Any lane
+    /// of any account may vouch for it (`anyHealthy`), whatever Anthropic's
+    /// body says, on one condition:
+    /// - Anthropic's scope refusal (a `permission_error` body naming the
+    ///   scope) needs nothing more. The token lacks usage access and never
+    ///   will have it (#483).
+    /// - Any other body may be an account's refusal, which can lift. Parked,
+    ///   the token would be retried only every 6 h, so it parks only when no
+    ///   account in use now could be the one refused: every account
+    ///   `countsAsActive` (the login's, and any a client is active on) has a
+    ///   lane vouching (`inUseVouched`, from `accountsInUseVouched`). An
+    ///   account in use keeps its hourly retries (#499); any other account's
+    ///   token waits 6 h, as a non-active account refused on every lane may.
+    ///   That was the case left after #483: Anthropic's other refusals of a
+    ///   token that never read usage were declined `no_account` and retried
+    ///   hourly for good.
     nonisolated static func parkDecline(kind: ForbiddenKind, scopeRefusal: Bool, hasAccount: Bool,
-                                        sameAccountHealthy: Bool, anyHealthy: Bool) -> ParkDecline? {
+                                        sameAccountHealthy: Bool, anyHealthy: Bool,
+                                        inUseVouched: Bool) -> ParkDecline? {
         if kind == .edge { return .edge }
         if sameAccountHealthy { return nil }
         if hasAccount { return .noSibling }
-        guard kind == .permission, scopeRefusal else { return .noAccount }
-        return anyHealthy ? nil : .noSibling
+        guard anyHealthy else { return .noSibling }
+        if kind == .permission, scopeRefusal { return nil }
+        return inUseVouched ? nil : .noAccount
+    }
+
+    /// Whether every account in use now has a lane vouching
+    /// (`vouchedAccounts`, the accounts of the lanes that `vouches`), so a
+    /// token with no account cannot be the token of an account in use that
+    /// is refused on every lane. In use is what `countsAsActive` counts: the
+    /// login's account (`activeKey`) and any a client is active on
+    /// (`clientAccounts`). Pure, so the rule is tested on its own.
+    ///
+    /// A doubt is not vouched for: no account in use known at all. An active
+    /// account the server never names (`Account.defaultKey`) is the only
+    /// account there is, every lane is its, so any lane vouching vouches for it.
+    nonisolated static func accountsInUseVouched(activeKey: String?, clientAccounts: Set<String>,
+                                                 vouchedAccounts: Set<String>) -> Bool {
+        if activeKey == Account.defaultKey { return !vouchedAccounts.isEmpty }
+        let inUse = clientAccounts.union(activeKey.map { [$0] } ?? [])
+        return !inUse.isEmpty && inUse.isSubset(of: vouchedAccounts)
     }
 
     /// What one other lane can say about a refused lane's streak: plain values,
@@ -2192,8 +2228,9 @@ public actor OAuthPoller: TokenPoolTesting {
     /// and the signed-in credential are untouched) and only its cooldown moves.
     /// Declines, leaving the cooling to the caller, when the refusals do not
     /// look like this token's own (`parkDecline`): no healthy lane beside it
-    /// (VPN, proxy, region, WAF, every lane failing together) or an edge page
-    /// rather than Anthropic's JSON.
+    /// (VPN, proxy, region, WAF, every lane failing together), an edge page
+    /// rather than Anthropic's JSON, or, for a token with no account, one that
+    /// may be an account in use refused on every lane.
     ///
     /// A token refused from its first poll can be an account's only lane, the
     /// active account's included (#482). The once-a-minute empty-pool discovery
@@ -2222,10 +2259,15 @@ public actor OAuthPoller: TokenPoolTesting {
         let healthy = evidence.filter {
             Self.vouches($0.evidence, since: since, switcherMayHoldRefusedToken: switcherMayHoldIt)
         }.map(\.index)
+        // Only a lane with no account asks which accounts are in use, and only
+        // when something vouches at all.
+        let inUseVouched = key == nil && !healthy.isEmpty && Self.accountsInUseVouched(
+            activeKey: activeAccountKey, clientAccounts: activeClientAccounts(),
+            vouchedAccounts: Set(healthy.compactMap { lanes[$0].accountKey }))
         let decline = Self.parkDecline(
             kind: kind, scopeRefusal: Self.isScopeRefusal(body: body), hasAccount: key != nil,
             sameAccountHealthy: key != nil && healthy.contains { lanes[$0].accountKey == key },
-            anyHealthy: !healthy.isEmpty)
+            anyHealthy: !healthy.isEmpty, inUseVouched: inUseVouched)
         if let decline {
             // Counted on every declined attempt (a local tally, drained by the
             // daily check-in), so the field says which rule keeps a refused
@@ -2252,7 +2294,9 @@ public actor OAuthPoller: TokenPoolTesting {
                 let why: String
                 switch decline {
                 case .edge: why = "an edge-looking response — looks like the network, not the token"
-                case .noAccount: why = "no account yet to vouch within, and not Anthropic's scope refusal"
+                case .noAccount:
+                    why = "no account yet, not Anthropic's scope refusal, and an account in use has no lane "
+                        + "vouching — it may be that account's"
                 case .noSibling:
                     why = key == nil
                         ? "no healthy lane of any account beside it — looks like the network, not the token"
