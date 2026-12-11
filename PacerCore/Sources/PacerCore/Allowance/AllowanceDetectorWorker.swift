@@ -156,6 +156,22 @@ public actor AllowanceDetectorWorker {
             }
         }
 
+        // The plan rate (#624): the fits the daily job made today, one event
+        // per account and window, on the newest day only. This run is the
+        // day's once-only (the detector's `lastDay`), so it needs no state of
+        // its own.
+        let todayKey = TokenSample.formatDate(now, timeZone: timeZone)
+        var names: [String: [String: String]] = [:]
+        for p in prepared { names[p.accountId] = Dictionary(
+            p.windows.sorted { $0.key < $1.key }.map { ($0.key, $0.name) }, uniquingKeysWith: { a, _ in a }) }
+        let todaysFits = try modelContext.fetch(FetchDescriptor<SpendMeterFit>(
+            predicate: #Predicate { $0.fittedDay == todayKey }))
+        events += PlanRateTelemetry.events(
+            fits: todaysFits, names: names, spend: spend, labels: labels,
+            tiers: Dictionary(accounts.map { ($0.id, $0.rateLimitTier) }, uniquingKeysWith: { a, _ in a }),
+            day: lastContext.day, at: lastContext.interval.start.addingTimeInterval(12 * 3600),
+            timeZone: timeZone)
+
         // Saved before anything is sent: a crash after a send must not send
         // the same day again.
         state.lastDay = lastContext.day
