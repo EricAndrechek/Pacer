@@ -314,8 +314,8 @@ promise). Read this before adding any signal.
 - **Changing what is sent** means updating the signal list in
   `docs/telemetry-plan.md` in the same commit. The README "Privacy" section is
   deliberately short (Eric's call, 2026-11-02); touch it only if a new kind of
-  data starts leaving (it promises: never prompts, projects, files, accounts or
-  costs).
+  data starts leaving (it promises: never prompts, projects, files or
+  accounts).
 
 ## Look at the UI yourself — `make render-live`
 
