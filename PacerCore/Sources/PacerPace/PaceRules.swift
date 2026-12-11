@@ -146,10 +146,11 @@ enum PaceRules {
     /// (the reading's age plus one worst-case poll), at least 1 point.
     ///
     /// On a live value (#318): 100% minus how far the live value can sit
-    /// under the real meter — its own error at this burn (`livePadding`),
-    /// plus the burn over however much older than `liveAgeCovered` the live
-    /// value is, at least 1 point. The live value already counts the climb
-    /// since the reading, so padding for that too would count it twice.
+    /// under the real meter — its own error at this burn (`livePadding`,
+    /// which from `unprovenBurn` grows with the burn), plus the burn over
+    /// however much older than `liveAgeCovered` the live value is, at least 1
+    /// point. The live value already counts the climb since the reading, so
+    /// padding for that too would count it twice.
     static func safeLimit(_ row: PaceRow) -> Int {
         guard let b = burnRate(row) else { return 98 }
         var m: Double
@@ -157,12 +158,15 @@ enum PaceRules {
             let age = row.liveAge.flatMap { $0.isEmpty ? nil : PaceFormat.number($0) } ?? 0
             m = Double(livePadding(burn: b) + basisPadding(row.liveBasis))
                 + max(0, b) * max(0, age - liveAgeCovered) / 3600
-            // Above `unprovenBurn`, a value not resting on a mature own fit
-            // has no measured padding (its p95 ran to 6–8 points, `basisPadding`),
-            // so it is never trusted further than the reading alone would be:
-            // the gate stops at the lower of the two. Before #613 these windows
-            // showed no live value and padded by the reading rule, so this is
-            // never looser than that.
+            // From `unprovenBurn`, a value not resting on a mature own fit is
+            // never trusted further than the reading alone would be: the gate
+            // stops at the lower of the two. Before #613 these windows showed
+            // no live value and padded by the reading rule, so this is never
+            // looser than that. Kept beside #631's burn-proportional padding:
+            // in #633's replay a tier rate borrowed by a login whose meter also
+            // climbs on use elsewhere (readings ×2–3) still let through 11–12
+            // more wrong GOs than the reading rule, and the early-fit veto
+            // recovered at most 3 of them.
             if basisPadding(row.liveBasis) > 0, b >= unprovenBurn {
                 m = max(m, readingMargin(row, burn: b))
             }
@@ -181,10 +185,16 @@ enum PaceRules {
         return max(0, b) * (age + pollWorst) / 3600
     }
 
-    /// The burn from which a live value not resting on a mature own fit is
-    /// held to the reading rule as well (`safeLimit`): the band where its
-    /// replayed error outran every padding (`basisPadding`, #631).
+    /// The burn from which the live padding grows with the burn
+    /// (`livePadding`, #631), and a live value not resting on a mature own fit
+    /// is held to the reading rule as well (`safeLimit`): the band where every
+    /// basis's replayed error outran a fixed padding (`basisPadding`).
     static let unprovenBurn = 60.0
+
+    /// Minutes of burn the live padding covers from `unprovenBurn` (#631):
+    /// above 80%/h even a mature own fit's p95 shortfall was about four
+    /// minutes of burn (`livePadding`).
+    static let surgeMinutes = 4.0
 
     /// The oldest reading a live value is judged on. Past it the gate goes
     /// back to the reading and the old padding: the replay below measured the
@@ -237,8 +247,42 @@ enum PaceRules {
     /// The reading alone, at 5 minutes, was 4 points behind at p95 above
     /// 40/h; the old rule padded 5 points for a 2½-minute-old reading at
     /// 40/h, and stopped there at 95%. This stops at 98%.
+    ///
+    /// **From `unprovenBurn`, `surgeMinutes` of burn (#631).** The 60+ band
+    /// above held 49–104 moments, most of them just over 60/h. Replayed with
+    /// more of them (`LiveMeterGateBandProbe`: five-hour window, six logins,
+    /// readings since 2026-05-25 thinned to one per 5 minutes; the burn the
+    /// gate sees, the faster of the half-hour and 10-minute climb), the
+    /// shortfall's p95 grows with the burn whatever the rates rest on, at
+    /// about four minutes of burn:
+    ///
+    ///     burn          own mature   early fit   young fit   → padding: was   now
+    ///     60–80/h           3            3           5                  3     4–6
+    ///     80–120/h          6            5           8                  3     6–8
+    ///     120+/h            9           11           9                  3     8 and up
+    ///                   n 113 / 73 / 27 own-fit moments
+    ///
+    /// A fixed 3 points let 3–44% of busy moments in those bands come in over
+    /// the padding; four minutes of burn held it to 0–4%. #614's gate replay
+    /// (a verdict every minute between readings, a GO counted wrong when the
+    /// next reading was 100, a STOP extra when no reading reached 100 within
+    /// 10 minutes), every login on its own fit, about 400,000 minutes:
+    ///
+    ///     rule                                          wrong-GO minutes   extra STOP minutes
+    ///     0.9.18: 3 points from 60/h                    40 (8 events)      —
+    ///     from 60/h, max(3, 4 min of burn), +1 not own  30 (8 events)      +38
+    ///     the same with 5 minutes                       24                 +67
+    ///     the reading rule throughout                   15                 +302
+    ///
+    /// Four minutes: a quarter of the wrong-GO minutes for 38 more minutes
+    /// stopped; five bought six minutes more for another 29. The basis point
+    /// (`basisPadding`) and the reading-rule hold for any basis but `own`
+    /// (`safeLimit`) stay on top. At 60/h four minutes is already 4 points, so
+    /// the 3 never binds; it is the floor the band was measured to, kept so a
+    /// shorter `surgeMinutes` cannot take the padding under it. Below
+    /// `unprovenBurn` nothing changed.
     static func livePadding(burn: Double) -> Int {
-        if burn >= 60 { return 3 }
+        if burn >= unprovenBurn { return max(3, Int((burn * surgeMinutes / 60).rounded(.up))) }
         if burn >= 20 { return 2 }
         return 1
     }
@@ -270,7 +314,8 @@ enum PaceRules {
     /// a new login's surges outrun the padding whatever the rates rest on
     /// (the own fit's p95 is 8 on the early fit's moments), so there a value
     /// on any basis but `own` is also held to the reading rule
-    /// (`unprovenBurn`, in `safeLimit`); the band's padding itself is #631.
+    /// (`unprovenBurn`, in `safeLimit`), and the padding itself grows with
+    /// the burn for every basis (`livePadding`, #631).
     static func basisPadding(_ basis: String?) -> Int {
         guard let basis, basis != "own" else { return 0 }
         return 1

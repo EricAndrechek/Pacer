@@ -94,7 +94,9 @@ public final class SpendMeterFit {
     /// on a span ending mid-day from a few hours of a young window, and
     /// superseded by the next daily fit. Nothing that compares a day against
     /// an earlier fit (the allowance detector's reference, a day's plan rate)
-    /// should take one for a settled rate.
+    /// should take one for a settled rate. It can be weak: one that saw
+    /// enough rise is stored to refuse a tier rate (#633,
+    /// `SpendMeterFitWorker.fitEarly`).
     public var isEarly: Bool { method == SpendMeterFitter.earlyMethod }
 
     /// A settled daily fit: not early, and on 24 or more active hours

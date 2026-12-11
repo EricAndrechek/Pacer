@@ -18,7 +18,9 @@ import Foundation
 /// for a young window (its first reading within the fit's 14-day span), no
 /// fit at all or a weak one for want of rise. A weak own fit that saw enough
 /// rise is its own data saying the meter does not follow its spend, and no
-/// other login's rate overrides that. Nor does it override a strong own fit
+/// other login's rate overrides that (`ownFitRefuses`), an early fit's
+/// included: the early pass fits a young window under a tier rate too, and
+/// stores such a fit to say so (#633). Nor does it override a strong own fit
 /// that disagrees with it by more than `maxSpread` (`ownFitDisagrees`), on
 /// however few hours: the login does not convert like its siblings, whatever
 /// its tier says. With no tier rate to take, a young own fit is still used:
@@ -99,11 +101,23 @@ public enum LiveMeterTierRates {
     /// is strong but not yet earned; or the window is young (`young`, asked
     /// only then: an indexed probe of its oldest reading) and there is no fit,
     /// or a weak one for want of rise rather than for failing to explain the
-    /// rise it saw.
+    /// rise it saw (`ownFitRefuses`).
     public static func ownFitDefers(_ own: LiveMeterRates?, young: () -> Bool) -> Bool {
         if let own, own.isStrong { return !ownFitEarned(own) }
-        if let own, own.totalRise >= LiveMeter.minFitRise { return false }
+        if ownFitRefuses(own) { return false }
         return young()
+    }
+
+    /// Whether the account's own fit is weak for want of agreement, not of
+    /// rise: it saw `LiveMeter.minFitRise` points or more and still failed
+    /// `LiveMeter.minFitR2`. That is its own data saying the meter does not
+    /// follow its spend here, and no other login's rate overrides it: a
+    /// daily fit like that refuses the tier rate (`ownFitDefers`), and since
+    /// #633 so does an early one (`SpendMeterFitWorker.fitEarly` stores it
+    /// for exactly that).
+    public static func ownFitRefuses(_ own: LiveMeterRates?) -> Bool {
+        guard let own, !own.isStrong else { return false }
+        return own.totalRise >= LiveMeter.minFitRise
     }
 
     /// Whether a strong own fit's pooled rate is further than `maxSpread`

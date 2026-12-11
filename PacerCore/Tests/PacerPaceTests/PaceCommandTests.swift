@@ -330,10 +330,10 @@ struct PaceCommandTests {
     }
 
     @Test func theLivePaddingFollowsTheBurnBands() {
-        func row(burn: Double, liveAge: String = "0", basis: String? = nil) -> PaceRow {
+        func row(burn: Double, liveAge: String = "0", basis: String? = nil, sampleAge: String = "120") -> PaceRow {
             PaceRow(account: "org", identity: "five_hour", label: "5h", model: "", percent: 50,
                     resetsIn: "3600", hitEta: nil, burn: nil, willHit: "0",
-                    recentBurn: PaceFormat.awkNumber(burn), sampleAge: "120",
+                    recentBurn: PaceFormat.awkNumber(burn), sampleAge: sampleAge,
                     reading: 48, liveAge: liveAge, liveBasis: basis)
         }
         // What the rates rest on (#613): one point more for anything but the
@@ -352,7 +352,7 @@ struct PaceCommandTests {
                                   resetsIn: "3600", hitEta: nil, burn: nil, willHit: "0",
                                   recentBurn: PaceFormat.awkNumber(60), sampleAge: "120")
         #expect(PaceRules.safeLimit(readingOnly) == 93)
-        #expect(PaceRules.safeLimit(row(burn: 60, basis: "own")) == 97)
+        #expect(PaceRules.safeLimit(row(burn: 60, basis: "own")) == 96)
         for basis in ["young", "early", "tier", "something-new"] {
             #expect(PaceRules.safeLimit(row(burn: 60, basis: basis)) == 93, "\(basis) at 60/h")
             #expect(PaceRules.safeLimit(row(burn: 150, basis: basis)) == PaceRules.safeLimit(
@@ -364,14 +364,63 @@ struct PaceCommandTests {
         #expect(PaceRules.safeLimit(row(burn: 19.9)) == 99)
         #expect(PaceRules.safeLimit(row(burn: 20)) == 98)
         #expect(PaceRules.safeLimit(row(burn: 59)) == 98)
-        #expect(PaceRules.safeLimit(row(burn: 60)) == 97)
-        #expect(PaceRules.safeLimit(row(burn: 150)) == 97)
+        #expect(PaceRules.safeLimit(row(burn: 60)) == 96)
+        #expect(PaceRules.safeLimit(row(burn: 150)) == 90)
         // Up to a minute old, the padding already covers it; a stalled
-        // refresh pads for the climb beyond that minute.
-        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "60")) == 97)
-        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "61")) == 96)
-        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "120")) == 96)
-        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "121")) == 95)
+        // refresh pads for the climb beyond that minute: at 60/h, 4 points
+        // plus 60 × (age − 60) / 3600, rounded up.
+        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "60")) == 96)    // 4
+        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "61")) == 95)    // 4.02 → 5
+        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "120")) == 95)   // 4 + 1 = 5
+        #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "121")) == 94)   // 5.02 → 6
+
+        // #631: from 60/h the padding is max(3, ⌈burn × 4 min / 60⌉), plus
+        // one point for any basis but own; below 60 the bands stand. Each
+        // band edge, by hand:
+        //
+        // Own (no basis point, no hold):
+        //   59/h   band 2                                 → 98
+        //   60/h   max(3, ⌈60 × 4 / 60⌉ = 4) = 4          → 96
+        //   75/h   ⌈75 × 4 / 60⌉ = 5                      → 95
+        //   90/h   ⌈90 × 4 / 60⌉ = 6                      → 94
+        //   150/h  ⌈150 × 4 / 60⌉ = 10                    → 90
+        //
+        // Not own, on a reading 120 s old: the padding plus 1, and from 60/h
+        // the reading rule, burn × (120 + 300) s / 3600, when that is more:
+        //   59/h   2 + 1 = 3, no hold below 60             → 97
+        //   60/h   4 + 1 = 5 against 60 × 420 / 3600 = 7   → 93
+        //   75/h   5 + 1 = 6 against 8.75 → 9              → 91
+        //   90/h   6 + 1 = 7 against 10.5 → 11             → 89
+        //   150/h  10 + 1 = 11 against 17.5 → 18           → 82
+        let edges: [(burn: Double, own: Int, notOwn: Int)] = [
+            (59, 98, 97), (60, 96, 93), (75, 95, 91), (90, 94, 89), (150, 90, 82),
+        ]
+        for edge in edges {
+            #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: "own")) == edge.own, "own at \(edge.burn)/h")
+            #expect(PaceRules.safeLimit(row(burn: edge.burn)) == edge.own, "no basis at \(edge.burn)/h")
+            for basis in ["young", "early", "tier", "something-new"] {
+                #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: basis)) == edge.notOwn,
+                        "\(basis) at \(edge.burn)/h")
+            }
+        }
+        // On a reading just taken (0 s: the hold is burn × 300 s / 3600), the
+        // padding plus the basis point is what binds just above 60:
+        //   60/h   4 + 1 = 5 against 60 × 300 / 3600 = 5            → 95
+        //   61/h   ⌈61 × 4 / 60⌉ = ⌈4.07⌉ = 5, + 1 = 6 against 5.08 → 94
+        //   150/h  10 + 1 = 11 against 12.5 → 13                    → 87
+        // and own, with no hold, pads the burn alone: 96, 95, 90.
+        let fresh: [(burn: Double, own: Int, notOwn: Int)] = [(60, 96, 95), (61, 95, 94), (150, 90, 87)]
+        for edge in fresh {
+            #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: "own", sampleAge: "0")) == edge.own,
+                    "own at \(edge.burn)/h, fresh")
+            #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: "tier", sampleAge: "0")) == edge.notOwn,
+                    "tier at \(edge.burn)/h, fresh")
+        }
+        #expect(PaceRules.livePadding(burn: 59.9) == 2)
+        #expect(PaceRules.livePadding(burn: 60) == 4)
+        #expect(PaceRules.livePadding(burn: 75) == 5)
+        #expect(PaceRules.livePadding(burn: 90) == 6)
+        #expect(PaceRules.livePadding(burn: 150) == 10)
     }
 
     @Test func aRejectedRequestSaysWhatWasRejected() throws {
