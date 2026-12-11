@@ -53,6 +53,12 @@ final class MainThreadStallWatchdog {
         }
     }
     private var sleepObservers: [NSObjectProtocol] = []
+    /// loginwindow's lock and unlock notices, reported to `ViewRefreshGate`,
+    /// which holds what is drawn while the screen is locked (#616).
+    private let lockNotices = ScreenLockNotices()
+    /// Signs that someone may be back at the screen, so the gate can check a
+    /// lock it holds for against the window server (#616).
+    private var lookingObservers: [NSObjectProtocol] = []
 
     private init() {}
 
@@ -86,6 +92,38 @@ final class MainThreadStallWatchdog {
                 MainActor.assumeIsolated { ViewRefreshGate.shared.displaysMayHaveChanged() }
             }
         }, nil)
+        // The screen lock (#616): behind it the lock screen covers every
+        // window while the displays stay lit, and drawing for nobody is what
+        // the napped main thread spent its turns on. Seeded from the window
+        // server, since a launch behind a locked screen (an install or a crash
+        // relaunch) gets no notice of its own; nil there is unlocked.
+        ViewRefreshGate.shared.screenLockReported(locked: ScreenLock.isLocked())
+        lockNotices.start()
+        // Someone may be back: the app's windows, status item included,
+        // turning visible, the app becoming active, a window becoming key.
+        // None of that happens behind the lock screen, so the gate asks the
+        // window server again and delivers unless it still says locked: an
+        // unlock notice that never arrived cannot leave a view held in front
+        // of anyone. A no-op while no lock holds. AppKit posts all three on
+        // main.
+        let center = NotificationCenter.default
+        lookingObservers = [
+            center.addObserver(forName: NSApplication.didChangeOcclusionStateNotification,
+                               object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    guard NSApp.occlusionState.contains(.visible) else { return }
+                    ViewRefreshGate.shared.screenMayBeUnlocked("app visible")
+                }
+            },
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                               object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { ViewRefreshGate.shared.screenMayBeUnlocked("app active") }
+            },
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification,
+                               object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { ViewRefreshGate.shared.screenMayBeUnlocked("window key") }
+            },
+        ]
         // `cpu` is the main thread's own CPU time in the stretch. Close to the
         // wall time means it was working; far below means it was waiting (a
         // lock, a fetch blocked on another context's write) or throttled.
@@ -95,15 +133,19 @@ final class MainThreadStallWatchdog {
             // (`MainThreadTrail`, #428), oldest first: the cause, where the
             // log line before a stall was only its neighbour.
             let end = ProcessInfo.processInfo.systemUptime
-            let (asleep, holding, ran) = MainActor.assumeIsolated {
+            let (asleep, holding, lockHeld, ran) = MainActor.assumeIsolated {
                 (MainThreadStallWatchdog.shared.displaysAsleep, ViewRefreshGate.shared.isHolding,
+                 ViewRefreshGate.shared.isHoldingForLock,
                  MainThreadTrail.tags(from: end - stall.wall, to: end))
             }
             // ` · displays asleep` stays the prefix the asleep rate is counted
             // by (#407: it should fall towards the awake rate). ` · views live`
             // marks the rare stretch the system reported sleep but a display
-            // was still on, so the dashboard kept refreshing. ` · ran: …` goes
-            // last, so neither prefix moves.
+            // was still on, so the dashboard kept refreshing. ` · views held
+            // (screen locked)` marks a stall behind the lock screen with the
+            // displays lit, where the gate holds them too (#616): what it ran
+            // should no longer be drawing. ` · ran: …` goes last, so neither
+            // prefix moves.
             // A stall of 2 s or more also says how macOS was treating Pacer
             // (#598): App-Napped or not, the main thread's priority and
             // ceiling, what of Pacer was on screen, the thermal state.
@@ -121,6 +163,7 @@ final class MainThreadStallWatchdog {
             Log.write("MainThread",
                       "stalled \(Int(stall.wall * 1000))ms (cpu \(Int(stall.cpu * 1000))ms)"
                         + (asleep ? " · displays asleep" + (holding ? "" : " · views live") : "")
+                        + (!asleep && lockHeld ? " · views held (screen locked)" : "")
                         + sched
                         + (ran.isEmpty ? "" : " · ran: " + ran.joined(separator: ", ")))
             // The log keeps every stall over 100 ms; telemetry sends only the
@@ -144,5 +187,40 @@ final class MainThreadStallWatchdog {
                 TelemetryCounters.add("main_thread.stall_100ms")
             }
         }
+    }
+}
+
+/// loginwindow's lock and unlock notices, passed to `ViewRefreshGate` (#616).
+///
+/// Registered with `.deliverImmediately` through the selector form, which is
+/// the only one that takes a suspension behaviour: AppKit suspends
+/// distributed notifications to an app that is not active, which Pacer nearly
+/// always is not, and the default (coalesce) would hand over a lock notice
+/// only when Pacer was next activated, after the unlock.
+/// (`DiagnosticLaunchHandoff` posts its own with `deliverImmediately` for the
+/// same reason; loginwindow's posts are not ours to set.)
+private final class ScreenLockNotices: NSObject {
+    func start() {
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(self, selector: #selector(locked(_:)), name: ScreenLock.lockedNotice,
+                           object: nil, suspensionBehavior: .deliverImmediately)
+        center.addObserver(self, selector: #selector(unlocked(_:)), name: ScreenLock.unlockedNotice,
+                           object: nil, suspensionBehavior: .deliverImmediately)
+    }
+
+    @objc private func locked(_ note: Notification) { report(locked: true) }
+    @objc private func unlocked(_ note: Notification) { report(locked: false) }
+
+    /// In the notice's own turn on main, which is where the distributed center
+    /// delivers, so an unlock's delivery runs before anything else waiting
+    /// there, as a wake's does. A delivery on another thread is hopped over.
+    private func report(locked: Bool) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { ViewRefreshGate.shared.screenLockReported(locked: locked) }
+            }
+            return
+        }
+        MainActor.assumeIsolated { ViewRefreshGate.shared.screenLockReported(locked: locked) }
     }
 }
