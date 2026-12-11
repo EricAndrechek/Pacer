@@ -204,9 +204,10 @@ public struct LiveMeterSource {
     /// The rates a window's live value is built on: the account's own newest
     /// fit once it has earned it (`LiveMeterTierRates.ownFitEarned`), else,
     /// while it leaves room (`LiveMeterTierRates.ownFitDefers`), the rate of
-    /// the other logins on its plan tier, else the own fit whatever it is (a
-    /// young strong fit beats the bare reading; a weak one shows none). Nil
-    /// when there is neither.
+    /// the other logins on its plan tier unless a strong own fit disagrees
+    /// with it (`LiveMeterTierRates.ownFitDisagrees`), else the own fit
+    /// whatever it is (a young strong fit beats the bare reading; a weak one
+    /// shows none). Nil when there is neither.
     ///
     /// The tier rate costs two reads of the few `Account` rows and a fit
     /// probe per sibling, and only for a window without an earned fit of its
@@ -214,9 +215,10 @@ public struct LiveMeterSource {
     func rates(account: String, window: String, now: Date) -> LiveMeterRates? {
         let own = latestRates(account: account, window: window)
         if LiveMeterTierRates.ownFitEarned(own) { return own }
-        guard LiveMeterTierRates.ownFitDefers(own, young: { isYoung(account: account, window: window, now: now) })
+        guard LiveMeterTierRates.ownFitDefers(own, young: { isYoung(account: account, window: window, now: now) }),
+              let tier = tierRates(account: account, window: window, now: now)
         else { return own }
-        return tierRates(account: account, window: window, now: now) ?? own
+        return LiveMeterTierRates.ownFitDisagrees(own, with: tier) ? own : tier
     }
 
     /// Whether `window` is new to this store for `account`: its oldest

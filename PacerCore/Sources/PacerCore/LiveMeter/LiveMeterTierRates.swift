@@ -18,8 +18,11 @@ import Foundation
 /// for a young window (its first reading within the fit's 14-day span), no
 /// fit at all or a weak one for want of rise. A weak own fit that saw enough
 /// rise is its own data saying the meter does not follow its spend, and no
-/// other login's rate overrides that. With no tier rate to take, a young own
-/// fit is still used: it beats the bare reading.
+/// other login's rate overrides that. Nor does it override a strong own fit
+/// that disagrees with it by more than `maxSpread` (`ownFitDisagrees`), on
+/// however few hours: the login does not convert like its siblings, whatever
+/// its tier says. With no tier rate to take, a young own fit is still used:
+/// it beats the bare reading.
 ///
 /// **No fit is not a new login.** A fit the fitter refuses stores nothing, so
 /// an established login whose meter climbs on usage elsewhere (claude.ai, a
@@ -97,6 +100,16 @@ public enum LiveMeterTierRates {
         if let own, own.isStrong { return !ownFitEarned(own) }
         if let own, own.totalRise >= LiveMeter.minFitRise { return false }
         return young()
+    }
+
+    /// Whether a strong own fit's pooled rate is further than `maxSpread`
+    /// from the tier rate's, either way: the siblings agree with each other
+    /// within that, so a login outside it is not converting like them, and
+    /// its own fit is kept even before it has earned its place.
+    public static func ownFitDisagrees(_ own: LiveMeterRates?, with tier: LiveMeterRates) -> Bool {
+        guard let own, own.isStrong, own.pooledRate > 0, tier.pooledRate > 0 else { return false }
+        let ratio = own.pooledRate / tier.pooledRate
+        return ratio > maxSpread || ratio < 1 / maxSpread
     }
 
     /// The tier rate from the siblings' own newest fits of one window, or nil
