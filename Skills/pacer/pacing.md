@@ -17,7 +17,7 @@ at a rate limit.** It is not a budget to plan with.
   every subagent the `pacer status` clause from the **`pacer`** skill.
 - **At session start and after each resume:** `pacer wait --through-next-pause`
   in the background: quiet until a pause, it exits when room is back. When
-  sessions share a login, also `pacer wait --until-pause`: it exits at a pause.
+  sessions share a login, also `pacer wait --until-pause` (10: a pause; 0: re-arm).
 - **On a pause, or that exit:** commit work in progress, update the resume
   manifest, dispatch CI that can run meanwhile, then run a plain `pacer wait`
   in the background, even with one armed. Its exit means room is back (a reset,

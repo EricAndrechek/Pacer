@@ -135,8 +135,9 @@ struct PaceUntilPauseTests {
         #expect(result.out.contains(">= cap 85%"), "\(result.out)")
     }
 
-    /// No pause within `--max-wait`: 20, one line, never 0.
-    @Test func noPauseWithinMaxWaitIsTwenty() throws {
+    /// No pause within `--max-wait`: 0 (room remains, re-arm), one line. Not
+    /// 20, which tells a session to stop and tell the user.
+    @Test func noPauseWithinMaxWaitIsZero() throws {
         let box = try PaceSandbox(metrics: Self.five("0.40"))
         final class Clock: @unchecked Sendable {
             private let lock = NSLock()
@@ -152,7 +153,8 @@ struct PaceUntilPauseTests {
         let env = ["HOME": box.dir.path, "PATH": "/usr/bin:/bin", "PACER_API": "file://\(box.dir.path)",
                    "PACE_STATE": box.stateURL.path]
         let status = Pace.run(["wait", "--until-pause", "--max-wait", "60"], environment: env, io: io)
-        #expect(status == 20, "\(capture.text)")
+        #expect(status == 0, "\(capture.text)")
+        #expect(capture.text.contains("Re-arm"), "\(capture.text)")
         // Looks at 0, 15, 30, 45 and 60 seconds: four sleeps of the default 15.
         #expect(clock.sleeps == 4, "\(capture.text)")
         #expect(Self.lines(capture.text).count == 1, "\(capture.text)")
