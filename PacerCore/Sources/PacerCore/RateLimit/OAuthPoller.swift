@@ -808,6 +808,9 @@ public actor OAuthPoller: TokenPoolTesting {
             // known to have changed.
             lastDiscoveryAt = nil
             ensureLanes()
+            // The discovery just read which token Claude Code bills now. If a
+            // park holds it, it gets one retry (`unparkLoginsToken`).
+            if unparkLoginsToken() { sleeper?.cancel() }
         }
         var reclassified = 0
         for i in lanes.indices where lanes[i].state.account != .unknown {
@@ -828,6 +831,36 @@ public actor OAuthPoller: TokenPoolTesting {
         }
         saveAllLaneMeta()
         await publishStatus()
+    }
+
+    /// On a login change, lift the park of the lane holding the token Claude
+    /// Code now bills (`liveKeychainToken`, just re-read), so it is polled
+    /// once more. Other parks are left alone. Returns whether it lifted one.
+    ///
+    /// A token refused from its first poll has no account, so nothing else
+    /// ever lifts its park early: `activeAccountsChanged` lifts only the
+    /// refused-everywhere backoffs (`ordinaryRetryAt`) of accounts now in
+    /// use, and a lane with no account is none of them. Such a token is often
+    /// one of cswap's saved logins, parked while another login was signed in;
+    /// when cswap swaps it in, it is the login's only token, and the park
+    /// kept the account Claude Code now bills unread for up to 6 h. A login
+    /// change is the one moment the token's standing has certainly changed.
+    ///
+    /// Only the park goes. `consecutive403` and the streak's start stay, so
+    /// a 403 on the retry is judged as the first 403 after a park's 6 h:
+    /// parked again at once where a park is allowed, else the ordinary
+    /// cooling or backoff (`park403`). A good reading clears everything, as
+    /// any does.
+    private func unparkLoginsToken() -> Bool {
+        guard let live = liveKeychainToken,
+              let i = lanes.firstIndex(where: { $0.credential.accessToken == live && $0.refused403 })
+        else { return false }
+        lanes[i].refused403 = false
+        lanes[i].cooledAfter403 = false
+        lanes[i].state.cooldownUntil = nil
+        lanes[i].ordinaryRetryAt = nil
+        Log.write("OAuthPoller", "the login's token was parked after repeated 403s; trying it once more")
+        return true
     }
 
     /// Tell off-main readers the store's active row is now `id`, from here

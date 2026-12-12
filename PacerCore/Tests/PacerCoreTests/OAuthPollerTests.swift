@@ -638,6 +638,65 @@ import Testing
         #expect(t.script.count(for: "tokA") == seenA, "the refused one stays parked")
     }
 
+    /// tokC and tokD are cswap's saved logins, refused from their first poll
+    /// while tokA and tokB (the keychain's and a held token) read orgB's
+    /// usage, so both park with no account. Polls a second apart, so every
+    /// lane takes its turn.
+    private static func twoParkedLogins(_ body: String) async throws -> (TwoLanes, c: Int, d: Int) {
+        let t = try Self.twoLanes(ForbiddenScript(
+            ["tokA": [.okOrg("orgB")], "tokB": [.okOrg("orgB")],
+             "tokC": [.status(403, body: body)], "tokD": [.status(403, body: body)]]),
+            parked: ["tokC", "tokD"])
+        for _ in 0..<16 {
+            t.clock.advance(by: 1)
+            _ = await t.poller.runOnce()
+        }
+        #expect(await t.poller.snapshot().activeAccountKey == "orgB")
+        #expect(t.counts["oauth.lane_parked_403"] == 2, "tokC and tokD parked")
+        return (t, t.script.count(for: "tokC"), t.script.count(for: "tokD"))
+    }
+
+    @Test("a parked token that becomes the login's is polled once at the change; refused again, it parks again at once (#482)")
+    func aParkedTokenThatBecomesTheLoginsIsRetriedOnce() async throws {
+        let (t, seenC, seenD) = try await Self.twoParkedLogins(Self.scopeRefusal)
+        #expect(seenC == OAuthPoller.forbidden403ParkAfter && seenD == OAuthPoller.forbidden403ParkAfter)
+        // cswap swaps tokC in: it is the login's token now.
+        t.keychain.token = "tokC"
+        await t.poller.setActiveAccount(id: "orgC")
+        let lane = await t.poller.laneStatusesForTesting().first { $0.id == OAuthPoller.laneId("tokC") }
+        #expect(lane?.refusedReason == nil, "un-parked by the change")
+        // orgB's lanes are swept apart now; the next poll is tokC's retry.
+        #expect(await t.poller.runOnce() == .forbiddenParked)
+        #expect(t.script.count(for: "tokC") == seenC + 1, "polled once at the change")
+        #expect(t.counts["oauth.lane_parked_403"] == 3, "refused again: parked again on that one 403")
+        for _ in 0..<4 {
+            t.clock.advance(by: 1)
+            _ = await t.poller.runOnce()
+        }
+        #expect(t.script.count(for: "tokC") == seenC + 1, "parked again: automatic polls skip it")
+        #expect(t.script.count(for: "tokD") == seenD, "another park is not touched")
+        // The next login change to the same token is not a change: no retry.
+        await t.poller.setActiveAccount(id: "orgC")
+        _ = await t.poller.runOnce()
+        #expect(t.script.count(for: "tokC") == seenC + 1)
+    }
+
+    @Test("a parked token that becomes the login's and now reads is the login's account at once (#482)")
+    func aParkedTokenThatBecomesTheLoginsReads() async throws {
+        let (t, seenC, seenD) = try await Self.twoParkedLogins(Self.accountRefusal)
+        // The refusal has lifted by the time cswap swaps tokC in.
+        t.script.set("tokC", [.okOrg("orgC")])
+        t.keychain.token = "tokC"
+        await t.poller.setActiveAccount(id: "orgC")
+        #expect(await t.poller.runOnce() == .success(fiveHourPct: 1, sevenDayPct: nil))
+        #expect(t.script.count(for: "tokC") == 1)
+        let lane = await t.poller.laneStatusesForTesting().first { $0.id == OAuthPoller.laneId("tokC") }
+        #expect(lane?.accountKey == "orgC")
+        #expect(lane?.refusedReason == nil && lane?.coolingAfterRefusal == false)
+        #expect(t.script.count(for: "tokD") == seenD, "another park is not touched")
+        #expect(seenC == OAuthPoller.forbidden403ParkAfter)
+    }
+
     @Test("an account whose only lane is parked is still shown, refused, with its lane (#482)")
     func anAccountWhoseOnlyLaneIsParkedStillShows() async throws {
         // orgA's two lanes read; tokA is then refused while tokB vouches, so
