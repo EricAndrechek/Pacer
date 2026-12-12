@@ -372,7 +372,7 @@ Bash commands that start with git or pacer.
 
 (in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
 Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
-`TodoWrite`, and `Bash` whose first word, after any `cd <dir> &&` and
+`TodoWrite`, the read-only searches `Grep`, `Glob` and `LS`, and `Bash` whose first word, after any `cd <dir> &&` and
 `VAR=value`, is `git` or `pacer` (so commit, push and `pacer wait` run).
 Refused: everything else, `Agent` and `Task` included. A tool call itself
 costs nothing against the limit; the model turn that reads its result does,

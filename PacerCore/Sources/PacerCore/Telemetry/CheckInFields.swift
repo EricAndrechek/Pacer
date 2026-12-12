@@ -16,7 +16,9 @@ public enum CheckInFields {
     /// How many project collections this Mac has, as `TelemetryBands.countBucket`
     /// says it (exact up to 10, then 20, 50, ...): the daily check-in's
     /// `collections.count`.
-    public static func collectionsBand(_ count: Int) -> Int { TelemetryBands.countBucket(count) }
+    /// Exact, like `accounts.count`: a count of collections identifies no one,
+    /// and the opt-in toggle allows useful numbers (owner, 2026-12-11).
+    public static func collectionsBand(_ count: Int) -> Int { max(0, count) }
 
     /// Whether the 5-hour window exists for the scope being reported: for one
     /// account its own flag (`scoped`, nil when that account is unknown), for

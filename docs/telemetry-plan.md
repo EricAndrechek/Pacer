@@ -281,7 +281,7 @@ list become `other`, free strings are tokenized (`[a-z0-9_.:+-]`).
 `menu_bar.icon_style`, `menu_bar.icon_driver` (window kind),
 `toggles.crash_reports`, `toggles.performance`, `toggles.usage_data`; on
 `daily_checkin` also `accounts.count`, `accounts.plans`, `install.age_days`,
-`env.model`, `env.model_name`; on the `daily_checkin` event also `collections.count` (project collections, #634; `TelemetryBands.countBucket`: exact up to 10, then 20, 50, 100 ...); on `widget_inventory` `widgets.count`,
+`env.model`, `env.model_name`; on the `daily_checkin` event also `collections.count` (project collections, #634; exact, like `accounts.count`); on `widget_inventory` `widgets.count`,
 `widgets.kinds`, `widgets.families`. `$set_once`: `install.first_seen`.
 
 **Events** (all fire on a user action or once a day; nothing per scan cycle,

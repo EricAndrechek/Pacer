@@ -12,7 +12,8 @@
 # with a reason that tells the agent to checkpoint and wait.
 #
 # What it refuses, while paused: every tool call except what saving work needs.
-#   allowed: Read, Write, Edit, MultiEdit, NotebookEdit, TodoWrite, and Bash
+#   allowed: Read, Write, Edit, MultiEdit, NotebookEdit, TodoWrite, the
+#   read-only searches (Grep, Glob, LS), and Bash
 #            commands whose first word (after `cd <dir> &&` and VAR=value
 #            prefixes) is git or pacer: commit, push, `pacer wait`.
 #   refused: everything else, Agent and Task included.
@@ -157,7 +158,7 @@ fi
 # What the call is. Anything unreadable is allowed: never refuse on doubt.
 tool=$(str tool_name) || exit 0
 case $tool in
-  Read|Write|Edit|MultiEdit|NotebookEdit|TodoWrite) exit 0 ;;
+  Read|Write|Edit|MultiEdit|NotebookEdit|TodoWrite|Grep|Glob|LS) exit 0 ;;
   Bash)
     cmd=$(printf '%s' "$input" | /usr/bin/plutil -extract tool_input.command raw -o - - 2>/dev/null) || exit 0
     # Space, tab and newline, built so no editor can strip them.

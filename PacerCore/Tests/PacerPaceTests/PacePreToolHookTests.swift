@@ -227,8 +227,8 @@ struct PacePreToolHookTests {
         #expect(reason.range(of: #"\d+(\.\d+)?%"#, options: .regularExpression) == nil, "\(reason)")
     }
 
-    /// While refusing, what saving work needs still runs: reading and
-    /// writing files, and Bash that runs git or pacer. Everything else,
+    /// While refusing, what saving work needs still runs: reading, finding
+    /// and writing files, and Bash that runs git or pacer. Everything else,
     /// subagents first, is refused.
     @Test func savingWorkStillRuns() throws {
         let rig = try Rig()
@@ -236,6 +236,7 @@ struct PacePreToolHookTests {
         let allowed: [(String, String)] = [
             ("Read", #"{"file_path":"/tmp/x"}"#), ("Write", #"{"file_path":"/tmp/x","content":"y"}"#),
             ("Edit", "{}"), ("MultiEdit", "{}"), ("NotebookEdit", "{}"), ("TodoWrite", "{}"),
+            ("Grep", #"{"pattern":"TODO"}"#), ("Glob", #"{"pattern":"**/*.swift"}"#), ("LS", #"{"path":"/tmp"}"#),
             ("Bash", Self.bash("git add -A && git commit -m \"$(cat <<'EOF'\npace-checkpoint; a | b\nEOF\n)\"")),
             ("Bash", Self.bash("cd /tmp/repo && git push -u origin HEAD")),
             ("Bash", Self.bash("cd \"/tmp/a b\"; GIT_EDITOR=true git rebase --continue")),
