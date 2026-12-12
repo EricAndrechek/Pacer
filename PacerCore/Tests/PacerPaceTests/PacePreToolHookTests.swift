@@ -250,8 +250,8 @@ struct PacePreToolHookTests {
             #expect(run.status == 0 && run.out.isEmpty, "\(tool) \(toolInput) was refused: \(run.out)")
         }
         let refused: [(String, String)] = [
-            ("Agent", "{}"), ("Task", "{}"), ("Grep", #"{"pattern":"x"}"#), ("Glob", "{}"),
-            ("WebFetch", "{}"), ("Skill", "{}"), ("mcp__github__create_issue", #"{"tool_name":"x"}"#),
+            ("Agent", "{}"), ("Task", "{}"), ("WebFetch", #"{"url":"https://example.invalid"}"#),
+            ("WebSearch", "{}"), ("Skill", "{}"), ("mcp__github__create_issue", #"{"tool_name":"x"}"#),
             ("Bash", Self.bash("make test")), ("Bash", Self.bash("make test && git commit -am x")),
             ("Bash", Self.bash("cd /tmp/repo")), ("Bash", Self.bash("pacerish --help")),
             ("Bash", Self.bash("echo git")),
