@@ -261,7 +261,7 @@ public enum Pace {
     static let flagNames: Set<String> = [
         "cap", "margin", "interval", "window", "model", "eta", "account", "max-wait", "max-age",
         "retries", "state", "no-refresh", "resume-headroom", "help", "pacing", "switch-grace",
-        "yes", "through-next-pause",
+        "yes", "through-next-pause", "until-pause",
     ]
 
     /// For the "unknown subcommand" message.
@@ -358,7 +358,16 @@ public enum Pace {
                              out the next pause as wait does and prints one
                              line when it exits. Run it in the background at
                              session start and after each resume, so a session
-                             a limit stops mid-step is woken when room is back
+                             a limit stops mid-step is woken when room is back.
+                             --until-pause: the other end. It re-gates every
+                             --interval while there is room and exits 10 the
+                             moment the gate would say PAUSE (at once if it
+                             would now), printing the gate's PAUSE line and
+                             recording the pause as gate does; 20 once
+                             --max-wait passes with no pause, 2 with no Pacer.
+                             Never 0. With several sessions on one login, keep
+                             one armed per session: its exit is the moment to
+                             checkpoint
       mode [gate|informed|clear]
                              print the pacing mode and where it came from, or
                              set it for this Claude Code session (set it only
@@ -395,7 +404,9 @@ public enum Pace {
       --account ID|all       whose windows; default this session's login
       --interval S           how often `wait` looks; default 15, floor 5
       --through-next-pause   `wait` armed before a pause (see wait)
-      --max-wait S           longest reset `wait` sleeps for; default 21600
+      --until-pause          `wait` that exits 10 at the next pause (see wait)
+      --max-wait S           longest reset `wait` sleeps for, and how long
+                             --until-pause watches; default 21600
       --max-age S            how old a verdict may be before `status` calls
                              it stale; default 900. A GO's projected expiry
                              (`goUntil`) can only shorten it
@@ -492,6 +503,12 @@ final class PaceRun {
     /// `wait --through-next-pause` (#612): armed before any pause, it watches
     /// a GO quietly and waits out the next pause instead of exiting at once.
     private var throughNextPause = false
+    /// `wait --until-pause`: the push at the pause. A session gates once per
+    /// wave, not per turn, so between gates nothing told it the login had
+    /// filled: seven sessions on one login at about 31%/h ran into the hard
+    /// limit mid-turn. Watching in the background, this exits the moment
+    /// the gate would say PAUSE.
+    private var untilPause = false
     /// Since when this `wait` has held for an expected switch.
     private var graceSince: Date?
     /// Whether a switch can end this run's pause, worked out on a PAUSE.
@@ -591,6 +608,7 @@ final class PaceRun {
             case "--pacing":   pacingFlag = try value()
             case "--switch-grace": switchGrace = try integer(try value(), flag)
             case "--through-next-pause": throughNextPause = true
+            case "--until-pause": untilPause = true
             case "-h", "--help":
                 io.out(Pace.help)
                 throw PaceExit(code: 0)
@@ -598,6 +616,11 @@ final class PaceRun {
             }
         }
         if interval < 5 { interval = 5 }
+        if untilPause, throughNextPause {
+            // Opposite ends of a pause: one exits when it starts, the other
+            // when it is over. Two waits, run side by side.
+            try die("--until-pause exits at the pause and --through-next-pause after it: run them as two waits")
+        }
         do {
             let resolved = try PacingMode.resolve(
                 flag: pacingFlag, environment: env,
@@ -1453,20 +1476,32 @@ final class PaceRun {
             }
             throw PaceExit(code: 0)
         }
-        // A pause is rare and worth one more read: whether a switch to
-        // another login ends it, which is most of what a pause means on a
-        // machine that rotates logins.
+        let others = recordPause(trip)
+        io.out(pauseLine(trip) + "\n")
+        if !gateOnly { io.out(informedOthers(others)) }
+        throw PaceExit(code: 10)
+    }
+
+    /// Write a PAUSE verdict for `trip`, as `gate` does, and return the other
+    /// logins it was judged with. A pause is rare and worth one more read:
+    /// whether a switch to another login ends it, which is most of what a
+    /// pause means on a machine that rotates logins.
+    private func recordPause(_ trip: PaceRules.Trip) -> PaceOtherLogins? {
         let others: PaceOtherLogins?
         (outlook, others) = switchOutlook()
         writeState("paused", trip: trip.label, percent: trip.percentText, resets: trip.resetsIn,
                    note: "\(tripReason(trip)); resets in \(PaceFormat.human(trip.resetsIn))", tripped: trip)
+        return others
+    }
+
+    /// The gate's PAUSE line, without its newline: what ends the pause and
+    /// how to wait in gate-only pacing, the numbers in informed. Needs
+    /// `outlook`, so after `recordPause`.
+    private func pauseLine(_ trip: PaceRules.Trip) -> String {
         if gateOnly {
-            io.out("pace: PAUSE — \(gateOnlyPause(trip))\(autoNoteText())\(doubtNoteText())\(lagNoteText())\n")
-        } else {
-            io.out("pace: PAUSE — \(tripReason(trip)), resets in \(PaceFormat.human(trip.resetsIn)) (\(PaceFormat.clock(trip.resetsIn, now: io.now()))).\(autoNoteText())\(doubtNoteText())\(lagNoteText())\n")
-            io.out(informedOthers(others))
+            return "pace: PAUSE — \(gateOnlyPause(trip))\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
         }
-        throw PaceExit(code: 10)
+        return "pace: PAUSE — \(tripReason(trip)), resets in \(PaceFormat.human(trip.resetsIn)) (\(PaceFormat.clock(trip.resetsIn, now: io.now()))).\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
     }
 
     /// Why a verdict cannot be obeyed as it stands.
@@ -1694,11 +1729,11 @@ final class PaceRun {
     }
 
     /// A `wait`'s running commentary. An armed wait (`--through-next-pause`,
-    /// #612) runs in the background for a whole session, and everything it
-    /// prints reaches the agent when it exits: it says one thing, its exit
-    /// line.
+    /// #612, or `--until-pause`) runs in the background for a whole session,
+    /// and everything it prints reaches the agent when it exits: it says one
+    /// thing, its exit line.
     private func progress(_ line: String) {
-        if !throughNextPause { io.out(line) }
+        if !throughNextPause, !untilPause { io.out(line) }
     }
 
     /// What an armed wait adds to its exit line: arm the next one.
@@ -1816,12 +1851,14 @@ final class PaceRun {
         // A wait for one model of a mixed fan-out takes that model's gate (#530).
         verdictKey = requestedVerdictKey()
         inheritFromGate()
+        // A switch restores headroom at once and Pacer sees it within
+        // seconds, so a waiter looks more often than a reading changes (#184).
+        // The API's snapshot is rebuilt about as often.
+        if !intervalSet { interval = 15 }
+        if untilPause { try watchUntilPause() }
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
         var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
-        // A switch restores headroom at once and Pacer sees it within
-        // seconds, so a waiter looks more often than a reading changes (#184).
-        if !intervalSet { interval = 15 }
         while true {
             refreshScope()
             if !fetchRows() {
@@ -2004,6 +2041,60 @@ final class PaceRun {
                let row = rows.first(where: { $0.identity == current.trip.identity && $0.account == current.trip.account }) {
                 progress("pace: \(row.label) at \(PaceFormat.percent(row.percentText))% would pass the limit now (\(PaceFormat.awkNumber(PaceRules.limit(row, cap: cap, margin: margin)))%), but it paused at \(PaceFormat.awkNumber(current.trip.limit))% — holding until that window resets or falls below it.\n")
                 overruled = true
+            }
+            io.sleep(TimeInterval(interval))
+        }
+    }
+
+    /// `wait --until-pause`: a gate every `--interval`, quietly, until it
+    /// would say PAUSE, then the gate's own PAUSE: the verdict written for
+    /// every `status` reader, its line printed, exit 10.
+    ///
+    /// The gate is pull-only and sessions gate once per wave, so on a login
+    /// several sessions share, the login filled between two gates and each
+    /// session found out from the hard limit, mid-turn. `--through-next-pause`
+    /// does not help there: it is silent at the pause by design and speaks
+    /// when room is back. This is the push at the pause.
+    ///
+    /// Judged as `gate` judges, by the same settings (flags, else the gate's
+    /// verdict's, as any `wait`), on the login the session is on at each look:
+    /// a switch onto a login with room keeps it watching that one. Writes
+    /// nothing while there is room, so the gate's verdict stands until it
+    /// trips. Never exits 0: 20 once `--max-wait` passes with no pause (re-arm
+    /// it), 2 with no Pacer, after holding through a restart as `wait` does.
+    private func watchUntilPause() throws -> Never {
+        let started = io.now()
+        var everRead = false, fails = 0
+        while true {
+            refreshScope()
+            if !fetchRows() {
+                // A blip is Pacer restarting for an update, not an answer.
+                if everRead, (fetchReason ?? "off") != "auth" {
+                    fails += 1
+                    if fails * interval < maxAge {
+                        io.sleep(TimeInterval(interval))
+                        continue
+                    }
+                }
+                apiOffNote()
+                throw PaceExit(code: offExitCode)
+            }
+            everRead = true
+            fails = 0
+            try requireSelection()
+            catchUpWithLogin()
+            // While Pacer's data still names the login just left (#531), judge
+            // nothing: the old login's pause is not this session's any more,
+            // and the new login has not been read yet.
+            if loginAhead() == nil,
+               let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta) {
+                _ = recordPause(trip)
+                io.out(pauseLine(trip) + "\n")
+                throw PaceExit(code: 10)
+            }
+            if io.now().timeIntervalSince(started) >= TimeInterval(maxWait) {
+                io.out("pace: no pause in \(PaceFormat.human(maxWait)) of watching (--max-wait). Re-arm `pacer wait --until-pause` in the background while the work goes on.\n")
+                throw PaceExit(code: 20)
             }
             io.sleep(TimeInterval(interval))
         }

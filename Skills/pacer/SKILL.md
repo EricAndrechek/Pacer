@@ -49,6 +49,14 @@ reader for all of them, so a hundred lanes cost one read.
    other sessions on the same login, can reach the real limit mid-step, and a
    session stopped there cannot run anything, so nothing would wake it. The
    armed wait already running is what does. Its exit codes are `wait`'s.
+   **When other sessions share this login,** also run
+   `${CLAUDE_SKILL_DIR}/pacer wait --until-pause` in the background. It is
+   silent while there is room and exits 10 the moment the gate would pause,
+   with the gate's PAUSE line: a session gates once per wave, and the others'
+   work can fill the login between two gates. Its exit is the moment to
+   checkpoint (step 2); the armed `--through-next-pause` then wakes you when
+   room is back. Re-arm both after each resume. Exit 20 means it watched for
+   `--max-wait` with no pause: re-arm it.
 1. **Before each wave or long step:** `pacer gate --model <the model it runs>`.
    - exit 0 (`pace: GO.`) → dispatch the wave, as wide as the task calls for,
      and give every subagent the clause in §2.
@@ -84,6 +92,7 @@ Exit codes:
 | `gate` | go | pause | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | go | pause | unknown / stale | — | — | — | — |
 | `wait` | resume | — | — | checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait --until-pause` | — | pause | — | no pause in `--max-wait` | no Pacer | misconfigured | bad `--window` |
 
 - **2, no Pacer** — nothing to read. No signal, not no budget: proceed ungated.
 - **4, misconfigured** — Pacer rejected the request, almost always a token set

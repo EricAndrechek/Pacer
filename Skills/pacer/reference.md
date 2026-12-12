@@ -113,6 +113,7 @@ Exit codes:
 | `gate` | GO | PAUSE | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | GO | PAUSE | unknown / stale | — | — | — | — |
 | `wait` | resume | — | — | far-off reset → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait --until-pause` | — | the pause: checkpoint | — | no pause within `--max-wait` → re-arm | no Pacer | misconfigured | bad `--window` |
 
 Three of those are "no signal" rather than "no budget", and they are not the
 same as each other:
@@ -272,9 +273,32 @@ own `PACE_RUN`; that still works.)
   one. Run it in the background at session start and after each resume: a
   session that reaches the real limit mid-step cannot start a wait of its
   own, and the armed one is what wakes it.
+- `--until-pause` (`wait` only): the other end of a pause. While the gate's
+  rules say GO it re-gates every `--interval` (default 15 seconds, about how
+  often Pacer's API rebuilds its answer), prints nothing and writes no
+  verdict. The moment they would say PAUSE it does what `gate` does (writes
+  the pause, so every `status` reader sees it at once) and exits 10 with the
+  gate's PAUSE line: in informed pacing the window, its level, the safe
+  limit and the reset; in gate-only pacing what ends the pause, no
+  percentage. Room already short when it starts: 10 at once. It judges by
+  the gate's settings as any `wait` does (its own `--account`, `--window`,
+  `--cap`, `--margin`, `--model` and `--eta` win), on the login the session
+  is on at each look, so a switch onto a login with room keeps it watching
+  that one. It never exits 0: 20 when `--max-wait` passes with no pause
+  (re-arm it), 2 with no Pacer (it holds through a Pacer restart for
+  `--max-age` first). It cannot be combined with `--through-next-pause`;
+  run them as two background waits.
+  **Why:** the gate is pull-only, and a session gates once per wave, not
+  per turn. With several sessions on one login, the others' work can fill
+  it between two gates, and each session then meets the hard limit
+  mid-turn with nothing checkpointed. So with several sessions on one
+  login, keep `pacer wait --until-pause` armed in the background in each
+  one. Its exit is the moment to checkpoint; then arm `pacer wait
+  --through-next-pause` (or keep the one already armed), which holds the
+  pause and exits when room is back. Re-arm both after the resume.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
-  of sleeping for days.
+  of sleeping for days. For `--until-pause`, how long it watches.
 - `--max-age S` (default 900 = 15 min): how old a state file may be before
   `status` re-gates it (or, with `--no-refresh`, calls it stale). A GO's own
   projected expiry (`goUntil` in the state file) can only shorten it. It is
