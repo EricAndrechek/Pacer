@@ -471,7 +471,7 @@ final class DailyCheckIn {
         // Accounts and plans.
         let accounts = (try? context.fetch(FetchDescriptor<Account>(sortBy: [SortDescriptor(\.firstSeenAt)]))) ?? []
         a["accounts.count"] = .int(accounts.count)
-        // Project collections (#634): a count by the file-count band, exact up to 10.
+        // Project collections (#634): the exact count, like `accounts.count`.
         a["collections.count"] = .int(CheckInFields.collectionsBand(
             (try? context.fetchCount(FetchDescriptor<ProjectCollection>())) ?? 0))
         var labels: [String: AccountLabel] = [:]

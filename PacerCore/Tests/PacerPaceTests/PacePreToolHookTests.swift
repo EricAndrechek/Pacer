@@ -188,6 +188,31 @@ struct PacePreToolHookTests {
         #expect(!FileManager.default.fileExists(atPath: rig.paceDir.path))
     }
 
+    /// Off, it still reads its whole input before exiting: Claude Code
+    /// writes the call to the hook's stdin, a large Write's content included,
+    /// and a hook that exits unread can fail that write with EPIPE. A shell
+    /// pipeline stands in for Claude Code, so the writer's exit status says.
+    @Test func turnedOffItStillReadsAllOfItsInput() throws {
+        let rig = try Rig()
+        let big = rig.dir.appendingPathComponent("big-input")
+        let content = String(repeating: "x", count: 2_000_000)
+        try Self.input("Write", #"{"file_path":"/tmp/x","content":"\#(content)"}"#)
+            .write(to: big, atomically: true, encoding: .utf8)
+        for value in ["", "0"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", #"{ cat "$1"; echo $? >"$2"; } | /bin/sh "$3""#, "sh",
+                                 big.path, rig.dir.appendingPathComponent("writer").path, Self.hook.path]
+            process.environment = rig.environment(["PACER_TOOL_GATE": value]).filter { !$0.value.isEmpty }
+            try process.run()
+            process.waitUntilExit()
+            let writer = try String(contentsOf: rig.dir.appendingPathComponent("writer"), encoding: .utf8)
+            #expect(writer == "0\n", "PACER_TOOL_GATE=\(value): the writer exited \(writer)")
+            #expect(process.terminationStatus == 0)
+        }
+        #expect(rig.calls.isEmpty)
+    }
+
     // MARK: - The verdict and its cache
 
     @Test func roomAllowsEverythingAndOneGateServesTenSeconds() throws {
@@ -482,16 +507,19 @@ struct PacePreToolHookTests {
         try FileManager.default.createDirectory(at: rig.paceDir, withIntermediateDirectories: true)
         let old = Date().addingTimeInterval(-8 * 86_400)
         var kept: [URL] = [], gone: [URL] = []
-        for name in ["tool-gate-session-deadbeef.json", "tool-gate-session-deadbeef.cache"] {
+        for name in ["tool-gate-session-deadbeef.json", "tool-gate-session-deadbeef.cache",
+                     "tool-gate-session-deadbeef.cache.4242"] {
             let url = rig.paceDir.appendingPathComponent(name)
             try "x".write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
             gone.append(url)
         }
-        for name in ["tool-gate-session-cafe0001.cache", "tool-gate-notes.txt"] {
+        // Fresh, or not a file the hook writes: kept.
+        for name in ["tool-gate-session-cafe0001.cache", "tool-gate-session-cafe0001.cache.4243",
+                     "tool-gate-notes.txt", "tool-gate-session-cafe0002.cache.bak"] {
             let url = rig.paceDir.appendingPathComponent(name)
             try "x".write(to: url, atomically: true, encoding: .utf8)
-            if name.hasSuffix(".txt") {
+            if name.hasSuffix(".txt") || name.hasSuffix(".bak") {
                 try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
             }
             kept.append(url)

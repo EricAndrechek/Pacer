@@ -13,11 +13,10 @@ public enum CheckInFields {
         return names.isEmpty ? "none" : names.sorted().joined(separator: "+")
     }
 
-    /// How many project collections this Mac has, as `TelemetryBands.countBucket`
-    /// says it (exact up to 10, then 20, 50, ...): the daily check-in's
-    /// `collections.count`.
-    /// Exact, like `accounts.count`: a count of collections identifies no one,
-    /// and the opt-in toggle allows useful numbers (owner, 2026-12-11).
+    /// How many project collections this Mac has, exactly, never below 0: the
+    /// daily check-in's `collections.count`. Exact, like `accounts.count`: a
+    /// count of collections identifies no one, and the opt-in toggle allows
+    /// useful numbers (owner, 2026-12-11). The name is from when it was banded.
     public static func collectionsBand(_ count: Int) -> Int { max(0, count) }
 
     /// Whether the 5-hour window exists for the scope being reported: for one

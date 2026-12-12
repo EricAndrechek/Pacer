@@ -50,13 +50,17 @@
 # state file beside it (never the session's own verdict, which this must not
 # rewrite), under a lock, so a burst of parallel tool calls costs one gate.
 # Those gates are not written to the CLI's run log (PACER_RUN_LOG=skip).
-[ "${PACER_TOOL_GATE:-}" = 1 ] || exit 0
+#
+# Every exit before the input is read drains it first: Claude Code writes the
+# whole call to the hook's stdin (a Write's content included), and a hook that
+# exits without reading it can leave that write failing with EPIPE.
+[ "${PACER_TOOL_GATE:-}" = 1 ] || { cat >/dev/null 2>&1; exit 0; }
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 root=${CLAUDE_PLUGIN_ROOT:-$(CDPATH='' cd -- "$here/.." 2>/dev/null && pwd)}
-[ -n "$root" ] || exit 0
+[ -n "$root" ] || { cat >/dev/null 2>&1; exit 0; }
 pacer="$root/pacer/pacer"
-[ -n "${HOME:-}" ] || exit 0
+[ -n "${HOME:-}" ] || { cat >/dev/null 2>&1; exit 0; }
 dir="$HOME/.claude/pace"
 fresh=10
 
@@ -206,6 +210,12 @@ case $tool in
     nl='
 '
     blank=" $(printf '\t')$nl"
+    # A cooperative gate, not a sandbox: it judges the command's first word
+    # only, after any `cd <dir> &&` (or `;`) and VAR=value prefixes, so
+    # `git add -A && make test` runs and `make test && git commit` does not.
+    # It is there to stop an agent that follows its instructions from working
+    # on past the limit, not to contain one set on getting round it; a
+    # command it cannot read is allowed.
     rest=$cmd
     while :; do
       rest=${rest#"${rest%%[!$blank]*}"}
