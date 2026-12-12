@@ -101,7 +101,7 @@ Exit codes:
 | `gate` | go | pause | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | go | pause | unknown / stale | — | — | — | — |
 | `wait` | resume | — | — | checkpoint & stop | no Pacer | misconfigured | bad `--window` |
-| `wait --until-pause` | — | pause | — | no pause in `--max-wait` | no Pacer | misconfigured | bad `--window` |
+| `wait --until-pause` | no pause in `--max-wait`: re-arm | pause | — | — | no Pacer | misconfigured | bad `--window` |
 
 - **2, no Pacer** — nothing to read. No signal, not no budget: proceed ungated.
 - **4, misconfigured** — Pacer rejected the request, almost always a token set

@@ -376,9 +376,10 @@ public enum Pace {
                              --interval while there is room and exits 10 the
                              moment the gate would say PAUSE (at once if it
                              would now), printing the gate's PAUSE line and
-                             recording the pause as gate does; 20 once
-                             --max-wait passes with no pause, 2 with no Pacer.
-                             Never 0. With several sessions on one login, keep
+                             recording the pause as gate does; 0 once
+                             --max-wait passes with no pause (room remains:
+                             re-arm it), 2 with no Pacer. With several
+                             sessions on one login, keep
                              one armed per session: its exit is the moment to
                              checkpoint
       mode [gate|informed|clear]
@@ -2111,8 +2112,12 @@ final class PaceRun {
                 throw PaceExit(code: 10)
             }
             if io.now().timeIntervalSince(started) >= TimeInterval(maxWait) {
-                io.out("pace: no pause in \(PaceFormat.human(maxWait)) of watching (--max-wait). Re-arm `pacer wait --until-pause` in the background while the work goes on.\n")
-                throw PaceExit(code: 20)
+                // 0, not 20: a watch that saw no pause ends with room, which is
+                // what 0 means everywhere else. 20 is "checkpoint, stop, tell
+                // the user", and a session following that stopped on a quiet
+                // six hours (feedback, 2026-12-12).
+                io.out("pace: room through \(PaceFormat.human(maxWait)) of watching, no pause (--max-wait). Re-arm `pacer wait --until-pause` in the background while the work goes on.\n")
+                throw PaceExit(code: 0)
             }
             io.sleep(TimeInterval(interval))
         }

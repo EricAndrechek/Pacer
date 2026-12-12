@@ -115,7 +115,7 @@ Exit codes:
 | `gate` | GO | PAUSE | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | GO | PAUSE | unknown / stale | — | — | — | — |
 | `wait` | resume | — | — | far-off reset → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
-| `wait --until-pause` | — | the pause: checkpoint | — | no pause within `--max-wait` → re-arm | no Pacer | misconfigured | bad `--window` |
+| `wait --until-pause` | no pause within `--max-wait` → re-arm | the pause: checkpoint | — | — | no Pacer | misconfigured | bad `--window` |
 
 Three of those are "no signal" rather than "no budget", and they are not the
 same as each other:
