@@ -208,8 +208,9 @@ struct PacePreToolHookTests {
         let reason = try #require(run.denied, "\(run.out)")
         #expect(reason.hasPrefix("Pacer: 5h at 99% (safe limit 98%) on this session's login. Checkpoint your work now, then run `"),
                 "\(reason)")
-        #expect(reason.contains("\(Self.plugin.path)/pacer/pacer wait --through-next-pause` in the background and stop until it exits."),
+        #expect(reason.contains("\(Self.plugin.path)/pacer/pacer wait` in the background and stop until it exits (at once if there is room again)."),
                 "\(reason)")
+        #expect(!reason.contains("--through-next-pause"), "\(reason)")
         #expect(reason.contains("only saving work runs: Read, Write, Edit, and Bash commands that start with git or pacer"),
                 "\(reason)")
         // A cache hit says the same, without asking again.
@@ -259,7 +260,112 @@ struct PacePreToolHookTests {
         for (tool, toolInput) in refused {
             #expect(try rig.call(tool, toolInput).denied != nil, "\(tool) \(toolInput) was allowed")
         }
-        #expect(rig.calls.count == 1)
+        // One gate, and one more after each `pacer` command, which drops the
+        // cached refusal (`aPacerCommandDropsTheCachedRefusal`).
+        let asksPacer = allowed.filter { $0.0 == "Bash" && $0.1.contains("pacer") }.count
+        #expect(rig.calls.count == 1 + asksPacer, "\(rig.calls)")
+    }
+
+    // MARK: - Never stuck while there is room
+
+    /// The refusal names a plain `pacer wait`, and that wait, run once room is
+    /// back (a switch landed, the window reset), exits 0 without a single
+    /// sleep. A fresh `--through-next-pause` in the same place is the wrong
+    /// wait: seeing room, it watches for the next pause and keeps the session
+    /// stopped.
+    @Test func thePlainWaitItNamesExitsAtOnceWhenRoomIsBack() throws {
+        let rig = try Rig()
+        try rig.answerLikeTheGate(Self.five("0.99"))
+        let reason = try #require(try rig.call("Agent").denied)
+        let quoted = reason.split(separator: "`", omittingEmptySubsequences: false)
+        let command = try #require(quoted.count >= 3 ? String(quoted[1]) : nil, "\(reason)")
+        let pacer = "\(Self.plugin.path)/pacer/pacer"
+        #expect(command == "\(pacer) wait", "\(reason)")
+        let args = command.dropFirst(pacer.count).split(separator: " ").map(String.init)
+
+        // The session gated GO at the start of its wave, as sessions do; then
+        // the login filled, the hook refused, and the window rolled over.
+        let box = try PaceSandbox(metrics: Self.five("0.40"))
+        #expect(runPace(box, ["gate"]).status == 0)
+        let rolledOver = PaceArmedWaitTests.five("0.03", resets: 18_000)
+        try box.setMetrics(rolledOver)
+        var sleeps = 0
+        let plain = runPace(box, args, onSleep: { sleeps = $0 })
+        #expect(plain.status == 0, "\(plain.out)")
+        #expect(sleeps == 0, "a plain wait with room slept: \(plain.out)")
+
+        // The armed kind, in the same place, does not come back at once.
+        var armedSleeps = 0
+        let armed = runPace(box, ["wait", "--through-next-pause"], onSleep: { n in
+            armedSleeps = n
+            if n == 1 { try? box.setMetrics(Self.five("0.99")) }
+            if n == 2 { try? box.setMetrics(rolledOver) }
+        })
+        #expect(armed.status == 0, "\(armed.out)")
+        #expect(armedSleeps == 2, "it waited for the next pause to begin and end: \(armed.out)")
+    }
+
+    /// Once the session asks Pacer itself (its `wait`), the pause's cached
+    /// verdict is dropped: the call after the wait is judged afresh, not
+    /// refused for up to 10 seconds more.
+    @Test func aPacerCommandDropsTheCachedRefusal() throws {
+        let rig = try Rig()
+        try rig.answerLikeTheGate(Self.five("0.99"))
+        #expect(try rig.call("Agent").denied != nil)
+        #expect(try rig.call("Task").denied != nil)
+        #expect(rig.calls.count == 1, "a cached refusal: \(rig.calls)")
+        // A git command keeps it.
+        #expect(try rig.call("Bash", Self.bash("git commit -am wip")).out.isEmpty)
+        #expect(try rig.call("Agent").denied != nil)
+        #expect(rig.calls.count == 1, "\(rig.calls)")
+        // The wait runs; room is back by the time it exits.
+        #expect(try rig.call("Bash", Self.bash("\(Self.plugin.path)/pacer/pacer wait")).out.isEmpty)
+        try rig.answerLikeTheGate(PaceArmedWaitTests.five("0.03", resets: 18_000))
+        let after = try rig.call("Agent")
+        #expect(after.status == 0 && after.out.isEmpty, "\(after)")
+        #expect(rig.calls.count == 2, "\(rig.calls)")
+    }
+
+    /// It gates as the session's own gate did: the cap, margin and eta its
+    /// last verdict records, read from the session's verdict file, are passed
+    /// on; defaults, or anything not a plain number, are not.
+    @Test func itGatesWithTheSessionsOwnSettings() throws {
+        let rig = try Rig()
+        try rig.answerLikeTheGate(Self.five("0.40"))
+        try FileManager.default.createDirectory(at: rig.paceDir, withIntermediateDirectories: true)
+        let own = rig.paceDir.appendingPathComponent("state-session-0f3c9a12.json")
+        let hookState = "\(rig.paceDir.path)/tool-gate-session-0f3c9a12.json"
+
+        /// What a real `pacer gate` with `flags` writes to the session's file.
+        func sessionGated(_ flags: [String]) throws {
+            let box = try PaceSandbox(metrics: Self.five("0.40"))
+            #expect(runPace(box, ["gate"] + flags).status == 0)
+            try box.stateText.write(to: own, atomically: true, encoding: .utf8)
+        }
+
+        try sessionGated(["--cap", "90", "--margin", "3", "--eta", "30m"])
+        _ = try rig.call("Agent")
+        #expect(rig.calls.last == "\(Self.session) gate --state \(hookState) --retries 1 --cap 90 --margin 3 --eta 1800",
+                "\(rig.calls)")
+
+        // The defaults (the safe limit, no margin, no eta) add nothing.
+        try sessionGated([])
+        try rig.ageCache(by: 11)
+        _ = try rig.call("Agent")
+        #expect(rig.calls.last == "\(Self.session) gate --state \(hookState) --retries 1", "\(rig.calls)")
+
+        // A file someone edited: nothing that is not a plain number.
+        try """
+        {
+          "status": "go",
+          "cap": 90; rm -rf /,
+          "margin": -3,
+          "eta": "1h",
+        """.write(to: own, atomically: true, encoding: .utf8)
+        try rig.ageCache(by: 11)
+        _ = try rig.call("Agent")
+        #expect(rig.calls.last == "\(Self.session) gate --state \(hookState) --retries 1", "\(rig.calls)")
+        #expect(rig.calls.count == 3, "\(rig.calls)")
     }
 
     // MARK: - Never refused on no signal or its own error

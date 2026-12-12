@@ -54,8 +54,10 @@ reader for all of them, so a hundred lanes cost one read.
    silent while there is room and exits 10 the moment the gate would pause,
    with the gate's PAUSE line: a session gates once per wave, and the others'
    work can fill the login between two gates. Its exit is the moment to
-   checkpoint (step 2); the armed `--through-next-pause` then wakes you when
-   room is back. Re-arm both after each resume. Exit 20 means it watched for
+   checkpoint (step 2), then run a plain `wait` (step 3). Not a fresh
+   `--through-next-pause`: started after the pause, one that first sees room
+   (a switch landed, the window reset) waits for the *next* pause to begin
+   and end. Re-arm both after each resume. Exit 20 means it watched for
    `--max-wait` with no pause: re-arm it.
 1. **Before each wave or long step:** `pacer gate --model <the model it runs>`.
    - exit 0 (`pace: GO.`) → dispatch the wave, as wide as the task calls for,
@@ -77,8 +79,9 @@ reader for all of them, so a hundred lanes cost one read.
    (`PACER_TOOL_GATE=1`): checkpoint (reading and writing files, `git` and
    `pacer` still run), then step 3.
 3. **Wait without burning turns:** run `${CLAUDE_SKILL_DIR}/pacer wait`
-   with `run_in_background: true` (or, if the armed wait from step 0 is still
-   running, let it be: it covers this pause). It judges by the gate's own settings,
+   with `run_in_background: true`, a plain one, even with the armed wait from
+   step 0 still running: that one can miss a pause that ends between two of
+   its looks, and then waits for the next. It judges by the gate's own settings,
    blocks across turns, and **exits when there is room again — which
    re-invokes you**: `pace: room is back — … Resume.` A switch to a login with
    room ends it within seconds. Then read the manifest, re-dispatch the

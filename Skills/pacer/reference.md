@@ -295,9 +295,15 @@ own `PACE_RUN`; that still works.)
   it between two gates, and each session then meets the hard limit
   mid-turn with nothing checkpointed. So with several sessions on one
   login, keep `pacer wait --until-pause` armed in the background in each
-  one. Its exit is the moment to checkpoint; then arm `pacer wait
-  --through-next-pause` (or keep the one already armed), which holds the
-  pause and exits when room is back. Re-arm both after the resume.
+  one. Its exit is the moment to checkpoint; then run a plain `pacer wait`
+  in the background, even with an armed `--through-next-pause` still
+  running. A plain wait exits 0 at once if there is room again, and
+  otherwise holds this pause until it ends. A fresh `--through-next-pause`
+  is the wrong wait here: started after the pause, one that first sees room
+  (a switch landed, the window reset) waits for the *next* pause to begin
+  and end, and the session sits stopped with room. An armed one can miss a
+  pause that ends between two of its looks the same way. Re-arm both after
+  the resume.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
   of sleeping for days. For `--until-pause`, how long it watches.
@@ -359,18 +365,26 @@ it asks `pacer gate` about the session's login before tool calls, at most
 once every 10 seconds per session (the verdict is cached in
 `~/.claude/pace/tool-gate-session-<id>.cache`, beside its own state file
 `tool-gate-session-<id>.json`, so the session's own verdict is never
-rewritten). While that gate says PAUSE, the session's login is past its safe
-limit, and the hook refuses every tool call except what saving work needs,
-with a reason like:
+rewritten). It gates with the session's own `--cap`, `--margin` and `--eta`
+when the session's last verdict (`state-session-<id>.json`) records them,
+and with the defaults (the safe limit) otherwise, so it judges as the
+session's own `wait` does. While that gate says PAUSE, the session's login
+is past its safe limit, and the hook refuses every tool call except what
+saving work needs, with a reason like:
 
 ```
 Pacer: 5h at 97% (safe limit 96%) on this session's login. Checkpoint your
-work now, then run `pacer wait --through-next-pause` in the background and
-stop until it exits. Until then only saving work runs: Read, Write, Edit, and
-Bash commands that start with git or pacer.
+work now, then run `pacer wait` in the background and stop until it exits
+(at once if there is room again). Until then only saving work runs: Read,
+Write, Edit, and Bash commands that start with git or pacer.
 ```
 
 (in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
+A plain `wait`, not `--through-next-pause`: started when room is already
+back (a switch landed, the window reset), that one waits for the *next*
+pause to begin and end, while a plain one exits 0 at once. A `pacer`
+command run while refusing drops the cached verdict, so the call after that
+`wait` is judged afresh.
 Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
 `TodoWrite`, the read-only searches `Grep`, `Glob` and `LS`, and `Bash` whose first word, after any `cd <dir> &&` and
 `VAR=value`, is `git` or `pacer` (so commit, push and `pacer wait` run).

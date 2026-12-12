@@ -27,6 +27,19 @@
 # tell what the call is. Every such path ends in `exit 0` with no output,
 # which Claude Code reads as "no decision".
 #
+# What it tells a refused session: checkpoint, then a plain `pacer wait` in the
+# background. Not `--through-next-pause`: started when room is already back (a
+# switch landed, the window reset), that one waits for the NEXT pause to begin
+# and end, and the session sits stopped with room. A plain wait exits at once
+# then, and otherwise when this pause ends. A `pacer` command run while refusing
+# drops the cached verdict, so the call after that `wait` is judged afresh, not
+# refused for up to 10 seconds more by the pause it just outwaited.
+#
+# It judges as the session's own gate does: the cap, margin and eta of the
+# session's last verdict (state-session-<id>.json), when it records them, are
+# passed on; otherwise the defaults, the safe limit. So it never refuses a
+# session that the `pacer wait` it names would let straight back to work.
+#
 # Cost: one check per session per 10 seconds. The verdict is cached in
 # ~/.claude/pace/tool-gate-session-<first 8 of the session id>.cache; a hit is
 # that file and the clock, no `pacer`. A miss runs `pacer gate` on its own
@@ -69,8 +82,24 @@ age_under() { [ -n "$at" ] && [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt "$1
 
 # refresh SESSION: ask Pacer, and write the cache. Runs under the lock.
 refresh() {
+  session=$1
   state="${cache%.cache}.json"
-  out=$(CLAUDE_CODE_SESSION_ID=$1 "$pacer" gate --state "$state" --retries 1 2>/dev/null)
+  # The session's own gate settings, read from its verdict file the way
+  # `field` reads any: a few dozen lines, on a miss only. Anything that is not
+  # a plain number is left out, so a file someone edited cannot make the gate
+  # exit on a bad flag (that would be no signal, so no refusals at all).
+  set --
+  name=${cache##*/}; name=${name#tool-gate-session-}
+  own="${cache%/*}/state-session-${name%.cache}.json"
+  if [ -f "$own" ]; then
+    v=$(field "$own" cap 2>/dev/null) || v=
+    case $v in ''|.*|*.|*[!0-9.]*|*.*.*) ;; *) set -- "$@" --cap "$v" ;; esac
+    v=$(field "$own" margin 2>/dev/null) || v=
+    case $v in ''|0|*[!0-9]*) ;; *) set -- "$@" --margin "$v" ;; esac
+    v=$(field "$own" eta 2>/dev/null) || v=
+    case $v in ''|0|*[!0-9]*) ;; *) set -- "$@" --eta "$v" ;; esac
+  fi
+  out=$(CLAUDE_CODE_SESSION_ID=$session "$pacer" gate --state "$state" --retries 1 "$@" 2>/dev/null)
   code=$?
   verdict=none reason=
   case $code in
@@ -90,7 +119,7 @@ refresh() {
                   else said="$label is at its limit"; fi ;;
         *) said="$label is at its limit" ;;
       esac
-      reason="Pacer: $said on this session's login. Checkpoint your work now, then run \`$pacer wait --through-next-pause\` in the background and stop until it exits. Until then only saving work runs: Read, Write, Edit, and Bash commands that start with git or pacer."
+      reason="Pacer: $said on this session's login. Checkpoint your work now, then run \`$pacer wait\` in the background and stop until it exits (at once if there is room again). Until then only saving work runs: Read, Write, Edit, and Bash commands that start with git or pacer."
       reason=$(printf '%s' "$reason" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g') || return 0 ;;
   esac
   now=$(date +%s) || return 0
@@ -186,7 +215,12 @@ case $tool in
       \'*) word=${rest#\'}; word=${word%%\'*} ;;
       *) word=${rest%%[$blank;&|]*} ;;
     esac
-    case $word in git|*/git|pacer|*/pacer) exit 0 ;; esac ;;
+    case $word in
+      git|*/git) exit 0 ;;
+      # The session is asking Pacer (its `wait`, a gate): the next call is
+      # judged afresh rather than from this pause's cached verdict.
+      pacer|*/pacer) rm -f "$cache" 2>/dev/null; exit 0 ;;
+    esac ;;
 esac
 
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason"
