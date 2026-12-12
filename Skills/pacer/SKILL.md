@@ -76,8 +76,9 @@ reader for all of them, so a hundred lanes cost one read.
 
    A tool call refused with `Pacer: … Checkpoint your work now` is the same
    pause, pushed into the turn by the plugin's opt-in tool gate
-   (`PACER_TOOL_GATE=1`): checkpoint (reading and writing files, `git` and
-   `pacer` still run), then step 3.
+   (`PACER_TOOL_GATE=1`): checkpoint (reading and writing files, `git`, `gh`
+   and `pacer` still run, and so does reporting back to your caller or the
+   user), then step 3.
 3. **Wait without burning turns:** run `${CLAUDE_SKILL_DIR}/pacer wait`
    with `run_in_background: true`, a plain one, even with the armed wait from
    step 0 still running: that one can miss a pause that ends between two of

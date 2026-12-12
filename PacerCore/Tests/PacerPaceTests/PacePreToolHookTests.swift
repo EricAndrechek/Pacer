@@ -220,7 +220,7 @@ struct PacePreToolHookTests {
         #expect(reason.contains("\(Self.plugin.path)/pacer/pacer wait` in the background and stop until it exits (at once if there is room again)."),
                 "\(reason)")
         #expect(!reason.contains("--through-next-pause"), "\(reason)")
-        #expect(reason.contains("only saving work runs: Read, Write, Edit, and Bash commands that start with git or pacer"),
+        #expect(reason.contains("only saving work runs: Read, Write, Edit, Bash commands that start with git, gh or pacer, and reporting back (SendMessage, SubagentHandback, AskUserQuestion)."),
                 "\(reason)")
         // A cache hit says the same, without asking again.
         #expect(try rig.call("Task").denied == reason)
@@ -238,8 +238,9 @@ struct PacePreToolHookTests {
     }
 
     /// While refusing, what saving work needs still runs: reading, finding
-    /// and writing files, and Bash that runs git or pacer. Everything else,
-    /// subagents first, is refused.
+    /// and writing files, Bash that runs git, gh or pacer, and what a session
+    /// or subagent reports and finishes with. Everything else, subagents
+    /// first, is refused.
     @Test func savingWorkStillRuns() throws {
         let rig = try Rig()
         try rig.answerLikeTheGate(Self.five("0.99"))
@@ -247,6 +248,12 @@ struct PacePreToolHookTests {
             ("Read", #"{"file_path":"/tmp/x"}"#), ("Write", #"{"file_path":"/tmp/x","content":"y"}"#),
             ("Edit", "{}"), ("MultiEdit", "{}"), ("NotebookEdit", "{}"), ("TodoWrite", "{}"),
             ("Grep", #"{"pattern":"TODO"}"#), ("Glob", #"{"pattern":"**/*.swift"}"#), ("LS", #"{"path":"/tmp"}"#),
+            ("SubagentHandback", #"{"message":"done; checkpointed at abc123"}"#),
+            ("SendMessage", #"{"to":"lead","message":"paused"}"#),
+            ("AskUserQuestion", #"{"questions":[]}"#), ("ExitPlanMode", "{}"),
+            ("TaskStop", #"{"task_id":"b1"}"#),
+            ("Bash", Self.bash("gh workflow run ci.yml --ref pace-checkpoint")),
+            ("Bash", Self.bash("cd /tmp/repo && /opt/homebrew/bin/gh pr create --draft --fill")),
             ("Bash", Self.bash("git add -A && git commit -m \"$(cat <<'EOF'\npace-checkpoint; a | b\nEOF\n)\"")),
             ("Bash", Self.bash("cd /tmp/repo && git push -u origin HEAD")),
             ("Bash", Self.bash("cd \"/tmp/a b\"; GIT_EDITOR=true git rebase --continue")),
@@ -264,7 +271,8 @@ struct PacePreToolHookTests {
             ("WebSearch", "{}"), ("Skill", "{}"), ("mcp__github__create_issue", #"{"tool_name":"x"}"#),
             ("Bash", Self.bash("make test")), ("Bash", Self.bash("make test && git commit -am x")),
             ("Bash", Self.bash("cd /tmp/repo")), ("Bash", Self.bash("pacerish --help")),
-            ("Bash", Self.bash("echo git")),
+            ("Bash", Self.bash("echo git")), ("Bash", Self.bash("ghq get example")),
+            ("TaskCreate", "{}"),
         ]
         for (tool, toolInput) in refused {
             #expect(try rig.call(tool, toolInput).denied != nil, "\(tool) \(toolInput) was allowed")

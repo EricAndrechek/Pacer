@@ -376,7 +376,8 @@ saving work needs, with a reason like:
 Pacer: 5h at 97% (safe limit 96%) on this session's login. Checkpoint your
 work now, then run `pacer wait` in the background and stop until it exits
 (at once if there is room again). Until then only saving work runs: Read,
-Write, Edit, and Bash commands that start with git or pacer.
+Write, Edit, Bash commands that start with git, gh or pacer, and reporting
+back (SendMessage, SubagentHandback, AskUserQuestion).
 ```
 
 (in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
@@ -386,8 +387,11 @@ pause to begin and end, while a plain one exits 0 at once. A `pacer`
 command run while refusing drops the cached verdict, so the call after that
 `wait` is judged afresh.
 Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
-`TodoWrite`, the read-only searches `Grep`, `Glob` and `LS`, and `Bash` whose first word, after any `cd <dir> &&` and
-`VAR=value`, is `git` or `pacer` (so commit, push and `pacer wait` run).
+`TodoWrite`; the read-only searches `Grep`, `Glob` and `LS`; what a session
+or subagent reports and finishes with, `SubagentHandback`, `SendMessage`,
+`AskUserQuestion`, `ExitPlanMode` and `TaskStop`; and `Bash` whose first
+word, after any `cd <dir> &&` and `VAR=value`, is `git`, `gh` or `pacer`
+(so commit, push, dispatching CI to run during the wait, and `pacer wait`).
 Refused: everything else, `Agent` and `Task` included. A tool call itself
 costs nothing against the limit; the model turn that reads its result does,
 and every tool call is followed by one, so refusing subagents alone would

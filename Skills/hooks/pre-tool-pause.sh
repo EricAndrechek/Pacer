@@ -11,11 +11,15 @@
 # login is past its safe limit (the gate's own PAUSE), it refuses tool calls
 # with a reason that tells the agent to checkpoint and wait.
 #
-# What it refuses, while paused: every tool call except what saving work needs.
-#   allowed: Read, Write, Edit, MultiEdit, NotebookEdit, TodoWrite, the
-#   read-only searches (Grep, Glob, LS), and Bash
-#            commands whose first word (after `cd <dir> &&` and VAR=value
-#            prefixes) is git or pacer: commit, push, `pacer wait`.
+# What it refuses, while paused: every tool call except what saving work, and
+# reporting it and finishing, need.
+#   allowed: Read, Write, Edit, MultiEdit, NotebookEdit, TodoWrite; the
+#            read-only searches (Grep, Glob, LS); what a session or subagent
+#            reports and finishes with (SubagentHandback, SendMessage,
+#            AskUserQuestion, ExitPlanMode, TaskStop); and Bash commands whose
+#            first word (after `cd <dir> &&` and VAR=value prefixes) is git,
+#            gh or pacer: commit, push, dispatching CI that runs while the
+#            session waits (pacing.md says to), `pacer wait`.
 #   refused: everything else, Agent and Task included.
 # Not only Agent and Task: a tool call costs nothing against the limit, the
 # model turn that reads its result does, and every tool call is followed by
@@ -123,7 +127,7 @@ refresh() {
                   else said="$label is at its limit"; fi ;;
         *) said="$label is at its limit" ;;
       esac
-      reason="Pacer: $said on this session's login. Checkpoint your work now, then run \`$pacer wait\` in the background and stop until it exits (at once if there is room again). Until then only saving work runs: Read, Write, Edit, and Bash commands that start with git or pacer."
+      reason="Pacer: $said on this session's login. Checkpoint your work now, then run \`$pacer wait\` in the background and stop until it exits (at once if there is room again). Until then only saving work runs: Read, Write, Edit, Bash commands that start with git, gh or pacer, and reporting back (SendMessage, SubagentHandback, AskUserQuestion)."
       reason=$(printf '%s' "$reason" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g') || return 0 ;;
   esac
   now=$(date +%s) || return 0
@@ -192,6 +196,10 @@ fi
 tool=$(str tool_name) || exit 0
 case $tool in
   Read|Write|Edit|MultiEdit|NotebookEdit|TodoWrite|Grep|Glob|LS) exit 0 ;;
+  # Reporting back and finishing: a subagent's handback, a message to its
+  # caller or a peer, a question to the user, leaving plan mode, stopping a
+  # background task. Each ends or hands off work rather than starting more.
+  SubagentHandback|SendMessage|AskUserQuestion|ExitPlanMode|TaskStop) exit 0 ;;
   Bash)
     cmd=$(printf '%s' "$input" | /usr/bin/plutil -extract tool_input.command raw -o - - 2>/dev/null) || exit 0
     # Space, tab and newline, built so no editor can strip them.
@@ -220,7 +228,8 @@ case $tool in
       *) word=${rest%%[$blank;&|]*} ;;
     esac
     case $word in
-      git|*/git) exit 0 ;;
+      # gh: dispatch CI that runs during the wait, open the checkpoint's PR.
+      git|*/git|gh|*/gh) exit 0 ;;
       # The session is asking Pacer (its `wait`, a gate): the next call is
       # judged afresh rather than from this pause's cached verdict.
       pacer|*/pacer) rm -f "$cache" 2>/dev/null; exit 0 ;;
