@@ -158,7 +158,9 @@ exactly as it always has.
   Code's settings. `pacer plugin status` says which you have. Settings can
   still copy the skill into `~/.claude/skills` instead, kept in step with the
   app, with one optional `CLAUDE.md` line that makes it the default for long
-  runs.
+  runs. With `PACER_TOOL_GATE=1` in a session's environment, the plugin also
+  refuses that session's tool calls once its login is past the safe limit,
+  all but the ones that save work, and tells it to checkpoint and wait.
 - **`pacer` in your terminal.** `pacer report` shows every window for the
   account you're on; `pacer gate` and `pacer wait` are what the skill paces
   with, for your own scripts too. It reads Pacer directly, so the local API
@@ -264,7 +266,7 @@ see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 | `Pacer.app` | Main UI + menu-bar item. Data collection (FSEvents JSONL scan + OAuth poll) runs in-process inside this binary — there is no separate daemon. |
 | `PacerWidgets` | WidgetKit extension — reads the shared App Group store directly. |
 | `PacerCore` | Shared Swift package — parsers, models, scan coordinator, recomputers. |
-| `Skills/` | The Claude Code plugin (#132), listed by the marketplace in `.claude-plugin/marketplace.json`: `pacer/` is the skill, `hooks/` loads its `pacing.md` into every session, `.claude-plugin/plugin.json` carries the version (the newest release's). The same `Skills/pacer` is copied into `Pacer.app/Contents/Resources` and, on request, into `~/.claude/skills/`; `ClaudeSkillInstaller` re-syncs that copy after an app update. |
+| `Skills/` | The Claude Code plugin (#132), listed by the marketplace in `.claude-plugin/marketplace.json`: `pacer/` is the skill, `hooks/` loads its `pacing.md` into every session (and holds the opt-in tool gate, `pre-tool-pause.sh`), `.claude-plugin/plugin.json` carries the version (the newest release's). The same `Skills/pacer` is copied into `Pacer.app/Contents/Resources` and, on request, into `~/.claude/skills/`; `ClaudeSkillInstaller` re-syncs that copy after an app update. |
 | `PacerRelauncher` | At `Pacer.app/Contents/Helpers/PacerRelauncher`: a small process each running Pacer starts, which relaunches Pacer if it crashes or is killed (never after a quit), and stops after three relaunches in 30 minutes. It collects nothing; its logic is the `PacerRelaunch` library in `PacerCore`. |
 | `PacerCLI.app` | The `pacer` command line, at `Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer`: an app-like bundle signed into the App Group, so it can read the store with the local API off. Its logic is the `PacerPace` library in `PacerCore`. |
 

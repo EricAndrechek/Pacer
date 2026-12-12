@@ -348,6 +348,40 @@ Code's user settings. It prints that first and asks y/N at a terminal;
 anywhere else it needs `--yes`. Run it only when the user asks for it.
 `PACER_CLAUDE` names the `claude` to run; `CLAUDE_CONFIG_DIR` is honoured.
 
+## The tool gate: a pause pushed into a running turn (plugin, opt-in)
+
+The plugin ships a PreToolUse hook, `hooks/pre-tool-pause.sh`, that does
+nothing unless **`PACER_TOOL_GATE=1`** is in the session's environment:
+export it before starting `claude`, or put it in a settings file's `env`
+(`"env": {"PACER_TOOL_GATE": "1"}` in `~/.claude/settings.json` for every
+session, or a project's `.claude/settings.json` for that project). Turned on,
+it asks `pacer gate` about the session's login before tool calls, at most
+once every 10 seconds per session (the verdict is cached in
+`~/.claude/pace/tool-gate-session-<id>.cache`, beside its own state file
+`tool-gate-session-<id>.json`, so the session's own verdict is never
+rewritten). While that gate says PAUSE, the session's login is past its safe
+limit, and the hook refuses every tool call except what saving work needs,
+with a reason like:
+
+```
+Pacer: 5h at 97% (safe limit 96%) on this session's login. Checkpoint your
+work now, then run `pacer wait --through-next-pause` in the background and
+stop until it exits. Until then only saving work runs: Read, Write, Edit, and
+Bash commands that start with git or pacer.
+```
+
+(in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
+Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
+`TodoWrite`, and `Bash` whose first word, after any `cd <dir> &&` and
+`VAR=value`, is `git` or `pacer` (so commit, push and `pacer wait` run).
+Refused: everything else, `Agent` and `Task` included. A tool call itself
+costs nothing against the limit; the model turn that reads its result does,
+and every tool call is followed by one, so refusing subagents alone would
+not stop a session working through ordinary tool calls, which is how
+sessions met the limit mid-turn. It never refuses when Pacer gives no signal
+(exit 2 or 4: Pacer not installed, not running, misconfigured), on an error
+of its own, or for a call it cannot read. A cache hit runs no `pacer` at all.
+
 ## Rotation: when another login ends a pause
 
 A PAUSE on a machine with several logins says what ends it, and stores it in

@@ -1,5 +1,5 @@
 {
-  "description": "Pacer: the always-on pacing note (pacing.md), at the start of every session.",
+  "description": "Pacer: the always-on pacing note (pacing.md), at the start of every session; and, with PACER_TOOL_GATE=1 in the session's environment, tool calls refused past the safe limit (all but saving work) until the session checkpoints and waits.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,18 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/session-start.sh"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/pre-tool-pause.sh",
+            "timeout": 15
           }
         ]
       }
