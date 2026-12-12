@@ -394,7 +394,9 @@ and every tool call is followed by one, so refusing subagents alone would
 not stop a session working through ordinary tool calls, which is how
 sessions met the limit mid-turn. It never refuses when Pacer gives no signal
 (exit 2 or 4: Pacer not installed, not running, misconfigured), on an error
-of its own, or for a call it cannot read. A cache hit runs no `pacer` at all.
+of its own, or for a call it cannot read. A cache hit runs no `pacer` at all,
+and the gates it does run are left out of the CLI's run log
+(`PACER_RUN_LOG=skip`), which they would otherwise fill.
 
 ## Rotation: when another login ends a pause
 

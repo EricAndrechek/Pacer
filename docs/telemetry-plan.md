@@ -346,7 +346,13 @@ The `chart_image_copy`, `chart_image_save` and `chart_image_share` names above a
 installs `PostHogAnalyticsSink`). The widget and the CLI never link PostHog:
 the widget's taps arrive as URLs and its refreshes through `WidgetRefreshLog`;
 the CLI's runs through `CLIRunLog` (start lines carry flag names,
-`CLIRunLog.flagNames`, known names only).
+`CLIRunLog.flagNames`, known names only). A run with `PACER_RUN_LOG=skip` in
+its environment is not logged, so not counted in `cli.*` or `cli_command`:
+the plugin's opt-in tool gate (`Skills/hooks/pre-tool-pause.sh`) sets it on
+the `pacer gate` it runs up to once every 10 seconds per session, which would
+fill the log's 512 KB cap within hours and trim away the runs it counts. No
+other counter reaches the app from the CLI, so the hook's gates are not
+counted anywhere.
 
 
 Status: PLAN, not built. Branch `exp/sentry-telemetry`, rebased on main aa7fbf7a (2026-11-02). Written 2026-10-21 from a code survey of

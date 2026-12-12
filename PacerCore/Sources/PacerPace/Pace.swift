@@ -230,6 +230,16 @@ public enum Pace {
     /// itself talking to anything: two appended lines, no SDK, no store.
     /// Arguments are never logged, only the subcommand name when it is one we
     /// define. Help is not a run worth counting.
+    ///
+    /// Nor is a run with `PACER_RUN_LOG=skip` in its environment: the plugin's
+    /// tool gate (`Skills/hooks/pre-tool-pause.sh`) sets it on the `pacer gate`
+    /// it runs, up to once every 10 seconds per session for as long as the
+    /// session makes tool calls. Logged, those gates would fill the log's
+    /// 512 KB cap within hours on a busy Mac and trim away the day's own runs.
+    /// No other counter reaches the app from the CLI, so they are not counted
+    /// at all (docs/telemetry-plan.md, `cli_command`).
+    static let runLogSkipKey = "PACER_RUN_LOG"
+
     public static func runLogged(_ arguments: [String],
                                  environment: [String: String] = ProcessInfo.processInfo.environment,
                                  io: PaceIO = .standard,
@@ -239,7 +249,7 @@ public enum Pace {
         let asksHelp = sub == "feedback"
             ? PaceFeedbackArguments.parse(Array(arguments.dropFirst())) == .help
             : arguments.contains { $0 == "-h" || $0 == "--help" }
-        guard !asksHelp, sub != "help", logURL != nil else {
+        guard !asksHelp, sub != "help", logURL != nil, environment[runLogSkipKey] != "skip" else {
             return run(arguments, environment: environment, io: io)
         }
         let name = CLIRunLog.safeName(sub, known: Set(subcommands).union(["feedback", "help"]))

@@ -51,6 +51,7 @@ struct PacePreToolHookTests {
             try """
             #!/bin/sh
             printf '%s %s\\n' "${CLAUDE_CODE_SESSION_ID:-}" "$*" >>"$RIG/calls"
+            printf '%s\\n' "${PACER_RUN_LOG:-}" >>"$RIG/runlog"
             [ -f "$RIG/answer/delay" ] && sleep "$(cat "$RIG/answer/delay")"
             state=
             while [ $# -gt 0 ]; do [ "$1" = --state ] && state=$2; shift; done
@@ -96,6 +97,12 @@ struct PacePreToolHookTests {
         var calls: [String] {
             ((try? String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8)) ?? "")
                 .split(separator: "\n").map(String.init)
+        }
+
+        /// Each call's `PACER_RUN_LOG`, in order.
+        var runLog: [String] {
+            ((try? String(contentsOf: dir.appendingPathComponent("runlog"), encoding: .utf8)) ?? "")
+                .split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
         }
 
         /// Make the cached verdict `seconds` old.
@@ -198,6 +205,8 @@ struct PacePreToolHookTests {
         try rig.ageCache(by: 11)
         _ = try rig.call("Agent")
         #expect(rig.calls.count == 2, "a verdict 11 seconds old is asked again: \(rig.calls)")
+        // Neither is written to the CLI's run log, which these would flood.
+        #expect(rig.runLog == ["skip", "skip"], "\(rig.runLog)")
     }
 
     @Test func pastTheSafeLimitItRefusesWithTheGatesNumbers() throws {

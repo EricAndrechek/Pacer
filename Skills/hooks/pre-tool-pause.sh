@@ -45,6 +45,7 @@
 # that file and the clock, no `pacer`. A miss runs `pacer gate` on its own
 # state file beside it (never the session's own verdict, which this must not
 # rewrite), under a lock, so a burst of parallel tool calls costs one gate.
+# Those gates are not written to the CLI's run log (PACER_RUN_LOG=skip).
 [ "${PACER_TOOL_GATE:-}" = 1 ] || exit 0
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
@@ -99,7 +100,10 @@ refresh() {
     v=$(field "$own" eta 2>/dev/null) || v=
     case $v in ''|0|*[!0-9]*) ;; *) set -- "$@" --eta "$v" ;; esac
   fi
-  out=$(CLAUDE_CODE_SESSION_ID=$session "$pacer" gate --state "$state" --retries 1 "$@" 2>/dev/null)
+  # PACER_RUN_LOG=skip: not written to the CLI's run log. Up to six gates a
+  # minute per session would fill its 512 KB within hours and trim away the
+  # runs it is there to count.
+  out=$(CLAUDE_CODE_SESSION_ID=$session PACER_RUN_LOG=skip "$pacer" gate --state "$state" --retries 1 "$@" 2>/dev/null)
   code=$?
   verdict=none reason=
   case $code in
