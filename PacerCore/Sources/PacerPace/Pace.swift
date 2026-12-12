@@ -329,6 +329,9 @@ public enum Pace {
     other-logins line, json's otherAccounts.withRoom) means room to resume
     onto: --resume-headroom points below every account-wide limit, as a wait
     needs; a login under its limit by less is "near its limit" (nearLimit).
+    While a switcher's heartbeat is fresh, "with room" counts only the logins
+    it targets; the rest are "with room outside the rotation"
+    (otherAccounts.withRoomOutsideRotation, and inRotation per login).
 
     Subcommands:
       accounts               every account: plan, live sessions, windows
@@ -1325,7 +1328,12 @@ final class PaceRun {
         }
         let shown = Set(rows.map(\.account))
         let everything = Self.rows(from: points, want: "all").filter { !shown.contains($0.account) }
-        return PaceOtherLogins(rows: everything, leaving: leavingBurns(), resumeHeadroom: resumeHeadroom)
+        // A running switcher's heartbeat says which of them it would move
+        // sessions to: "with room" counts those, so the line agrees with the
+        // `rotation:` line beside it. Any controller's, by the heartbeat's
+        // general contract (`PaceRotation`); one small file read.
+        return PaceOtherLogins(rows: everything, leaving: leavingBurns(), resumeHeadroom: resumeHeadroom,
+                               rotation: rotation())
     }
 
     /// The burn of each window on the login(s) judged, by identity: the work

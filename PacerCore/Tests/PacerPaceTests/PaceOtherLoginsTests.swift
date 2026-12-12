@@ -163,6 +163,102 @@ struct PaceOtherLoginsTests {
         #expect(out.contains("other logins: 1 with room (5h 18%, 7d 40%)"), "\(out)")
     }
 
+    // MARK: - With a running account switcher
+
+    /// A login the switcher targets (named by its first 8, as controllers
+    /// do), and one with room it never targets.
+    static let target = "e5f6a7b8-0000-4000-8000-000000000001"
+    static let outsider = "c0ffee00-0000-4000-8000-000000000002"
+
+    static func heartbeat(_ box: PaceSandbox, holding: Bool = false, targets: [String],
+                          active: String = "acct-main", age: TimeInterval = 10) throws {
+        let dir = box.dir.appendingPathComponent(".claude/pace")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let list = targets.map { "\"\($0)\"" }.joined(separator: ", ")
+        try """
+        {"v": 1, "updatedAt": "\(PaceFormat.utcStamp(Date().addingTimeInterval(-age)))", \
+        "active": "\(active)", "holding": \(holding), "targets": [\(list)]}
+
+        """.write(to: dir.appendingPathComponent("rotation.json"), atomically: true, encoding: .utf8)
+    }
+
+    /// "With room" is room to move to: among the switcher's targets, matched
+    /// by prefix. The login with room it never targets is named apart.
+    @Test func withASwitcherRoomCountsAmongItsTargets() throws {
+        let box = try PaceSandbox(metrics: Self.active + Self.max(Self.target, five: 0.18, seven: 0.40)
+                                  + Self.max(Self.outsider, five: 0.0, seven: 0.10))
+        try Self.heartbeat(box, targets: [String(Self.target.prefix(8))])
+        let out = runPace(box, ["report"]).out
+        #expect(out.contains("other logins: 1 with room (5h 18%, 7d 40%), 1 with room outside the rotation (5h 0%, 7d 10%)\n"),
+                "\(out)")
+        #expect(out.contains("rotation: on — at this login's limit"), "\(out)")
+    }
+
+    /// The incident: a holding switcher, and a login with room it never
+    /// targets. The two lines used to contradict each other.
+    @Test func aHoldingSwitcherWithRoomOnlyOutsideSaysSo() throws {
+        let box = try PaceSandbox(metrics: Self.active + Self.max(Self.outsider, five: 0.0, seven: 0.10)
+                                  + Self.max("acct-x", five: 0.1, seven: 0.99))
+        try Self.heartbeat(box, holding: true, targets: [])
+        let out = runPace(box, ["report"]).out
+        #expect(out.contains("other logins: 1 with room outside the rotation (5h 0%, 7d 10%), 1 spent until "), "\(out)")
+        #expect(!out.contains("other logins: 1 with room ("), "\(out)")
+        #expect(out.contains("rotation: on, holding — no login has room to move to\n"), "\(out)")
+    }
+
+    /// No fresh heartbeat, no change: every login with room is room.
+    @Test func withoutAFreshHeartbeatNothingChanges() throws {
+        let metrics = Self.active + Self.max(Self.target, five: 0.18, seven: 0.40)
+            + Self.max(Self.outsider, five: 0.0, seven: 0.10)
+        let box = try PaceSandbox(metrics: metrics)
+        let none = runPace(box, ["report"]).out
+        #expect(none.contains("other logins: 2 with room (5h 0%, 7d 10%)\n"), "\(none)")
+        #expect(!none.contains("outside the rotation"), "\(none)")
+        try Self.heartbeat(box, targets: [String(Self.target.prefix(8))], age: 600)
+        let stale = runPace(box, ["report"]).out
+        #expect(stale.contains("other logins: 2 with room (5h 0%, 7d 10%)\n"), "a stopped switcher's file is ignored: \(stale)")
+        #expect(!stale.contains("rotation:"), "\(stale)")
+    }
+
+    /// The login the switcher is on is in the rotation: after a switch,
+    /// Pacer's data can name it among the other logins for a moment (#531),
+    /// and a session on its own profile sees it there for good.
+    @Test func theSwitchersOwnLoginIsInTheRotation() throws {
+        let rows = [row("acct-main-full-id", "five_hour", 20, resets: "6000"),
+                    row(Self.outsider, "five_hour", 10, resets: "6000")]
+        let rotation = PaceRotation(updatedAt: Date(), active: "acct-mai", holding: true, targets: [])
+        let others = try #require(PaceOtherLogins(rows: rows, rotation: rotation))
+        #expect(others.withRoomInRotation.map(\.account) == ["acct-main-full-id"])
+        #expect(others.withRoomOutsideRotation.map(\.account) == [Self.outsider])
+        #expect(others.line(now: Date()) == "other logins: 1 with room (5h 20%), 1 with room outside the rotation (5h 10%)")
+        // No switcher: both are room, as they always were.
+        #expect(PaceOtherLogins(rows: rows)?.line(now: Date()) == "other logins: 2 with room (5h 10%)")
+    }
+
+    /// `json` mirrors it in additive fields; `withRoom` still counts every
+    /// login with room, and without a switcher the fields are absent.
+    @Test func jsonMirrorsItInAdditiveFields() throws {
+        let box = try PaceSandbox(metrics: Self.active + Self.max(Self.target, five: 0.18, seven: 0.40)
+                                  + Self.max(Self.outsider, five: 0.0, seven: 0.10))
+        func others() throws -> [String: Any] {
+            let out = runPace(box, ["json"]).out
+            let object = try #require(JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
+            return try #require(object["otherAccounts"] as? [String: Any])
+        }
+        let plain = try others()
+        #expect(plain["withRoom"] as? Int == 2)
+        #expect(plain["withRoomOutsideRotation"] == nil)
+        #expect((plain["logins"] as? [[String: Any]])?.allSatisfy { $0["inRotation"] == nil } == true)
+
+        try Self.heartbeat(box, targets: [String(Self.target.prefix(8))])
+        let rotating = try others()
+        #expect(rotating["withRoom"] as? Int == 2)
+        #expect(rotating["withRoomOutsideRotation"] as? Int == 1)
+        let logins = try #require(rotating["logins"] as? [[String: Any]])
+        #expect(logins.first { $0["account"] as? String == Self.target }?["inRotation"] as? Bool == true)
+        #expect(logins.first { $0["account"] as? String == Self.outsider }?["inRotation"] as? Bool == false)
+    }
+
     func row(_ account: String, _ identity: String, _ percent: Double, resets: String) -> PaceRow {
         PaceRow(account: account, identity: identity, label: PaceRules.label(forIdentity: identity),
                 model: PaceRules.model(forIdentity: identity), percent: percent, resetsIn: resets,
