@@ -44,6 +44,8 @@ enough. A `wait` looks the session's account up again on every poll, so a switch
 
 `pacer report` prints this session's login's windows, then, when other logins exist, one line: `other logins: 1 with room (7d 4%), 1 near its limit, 2 spent until Sat`. "Spent" means an account-wide window is at or over its safe limit (the gate's rule). "With room" means room to resume onto: every account-wide window at least `--resume-headroom` points below its limit (by default 20 minutes at the higher of that login's burn and this one's, at least 5) — the bar `wait` applies to a switch and the one a rotation controller applies. "Near its limit" is under the limit by less than that. A window is account-wide, not machine-wide: one login's percentage is not the machine's capacity. The line is omitted with one login and under `--account all`. `pacer json` carries the same in `otherAccounts` (`withRoom`, `nearLimit`, `spent`, `spentUntilSeconds`, and per login its `state`: `room`, `near` or `spent`). Pacers before this one counted every login under its safe limit in `withRoom`, near ones included.
 
+**With an account switcher running, "with room" means room to move to: among its targets.** While its heartbeat is fresh (see "Rotation" below), the line counts "with room" only among the logins the heartbeat lists as targets (or the login it is on), and names the others with room apart: `other logins: 1 with room outside the rotation (5h 0%)`. That is room a person could switch to by hand, not room the switcher will use, so it no longer reads as room beside `rotation: on, holding — no login has room to move to`. `json` adds `withRoomOutsideRotation` (how many of `withRoom` the switcher would not move to; `withRoom` still counts them all) and, per login, `inRotation`; both are absent without a fresh heartbeat. Any controller that writes the heartbeat gets this, by the same contract.
+
 When an account switcher is running (see "Rotation" below), `report` adds `rotation: on — at this login's limit the account switcher moves sessions to a login with room`, or that it is holding, and a `full in` on an account-wide window reads `(rotation moves on)`: it is this login filling, not the machine. `report` may also print `note: N login changes today had no switch behind them — check the switcher's log`: the switcher's log is not being read, so sessions may be judged on the old login.
 
 ## `accounts` and `sessions`: every login, and who is on it
@@ -113,6 +115,7 @@ Exit codes:
 | `gate` | GO | PAUSE | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | GO | PAUSE | unknown / stale | — | — | — | — |
 | `wait` | resume | — | — | far-off reset → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait --until-pause` | — | the pause: checkpoint | — | no pause within `--max-wait` → re-arm | no Pacer | misconfigured | bad `--window` |
 
 Three of those are "no signal" rather than "no budget", and they are not the
 same as each other:
@@ -272,9 +275,38 @@ own `PACE_RUN`; that still works.)
   one. Run it in the background at session start and after each resume: a
   session that reaches the real limit mid-step cannot start a wait of its
   own, and the armed one is what wakes it.
+- `--until-pause` (`wait` only): the other end of a pause. While the gate's
+  rules say GO it re-gates every `--interval` (default 15 seconds, about how
+  often Pacer's API rebuilds its answer), prints nothing and writes no
+  verdict. The moment they would say PAUSE it does what `gate` does (writes
+  the pause, so every `status` reader sees it at once) and exits 10 with the
+  gate's PAUSE line: in informed pacing the window, its level, the safe
+  limit and the reset; in gate-only pacing what ends the pause, no
+  percentage. Room already short when it starts: 10 at once. It judges by
+  the gate's settings as any `wait` does (its own `--account`, `--window`,
+  `--cap`, `--margin`, `--model` and `--eta` win), on the login the session
+  is on at each look, so a switch onto a login with room keeps it watching
+  that one. It never exits 0: 20 when `--max-wait` passes with no pause
+  (re-arm it), 2 with no Pacer (it holds through a Pacer restart for
+  `--max-age` first). It cannot be combined with `--through-next-pause`;
+  run them as two background waits.
+  **Why:** the gate is pull-only, and a session gates once per wave, not
+  per turn. With several sessions on one login, the others' work can fill
+  it between two gates, and each session then meets the hard limit
+  mid-turn with nothing checkpointed. So with several sessions on one
+  login, keep `pacer wait --until-pause` armed in the background in each
+  one. Its exit is the moment to checkpoint; then run a plain `pacer wait`
+  in the background, even with an armed `--through-next-pause` still
+  running. A plain wait exits 0 at once if there is room again, and
+  otherwise holds this pause until it ends. A fresh `--through-next-pause`
+  is the wrong wait here: started after the pause, one that first sees room
+  (a switch landed, the window reset) waits for the *next* pause to begin
+  and end, and the session sits stopped with room. An armed one can miss a
+  pause that ends between two of its looks the same way. Re-arm both after
+  the resume.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
-  of sleeping for days.
+  of sleeping for days. For `--until-pause`, how long it watches.
 - `--max-age S` (default 900 = 15 min): how old a state file may be before
   `status` re-gates it (or, with `--no-refresh`, calls it stale). A GO's own
   projected expiry (`goUntil` in the state file) can only shorten it. It is
@@ -321,6 +353,54 @@ EricAndrechek/Pacer`), which adds the Pacer marketplace and plugin to Claude
 Code's user settings. It prints that first and asks y/N at a terminal;
 anywhere else it needs `--yes`. Run it only when the user asks for it.
 `PACER_CLAUDE` names the `claude` to run; `CLAUDE_CONFIG_DIR` is honoured.
+
+## The tool gate: a pause pushed into a running turn (plugin, opt-in)
+
+The plugin ships a PreToolUse hook, `hooks/pre-tool-pause.sh`, that does
+nothing unless **`PACER_TOOL_GATE=1`** is in the session's environment:
+export it before starting `claude`, or put it in a settings file's `env`
+(`"env": {"PACER_TOOL_GATE": "1"}` in `~/.claude/settings.json` for every
+session, or a project's `.claude/settings.json` for that project). Turned on,
+it asks `pacer gate` about the session's login before tool calls, at most
+once every 10 seconds per session (the verdict is cached in
+`~/.claude/pace/tool-gate-session-<id>.cache`, beside its own state file
+`tool-gate-session-<id>.json`, so the session's own verdict is never
+rewritten). It gates with the session's own `--cap`, `--margin` and `--eta`
+when the session's last verdict (`state-session-<id>.json`) records them,
+and with the defaults (the safe limit) otherwise, so it judges as the
+session's own `wait` does. While that gate says PAUSE, the session's login
+is past its safe limit, and the hook refuses every tool call except what
+saving work needs, with a reason like:
+
+```
+Pacer: 5h at 97% (safe limit 96%) on this session's login. Checkpoint your
+work now, then run `pacer wait` in the background and stop until it exits
+(at once if there is room again). Until then only saving work runs: Read,
+Write, Edit, Bash commands that start with git, gh or pacer, and reporting
+back (SendMessage, SubagentHandback, AskUserQuestion).
+```
+
+(in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
+A plain `wait`, not `--through-next-pause`: started when room is already
+back (a switch landed, the window reset), that one waits for the *next*
+pause to begin and end, while a plain one exits 0 at once. A `pacer`
+command run while refusing drops the cached verdict, so the call after that
+`wait` is judged afresh.
+Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
+`TodoWrite`; the read-only searches `Grep`, `Glob` and `LS`; what a session
+or subagent reports and finishes with, `SubagentHandback`, `SendMessage`,
+`AskUserQuestion`, `ExitPlanMode` and `TaskStop`; and `Bash` whose first
+word, after any `cd <dir> &&` and `VAR=value`, is `git`, `gh` or `pacer`
+(so commit, push, dispatching CI to run during the wait, and `pacer wait`).
+Refused: everything else, `Agent` and `Task` included. A tool call itself
+costs nothing against the limit; the model turn that reads its result does,
+and every tool call is followed by one, so refusing subagents alone would
+not stop a session working through ordinary tool calls, which is how
+sessions met the limit mid-turn. It never refuses when Pacer gives no signal
+(exit 2 or 4: Pacer not installed, not running, misconfigured), on an error
+of its own, or for a call it cannot read. A cache hit runs no `pacer` at all,
+and the gates it does run are left out of the CLI's run log
+(`PACER_RUN_LOG=skip`), which they would otherwise fill.
 
 ## Rotation: when another login ends a pause
 

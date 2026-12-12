@@ -62,7 +62,9 @@ answers them first (`worker/pages.test.ts`).
   [docs/telemetry-plan.md](../docs/telemetry-plan.md), "Feed requests", has the
   event. Only GETs from a `Pacer/` User-Agent are counted, 304s included; never
   HEAD, crawlers, `curl` (the release workflow's and `bin/ship.sh`'s checks),
-  DNT or GPC. The client's IP address and headers are never sent.
+  DNT or GPC. The `X-Pacer-First-Today` and `X-Pacer-Build` headers
+  (#634) become `first_today` and `build` on the event; a request without them,
+  from an older app, is counted as before. The client's IP address and headers are never sent.
 - **What routing the feed through the Worker costs.** Each feed request is a
   Worker request (about five a day per Mac). The site is on the Workers Free
   plan, and an account past its account-wide daily request limit answers

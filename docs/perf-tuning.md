@@ -797,6 +797,34 @@ gone four days later; the `AppNap adapter assertion` and
 `FUSBProcessWindowState` lines were still there, and a nap shows in them as
 the adapter's assertion shrinking to `Enable PreventTimerThrottleTier5`.
 
+**What is drawn waits for the unlock (#616).** With the data path holding its
+activity, the locked hangs that were left were drawing: on 2026-12-11 (13:14–
+13:16Z) four of 2.3–9.4 s, each `screen locked 1/1`, `visible none 1/1`,
+`verdict starved`, napped at priority 4 under memory pressure, between stall
+lines ending `ran: status item layout`: the menu bar label laying itself out
+for a menu bar the lock screen covered. `ViewRefreshGate` now holds what is
+drawn while the screen is locked as well as while every display sleeps, on
+loginwindow's notice confirmed by the window server's session, asked again at
+every refresh it would hold and whenever Pacer turns visible, active or key;
+the menu opening delivers outright. A locked stretch should read:
+
+```
+[ViewWork] screen locked — holding view refreshes
+[ViewWork] displays asleep, screen locked — still holding view refreshes   (if they sleep)
+[ViewWork] screen locked — still holding view refreshes                    (a display woke at the lock screen)
+[ViewWork] screen unlocked — delivered 5 held signal(s): scan cycle, rate-limit write, live meter, minute tick ×3, token pool · held 12m 5s
+```
+
+and its stall lines ` · views held (screen locked)`, with no `menu bar label`
+or `status item layout` in their ` · ran: …` (a held signal's own name may
+still be there: the trail marks every offer, held or not). `screen unlocked
+(window server, …)` in place of the last line means the unlock notice never
+came and a fallback caught it. `screen reported locked, but the window server
+does not say so` means the two disagreed and nothing was held. A hang behind
+the lock with nothing of Pacer on screen is no longer a Sentry error: it is
+counted as `main_thread.hang_unseen_locked` (`HangReportPolicy`), and its
+`[Hang]` lines are written as before.
+
 ## Scan priority on a loaded Mac (2026-12-09, #608)
 
 Every cycle used to run at `ScanCoordinator.loopPriority`, utility (#326).

@@ -65,14 +65,22 @@ public final class RenderReadinessTracker: Sendable {
         timeout: Duration, quiet: Duration = .milliseconds(500),
         poll: Duration = .milliseconds(50)
     ) async -> Outcome {
-        let clock = ContinuousClock()
+        await waitUntilIdle(timeout: timeout, quiet: quiet, poll: poll, clock: ContinuousClock())
+    }
+
+    /// The same wait on a clock the caller supplies: a test drives the quiet
+    /// window with a manual one, so its verdict does not depend on how late a
+    /// loaded machine runs its other tasks (#630).
+    func waitUntilIdle<C: Clock>(
+        timeout: Duration, quiet: Duration, poll: Duration, clock: C
+    ) async -> Outcome where C.Duration == Duration {
         let deadline = clock.now.advanced(by: timeout)
-        var idleSince: ContinuousClock.Instant?
+        var idleSince: C.Instant?
         while true {
             if pendingLabels.isEmpty {
                 let since = idleSince ?? clock.now
                 idleSince = since
-                if clock.now - since >= quiet { return .idle }
+                if since.duration(to: clock.now) >= quiet { return .idle }
             } else {
                 idleSince = nil
             }
@@ -83,7 +91,7 @@ public final class RenderReadinessTracker: Sendable {
                 let left = pendingLabels
                 return left.isEmpty ? .idle : .timedOut(pending: left)
             }
-            try? await Task.sleep(for: poll)
+            try? await clock.sleep(for: poll)
         }
     }
 }

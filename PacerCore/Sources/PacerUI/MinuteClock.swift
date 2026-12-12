@@ -3,7 +3,7 @@ import Observation
 import PacerCore
 
 /// The clocks the app's ages and countdowns are drawn on, held while every
-/// display sleeps (#428): `minute`, `PacerReadAge.Schedule`'s whole minutes,
+/// display sleeps or the screen is locked (#428, #616): `minute`, `PacerReadAge.Schedule`'s whole minutes,
 /// and `fifteenSeconds`, for the token pool's "just now" and cooling.
 ///
 /// Every age, countdown and "limit in 40 min" on the dashboard and in the
@@ -15,8 +15,9 @@ import PacerCore
 ///
 /// One task drives each clock. It sleeps until its next tick comes due on
 /// the app's clock (`PacerClock.now`), then waits in
-/// `ViewRefreshGate.untilAwake()`, which returns at once while any display is
-/// awake; while every display sleeps it waits for the wake. Either way it then
+/// `ViewRefreshGate.untilAwake()`, which returns at once while anyone could be
+/// looking; while every display sleeps or the screen is locked it waits for
+/// the wake or the unlock. Either way it then
 /// publishes what the app's clock says at that moment. Views read `now` in
 /// their own `body` (`PacerMinuteTimeline`, `PacerFifteenSecondTimeline`), so
 /// each tick redraws exactly the views a `TimelineView` would have, and

@@ -132,19 +132,21 @@ import PacerTestSandbox
     // MARK: - The loop gives each cycle its priority
 
     /// End to end through `runForever`, from a loop started at utility as the
-    /// app starts it: the launch's cycle and a backfill run at utility, an
-    /// incremental cycle at default.
+    /// app starts it: the launch's cycle and a backfill are started at utility,
+    /// an incremental cycle at default.
     ///
-    /// Slow in a full run, by design: every test's coordinator shares the
-    /// scan actor, which serves its default-priority jobs first, so this
-    /// loop's utility cycles wait for them — #608's starvation, in miniature.
-    /// So the test waits off the scan actor, on a lock, rather than queueing
-    /// a job there every few milliseconds ahead of the cycles it waits for.
+    /// What is asserted is the priority each cycle is STARTED with, recorded
+    /// by a stand-in for the cycle's body (`cycleBodyForTesting`); the cycle's
+    /// real work is not run, and the next cycle's kind is chosen by the test
+    /// (`outlookForTesting`). #630: this test used to run real cycles and wait
+    /// for them, and on a loaded Mac utility-priority work is held back on
+    /// purpose (#608), so the wait could outlast any limit. What a real cycle
+    /// decides its kind from is covered by the `cycleKind` tests above and by
+    /// `theLaunchsWorkIsOwedUntilACycleCommits`.
     @Test(.timeLimit(.minutes(5)))
     func theLoopRunsIncrementalCyclesAtDefaultAndTheRestAtUtility() async throws {
         let r = try Self.root(files: ["a.jsonl": [Self.line("1", at: Date().addingTimeInterval(-60))]])
         defer { try? FileManager.default.removeItem(at: r) }
-        let transcript = r.appendingPathComponent("projects/-tmp-priority/a.jsonl")
         let coordinator = Self.coordinator(root: r, container: try PacerStore.makeInMemoryContainer())
         let seen = CycleLog()
         await Self.record(coordinator, into: seen)
@@ -153,52 +155,49 @@ import PacerTestSandbox
         }
 
         // 1. The launch's first cycle: a cold start, at utility.
-        try await Self.waitFor { seen.count == 1 }
+        try await Self.waitFor { seen.contains(.coldStart, after: 0) }
         #expect(seen[0].kind == .coldStart)
-        #expect(seen[0].priority == ScanCoordinator.loopPriority)
 
-        // 2. A duplicate repair asked for past its warm-up: a backfill, handed
-        //    back to the loop and run at utility. (Whatever the integrity read
-        //    the first cycle started finds is settled by the same cycle.)
-        await coordinator.awaitIntegrityRead()
-        await Self.askForDuplicateRepair(coordinator)
-        let beforeRepair = await coordinator.nextCycleOutlook()
-        #expect(ScanCoordinator.cycleKind(beforeRepair) == .backfill)
+        // 2. A duplicate repair owed: a backfill, handed back to the loop and
+        //    started at utility.
+        let afterStep1 = seen.count
+        await Self.setOutlook(coordinator, .init(duplicateRepairDue: true))
         await coordinator.watcherForTesting.manualTrigger()
-        try await Self.waitFor { seen.count == 2 }
-        #expect(seen[1].kind == .backfill)
-        #expect(seen[1].priority == ScanCoordinator.loopPriority)
+        try await Self.waitFor { seen.contains(.backfill, after: afterStep1) }
 
         // 3. A new turn and nothing owed: incremental, at default.
-        try Self.append(Self.line("2", at: Date()), to: transcript)
-        let beforeTurn = await coordinator.nextCycleOutlook()
-        #expect(ScanCoordinator.cycleKind(beforeTurn) == .incremental)
+        let afterStep2 = seen.count
+        await Self.setOutlook(coordinator, .init())
         await coordinator.watcherForTesting.manualTrigger()
-        try await Self.waitFor { seen.count == 3 }
-        #expect(seen[2].kind == .incremental)
-        #expect(seen[2].priority == ScanCoordinator.incrementalPriority)
+        try await Self.waitFor { seen.contains(.incremental, after: afterStep2) }
 
         // 4. And the next one too: the reader stays at default between cycles.
-        try Self.append(Self.line("3", at: Date()), to: transcript)
+        let afterStep3 = seen.count
         await coordinator.watcherForTesting.manualTrigger()
-        try await Self.waitFor { seen.count == 4 }
-        #expect(seen[3].priority == ScanCoordinator.incrementalPriority)
+        try await Self.waitFor { seen.contains(.incremental, after: afterStep3) }
 
         await coordinator.stop()
         _ = try await run.value
+
+        // Every cycle the loop started, a stray buffered trigger's included,
+        // was started at the priority its kind gets.
+        for i in 0..<seen.count {
+            let entry = seen[i]
+            let kind = try #require(entry.kind)
+            #expect(entry.priority == ScanCoordinator.priority(for: kind), "cycle \(i): \(kind)")
+        }
     }
 
     @ScanActor
     private static func record(_ coordinator: ScanCoordinator, into seen: CycleLog) {
-        coordinator.afterTranscriptReadHook = {
+        coordinator.cycleBodyForTesting = {
             seen.append(priority: Task.currentPriority, kind: coordinator.lastCycleKind)
         }
     }
 
     @ScanActor
-    private static func askForDuplicateRepair(_ coordinator: ScanCoordinator) {
-        coordinator.repairClock = { Date().addingTimeInterval(ScanCoordinator.duplicateRepairWarmUp + 60) }
-        coordinator.requestDuplicateRepair()
+    private static func setOutlook(_ coordinator: ScanCoordinator, _ outlook: ScanCoordinator.CycleOutlook) {
+        coordinator.outlookForTesting = outlook
     }
 
     /// Until a cycle has committed, the launch's work is owed and the version
@@ -287,6 +286,10 @@ import PacerTestSandbox
             entries.withLock { $0.append(Entry(priority: priority, kind: kind)) }
         }
         var count: Int { entries.withLock { $0.count } }
+        /// A cycle of `kind` recorded after the first `index` entries.
+        func contains(_ kind: ScanCoordinator.CycleKind, after index: Int) -> Bool {
+            entries.withLock { $0.dropFirst(index).contains { $0.kind == kind } }
+        }
         subscript(_ i: Int) -> Entry { entries.withLock { $0[i] } }
     }
 }

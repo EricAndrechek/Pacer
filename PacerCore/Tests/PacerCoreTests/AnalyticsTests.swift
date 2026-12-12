@@ -29,6 +29,7 @@ struct AnalyticsTests {
         let attributes: Telemetry.Attributes = [
             "settings.cost_mode": .string("auto"),
             "accounts.count": .int(2),
+            "collections.count": .int(CheckInFields.collectionsBand(3)),
             "note": .string("failed at \(Self.fakePath) for \(Self.fakeEmail)"),
             "account": .string(Self.fakeAccountId),
             "dir": .string("~/.claude/projects/\(Self.fakeProjectDir)/x.jsonl"),
@@ -51,6 +52,7 @@ struct AnalyticsTests {
         for key in ["email", "account_id", "env.path", "project"] { #expect(props[key] == nil) }
         #expect(props["settings.cost_mode"] as? String == "auto")
         #expect(props["accounts.count"] as? Int == 2)
+        #expect(props["collections.count"] as? Int == 3)
         #expect((props["$set"] as? [String: Any])?["org_id"] == nil)
         #expect((props["$set_once"] as? [String: Any])?["install.first_seen"] as? String == "2026-10-01")
     }

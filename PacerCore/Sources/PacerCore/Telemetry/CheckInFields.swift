@@ -13,6 +13,12 @@ public enum CheckInFields {
         return names.isEmpty ? "none" : names.sorted().joined(separator: "+")
     }
 
+    /// How many project collections this Mac has, exactly, never below 0: the
+    /// daily check-in's `collections.count`. Exact, like `accounts.count`: a
+    /// count of collections identifies no one, and the opt-in toggle allows
+    /// useful numbers (owner, 2026-12-11). The name is from when it was banded.
+    public static func collectionsBand(_ count: Int) -> Int { max(0, count) }
+
     /// Whether the 5-hour window exists for the scope being reported: for one
     /// account its own flag (`scoped`, nil when that account is unknown), for
     /// all accounts only when not every one lacks it. No accounts yet is

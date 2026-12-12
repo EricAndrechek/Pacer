@@ -266,6 +266,19 @@ struct PaceStateFile {
     /// The lock a refreshing `status` holds beside this file (#266).
     var lockPath: String { path + ".lock" }
 
+    /// What the plugin's PreToolUse hook names its per-session files by:
+    /// `tool-gate-session-<tag>.json`, its own `pacer gate --state`, and
+    /// `.cache`, the verdict it reuses for 10 seconds.
+    static let toolGatePrefix = "tool-gate-session-"
+
+    /// `<name>.cache.<pid>`: the hook writes its cache under its own pid and
+    /// renames it into place, so this is left only when it was stopped between.
+    static func isCacheTemporary(_ name: String) -> Bool {
+        guard let range = name.range(of: ".cache.", options: .backwards) else { return false }
+        let pid = name[range.upperBound...]
+        return !pid.isEmpty && pid.allSatisfy(\.isASCII) && pid.allSatisfy(\.isNumber)
+    }
+
     /// How long another session's default verdict is kept. Any verdict is
     /// stale after `--max-age` (15 minutes by default), so a week is only
     /// about not deleting the file of a session that is still around.
@@ -279,9 +292,14 @@ struct PaceStateFile {
         let dir = (path as NSString).deletingLastPathComponent
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
-        // A session's `pacer mode` choice goes with it.
-        for name in names where (name.hasPrefix("state-session-") || name.hasPrefix("mode-session-"))
-            && name.hasSuffix(".json") {
+        // A session's `pacer mode` choice goes with it, and so do the plugin's
+        // tool gate's verdict and cache (`Skills/hooks/pre-tool-pause.sh`),
+        // and a cache's temporary copy (`.cache.<pid>`) that a hook killed
+        // between writing and renaming it left behind.
+        for name in names where ((name.hasPrefix("state-session-") || name.hasPrefix("mode-session-"))
+            && name.hasSuffix(".json"))
+            || (name.hasPrefix(Self.toolGatePrefix)
+                && (name.hasSuffix(".json") || name.hasSuffix(".cache") || Self.isCacheTemporary(name))) {
             let file = (dir as NSString).appendingPathComponent(name)
             guard file != path,
                   let modified = (try? fm.attributesOfItem(atPath: file))?[.modificationDate] as? Date,

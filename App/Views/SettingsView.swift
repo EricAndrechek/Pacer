@@ -1877,7 +1877,7 @@ private struct DesktopCredentialsCard: View {
                 Text("Lets Pacer keep working when you use Claude Desktop / general chat rather than the Claude Code CLI. Pacer decrypts Desktop's stored token (read-only — it never refreshes or writes it) and uses whichever of Desktop or Claude Code is freshest.")
                 Text("Turning this on triggers a one-time macOS keychain approval for “Claude Safe Storage” — click Always Allow so Pacer can read it silently afterward.")
                     .padding(.top, 2)
-                Text("Desktop chat keeps no token record on this Mac. It counts only toward account usage.")
+                Text("Chat, and sessions that run in Anthropic's cloud, keep no token record on this Mac. They count only toward account usage.")
                     .padding(.top, 2)
                 addFolderControl
                     .padding(.top, 4)

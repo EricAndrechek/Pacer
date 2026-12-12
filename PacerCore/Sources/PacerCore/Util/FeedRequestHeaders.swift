@@ -11,6 +11,13 @@ import Foundation
 ///   previous request of this kind (`never` when there was none).
 /// - `X-Pacer-Version` (price history only; the appcast's User-Agent already
 ///   carries it).
+/// - `X-Pacer-First-Today: 1` on the first request of each kind in the Mac's
+///   local day, absent otherwise (#634). Counting the requests that carry it
+///   gives Macs per day with no id, telemetry-off Macs included. Not
+///   identifying: one bit a day, the same for every Mac.
+/// - `X-Pacer-Build: release|debug` (#634), so source builds are not counted
+///   as releases. The app supplies it (PacerCore cannot see its build
+///   configuration), with the id, only from the user's own app.
 /// - `X-Pacer-Id`: the install id, **only** while the Usage-data toggle is on.
 ///   `idHeader` takes the toggle as a closure and is called per request, so a
 ///   change applies to the very next one. PacerCore does not know where the
@@ -23,6 +30,42 @@ public enum FeedRequestHeaders {
     public static let sinceField = "X-Pacer-Since-Last-Check"
     public static let versionField = "X-Pacer-Version"
     public static let idField = "X-Pacer-Id"
+    public static let firstTodayField = "X-Pacer-First-Today"
+    public static let buildField = "X-Pacer-Build"
+
+    /// The two feeds, each with its own "first request today".
+    public enum Kind: Sendable {
+        case appcast, priceHistory
+
+        /// Last local day (`YYYY-MM-DD`) on which this kind sent the header,
+        /// next to `pacer.appcast.lastCheck` / `pacer.priceHistory.lastFetch`.
+        public var lastFirstTodayKey: String {
+            switch self {
+            case .appcast: PacerPreferenceKeys.appcastLastFirstToday
+            case .priceHistory: PacerPreferenceKeys.priceHistoryLastFirstToday
+            }
+        }
+    }
+
+    /// `[X-Pacer-First-Today: 1]` when this is the first request of `kind` in
+    /// the Mac's local day, else `[:]`. Only when `record` (the user's own
+    /// app: tests and diagnostic runs neither send it nor use up the day, or
+    /// they would stand in for a Mac). The attempt counts, a failed one
+    /// included, like the since-last-check date: a day whose first request
+    /// never reached the site goes uncounted, a small undercount.
+    public static func firstTodayHeader(kind: Kind, store: UserDefaults, now: Date, record: Bool,
+                                        calendar: Calendar = .current) -> [String: String] {
+        guard record else { return [:] }
+        let today = CheckInFields.format(now, calendar: calendar)
+        if store.string(forKey: kind.lastFirstTodayKey) == today { return [:] }
+        store.set(today, forKey: kind.lastFirstTodayKey)
+        return [firstTodayField: "1"]
+    }
+
+    /// `X-Pacer-Build` for a build configuration name (`release` or `debug`).
+    public static func buildHeader(_ config: String) -> [String: String] {
+        ["release", "debug"].contains(config) ? [buildField: config] : [:]
+    }
 
     /// Bucket edges are inclusive at the lower bound: exactly 1 h is `1-6h`.
     public static func sinceBucket(since last: Date?, now: Date) -> String {
@@ -95,7 +138,7 @@ public enum FeedRequestHeaders {
 }
 
 /// The price-history fetch's header source. The app installs a provider at
-/// launch that adds the id; the default carries only version, check kind and
+/// launch that adds the id and the build; the default carries only version, check kind and
 /// the since bucket.
 public final class FeedRequestHeaderProvider: @unchecked Sendable {
     public typealias Provider = @Sendable () -> [String: String]

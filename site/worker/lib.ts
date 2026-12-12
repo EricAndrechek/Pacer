@@ -435,11 +435,19 @@ export function feedEvent(request: Request, file: FeedFile, status: number, now:
   if (check) properties.check_kind = check;
   const since = allowListed(request.headers.get('X-Pacer-Since-Last-Check'), SINCE_LAST_CHECK);
   if (since) properties.since_last_check = since;
+  // X-Pacer-First-Today (#634): exactly `1`, else left out. Counting these on
+  // the price history is Macs per day, telemetry-off ones included.
+  if (request.headers.get('X-Pacer-First-Today') === '1') properties.first_today = true;
+  // X-Pacer-Build (#634): source builds are told apart from releases.
+  const build = allowListed(request.headers.get('X-Pacer-Build'), BUILD_KINDS);
+  if (build) properties.build = build;
   return { distinctId: id ?? crypto.randomUUID(), properties };
 }
 
 /** X-Pacer-Check (Pacer 0.9.5+): the user's Check for Updates, or Sparkle's own schedule (price fetches: scheduled). */
 const CHECK_KINDS = ['manual', 'scheduled'] as const;
+/** X-Pacer-Build (#634): the app's build configuration. */
+const BUILD_KINDS = ['release', 'debug'] as const;
 /** X-Pacer-Since-Last-Check (Pacer 0.9.5+): how long since this Mac last checked, as a band. */
 const SINCE_LAST_CHECK = ['lt1h', '1-6h', '6-12h', '12-24h', '1-7d', 'gt7d', 'never'] as const;
 

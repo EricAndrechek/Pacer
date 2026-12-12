@@ -641,6 +641,17 @@ enum PaceFormat {
 /// Only account-wide windows decide. A per-model cap (Ultra's, or Fable's) is
 /// not the login's capacity, and an Ultra login has no 5-hour window at all,
 /// so it is judged on its weekly one alone.
+///
+/// **With a running account switcher, room to move to is room among its
+/// targets.** `report` once printed `other logins: 1 with room (5h 0%)` beside
+/// `rotation: on, holding — no login has room to move to`: the login with room
+/// was one the switcher never targets. A fresh heartbeat (`PaceRotation`) is
+/// how any controller says which logins it would move sessions to, by its own
+/// bar, so while one is fresh the line counts "with room" among those, and
+/// names the others with room as `with room outside the rotation`. This is
+/// the heartbeat's general contract, believed as `switchOutlook` believes it,
+/// not a policy of Pacer's about which logins may be used. Without a fresh
+/// heartbeat nothing changes.
 struct PaceOtherLogins: Equatable, Sendable {
     struct Window: Equatable, Sendable {
         let label: String
@@ -665,12 +676,17 @@ struct PaceOtherLogins: Equatable, Sendable {
     }
 
     let logins: [Login]
+    /// A running switcher's fresh heartbeat; nil when none is running.
+    let rotation: PaceRotation?
 
     /// Nil when `rows` holds no login with an account-wide window. `leaving`
     /// is the burn of each window (by identity) on the login being left, so
     /// a target needs room for the work that would move onto it;
-    /// `resumeHeadroom` is `--resume-headroom` (nil: auto).
-    init?(rows: [PaceRow], leaving: [String: Double] = [:], resumeHeadroom: Int? = nil) {
+    /// `resumeHeadroom` is `--resume-headroom` (nil: auto); `rotation` a fresh
+    /// heartbeat, which decides which logins with room are room to move to.
+    init?(rows: [PaceRow], leaving: [String: Double] = [:], resumeHeadroom: Int? = nil,
+          rotation: PaceRotation? = nil) {
+        self.rotation = rotation
         var order: [String] = []
         for row in rows where row.model.isEmpty && !order.contains(row.account) { order.append(row.account) }
         logins = order.map { account in
@@ -698,12 +714,32 @@ struct PaceOtherLogins: Equatable, Sendable {
         if logins.isEmpty { return nil }
     }
 
+    /// Every login with room, in the rotation or not: what `json`'s
+    /// `withRoom` has always counted.
     var withRoom: [Login] { logins.filter(\.hasRoom) }
     var nearLimit: [Login] { logins.filter(\.isNear) }
     var spent: [Login] { logins.filter(\.isSpent) }
 
+    /// Whether a running switcher would have sessions on `account`: one of
+    /// its targets, matched as it names them (an id or its first 8), or the
+    /// login it is on, which `PaceRotation.read` drops from the targets and
+    /// Pacer's data can still show as another login for a moment after a
+    /// switch (#531). Every login is, with no switcher running.
+    func inRotation(_ account: String) -> Bool {
+        guard let rotation else { return true }
+        return PaceRotation.same(account, rotation.active)
+            || rotation.targets.contains { PaceRotation.same(account, $0) }
+    }
+
+    /// Logins with room to move to: with a running switcher, those it would
+    /// move to; otherwise every login with room.
+    var withRoomInRotation: [Login] { withRoom.filter { inRotation($0.account) } }
+    /// Logins with room the running switcher would not move to. Empty with
+    /// no switcher running.
+    var withRoomOutsideRotation: [Login] { withRoom.filter { !inRotation($0.account) } }
+
     /// The login with the most room: the lowest peak.
-    var best: Login? { withRoom.min { $0.peak < $1.peak } }
+    static func best(_ logins: [Login]) -> Login? { logins.min { $0.peak < $1.peak } }
 
     /// When the first spent login is usable again.
     var spentUntil: Int? { spent.compactMap(\.freeIn).min() }
@@ -712,11 +748,18 @@ struct PaceOtherLogins: Equatable, Sendable {
         windows.map { "\($0.label) \(PaceFormat.percent($0.percentText))%" }.joined(separator: ", ")
     }
 
-    /// `other logins: 1 with room (7d 4%), 1 near its limit, 2 spent until Sat`
+    /// `other logins: 1 with room (7d 4%), 1 near its limit, 2 spent until Sat`;
+    /// with a running switcher, `1 with room outside the rotation (5h 0%)` for
+    /// the logins with room it would not move to.
     func line(now: Date) -> String {
         var parts: [String] = []
-        if let best {
-            parts.append("\(withRoom.count) with room (\(Self.text(best.windows)))")
+        let moving = withRoomInRotation
+        if let best = Self.best(moving) {
+            parts.append("\(moving.count) with room (\(Self.text(best.windows)))")
+        }
+        let outside = withRoomOutsideRotation
+        if let best = Self.best(outside) {
+            parts.append("\(outside.count) with room outside the rotation (\(Self.text(best.windows)))")
         }
         if !nearLimit.isEmpty {
             parts.append("\(nearLimit.count) near \(nearLimit.count == 1 ? "its" : "their") limit")
@@ -738,13 +781,22 @@ struct PaceOtherLogins: Equatable, Sendable {
     /// For `pacer json`: each login with its account-wide windows, and for a
     /// spent one when it is usable again. `withRoom` counts only logins with
     /// room to resume onto (the bar above); `nearLimit` the ones short of it.
+    ///
+    /// With a running switcher, two additive fields mirror the line:
+    /// `withRoomOutsideRotation`, how many of `withRoom` it would not move to,
+    /// and on each login `inRotation`. `withRoom` keeps counting all of them,
+    /// so a controller that reads it to choose targets is not shown only its
+    /// own last choice back. Absent with no switcher running.
     var json: String {
         let items = logins.map { login in
             "{\"account\": \"\(login.account)\", \"state\": \"\(login.state)\", "
             + "\"freeInSeconds\": \(login.isSpent ? login.freeIn.map(String.init) ?? "null" : "null"), "
+            + (rotation == nil ? "" : "\"inRotation\": \(inRotation(login.account)), ")
             + "\"windows\": \(Self.json(login.windows))}"
         }
-        return "{\"withRoom\": \(withRoom.count), \"nearLimit\": \(nearLimit.count), \"spent\": \(spent.count), "
+        return "{\"withRoom\": \(withRoom.count), "
+            + (rotation == nil ? "" : "\"withRoomOutsideRotation\": \(withRoomOutsideRotation.count), ")
+            + "\"nearLimit\": \(nearLimit.count), \"spent\": \(spent.count), "
             + "\"spentUntilSeconds\": \(spentUntil.map(String.init) ?? "null"), "
             + "\"logins\": [" + items.joined(separator: ", ") + "]}"
     }

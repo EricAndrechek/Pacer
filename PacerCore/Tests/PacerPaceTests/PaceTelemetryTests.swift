@@ -80,6 +80,22 @@ struct PaceTelemetryTests {
         #expect(!FileManager.default.fileExists(atPath: log.path))
     }
 
+    /// The plugin's tool gate runs `pacer gate` up to once every 10 seconds
+    /// per session, with `PACER_RUN_LOG=skip`: those runs leave the log alone.
+    /// Any other value is logged as usual.
+    @Test func aRunAskedToSkipTheLogIsNotLogged() throws {
+        let box = try PaceSandbox(metrics: nil)
+        let log = box.dir.appendingPathComponent("cli-runs.log")
+        let capture = PaceCapture()
+        let code = Pace.runLogged(["gate", "--retries", "1"], environment: Self.env(box, extra: ["PACER_RUN_LOG": "skip"]),
+                                  io: Self.io(box, capture: capture, sent: Sent()), logURL: log)
+        #expect(code == 2, "\(capture.text)")
+        #expect(!FileManager.default.fileExists(atPath: log.path))
+        _ = Pace.runLogged(["gate", "--retries", "1"], environment: Self.env(box, extra: ["PACER_RUN_LOG": ""]),
+                           io: Self.io(box, capture: capture, sent: Sent()), logURL: log)
+        #expect(CLIRunLog.lines(at: log).map(\.kind) == [.start, .end])
+    }
+
     // MARK: - Feedback
 
     @Test func feedbackSendsByDefaultAndSaysSo() throws {
