@@ -12,8 +12,8 @@ import Foundation
 // A locked screen does the same a minute in (#598, #616). The lock screen
 // covers every window while the displays stay lit for as long as the
 // display-sleep timer takes, and within a minute macOS App-Naps Pacer, every
-// thread at priority 4. The data path holds an activity that lifts the nap
-// while it works (`DataPathActivity`); what was left on 2026-12-11 was drawing
+// thread at priority 4. The data path holds an activity of its own that lifts
+// the nap while it works; what was left on 2026-12-11 was drawing
 // for nobody: four hangs of 2.3–9.4 s, each `screen locked`, `visible none`
 // and napped under memory pressure, between stall lines ending
 // `ran: status item layout`, the menu bar label laying itself out for a menu
