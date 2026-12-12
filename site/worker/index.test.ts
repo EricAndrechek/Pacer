@@ -448,14 +448,16 @@ describe('the update feed and the price history', () => {
     await call('/appcast.xml', mac(SPARKLE_UA, { 'X-Pacer-First-Today': 'true', 'X-Pacer-Build': 'Release' }));
     await call('/appcast.xml', mac(SPARKLE_UA, { 'X-Pacer-First-Today': '0', 'X-Pacer-Build': 'release' }));
     await call('/appcast.xml', mac(SPARKLE_UA));
-    expect(captured[0]?.properties).toMatchObject({ first_today: true, build: 'debug' });
-    expect(captured[1]?.properties).toMatchObject({ build: 'unknown' });
-    expect('first_today' in captured[1]!.properties).toBe(false);
-    expect('first_today' in captured[2]!.properties).toBe(false);
-    expect(captured[2]?.properties).toMatchObject({ build: 'release' });
+    // The captured bodies are parsed JSON (`unknown` to the type checker).
+    const props = (i: number) => captured[i]!.properties as Record<string, unknown>;
+    expect(props(0)).toMatchObject({ first_today: true, build: 'debug' });
+    expect(props(1)).toMatchObject({ build: 'unknown' });
+    expect('first_today' in props(1)).toBe(false);
+    expect('first_today' in props(2)).toBe(false);
+    expect(props(2)).toMatchObject({ build: 'release' });
     // An old app sends neither: nothing is added.
-    expect('first_today' in captured[3]!.properties).toBe(false);
-    expect('build' in captured[3]!.properties).toBe(false);
+    expect('first_today' in props(3)).toBe(false);
+    expect('build' in props(3)).toBe(false);
   });
 
   it('joins the Mac\'s own analytics through a valid X-Pacer-Id, still without a person profile', async () => {
