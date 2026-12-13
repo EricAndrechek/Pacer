@@ -2775,7 +2775,9 @@ public final class ScanCoordinator {
                 .reduce(into: [:]) { out, entry in
                     let n = entry.value - (pollutionBefore[entry.key] ?? 0)
                     if n > 0 { out[entry.key] = n }
-                }
+                },
+            keptStoredOverBehindMap: activePersister.stats.keptStoredOverBehindMap
+                - beforeStats.keptStoredOverBehindMap
         )
         lastCycleInsertedCount = cycleStats.inserted
 
@@ -4287,6 +4289,9 @@ public final class ScanCoordinator {
         let otherFast = "hFast=\(h.fastPathApplied)/\(h.bucketsRecomputed) pFast=\(pj.fastPathApplied)/\(pj.pairsRecomputed) sFast=\(ss.fastPathApplied)/\(ss.sessionsRecomputed) sMiss=\(ss.missPolluted)/\(ss.missExpired)/\(ss.missUncached)"
             + Self.pollutionToken(r.persisterStats.sessionPollution)
         let base = "\(kind) files=\(r.scanProgress.filesScanned) skipped=\(r.scanProgress.filesSkipped) parsed=\(r.scanProgress.entriesParsed) inserted=\(r.persisterStats.inserted) dups=\(r.persisterStats.skippedAsDuplicate) upg=\(r.persisterStats.upgradedFromPartial) aggs=\(r.recomputeStats.aggregatesUpserted) hourAggs=\(r.hourlyRecomputeStats.aggregatesUpserted) projAggs=\(r.projectRecomputeStats.aggregatesUpserted) sess=\(r.sessionRecomputeStats.sessionsUpserted) fast=\(dailyFast)/\(dailyPairs) \(otherFast) ms=\(Int(r.durationSeconds * 1000))\(Self.lagToken(r.ingestLagSeconds))"
+            // A dedup map found behind the store (`SamplePersister.applyIfAhead`).
+            + (r.persisterStats.keptStoredOverBehindMap > 0
+                ? " keptStored=\(r.persisterStats.keptStoredOverBehindMap)" : "")
         let p = r.phaseTimings
         let phases = "[autoA=\(Self.fmtMs(p.autoAliasMs)) prep=\(Self.fmtMs(p.metaPrepMs)) mig=\(Self.fmtMs(p.migrationMs)) consume=\(Self.fmtMs(p.consumeChangedPathsMs)) scan=\(Self.fmtMs(p.scanMs)) flush=\(Self.fmtMs(p.flushMs)) curs=\(Self.fmtMs(p.saveCursorsMs)) dailyR=\(Self.fmtMs(p.dailyRecomputeMs)) hourR=\(Self.fmtMs(p.hourlyRecomputeMs)) projR=\(Self.fmtMs(p.projectRecomputeMs)) sessR=\(Self.fmtMs(p.sessionRecomputeMs)) probe=\(Self.fmtMs(p.probeMs)) save=\(Self.fmtMs(p.saveMs)) notif=\(Self.fmtMs(p.notifMs))\(p.archiveRestoreMs > 0 ? " restore=\(Self.fmtMs(p.archiveRestoreMs))" : "")]"
         return "\(base) \(phases)"
