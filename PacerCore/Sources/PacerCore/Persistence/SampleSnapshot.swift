@@ -244,6 +244,22 @@ public protocol AggregatableSample {
 
 extension SampleSnapshot.Row: AggregatableSample {}
 
+extension SampleSnapshot.Row {
+    /// A sample's rollup columns as a value, the way `RawSampleReader` reads
+    /// a stored one: an unstamped hour falls back to the clock's.
+    init(_ sample: TokenSample) {
+        self.init(
+            date: sample.date, model: sample.model, projectPath: sample.projectPath,
+            sessionId: sample.sessionId, sampledAt: sample.sampledAt,
+            localHour: sample.localHour >= 0
+                ? sample.localHour
+                : Calendar.current.component(.hour, from: sample.sampledAt),
+            ccVersion: sample.ccVersion, breakdown: sample.breakdown,
+            sourceCostUSD: sample.sourceCostUSD, accountId: sample.accountId,
+            speed: sample.speed, inferenceGeo: sample.inferenceGeo)
+    }
+}
+
 public extension TokenSample {
     /// The five billable categories as a value, so a stored row aggregates
     /// through exactly the same path a snapshot row does.
