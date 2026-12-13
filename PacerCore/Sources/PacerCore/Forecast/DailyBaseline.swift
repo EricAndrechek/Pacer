@@ -53,7 +53,7 @@ public enum DailyBaseline {
     /// has on hand. Several rows share a date (one per model), so they are
     /// summed per day first.
     public static func yesterdayRank(
-        rows: [DailyRow], now: Date = Date(), calendar: Calendar = .current
+        rows: [DailyRow], now: Date = Date(), calendar: Calendar = .pacerGregorian
     ) -> (cost: Double, rankFromTop: Int, of: Int)? {
         var byDay: [String: Double] = [:]
         for row in rows { byDay[row.date, default: 0] += row.totalCostUSD }

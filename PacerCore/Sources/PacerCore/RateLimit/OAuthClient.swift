@@ -641,6 +641,7 @@ func parseRetryAfter(_ raw: String?) -> TimeInterval? {
 private let httpDateFormatter: DateFormatter = {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
+    f.calendar = Calendar(identifier: .gregorian)
     f.timeZone = TimeZone(identifier: "GMT")
     f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
     return f

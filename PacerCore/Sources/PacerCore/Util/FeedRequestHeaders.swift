@@ -54,7 +54,7 @@ public enum FeedRequestHeaders {
     /// included, like the since-last-check date: a day whose first request
     /// never reached the site goes uncounted, a small undercount.
     public static func firstTodayHeader(kind: Kind, store: UserDefaults, now: Date, record: Bool,
-                                        calendar: Calendar = .current) -> [String: String] {
+                                        calendar: Calendar = .pacerGregorian) -> [String: String] {
         guard record else { return [:] }
         let today = CheckInFields.format(now, calendar: calendar)
         if store.string(forKey: kind.lastFirstTodayKey) == today { return [:] }

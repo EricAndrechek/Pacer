@@ -30,7 +30,7 @@ public enum MonthlyProjector {
     public static func project(
         dailyCosts: [String: Double],
         now: Date = Date(),
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         halfLifeDays: Double = 14
     ) -> Estimate {
         guard let monthInterval = calendar.dateInterval(of: .month, for: now),

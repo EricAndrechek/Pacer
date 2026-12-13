@@ -138,6 +138,7 @@ extension LoginSwitchEvidence {
         if let logTail {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
             formatter.timeZone = timeZone
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss,SSS"
             let marker = " - INFO - Switched from account "

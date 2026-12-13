@@ -47,32 +47,56 @@ public enum CheckInFields {
     // MARK: - Install date
 
     /// The day this install was first seen, "YYYY-MM-DD" in local time.
-    /// - `stored` is what an earlier launch saved; it always wins.
+    /// - `stored` is what an earlier launch saved; it wins unless it is not a
+    ///   plausible Gregorian day (before Pacer existed, or more than a year
+    ///   ahead of `now`), as a pre-#650 value written in another calendar is.
     /// - Otherwise the earliest evidence the store holds (`earliestEvidence`,
     ///   e.g. the oldest account's `firstSeenAt`), else `now`.
     /// Returns the day and whether it must be saved.
     public static func installFirstSeen(stored: String?, earliestEvidence: Date?, now: Date,
-                                        calendar: Calendar = .current) -> (day: String, save: Bool) {
-        if let stored, parse(stored, calendar: calendar) != nil { return (stored, false) }
+                                        calendar: Calendar = .pacerGregorian) -> (day: String, save: Bool) {
+        if let stored, let d = parse(stored, calendar: calendar), isPlausible(d, calendar: calendar, now: now) {
+            return (stored, false)
+        }
         let basis = min(earliestEvidence ?? now, now)
         return (format(basis, calendar: calendar), true)
     }
 
     /// Whole days from the first-seen day to `now`; never negative.
-    public static func installAgeDays(firstSeen: String, now: Date, calendar: Calendar = .current) -> Int {
+    public static func installAgeDays(firstSeen: String, now: Date,
+                                   calendar: Calendar = .pacerGregorian) -> Int {
         guard let start = parse(firstSeen, calendar: calendar) else { return 0 }
-        let days = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: now)).day ?? 0
+        let g = gregorian(like: calendar)
+        let days = g.dateComponents([.day], from: start, to: g.startOfDay(for: now)).day ?? 0
         return max(days, 0)
     }
 
+    /// Pacer's first release is after 2024; a day a year past `now` is a clock
+    /// or calendar error. Either way the stored value is re-derived once.
+    static func isPlausible(_ day: Date, calendar: Calendar, now: Date) -> Bool {
+        let g = gregorian(like: calendar)
+        guard let floor = g.date(from: DateComponents(year: 2024, month: 1, day: 1)),
+              let ceiling = g.date(byAdding: .year, value: 1, to: now) else { return false }
+        return day >= floor && day <= ceiling
+    }
+
+    /// A day string is a key and a sent value: whatever calendar the caller
+    /// holds (a Mac's current one may be Islamic, Buddhist, Japanese, #650),
+    /// only its time zone is used, and the year, month and day are Gregorian.
+    private static func gregorian(like calendar: Calendar) -> Calendar {
+        var g = Calendar(identifier: .gregorian)
+        g.timeZone = calendar.timeZone
+        return g
+    }
+
     static func format(_ date: Date, calendar: Calendar) -> String {
-        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        let c = gregorian(like: calendar).dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
     static func parse(_ day: String, calendar: Calendar) -> Date? {
         let parts = day.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3, parts[0] > 2000 else { return nil }
-        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+        return gregorian(like: calendar).date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
     }
 }

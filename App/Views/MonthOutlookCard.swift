@@ -60,7 +60,7 @@ struct MonthOutlookCard: View {
     /// Nil when the read failed.
     private nonisolated static func derive(_ context: ModelContext, _ key: DashboardRollupKey) -> MonthTotals? {
         let now = Date()
-        let cal = Calendar.current
+        let cal = Calendar.pacerGregorian
         let today = TokenSample.formatDate(now)
         let monthStart = TokenSample.formatDate(cal.dateInterval(of: .month, for: now)?.start ?? now)
         var month = MonthTotals()

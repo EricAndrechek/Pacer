@@ -9,10 +9,9 @@ public enum ChartShareShownGate {
 
     /// True, and remembers `now`'s day, if this chart has not been reported today.
     public static func take(_ chart: AnalyticsEvent.ShareChart, now: Date = Date(),
-                            calendar: Calendar = .current,
+                            calendar: Calendar = .pacerGregorian,
                             store: UserDefaults = PacerPreferences.privateStore) -> Bool {
-        let c = calendar.dateComponents([.year, .month, .day], from: now)
-        let day = String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        let day = CheckInFields.format(now, calendar: calendar)
         if store.string(forKey: key(chart)) == day { return false }
         store.set(day, forKey: key(chart))
         return true

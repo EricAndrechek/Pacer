@@ -358,7 +358,9 @@ final class ArchiveSync {
             t.cc1h += bucket.cacheCreation1hTokens
             stored[RawArchive.HourKey(date: bucket.date, hour: bucket.hour)] = t
         }
-        let calendar = Calendar.current
+        // The keys are Gregorian days: read their year, month and day as such,
+        // in the zone they were cut in (#650).
+        let calendar = Calendar.pacerGregorian
         let spans = Set(archived.keys).union(stored.keys)
             .filter { (archived[$0] ?? RawArchive.Totals()) != (stored[$0] ?? RawArchive.Totals()) }
             .compactMap { key -> DateInterval? in

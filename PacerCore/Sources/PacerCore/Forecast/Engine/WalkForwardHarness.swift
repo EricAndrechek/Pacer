@@ -74,7 +74,7 @@ public enum WalkForward {
         periods: [ForecastInput.PriorPeriod],
         periodEnd: (ForecastInput.PriorPeriod) -> Date,
         cutFractions: [Double],
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         regime: (ForecastInput) -> String = { _ in "all" }
     ) -> [Case] {
         var out: [Case] = []
@@ -93,7 +93,7 @@ public enum WalkForward {
         priors: [ForecastInput.PriorPeriod],
         periodEnd: (ForecastInput.PriorPeriod) -> Date,
         cutFractions: [Double],
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         regime: (ForecastInput) -> String = { _ in "all" }
     ) -> [Case] {
         let truth = period.total

@@ -64,7 +64,7 @@ public enum MonthlyForecast {
     public static func compute(
         dailyCosts: [String: Double],
         now: Date = Date(),
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         weekdayWeights: ActivityProfile.WeekdayWeights? = nil
     ) -> Projection? {
         let monthPrefix = monthPrefix(of: now, calendar: calendar)
@@ -128,8 +128,9 @@ public enum MonthlyForecast {
     /// Mirrors `TokenSample.formatDate`'s separator so the prefix
     /// `.hasPrefix` test matches.
     static func monthPrefix(of date: Date, calendar: Calendar) -> String {
-        let year = calendar.component(.year, from: date)
-        let month = calendar.component(.month, from: date)
-        return String(format: "%04d-%02d-", year, month)
+        // Row keys are Gregorian whatever calendar the caller holds (#650).
+        var g = Calendar(identifier: .gregorian)
+        g.timeZone = calendar.timeZone
+        return String(format: "%04d-%02d-", g.component(.year, from: date), g.component(.month, from: date))
     }
 }
