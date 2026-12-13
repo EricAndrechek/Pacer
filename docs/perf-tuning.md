@@ -39,7 +39,9 @@ later overnight loops, so don't put durable knowledge there.
    for the hourly, project and session rollups. Occasional gaps are
    pollution (recovery / cost-version bump / migration / a live check:
    a bucket rebuilt from its samples after a write, a close or the sweep,
-   logged as `verify: rebuilding daily a project b hourly c`, #151). A
+   logged as `verify: rebuilding daily a project b hourly c`, #151, and
+   followed by `verify: drift daily a/b …`: how many of the rebuilt rows
+   were wrong, #653). A
    ratio that stays near `0/M` cycle after cycle is a
    fast path that has silently stopped applying — `sFast` sat there for
    months, costing 1–2 s a cycle, because only the daily ratio was logged.
@@ -110,6 +112,9 @@ prose rationale together.
 | 22 | perf/fast-jsonl | Transcript lines split with `memchr` into one 1 MB read buffer (`TranscriptLineReader`), not a Swift loop appending every byte | the split: 75.9 G instructions → 1.03 G on 929 MB of real transcripts |
 | 23 | perf/fast-jsonl | Only lines that can hold a turn are decoded (`TurnLineFilter`: one vector pass for `"assistant"`, `\u006`/`\u007` escapes and NUL bytes); 85% of the bytes are never parsed | lines decoded 155,726 → 33,741; 137 of 929 MB |
 | 24 | perf/fast-jsonl | `JSONLLineParser.claudeCodeTimestamp` reads Claude Code's timestamp shape directly, the formatter only for any other (bit-identical `Date`s) | 25.8 G → 0.02 G for 30,629 timestamps; the bulk importer's too |
+| 25 | #653 | `dedup-index.bin` written once the dedup map is quiet ten minutes, and at a quit, not hourly while turns arrive | 22.7 → 8.3 writes a day of 37 MB on a 1.55M-turn store (0.85 → 0.31 GB), replayed |
+| 26 | #653 | Project-day rebuild reads SQLite through the smaller of the date and project-path indexes (`RawSampleReader.BucketReader`), not a fetch planned on the project's whole history | busiest day, 55 project-days: max 1,178 → 147 ms, p90 55 → 20 ms |
+| 27 | #653 | Live verifier: a written bucket checked once quiet 15 min, not 5 min after its first write; drift counted (`verify: drift`) | 0 drift in 572 rebuilt rows; project-day rebuilds ~1,790 → ~1,270 a day, replayed |
 
 Plus a `bin/dev-install.sh` `PACER_DEV_SKIP_NOTARIZE=1` escape hatch
 when the notarytool keychain profile is missing (the user's
@@ -1048,6 +1053,9 @@ frozen copy of its transcripts, bytes this process wrote
 - **A relaunch on the same schema: 27 MB.** The open 0.1 MB, the history
   prune 1.8 MB, the first cycle 25.4 MB, of which about 24 MB is
   `dedup-index.bin`, rewritten whole because its row count trails the store's.
+  Since #653 a cycle that inserts doesn't write it: the index is written once
+  the dedup map has been quiet ten minutes, and at a quit (below, "Writes and
+  CPU on an active Mac").
 - **0.8.2 → 0.8.3 (adds `TokenSample.thinkingTokens`): the open writes
   0.8 MB.** The rest is the relaunch's.
 - **A new model: 2,107 MB in the open if its name sorts first, 0.7 MB if it
@@ -1138,6 +1146,51 @@ archive reads (`RawLimitReader.archivedScopedRows` / `archivedRateRows`,
 `ORDER BY ZSAMPLEDAT` over a table indexed only on `accountId`) sorted in
 SQLite temp files, 36 MB written in 1.7 s for one account per pass. #544
 reads the archive once a day per account instead of every pass.
+
+## Writes and CPU on an active Mac (2026-12-13, #653)
+
+Two ongoing costs, measured on a 1.8 GB store with 1.55M turns (#647).
+
+**`dedup-index.bin`.** The index is read once, at the first insert after
+launch, and only if its row count is exactly the store's keyed row count:
+there is no catch-up from a stale one, so any insert after a write makes the
+next launch walk the store. Written once an hour while turns arrived, it was
+about 23 writes a day of 37 MB (0.85 GB), almost all stale within seconds. It
+is now written once the dedup map has been unchanged for ten minutes
+(`SamplePersister.indexQuietInterval`), and at a quit. Replaying two weeks of
+that Mac's turns through the rules (a cycle at each turn and at the 60 s
+backstop): 22.7 writes a day (0.85 GB) become 8.3 (0.31 GB). A write
+during a long busy stretch would not help a hard kill (it is stale at the
+next insert), so there is none; the walk a kill costs is the same as before:
+14–16 s on that store (8.5 s with its pages cached), once, at the next
+launch.
+
+Writing on quiet left one case the row count can't see: an upgrade saved
+after the last write, then a kill. The index loads with the partial copy's
+output, and a smaller replayed copy read as an upgrade. The stored row now
+decides an upgrade (`SamplePersister.applyIfAhead`, `keptStored=` on the
+scan line); `DedupIndexWritePolicyTests` kills a run at every step and holds
+the next launch to a walk's decisions.
+
+**Project-day rebuilds.** `date == d && projectPath == p` is planned on the
+project-path index: the project's whole history read to keep one day (76,447
+rows for 378 on the copy; `projR=2093` for one rebuild in the live log).
+`RawSampleReader.BucketReader` reads it as values, through whichever of the
+date and project-path indexes holds fewer rows (counted, capped at the day's),
+keeping SQLite off the other with a `+`. Raw vs fetched on a frozen copy:
+today's 15 project-days, median 1.0 vs 5.7 ms; the busiest day's 55 (55k
+turns), median 6.9 vs 9.7 ms, p90 20 vs 55 ms, max 147 vs 1,178 ms.
+
+**Live verification.** Each rebuild of a bucket the verifier picked and
+nothing else wrote is compared with its row (`verify: drift daily a/b project
+c/d hourly e/f`). On a frozen copy, rebuilding every bucket of the newest
+seven days from its samples, cost included, changed none of 572 rows (24
+daily, 258 project, 290 hourly), and every one of the store's 8,490 rollup
+rows matched its samples' tokens and counts. So a written bucket is now
+checked once its writes have stopped for 15 minutes, not 5 minutes after its
+first write; the 30-minute sweep is the floor for one written without a
+pause. Replayed over two weeks of turn times, project-day rebuilds go from
+~1,790 a day to ~1,270 (the sweep is most of what is left).
 
 ## Known correctness items
 

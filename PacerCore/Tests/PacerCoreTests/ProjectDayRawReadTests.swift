@@ -198,4 +198,64 @@ struct ProjectDayRawReadTests {
         }
         #expect(chosen.contains(.byProject) && chosen.contains(.byDate))
     }
+
+    // MARK: - Drift count
+
+    /// A rebuild of a bucket the verifier picked, and nothing else wrote,
+    /// that changes the row it replaces is drift; one that leaves it as it
+    /// was is not. Counted for each rollup.
+    @ScanActor
+    @Test func aVerifiedRebuildCountsTheRowsItCorrected() async throws {
+        let c = try makeStore()
+        try seed(c)
+        let context = ModelContext(c)
+        let pairs = try buckets(c)
+        let project = ProjectAggregateRecomputer(
+            container: c, context: context, mode: .auto, pricing: Self.pricing)
+        let daily = AggregateRecomputer(container: c, context: context, mode: .auto,
+                                        pricing: Self.pricing)
+        let hourly = HourlyAggregateRecomputer(container: c, context: context, mode: .auto,
+                                               pricing: Self.pricing)
+        let days = Set(try context.fetch(FetchDescriptor<TokenSample>()).map {
+            DateModelPair(date: $0.date, model: $0.model)
+        })
+        let allHours = Set(try context.fetch(FetchDescriptor<TokenSample>()).map {
+            DateHourModelTriple(date: $0.date, hour: $0.localHour, model: $0.model)
+        })
+        _ = try await project.recompute(pairs: pairs, polluted: pairs)
+        _ = try await daily.recompute(pairs: days, polluted: days)
+        _ = try await hourly.recompute(buckets: allHours, polluted: allHours)
+        try context.save()
+        // A cycle's few, under the bulk path's threshold, which counts nothing.
+        let hours = Set(allHours.sorted { "\($0.date)\($0.hour)\($0.model)" < "\($1.date)\($1.hour)\($1.model)" }
+            .prefix(10))
+        #expect(pairs.count < 64 && days.count < 64)
+
+        // One row of each drifts: a cost, a token count, a sample count.
+        let driftedProject = try #require(try context.fetch(FetchDescriptor<ProjectDailyAggregate>()).first)
+        driftedProject.totalCostUSD += 0.5
+        let driftedDay = try #require(try context.fetch(FetchDescriptor<DailyAggregate>()).first)
+        driftedDay.inputTokens += 1
+        let firstHour = try #require(hours.sorted { "\($0.date)\($0.hour)\($0.model)" < "\($1.date)\($1.hour)\($1.model)" }.first)
+        let hourKey = HourlyAggregate.makeKey(date: firstHour.date, hour: firstHour.hour, model: firstHour.model)
+        let driftedHour = try #require(try context.fetch(FetchDescriptor<HourlyAggregate>(
+            predicate: #Predicate { $0.dateHourModelKey == hourKey })).first)
+        driftedHour.sampleCount += 1
+        try context.save()
+
+        let p = try await project.recompute(pairs: pairs, polluted: pairs, verifying: pairs)
+        let d = try await daily.recompute(pairs: days, polluted: days, verifying: days)
+        let h = try await hourly.recompute(buckets: hours, polluted: hours, verifying: hours)
+        #expect((p.driftFound, p.driftChecked) == (1, pairs.count))
+        #expect((d.driftFound, d.driftChecked) == (1, days.count))
+        #expect((h.driftFound, h.driftChecked) == (1, hours.count))
+        try context.save()
+
+        // Rebuilt: nothing left to find.
+        let again = try await project.recompute(pairs: pairs, polluted: pairs, verifying: pairs)
+        #expect(again.driftFound == 0)
+        // And a rebuild nobody asked to verify counts nothing.
+        let unverified = try await project.recompute(pairs: pairs, polluted: pairs)
+        #expect(unverified.driftChecked == 0)
+    }
 }

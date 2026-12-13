@@ -53,6 +53,11 @@ public final class AggregateRecomputer {
         /// (recovery / cost-version bumps / migrations) is forcing the
         /// slow path.
         public var fastPathApplied: Int = 0
+        /// Of `verifying`, the rows a rebuild changed: drift the incremental
+        /// path had left (#151, #653).
+        public var driftFound: Int = 0
+        /// Of `verifying`, the rows rebuilt and compared.
+        public var driftChecked: Int = 0
     }
 
     /// Above this many dirty pairs we hand off to a background
@@ -87,7 +92,8 @@ public final class AggregateRecomputer {
         pairs: Set<DateModelPair>,
         pending: [DateModelPair: [TokenSample]] = [:],
         polluted: Set<DateModelPair> = [],
-        snapshots: SampleSnapshotCache? = nil
+        snapshots: SampleSnapshotCache? = nil,
+        verifying: Set<DateModelPair> = []
     ) async throws -> Stats {
         if pairs.isEmpty {
             return Stats(pairsRecomputed: 0, aggregatesUpserted: 0, aggregatesDeleted: 0)
@@ -132,7 +138,8 @@ public final class AggregateRecomputer {
                                  snapshot: pricingSnapshot, stats: &stats) {
                 continue
             }
-            try recomputeOne(pair: pair, snapshot: pricingSnapshot, stats: &stats)
+            try recomputeOne(pair: pair, snapshot: pricingSnapshot,
+                             verifying: verifying.contains(pair), stats: &stats)
         }
         // No save here — `ScanCoordinator.runScanCycle` does one
         // terminal save per cycle that commits this recomputer's
@@ -250,8 +257,11 @@ public final class AggregateRecomputer {
         }
     }
 
+    /// `verifying`: the live verifier picked it and nothing else wrote it
+    /// this cycle, so a rebuild that changes the row is drift (#653).
     private func recomputeOne(
-        pair: DateModelPair, snapshot: PricingTable.Snapshot, stats: inout Stats
+        pair: DateModelPair, snapshot: PricingTable.Snapshot, verifying: Bool = false,
+        stats: inout Stats
     ) throws {
         let dateString = pair.date
         let modelString = pair.model
@@ -268,6 +278,13 @@ public final class AggregateRecomputer {
                 predicate: #Predicate<DailyAggregate> { $0.dateModelKey == aggKey }
             )
         ).first
+        let before = verifying ? existing?.driftTotals : nil
+        defer {
+            if let before, let existing {
+                stats.driftChecked += 1
+                if existing.isDeleted || before != existing.driftTotals { stats.driftFound += 1 }
+            }
+        }
 
         if samples.isEmpty {
             if let existing {

@@ -2837,11 +2837,14 @@ public final class ScanCoordinator {
         // incremental cycle — every worker on its fast path — never touches it.
         let sampleSnapshots = SampleSnapshotCache(container: container)
         rebuildStep(.rebuildingDaily)
+        let verifyOnly = liveVerifyOnly
+        liveVerifyOnly = ([], [], [])
         let recomputeStats = try await recomputer.recompute(
             pairs: activePersister.dirtyPairs,
             pending: activePersister.pendingPairSamples,
             polluted: activePersister.pollutedDailyPairs,
-            snapshots: sampleSnapshots
+            snapshots: sampleSnapshots,
+            verifying: verifyOnly.daily
         )
         phase.dailyRecomputeMs = tickMs()
         logRepriceOutcome()
@@ -2862,7 +2865,8 @@ public final class ScanCoordinator {
             buckets: activePersister.dirtyHourBuckets,
             pending: activePersister.pendingHourSamples,
             polluted: activePersister.pollutedHourBuckets,
-            snapshots: sampleSnapshots
+            snapshots: sampleSnapshots,
+            verifying: verifyOnly.hourly
         )
         phase.hourlyRecomputeMs = tickMs()
 
@@ -2889,9 +2893,13 @@ public final class ScanCoordinator {
             pairs: activePersister.dirtyProjectDates,
             pending: activePersister.pendingProjectSamples,
             polluted: activePersister.pollutedProjectPairs,
-            snapshots: sampleSnapshots
+            snapshots: sampleSnapshots,
+            verifying: verifyOnly.project
         )
         phase.projectRecomputeMs = tickMs()
+        logLiveDrift(daily: (recomputeStats.driftFound, recomputeStats.driftChecked),
+                     project: (projectRecomputeStats.driftFound, projectRecomputeStats.driftChecked),
+                     hourly: (hourlyRecomputeStats.driftFound, hourlyRecomputeStats.driftChecked))
 
         // Record a stable color seed per project (git remote else path),
         // frozen in ProjectMeta so donut/legend colors survive renames and
@@ -3709,10 +3717,12 @@ public final class ScanCoordinator {
         }
     }
 
-    /// How soon after a fast-path write a bucket is rebuilt from its samples,
-    /// and how often every open bucket is, written to or not. The ten-minute
-    /// pass these replaced checked every open bucket together (#151).
-    nonisolated static let liveWriteDelay: TimeInterval = 5 * 60
+    /// How long after its last fast-path write a bucket is rebuilt from its
+    /// samples, and how often every open bucket is, written to or not. The
+    /// ten-minute pass these replaced checked every open bucket together
+    /// (#151). Fifteen minutes from the last write, not five from the first
+    /// (#653): see `LiveBucketVerifier`.
+    nonisolated static let liveWriteDelay: TimeInterval = 15 * 60
     nonisolated static let liveSweepAge: TimeInterval = 30 * 60
     /// Rebuilds per cycle, per kind. A day-long bucket re-reads a whole day's
     /// samples (hundreds of ms for a busy project); an hour bucket, an hour's.
@@ -3740,6 +3750,10 @@ public final class ScanCoordinator {
     var liveClock: () -> Date = { Date() }
     /// Whether this cycle's check marked anything, for `logIfInteresting`.
     private var liveVerifiedThisCycle = false
+    /// The buckets this cycle's check picked that nothing else wrote: their
+    /// rebuilds are compared with the rows they replace (#653).
+    private var liveVerifyOnly: (daily: Set<DateModelPair>, project: Set<ProjectDatePair>,
+                                 hourly: Set<DateHourModelTriple>) = ([], [], [])
 
     /// Drop every `SessionRollupCache` entry if prices changed since the
     /// last check (see `SessionRollupCache.forgetAllIfPricingChanged`).
@@ -3764,6 +3778,8 @@ public final class ScanCoordinator {
     /// Sessions are not in here: their cached totals expire on their own —
     /// see `SessionRollupCache.maxAge`.
     func verifyLiveBuckets(persister: SamplePersister, now: Date) throws {
+        // A cycle that died after its check must not hand its picks to this one.
+        liveVerifyOnly = ([], [], [])
         liveDaily.note(written: persister.dirtyPairs,
                        rebuilt: persister.pollutedDailyPairs, now: now)
         liveProject.note(written: persister.dirtyProjectDates,
@@ -3790,6 +3806,12 @@ public final class ScanCoordinator {
             log("verify: rebuilding daily \(pairs.count) project \(projects.count) hourly \(triples.count)"
                 + (queued > 0 ? " · \(queued) closed still queued" : ""))
             liveVerifiedThisCycle = true
+            // Those nothing else wrote this cycle: a rebuild that changes one
+            // of them is drift the incremental path left, counted by the
+            // recomputers and logged after them (#653).
+            liveVerifyOnly = (pairs.subtracting(persister.dirtyPairs),
+                              projects.subtracting(persister.dirtyProjectDates),
+                              triples.subtracting(persister.dirtyHourBuckets))
             persister.addDirtyPairs(pairs)
             persister.addDirtyProjectDates(projects)
             persister.addDirtyHourBuckets(triples)
@@ -3801,6 +3823,17 @@ public final class ScanCoordinator {
                           value: String(settled.timeIntervalSince1970))
             liveSettlePending = nil
         }
+    }
+
+    /// What the live verifier's rebuilds of otherwise untouched buckets found:
+    /// how many of the rows they replaced were wrong (#653). Drift is what the
+    /// timing in `LiveBucketVerifier` is a bet against, so every check says
+    /// how it came out.
+    private func logLiveDrift(daily: (found: Int, checked: Int), project: (found: Int, checked: Int),
+                              hourly: (found: Int, checked: Int)) {
+        guard daily.checked + project.checked + hourly.checked > 0 else { return }
+        log("verify: drift daily \(daily.found)/\(daily.checked) project \(project.found)/\(project.checked)"
+            + " hourly \(hourly.found)/\(hourly.checked)")
     }
 
     /// Queue every hour and day bucket that closed since the watermark.
