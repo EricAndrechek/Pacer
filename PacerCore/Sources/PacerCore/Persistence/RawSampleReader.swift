@@ -131,27 +131,61 @@ enum RawSampleReader {
     /// on a read-only connection held for one recompute.
     ///
     /// **Why.** The SwiftData fetch it replaces (`date == d && projectPath ==
-    /// p`) was planned on the project-path index: every sample the project
-    /// ever had, read to keep one day's. A project's history only grows
-    /// (Pacer never deletes raw data), so the rebuild did too: 76,447 rows
-    /// read for 378 on a 1.55M-row store, and 2.1 s for one verification
-    /// rebuild on a loaded Mac. Here the project-path comparison is written
-    /// `+ZPROJECTPATH`, which SQLite cannot answer from an index, so the
-    /// date index answers the query: at most one day's rows, whatever the
-    /// project's age (0.5 ms for the same 378). And a row is a value, where
-    /// the fetch made a `TokenSample` of each in the scan's long-lived context.
+    /// p`) was always planned on the project-path index: every sample the
+    /// project ever had, read to keep one day's. A project's history only
+    /// grows (Pacer never deletes raw data), so the rebuild did too: 76,447
+    /// rows read for 378 on a 1.55M-row store, and 2.1 s for one verification
+    /// rebuild on a loaded Mac. The date index has the opposite weakness: on a
+    /// busy day it holds tens of thousands of rows, most of other projects.
+    /// So the read counts which of the two holds fewer of the rows it would
+    /// visit, capped at the smaller count so counting never costs more than
+    /// reading, and plans on that one (a `+` in front of the other column
+    /// keeps SQLite off its index). On that store's busiest day, the
+    /// fetch's worst project-day took 1,139 ms and the date index alone
+    /// 137 ms, but a small project took 9 ms fetched against 13 ms through
+    /// the date index.
     ///
-    /// **Order.** Row id, as the fetch returned them (the project-path index
-    /// holds a path's rows in row-id order) and as the bulk path's snapshot
-    /// sums them, so a bucket's cost comes out to the same bits either way.
+    /// **Order.** Row id, as the fetch returned a named project's rows (the
+    /// project-path index holds a path's rows in row-id order) and as the bulk
+    /// path's snapshot sums them, so a bucket's cost comes out to the same
+    /// bits either way.
     ///
     /// **What it cannot see.** Only what the store has committed. The caller
     /// adds the scan context's unsaved inserts and falls back to the fetch
     /// when that context holds an unsaved change to a stored sample.
     final class BucketReader {
         private let db: OpaquePointer
-        private var withPath: OpaquePointer?
-        private var withoutPath: OpaquePointer?
+        /// Prepared once a recompute, reused for each bucket.
+        private var statements: [Query: OpaquePointer] = [:]
+        /// Rows per day, counted once a recompute.
+        private var dayRows: [String: Int64] = [:]
+
+        enum Query: CaseIterable {
+            /// A named project's day, through the date index.
+            case byDate
+            /// A named project's day, through the project-path index.
+            case byProject
+            /// The samples with no project, through the date index.
+            case noProject
+            case countDay
+            /// A project's rows, up to `?2`.
+            case countProjectUpTo
+
+            var sql: String {
+                switch self {
+                case .byDate:
+                    "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE ZDATE = ?1 AND +ZPROJECTPATH = ?2 ORDER BY Z_PK"
+                case .byProject:
+                    "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE +ZDATE = ?1 AND ZPROJECTPATH = ?2 ORDER BY Z_PK"
+                case .noProject:
+                    "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE ZDATE = ?1 AND +ZPROJECTPATH IS NULL ORDER BY Z_PK"
+                case .countDay:
+                    "SELECT COUNT(*) FROM ZTOKENSAMPLE WHERE ZDATE = ?1"
+                case .countProjectUpTo:
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM ZTOKENSAMPLE WHERE ZPROJECTPATH = ?1 LIMIT ?2)"
+                }
+            }
+        }
 
         init?(storeURL: URL) {
             var db: OpaquePointer?
@@ -168,8 +202,7 @@ enum RawSampleReader {
         }
 
         deinit {
-            sqlite3_finalize(withPath)
-            sqlite3_finalize(withoutPath)
+            for stmt in statements.values { sqlite3_finalize(stmt) }
             sqlite3_close(db)
         }
 
@@ -177,16 +210,9 @@ enum RawSampleReader {
         /// A nil `projectPath` is the samples that have none, as
         /// `ProjectDailyAggregate.unknownProjectPath` collects them.
         func projectDay(date: String, projectPath: String?) -> [SampleSnapshot.Row]? {
-            guard let stmt = statement(hasPath: projectPath != nil) else { return nil }
-            defer {
-                sqlite3_reset(stmt)
-                sqlite3_clear_bindings(stmt)
-            }
-            // SQLITE_TRANSIENT: SQLite copies the bytes.
-            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            guard sqlite3_bind_text(stmt, 1, date, -1, transient) == SQLITE_OK else { return nil }
-            if let projectPath,
-               sqlite3_bind_text(stmt, 2, projectPath, -1, transient) != SQLITE_OK { return nil }
+            let query = projectPath.map { query(date: date, projectPath: $0) } ?? .noProject
+            guard let stmt = statement(query), bind(stmt, date, projectPath) else { return nil }
+            defer { reset(stmt) }
             var decoder = RowDecoder()
             var out: [SampleSnapshot.Row] = []
             while true {
@@ -197,11 +223,22 @@ enum RawSampleReader {
             }
         }
 
-        /// The query's plan, for the test that holds it to the date index.
-        func projectDayPlan() -> String? {
+        /// Which index a named project's day is read through: the project's,
+        /// when it holds fewer rows than the day's. Any surprise counting
+        /// reads by date, which is bounded by the day.
+        func query(date: String, projectPath: String) -> Query {
+            guard let day = dayCount(date), let stmt = statement(.countProjectUpTo) else { return .byDate }
+            defer { reset(stmt) }
+            guard bind(stmt, projectPath, nil), sqlite3_bind_int64(stmt, 2, day) == SQLITE_OK,
+                  sqlite3_step(stmt) == SQLITE_ROW else { return .byDate }
+            return sqlite3_column_int64(stmt, 0) < day ? .byProject : .byDate
+        }
+
+        /// A query's plan, for the tests that hold each to its index.
+        func plan(_ query: Query) -> String? {
             var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + Self.sql(hasPath: true), -1,
-                                     &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            guard sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + query.sql, -1, &stmt, nil) == SQLITE_OK,
+                  let stmt else { return nil }
             defer { sqlite3_finalize(stmt) }
             var lines: [String] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
@@ -210,18 +247,36 @@ enum RawSampleReader {
             return lines.joined(separator: "\n")
         }
 
-        private static func sql(hasPath: Bool) -> String {
-            "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE ZDATE = ?1 AND "
-                + (hasPath ? "+ZPROJECTPATH = ?2" : "+ZPROJECTPATH IS NULL") + " ORDER BY Z_PK"
+        private func dayCount(_ date: String) -> Int64? {
+            if let known = dayRows[date] { return known }
+            guard let stmt = statement(.countDay) else { return nil }
+            defer { reset(stmt) }
+            guard bind(stmt, date, nil), sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            let n = sqlite3_column_int64(stmt, 0)
+            dayRows[date] = n
+            return n
         }
 
-        private func statement(hasPath: Bool) -> OpaquePointer? {
-            if let ready = hasPath ? withPath : withoutPath { return ready }
+        private func statement(_ query: Query) -> OpaquePointer? {
+            if let ready = statements[query] { return ready }
             var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, Self.sql(hasPath: hasPath), -1, &stmt, nil) == SQLITE_OK,
-                  let stmt else { return nil }
-            if hasPath { withPath = stmt } else { withoutPath = stmt }
+            guard sqlite3_prepare_v2(db, query.sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            statements[query] = stmt
             return stmt
+        }
+
+        /// Text into `?1` and, when given, `?2`.
+        private func bind(_ stmt: OpaquePointer, _ first: String, _ second: String?) -> Bool {
+            // SQLITE_TRANSIENT: SQLite copies the bytes.
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            guard sqlite3_bind_text(stmt, 1, first, -1, transient) == SQLITE_OK else { return false }
+            if let second, sqlite3_bind_text(stmt, 2, second, -1, transient) != SQLITE_OK { return false }
+            return true
+        }
+
+        private func reset(_ stmt: OpaquePointer) {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
         }
     }
 

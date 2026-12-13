@@ -22,7 +22,7 @@ struct ProjectDayRawReadTests {
         return try PacerStore.makeModelContainer(at: url)
     }
 
-    /// Three days, four projects (one not ASCII) and the no-project bucket, two accounts,
+    /// Three days, three projects (`project(_:)`) and the no-project bucket, two accounts,
     /// sessions, models, stored and missing costs; rows added out of time
     /// order and some deleted, so row-id order is not time order.
     private func seed(_ c: ModelContainer) throws {
@@ -38,8 +38,7 @@ struct ProjectDayRawReadTests {
                 sourceCostUSD: i.isMultiple(of: 4) ? nil : Double(i) * 0.000_123_456_789,
                 dedupKey: "k\(i)",
                 sessionId: i.isMultiple(of: 9) ? nil : "session-\(i / 7)",
-                // One path not ASCII: SQLite compares the bytes SwiftData wrote.
-                projectPath: i.isMultiple(of: 5) ? nil : (i % 4 == 3 ? "/work/projet-é" : "/work/project-\(i % 4)"),
+                projectPath: Self.project(i),
                 ccVersion: "2.1.\(i / 60)")
             s.accountId = i.isMultiple(of: 6) ? nil : (i < 120 ? "org-a" : "org-b")
             context.insert(s)
@@ -49,6 +48,15 @@ struct ProjectDayRawReadTests {
             context.delete(s)
         }
         try context.save()
+    }
+
+    /// Half the rows in one project, more than any day holds, so its days
+    /// are read through the date index and the others' through their own.
+    /// One path not ASCII: SQLite compares the bytes SwiftData wrote.
+    private static func project(_ i: Int) -> String? {
+        if i.isMultiple(of: 5) { return nil }
+        if !i.isMultiple(of: 3) { return "/work/big" }
+        return i % 4 == 3 ? "/work/projet-é" : "/work/project-1"
     }
 
     private func buckets(_ c: ModelContainer) throws -> Set<ProjectDatePair> {
@@ -152,15 +160,42 @@ struct ProjectDayRawReadTests {
         #expect(row.outputTokens == expected)
     }
 
-    /// The whole point: SQLite must answer the read from the date index. The
-    /// project-path index holds every row a project ever had.
-    @Test func theReadIsPlannedOnTheDateIndex() throws {
+    /// The whole point: each read is planned on the index it was chosen for.
+    /// SQLite left to itself plans the bucket on the project-path index,
+    /// every row a project ever had.
+    @Test func eachReadIsPlannedOnItsIndex() throws {
         let c = try makeStore()
         try seed(c)
         let url = try #require(RawSampleReader.storeURL(of: c))
         let reader = try #require(RawSampleReader.BucketReader(storeURL: url))
-        let plan = try #require(reader.projectDayPlan())
-        #expect(plan.contains("datemodel"), "\(plan)")
-        #expect(!plan.contains("projectPath"), "\(plan)")
+        for query in [RawSampleReader.BucketReader.Query.byDate, .noProject, .countDay] {
+            let plan = try #require(reader.plan(query))
+            #expect(plan.contains("datemodel") && !plan.contains("projectPath"), "\(query): \(plan)")
+        }
+        for query in [RawSampleReader.BucketReader.Query.byProject, .countProjectUpTo] {
+            let plan = try #require(reader.plan(query))
+            #expect(plan.contains("projectPath") && !plan.contains("datemodel"), "\(query): \(plan)")
+        }
+    }
+
+    /// A project with fewer rows than the day is read through its own index;
+    /// one with more, through the day's.
+    @Test func theSmallerIndexIsChosen() throws {
+        let c = try makeStore()
+        try seed(c)
+        let url = try #require(RawSampleReader.storeURL(of: c))
+        let reader = try #require(RawSampleReader.BucketReader(storeURL: url))
+        let samples = try ModelContext(c).fetch(FetchDescriptor<TokenSample>())
+        let perDay = Dictionary(grouping: samples, by: \.date).mapValues(\.count)
+        var chosen: [RawSampleReader.BucketReader.Query] = []
+        for (day, rows) in perDay {
+            for path in ["/work/big", "/work/project-1"] {
+                let projectRows = samples.filter { $0.projectPath == path }.count
+                let query = reader.query(date: day, projectPath: path)
+                #expect(query == (projectRows < rows ? .byProject : .byDate), "\(day) \(path)")
+                chosen.append(query)
+            }
+        }
+        #expect(chosen.contains(.byProject) && chosen.contains(.byDate))
     }
 }
