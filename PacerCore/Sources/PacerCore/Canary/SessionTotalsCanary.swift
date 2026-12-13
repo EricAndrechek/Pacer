@@ -36,9 +36,11 @@ import Foundation
 ///   record, on top of `tolerance`: each compaction (a `compact_boundary`
 ///   line; 4.4–7.6k output measured, budgeted 10k) and each "while you were
 ///   away" recap (an `away_summary` line; 80–310 measured, budgeted 500)
-///   inside the counters' window, plus `desktopTolerance` for a session Claude
-///   Desktop wrote, which makes calls that leave no line at all (one Desktop
-///   session: 9.5% over with all 112 requests present; four others exact).
+///   inside the counters' window, each web search the counters ran on a model
+///   this check counts (`webSearchOutputAllowance`; none on a default setup),
+///   plus `desktopTolerance` for a session Claude Desktop wrote, which makes
+///   calls that leave no line at all (one Desktop session: 9.5% over with all
+///   112 requests present; four others exact).
 ///   Measured 2026-11-23 against the counters Claude Code writes into its
 ///   transcripts (`cost-state` lines): of 66 sessions written wholly by
 ///   2.1.307+, none crosses that allowance above (the flat 2% the canary
@@ -49,6 +51,11 @@ import Foundation
 /// - **input, cache reads, cache writes** are judged only below: Pacer holding
 ///   more than Claude Code counted means Pacer counted something twice. Above
 ///   is Claude Code's own calls, and says nothing.
+/// - **Counters that hold less than the transcripts** (`countersSkip`) are not
+///   judged on tokens at all: a resumed session's counters continue from its
+///   last clean exit, so a process killed before saving them leaves turns in
+///   the transcripts that no counter holds, and every kind would read as
+///   Pacer counting twice.
 /// Pacer's 5-minute and 1-hour cache writes are summed against Claude Code's
 /// one number.
 public enum SessionTotalsCanary {
@@ -130,6 +137,14 @@ public enum SessionTotalsCanary {
         /// transcript, each leaving one line.
         public var compactions: Int
         public var recaps: Int
+        /// Web searches the session's WebSearch results report
+        /// (`toolUseResult.searchCount`) inside the counters' window. Each ran
+        /// as an API request of its own that writes no usage line.
+        public var webSearches: Int
+        /// The transcripts' own output: each answered request once, at its
+        /// finished copy. What the counters must hold at least
+        /// (`countersSkip`).
+        public var transcribedOutput: Int64
         /// Claude Desktop wrote the session (`entrypoint` `claude-desktop`).
         public var desktop: Bool
         /// A fork: its transcript names another session it derives from. Claude
@@ -139,12 +154,15 @@ public enum SessionTotalsCanary {
 
         public init(answeredRequests: Int = 0, missingRequests: Int? = 0,
                     unansweredRequests: Int = 0, compactions: Int = 0, recaps: Int = 0,
+                    webSearches: Int = 0, transcribedOutput: Int64 = 0,
                     desktop: Bool = false, derived: Bool = false) {
             self.answeredRequests = answeredRequests
             self.missingRequests = missingRequests
             self.unansweredRequests = unansweredRequests
             self.compactions = compactions
             self.recaps = recaps
+            self.webSearches = webSearches
+            self.transcribedOutput = transcribedOutput
             self.desktop = desktop
             self.derived = derived
         }
@@ -165,6 +183,21 @@ public enum SessionTotalsCanary {
         /// Output allowed per recap in the window: 80–310 measured, the median
         /// ~120, a few above 500 only where 2% of the session covered them.
         public var recapOutputAllowance: Int64
+        /// Output allowed per web search Claude Code ran on a model this check
+        /// counts (`countedWebSearches`). Each WebSearch is an API request of
+        /// its own whose usage reaches no transcript (#555). Measured
+        /// 2026-12-13 on one Mac (#648): Claude Code books those requests on its
+        /// small model, which the check leaves out, and main-model output per
+        /// search came to about zero (-58 a search, 691 searches over 174
+        /// process lives; segments with 6 to 36 searches and no compaction
+        /// 53-348 over in all). So the allowance covers a setup whose small
+        /// model is not a Haiku, where the request's output lands on a model
+        /// the check counts: 1.8-2.3k a search by regression on the small
+        /// model's untranscribed output, 2.6k median and 4.4k upper quartile
+        /// over segments with five or more searches, all upper bounds since the
+        /// small model's other housekeeping is in them too. Budgeted at the
+        /// high end, as compactions are, because nothing smaller is measured.
+        public var webSearchOutputAllowance: Int64
         /// Extra output tolerance for a session Claude Desktop wrote: it makes
         /// main-model calls that leave no line (9.5% on one session whose 112
         /// requests were all present). 10 points rather than the 7.5 that
@@ -207,7 +240,8 @@ public enum SessionTotalsCanary {
         public var clockSlack: TimeInterval
 
         public init(tolerance: Double = 0.02, compactionOutputAllowance: Int64 = 10_000,
-                    recapOutputAllowance: Int64 = 500, desktopTolerance: Double = 0.10,
+                    recapOutputAllowance: Int64 = 500, webSearchOutputAllowance: Int64 = 5_000,
+                    desktopTolerance: Double = 0.10,
                     maxMissingRequests: Int = 0, minimumOutputTokens: Int64 = 20_000,
                     maxTranscriptBytes: Int64 = 2 << 30, maxBytesPerRun: Int64 = 1 << 30,
                     quietPeriod: TimeInterval = 15 * 60, lookback: TimeInterval = 7 * 86_400,
@@ -215,6 +249,7 @@ public enum SessionTotalsCanary {
             self.tolerance = tolerance
             self.compactionOutputAllowance = compactionOutputAllowance
             self.recapOutputAllowance = recapOutputAllowance
+            self.webSearchOutputAllowance = webSearchOutputAllowance
             self.desktopTolerance = desktopTolerance
             self.maxMissingRequests = maxMissingRequests
             self.minimumOutputTokens = minimumOutputTokens
@@ -237,8 +272,9 @@ public enum SessionTotalsCanary {
         /// (often a session with no turns).
         case noSession = "no_session"
         case tooOld = "too_old"
-        /// The session's first turn predates the process that saved the
-        /// counters: a resume, whose counters may not cover the earlier part.
+        /// The session's first turn predates the counters' start: they do not
+        /// cover its earlier part (a resume that restored no counters, after a
+        /// process killed before it saved them).
         case beganBeforeProcess = "began_before_process"
         /// The process ran longer than `maxLeadIn` before the session began.
         case ranOtherWorkFirst = "ran_other_work_first"
@@ -259,6 +295,13 @@ public enum SessionTotalsCanary {
         /// A fork: its counters inherit its parent's (`TranscriptEvidence.derived`).
         /// The request check still runs.
         case derived
+        /// No counters for the session: no `cost-state` line in its transcript
+        /// (a process still running, or killed) and no config entry naming it.
+        /// The request check still runs.
+        case noCounters = "no_counters"
+        /// The counters hold less output than the transcripts (`countersSkip`).
+        /// The request check still runs.
+        case countersShort = "counters_short"
 
         public static func < (a: SkipReason, b: SkipReason) -> Bool {
             allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
@@ -384,13 +427,39 @@ public enum SessionTotalsCanary {
     }
 
     /// Output above Pacer's that the transcripts explain (the type's comment).
+    /// `webSearches` is `countedWebSearches`.
     public static func outputAllowance(
-        pacerOutput: Int64, evidence: TranscriptEvidence, policy: Policy = .standard
+        pacerOutput: Int64, evidence: TranscriptEvidence, webSearches: Int64 = 0,
+        policy: Policy = .standard
     ) -> Double {
         let tolerance = policy.tolerance + (evidence.desktop ? policy.desktopTolerance : 0)
         return tolerance * Double(pacerOutput)
             + Double(policy.compactionOutputAllowance) * Double(evidence.compactions)
             + Double(policy.recapOutputAllowance) * Double(evidence.recaps)
+            + Double(policy.webSearchOutputAllowance) * Double(webSearches)
+    }
+
+    /// Web searches whose output is in the output compared above: those the
+    /// counters ran on a model other than the small one, or, when the counters
+    /// do not say which model ran them, every search the transcripts report.
+    public static func countedWebSearches(
+        claude: ClaudeSessionTotals, evidence: TranscriptEvidence
+    ) -> Int64 {
+        claude.webSearchRequestsExcludingSmallModel ?? Int64(evidence.webSearches)
+    }
+
+    /// Whether the counters can be judged on tokens at all, given what the
+    /// transcripts hold: `countersShort` when Claude Code counted less output,
+    /// on every model, than the transcripts' own answered requests carry.
+    /// Claude Code counts every request it makes, so that is never Pacer's
+    /// doing: on a resume the counters continue from the last clean exit, and
+    /// a process killed in between left its turns uncounted (6% of one Mac's
+    /// process lives, 2026-12-13). Judged, every kind would read below 1.
+    public static func countersSkip(
+        claude: ClaudeSessionTotals, evidence: TranscriptEvidence, policy: Policy = .standard
+    ) -> SkipReason? {
+        Double(claude.outputTokens) < (1 - policy.tolerance) * Double(evidence.transcribedOutput)
+            ? .countersShort : nil
     }
 
     /// Compare one session. `judgeTokens` is false when the counters do not
@@ -420,8 +489,9 @@ public enum SessionTotalsCanary {
         }
 
         let likeForLike = claude.outputTokensExcludingSmallModel
-        let allowance = outputAllowance(pacerOutput: pacer.outputTokens, evidence: evidence,
-                                        policy: policy)
+        let allowance = outputAllowance(
+            pacerOutput: pacer.outputTokens, evidence: evidence,
+            webSearches: countedWebSearches(claude: claude, evidence: evidence), policy: policy)
         // Main-model output and no turn of Pacer's: a loss at any size, unless
         // the session's markers explain it (a resume whose rows stayed under
         // the old session id, then a compaction).

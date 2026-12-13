@@ -36,6 +36,20 @@ import Foundation
 ///   judged like any other: it is not a reason to skip.
 ///
 /// The project key (a path) is read and dropped: nothing here keeps it.
+///
+/// **A resumed session's counters are its whole life** (measured 2026-12-13,
+/// #648). On a resume Claude Code restores the session's counters and start
+/// time and keeps adding, so `lastStartTime` is when the session first began
+/// and `lastDuration` is the sum of its processes' run times, not the time
+/// since. `startedAt + duration` is then not when they were saved: on one Mac
+/// it fell before the transcript line just ahead of the same counters for 86
+/// of 244 saves, by up to weeks.
+///
+/// **The transcript holds them too** (`cost-state` lines, Claude Code 2.1.3xx;
+/// `init(costState:savedAt:)`). Each process that exits cleanly appends the
+/// same counters to the session's own transcript, with the per-model split and
+/// the 5-minute/1-hour cache writes, where the config keeps only the latest
+/// session per project. A process that is killed writes neither.
 public struct ClaudeSessionTotals: Sendable, Equatable {
     public let sessionId: String
     public let inputTokens: Int64
@@ -46,10 +60,18 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
     /// `lastModelUsage[model].outputTokens`, by model id as Claude Code wrote
     /// it (`[1m]` suffixes and all).
     public let outputTokensByModel: [String: Int64]
-    /// When the process that saved these counters started; nil if not written.
+    /// `lastModelUsage[model].webSearchRequests`: the web searches Claude Code
+    /// ran, by the model it ran them on. Empty when no model reports the field.
+    public let webSearchRequestsByModel: [String: Int64]
+    /// When the process that saved these counters started (for a resumed
+    /// session, when the session first began); nil if not written.
     public let startedAt: Date?
-    /// How long that process had run when it saved them.
+    /// How long that process had run when it saved them (for a resumed
+    /// session, the sum of its processes' run times).
     public let duration: TimeInterval?
+    /// When they were saved, where something better than `startedAt +
+    /// duration` says so: the transcript a `cost-state` line was read from.
+    public let savedAtOverride: Date?
 
     public init(
         sessionId: String,
@@ -58,8 +80,10 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
         cacheReadTokens: Int64,
         cacheCreationTokens: Int64,
         outputTokensByModel: [String: Int64] = [:],
+        webSearchRequestsByModel: [String: Int64] = [:],
         startedAt: Date? = nil,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        savedAt: Date? = nil
     ) {
         self.sessionId = sessionId
         self.inputTokens = inputTokens
@@ -67,14 +91,75 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
         self.cacheReadTokens = cacheReadTokens
         self.cacheCreationTokens = cacheCreationTokens
         self.outputTokensByModel = outputTokensByModel
+        self.webSearchRequestsByModel = webSearchRequestsByModel
         self.startedAt = startedAt
         self.duration = duration
+        self.savedAtOverride = savedAt
     }
 
-    /// When the counters were saved: the end of the window they cover.
+    /// Counters from a `cost-state` line's fields (`modelUsage` per model,
+    /// `startTime` and `totalDuration` in ms), saved at `savedAt`. nil without
+    /// `modelUsage`: there is nothing to compare.
+    public init?(costState fields: [String: Any], sessionId: String, savedAt: Date?) {
+        guard let usage = fields["modelUsage"] as? [String: Any] else { return nil }
+        var input: Int64 = 0, output: Int64 = 0, cacheRead: Int64 = 0, cacheCreation: Int64 = 0
+        var byModel: [String: Int64] = [:]
+        var searches: [String: Int64] = [:]
+        for (model, value) in usage {
+            guard let counts = value as? [String: Any] else { continue }
+            input += Self.int64(counts["inputTokens"]) ?? 0
+            cacheRead += Self.int64(counts["cacheReadInputTokens"]) ?? 0
+            cacheCreation += Self.int64(counts["cacheCreationInputTokens"]) ?? 0
+            if let tokens = Self.int64(counts["outputTokens"]) {
+                output += tokens
+                byModel[model, default: 0] += tokens
+            }
+            if let count = Self.int64(counts["webSearchRequests"]) { searches[model, default: 0] += count }
+        }
+        self.init(
+            sessionId: sessionId,
+            inputTokens: input,
+            outputTokens: output,
+            cacheReadTokens: cacheRead,
+            cacheCreationTokens: cacheCreation,
+            outputTokensByModel: byModel,
+            webSearchRequestsByModel: searches,
+            startedAt: Self.double(fields["startTime"]).map { Date(timeIntervalSince1970: $0 / 1000) },
+            duration: Self.double(fields["totalDuration"]).map { $0 / 1000 },
+            savedAt: savedAt)
+    }
+
+    /// Nothing counted: the stand-in for a session with no counters, which is
+    /// judged on its requests alone.
+    public static func uncounted(sessionId: String) -> ClaudeSessionTotals {
+        ClaudeSessionTotals(sessionId: sessionId, inputTokens: 0, outputTokens: 0,
+                            cacheReadTokens: 0, cacheCreationTokens: 0)
+    }
+
+    /// When the counters were saved: the end of the window they cover. For a
+    /// resumed session `startedAt + duration` falls before the save (the type's
+    /// comment), so a known save time wins.
     public var savedAt: Date? {
+        if let savedAtOverride { return savedAtOverride }
         guard let startedAt, let duration else { return nil }
         return startedAt.addingTimeInterval(duration)
+    }
+
+    /// Web searches Claude Code ran on a model the output comparison counts,
+    /// that is any but its small one. nil when the counters do not say which
+    /// model ran their searches.
+    ///
+    /// Claude Code runs each WebSearch as an API request of its own that
+    /// writes no usage to any transcript. Measured 2026-12-13 (#648): it books
+    /// every one on its small model (1,220 of 1,220 in one Mac's `cost-state`
+    /// lines, 1,849 of 1,849 in its config), which
+    /// `outputTokensExcludingSmallModel` already leaves out. Searches on any
+    /// other model are output the transcripts cannot show.
+    public var webSearchRequestsExcludingSmallModel: Int64? {
+        guard !webSearchRequestsByModel.isEmpty else { return nil }
+        return webSearchRequestsByModel
+            .filter { !Self.isSmallFastModel($0.key) }
+            .reduce(Int64(0)) { $0 + $1.value }
     }
 
     /// Output on every model but Claude Code's small one.
@@ -95,6 +180,15 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
     /// Whether `model` is Claude Code's default small fast model.
     public static func isSmallFastModel(_ model: String) -> Bool {
         model.lowercased().contains("haiku")
+    }
+
+    static func int64(_ value: Any?) -> Int64? {
+        // JSONSerialization hands numbers back as NSNumber, integer or not.
+        (value as? NSNumber).map { $0.int64Value }
+    }
+
+    static func double(_ value: Any?) -> Double? {
+        (value as? NSNumber).map { $0.doubleValue }
     }
 }
 
@@ -118,11 +212,12 @@ public enum ClaudeSessionTotalsReader {
                   let cacheCreation = int64(entry["lastTotalCacheCreationInputTokens"])
             else { continue }
             var byModel: [String: Int64] = [:]
+            var searches: [String: Int64] = [:]
             if let usage = entry["lastModelUsage"] as? [String: Any] {
                 for (model, value) in usage {
-                    guard let fields = value as? [String: Any],
-                          let tokens = int64(fields["outputTokens"]) else { continue }
-                    byModel[model, default: 0] += tokens
+                    guard let fields = value as? [String: Any] else { continue }
+                    if let tokens = int64(fields["outputTokens"]) { byModel[model, default: 0] += tokens }
+                    if let count = int64(fields["webSearchRequests"]) { searches[model, default: 0] += count }
                 }
             }
             let startedAt = double(entry["lastStartTime"])
@@ -135,6 +230,7 @@ public enum ClaudeSessionTotalsReader {
                 cacheReadTokens: cacheRead,
                 cacheCreationTokens: cacheCreation,
                 outputTokensByModel: byModel,
+                webSearchRequestsByModel: searches,
                 startedAt: startedAt,
                 duration: duration))
         }
@@ -177,12 +273,7 @@ public enum ClaudeSessionTotalsReader {
         return out
     }
 
-    private static func int64(_ value: Any?) -> Int64? {
-        // JSONSerialization hands numbers back as NSNumber, integer or not.
-        (value as? NSNumber).map { $0.int64Value }
-    }
+    private static func int64(_ value: Any?) -> Int64? { ClaudeSessionTotals.int64(value) }
 
-    private static func double(_ value: Any?) -> Double? {
-        (value as? NSNumber).map { $0.doubleValue }
-    }
+    private static func double(_ value: Any?) -> Double? { ClaudeSessionTotals.double(value) }
 }

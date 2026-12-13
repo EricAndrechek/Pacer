@@ -82,22 +82,25 @@ public extension DataCanary {
             ratios += " (requests \(e.answeredRequests) answered, \(e.missingRequests.map(String.init) ?? "?") missing, "
                 + "\(e.unansweredRequests) unanswered)"
         }
-        if e.compactions > 0 || e.recaps > 0 || e.desktop {
-            ratios += " (compactions \(e.compactions), recaps \(e.recaps)\(e.desktop ? ", desktop" : ""))"
+        if e.compactions > 0 || e.recaps > 0 || e.webSearches > 0 || e.desktop {
+            ratios += " (compactions \(e.compactions), recaps \(e.recaps)"
+                + (e.webSearches > 0 ? ", web searches \(e.webSearches)" : "")
+                + "\(e.desktop ? ", desktop" : ""))"
         }
         let verdict = session.comparison.matched
             ? "match"
             : "MISMATCH " + session.comparison.mismatches.map {
                 "\($0.kind.rawValue) \(format($0.ratio)) (\($0.band))"
             }.joined(separator: ", ")
-        return "session \(session.sessionId.prefix(8)) cc \(session.ccVersion ?? "?"): "
-            + "\(ratios) → \(verdict)"
+        return "session \(session.sessionId.prefix(8)) cc \(session.ccVersion ?? "?") "
+            + "counters \(session.counters.rawValue): \(ratios) → \(verdict)"
     }
 
     static func summaryLine(_ report: Report, elapsed: TimeInterval? = nil) -> String {
         let skipped = report.skipped.sorted { $0.key < $1.key }
             .map { "\($0.key.rawValue) \($0.value)" }.joined(separator: ", ")
-        var line = "run: \(report.configFiles) config(s), \(report.sessions) session(s); "
+        var line = "run: \(report.configFiles) config(s), \(report.sessions) session(s) "
+            + "(\(report.transcriptSessions) written within the lookback); "
             + "checked \(report.checked.count) (mismatch \(report.mismatched.count)); "
             + "already judged \(report.alreadyJudged); skipped: \(skipped.isEmpty ? "none" : skipped)"
         if report.bytesRead > 0 {
