@@ -40,6 +40,9 @@ public final class HourlyAggregateRecomputer {
         /// Mirror of `AggregateRecomputer.Stats.fastPathApplied` — see
         /// that doc for the diagnostic intent.
         public var fastPathApplied: Int = 0
+        /// Mirrors of `AggregateRecomputer.Stats.driftFound` and `driftChecked`.
+        public var driftFound: Int = 0
+        public var driftChecked: Int = 0
     }
 
     /// Same threshold as the sister recomputers — keeps incremental
@@ -58,7 +61,8 @@ public final class HourlyAggregateRecomputer {
         buckets: Set<DateHourModelTriple>,
         pending: [DateHourModelTriple: [TokenSample]] = [:],
         polluted: Set<DateHourModelTriple> = [],
-        snapshots: SampleSnapshotCache? = nil
+        snapshots: SampleSnapshotCache? = nil,
+        verifying: Set<DateHourModelTriple> = []
     ) async throws -> Stats {
         if buckets.isEmpty {
             return Stats(bucketsRecomputed: 0, aggregatesUpserted: 0, aggregatesDeleted: 0)
@@ -92,7 +96,8 @@ public final class HourlyAggregateRecomputer {
                                  snapshot: pricingSnapshot, stats: &stats) {
                 continue
             }
-            try recomputeOne(bucket: bucket, snapshot: pricingSnapshot, stats: &stats)
+            try recomputeOne(bucket: bucket, snapshot: pricingSnapshot,
+                             verifying: verifying.contains(bucket), stats: &stats)
         }
         // No save here — `ScanCoordinator.runScanCycle` does one
         // terminal save per cycle that commits this recomputer's
@@ -164,7 +169,8 @@ public final class HourlyAggregateRecomputer {
     }
 
     private func recomputeOne(
-        bucket: DateHourModelTriple, snapshot: PricingTable.Snapshot, stats: inout Stats
+        bucket: DateHourModelTriple, snapshot: PricingTable.Snapshot, verifying: Bool = false,
+        stats: inout Stats
     ) throws {
         let dateString = bucket.date
         let modelString = bucket.model
@@ -211,6 +217,14 @@ public final class HourlyAggregateRecomputer {
                 predicate: #Predicate<HourlyAggregate> { $0.dateHourModelKey == aggKey }
             )
         ).first
+        // As `AggregateRecomputer.recomputeOne`.
+        let before = verifying ? existing?.driftTotals : nil
+        defer {
+            if let before, let existing {
+                stats.driftChecked += 1
+                if existing.isDeleted || before != existing.driftTotals { stats.driftFound += 1 }
+            }
+        }
 
         if samples.isEmpty {
             if let existing {

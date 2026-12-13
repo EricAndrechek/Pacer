@@ -43,6 +43,11 @@ public final class ProjectAggregateRecomputer {
         /// Buckets rebuilt from samples read straight from SQLite
         /// (`RawSampleReader.BucketReader`), not fetched (#653).
         public var rawReads: Int = 0
+        /// Of `verifying`, the buckets whose rebuild changed the stored
+        /// totals: drift the incremental path had left (#151, #653).
+        public var driftFound: Int = 0
+        /// Of `verifying`, the buckets rebuilt over a stored row and compared.
+        public var driftChecked: Int = 0
     }
 
     /// Test seam: false sends every rebuild through the SwiftData fetch, the
@@ -61,12 +66,17 @@ public final class ProjectAggregateRecomputer {
     /// `polluted` opt into the incremental fast path — see
     /// `AggregateRecomputer.recompute` for the design. Empty defaults
     /// preserve legacy behavior.
+    ///
+    /// `verifying`: buckets the live verifier picked and nothing else wrote
+    /// this cycle. Their rebuild is compared with the row it replaces, and
+    /// `Stats.driftFound` counts the ones that differed.
     @discardableResult
     public func recompute(
         pairs: Set<ProjectDatePair>,
         pending: [ProjectDatePair: [TokenSample]] = [:],
         polluted: Set<ProjectDatePair> = [],
-        snapshots: SampleSnapshotCache? = nil
+        snapshots: SampleSnapshotCache? = nil,
+        verifying: Set<ProjectDatePair> = []
     ) async throws -> Stats {
         var stats = Stats(pairsRecomputed: 0, aggregatesUpserted: 0, aggregatesDeleted: 0)
         if pairs.isEmpty { return stats }
@@ -93,7 +103,8 @@ public final class ProjectAggregateRecomputer {
                                  snapshot: snapshot, stats: &stats) {
                 continue
             }
-            try recomputeOne(pair: pair, snapshot: snapshot, source: &source, stats: &stats)
+            try recomputeOne(pair: pair, snapshot: snapshot, source: &source,
+                             verifying: verifying.contains(pair), stats: &stats)
         }
         // No save here — see comment in `AggregateRecomputer.recompute`.
         return stats
@@ -191,6 +202,7 @@ public final class ProjectAggregateRecomputer {
         pair: ProjectDatePair,
         snapshot: PricingTable.Snapshot,
         source: inout ProjectBucketSource,
+        verifying: Bool,
         stats: inout Stats
     ) throws {
         let dateString = pair.date
@@ -201,6 +213,8 @@ public final class ProjectAggregateRecomputer {
                 predicate: #Predicate<ProjectDailyAggregate> { $0.projectDateKey == key }
             )
         ).first
+        // What the row held, for the drift count.
+        let before = verifying ? existing?.driftTotals : nil
 
         if let rows = source.samples(for: pair) {
             stats.rawReads += 1
@@ -212,6 +226,11 @@ public final class ProjectAggregateRecomputer {
                 samples: rows, mode: mode, snapshot: snapshot)
         } else {
             try recomputeThroughFetch(pair: pair, existing: existing, snapshot: snapshot, stats: &stats)
+        }
+        if let before, let existing {
+            stats.driftChecked += 1
+            // Emptied counts: a row with no samples left behind it.
+            if existing.isDeleted || before != existing.driftTotals { stats.driftFound += 1 }
         }
     }
 
