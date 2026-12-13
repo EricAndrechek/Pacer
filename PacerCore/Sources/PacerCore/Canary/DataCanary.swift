@@ -1,16 +1,32 @@
 import Foundation
 import SwiftData
 
-/// The data canary (#353): once a day, compare Claude Code's own totals for each
-/// project's latest session with Pacer's, and say so when they disagree.
+/// The data canary (#353): once a day, compare each recently finished session
+/// with what Claude Code itself counted for it, and say so when they disagree.
+///
+/// **Which sessions** (#648). Every session whose main transcript was written
+/// within the lookback, in any root the scan reads, and every session a
+/// Claude Code config names. The configs alone were not enough: they keep only
+/// the latest session per project, saved when its process exits, and a
+/// session resumed for days keeps its counters from its first start. One Mac
+/// running long-lived sessions judged none of its sessions for weeks: of its
+/// config's 89 sessions, 65 were saved more than 7 days before, 19 were
+/// untimed entries from Claude Code 2.1.197 and older, and the 5 saved that
+/// week had no turns, while 26 sessions had written transcripts that week.
+/// On a copy of that install the first run with these rules judged 7 (2 on
+/// tokens too), all matching, and left 5 for the next day's byte budget.
+/// Every one of them gets the request check; tokens are judged where counters
+/// cover exactly the session (`SessionTotalsCanary`), taken from the
+/// session's own transcript (`cost-state`) before any config.
 ///
 /// **Cost.** Off the main actor, on a context of its own, about once a day.
-/// Reads each config (~350 KB of JSON on a heavy install), then only the
-/// handful of sessions saved since the last run: one `SessionInfo` fetch by id
-/// (twice: once to drop what can't be judged before touching the disk, once
-/// for the final numbers), a `stat` per project folder per session to find the
-/// transcripts, one `JSONLFileCursor` fetch by path, then one streamed pass
-/// over each judged session's transcripts (`TranscriptEvidenceReader`, at most
+/// Reads each config (~350 KB of JSON on a heavy install) and lists each
+/// root's transcripts (a `stat` each), then only the sessions written or saved
+/// since the last run: one `SessionInfo` fetch by id (twice: once to drop what
+/// can't be judged before touching the disk, once for the final numbers), a
+/// `stat` per project folder per session to find the transcripts, one
+/// `JSONLFileCursor` fetch by path, then one streamed pass over each judged
+/// session's transcripts (`TranscriptEvidenceReader`, at most
 /// `Policy.maxTranscriptBytes`) and a `TokenSample` count per 500 of its
 /// answered requests: counted by dedup key on its index, never fetched.
 ///
@@ -23,28 +39,44 @@ public enum DataCanary {
     public typealias Policy = SessionTotalsCanary.Policy
     public typealias SkipReason = SessionTotalsCanary.SkipReason
 
+    /// Where a judged session's counters came from.
+    public enum CountersSource: String, Sendable, Equatable {
+        /// The session's own transcript: its last `cost-state` line.
+        case transcript
+        /// A Claude Code config's entry for the session's project.
+        case config
+        /// Neither: judged on its requests alone.
+        case absent = "none"
+    }
+
     public struct CheckedSession: Sendable, Equatable {
         public let sessionId: String
         public let ccVersion: String?
         public let comparison: SessionTotalsCanary.Comparison
         /// What the transcripts said: for the local log.
         public let evidence: SessionTotalsCanary.TranscriptEvidence
+        public let counters: CountersSource
 
         public init(sessionId: String, ccVersion: String?,
                     comparison: SessionTotalsCanary.Comparison,
-                    evidence: SessionTotalsCanary.TranscriptEvidence = .none) {
+                    evidence: SessionTotalsCanary.TranscriptEvidence = .none,
+                    counters: CountersSource = .config) {
             self.sessionId = sessionId
             self.ccVersion = ccVersion
             self.comparison = comparison
             self.evidence = evidence
+            self.counters = counters
         }
     }
 
     public struct Report: Sendable, Equatable {
         /// Config files read.
         public var configFiles = 0
-        /// Distinct sessions those configs named.
+        /// Distinct sessions considered: those the configs named and those
+        /// whose transcripts were written within the lookback.
         public var sessions = 0
+        /// Of those, the ones found by their transcripts.
+        public var transcriptSessions = 0
         /// Sessions judged on an earlier run, not judged again.
         public var alreadyJudged = 0
         public var checked: [CheckedSession] = []
@@ -98,11 +130,11 @@ public enum DataCanary {
 
     // MARK: - Run
 
-    /// Judge every session the configs name that was saved within the
-    /// lookback and is not in `alreadyJudged`. Synchronous and blocking: call
-    /// it off the main actor. `cursorPath` maps a transcript's path to the key
-    /// its cursor is stored under; identity except for a probe run against a
-    /// copied tree.
+    /// Judge every session written within the lookback, and every session the
+    /// configs name that was saved within it, unless it is in `alreadyJudged`.
+    /// Synchronous and blocking: call it off the main actor. `cursorPath` maps
+    /// a transcript's path to the key its cursor is stored under; identity
+    /// except for a probe run against a copied tree.
     public static func run(
         container: ModelContainer,
         sources: Sources,
@@ -124,51 +156,61 @@ public enum DataCanary {
                 latest[totals.sessionId] = totals
             }
         }
-        report.sessions = latest.count
+        let oldest = now.addingTimeInterval(-policy.lookback)
+        let written = recentSessions(roots: sources.roots, since: oldest)
+        report.transcriptSessions = written.count
+        let ids = Set(latest.keys).union(written)
+        report.sessions = ids.count
 
         // Cheap filters first: nothing below this touches the store or disk
-        // for a session saved weeks ago.
-        let oldest = now.addingTimeInterval(-policy.lookback)
-        var candidates: [ClaudeSessionTotals] = []
-        for totals in latest.values {
-            if alreadyJudged.contains(totals.sessionId) { report.alreadyJudged += 1; continue }
-            // Age before timing: see `spanSkip`.
-            if let when = totals.savedAt ?? totals.startedAt, when < oldest {
-                report.skipped[.tooOld, default: 0] += 1; continue
+        // for a session saved weeks ago and not written since.
+        var candidates: [String] = []
+        for id in ids.sorted() {
+            if alreadyJudged.contains(id) { report.alreadyJudged += 1; continue }
+            if !written.contains(id), let totals = latest[id] {
+                // Age before timing: see `spanSkip`.
+                if let when = totals.savedAt ?? totals.startedAt, when < oldest {
+                    report.skipped[.tooOld, default: 0] += 1; continue
+                }
+                guard totals.savedAt != nil else { report.skipped[.noTiming, default: 0] += 1; continue }
             }
-            guard totals.savedAt != nil else { report.skipped[.noTiming, default: 0] += 1; continue }
-            candidates.append(totals)
+            candidates.append(id)
         }
         guard !candidates.isEmpty else { return report }
 
         let context = ModelContext(container)
-        // Span rules need only the rollup. Most span skips rule out only the
-        // token comparison: the request check needs just the transcripts and
-        // the store. These three rule out both: the counters are not final
-        // yet, or the session is history.
-        let first = sessionTotals(ids: candidates.map(\.sessionId), context: context)
-        var survivors: [ClaudeSessionTotals] = []
-        for claude in candidates {
-            switch SessionTotalsCanary.spanSkip(
-                claude: claude, pacer: first[claude.sessionId], now: now, policy: policy) {
-            case let skip? where skip == .noTiming || skip == .tooOld || skip == .notFinished:
-                report.skipped[skip, default: 0] += 1
-            default:
-                survivors.append(claude)
+        // Span rules need only the rollup. For a session only a config names,
+        // these three rule out both checks: its counters are not final yet,
+        // or it is history, with no transcript written since. A session
+        // written within the lookback always reaches its transcripts: the
+        // request check needs only them and the store.
+        let first = sessionTotals(ids: candidates, context: context)
+        var survivors: [String] = []
+        for id in candidates {
+            if !written.contains(id), let claude = latest[id] {
+                switch SessionTotalsCanary.spanSkip(
+                    claude: claude, pacer: first[id], now: now, policy: policy) {
+                case let skip? where skip == .noTiming || skip == .tooOld || skip == .notFinished:
+                    report.skipped[skip, default: 0] += 1
+                    continue
+                default:
+                    break
+                }
             }
+            survivors.append(id)
         }
         guard !survivors.isEmpty else { return report }
 
         // Cursors before the final rollup read: a cursor at a file's end means
         // the rows it covered were saved, so a rollup read after it holds them.
-        let files = locateTranscripts(sessionIds: Set(survivors.map(\.sessionId)), roots: sources.roots)
+        let files = locateTranscripts(sessionIds: Set(survivors), roots: sources.roots)
         let cursors = cursorOffsets(paths: files.values.flatMap { $0.map { cursorPath($0.path) } },
                                     context: context)
-        let final = sessionTotals(ids: survivors.map(\.sessionId), context: context)
+        let final = sessionTotals(ids: survivors, context: context)
 
-        for claude in survivors.sorted(by: { $0.sessionId < $1.sessionId }) {
-            let sessionFiles = files[claude.sessionId] ?? []
-            let pacer = final[claude.sessionId]
+        for id in survivors {
+            let sessionFiles = files[id] ?? []
+            let pacer = final[id]
             if pacer == nil, sessionFiles.isEmpty {
                 report.skipped[.noSession, default: 0] += 1
                 continue
@@ -178,13 +220,10 @@ public enum DataCanary {
                 report.skipped[skip, default: 0] += 1
                 continue
             }
-            // On the final rollup: rows can have arrived since the first read.
-            var tokenSkip = SessionTotalsCanary.spanSkip(
-                claude: claude, pacer: pacer, now: now, policy: policy)
             let bytes = sessionFiles.reduce(Int64(0)) { $0 + $1.size }
             guard bytes <= policy.maxTranscriptBytes else {
                 report.skipped[.tooLarge, default: 0] += 1
-                report.unjudgeable.append(claude.sessionId)
+                report.unjudgeable.append(id)
                 continue
             }
             // The first session is always read, so a run makes progress.
@@ -193,60 +232,100 @@ public enum DataCanary {
                 continue
             }
             report.bytesRead += bytes
-            guard let evidence = gatherEvidence(
-                sessionId: claude.sessionId, files: sessionFiles, claude: claude,
+            guard let gathered = gatherEvidence(
+                sessionId: id, files: sessionFiles, config: latest[id], now: now,
                 policy: policy, context: context) else {
                 report.skipped[.notFinished, default: 0] += 1
                 continue
             }
+            let evidence = gathered.evidence
+            let claude = gathered.counters ?? .uncounted(sessionId: id)
+            // On the final rollup: rows can have arrived since the first read.
+            var tokenSkip: SkipReason? = gathered.counters == nil
+                ? .noCounters
+                : SessionTotalsCanary.spanSkip(claude: claude, pacer: pacer, now: now, policy: policy)
+            // The session went on after its counters were saved.
+            if tokenSkip == nil, gathered.turnsAfterCounters { tokenSkip = .turnsAfterSave }
             // A fork's counters start from its parent's: tokens do not compare.
-            if evidence.derived, tokenSkip == nil { tokenSkip = .derived }
+            if tokenSkip == nil, evidence.derived { tokenSkip = .derived }
+            if tokenSkip == nil {
+                tokenSkip = SessionTotalsCanary.countersSkip(claude: claude, evidence: evidence,
+                                                             policy: policy)
+            }
             guard let comparison = SessionTotalsCanary.compare(
                 claude: claude, pacer: pacer ?? .nothing(during: claude), evidence: evidence,
                 judgeTokens: tokenSkip == nil, policy: policy) else {
                 report.skipped[tokenSkip ?? .tooSmall, default: 0] += 1
-                report.unjudgeable.append(claude.sessionId)
+                report.unjudgeable.append(id)
                 continue
             }
             report.checked.append(CheckedSession(
-                sessionId: claude.sessionId, ccVersion: pacer?.ccVersion,
-                comparison: comparison, evidence: evidence))
+                sessionId: id, ccVersion: pacer?.ccVersion,
+                comparison: comparison, evidence: evidence, counters: gathered.source))
         }
         return report
     }
 
+    /// One session's read: the transcripts' evidence, and the counters its
+    /// tokens are judged on.
+    struct Gathered: Equatable {
+        var evidence: SessionTotalsCanary.TranscriptEvidence
+        /// The session's own last `cost-state`, else the config's entry; nil
+        /// when there is neither.
+        var counters: ClaudeSessionTotals?
+        var source: CountersSource
+        /// The transcript answers requests after its last `cost-state`.
+        var turnsAfterCounters: Bool
+    }
+
     /// The transcripts' evidence for one session, with the request check's
-    /// answer from the store: how many answered requests have no row. nil when
-    /// a transcript changed while it was read: the session was resumed, and
-    /// is judged on a later run.
+    /// answer from the store: how many requests answered within the lookback
+    /// have no row. nil when a transcript changed while it was read: the
+    /// session was resumed, and is judged on a later run.
     ///
     /// Each file is read only up to the size its cursor was checked against.
     /// A resumed session's new turns, past that size, may not be in the store
     /// yet; reading them would report Pacer's lag as lost requests.
+    ///
+    /// The counters are the transcript's last `cost-state` when it has one:
+    /// written at the same exit as the config's, for every session rather than
+    /// the latest per project, and placed in the transcript, so its save time
+    /// is known. Else `config`, the entry a config holds for the session.
+    /// Markers count inside the chosen counters' window. Requests answered
+    /// before the lookback are history (`Policy.lookback`): a session resumed
+    /// for weeks is judged on its recent requests.
     static func gatherEvidence(
-        sessionId: String, files: [TranscriptFile], claude: ClaudeSessionTotals,
-        policy: Policy, context: ModelContext
-    ) -> SessionTotalsCanary.TranscriptEvidence? {
+        sessionId: String, files: [TranscriptFile], config: ClaudeSessionTotals?,
+        now: Date, policy: Policy, context: ModelContext
+    ) -> Gathered? {
+        let scan = TranscriptEvidenceReader.read(
+            files.map { .init(url: URL(fileURLWithPath: $0.path), upTo: $0.size) },
+            sessionId: sessionId, window: nil)
+        // Changed while read: the counters may be about to change too.
+        guard files.allSatisfy({ unchanged($0) }) else { return nil }
+        let counters = scan.counters ?? config
         // A negative duration in a hand-edited or corrupt config must not trap
         // the range; markers are then counted over the whole session.
         var window: ClosedRange<Date>?
-        if let start = claude.startedAt, let saved = claude.savedAt, saved >= start {
+        if let start = counters?.startedAt, let saved = counters?.savedAt, saved >= start {
             window = start.addingTimeInterval(-policy.clockSlack)...saved.addingTimeInterval(policy.clockSlack)
         }
-        let scan = TranscriptEvidenceReader.read(
-            files.map { .init(url: URL(fileURLWithPath: $0.path), upTo: $0.size) },
-            sessionId: sessionId, window: window)
-        // Changed while read: the counters may be about to change too.
-        guard files.allSatisfy({ unchanged($0) }) else { return nil }
-        let keys = scan.answeredKeys
-        return SessionTotalsCanary.TranscriptEvidence(
+        let markers = scan.markers(in: window)
+        let keys = scan.answeredKeys(since: now.addingTimeInterval(-policy.lookback))
+        let evidence = SessionTotalsCanary.TranscriptEvidence(
             answeredRequests: keys.count,
             missingRequests: keys.isEmpty ? 0 : missingRequests(keys: keys, context: context),
             unansweredRequests: scan.unanswered,
-            compactions: scan.compactions,
-            recaps: scan.recaps,
+            compactions: markers.compactions,
+            recaps: markers.recaps,
+            webSearches: markers.webSearches,
+            transcribedOutput: scan.transcribedOutput,
             desktop: scan.desktop,
             derived: scan.derived)
+        return Gathered(
+            evidence: evidence, counters: counters,
+            source: scan.counters != nil ? .transcript : (config != nil ? .config : .absent),
+            turnsAfterCounters: scan.counters != nil && scan.turnsAfterCounters)
     }
 
     /// Whether `file` still has the size and modification time it was found
@@ -314,6 +393,38 @@ public enum DataCanary {
     }
 
     // MARK: - Transcripts on disk
+
+    /// The sessions whose main transcript, `<projects>/<folder>/<id>.jsonl`,
+    /// was modified at or after `since`, in any root. One directory listing
+    /// per project folder; nothing is opened. A session whose only recent
+    /// writes are its subagents' is not here: its main transcript is written
+    /// at least when its process exits.
+    static func recentSessions(
+        roots: [ClaudePathResolver.ResolvedRoot], since: Date
+    ) -> Set<String> {
+        let fm = FileManager.default
+        var out = Set<String>()
+        var seenRoots = Set<String>()
+        for root in roots where seenRoots.insert(root.projectsDirectory.path).inserted {
+            let folders = (try? fm.contentsOfDirectory(
+                at: root.projectsDirectory, includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles])) ?? []
+            for folder in folders {
+                let entries = (try? fm.contentsOfDirectory(
+                    at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                    options: [.skipsHiddenFiles])) ?? []
+                for entry in entries where entry.pathExtension == "jsonl" {
+                    guard let values = try? entry.resourceValues(
+                            forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                          values.isRegularFile == true,
+                          let modified = values.contentModificationDate, modified >= since
+                    else { continue }
+                    out.insert(entry.deletingPathExtension().lastPathComponent)
+                }
+            }
+        }
+        return out
+    }
 
     struct TranscriptFile: Equatable {
         let path: String
