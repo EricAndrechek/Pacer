@@ -938,6 +938,7 @@ private struct TopDaysContent: View {
     private static let prettyDateInFmt: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
         f.dateFormat = "yyyy-MM-dd"
         f.timeZone = .current
         return f

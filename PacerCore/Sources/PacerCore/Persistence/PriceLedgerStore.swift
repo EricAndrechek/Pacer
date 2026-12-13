@@ -236,6 +236,7 @@ extension PriceLedgerStore {
 
         let dayFormatter = DateFormatter()
         dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.calendar = Calendar(identifier: .gregorian)
         dayFormatter.timeZone = .current
         dayFormatter.dateFormat = "yyyy-MM-dd"
         var dayStart: [String: Date] = [:]

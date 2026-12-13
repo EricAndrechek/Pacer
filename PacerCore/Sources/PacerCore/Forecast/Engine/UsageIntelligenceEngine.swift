@@ -284,7 +284,7 @@ public actor UsageIntelligenceEngine {
     /// Cheap enough to run per scan: it reads pre-aggregated rows, not raw
     /// samples (save for a single most-recent token timestamp), and the fits
     /// are closed-form. Failures degrade to an empty fit rather than throwing.
-    public func recompute(now: Date = Date(), calendar: Calendar = .current) {
+    public func recompute(now: Date = Date(), calendar: Calendar = .pacerGregorian) {
         // Phase timings. A refit is the most expensive recurring thing Pacer
         // does — measured at ~13 s for a single scope — and until now the only
         // number anyone had was the total, which says nothing about where it
@@ -723,7 +723,7 @@ public actor UsageIntelligenceEngine {
     /// (`AppBackgroundService`).
     @discardableResult
     public func backfillRateLimitRecordIfNeeded(
-        now: Date = Date(), calendar: Calendar = .current,
+        now: Date = Date(), calendar: Calendar = .pacerGregorian,
         batch: Int = 8, pause: Duration = .milliseconds(150)
     ) async -> Int {
         guard recordBackfill == .idle else { return 0 }

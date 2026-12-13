@@ -81,7 +81,7 @@ public struct ForecastInput: Sendable {
         now: Date,
         periodStart: Date,
         periodEnd: Date,
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         elapsed: [Point],
         priorPeriods: [PriorPeriod]
     ) {

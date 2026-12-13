@@ -528,7 +528,7 @@ public enum PacerSnapshotBuilder {
     nonisolated static func build(context: ModelContext, account: String?,
                                   activeAccountId: String?,
                                   now: Date) -> PacerSnapshotPayload {
-        let calendar = Calendar.current
+        let calendar = Calendar.pacerGregorian
 
         // --- Rate-limit windows (fixed + scoped, one account's) ---
         //
