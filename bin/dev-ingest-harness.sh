@@ -37,7 +37,8 @@
 #                            app does; with no STORE it restores into a new store, left in the
 #                            out dir (`run/pacer.sqlite`) to compare against the live one.
 #   PACER_INGEST_CATALOG, PACER_INGEST_DESKTOP_DIRS, PACER_INGEST_FORCE_RESCAN,
-#   PACER_INGEST_FORCE_REBUILD, PACER_INGEST_OPEN_ONLY, PACER_INGEST_STEADY_CYCLES, PACER_INGEST_PRIORITY, PACER_INGEST_SAVE_BATCH,
+#   PACER_INGEST_FORCE_REBUILD, PACER_INGEST_OPEN_ONLY, PACER_INGEST_STEADY_CYCLES, PACER_INGEST_VERIFY_SWEEPS,
+#   PACER_INGEST_PRIORITY, PACER_INGEST_SAVE_BATCH,
 #   PACER_INGEST_CURSOR_ROOT, PACER_INGEST_KEEP_CURSORS: see IngestHarness.swift.
 #   PACER_INGEST_THEN_CLAUDE_DIRS  later freezes of the same tree, comma-separated, oldest first:
 #                            one more cycle on each after the first, with the rollup caches

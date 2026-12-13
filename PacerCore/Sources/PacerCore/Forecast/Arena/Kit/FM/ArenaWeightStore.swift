@@ -143,12 +143,79 @@ public enum ArenaWeightStore {
     /// skipped (nothing unpinned is ever fetched). Safe to call repeatedly
     /// and from several tasks: calls are serialized, finished ids are
     /// skipped, and an id that failed is retried on its own schedule
-    /// (`Downloader.backoff`), resuming where the transfer broke off.
+    /// (`Downloader.backoff`), resuming where the transfer broke off. At most
+    /// `dailyByteBudget` arrives in a day; the rest waits for the next.
     public static func ensureAvailable(_ ids: [String]) async {
         await downloader.run(ids)
     }
 
     static let downloader = Downloader(transport: URLSessionWeightTransport())
+
+    /// At most this many bytes of weights arrive in any 24 hours (#647).
+    ///
+    /// A new Mac needs every network its models name: 2.73 GB for the four
+    /// Pacer does not bundle, written once each (`perf-tuning.md`, "Disk
+    /// writes at the first launch of a version"). Fetched together on the
+    /// first day, with the store's first build on top, they crossed the
+    /// 2 GiB a day of writes macOS counts against an app (MetricKit's
+    /// `MXDiskWriteException`, Sentry PACER-B): the eight Macs it came from
+    /// between 2026-11-16 and 12-13 each crossed it on their first day with
+    /// Pacer, the stack in the download's own file writes (CFNetwork's
+    /// dispatch I/O). A gigabyte a day brings them in over three
+    /// days. Nothing waits on them: a model whose weights are missing is
+    /// skipped until they arrive (`ArenaRuntime.start`), and a new Mac has few
+    /// finished cycles to grade one on in its first days anyway.
+    static let dailyByteBudget = 1 << 30
+
+    /// The downloads of the last 24 hours, kept across launches (a new Mac
+    /// relaunches often: an update, a restart, the login item) in the app's
+    /// own defaults, which nothing displays or watches.
+    ///
+    /// `@unchecked Sendable`: `UserDefaults` is documented thread-safe and is
+    /// the only stored reference.
+    struct DayLedger: @unchecked Sendable {
+        struct Entry: Codable, Equatable {
+            var at: Date
+            var bytes: Int
+        }
+
+        let defaults: UserDefaults
+        let key: String
+
+        init(defaults: UserDefaults = PacerPreferences.privateStore, key: String = "arena.weights.downloads") {
+            self.defaults = defaults
+            self.key = key
+        }
+
+        /// The downloads of the 24 hours before `now`, oldest first. One
+        /// stamped later than `now` (the clock was set back) no longer counts.
+        func entries(now: Date) -> [Entry] {
+            guard let data = defaults.data(forKey: key),
+                  let all = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+            return all.filter { (0..<86_400).contains(now.timeIntervalSince($0.at)) }.sorted { $0.at < $1.at }
+        }
+
+        func record(_ bytes: Int, at now: Date) {
+            guard let data = try? JSONEncoder().encode(entries(now: now) + [Entry(at: now, bytes: bytes)])
+            else { return }
+            defaults.set(data, forKey: key)
+        }
+
+        /// When `bytes` more fits in `budget`: now, or once enough of the
+        /// day's downloads are a day old. A download larger than the whole
+        /// budget fits once the day holds none, so nothing waits for good.
+        func fits(_ bytes: Int, budget: Int, now: Date) -> Date {
+            var day = entries(now: now)
+            var spent = day.reduce(0) { $0 + $1.bytes }
+            var at = now
+            while !day.isEmpty, spent + bytes > budget {
+                let oldest = day.removeFirst()
+                spent -= oldest.bytes
+                at = max(at, oldest.at.addingTimeInterval(86_400))
+            }
+            return at
+        }
+    }
 
     /// The network half of a download, so tests can stand in for it.
     protocol Transport: Sendable {
@@ -201,6 +268,8 @@ public enum ArenaWeightStore {
         private let root: @Sendable () -> URL
         private let pins: @Sendable (String) -> [PinnedFile]?
         private let isPresent: @Sendable (String) -> Bool
+        private let ledger: DayLedger
+        private let budget: Int
         private var busy = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
         private var failures: [String: Failure] = [:]
@@ -216,13 +285,15 @@ public enum ArenaWeightStore {
              sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
              root: @escaping @Sendable () -> URL = { ArenaWeightStore.downloadRoot },
              pins: @escaping @Sendable (String) -> [PinnedFile]? = { ArenaWeightStore.pinned[$0] },
-             isPresent: @escaping @Sendable (String) -> Bool = { ArenaWeightStore.localURL(for: $0) != nil }) {
+             isPresent: @escaping @Sendable (String) -> Bool = { ArenaWeightStore.localURL(for: $0) != nil },
+             ledger: DayLedger = DayLedger(), budget: Int = ArenaWeightStore.dailyByteBudget) {
             self.transport = transport; self.now = now; self.sleep = sleep; self.root = root
             self.pins = pins; self.isPresent = isPresent
+            self.ledger = ledger; self.budget = budget
         }
 
-        /// The ids that failed and are waiting for their next try, with when
-        /// (tests, the log).
+        /// The ids that failed, or wait for the day's budget, with when they
+        /// are next tried (tests, the log).
         func pendingRetries() -> [String: Date] { failures.mapValues(\.retryAt) }
 
         /// Wait for the scheduled retry to finish (tests). Waits on the last
@@ -257,11 +328,23 @@ public enum ArenaWeightStore {
                 // Not yet: its retry is scheduled.
                 if let f = failures[id], f.retryAt > now() { continue }
                 if Task.isCancelled || stopped { return }
+                // Not today: the day's downloads are spent (#647). It waits,
+                // without counting as a failure, until enough of them are a
+                // day old.
+                let size = files.reduce(0) { $0 + $1.bytes }
+                let fits = ledger.fits(size, budget: budget, now: now())
+                if fits > now() {
+                    failures[id] = Failure(count: failures[id]?.count ?? 0, retryAt: fits)
+                    Log.write("Arena", "weights \(id): \(size / 1_000_000) MB waits "
+                              + "\(Int(fits.timeIntervalSince(now()) / 3600)) h for the day's download budget")
+                    continue
+                }
                 do {
                     try await fetch(id: id, repo: repo, revision: rev, files: files,
                                     into: root().appendingPathComponent(rel, isDirectory: true),
                                     attempts: (failures[id]?.count ?? 0) + 1)
                     failures[id] = nil
+                    ledger.record(size, at: now())
                 } catch {
                     // Rare by nature (backoff caps retries), so a count per failure is safe.
                     let ns = error as NSError

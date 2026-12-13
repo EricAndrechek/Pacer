@@ -10,6 +10,8 @@ import PacerTestSandbox
 /// nothing here touches either for real.
 @Suite("Arena weights: retries and resume", .serialized)
 struct FMWeightDownloaderTests {
+    /// The day's-budget ledgers these tests write (#647), never the app's.
+    private let defaultsBag = TestDefaultsBag()
 
     static let id = "acme/Tiny-1M@0123abcd"
     static let config = Data(#"{"d": 1}"#.utf8)
@@ -77,7 +79,7 @@ struct FMWeightDownloaderTests {
         return u
     }
 
-    static func downloader(_ stub: Stub, clock: Clock, root: URL,
+    static func downloader(_ stub: Stub, clock: Clock, root: URL, ledger: ArenaWeightStore.DayLedger,
                            present: @escaping @Sendable () -> Bool = { false }) -> ArenaWeightStore.Downloader {
         ArenaWeightStore.Downloader(
             transport: stub, now: { clock.date }, sleep: { await clock.sleep($0) }, root: { root },
@@ -88,7 +90,8 @@ struct FMWeightDownloaderTests {
                 return ["config.json", "model.safetensors"].allSatisfy {
                     FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
                 }
-            })
+            },
+            ledger: ledger)
     }
 
     @Test func theScheduleIsAMinuteFiveThirtyThenHourly() {
@@ -107,7 +110,7 @@ struct FMWeightDownloaderTests {
                         scratch: root)
         let clock = Clock()
         clock.held = true
-        let dl = Self.downloader(stub, clock: clock, root: root)
+        let dl = Self.downloader(stub, clock: clock, root: root, ledger: .init(defaults: defaultsBag.make()))
         defer { Task { await dl.stop() } }
         await dl.run([Self.id])
         // Failed once: nothing in place, a retry a minute out.
@@ -141,7 +144,7 @@ struct FMWeightDownloaderTests {
         // The weights turn up (another copy, say) after five failed tries:
         // the next try finds them and the retries stop. Decided inside the
         // downloader's own sequence, so no timing in the test.
-        let dl = Self.downloader(stub, clock: clock, root: root,
+        let dl = Self.downloader(stub, clock: clock, root: root, ledger: .init(defaults: defaultsBag.make()),
                                  present: { stub.lock.withLock { stub.calls.count >= 5 } })
         await dl.run([Self.id])
         // The clock is virtual, so this only waits for the scheduler. A generous
@@ -172,11 +175,131 @@ struct FMWeightDownloaderTests {
         // A clock that never moves: the retry stays a minute away.
         let dl = ArenaWeightStore.Downloader(
             transport: Corrupt(root), now: { clock.date }, sleep: { _ in try? await Task.sleep(for: .seconds(60)) },
-            root: { root }, pins: { _ in FMWeightDownloaderTests.pins }, isPresent: { _ in false })
+            root: { root }, pins: { _ in FMWeightDownloaderTests.pins }, isPresent: { _ in false },
+            ledger: .init(defaults: defaultsBag.make()))
         await dl.run([Self.id])
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("acme/Tiny-1M@0123abcd").path))
         #expect(await dl.pendingRetries()[Self.id] == clock.date.addingTimeInterval(60))
         await dl.stop()
+    }
+
+    // MARK: - A day's budget (#647)
+
+    static let id2 = "acme/Tiny-2M@4567cdef"
+    /// One test id's files together.
+    static let idBytes = config.count + model.count
+
+    static func budgeted(_ stub: Stub, clock: Clock, root: URL, ledger: ArenaWeightStore.DayLedger,
+                         budget: Int) -> ArenaWeightStore.Downloader {
+        ArenaWeightStore.Downloader(
+            transport: stub, now: { clock.date }, sleep: { await clock.sleep($0) }, root: { root },
+            pins: { [FMWeightDownloaderTests.id, FMWeightDownloaderTests.id2].contains($0)
+                ? FMWeightDownloaderTests.pins : nil },
+            isPresent: { id in
+                guard let rel = ArenaWeightStore.relativeFolder(id) else { return false }
+                return ["config.json", "model.safetensors"].allSatisfy {
+                    FileManager.default.fileExists(atPath: root.appendingPathComponent(rel)
+                        .appendingPathComponent($0).path)
+                }
+            },
+            ledger: ledger, budget: budget)
+    }
+
+    /// Two networks that do not fit in one day's budget: the first arrives,
+    /// the second waits, without counting as a failure, until the first is a
+    /// day old, then arrives.
+    @Test func aSecondNetworkWaitsForTheNextDay() async throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = TestDefaults(prefix: "fm-dl-budget")
+        defer { t.cleanup() }
+        let ledger = ArenaWeightStore.DayLedger(defaults: t.defaults)
+        let stub = Stub(Array(repeating: .serve(status: 200), count: 4), scratch: root)
+        let clock = Clock()
+        clock.held = true
+        let start = clock.date
+        let dl = Self.budgeted(stub, clock: clock, root: root, ledger: ledger, budget: Self.idBytes * 3 / 2)
+        defer { Task { await dl.stop() } }
+        await dl.run([Self.id, Self.id2])
+        #expect(stub.calls.count == 2)
+        #expect(ledger.entries(now: start) == [.init(at: start, bytes: Self.idBytes)])
+        #expect(await dl.pendingRetries() == [Self.id2: start.addingTimeInterval(86_400)])
+
+        clock.held = false
+        await dl.settle()
+        #expect(clock.sleeps == [86_400])
+        #expect(stub.calls.count == 4)
+        #expect(await dl.pendingRetries().isEmpty)
+        #expect(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("acme/Tiny-2M@4567cdef/model.safetensors").path))
+        // The first has aged out; the day holds the second.
+        #expect(ledger.entries(now: clock.date).map(\.bytes) == [Self.idBytes])
+    }
+
+    /// The day's downloads outlive the process: a new downloader, as the
+    /// next launch has, waits for them too.
+    @Test func theBudgetOutlivesARelaunch() async throws {
+        let root = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = TestDefaults(prefix: "fm-dl-budget-relaunch")
+        defer { t.cleanup() }
+        let clock = Clock()
+        clock.held = true
+        let ledger = ArenaWeightStore.DayLedger(defaults: t.defaults)
+        ledger.record(Self.idBytes, at: clock.date.addingTimeInterval(-3600))
+        let stub = Stub([], scratch: root)
+        let dl = Self.budgeted(stub, clock: clock, root: root, ledger: ledger, budget: Self.idBytes)
+        await dl.run([Self.id])
+        #expect(stub.calls.isEmpty)
+        #expect(await dl.pendingRetries()[Self.id] == clock.date.addingTimeInterval(86_400 - 3600))
+        await dl.stop()
+        clock.held = false
+    }
+
+    @Test func theLedgerSaysWhenADownloadFits() {
+        let t = TestDefaults(prefix: "fm-dl-ledger")
+        defer { t.cleanup() }
+        let ledger = ArenaWeightStore.DayLedger(defaults: t.defaults)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(ledger.fits(10, budget: 100, now: now) == now)
+        ledger.record(60, at: now.addingTimeInterval(-7200))
+        ledger.record(30, at: now.addingTimeInterval(-3600))
+        #expect(ledger.fits(10, budget: 100, now: now) == now)
+        // 60 + 30 + 20 is over: once the 60 is a day old.
+        #expect(ledger.fits(20, budget: 100, now: now) == now.addingTimeInterval(86_400 - 7200))
+        // Larger than the whole budget: once the day holds nothing.
+        #expect(ledger.fits(500, budget: 100, now: now) == now.addingTimeInterval(86_400 - 3600))
+        // A day on, both have aged out.
+        let later = now.addingTimeInterval(86_400)
+        #expect(ledger.entries(now: later).isEmpty)
+        #expect(ledger.fits(100, budget: 100, now: later) == later)
+        // A clock set back an hour: what is "in the future" no longer counts.
+        #expect(ledger.entries(now: now.addingTimeInterval(-7300)).isEmpty)
+    }
+
+    /// The real budget holds the four networks Pacer downloads to three days,
+    /// none of them over it alone.
+    @Test func theFourDownloadedNetworksTakeThreeDays() {
+        let sizes = ArenaWeightStore.pinned.keys.sorted()
+            .filter { !FMWeights.bundled.contains($0) }
+            .map { ArenaWeightStore.pinned[$0]!.reduce(0) { $0 + $1.bytes } }
+        #expect(sizes.count == 4)
+        #expect(sizes.allSatisfy { $0 <= ArenaWeightStore.dailyByteBudget })
+        let t = TestDefaults(prefix: "fm-dl-ledger-real")
+        defer { t.cleanup() }
+        let ledger = ArenaWeightStore.DayLedger(defaults: t.defaults)
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var left = sizes, days = 0
+        while !left.isEmpty, days < 10 {
+            days += 1
+            left = left.filter { size in
+                guard ledger.fits(size, budget: ArenaWeightStore.dailyByteBudget, now: now) <= now else { return true }
+                ledger.record(size, at: now)
+                return false
+            }
+            now = now.addingTimeInterval(86_400)
+        }
+        #expect(days == 3)
     }
 
     /// Hashing streams past the page cache and matches CryptoKit's one-shot.

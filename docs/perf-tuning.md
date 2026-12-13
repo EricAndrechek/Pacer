@@ -1096,6 +1096,52 @@ Two Core Data behaviours behind the numbers, visible with
   once per store that has them, and costs about 11 MB plus the
   post-save vacuum of the freed pages (114 MB in the first launch measured).
 
+## Disk writes on a Mac's first day (2026-12-13, #647)
+
+PACER-B kept coming after #387, and looked like update days. It is not: the
+eight Macs it came from between 2026-11-16 and 12-13 each crossed 2 GiB on
+their **first day with Pacer**. Each one's first PostHog event is a manual
+`app_launched` with no `update_installed` before it, and its first Sentry
+span is minutes before the report. (0.9.11 and 0.9.18 were simply the
+current versions when they installed.) One Mac that then took fifteen
+updates never reported again.
+
+What a first day writes, against what a relaunch does
+(`make ingest-harness`, release build, `ri_logical_writes`, a copy of a real
+1.82 GB store with 1.55M turns and a frozen tree of 1.19M turns in 11,262
+files):
+
+| Launch | open | prune | first cycle | archive + metadata | total |
+| --- | --- | --- | --- | --- | --- |
+| relaunch, or the first launch of a new version | 0.1 MB | 1.4 MB | 0.4 MB | 7.1 MB | **9.3 MB** |
+| a release that bumps `costRecomputeVersion` | 0.1 MB | 1.4 MB | 27.9 MB | 7.2 MB | **36.6 MB** |
+| first install (new store and archive) | 0.9 MB | | 3,409 MB | 85.5 + 56.4 MB | **3,552 MB** |
+
+Nothing in the launch path keys on the app's version: the scan's versions are
+the store's own (`currentScanVersion`, `currentCostRecomputeVersion`,
+`currentPathCanonicalizationVersion`), unchanged since 2026-10-22, and the
+arena's history generation keys on the build, but with history reuse off a
+new generation starts every six hours anyway. A first install writes about
+2.9 KB per turn for a store of 0.64 KB per turn.
+
+**On top of that, the four forecast networks: 2.73 GB**, fetched together a
+few minutes after the first cycle (`model.download` spans on the same Macs,
+the same minutes). They alone cross the limit on any Mac; the store build
+crosses it alone only on a very large history. Since #647 at most a
+gigabyte of weights arrives in 24 hours (`ArenaWeightStore.dailyByteBudget`,
+a ledger kept across launches), so the four take three days, and a typical
+first day writes about 1 GiB plus its store build.
+
+The integrity check's `verify: rebuilding daily N project N hourly N` line
+(#151, `LiveBucketVerifier`) is by design and converges: a bucket is rebuilt
+five minutes after its first write since the last rebuild, open ones at least
+every 30 minutes, closed ones once. A busy Mac logs about 850 of those
+lines a day (1,513 in 43 hours on the development Mac: 2,585 project, 510
+daily and 515 hourly rebuilds). Each writes little, about 25 KB of WAL per project bucket
+(65–86 KB for a cycle of three); its cost is CPU: a busy project-day is a
+fetch of that day's whole samples, 0.3 s at the median and 2.3 s at p90,
+72% of all project-rollup time in that log.
+
 ## Store writes: steady, never in bursts (2026-12-04, #174)
 
 The log showed "bursts" of exactly 44–45 `WAL checkpoint … Log size: ~1000`

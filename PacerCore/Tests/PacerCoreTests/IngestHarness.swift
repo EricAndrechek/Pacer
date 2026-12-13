@@ -59,7 +59,10 @@ import PacerTestSandbox
 /// `PACER_INGEST_FORCE_RESCAN=1` / `PACER_INGEST_FORCE_REBUILD=1` (drop the
 /// stored `scanVersion` / `costRecomputeVersion` first: a release that bumps
 /// one), `PACER_INGEST_STEADY_CYCLES=<n>` (incremental cycles after the
-/// first), `PACER_INGEST_OUT=<dir>` (phases.tsv and a 50 ms writes timeline),
+/// first), `PACER_INGEST_VERIFY_SWEEPS=<n>` (then n cycles with the scan's
+/// clock moved on each time, so the live verification rebuilds today's open
+/// buckets from their samples: what each of its rebuilds writes, #647),
+/// `PACER_INGEST_OUT=<dir>` (phases.tsv and a 50 ms writes timeline),
 /// `PACER_INGEST_OPEN_ONLY=1` (stop after the open phase: the migration alone,
 /// so the store left behind can be compared column by column with the copy it
 /// came from, `bin/upgrade-matrix.sh`),
@@ -296,6 +299,24 @@ struct IngestHarness {
             _ = try await meter.phase("steady×\(steady)", into: &phases) {
                 for _ in 0..<steady { _ = try await Self.runCycle(coordinator) }
             }
+        }
+
+        // The live verification's rebuilds (#151, #647), each in a phase of
+        // its own: the scan's clock moves past `liveWriteDelay` before every
+        // cycle, so the sweep finds today's open buckets due and rebuilds up
+        // to its per-cycle limit from their samples, as the app does once a
+        // relaunch is five minutes old. No new lines arrive, so what a phase
+        // writes beyond an idle cycle (`steady`) is the rebuilds'.
+        let sweeps = Int(env["PACER_INGEST_VERIFY_SWEEPS"] ?? "") ?? 0
+        var sweepClock = Date()
+        for i in 0..<sweeps {
+            sweepClock = sweepClock.addingTimeInterval(ScanCoordinator.liveWriteDelay + 60)
+            let at = sweepClock
+            coordinator.liveClock = { at }
+            let next = try await meter.phase("verify \(i + 1)", into: &phases) {
+                try await Self.runCycle(coordinator)
+            }
+            log("verify \(i + 1): \(coordinator.formatReport(next))")
         }
         meter.stop()
 
