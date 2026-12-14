@@ -50,8 +50,9 @@ public enum MonthlyForecast {
     ///     window without filtering it.
     ///   - now: reference "today" — defaults to `Date()`. Tests pin
     ///     this so the month boundary is deterministic.
-    ///   - calendar: defaults to `.current`; tests inject UTC for
-    ///     timezone-stable assertions.
+    ///   - calendar: defaults to `.pacerGregorian` (Gregorian in the Mac's
+    ///     time zone, whatever its calendar setting, so the month matches the
+    ///     `YYYY-MM-DD` keys); tests inject UTC for timezone-stable assertions.
     ///   - weekdayWeights: optional empirical day-of-week profile. When
     ///     supplied, `projectedMonthTotal` is shaped by scaling
     ///     month-so-far across the remaining days' weekday weights instead
