@@ -1290,6 +1290,129 @@ struct DataCanaryTranscriptCountersTests {
         #expect(Canary.countersSkip(claude: counted, evidence: .init(transcribedOutput: 111_000)) == nil)
         #expect(Canary.countersSkip(claude: counted, evidence: .init(transcribedOutput: 150_000)) == .countersShort)
     }
+
+    @Test("counters short in any kind are not judged: input, cache reads and cache writes too")
+    func countersShortInAnyKind() {
+        let counted = claude()   // 50k input, 3M cache reads, 200k cache writes
+        let base = Canary.TranscriptEvidence(
+            transcribedOutput: 100_000, transcribedInput: 500, transcribedCacheRead: 2_400_000,
+            transcribedCacheWrite: 200_000)
+        #expect(Canary.countersSkip(claude: counted, evidence: base) == nil)
+        var input = base; input.transcribedInput = 60_000
+        var cacheRead = base; cacheRead.transcribedCacheRead = 3_100_000
+        var cacheWrite = base; cacheWrite.transcribedCacheWrite = 210_000
+        for short in [input, cacheRead, cacheWrite] {
+            #expect(Canary.countersSkip(claude: counted, evidence: short) == .countersShort)
+        }
+        // Within the tolerance is not short.
+        var close = base; close.transcribedCacheWrite = 203_000
+        #expect(Canary.countersSkip(claude: counted, evidence: close) == nil)
+    }
+
+    /// An answered request's usage line with every kind of token.
+    private static func usageLine(_ ref: String, message: String, at: Date, output: Int64,
+                                  input: Int64, cacheRead: Int64, cacheWrite: Int64,
+                                  split: (Int64, Int64)?, stop: String? = "end_turn") -> String {
+        let stopJSON = stop.map { "\"\($0)\"" } ?? "null"
+        let splitJSON = split.map {
+            #","cache_creation":{"ephemeral_5m_input_tokens":\#($0.0),"ephemeral_1h_input_tokens":\#($0.1)}"#
+        } ?? ""
+        return #"{"type":"assistant","timestamp":"\#(iso(at))","requestId":"r-\#(message)","requestRef":"\#(ref)","sessionId":"\#(id)","message":{"id":"m-\#(message)","model":"claude-opus-5-5","stop_reason":\#(stopJSON),"usage":{"input_tokens":\#(input),"output_tokens":\#(output),"cache_read_input_tokens":\#(cacheRead),"cache_creation_input_tokens":\#(cacheWrite)\#(splitJSON)}}}"#
+    }
+
+    @Test("each answered request's tokens once, each kind at its fullest copy; cache writes as Pacer splits them")
+    func transcribedKinds() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600)
+        let lines = [
+            requestLine("q1", session: Self.id, at: t1),
+            // Streamed: the first copy's output is a snapshot; the rest is set.
+            Self.usageLine("q1", message: "A", at: t1, output: 3, input: 6, cacheRead: 1_000_000,
+                           cacheWrite: 40_000, split: (30_000, 10_000), stop: nil),
+            Self.usageLine("q1", message: "A", at: t1, output: 25_000, input: 6, cacheRead: 1_000_000,
+                           cacheWrite: 40_000, split: (30_000, 10_000)),
+            // An older line: the summed write only.
+            Self.usageLine("q2", message: "B", at: t1, output: 15_000, input: 4, cacheRead: 500_000,
+                           cacheWrite: 7_000, split: nil),
+            // A resume's replay of the same request in another line: once.
+            Self.usageLine("q2", message: "B", at: t1, output: 15_000, input: 4, cacheRead: 500_000,
+                           cacheWrite: 7_000, split: nil),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(scan.transcribed == TranscriptEvidenceReader.Tokens(
+            input: 10, output: 40_000, cacheRead: 1_500_000, cacheWrite: 47_000))
+        #expect(scan.transcribedOutput == 40_000)
+    }
+
+    @Test("a killed stretch short on cache reads alone is skipped, not reported as Pacer counting twice")
+    func killedStretchShortOnCacheReads() throws {
+        let fm = FileManager.default
+        let home = try makeTempDirectory()
+        defer { try? fm.removeItem(at: home) }
+        let acme = home.appendingPathComponent(".claude/projects/-Users-someone-Code-acme")
+        try fm.createDirectory(at: acme, withIntermediateDirectories: true)
+        let turn = start.addingTimeInterval(600)
+        // Two requests; the second ran in a process killed before it saved,
+        // and a resume's clean exit saved counters without it. Its output
+        // and cache writes are inside the tolerance; its cache reads are 6%.
+        let startMs = Int64(start.timeIntervalSince1970 * 1000)
+        let lines = [
+            requestLine("q1", session: Self.id, at: turn),
+            Self.usageLine("q1", message: "K1", at: turn, output: 98_500, input: 4, cacheRead: 1_880_000,
+                           cacheWrite: 190_000, split: (190_000, 0)),
+            requestLine("q2", session: Self.id, at: turn),
+            Self.usageLine("q2", message: "K2", at: turn, output: 1_500, input: 2, cacheRead: 120_000,
+                           cacheWrite: 2_000, split: (2_000, 0)),
+            #"{"type":"cost-state","sessionId":"\#(Self.id)","totalDuration":7200000,"startTime":\#(startMs),"modelUsage":{"claude-opus-5-5":{"inputTokens":50000,"outputTokens":98500,"cacheReadInputTokens":1880000,"cacheCreationInputTokens":190000,"webSearchRequests":0}}}"#,
+        ]
+        let url = acme.appendingPathComponent("\(Self.id).jsonl")
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        try data.write(to: url)
+        try fm.setAttributes([.modificationDate: saved.addingTimeInterval(-120)], ofItemAtPath: url.path)
+
+        let container = try ModelContainer(
+            for: SessionInfo.self, JSONLFileCursor.self, TokenSample.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        context.insert(JSONLFileCursor(path: url.standardizedFileURL.path,
+                                       byteOffset: Int64(data.count), lastSeenMtime: saved))
+        for key in ["m-K1:r-K1", "m-K2:r-K2"] {
+            context.insert(TokenSample(
+                sampledAt: turn, date: "2027-01-15", model: "claude-opus-5-5",
+                inputTokens: 1, outputTokens: 5, cacheReadTokens: 0,
+                cacheCreation5mTokens: 0, cacheCreation1hTokens: 0, dedupKey: key, sessionId: Self.id))
+        }
+        // Pacer holds both requests, as the transcripts do.
+        context.insert(SessionInfo(
+            sessionId: Self.id, firstSeenAt: turn, lastSeenAt: turn,
+            projectPath: "/Users/someone/Code/acme", ccVersion: "2.1.346",
+            cumulativeInputTokens: 6, cumulativeOutputTokens: 100_000,
+            cumulativeCacheReadTokens: 2_000_000,
+            cumulativeCacheCreation5mTokens: 192_000, cumulativeCacheCreation1hTokens: 0))
+        try context.save()
+        let roots = try ClaudePathResolver(environment: [:], homeDirectory: home).resolve()
+
+        let report = DataCanary.run(container: container,
+                                    sources: DataCanary.Sources(configFiles: [], roots: roots), now: now)
+        let session = try #require(report.checked.first)
+        #expect(session.tokenSkip == .countersShort)
+        #expect(session.settled)
+        #expect(session.evidence.transcribedCacheRead == 2_000_000)
+        #expect(Set(session.comparison.ratios.keys) == [.requests])
+        #expect(report.mismatched.isEmpty)
+
+        // Judged on tokens, the same session reads as cache reads counted twice.
+        let counters = try #require(TranscriptEvidenceReader.read(
+            files: [url], sessionId: Self.id, window: nil).counters)
+        let pacer = Canary.PacerTotals(inputTokens: 6, outputTokens: 100_000, cacheReadTokens: 2_000_000,
+                                       cacheWriteTokens: 192_000, firstSeenAt: turn, lastSeenAt: turn)
+        let judged = try #require(Canary.compare(claude: counters, pacer: pacer, evidence: session.evidence))
+        #expect(judged.mismatches.map(\.kind) == [.cacheRead])
+        #expect(judged.mismatches.first?.band == "0.9-0.98")
+    }
 }
 
 // MARK: - Sessions found by their transcripts (#648)

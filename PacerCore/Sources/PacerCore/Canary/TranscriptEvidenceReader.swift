@@ -25,6 +25,35 @@ public enum TranscriptEvidenceReader {
         public let count: Int
     }
 
+    /// One answered request's tokens, as its usage lines carry them.
+    public struct Tokens: Sendable, Equatable {
+        public var input: Int64 = 0
+        public var output: Int64 = 0
+        public var cacheRead: Int64 = 0
+        /// 5-minute plus 1-hour writes, read as Pacer reads them: the split
+        /// when the line has one, else the summed field.
+        public var cacheWrite: Int64 = 0
+
+        public init(input: Int64 = 0, output: Int64 = 0, cacheRead: Int64 = 0, cacheWrite: Int64 = 0) {
+            self.input = input
+            self.output = output
+            self.cacheRead = cacheRead
+            self.cacheWrite = cacheWrite
+        }
+
+        /// Each kind the larger of the two copies'.
+        func atLeast(_ other: Tokens) -> Tokens {
+            Tokens(input: max(input, other.input), output: max(output, other.output),
+                   cacheRead: max(cacheRead, other.cacheRead),
+                   cacheWrite: max(cacheWrite, other.cacheWrite))
+        }
+
+        static func + (a: Tokens, b: Tokens) -> Tokens {
+            Tokens(input: a.input + b.input, output: a.output + b.output,
+                   cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite)
+        }
+    }
+
     /// What one pass found, before the store is asked about the requests.
     public struct Scan: Sendable, Equatable {
         /// Dedup key (`message.id:requestId`) of each answered request's usage
@@ -33,9 +62,11 @@ public enum TranscriptEvidenceReader {
         public var answered: [String: String] = [:]
         /// When each answered request's first usage line was written.
         public var answeredAt: [String: Date] = [:]
-        /// The most output any copy of each answered request's usage line
-        /// carries: the finished copy's, as Claude Code streams it (rule 7).
-        public var outputByRequest: [String: Int64] = [:]
+        /// Each answered request's tokens, each kind the most any copy of its
+        /// usage line carries: output grows while Claude Code streams the
+        /// message and only the finished copy holds all of it (rule 7); the
+        /// other kinds are the same on every copy.
+        public var tokensByRequest: [String: Tokens] = [:]
         /// Request ids Claude Code logged for this session.
         public var logged: Set<String> = []
         /// Markers counted inside the window `read` was given.
@@ -90,8 +121,11 @@ public enum TranscriptEvidenceReader {
             if mainNewest.map({ at > $0 }) ?? true { mainNewest = at }
         }
 
+        /// The transcripts' own tokens: each answered request once.
+        public var transcribed: Tokens { tokensByRequest.values.reduce(Tokens(), +) }
+
         /// The transcripts' own output: each answered request once.
-        public var transcribedOutput: Int64 { outputByRequest.values.reduce(0, +) }
+        public var transcribedOutput: Int64 { transcribed.output }
 
         /// Markers inside `window` (all when nil): compactions, recaps, and
         /// web searches summed over their lines' `searchCount`.
@@ -136,6 +170,46 @@ public enum TranscriptEvidenceReader {
 
         struct Usage: Decodable {
             let output_tokens: Int64?
+            let input_tokens: Int64?
+            let cache_read_input_tokens: Int64?
+            let cache_creation_input_tokens: Int64?
+            let cache_creation: CacheCreation?
+
+            struct CacheCreation: Decodable {
+                let ephemeral_5m_input_tokens: Int64?
+                let ephemeral_1h_input_tokens: Int64?
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case output_tokens, input_tokens, cache_read_input_tokens,
+                     cache_creation_input_tokens, cache_creation
+            }
+
+            /// `output_tokens` decodes as it always has (a bad one fails the
+            /// line), so which lines answer a request is unchanged. The other
+            /// kinds feed only `countersSkip` and are read leniently: a shape
+            /// not expected counts as none.
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                output_tokens = try c.decodeIfPresent(Int64.self, forKey: .output_tokens)
+                input_tokens = (try? c.decodeIfPresent(Int64.self, forKey: .input_tokens)) ?? nil
+                cache_read_input_tokens =
+                    (try? c.decodeIfPresent(Int64.self, forKey: .cache_read_input_tokens)) ?? nil
+                cache_creation_input_tokens =
+                    (try? c.decodeIfPresent(Int64.self, forKey: .cache_creation_input_tokens)) ?? nil
+                cache_creation = (try? c.decodeIfPresent(CacheCreation.self, forKey: .cache_creation)) ?? nil
+            }
+
+            /// As `JSONLParser` splits it: the explicit tiers when either is
+            /// set, else the summed field (older lines).
+            var tokens: Tokens {
+                let fiveMinute = cache_creation?.ephemeral_5m_input_tokens ?? 0
+                let oneHour = cache_creation?.ephemeral_1h_input_tokens ?? 0
+                let summed = cache_creation_input_tokens ?? 0
+                let write = fiveMinute == 0 && oneHour == 0 && summed > 0 ? summed : fiveMinute + oneHour
+                return Tokens(input: input_tokens ?? 0, output: output_tokens ?? 0,
+                              cacheRead: cache_read_input_tokens ?? 0, cacheWrite: write)
+            }
         }
     }
 
@@ -243,8 +317,8 @@ public enum TranscriptEvidenceReader {
                 scan.answered[ref] = "\(messageId):\(requestId)"
                 scan.answeredAt[ref] = at
             }
-            let output = raw.message?.usage?.output_tokens ?? 0
-            if output > scan.outputByRequest[ref] ?? -1 { scan.outputByRequest[ref] = output }
+            let copy = raw.message?.usage?.tokens ?? Tokens()
+            scan.tokensByRequest[ref] = scan.tokensByRequest[ref].map { $0.atLeast(copy) } ?? copy
             if main {
                 if let at, scan.mainLatestAnswer.map({ at > $0 }) ?? true { scan.mainLatestAnswer = at }
                 // In the file the counters came from, by position.

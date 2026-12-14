@@ -343,6 +343,7 @@ public enum DataCanary {
         }
         let markers = scan.markers(in: window)
         let keys = scan.answeredKeys(since: now.addingTimeInterval(-policy.lookback))
+        let transcribed = scan.transcribed
         let evidence = SessionTotalsCanary.TranscriptEvidence(
             answeredRequests: keys.count,
             missingRequests: keys.isEmpty ? 0 : missingRequests(keys: keys, context: context),
@@ -350,7 +351,10 @@ public enum DataCanary {
             compactions: markers.compactions,
             recaps: markers.recaps,
             webSearches: markers.webSearches,
-            transcribedOutput: scan.transcribedOutput,
+            transcribedOutput: transcribed.output,
+            transcribedInput: transcribed.input,
+            transcribedCacheRead: transcribed.cacheRead,
+            transcribedCacheWrite: transcribed.cacheWrite,
             desktop: scan.desktop,
             derived: scan.derived)
         return Gathered(

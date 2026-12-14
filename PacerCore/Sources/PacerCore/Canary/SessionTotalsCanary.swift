@@ -51,11 +51,13 @@ import Foundation
 /// - **input, cache reads, cache writes** are judged only below: Pacer holding
 ///   more than Claude Code counted means Pacer counted something twice. Above
 ///   is Claude Code's own calls, and says nothing.
-/// - **Counters that hold less than the transcripts** (`countersSkip`) are not
-///   judged on tokens at all: a resumed session's counters continue from its
-///   last clean exit, so a process killed before saving them leaves turns in
-///   the transcripts that no counter holds, and every kind would read as
-///   Pacer counting twice.
+/// - **Counters that hold less than the transcripts** (`countersSkip`), in
+///   any kind, are not judged on tokens at all: a resumed session's counters
+///   continue from its last clean exit, so a process killed before saving
+///   them leaves turns in the transcripts that no counter holds, and every
+///   kind would read as Pacer counting twice. Each kind is checked: a killed
+///   stretch can hold under 2% of a session's output and 5-9% of its cache
+///   reads.
 /// Pacer's 5-minute and 1-hour cache writes are summed against Claude Code's
 /// one number.
 public enum SessionTotalsCanary {
@@ -141,10 +143,13 @@ public enum SessionTotalsCanary {
         /// (`toolUseResult.searchCount`) inside the counters' window. Each ran
         /// as an API request of its own that writes no usage line.
         public var webSearches: Int
-        /// The transcripts' own output: each answered request once, at its
-        /// finished copy. What the counters must hold at least
-        /// (`countersSkip`).
+        /// The transcripts' own tokens, kind by kind: each answered request
+        /// once, output at its finished copy. What the counters must hold at
+        /// least (`countersSkip`). Cache writes are 5-minute plus 1-hour.
         public var transcribedOutput: Int64
+        public var transcribedInput: Int64
+        public var transcribedCacheRead: Int64
+        public var transcribedCacheWrite: Int64
         /// Claude Desktop wrote the session (`entrypoint` `claude-desktop`).
         public var desktop: Bool
         /// A fork: its transcript names another session it derives from. Claude
@@ -155,6 +160,8 @@ public enum SessionTotalsCanary {
         public init(answeredRequests: Int = 0, missingRequests: Int? = 0,
                     unansweredRequests: Int = 0, compactions: Int = 0, recaps: Int = 0,
                     webSearches: Int = 0, transcribedOutput: Int64 = 0,
+                    transcribedInput: Int64 = 0, transcribedCacheRead: Int64 = 0,
+                    transcribedCacheWrite: Int64 = 0,
                     desktop: Bool = false, derived: Bool = false) {
             self.answeredRequests = answeredRequests
             self.missingRequests = missingRequests
@@ -163,6 +170,9 @@ public enum SessionTotalsCanary {
             self.recaps = recaps
             self.webSearches = webSearches
             self.transcribedOutput = transcribedOutput
+            self.transcribedInput = transcribedInput
+            self.transcribedCacheRead = transcribedCacheRead
+            self.transcribedCacheWrite = transcribedCacheWrite
             self.desktop = desktop
             self.derived = derived
         }
@@ -299,8 +309,8 @@ public enum SessionTotalsCanary {
         /// (a process still running, or killed) and no config entry naming it.
         /// The request check still runs.
         case noCounters = "no_counters"
-        /// The counters hold less output than the transcripts (`countersSkip`).
-        /// The request check still runs.
+        /// The counters hold less than the transcripts, in some kind
+        /// (`countersSkip`). The request check still runs.
         case countersShort = "counters_short"
 
         /// A token skip a later run can see lifted: the session has no
@@ -459,17 +469,30 @@ public enum SessionTotalsCanary {
     }
 
     /// Whether the counters can be judged on tokens at all, given what the
-    /// transcripts hold: `countersShort` when Claude Code counted less output,
-    /// on every model, than the transcripts' own answered requests carry.
-    /// Claude Code counts every request it makes, so that is never Pacer's
-    /// doing: on a resume the counters continue from the last clean exit, and
-    /// a process killed in between left its turns uncounted (6% of one Mac's
-    /// process lives, 2026-12-13). Judged, every kind would read below 1.
+    /// transcripts hold: `countersShort` when Claude Code counted less of any
+    /// kind (output, input, cache reads, cache writes), on every model, than
+    /// the transcripts' own answered requests carry. Claude Code counts every
+    /// request it makes, so that is never Pacer's doing: on a resume the
+    /// counters continue from the last clean exit, and a process killed in
+    /// between left its turns uncounted (6% of one Mac's process lives,
+    /// 2026-12-13). Judged, every kind would read below 1.
+    ///
+    /// Every kind, not output alone: the killed stretch's share differs by
+    /// kind. Turns that re-read a long context and write little can be under
+    /// 2% of a session's output and 5-9% of its cache reads, which the output
+    /// test lets through and then reads as Pacer holding 2-10% more cache
+    /// reads than Claude Code counted.
     public static func countersSkip(
         claude: ClaudeSessionTotals, evidence: TranscriptEvidence, policy: Policy = .standard
     ) -> SkipReason? {
-        Double(claude.outputTokens) < (1 - policy.tolerance) * Double(evidence.transcribedOutput)
-            ? .countersShort : nil
+        let low = 1 - policy.tolerance
+        let kinds: [(counted: Int64, transcribed: Int64)] = [
+            (claude.outputTokens, evidence.transcribedOutput),
+            (claude.inputTokens, evidence.transcribedInput),
+            (claude.cacheReadTokens, evidence.transcribedCacheRead),
+            (claude.cacheCreationTokens, evidence.transcribedCacheWrite),
+        ]
+        return kinds.contains { Double($0.counted) < low * Double($0.transcribed) } ? .countersShort : nil
     }
 
     /// Compare one session. `judgeTokens` is false when the counters do not
