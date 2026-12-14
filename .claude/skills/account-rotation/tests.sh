@@ -287,6 +287,16 @@ PREFER_UNTIL=$(( NOW + 86400 ))"
 FOREIGN=1 t "N5 repair never switches onto a NEVER slot: hold" \
   '^[0-9:]{8} WARN the live credential is not active account 1.s' \
   1 "1:null:-:79:ok 5:0:-:0:ok 4:null:-:0:ok" 'NEVER=5' "$(( NOW - 3600 )) 1 - - 5"
+# --- a login about to end is not a target, and the Mac leaves it (LOGIN_LEAD) ---
+LS="2:0:-:99:ok 4:0:-:100:ok"
+t "LG1 a target whose login ends within LOGIN_LEAD is passed over: HOLD" '^[0-9:]{8} HOLD 1 ' \
+  1 "1:null:-:91:ok 3:null:-:0:ok:8640:30 $LS" "" "" '3: 0% room 93, idle, 7d 0% \[login ends in 0h30m\]'
+t "LG2 on an account whose login ends within LOGIN_LEAD: off it" 'WOULD SWITCH → 1 .*\[off an ending login: 3.s login ends in 0h30m' \
+  3 "3:null:-:10:ok:8640:30 1:null:-:0:ok $LS"
+t "LG3 a login ending in 2 h is still fine" '^[0-9:]{8} no switch: 3 at 0%' \
+  3 "3:null:-:10:ok:8640:120 1:null:-:0:ok $LS"
+t "LG4 an already-ended login is not a target either" '^[0-9:]{8} HOLD 1 ' \
+  1 "1:null:-:91:ok 3:null:-:0:ok:8640:-10 $LS" "" "" '3: 0% room 93, idle, 7d 0% \[login ended\]'
 t "10g 7-day rule" 'WOULD SWITCH → 2 .*\[7-day: 1 at 91% on its 7d' \
   1 "1:30:200:91:ok 2:50:120:10:ok 3:0:-:99:ok 4:0:-:100:ok"
 t "10h a passed 7d reset counts as 0%" 'WOULD SWITCH → 2 .*\[limit:' \

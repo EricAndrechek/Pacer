@@ -99,7 +99,7 @@ load_conf() {
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
     [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99
-    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600)
+    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [LOGIN_LEAD]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; NEVER=""; RESERVE_SLOT=""; PREFER_SLOT=""
@@ -194,6 +194,14 @@ excluded() { case " $EXCLUDE " in *" $1 "*) return 0;; esac; return 1; }
 # for non-claude code usage entirely". EXCLUDE only keeps a slot from being
 # chosen as a target.
 never() { case " $NEVER " in *" $1 "*) return 0;; esac; return 1; }
+# A slot whose stored login ends within LOGIN_LEAD (or has ended): not a
+# target, and the login leaves it while another account qualifies. A login has
+# a fixed lifetime and only a fresh sign-in renews it; the warnings 3 days and
+# 1 day ahead cannot stop a switch landing on it, or the Mac sitting on it,
+# when it lapses (2026-12-14: account 3 became the active account 12 h before
+# its login ended).
+login_ending() { local le=${LEXP[$1]:-}; [ -n "$le" ] && [ "$le" != - ] && [ "$le" -le "$LOGIN_LEAD" ]; }
+login_desc() { local le=${LEXP[$1]:-0}; if [ "$le" -le 0 ]; then echo "login ended"; else echo "login ends in $(fmt_left "$le")"; fi; }
 
 ts() { date -u +%H:%M:%S; }
 say() { if [ "$DRY" = 1 ]; then echo "$(ts) $*"; else echo "$(ts) $*" >>"$LOG"; fi; }
@@ -793,6 +801,7 @@ while :; do
       room=-; [ "$v" != - ] && room=$(( $(switch_at "$sid") - v ))
       why=""
       if never "$s"; then why="never: not for Claude Code"
+      elif login_ending "$s"; then why=$(login_desc "$s")
       elif excluded "$s"; then why=excluded
       # The reserve is a bridge, never a normal target: an account kept for
       # other work (2026-12-09: a Team seat with a quarter of an Ultra's
@@ -889,6 +898,8 @@ while :; do
     # reserve's own figures: it is kept for other work (owner, 2026-12-09).
     if [ -n "$RSV" ] && [ "$act" = "$RSV" ] && [ -n "$best" ]; then
       switch_to "$pick" "off the reserve: $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}")); reserve $act at ${mine}%, 7d ${mywk}%"
+    elif login_ending "$act" && [ -n "$best" ]; then
+      switch_to "$pick" "off an ending login: $act's $(login_desc "$act"); $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}"))"
     elif never "$act" && [ -n "$best" ]; then
       switch_to "$pick" "off a NEVER slot: $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}")); $act is not for Claude Code"
     elif [ "$pref_live" = 1 ] && [ "$on_pref" = 0 ] && [[ " $qual " == *" ${ID[$PREFER_SLOT]} "* ]]; then
