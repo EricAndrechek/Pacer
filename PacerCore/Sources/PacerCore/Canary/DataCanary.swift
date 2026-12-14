@@ -56,16 +56,32 @@ public enum DataCanary {
         /// What the transcripts said: for the local log.
         public let evidence: SessionTotalsCanary.TranscriptEvidence
         public let counters: CountersSource
+        /// Why its tokens were not judged; nil once the token check ran
+        /// (judged, or found too small).
+        public let tokenSkip: SkipReason?
 
         public init(sessionId: String, ccVersion: String?,
                     comparison: SessionTotalsCanary.Comparison,
                     evidence: SessionTotalsCanary.TranscriptEvidence = .none,
-                    counters: CountersSource = .config) {
+                    counters: CountersSource = .config,
+                    tokenSkip: SkipReason? = nil) {
             self.sessionId = sessionId
             self.ccVersion = ccVersion
             self.comparison = comparison
             self.evidence = evidence
             self.counters = counters
+            self.tokenSkip = tokenSkip
+        }
+
+        /// Judged for good, so the ledger records it: its token check ran, or
+        /// never can, or it is a mismatch already. A session that matched on
+        /// its requests while it waits for counters it can still get (still
+        /// open, or gone on after its last save: `SkipReason.awaitsCounters`)
+        /// is not: recorded then, its token check would never happen once it
+        /// saved them at its exit. It is judged on its requests again each
+        /// run until then.
+        public var settled: Bool {
+            !(tokenSkip?.awaitsCounters ?? false) || !comparison.matched
         }
     }
 
@@ -89,6 +105,19 @@ public enum DataCanary {
         public var bytesRead: Int64 = 0
 
         public var mismatched: [CheckedSession] { checked.filter { !$0.comparison.matched } }
+
+        /// What the ledger records, so it is not read again: the sessions
+        /// judged for good (`CheckedSession.settled`) and those read with
+        /// nothing to judge.
+        public var settledSessions: [String] {
+            checked.filter(\.settled).map(\.sessionId) + unjudgeable
+        }
+
+        /// Judged on their requests alone, waiting for counters: read again on
+        /// the next run.
+        public var pendingSessions: [String] {
+            checked.filter { !$0.settled }.map(\.sessionId)
+        }
 
         public init() {}
     }
@@ -256,12 +285,14 @@ public enum DataCanary {
                 claude: claude, pacer: pacer ?? .nothing(during: claude), evidence: evidence,
                 judgeTokens: tokenSkip == nil, policy: policy) else {
                 report.skipped[tokenSkip ?? .tooSmall, default: 0] += 1
-                report.unjudgeable.append(id)
+                // Read again while it can still get counters (`settled`).
+                if !(tokenSkip?.awaitsCounters ?? false) { report.unjudgeable.append(id) }
                 continue
             }
             report.checked.append(CheckedSession(
                 sessionId: id, ccVersion: pacer?.ccVersion,
-                comparison: comparison, evidence: evidence, counters: gathered.source))
+                comparison: comparison, evidence: evidence, counters: gathered.source,
+                tokenSkip: tokenSkip))
         }
         return report
     }

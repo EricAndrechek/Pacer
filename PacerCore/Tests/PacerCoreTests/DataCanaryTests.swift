@@ -1465,4 +1465,78 @@ struct DataCanaryRecentSessionTests {
         #expect(report.mismatched.map(\.sessionId) == [Self.longLived])
         #expect(report.mismatched.first?.comparison.mismatches.map(\.kind) == [.requests])
     }
+
+    @Test("a session judged on its requests while open is read again, and judged on tokens once it saves")
+    func openThenSaved() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let holder = TestDefaults(prefix: "dataCanary")
+        defer { holder.cleanup() }
+        let ledger = DataCanaryLedger(defaults: holder.defaults)
+
+        // Idle with no counters yet: its requests are judged, its tokens wait.
+        let first = DataCanary.runAndPublish(container: fixture.container, sources: fixture.sources,
+                                             ledger: ledger, now: now)
+        let open = try #require(first.checked.first { $0.sessionId == Self.bare })
+        #expect(open.tokenSkip == .noCounters)
+        #expect(!open.settled)
+        #expect(Set(open.comparison.ratios.keys) == [.requests])
+        // Recorded for good: token check run, or one that never can.
+        #expect(ledger.judged(now: now) == [Self.fresh, Self.longLived, Self.short])
+        #expect(ledger.pending(now: now) == [Self.bare, Self.goneOn])
+        #expect(DataCanary.newlyChecked(first, counted: []) == 5)
+        #expect(DataCanary.logLine(open).contains("(tokens no_counters, read again next run)"))
+        #expect(DataCanary.summaryLine(first).contains("awaiting counters 2"))
+
+        // It exits cleanly a day later: its counters land in its transcript,
+        // and Pacer reads to the new end.
+        let url = fixture.sources.roots[0].projectsDirectory
+            .appendingPathComponent("-Users-someone-Code-acme/\(Self.bare).jsonl")
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((costStateLine(session: Self.bare, output: 100_000) + "\n").utf8))
+        try handle.close()
+        let later = now.addingTimeInterval(86_400)
+        try FileManager.default.setAttributes([.modificationDate: later.addingTimeInterval(-3600)],
+                                              ofItemAtPath: url.path)
+        let size = try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let context = ModelContext(fixture.container)
+        let path = url.standardizedFileURL.path
+        let cursor = try #require(try context.fetch(FetchDescriptor<JSONLFileCursor>(
+            predicate: #Predicate { $0.path == path })).first)
+        cursor.byteOffset = Int64(size)
+        try context.save()
+
+        let counted = ledger.pending(now: later)
+        let second = DataCanary.runAndPublish(container: fixture.container, sources: fixture.sources,
+                                              ledger: ledger, now: later)
+        let closed = try #require(second.checked.first { $0.sessionId == Self.bare })
+        #expect(closed.tokenSkip == nil)
+        #expect(closed.counters == .transcript)
+        #expect(closed.comparison.ratios[.output] != nil)
+        #expect(closed.comparison.matched)
+        #expect(ledger.judged(now: later).contains(Self.bare))
+        #expect(ledger.pending(now: later) == [Self.goneOn])
+        // Each session counted once: both were counted on the first run.
+        #expect(Set(second.checked.map(\.sessionId)) == [Self.bare, Self.goneOn])
+        #expect(DataCanary.newlyChecked(second, counted: counted) == 0)
+    }
+
+    @Test("waiting for counters is not waiting once the requests mismatch, nor for a reason that holds")
+    func settled() {
+        func session(_ skip: Canary.SkipReason?, _ mismatches: [Canary.Mismatch] = []) -> DataCanary.CheckedSession {
+            DataCanary.CheckedSession(
+                sessionId: Self.bare, ccVersion: nil,
+                comparison: Canary.Comparison(ratios: [.requests: 1], mismatches: mismatches),
+                tokenSkip: skip)
+        }
+        for skip in [Canary.SkipReason.noCounters, .turnsAfterSave, .notFinished] {
+            #expect(!session(skip).settled, "\(skip)")
+            #expect(session(skip, [.init(kind: .requests, ratio: 2)]).settled, "\(skip)")
+        }
+        for skip in [nil, Canary.SkipReason.derived, .countersShort, .tooOld, .noTiming,
+                     .beganBeforeProcess, .ranOtherWorkFirst] {
+            #expect(session(skip).settled, "\(String(describing: skip))")
+        }
+    }
 }

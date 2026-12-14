@@ -303,6 +303,16 @@ public enum SessionTotalsCanary {
         /// The request check still runs.
         case countersShort = "counters_short"
 
+        /// A token skip a later run can see lifted: the session has no
+        /// counters yet (still running), went on after its last save, or
+        /// saved them too recently. Its next clean exit writes counters that
+        /// cover it. Every other reason holds for good: a fork stays a fork,
+        /// counters short of the transcripts stay short (a resume adds to
+        /// them), and a span rule's start and first turn do not move.
+        public var awaitsCounters: Bool {
+            self == .noCounters || self == .turnsAfterSave || self == .notFinished
+        }
+
         public static func < (a: SkipReason, b: SkipReason) -> Bool {
             allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
         }
