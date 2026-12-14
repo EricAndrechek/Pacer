@@ -714,6 +714,18 @@ struct DataCanaryReportingTests {
         #expect(problems.allSatisfy { Set($0.keys) == ["canary.kind", "canary.ratio_band", "canary.cc_version"] })
     }
 
+    @Test("a run with no readable config still reports what it judged from transcripts")
+    func noConfig() {
+        var report = DataCanary.Report()
+        #expect(!DataCanary.reports(report))
+        report.checked = [checked("aaaaaaaa-1", version: "2.1.346", [.init(kind: .requests, ratio: 2)])]
+        #expect(DataCanary.reports(report))
+        #expect(DataCanary.problems(report).count == 1)
+        report.checked = []
+        report.configFiles = 1
+        #expect(DataCanary.reports(report))
+    }
+
     @Test("a version that is not plain dotted digits is sent as other")
     func versions() {
         #expect(DataCanary.enumerableVersion("2.1.323") == "2.1.323")

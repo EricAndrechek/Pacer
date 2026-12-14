@@ -110,7 +110,7 @@ A fork skips the token check (local-log skip reason `derived`, #509): a main tra
 Transcripts are streamed, at most 2 GB per session (`too_large` above) and 1 GB per run (`over_budget`: the rest wait for the next day; 1 GB is about 20 s of one utility thread).
 
 Three health counters (not usage: Sentry metrics, and `counter.*` in PostHog's `daily_checkin`), no ids, no paths:
-- `data.canary.runs`: runs that read at least one Claude Code config.
+- `data.canary.runs`: runs that read at least one Claude Code config or judged a session (a Mac with no readable config judges sessions found by their transcripts, and reports their mismatches, since 0.9.20).
 - `data.canary.checked`: sessions judged, each once however many runs judge its requests while it waits for counters.
 - `data.canary.mismatched`: judged sessions with a missing request or a token kind out of tolerance.
 

@@ -12,7 +12,7 @@ public extension DataCanary {
     /// Health counters (not usage: Sentry metrics, `counter.*` in PostHog's
     /// check-in), drained by the daily check-in.
     enum Counter {
-        /// Runs that read at least one config.
+        /// Runs that read at least one config or judged a session.
         public static let runs = "data.canary.runs"
         /// Sessions judged, each once (`newlyChecked`).
         public static let checked = "data.canary.checked"
@@ -49,13 +49,21 @@ public extension DataCanary {
         for session in report.checked { Log.write("DataCanary", logLine(session)) }
         Log.write("DataCanary", summaryLine(report, elapsed: elapsed))
 
-        guard report.configFiles > 0 else { return }
+        guard reports(report) else { return }
         TelemetryCounters.add(Counter.runs)
         TelemetryCounters.add(Counter.checked, newlyChecked(report, counted: counted))
         TelemetryCounters.add(Counter.mismatched, report.mismatched.count)
         for problem in problems(report) {
             Telemetry.problem(mismatchMessage, attributes: problem)
         }
+    }
+
+    /// Whether a run is counted and its mismatches sent: it read a config, or
+    /// judged a session. Sessions are found by their transcripts too (#648),
+    /// so a Mac with no readable config can still judge one, and a mismatch
+    /// found there must not go unreported.
+    static func reports(_ report: Report) -> Bool {
+        report.configFiles > 0 || !report.checked.isEmpty
     }
 
     /// Sessions judged this run that no earlier run counted: each session is
