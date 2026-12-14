@@ -11,9 +11,13 @@ import Foundation
 /// one are decoded: a request (`"type":"api-request"`), a usage line that
 /// names its request (`"requestRef":"`), a recap or a compaction
 /// (`"subtype":"…"`), a WebSearch result (`"searchCount":`), the saved
-/// counters (`"type":"cost-state"`). Quoted keys can only appear unescaped
-/// where they are keys, so text inside a message can't match. Streams line by
-/// line (correctness rule 3); a line that does not decode is skipped (rule 6).
+/// counters (`"type":"cost-state"`), a Claude Desktop session
+/// (`"entrypoint":"claude-desktop"`). The byte strings only choose what to
+/// decode; what a line is comes from its own top-level fields. Text inside a
+/// message is escaped and can't match, but a tool's input is an object whose
+/// keys appear unescaped: a usage line whose tool input holds
+/// `"type":"cost-state"` is still a usage line. Streams line by line
+/// (correctness rule 3); a line that does not decode is skipped (rule 6).
 public enum TranscriptEvidenceReader {
 
     /// A line that marks a call Claude Code made off the record, with when.
@@ -227,6 +231,9 @@ public enum TranscriptEvidenceReader {
         struct Result: Decodable { let searchCount: Int? }
     }
 
+    /// Any line's own `entrypoint`, and nothing else of it.
+    private struct EntryPointLine: Decodable { let entrypoint: String? }
+
     private static let decoder = JSONDecoder()
     private static let requestNeedle = Data(#""type":"api-request""#.utf8)
     private static let answerNeedle = Data(#""requestRef":""#.utf8)
@@ -288,14 +295,23 @@ public enum TranscriptEvidenceReader {
     }
 
     static func take(_ line: Data, sessionId: String, main: Bool = true, into scan: inout Scan) {
-        if !scan.desktop, line.range(of: desktopNeedle) != nil { scan.desktop = true }
-        if line.range(of: countersNeedle) != nil {
-            if main { takeCounters(line, sessionId: sessionId, into: &scan) }
+        // Each marker by the line's own fields (the type's comment): a line
+        // that only holds the bytes somewhere inside goes on to the checks
+        // below, where a usage line is read as one.
+        if !scan.desktop, line.range(of: desktopNeedle) != nil,
+           (try? decoder.decode(EntryPointLine.self, from: line))?.entrypoint == "claude-desktop" {
+            scan.desktop = true
+        }
+        if line.range(of: countersNeedle) != nil,
+           let fields = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+           fields["type"] as? String == "cost-state" {
+            if main { takeCounters(fields, sessionId: sessionId, into: &scan) }
             return
         }
-        if line.range(of: searchNeedle) != nil {
-            if let search = try? decoder.decode(SearchLine.self, from: line),
-               let count = search.toolUseResult?.searchCount, count > 0 {
+        if line.range(of: searchNeedle) != nil,
+           let search = try? decoder.decode(SearchLine.self, from: line),
+           let count = search.toolUseResult?.searchCount {
+            if count > 0 {
                 let at = search.timestamp.flatMap(JSONLLineParser.parseTimestampForImport)
                 scan.markers.append(Marker(kind: .webSearch, at: at, count: count))
                 if main { scan.noteMain(at) }
@@ -360,10 +376,8 @@ public enum TranscriptEvidenceReader {
     /// A `cost-state` line of the main transcript: Claude Code's counters for
     /// the session as its process exited. The latest save wins; its line carries
     /// no time, so it is placed at the newest line before it.
-    private static func takeCounters(_ line: Data, sessionId: String, into scan: inout Scan) {
-        guard let fields = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              fields["type"] as? String == "cost-state",
-              (fields["sessionId"] as? String).map({ $0 == sessionId }) ?? true,
+    private static func takeCounters(_ fields: [String: Any], sessionId: String, into scan: inout Scan) {
+        guard (fields["sessionId"] as? String).map({ $0 == sessionId }) ?? true,
               let counters = ClaudeSessionTotals(costState: fields, sessionId: sessionId,
                                                  savedAt: scan.mainNewest)
         else { return }

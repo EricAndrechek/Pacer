@@ -1474,6 +1474,35 @@ struct DataCanaryTranscriptCountersTests {
                                            outputTokensByModel: ["claude-opus-5-5": .min])
         #expect(Canary.compare(claude: negative, pacer: pacerHuge) != nil)
     }
+
+    @Test("a usage line whose tool input holds the markers' bytes is a usage line, not a marker")
+    func markerBytesInToolInput() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600), t2 = start.addingTimeInterval(900)
+        // A tool's input is an object: its keys are as unescaped as the line's.
+        let toolUse = #"{"type":"assistant","timestamp":"\#(iso(t1))","requestId":"r-T","requestRef":"qT","sessionId":"\#(Self.id)","message":{"id":"m-T","model":"claude-opus-5-5","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"mcp__acme__note","input":{"entry":{"type":"cost-state","searchCount":3,"entrypoint":"claude-desktop","modelUsage":{"claude-opus-5-5":{"outputTokens":1}}}}}],"usage":{"input_tokens":1,"output_tokens":700}}}"#
+        var lines = [requestLine("qT", session: Self.id, at: t1), toolUse]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(scan.answered == ["qT": "m-T:r-T"])
+        #expect(scan.unanswered == 0)
+        #expect(scan.transcribedOutput == 700)
+        #expect(scan.counters == nil)
+        #expect(scan.markers(in: nil).webSearches == 0)
+        #expect(!scan.desktop)
+
+        // The real ones after it are still read as markers.
+        lines += [searchLine(session: Self.id, at: t2, count: 2), costStateLine(session: Self.id, output: 700)]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let again = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(again.answered.count == 1)
+        #expect(again.webSearches == 2)
+        #expect(again.counters?.outputTokensExcludingSmallModel == 700)
+        #expect(again.counters?.savedAt == t2)
+        #expect(!again.turnsAfterCounters)
+    }
 }
 
 // MARK: - Sessions found by their transcripts (#648)
