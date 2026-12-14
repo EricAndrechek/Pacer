@@ -231,13 +231,11 @@ public enum Pace {
     /// Arguments are never logged, only the subcommand name when it is one we
     /// define. Help is not a run worth counting.
     ///
-    /// Nor is a run with `PACER_RUN_LOG=skip` in its environment: the plugin's
-    /// tool gate (`Skills/hooks/pre-tool-pause.sh`) sets it on the `pacer gate`
-    /// it runs, up to once every 10 seconds per session for as long as the
-    /// session makes tool calls. Logged, those gates would fill the log's
-    /// 512 KB cap within hours on a busy Mac and trim away the day's own runs.
-    /// No other counter reaches the app from the CLI, so they are not counted
-    /// at all (docs/telemetry-plan.md, `cli_command`).
+    /// Nor is a run with `PACER_RUN_LOG=skip` in its environment: for a caller
+    /// that runs `pacer` many times a minute (a hook, a monitor) and would
+    /// otherwise fill the log's 512 KB cap within hours and trim away the
+    /// day's own runs. Such runs are not counted at all (docs/telemetry-plan.md,
+    /// `cli_command`).
     static let runLogSkipKey = "PACER_RUN_LOG"
 
     public static func runLogged(_ arguments: [String],

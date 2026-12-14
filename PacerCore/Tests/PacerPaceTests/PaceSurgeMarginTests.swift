@@ -44,11 +44,12 @@ struct PaceSurgeMarginTests {
         // A short rate with no half hour behind it (a Pacer whose half hour
         // could not resolve one) still pads.
         #expect(PaceRules.burnRate(Self.row(88, short: "134")) == 134)
-        // So does a live value's padding, by band: a surge is its 60+ band.
+        // So does a live value's padding, by band: a surge is its 60+ band,
+        // four minutes of burn there (#631): ⌈70 × 4 / 60⌉ = ⌈4.67⌉ = 5.
         var live = Self.row(88, recent: "30", short: "70")
         live.reading = 87
         live.liveAge = "0"
-        #expect(PaceRules.safeLimit(live) == 97)
+        #expect(PaceRules.safeLimit(live) == 95)
         live.shortBurn = nil
         #expect(PaceRules.safeLimit(live) == 98)
     }

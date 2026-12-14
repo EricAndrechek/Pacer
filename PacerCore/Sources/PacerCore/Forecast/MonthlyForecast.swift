@@ -50,8 +50,9 @@ public enum MonthlyForecast {
     ///     window without filtering it.
     ///   - now: reference "today" — defaults to `Date()`. Tests pin
     ///     this so the month boundary is deterministic.
-    ///   - calendar: defaults to `.current`; tests inject UTC for
-    ///     timezone-stable assertions.
+    ///   - calendar: defaults to `.pacerGregorian` (Gregorian in the Mac's
+    ///     time zone, whatever its calendar setting, so the month matches the
+    ///     `YYYY-MM-DD` keys); tests inject UTC for timezone-stable assertions.
     ///   - weekdayWeights: optional empirical day-of-week profile. When
     ///     supplied, `projectedMonthTotal` is shaped by scaling
     ///     month-so-far across the remaining days' weekday weights instead
@@ -64,7 +65,7 @@ public enum MonthlyForecast {
     public static func compute(
         dailyCosts: [String: Double],
         now: Date = Date(),
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         weekdayWeights: ActivityProfile.WeekdayWeights? = nil
     ) -> Projection? {
         let monthPrefix = monthPrefix(of: now, calendar: calendar)
@@ -128,8 +129,9 @@ public enum MonthlyForecast {
     /// Mirrors `TokenSample.formatDate`'s separator so the prefix
     /// `.hasPrefix` test matches.
     static func monthPrefix(of date: Date, calendar: Calendar) -> String {
-        let year = calendar.component(.year, from: date)
-        let month = calendar.component(.month, from: date)
-        return String(format: "%04d-%02d-", year, month)
+        // Row keys are Gregorian whatever calendar the caller holds (#650).
+        var g = Calendar(identifier: .gregorian)
+        g.timeZone = calendar.timeZone
+        return String(format: "%04d-%02d-", g.component(.year, from: date), g.component(.month, from: date))
     }
 }

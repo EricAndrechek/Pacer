@@ -12,9 +12,9 @@ public extension DataCanary {
     /// Health counters (not usage: Sentry metrics, `counter.*` in PostHog's
     /// check-in), drained by the daily check-in.
     enum Counter {
-        /// Runs that read at least one config.
+        /// Runs that read at least one config or judged a session.
         public static let runs = "data.canary.runs"
-        /// Sessions judged.
+        /// Sessions judged, each once (`newlyChecked`).
         public static let checked = "data.canary.checked"
         /// Sessions judged with at least one kind out of tolerance.
         public static let mismatched = "data.canary.mismatched"
@@ -43,17 +43,35 @@ public extension DataCanary {
 
     /// Log, count and report one run. The log is local and may name a session
     /// by its id's first eight characters; nothing that leaves does.
-    static func publish(_ report: Report, elapsed: TimeInterval? = nil) {
+    /// `counted`: sessions an earlier run judged on their requests alone and
+    /// counted (`DataCanaryLedger.pending`), judged again this run.
+    static func publish(_ report: Report, counted: Set<String> = [], elapsed: TimeInterval? = nil) {
         for session in report.checked { Log.write("DataCanary", logLine(session)) }
         Log.write("DataCanary", summaryLine(report, elapsed: elapsed))
 
-        guard report.configFiles > 0 else { return }
+        guard reports(report) else { return }
         TelemetryCounters.add(Counter.runs)
-        TelemetryCounters.add(Counter.checked, report.checked.count)
+        TelemetryCounters.add(Counter.checked, newlyChecked(report, counted: counted))
         TelemetryCounters.add(Counter.mismatched, report.mismatched.count)
         for problem in problems(report) {
             Telemetry.problem(mismatchMessage, attributes: problem)
         }
+    }
+
+    /// Whether a run is counted and its mismatches sent: it read a config, or
+    /// judged a session. Sessions are found by their transcripts too (#648),
+    /// so a Mac with no readable config can still judge one, and a mismatch
+    /// found there must not go unreported.
+    static func reports(_ report: Report) -> Bool {
+        report.configFiles > 0 || !report.checked.isEmpty
+    }
+
+    /// Sessions judged this run that no earlier run counted: each session is
+    /// counted once, however many runs judge its requests while it waits for
+    /// counters. A mismatch needs no such rule: it settles the session
+    /// (`CheckedSession.settled`), and a pending one had matched until then.
+    static func newlyChecked(_ report: Report, counted: Set<String>) -> Int {
+        report.checked.filter { !counted.contains($0.sessionId) }.count
     }
 
     /// One problem per kind and band per run: ten sessions hit by one defect
@@ -82,23 +100,30 @@ public extension DataCanary {
             ratios += " (requests \(e.answeredRequests) answered, \(e.missingRequests.map(String.init) ?? "?") missing, "
                 + "\(e.unansweredRequests) unanswered)"
         }
-        if e.compactions > 0 || e.recaps > 0 || e.desktop {
-            ratios += " (compactions \(e.compactions), recaps \(e.recaps)\(e.desktop ? ", desktop" : ""))"
+        if e.compactions > 0 || e.recaps > 0 || e.webSearches > 0 || e.desktop {
+            ratios += " (compactions \(e.compactions), recaps \(e.recaps)"
+                + (e.webSearches > 0 ? ", web searches \(e.webSearches)" : "")
+                + "\(e.desktop ? ", desktop" : ""))"
+        }
+        if let skip = session.tokenSkip {
+            ratios += " (tokens \(skip.rawValue)\(session.settled ? "" : ", read again next run"))"
         }
         let verdict = session.comparison.matched
             ? "match"
             : "MISMATCH " + session.comparison.mismatches.map {
                 "\($0.kind.rawValue) \(format($0.ratio)) (\($0.band))"
             }.joined(separator: ", ")
-        return "session \(session.sessionId.prefix(8)) cc \(session.ccVersion ?? "?"): "
-            + "\(ratios) → \(verdict)"
+        return "session \(session.sessionId.prefix(8)) cc \(session.ccVersion ?? "?") "
+            + "counters \(session.counters.rawValue): \(ratios) → \(verdict)"
     }
 
     static func summaryLine(_ report: Report, elapsed: TimeInterval? = nil) -> String {
         let skipped = report.skipped.sorted { $0.key < $1.key }
             .map { "\($0.key.rawValue) \($0.value)" }.joined(separator: ", ")
-        var line = "run: \(report.configFiles) config(s), \(report.sessions) session(s); "
-            + "checked \(report.checked.count) (mismatch \(report.mismatched.count)); "
+        var line = "run: \(report.configFiles) config(s), \(report.sessions) session(s) "
+            + "(\(report.transcriptSessions) written within the lookback); "
+            + "checked \(report.checked.count) (mismatch \(report.mismatched.count), "
+            + "awaiting counters \(report.pendingSessions.count)); "
             + "already judged \(report.alreadyJudged); skipped: \(skipped.isEmpty ? "none" : skipped)"
         if report.bytesRead > 0 {
             line += String(format: "; read %.1f MB", Double(report.bytesRead) / 1_048_576)
@@ -116,9 +141,17 @@ public extension DataCanary {
 /// count sessions, not runs, and a mismatch is reported once. Kept in the
 /// app's defaults as id → when, and pruned once past the lookback, after
 /// which `DataCanary.run` would not pick the session up anyway.
+///
+/// A session judged on its requests alone while it waits for counters it can
+/// still get (`DataCanary.CheckedSession.settled`) is not recorded as judged:
+/// it is read again on later runs, so its token check runs once it saves them.
+/// It is kept apart as pending, so it is counted once
+/// (`DataCanary.newlyChecked`), and pruned a lookback after the last run that
+/// judged it.
 public struct DataCanaryLedger: @unchecked Sendable {
     // @unchecked: `UserDefaults` is documented thread-safe.
     public static let key = "pacer.dataCanary.judged"
+    public static let pendingKey = "pacer.dataCanary.pending"
     private let defaults: UserDefaults
     private let keepFor: TimeInterval
 
@@ -129,18 +162,35 @@ public struct DataCanaryLedger: @unchecked Sendable {
     }
 
     public func judged(now: Date = Date()) -> Set<String> {
-        Set(entries(now: now).keys)
+        Set(entries(Self.key, now: now).keys)
     }
 
+    /// Sessions judged on their requests alone, and counted, still waiting.
+    public func pending(now: Date = Date()) -> Set<String> {
+        Set(entries(Self.pendingKey, now: now).keys)
+    }
+
+    /// Judged for good: never read again, and no longer pending.
     public func record(_ sessionIds: [String], now: Date = Date()) {
         guard !sessionIds.isEmpty else { return }
-        var kept = entries(now: now)
+        var kept = entries(Self.key, now: now)
         for id in sessionIds { kept[id] = now.timeIntervalSince1970 }
         defaults.set(kept, forKey: Self.key)
+        var waiting = entries(Self.pendingKey, now: now)
+        for id in sessionIds { waiting.removeValue(forKey: id) }
+        defaults.set(waiting, forKey: Self.pendingKey)
     }
 
-    private func entries(now: Date) -> [String: Double] {
-        let raw = defaults.dictionary(forKey: Self.key) as? [String: Double] ?? [:]
+    /// Judged on requests alone this run: read again next run, counted once.
+    public func recordPending(_ sessionIds: [String], now: Date = Date()) {
+        guard !sessionIds.isEmpty else { return }
+        var waiting = entries(Self.pendingKey, now: now)
+        for id in sessionIds { waiting[id] = now.timeIntervalSince1970 }
+        defaults.set(waiting, forKey: Self.pendingKey)
+    }
+
+    private func entries(_ key: String, now: Date) -> [String: Double] {
+        let raw = defaults.dictionary(forKey: key) as? [String: Double] ?? [:]
         let cutoff = now.timeIntervalSince1970 - keepFor
         return raw.filter { $0.value >= cutoff }
     }
@@ -158,10 +208,12 @@ public extension DataCanary {
         now: Date = Date()
     ) -> Report {
         let started = Date()
+        let counted = ledger.pending(now: now)
         let report = run(container: container, sources: sources,
                          alreadyJudged: ledger.judged(now: now), now: now)
-        ledger.record(report.checked.map(\.sessionId) + report.unjudgeable, now: now)
-        publish(report, elapsed: Date().timeIntervalSince(started))
+        ledger.record(report.settledSessions, now: now)
+        ledger.recordPending(report.pendingSessions, now: now)
+        publish(report, counted: counted, elapsed: Date().timeIntervalSince(started))
         return report
     }
 }

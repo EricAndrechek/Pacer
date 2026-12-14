@@ -191,6 +191,7 @@ extension TokenSample {
     private static let sharedDateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
         f.timeZone = .current
         f.dateFormat = "yyyy-MM-dd"
         return f
@@ -210,6 +211,7 @@ extension TokenSample {
         }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
         f.timeZone = timeZone
         f.dateFormat = "yyyy-MM-dd"
         return f.string(from: instant)

@@ -56,6 +56,56 @@ import Testing
         #expect(CheckInFields.installAgeDays(firstSeen: "2026-10-04", now: now, calendar: utc) == 30)
         #expect(CheckInFields.installAgeDays(firstSeen: "2027-01-01", now: now, calendar: utc) == 0)
     }
+
+    // MARK: - Gregorian whatever the Mac's calendar (#650)
+
+    private func standIn(_ id: Calendar.Identifier) -> Calendar {
+        var c = Calendar(identifier: id); c.timeZone = TimeZone(identifier: "UTC")!; return c
+    }
+    private var instant: Date { utc.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 12))! }
+
+    @Test(arguments: [Calendar.Identifier.islamicUmmAlQura, .buddhist, .japanese, .persian, .gregorian])
+    func installDayIsGregorianInAnyCalendar(_ id: Calendar.Identifier) {
+        let cal = standIn(id)
+        #expect(CheckInFields.format(instant, calendar: cal) == "2026-12-13")
+        let r = CheckInFields.installFirstSeen(stored: nil, earliestEvidence: instant, now: instant, calendar: cal)
+        #expect(r.day == "2026-12-13" && r.save)
+        #expect(CheckInFields.installAgeDays(firstSeen: "2026-12-03", now: instant, calendar: cal) == 10)
+        #expect(CheckInFields.parse("2026-12-13", calendar: cal) == utc.date(from: DateComponents(year: 2026, month: 12, day: 13)))
+    }
+
+    @Test func storedValueFromAnotherCalendarIsRederivedOnce() {
+        let cal = standIn(.islamicUmmAlQura)
+        let evidence = utc.date(from: DateComponents(year: 2026, month: 11, day: 20))!
+        // Hijri year: before Pacer existed.
+        var r = CheckInFields.installFirstSeen(stored: "1448-07-03", earliestEvidence: evidence, now: instant, calendar: cal)
+        #expect(r.day == "2026-11-20" && r.save)
+        // Buddhist year: far in the future.
+        r = CheckInFields.installFirstSeen(stored: "2569-12-13", earliestEvidence: evidence, now: instant, calendar: cal)
+        #expect(r.day == "2026-11-20" && r.save)
+        // Before 2024, and more than a year ahead.
+        #expect(CheckInFields.installFirstSeen(stored: "2023-12-31", earliestEvidence: nil, now: instant, calendar: cal).save)
+        #expect(CheckInFields.installFirstSeen(stored: "2027-12-14", earliestEvidence: nil, now: instant, calendar: cal).save)
+        // Valid values stay, whatever the calendar.
+        for id in [Calendar.Identifier.islamicUmmAlQura, .buddhist, .gregorian] {
+            for ok in ["2024-01-01", "2026-05-01", "2027-12-13"] {
+                let v = CheckInFields.installFirstSeen(stored: ok, earliestEvidence: evidence, now: instant, calendar: standIn(id))
+                #expect(v.day == ok && !v.save)
+            }
+        }
+    }
+
+    @Test func chartShareGateKeysAreGregorian() {
+        let t = TestDefaults(); let store = t.defaults
+        #expect(ChartShareShownGate.take(.fiveHour, now: instant, calendar: standIn(.buddhist), store: store))
+        #expect(store.string(forKey: ChartShareShownGate.key(.fiveHour)) == "2026-12-13")
+    }
+
+    @Test func monthKeyPrefixIsGregorianInAnyCalendar() {
+        for id in [Calendar.Identifier.islamicUmmAlQura, .buddhist] {
+            #expect(MonthlyForecast.monthPrefix(of: instant, calendar: standIn(id)) == "2026-12-")
+        }
+    }
 }
 
 @Suite struct MacModelNameTests {

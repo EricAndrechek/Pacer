@@ -56,14 +56,9 @@ enum RawSampleReader {
         // SwiftData walk, so give a moment's contention a second to clear.
         sqlite3_busy_timeout(db, 1_000)
 
-        let sql = """
-            SELECT ZDATE, ZMODEL, ZPROJECTPATH, ZSESSIONID, ZSAMPLEDAT, ZLOCALHOUR, ZCCVERSION,
-                   ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS,
-                   ZCACHECREATION1HTOKENS, ZSOURCECOSTUSD, ZACCOUNTID, ZSPEED, ZINFERENCEGEO
-            FROM ZTOKENSAMPLE ORDER BY Z_PK
-            """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        guard sqlite3_prepare_v2(db, "SELECT \(rowColumns) FROM ZTOKENSAMPLE ORDER BY Z_PK", -1,
+                                 &stmt, nil) == SQLITE_OK, let stmt else { return false }
         defer { sqlite3_finalize(stmt) }
 
         var count: OpaquePointer?
@@ -74,22 +69,40 @@ enum RawSampleReader {
             sqlite3_finalize(count)
         }
 
-        // One column cache each: consecutive rows mostly repeat their date,
-        // model, project, session and account, so most rows build no string.
-        var columns = (0..<7).map { _ in TextColumn() }
-        var strings = StringInterner()
+        var decoder = RowDecoder()
         reserve(expected)
         while true {
             let step = sqlite3_step(stmt)
             if step == SQLITE_DONE { return true }
-            guard step == SQLITE_ROW,
-                  let date = columns[0].read(stmt, 0, &strings),
+            guard step == SQLITE_ROW, let row = decoder.row(stmt) else { return false }
+            body(row)
+        }
+    }
+
+    /// The columns `RowDecoder` reads, in its order.
+    private static let rowColumns = """
+        ZDATE, ZMODEL, ZPROJECTPATH, ZSESSIONID, ZSAMPLEDAT, ZLOCALHOUR, ZCCVERSION,
+        ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS,
+        ZCACHECREATION1HTOKENS, ZSOURCECOSTUSD, ZACCOUNTID, ZSPEED, ZINFERENCEGEO
+        """
+
+    /// One `SampleSnapshot.Row` from a statement selecting `rowColumns`.
+    private struct RowDecoder {
+        // One column cache each: consecutive rows mostly repeat their date,
+        // model, project, session and account, so most rows build no string.
+        private var columns = (0..<7).map { _ in TextColumn() }
+        private var strings = StringInterner()
+
+        /// Nil for a row the model could not have written (a NULL where it
+        /// has none).
+        mutating func row(_ stmt: OpaquePointer) -> SampleSnapshot.Row? {
+            guard let date = columns[0].read(stmt, 0, &strings),
                   let model = columns[1].read(stmt, 1, &strings),
                   sqlite3_column_type(stmt, 4) != SQLITE_NULL
-            else { return false }
+            else { return nil }
             let sampledAt = Date(timeIntervalSinceReferenceDate: sqlite3_column_double(stmt, 4))
             let storedHour = Int(sqlite3_column_int64(stmt, 5))
-            body(SampleSnapshot.Row(
+            return SampleSnapshot.Row(
                 date: date,
                 model: model,
                 projectPath: columns[2].read(stmt, 2, &strings),
@@ -109,8 +122,200 @@ enum RawSampleReader {
                     ? nil : sqlite3_column_double(stmt, 12),
                 accountId: columns[5].read(stmt, 13, &strings),
                 speed: columns[6].read(stmt, 14, &strings),
-                inferenceGeo: text(stmt, 15)))
+                inferenceGeo: text(stmt, 15))
         }
+    }
+
+    /// The samples of one `(projectPath, date)` bucket, for its rebuild
+    /// (#653): the columns a rollup reads and nothing else, in row-id order,
+    /// on a read-only connection held for one recompute.
+    ///
+    /// **Why.** The SwiftData fetch it replaces (`date == d && projectPath ==
+    /// p`) was always planned on the project-path index: every sample the
+    /// project ever had, read to keep one day's. A project's history only
+    /// grows (Pacer never deletes raw data), so the rebuild did too: 76,447
+    /// rows read for 378 on a 1.55M-row store, and 2.1 s for one verification
+    /// rebuild on a loaded Mac. The date index has the opposite weakness: on a
+    /// busy day it holds tens of thousands of rows, most of other projects.
+    /// So the read counts which of the two holds fewer of the rows it would
+    /// visit, capped at the smaller count so counting never costs more than
+    /// reading, and plans on that one (a `+` in front of the other column
+    /// keeps SQLite off its index). On that store's busiest day, the
+    /// fetch's worst project-day took 1,139 ms and the date index alone
+    /// 137 ms, but a small project took 9 ms fetched against 13 ms through
+    /// the date index.
+    ///
+    /// **Order.** Row id, as the fetch returned a named project's rows (the
+    /// project-path index holds a path's rows in row-id order) and as the bulk
+    /// path's snapshot sums them, so a bucket's cost comes out to the same
+    /// bits either way.
+    ///
+    /// **What it cannot see.** Only what the store has committed. The caller
+    /// adds the scan context's unsaved inserts and falls back to the fetch
+    /// when that context holds an unsaved change to a stored sample.
+    final class BucketReader {
+        private let db: OpaquePointer
+        /// Prepared once a recompute, reused for each bucket.
+        private var statements: [Query: OpaquePointer] = [:]
+        /// Rows per day, counted once a recompute.
+        private var dayRows: [String: Int64] = [:]
+        /// Why the last `projectDay` gave nil, for the caller's log line.
+        private(set) var failure: ReadFailure?
+
+        enum Query: CaseIterable {
+            /// A named project's day, through the date index.
+            case byDate
+            /// A named project's day, through the project-path index.
+            case byProject
+            /// The samples with no project, through the date index.
+            case noProject
+            case countDay
+            /// A project's rows, up to `?2`.
+            case countProjectUpTo
+
+            var sql: String {
+                switch self {
+                case .byDate:
+                    "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE ZDATE = ?1 AND +ZPROJECTPATH = ?2 ORDER BY Z_PK"
+                case .byProject:
+                    "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE +ZDATE = ?1 AND ZPROJECTPATH = ?2 ORDER BY Z_PK"
+                case .noProject:
+                    "SELECT \(rowColumns) FROM ZTOKENSAMPLE WHERE ZDATE = ?1 AND +ZPROJECTPATH IS NULL ORDER BY Z_PK"
+                case .countDay:
+                    "SELECT COUNT(*) FROM ZTOKENSAMPLE WHERE ZDATE = ?1"
+                case .countProjectUpTo:
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM ZTOKENSAMPLE WHERE ZPROJECTPATH = ?1 LIMIT ?2)"
+                }
+            }
+        }
+
+        init?(storeURL: URL) {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(storeURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+                  let db
+            else {
+                if db != nil { sqlite3_close(db) }
+                return nil
+            }
+            // As `forEach`: a moment's contention is worth a second, the
+            // fallback costs the fetch.
+            sqlite3_busy_timeout(db, 1_000)
+            self.db = db
+        }
+
+        deinit {
+            for stmt in statements.values { sqlite3_finalize(stmt) }
+            sqlite3_close(db)
+        }
+
+        /// The bucket's committed samples; nil if anything surprised it.
+        /// A nil `projectPath` is the samples that have none, as
+        /// `ProjectDailyAggregate.unknownProjectPath` collects them.
+        func projectDay(date: String, projectPath: String?) -> [SampleSnapshot.Row]? {
+            // An explicit if/else, not `projectPath.map { query(…) } ?? .noProject`:
+            // Xcode 26 (CI's macos-15/26 runners) neither infers `.noProject`
+            // through `??` nor resolves `query(…)` past a local named `query`.
+            let chosen: Query
+            if let projectPath {
+                chosen = self.query(date: date, projectPath: projectPath)
+            } else {
+                chosen = .noProject
+            }
+            guard let stmt = statement(chosen) else { return fail(.prepare, code: sqlite3_errcode(db)) }
+            guard bind(stmt, date, projectPath) else { return fail(.bind, code: sqlite3_errcode(db)) }
+            defer { reset(stmt) }
+            var decoder = RowDecoder()
+            var out: [SampleSnapshot.Row] = []
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_DONE { return out }
+                guard step == SQLITE_ROW else { return fail(.step, code: step) }
+                guard let row = decoder.row(stmt) else { return fail(.decode, code: nil) }
+                out.append(row)
+            }
+        }
+
+        /// Note why, and give the caller its nil.
+        private func fail(_ stage: ReadFailure.Stage, code: Int32?) -> [SampleSnapshot.Row]? {
+            failure = ReadFailure(stage: stage, code: code)
+            return nil
+        }
+
+        /// Which index a named project's day is read through: the project's,
+        /// when it holds fewer rows than the day's. Any surprise counting
+        /// reads by date, which is bounded by the day.
+        func query(date: String, projectPath: String) -> Query {
+            guard let day = dayCount(date), let stmt = statement(.countProjectUpTo) else { return .byDate }
+            defer { reset(stmt) }
+            guard bind(stmt, projectPath, nil), sqlite3_bind_int64(stmt, 2, day) == SQLITE_OK,
+                  sqlite3_step(stmt) == SQLITE_ROW else { return .byDate }
+            return sqlite3_column_int64(stmt, 0) < day ? .byProject : .byDate
+        }
+
+        /// A query's plan, for the tests that hold each to its index.
+        func plan(_ query: Query) -> String? {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + query.sql, -1, &stmt, nil) == SQLITE_OK,
+                  let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            var lines: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let detail = sqlite3_column_text(stmt, 3) { lines.append(String(cString: detail)) }
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        private func dayCount(_ date: String) -> Int64? {
+            if let known = dayRows[date] { return known }
+            guard let stmt = statement(.countDay) else { return nil }
+            defer { reset(stmt) }
+            guard bind(stmt, date, nil), sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            let n = sqlite3_column_int64(stmt, 0)
+            dayRows[date] = n
+            return n
+        }
+
+        private func statement(_ query: Query) -> OpaquePointer? {
+            if let ready = statements[query] { return ready }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, query.sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            statements[query] = stmt
+            return stmt
+        }
+
+        /// Text into `?1` and, when given, `?2`.
+        private func bind(_ stmt: OpaquePointer, _ first: String, _ second: String?) -> Bool {
+            // SQLITE_TRANSIENT: SQLite copies the bytes.
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            guard sqlite3_bind_text(stmt, 1, first, -1, transient) == SQLITE_OK else { return false }
+            if let second, sqlite3_bind_text(stmt, 2, second, -1, transient) != SQLITE_OK { return false }
+            return true
+        }
+
+        private func reset(_ stmt: OpaquePointer) {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+        }
+    }
+
+    /// Why a raw read gave up, so the fetch it falls back to is not silent.
+    struct ReadFailure: Equatable, Sendable, CustomStringConvertible {
+        enum Stage: String, Sendable {
+            /// The store file would not open read-only.
+            case open
+            /// A query would not prepare: a renamed table or column.
+            case prepare
+            case bind
+            /// SQLite stopped mid-read (busy past the timeout, I/O, corrupt).
+            case step
+            /// A row the model could not have written (a NULL where it has none).
+            case decode
+        }
+        let stage: Stage
+        /// SQLite's result code, where it gave one.
+        let code: Int32?
+
+        var description: String { code.map { "\(stage.rawValue) (SQLite \($0))" } ?? stage.rawValue }
     }
 
     /// What a dedup rebuild needs of one sample.

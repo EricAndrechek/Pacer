@@ -327,7 +327,7 @@ public actor ArenaRecordScorer {
     ///   adds the CPU budget's checkpoint to `isCancelled` (`ArenaScoringCrew`).
     init(container: ModelContainer, roster: ArenaRoster, history: ArenaHistoryCache, services: ArenaServices,
          budget: ArenaCPUBudget, costs: ArenaModelCosts = ArenaModelCosts(defaults: nil), cancel: ArenaCancelFlag,
-         config: Config = Config(), calendar: Calendar = .current,
+         config: Config = Config(), calendar: Calendar = .pacerGregorian,
          progress: ArenaScoringProgressBoard = ArenaScoringProgressBoard(),
          landed: @escaping @Sendable (String, [EngineSelfEval.NewOutcome]) async -> Void) {
         self.container = container; self.roster = roster; self.history = history; self.services = services

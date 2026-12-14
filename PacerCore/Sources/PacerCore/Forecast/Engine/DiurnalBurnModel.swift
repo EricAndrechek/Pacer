@@ -44,7 +44,7 @@ public struct DiurnalBurnModel: BurnTrajectory.Model {
     /// the cycle it is good at.
     public static let minObservedShare = 0.05
 
-    public init(rate: [[Double]], calendar: Calendar = .current, stepSeconds: TimeInterval = 600) {
+    public init(rate: [[Double]], calendar: Calendar = .pacerGregorian, stepSeconds: TimeInterval = 600) {
         self.rate = rate
         self.calendar = calendar
         self.stepSeconds = stepSeconds
@@ -114,7 +114,7 @@ public struct DiurnalBurnModel: BurnTrajectory.Model {
     /// observed increments a cell needs before it trusts itself over the prior.
     public static func rateTable(
         cycles: [BurnTrajectory.Cycle],
-        calendar: Calendar = .current,
+        calendar: Calendar = .pacerGregorian,
         prior: [[Double]]? = nil,
         priorPseudocount: Double = 6
     ) -> [[Double]] {

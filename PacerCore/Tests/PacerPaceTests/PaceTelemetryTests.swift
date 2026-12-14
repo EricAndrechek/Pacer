@@ -80,9 +80,9 @@ struct PaceTelemetryTests {
         #expect(!FileManager.default.fileExists(atPath: log.path))
     }
 
-    /// The plugin's tool gate runs `pacer gate` up to once every 10 seconds
-    /// per session, with `PACER_RUN_LOG=skip`: those runs leave the log alone.
-    /// Any other value is logged as usual.
+    /// A caller that runs `pacer` many times a minute sets
+    /// `PACER_RUN_LOG=skip`: those runs leave the log alone. Any other value
+    /// is logged as usual.
     @Test func aRunAskedToSkipTheLogIsNotLogged() throws {
         let box = try PaceSandbox(metrics: nil)
         let log = box.dir.appendingPathComponent("cli-runs.log")

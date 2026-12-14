@@ -264,6 +264,17 @@ public final class SamplePersister {
     /// entries actually superseded this cycle (a handful on a live scan), and
     /// they resolve in one pass instead of one query each.
     private var pendingUpgrades: [String: ParsedUsageEntry]
+    /// What each pending entry was decided as, for `applyIfAhead`, which
+    /// checks the decision against the row the store holds.
+    private var pendingKinds: [String: PendingKind] = [:]
+    private enum PendingKind {
+        /// More output than the map held: a later copy of a streamed turn.
+        case upgrade
+        /// The same output, carrying pricing detail the row lacks (a re-read).
+        case patch
+        /// An archived copy with more output than the map held (#526).
+        case restore
+    }
     /// Buckets touched this session — the recomputer's input.
     public private(set) var dirtyPairs: Set<DateModelPair>
     /// `(projectPath, date)` buckets touched this session. Drives
@@ -440,6 +451,10 @@ public final class SamplePersister {
         /// of a cycle's cost, so "which rule did that" has to be answerable
         /// from the log (#177).
         public var sessionPollution: [String: Int] = [:]
+        /// Upgrades and patches dropped because the stored row already held
+        /// as much (`applyIfAhead`): each is a dedup map found behind the
+        /// store. Zero unless an index loaded stale or a walk met duplicates.
+        public var keptStoredOverBehindMap: Int = 0
     }
 
     /// Why a session was marked polluted. The raw values are what the scan
@@ -619,26 +634,48 @@ public final class SamplePersister {
     /// `attributedAccount(for:at:hashedKey:)`. Nil attributes every turn by the trail.
     public var desktopSessions: DesktopSessionDirectory?
 
-    /// How long to let the index lag before rewriting it.
+    /// How long the dedup map must go unchanged before the index is rewritten
+    /// (#653). A clean quit writes it whatever this says (`force`, from
+    /// `ScanCoordinator.stop`).
     ///
-    /// The file is rewritten whole, so writing every cycle meant re-emitting
-    /// 4.4 MB for one new row — 90 ms on every scan, against a 33-80 ms
-    /// budget for the entire cycle.
+    /// The file is rewritten whole: 37 MB for 1.55M turns. Writing it every
+    /// cycle was 90 ms a scan (#174); once an hour while turns arrived was
+    /// ~23 writes a day on a busy Mac, about 0.85 GB.
     ///
-    /// An hour, not five minutes (#174). The file had grown to 12 MB, so five
-    /// minutes was ~144 MB of SSD writes an hour while sessions were active,
-    /// about 3.4 GB a day, to record a few dozen new keys each time. And the
-    /// periodic write buys less than it looks: `DedupIndex.isValid` wants the
-    /// store's keyed row count exactly, so an index written before the last
-    /// insert is rebuilt at launch however recent it is. A clean quit writes
-    /// it anyway (`ScanCoordinator.stop`). What the periodic write covers is
-    /// a hard kill during a quiet stretch, and an hour covers that as well.
-    private static let indexWriteInterval: TimeInterval = 60 * 60
-    private var lastIndexWriteAt: Date?
+    /// And a write made while turns keep arriving buys nothing. The index is
+    /// read once, at launch, and only if it accounts for exactly the keyed
+    /// rows the store holds (`DedupIndex.isValid`); there is no catch-up
+    /// from a stale one. A write followed by one more insert is discarded at
+    /// the next launch, which walks the store instead. So the only writes
+    /// worth making are the ones nothing follows: at a quit, and once the
+    /// turns stop. A periodic write during a long busy stretch (that Mac had
+    /// one of 41 hours) would be stale within seconds, so there is none.
+    ///
+    /// Ten minutes, from two weeks of that Mac's turns: pauses of 2 minutes
+    /// or more came 63 times a day, of 10 minutes 9.5, of 30 minutes 2.9.
+    /// Below ten, ordinary pauses between prompts start writes that the next
+    /// turn wastes; above it, few writes are saved and more of the quiet time
+    /// (6.2 h a day in pauses of 10 minutes or more) goes unprotected against
+    /// a hard kill. Replayed through these rules, ~8 writes a day, ~0.3 GB.
+    static let indexQuietInterval: TimeInterval = 10 * 60
+    /// When the map last changed in a way the index records: an insert, an
+    /// upgrade, a duplicate removed. Nil when nothing has since this persister
+    /// loaded or walked the map.
+    private var lastIndexChangeAt: Date?
+    /// The clock the quiet interval is measured on. Tests move it.
+    var indexClock: () -> Date = { Date() }
 
-    /// Persist the dedup map so the next launch skips the walk. Called after a
-    /// cycle's terminal save, and on shutdown; failures are logged and
-    /// ignored, since the index is only ever an optimisation.
+    /// The map moved past what is on disk.
+    private func noteIndexChange() {
+        indexNeedsWrite = true
+        lastIndexChangeAt = indexClock()
+    }
+
+    /// Persist the dedup map so the next launch skips the walk. Called after
+    /// every cycle's terminal save, where it writes only once the map has been
+    /// unchanged for `indexQuietInterval`, and on shutdown with `force`;
+    /// failures are logged and ignored, since the index is only ever an
+    /// optimisation.
     ///
     /// What is written is the map as the STORE has it (`committedIndex`), not
     /// as this persister does. The two differ between an insert and the save
@@ -654,12 +691,12 @@ public final class SamplePersister {
     /// again from the cursor the quit left behind — was then a "duplicate" of
     /// itself. That turn stayed partial for good (rule 7).
     ///
-    /// `force` bypasses the throttle — used on shutdown, where the next write
-    /// opportunity may be a long time away.
+    /// `force` writes whether or not the map has been quiet: used on shutdown,
+    /// the one moment a write is certain to be the last.
     public func writeDedupIndexIfNeeded(force: Bool = false) {
         guard indexNeedsWrite, let indexURL, preloaded else { return }
-        if !force, let last = lastIndexWriteAt,
-           Date().timeIntervalSince(last) < Self.indexWriteInterval { return }
+        if !force, let changed = lastIndexChangeAt,
+           indexClock().timeIntervalSince(changed) < Self.indexQuietInterval { return }
         do {
             switch try committedIndex() {
             case .tooManyToLookUp(let count):
@@ -669,7 +706,11 @@ public final class SamplePersister {
                 try index.write(to: indexURL)
                 // What it left out is written once it is saved.
                 indexNeedsWrite = leftOutUnsaved
-                lastIndexWriteAt = Date()
+                // A handful a day, so each says what it cost and why.
+                Log.write("SamplePersister", String(
+                    format: "dedup index written: %d entries, %.1f MB (%@)",
+                    index.entries.count, Double(32 + index.entries.count * 24) / 1_000_000,
+                    force ? "quit" : "quiet"))
             }
         } catch {
             Log.write("SamplePersister", "dedup index write failed (harmless): \(error)")
@@ -784,6 +825,7 @@ public final class SamplePersister {
                        entry.breakdown.outputTokens == bestSoFar,
                        pendingUpgrades[key] == nil, patchedKeys.insert(hashed).inserted {
                         pendingUpgrades[key] = entry
+                        pendingKinds[key] = .patch
                         observationLedger?.record(entry)
                         stats.patchedPricingDetail += 1
                     }
@@ -794,8 +836,14 @@ public final class SamplePersister {
                 // updates immediately so a third copy compares against what
                 // we've decided to keep, not against what's still on disk.
                 pendingUpgrades[key] = entry
+                pendingKinds[key] = .upgrade
                 upgradesKeepingStoredDetail.remove(key)
                 bestOutputByKey[hashed] = entry.breakdown.outputTokens
+                // The stored output changes, which the index records: an
+                // upgrade with no insert behind it still restarts the quiet
+                // interval, or a kill after it would find an index whose
+                // count matches and whose value is behind the store.
+                noteIndexChange()
                 // The copy the row becomes, so the reconcile's re-append of
                 // it carries the finished line's observations. An entry of
                 // its own: until this cycle saves, a sync beside it still
@@ -840,7 +888,7 @@ public final class SamplePersister {
     private func track(inserted sample: TokenSample) throws {
         context.insert(sample)
         if sample.sampledAt > indexWatermark { indexWatermark = sample.sampledAt }
-        indexNeedsWrite = true
+        noteIndexChange()
         let pair = DateModelPair(date: sample.date, model: sample.model)
         dirtyPairs.insert(pair)
         let path = sample.projectPath ?? ProjectDailyAggregate.unknownProjectPath
@@ -1023,6 +1071,8 @@ public final class SamplePersister {
                     upgradesKeepingStoredDetail.insert(key)
                 }
                 bestOutputByKey[k] = turn.breakdown.outputTokens
+                pendingKinds[key] = .restore
+                noteIndexChange()
                 stats.upgradedFromPartial += 1
                 return .upgraded
             }
@@ -1147,7 +1197,7 @@ public final class SamplePersister {
                     predicate: #Predicate<TokenSample> { $0.dedupKey == k })
                 d.fetchLimit = 1
                 if let row = try context.fetch(d).first, let entry = wanted[k] {
-                    apply(entry, to: row)
+                    applyIfAhead(entry, to: row, key: k)
                     applied.insert(k)
                 }
             }
@@ -1163,7 +1213,7 @@ public final class SamplePersister {
             for case let sample as TokenSample in context.insertedModelsArray {
                 guard let key = sample.dedupKey, let entry = wanted[key],
                       applied.insert(key).inserted else { continue }
-                apply(entry, to: sample)
+                applyIfAhead(entry, to: sample, key: key)
             }
             // Found with a slim read-only walk, then written through this
             // context, not `ModelWalk.update`: the rollups read an upgraded
@@ -1187,11 +1237,75 @@ public final class SamplePersister {
                 guard let entry = wanted[key],
                       let sample = context.model(for: id) as? TokenSample else { continue }
                 applied.insert(key)
-                apply(entry, to: sample)
+                applyIfAhead(entry, to: sample, key: key)
             }
         }
         pendingUpgrades.removeAll(keepingCapacity: false)
+        pendingKinds.removeAll()
         upgradesKeepingStoredDetail.removeAll()
+    }
+
+    /// Apply a decided upgrade or patch, unless the row the store holds
+    /// already has at least what it would write (#653).
+    ///
+    /// The decision was taken against `bestOutputByKey`, and the map can be
+    /// BEHIND the store. An index written before an upgrade was saved still
+    /// loads after a hard kill: an upgrade changes no row count, which is all
+    /// `DedupIndex.isValid` can check. A walk over duplicate rows leaves a key
+    /// at the last row's output, not the largest. Against a value behind the
+    /// store, a later copy with less output than the stored finished one
+    /// reads as an upgrade, and applying it would put a mid-stream snapshot
+    /// back over the finished turn (rule 7). The row is in hand here, so the
+    /// store decides, as a map in step with it would have:
+    ///
+    /// - an upgrade or a restore with more output than the row stands;
+    /// - a patch stands at the row's own output;
+    /// - anything else is a duplicate. An upgrade at the row's output is a
+    ///   patch where one would have been (`insert`'s rule); a restore of a
+    ///   turn the store holds marks its buckets for a rebuild, as `restore`
+    ///   does for one it finds stored.
+    ///
+    /// With the map in step with the store, only the first two occur.
+    private func applyIfAhead(_ entry: ParsedUsageEntry, to row: TokenSample, key: String) {
+        let output = entry.breakdown.outputTokens
+        let stored = row.outputTokens
+        let hashed = DedupIndex.Key(key)
+        let applies: Bool
+        switch pendingKinds[key] ?? .upgrade {
+        case .patch:
+            applies = output == stored
+            if !applies {
+                stats.patchedPricingDetail -= 1
+                patchedKeys.remove(hashed)
+            }
+        case .upgrade:
+            if output > stored {
+                applies = true
+            } else {
+                stats.upgradedFromPartial -= 1
+                if output == stored, backfillsPricingDetail, entry.carriesPricingDetail,
+                   patchedKeys.insert(hashed).inserted {
+                    stats.patchedPricingDetail += 1
+                    applies = true
+                } else {
+                    stats.skippedAsDuplicate += 1
+                    applies = false
+                }
+            }
+        case .restore:
+            applies = output > stored
+            if !applies {
+                stats.upgradedFromPartial -= 1
+                markBucketsDirty(for: row)
+            }
+        }
+        guard applies else {
+            bestOutputByKey[hashed] = max(bestOutputByKey[hashed] ?? 0, stored)
+            upgradesKeepingStoredDetail.remove(key)
+            stats.keptStoredOverBehindMap += 1
+            return
+        }
+        apply(entry, to: row)
     }
 
     /// Overwrite a stored row with the copy that supersedes it, and invalidate
@@ -1614,9 +1728,19 @@ public final class SamplePersister {
                 removed += 1
             }
             markBucketsDirty(for: keeper)
+            // The walk left the map at the last row's output, which may be a
+            // partial copy's; the keeper is what the store holds now.
+            if let key = keeper.dedupKey {
+                let k = DedupIndex.Key(key)
+                bestOutputByKey[k] = max(bestOutputByKey[k] ?? 0, keeper.outputTokens)
+            }
         }
-        // Counted turns are gone: the per-account totals count again.
-        if removed > 0 { AccountTotalsStore.shared.invalidate() }
+        // Counted turns are gone: the per-account totals count again. And the
+        // keyed row count moved, so the index on disk no longer loads.
+        if removed > 0 {
+            AccountTotalsStore.shared.invalidate()
+            noteIndexChange()
+        }
         return removed
     }
 

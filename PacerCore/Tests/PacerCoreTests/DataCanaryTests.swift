@@ -433,11 +433,15 @@ struct DataCanaryConfigTests {
         #expect(acme.startedAt == Date(timeIntervalSince1970: 1_799_989_200))
         #expect(acme.duration == 7200)
         #expect(acme.savedAt == Date(timeIntervalSince1970: 1_799_996_400))
+        #expect(acme.webSearchRequestsByModel.count == 3)
+        #expect(acme.webSearchRequestsExcludingSmallModel == 0)
 
         // No model usage and no timing: still read, judged as `noTiming` later.
         let tools = parsed[1]
         #expect(tools.outputTokensByModel.isEmpty)
         #expect(tools.outputTokensExcludingSmallModel == 20)
+        // Silent on where its searches ran.
+        #expect(tools.webSearchRequestsExcludingSmallModel == nil)
         #expect(tools.startedAt == nil && tools.savedAt == nil)
     }
 
@@ -583,6 +587,7 @@ struct DataCanaryRunTests {
         let report = DataCanary.run(container: fixture.container, sources: fixture.sources, now: now)
         #expect(report.configFiles == 1)
         #expect(report.sessions == 4)
+        #expect(report.transcriptSessions == 3)
         #expect(report.checked.map(\.sessionId) == [Self.healthy, Self.lossy])
         #expect(report.checked.first?.comparison.matched == true)
         #expect(report.mismatched.map(\.sessionId) == [Self.lossy])
@@ -650,7 +655,8 @@ struct DataCanaryRunTests {
         """
         try Data(config.utf8).write(to: fixture.home.appendingPathComponent(".claude.json"))
         let report = DataCanary.run(container: fixture.container, sources: fixture.sources, now: now)
-        #expect(report.skipped == [.tooOld: 1])
+        #expect(report.skipped[.tooOld] == 1)
+        #expect(report.skipped[.noTiming] == nil)
     }
 
     @Test("a session judged once is not judged again")
@@ -708,6 +714,18 @@ struct DataCanaryReportingTests {
         #expect(problems.allSatisfy { Set($0.keys) == ["canary.kind", "canary.ratio_band", "canary.cc_version"] })
     }
 
+    @Test("a run with no readable config still reports what it judged from transcripts")
+    func noConfig() {
+        var report = DataCanary.Report()
+        #expect(!DataCanary.reports(report))
+        report.checked = [checked("aaaaaaaa-1", version: "2.1.346", [.init(kind: .requests, ratio: 2)])]
+        #expect(DataCanary.reports(report))
+        #expect(DataCanary.problems(report).count == 1)
+        report.checked = []
+        report.configFiles = 1
+        #expect(DataCanary.reports(report))
+    }
+
     @Test("a version that is not plain dotted digits is sent as other")
     func versions() {
         #expect(DataCanary.enumerableVersion("2.1.323") == "2.1.323")
@@ -721,7 +739,7 @@ struct DataCanaryReportingTests {
         let line = DataCanary.logLine(checked(
             "11111111-aaaa-4bbb-8ccc-000000000001", version: "2.1.306",
             [.init(kind: .output, ratio: 2.3)]))
-        #expect(line.hasPrefix("session 11111111 cc 2.1.306: "))
+        #expect(line.hasPrefix("session 11111111 cc 2.1.306 counters config: "))
         #expect(!line.contains("aaaa-4bbb"))
         #expect(line.contains("MISMATCH output 2.300 (>2)"))
     }
@@ -854,10 +872,10 @@ struct DataCanaryTranscriptEvidenceTests {
 
         let container = try ModelContainer(
             for: TokenSample.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let evidence = DataCanary.gatherEvidence(
-            sessionId: Self.id, files: [file], claude: claude(), policy: .standard,
+        let gathered = DataCanary.gatherEvidence(
+            sessionId: Self.id, files: [file], config: claude(), now: now, policy: .standard,
             context: ModelContext(container))
-        #expect(evidence == nil)
+        #expect(gathered == nil)
         #expect(!DataCanary.unchanged(file))
     }
 
@@ -945,8 +963,7 @@ struct DataCanaryTranscriptEvidenceTests {
     func derivedOnlyForFork() {
         func derived(_ line: String, main: Bool = true) -> Bool {
             var scan = TranscriptEvidenceReader.Scan()
-            TranscriptEvidenceReader.take(Data(line.utf8), sessionId: Self.id, window: nil,
-                                          main: main, into: &scan)
+            TranscriptEvidenceReader.take(Data(line.utf8), sessionId: Self.id, main: main, into: &scan)
             return scan.derived
         }
         #expect(derived(Self.derivedFrom([Self.parent])))
@@ -977,7 +994,7 @@ struct DataCanaryTranscriptEvidenceTests {
         for line in [#"{"type":"derived-from","sessions":"x"}"#, #"{"type":"derived-from"}"#,
                      #"{"type":"derived-from","sessions":[{"id":"","via":"fork"}]}"#,
                      "{\"type\":\"derived-from\""] {
-            TranscriptEvidenceReader.take(Data(line.utf8), sessionId: Self.id, window: nil, into: &scan)
+            TranscriptEvidenceReader.take(Data(line.utf8), sessionId: Self.id, into: &scan)
         }
         #expect(!scan.derived)
     }
@@ -1061,5 +1078,690 @@ struct DataCanaryTranscriptEvidenceTests {
         #expect(session.evidence.missingRequests == 1)
         #expect(session.evidence.unansweredRequests == 1)
         #expect(DataCanary.logLine(session).contains("(requests 3 answered, 1 missing, 1 unanswered)"))
+    }
+}
+
+// MARK: - Web searches (#648)
+
+@Suite("Data canary: WebSearch's own requests")
+struct DataCanaryWebSearchTests {
+
+    /// 112k of main-model output against Pacer's 100k: 12k over, 2k of it
+    /// inside the tolerance.
+    private func counters(searches: [String: Int64]) -> ClaudeSessionTotals {
+        ClaudeSessionTotals(
+            sessionId: "11111111-aaaa-4bbb-8ccc-000000000001", inputTokens: 50_000,
+            outputTokens: 121_000, cacheReadTokens: 3_000_000, cacheCreationTokens: 200_000,
+            outputTokensByModel: ["claude-opus-5-5": 112_000, "claude-haiku-5-5": 9_000],
+            webSearchRequestsByModel: searches,
+            startedAt: start, duration: saved.timeIntervalSince(start))
+    }
+
+    @Test("searches run on Claude Code's small model are allowed nothing: their output is left out already")
+    func smallModel() {
+        let evidence = Canary.TranscriptEvidence(webSearches: 3)
+        let claude = counters(searches: ["claude-opus-5-5": 0, "claude-haiku-5-5": 3])
+        #expect(Canary.countedWebSearches(claude: claude, evidence: evidence) == 0)
+        #expect(Canary.compare(claude: claude, pacer: pacer(), evidence: evidence)?
+            .mismatches.map(\.kind) == [.output])
+    }
+
+    @Test("searches run on a model the check counts are allowed 5k each")
+    func countedModel() {
+        #expect(Canary.Policy.standard.webSearchOutputAllowance == 5_000)
+        let evidence = Canary.TranscriptEvidence(webSearches: 3)
+        // A setup whose small model is not a Haiku: its searches land on a
+        // model the like-for-like output counts.
+        let three = counters(searches: ["claude-sonnet-5-5": 3, "claude-haiku-5-5": 0])
+        #expect(Canary.countedWebSearches(claude: three, evidence: evidence) == 3)
+        #expect(Canary.compare(claude: three, pacer: pacer(), evidence: evidence)?.matched == true)
+        // One search explains 5k of the 10k past the tolerance, not all of it.
+        let one = counters(searches: ["claude-sonnet-5-5": 1])
+        #expect(Canary.compare(claude: one, pacer: pacer(), evidence: evidence)?
+            .mismatches.map(\.kind) == [.output])
+    }
+
+    @Test("counters silent on where their searches ran: every search the transcripts report is allowed")
+    func silentCounters() {
+        let claude = counters(searches: [:])
+        #expect(Canary.countedWebSearches(claude: claude, evidence: .init(webSearches: 3)) == 3)
+        #expect(Canary.compare(claude: claude, pacer: pacer(), evidence: .init(webSearches: 3))?.matched == true)
+        #expect(Canary.compare(claude: claude, pacer: pacer(), evidence: .init(webSearches: 1))?.matched == false)
+    }
+}
+
+// MARK: - Counters in the session's own transcript (#648)
+
+private func iso(_ date: Date) -> String {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f.string(from: date)
+}
+
+/// A `cost-state` line as Claude Code 2.1.3xx writes it at a clean exit.
+private func costStateLine(
+    session: String, output: Int64, haikuOutput: Int64 = 9_000, searches: Int64 = 0,
+    startedAt: Date = start, duration: TimeInterval = 2 * 3600
+) -> String {
+    let startMs = Int64(startedAt.timeIntervalSince1970 * 1000)
+    let durationMs = Int64(duration * 1000)
+    return #"{"type":"cost-state","sessionId":"\#(session)","totalCostUSD":1.5,"totalAPIDuration":1000,"totalDuration":\#(durationMs),"startTime":\#(startMs),"modelUsage":{"claude-opus-5-5":{"inputTokens":500,"outputTokens":\#(output),"thinkingTokens":0,"cacheReadInputTokens":3000000,"cacheCreationInputTokens":200000,"cacheCreationEphemeral5mInputTokens":150000,"cacheCreationEphemeral1hInputTokens":50000,"webSearchRequests":0,"costUSD":1.4},"claude-haiku-5-5":{"inputTokens":49500,"outputTokens":\#(haikuOutput),"thinkingTokens":0,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"webSearchRequests":\#(searches),"costUSD":0.1}},"hasUnknownModelCost":false}"#
+}
+
+private func requestLine(_ ref: String, session: String, at: Date) -> String {
+    #"{"type":"api-request","sessionId":"\#(session)","id":"\#(ref)","timestamp":"\#(iso(at))","querySource":"repl_main_thread"}"#
+}
+
+private func answerLine(_ ref: String, message: String, session: String, at: Date,
+                        output: Int64 = 5, stop: String? = "end_turn") -> String {
+    let stopJSON = stop.map { "\"\($0)\"" } ?? "null"
+    return #"{"type":"assistant","timestamp":"\#(iso(at))","requestId":"r-\#(message)","requestRef":"\#(ref)","sessionId":"\#(session)","message":{"id":"m-\#(message)","model":"claude-opus-5-5","stop_reason":\#(stopJSON),"usage":{"input_tokens":1,"output_tokens":\#(output)}}}"#
+}
+
+/// A WebSearch tool's result line: the searches its side request ran.
+private func searchLine(session: String, at: Date, count: Int) -> String {
+    #"{"type":"user","timestamp":"\#(iso(at))","sessionId":"\#(session)","toolUseResult":{"query":"acme","results":[],"durationSeconds":1.5,"searchCount":\#(count)},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"found"}]}}"#
+}
+
+@Suite("Data canary: counters in the session's own transcript")
+struct DataCanaryTranscriptCountersTests {
+
+    private static let id = "88888888-aaaa-4bbb-8ccc-000000000008"
+
+    @Test("a cost-state line's counters: summed per model, with their searches, saved when the transcript says")
+    func costState() throws {
+        let line = costStateLine(session: Self.id, output: 75_000, haikuOutput: 9_000, searches: 4,
+                                 duration: 5 * 3600)
+        let fields = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let placed = start.addingTimeInterval(30 * 3600)
+        let claude = try #require(ClaudeSessionTotals(costState: fields, sessionId: Self.id, savedAt: placed))
+        #expect(claude.inputTokens == 50_000)
+        #expect(claude.outputTokens == 84_000)
+        #expect(claude.cacheReadTokens == 3_000_000)
+        #expect(claude.cacheCreationTokens == 200_000)
+        #expect(claude.outputTokensExcludingSmallModel == 75_000)
+        #expect(claude.webSearchRequestsExcludingSmallModel == 0)
+        #expect(claude.startedAt == start)
+        #expect(claude.duration == TimeInterval(5 * 3600))
+        // A resumed session's duration is its processes' run time, not the
+        // time since it began: the save time placed from the transcript wins.
+        #expect(claude.savedAt == placed)
+        #expect(ClaudeSessionTotals(costState: fields, sessionId: Self.id, savedAt: nil)?.savedAt
+                == start.addingTimeInterval(5 * 3600))
+        #expect(ClaudeSessionTotals(costState: ["type": "cost-state"], sessionId: Self.id, savedAt: nil) == nil)
+    }
+
+    @Test("the main transcript's last cost-state, placed at its newest line before; turns after it noted")
+    func reader() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let sub = dir.appendingPathComponent("agent-a1.jsonl")
+        let t1 = start.addingTimeInterval(600), t2 = start.addingTimeInterval(900)
+        var lines = [
+            requestLine("q1", session: Self.id, at: t1),
+            // Streamed: the finished copy carries the real output (rule 7).
+            answerLine("q1", message: "A", session: Self.id, at: t1, output: 100, stop: nil),
+            answerLine("q1", message: "A", session: Self.id, at: t1, output: 40_000),
+            searchLine(session: Self.id, at: t2, count: 2),
+            costStateLine(session: Self.id, output: 40_000, searches: 2),
+            // A resume carried another session's counters in: not this one's.
+            costStateLine(session: "77777777-aaaa-4bbb-8ccc-000000000007", output: 1),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        // A subagent's file never holds the session's counters.
+        try (costStateLine(session: Self.id, output: 2) + "\n").write(to: sub, atomically: true, encoding: .utf8)
+
+        let scan = TranscriptEvidenceReader.read(files: [main, sub], sessionId: Self.id, window: nil)
+        let counters = try #require(scan.counters)
+        #expect(counters.outputTokensExcludingSmallModel == 40_000)
+        #expect(counters.savedAt == t2)
+        #expect(!scan.turnsAfterCounters)
+        #expect(scan.transcribedOutput == 40_000)
+        #expect(scan.webSearches == 2)
+
+        // Resumed: a turn after the counters, which they do not hold.
+        lines.append(answerLine("q2", message: "B", session: Self.id, at: t2.addingTimeInterval(60)))
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let resumed = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(resumed.turnsAfterCounters)
+        #expect(resumed.transcribedOutput == 40_005)
+
+        // Exited again: the newer counters, nothing after them.
+        lines.append(costStateLine(session: Self.id, output: 40_005))
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let exited = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(exited.counters?.outputTokensExcludingSmallModel == 40_005)
+        #expect(exited.counters?.savedAt == t2.addingTimeInterval(60))
+        #expect(!exited.turnsAfterCounters)
+    }
+
+    @Test("a session resumed from another folder: the latest save of its main transcripts, in any order")
+    func twoFolders() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fm = FileManager.default
+        let acme = dir.appendingPathComponent("-Users-someone-Code-acme")
+        let worktree = dir.appendingPathComponent("-Users-someone-Code-acme--worktrees-feature")
+        for folder in [acme, worktree] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = acme.appendingPathComponent("\(Self.id).jsonl")
+        let second = worktree.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600), t2 = start.addingTimeInterval(7200)
+        try ([answerLine("q1", message: "A", session: Self.id, at: t1),
+              costStateLine(session: Self.id, output: 10_000)].joined(separator: "\n") + "\n")
+            .write(to: first, atomically: true, encoding: .utf8)
+        let resumed = [answerLine("q2", message: "B", session: Self.id, at: t2)]
+        try (resumed.joined(separator: "\n") + "\n").write(to: second, atomically: true, encoding: .utf8)
+
+        // Resumed in the other folder and still going: turns after the save.
+        for order in [[first, second], [second, first]] {
+            let scan = TranscriptEvidenceReader.read(files: order, sessionId: Self.id, window: nil)
+            #expect(scan.counters?.savedAt == t1)
+            #expect(scan.turnsAfterCounters)
+        }
+        // Exited there too: its save is the later one, whichever is read first.
+        try ((resumed + [costStateLine(session: Self.id, output: 20_000)]).joined(separator: "\n") + "\n")
+            .write(to: second, atomically: true, encoding: .utf8)
+        for order in [[first, second], [second, first]] {
+            let scan = TranscriptEvidenceReader.read(files: order, sessionId: Self.id, window: nil)
+            #expect(scan.counters?.outputTokensExcludingSmallModel == 20_000)
+            #expect(scan.counters?.savedAt == t2)
+            #expect(!scan.turnsAfterCounters)
+        }
+    }
+
+    @Test("web searches from WebSearch results only, in the window; requests answered since a cutoff")
+    func searchesAndCutoff() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let early = start.addingTimeInterval(-86_400), late = start.addingTimeInterval(600)
+        let lines = [
+            searchLine(session: Self.id, at: early, count: 1),
+            searchLine(session: Self.id, at: late, count: 3),
+            // Another tool's result: its `toolUseResult` is a string.
+            #"{"type":"user","timestamp":"\#(iso(late))","toolUseResult":"Error: no such file","message":{"role":"user","content":"x"}}"#,
+            // Text that only mentions the key is escaped, so it can't match.
+            #"{"type":"user","timestamp":"\#(iso(late))","message":{"role":"user","content":"{\"searchCount\":9}"}}"#,
+            answerLine("q1", message: "A", session: Self.id, at: early),
+            answerLine("q2", message: "B", session: Self.id, at: late),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id,
+                                                 window: start...start.addingTimeInterval(3600))
+        #expect(scan.webSearches == 3)
+        #expect(scan.markers(in: nil).webSearches == 4)
+        #expect(scan.answeredKeys == ["m-A:r-A", "m-B:r-B"])
+        #expect(scan.answeredKeys(since: start) == ["m-B:r-B"])
+    }
+
+    @Test("counters that hold less output than the transcripts are not judged on tokens")
+    func countersShort() {
+        let counted = claude()   // 109k on every model
+        #expect(Canary.countersSkip(claude: counted, evidence: .init(transcribedOutput: 100_000)) == nil)
+        #expect(Canary.countersSkip(claude: counted, evidence: .init(transcribedOutput: 111_000)) == nil)
+        #expect(Canary.countersSkip(claude: counted, evidence: .init(transcribedOutput: 150_000)) == .countersShort)
+    }
+
+    @Test("counters short in any kind are not judged: input, cache reads and cache writes too")
+    func countersShortInAnyKind() {
+        let counted = claude()   // 50k input, 3M cache reads, 200k cache writes
+        let base = Canary.TranscriptEvidence(
+            transcribedOutput: 100_000, transcribedInput: 500, transcribedCacheRead: 2_400_000,
+            transcribedCacheWrite: 200_000)
+        #expect(Canary.countersSkip(claude: counted, evidence: base) == nil)
+        var input = base; input.transcribedInput = 60_000
+        var cacheRead = base; cacheRead.transcribedCacheRead = 3_100_000
+        var cacheWrite = base; cacheWrite.transcribedCacheWrite = 210_000
+        for short in [input, cacheRead, cacheWrite] {
+            #expect(Canary.countersSkip(claude: counted, evidence: short) == .countersShort)
+        }
+        // Within the tolerance is not short.
+        var close = base; close.transcribedCacheWrite = 203_000
+        #expect(Canary.countersSkip(claude: counted, evidence: close) == nil)
+    }
+
+    /// An answered request's usage line with every kind of token.
+    private static func usageLine(_ ref: String, message: String, at: Date, output: Int64,
+                                  input: Int64, cacheRead: Int64, cacheWrite: Int64,
+                                  split: (Int64, Int64)?, stop: String? = "end_turn") -> String {
+        let stopJSON = stop.map { "\"\($0)\"" } ?? "null"
+        let splitJSON = split.map {
+            #","cache_creation":{"ephemeral_5m_input_tokens":\#($0.0),"ephemeral_1h_input_tokens":\#($0.1)}"#
+        } ?? ""
+        return #"{"type":"assistant","timestamp":"\#(iso(at))","requestId":"r-\#(message)","requestRef":"\#(ref)","sessionId":"\#(id)","message":{"id":"m-\#(message)","model":"claude-opus-5-5","stop_reason":\#(stopJSON),"usage":{"input_tokens":\#(input),"output_tokens":\#(output),"cache_read_input_tokens":\#(cacheRead),"cache_creation_input_tokens":\#(cacheWrite)\#(splitJSON)}}}"#
+    }
+
+    @Test("each answered request's tokens once, each kind at its fullest copy; cache writes as Pacer splits them")
+    func transcribedKinds() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600)
+        let lines = [
+            requestLine("q1", session: Self.id, at: t1),
+            // Streamed: the first copy's output is a snapshot; the rest is set.
+            Self.usageLine("q1", message: "A", at: t1, output: 3, input: 6, cacheRead: 1_000_000,
+                           cacheWrite: 40_000, split: (30_000, 10_000), stop: nil),
+            Self.usageLine("q1", message: "A", at: t1, output: 25_000, input: 6, cacheRead: 1_000_000,
+                           cacheWrite: 40_000, split: (30_000, 10_000)),
+            // An older line: the summed write only.
+            Self.usageLine("q2", message: "B", at: t1, output: 15_000, input: 4, cacheRead: 500_000,
+                           cacheWrite: 7_000, split: nil),
+            // A resume's replay of the same request in another line: once.
+            Self.usageLine("q2", message: "B", at: t1, output: 15_000, input: 4, cacheRead: 500_000,
+                           cacheWrite: 7_000, split: nil),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(scan.transcribed == TranscriptEvidenceReader.Tokens(
+            input: 10, output: 40_000, cacheRead: 1_500_000, cacheWrite: 47_000))
+        #expect(scan.transcribedOutput == 40_000)
+    }
+
+    @Test("a killed stretch short on cache reads alone is skipped, not reported as Pacer counting twice")
+    func killedStretchShortOnCacheReads() throws {
+        let fm = FileManager.default
+        let home = try makeTempDirectory()
+        defer { try? fm.removeItem(at: home) }
+        let acme = home.appendingPathComponent(".claude/projects/-Users-someone-Code-acme")
+        try fm.createDirectory(at: acme, withIntermediateDirectories: true)
+        let turn = start.addingTimeInterval(600)
+        // Two requests; the second ran in a process killed before it saved,
+        // and a resume's clean exit saved counters without it. Its output
+        // and cache writes are inside the tolerance; its cache reads are 6%.
+        let startMs = Int64(start.timeIntervalSince1970 * 1000)
+        let lines = [
+            requestLine("q1", session: Self.id, at: turn),
+            Self.usageLine("q1", message: "K1", at: turn, output: 98_500, input: 4, cacheRead: 1_880_000,
+                           cacheWrite: 190_000, split: (190_000, 0)),
+            requestLine("q2", session: Self.id, at: turn),
+            Self.usageLine("q2", message: "K2", at: turn, output: 1_500, input: 2, cacheRead: 120_000,
+                           cacheWrite: 2_000, split: (2_000, 0)),
+            #"{"type":"cost-state","sessionId":"\#(Self.id)","totalDuration":7200000,"startTime":\#(startMs),"modelUsage":{"claude-opus-5-5":{"inputTokens":50000,"outputTokens":98500,"cacheReadInputTokens":1880000,"cacheCreationInputTokens":190000,"webSearchRequests":0}}}"#,
+        ]
+        let url = acme.appendingPathComponent("\(Self.id).jsonl")
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        try data.write(to: url)
+        try fm.setAttributes([.modificationDate: saved.addingTimeInterval(-120)], ofItemAtPath: url.path)
+
+        let container = try ModelContainer(
+            for: SessionInfo.self, JSONLFileCursor.self, TokenSample.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        context.insert(JSONLFileCursor(path: url.standardizedFileURL.path,
+                                       byteOffset: Int64(data.count), lastSeenMtime: saved))
+        for key in ["m-K1:r-K1", "m-K2:r-K2"] {
+            context.insert(TokenSample(
+                sampledAt: turn, date: "2027-01-15", model: "claude-opus-5-5",
+                inputTokens: 1, outputTokens: 5, cacheReadTokens: 0,
+                cacheCreation5mTokens: 0, cacheCreation1hTokens: 0, dedupKey: key, sessionId: Self.id))
+        }
+        // Pacer holds both requests, as the transcripts do.
+        context.insert(SessionInfo(
+            sessionId: Self.id, firstSeenAt: turn, lastSeenAt: turn,
+            projectPath: "/Users/someone/Code/acme", ccVersion: "2.1.346",
+            cumulativeInputTokens: 6, cumulativeOutputTokens: 100_000,
+            cumulativeCacheReadTokens: 2_000_000,
+            cumulativeCacheCreation5mTokens: 192_000, cumulativeCacheCreation1hTokens: 0))
+        try context.save()
+        let roots = try ClaudePathResolver(environment: [:], homeDirectory: home).resolve()
+
+        let report = DataCanary.run(container: container,
+                                    sources: DataCanary.Sources(configFiles: [], roots: roots), now: now)
+        let session = try #require(report.checked.first)
+        #expect(session.tokenSkip == .countersShort)
+        #expect(session.settled)
+        #expect(session.evidence.transcribedCacheRead == 2_000_000)
+        #expect(Set(session.comparison.ratios.keys) == [.requests])
+        #expect(report.mismatched.isEmpty)
+
+        // Judged on tokens, the same session reads as cache reads counted twice.
+        let counters = try #require(TranscriptEvidenceReader.read(
+            files: [url], sessionId: Self.id, window: nil).counters)
+        let pacer = Canary.PacerTotals(inputTokens: 6, outputTokens: 100_000, cacheReadTokens: 2_000_000,
+                                       cacheWriteTokens: 192_000, firstSeenAt: turn, lastSeenAt: turn)
+        let judged = try #require(Canary.compare(claude: counters, pacer: pacer, evidence: session.evidence))
+        #expect(judged.mismatches.map(\.kind) == [.cacheRead])
+        #expect(judged.mismatches.first?.band == "0.9-0.98")
+    }
+
+    @Test("counters, usage and search counts too large to add saturate instead of trapping")
+    func hugeValues() throws {
+        let huge: Int64 = 9_000_000_000_000_000_000   // over half of Int64.max
+        func model(_ name: String) -> String {
+            #""\#(name)":{"inputTokens":\#(huge),"outputTokens":\#(huge),"cacheReadInputTokens":\#(huge),"cacheCreationInputTokens":\#(huge),"webSearchRequests":\#(huge)}"#
+        }
+        let costState = #"{"type":"cost-state","sessionId":"\#(Self.id)","startTime":1,"totalDuration":1,"modelUsage":{"#
+            + [model("claude-opus-5-5"), model("claude-sonnet-5-5"), model("claude-haiku-5-5"),
+               model("claude-haiku-4-5")].joined(separator: ",") + "}}"
+        let fields = try #require(try JSONSerialization.jsonObject(with: Data(costState.utf8)) as? [String: Any])
+        let counters = try #require(ClaudeSessionTotals(costState: fields, sessionId: Self.id, savedAt: nil))
+        #expect(counters.inputTokens == .max)
+        #expect(counters.outputTokens == .max)
+        #expect(counters.cacheReadTokens == .max)
+        #expect(counters.cacheCreationTokens == .max)
+        #expect(counters.webSearchRequestsExcludingSmallModel == .max)
+        #expect(counters.outputTokensExcludingSmallModel == 0)
+
+        // A config whose small-model output is larger than its total.
+        let config = """
+        {"projects": {"/Users/someone/Code/acme": {"lastSessionId": "\(Self.id)",
+          "lastTotalInputTokens": 1, "lastTotalOutputTokens": -\(huge),
+          "lastTotalCacheCreationInputTokens": 1, "lastTotalCacheReadInputTokens": 1,
+          "lastModelUsage": {"claude-haiku-5-5": {"outputTokens": \(huge)},
+                             "claude-haiku-4-5": {"outputTokens": \(huge)}}}}}
+        """
+        let entry = try #require(ClaudeSessionTotalsReader.parse(Data(config.utf8)).first)
+        #expect(entry.outputTokensExcludingSmallModel == 0)
+
+        // A transcript's usage lines and WebSearch results.
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600)
+        let lines = [
+            Self.usageLine("q1", message: "A", at: t1, output: huge, input: huge, cacheRead: huge,
+                           cacheWrite: 0, split: (huge, huge)),
+            Self.usageLine("q2", message: "B", at: t1, output: huge, input: huge, cacheRead: huge,
+                           cacheWrite: huge, split: nil),
+            searchLine(session: Self.id, at: t1, count: .max),
+            searchLine(session: Self.id, at: t1, count: .max),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(scan.transcribed == TranscriptEvidenceReader.Tokens(
+            input: .max, output: .max, cacheRead: .max, cacheWrite: .max))
+        #expect(scan.webSearches == .max)
+
+        // And the comparison takes them as they are.
+        let evidence = Canary.TranscriptEvidence(transcribedOutput: .max, transcribedInput: .max,
+                                                 transcribedCacheRead: .max, transcribedCacheWrite: .max)
+        #expect(Canary.countersSkip(claude: claude(), evidence: evidence) == .countersShort)
+        let pacerHuge = Canary.PacerTotals(inputTokens: .max, outputTokens: .max, cacheReadTokens: .max,
+                                           cacheWriteTokens: .max, firstSeenAt: start, lastSeenAt: saved)
+        #expect(Canary.compare(claude: counters, pacer: pacerHuge) != nil)
+        let negative = ClaudeSessionTotals(sessionId: Self.id, inputTokens: 0, outputTokens: .min,
+                                           cacheReadTokens: 0, cacheCreationTokens: 0,
+                                           outputTokensByModel: ["claude-opus-5-5": .min])
+        #expect(Canary.compare(claude: negative, pacer: pacerHuge) != nil)
+    }
+
+    @Test("a usage line whose tool input holds the markers' bytes is a usage line, not a marker")
+    func markerBytesInToolInput() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600), t2 = start.addingTimeInterval(900)
+        // A tool's input is an object: its keys are as unescaped as the line's.
+        let toolUse = #"{"type":"assistant","timestamp":"\#(iso(t1))","requestId":"r-T","requestRef":"qT","sessionId":"\#(Self.id)","message":{"id":"m-T","model":"claude-opus-5-5","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"mcp__acme__note","input":{"entry":{"type":"cost-state","searchCount":3,"entrypoint":"claude-desktop","modelUsage":{"claude-opus-5-5":{"outputTokens":1}}}}}],"usage":{"input_tokens":1,"output_tokens":700}}}"#
+        var lines = [requestLine("qT", session: Self.id, at: t1), toolUse]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(scan.answered == ["qT": "m-T:r-T"])
+        #expect(scan.unanswered == 0)
+        #expect(scan.transcribedOutput == 700)
+        #expect(scan.counters == nil)
+        #expect(scan.markers(in: nil).webSearches == 0)
+        #expect(!scan.desktop)
+
+        // The real ones after it are still read as markers.
+        lines += [searchLine(session: Self.id, at: t2, count: 2), costStateLine(session: Self.id, output: 700)]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let again = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(again.answered.count == 1)
+        #expect(again.webSearches == 2)
+        #expect(again.counters?.outputTokensExcludingSmallModel == 700)
+        #expect(again.counters?.savedAt == t2)
+        #expect(!again.turnsAfterCounters)
+    }
+}
+
+// MARK: - Sessions found by their transcripts (#648)
+
+@Suite("Data canary: sessions found by their transcripts", .serialized)
+struct DataCanaryRecentSessionTests {
+
+    private static let fresh = "a1111111-aaaa-4bbb-8ccc-000000000001"     // counters in its transcript
+    private static let longLived = "a2222222-aaaa-4bbb-8ccc-000000000002" // resumed for weeks
+    private static let bare = "a3333333-aaaa-4bbb-8ccc-000000000003"      // no counters anywhere
+    private static let goneOn = "a4444444-aaaa-4bbb-8ccc-000000000004"    // turns after its counters
+    private static let short = "a5555555-aaaa-4bbb-8ccc-000000000005"     // counters miss a killed process
+
+    private struct Fixture {
+        let home: URL
+        let container: ModelContainer
+        let sources: DataCanary.Sources
+    }
+
+    /// Five finished sessions no config names but the long-lived one, whose
+    /// config entry dates it 15 days back.
+    private func makeFixture() throws -> Fixture {
+        let fm = FileManager.default
+        let home = try makeTempDirectory()
+        let acme = home.appendingPathComponent(".claude/projects/-Users-someone-Code-acme")
+        try fm.createDirectory(at: acme, withIntermediateDirectories: true)
+        let container = try ModelContainer(
+            for: SessionInfo.self, JSONLFileCursor.self, TokenSample.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+
+        let turn = start.addingTimeInterval(600)
+        let weeksAgo = now.addingTimeInterval(-20 * 86_400)
+        func session(_ id: String, _ lines: [String], output: Int64, first: Date = turn,
+                     last: Date = turn, rows: [(key: String, at: Date)]) throws {
+            let url = acme.appendingPathComponent("\(id).jsonl")
+            let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+            try data.write(to: url)
+            try fm.setAttributes([.modificationDate: saved.addingTimeInterval(-120)], ofItemAtPath: url.path)
+            context.insert(JSONLFileCursor(path: url.standardizedFileURL.path,
+                                           byteOffset: Int64(data.count), lastSeenMtime: saved))
+            for row in rows {
+                context.insert(TokenSample(
+                    sampledAt: row.at, date: "2027-01-15", model: "claude-opus-5-5",
+                    inputTokens: 1, outputTokens: 5, cacheReadTokens: 0,
+                    cacheCreation5mTokens: 0, cacheCreation1hTokens: 0, dedupKey: row.key, sessionId: id))
+            }
+            let p = pacer(output: output, firstSeenAt: first, lastSeenAt: last)
+            context.insert(SessionInfo(
+                sessionId: id, firstSeenAt: p.firstSeenAt, lastSeenAt: p.lastSeenAt,
+                projectPath: "/Users/someone/Code/acme", ccVersion: "2.1.346",
+                cumulativeInputTokens: p.inputTokens, cumulativeOutputTokens: p.outputTokens,
+                cumulativeCacheReadTokens: p.cacheReadTokens,
+                cumulativeCacheCreation5mTokens: p.cacheWriteTokens, cumulativeCacheCreation1hTokens: 0))
+        }
+
+        try session(Self.fresh, [
+            requestLine("q1", session: Self.fresh, at: turn),
+            answerLine("q1", message: "F1", session: Self.fresh, at: turn),
+            costStateLine(session: Self.fresh, output: 100_000),
+        ], output: 100_000, rows: [("m-F1:r-F1", turn)])
+
+        // Its first turn 20 days ago, one this morning; Pacer lost the old
+        // one long ago (history, not judged) and holds the new one.
+        try session(Self.longLived, [
+            answerLine("q1", message: "L1", session: Self.longLived, at: weeksAgo),
+            answerLine("q2", message: "L2", session: Self.longLived, at: turn),
+            costStateLine(session: Self.longLived, output: 100_000, startedAt: weeksAgo,
+                          duration: 5 * 86_400),
+        ], output: 100_000, first: weeksAgo, rows: [("m-L2:r-L2", turn)])
+
+        try session(Self.bare, [
+            requestLine("q1", session: Self.bare, at: turn),
+            answerLine("q1", message: "B1", session: Self.bare, at: turn),
+        ], output: 100_000, rows: [("m-B1:r-B1", turn)])
+
+        try session(Self.goneOn, [
+            answerLine("q1", message: "G1", session: Self.goneOn, at: turn),
+            costStateLine(session: Self.goneOn, output: 50_000),
+            answerLine("q2", message: "G2", session: Self.goneOn, at: turn, output: 50_000),
+        ], output: 100_000, rows: [("m-G1:r-G1", turn), ("m-G2:r-G2", turn)])
+
+        // Counted 30k; the transcripts hold 90k: a process killed before it
+        // saved its counters, then a resume. Every kind would read below 1.
+        try session(Self.short, [
+            answerLine("q1", message: "S1", session: Self.short, at: turn, output: 60_000),
+            answerLine("q2", message: "S2", session: Self.short, at: turn, output: 30_000),
+            costStateLine(session: Self.short, output: 30_000, haikuOutput: 0),
+        ], output: 90_000, rows: [("m-S1:r-S1", turn), ("m-S2:r-S2", turn)])
+        try context.save()
+
+        // The config's entry for the long-lived session: saved, by start plus
+        // its processes' run time, 15 days ago, so on its own it is history.
+        let config = """
+        {"projects": {"/Users/someone/Code/acme": {"lastSessionId": "\(Self.longLived)",
+          "lastTotalInputTokens": 50000, "lastTotalOutputTokens": 109000,
+          "lastTotalCacheCreationInputTokens": 200000, "lastTotalCacheReadInputTokens": 3000000,
+          "lastModelUsage": {"claude-opus-5-5": {"outputTokens": 100000, "webSearchRequests": 0},
+                             "claude-haiku-5-5": {"outputTokens": 9000, "webSearchRequests": 0}},
+          "lastStartTime": \(Int(weeksAgo.timeIntervalSince1970 * 1000)),
+          "lastDuration": \(5 * 86_400 * 1000)}}}
+        """
+        try Data(config.utf8).write(to: home.appendingPathComponent(".claude.json"))
+        let roots = try ClaudePathResolver(environment: [:], homeDirectory: home).resolve()
+        let sources = DataCanary.Sources(
+            configFiles: ClaudeSessionTotalsReader.configFiles(roots: roots, homeLayout: true,
+                                                               homeDirectory: home),
+            roots: roots)
+        return Fixture(home: home, container: container, sources: sources)
+    }
+
+    @Test("every session written within the lookback is judged, counters or not")
+    func run() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let report = DataCanary.run(container: fixture.container, sources: fixture.sources, now: now)
+        #expect(report.sessions == 5)
+        #expect(report.transcriptSessions == 5)
+        #expect(report.skipped.isEmpty)
+        let checked = Dictionary(uniqueKeysWithValues: report.checked.map { ($0.sessionId, $0) })
+        #expect(checked.count == 5)
+        #expect(report.mismatched.isEmpty)
+
+        // Counters from its own transcript: judged on tokens too.
+        let fresh = try #require(checked[Self.fresh])
+        #expect(fresh.counters == .transcript)
+        #expect(fresh.comparison.ratios[.output] != nil)
+        #expect(fresh.comparison.ratios[.requests] == 1)
+
+        // Weeks old: its recent requests only, no tokens.
+        let longLived = try #require(checked[Self.longLived])
+        #expect(longLived.counters == .transcript)
+        #expect(Set(longLived.comparison.ratios.keys) == [.requests])
+        #expect(longLived.evidence.answeredRequests == 1)
+        #expect(longLived.evidence.missingRequests == 0)
+
+        let bare = try #require(checked[Self.bare])
+        #expect(bare.counters == .absent)
+        #expect(Set(bare.comparison.ratios.keys) == [.requests])
+
+        for id in [Self.goneOn, Self.short] {
+            let session = try #require(checked[id])
+            #expect(Set(session.comparison.ratios.keys) == [.requests], "\(id.prefix(8))")
+        }
+        #expect(DataCanary.logLine(fresh).contains("counters transcript"))
+        #expect(DataCanary.summaryLine(report).contains("5 session(s) (5 written within the lookback)"))
+    }
+
+    @Test("a session only an old config entry names is still history")
+    func configOnly() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        // Its transcript last written 10 days ago.
+        let url = fixture.sources.roots[0].projectsDirectory
+            .appendingPathComponent("-Users-someone-Code-acme/\(Self.longLived).jsonl")
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-10 * 86_400)],
+                                              ofItemAtPath: url.path)
+        let report = DataCanary.run(container: fixture.container, sources: fixture.sources, now: now)
+        #expect(report.transcriptSessions == 4)
+        #expect(report.skipped == [.tooOld: 1])
+        #expect(!report.checked.map(\.sessionId).contains(Self.longLived))
+    }
+
+    @Test("a long-lived session's request lost within the lookback is a mismatch")
+    func recentLoss() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let context = ModelContext(fixture.container)
+        let lost: String? = "m-L2:r-L2"
+        try context.delete(model: TokenSample.self, where: #Predicate<TokenSample> { $0.dedupKey == lost })
+        try context.save()
+        let report = DataCanary.run(container: fixture.container, sources: fixture.sources, now: now)
+        #expect(report.mismatched.map(\.sessionId) == [Self.longLived])
+        #expect(report.mismatched.first?.comparison.mismatches.map(\.kind) == [.requests])
+    }
+
+    @Test("a session judged on its requests while open is read again, and judged on tokens once it saves")
+    func openThenSaved() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let holder = TestDefaults(prefix: "dataCanary")
+        defer { holder.cleanup() }
+        let ledger = DataCanaryLedger(defaults: holder.defaults)
+
+        // Idle with no counters yet: its requests are judged, its tokens wait.
+        let first = DataCanary.runAndPublish(container: fixture.container, sources: fixture.sources,
+                                             ledger: ledger, now: now)
+        let open = try #require(first.checked.first { $0.sessionId == Self.bare })
+        #expect(open.tokenSkip == .noCounters)
+        #expect(!open.settled)
+        #expect(Set(open.comparison.ratios.keys) == [.requests])
+        // Recorded for good: token check run, or one that never can.
+        #expect(ledger.judged(now: now) == [Self.fresh, Self.longLived, Self.short])
+        #expect(ledger.pending(now: now) == [Self.bare, Self.goneOn])
+        #expect(DataCanary.newlyChecked(first, counted: []) == 5)
+        #expect(DataCanary.logLine(open).contains("(tokens no_counters, read again next run)"))
+        #expect(DataCanary.summaryLine(first).contains("awaiting counters 2"))
+
+        // It exits cleanly a day later: its counters land in its transcript,
+        // and Pacer reads to the new end.
+        let url = fixture.sources.roots[0].projectsDirectory
+            .appendingPathComponent("-Users-someone-Code-acme/\(Self.bare).jsonl")
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((costStateLine(session: Self.bare, output: 100_000) + "\n").utf8))
+        try handle.close()
+        let later = now.addingTimeInterval(86_400)
+        try FileManager.default.setAttributes([.modificationDate: later.addingTimeInterval(-3600)],
+                                              ofItemAtPath: url.path)
+        let size = try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let context = ModelContext(fixture.container)
+        let path = url.standardizedFileURL.path
+        let cursor = try #require(try context.fetch(FetchDescriptor<JSONLFileCursor>(
+            predicate: #Predicate { $0.path == path })).first)
+        cursor.byteOffset = Int64(size)
+        try context.save()
+
+        let counted = ledger.pending(now: later)
+        let second = DataCanary.runAndPublish(container: fixture.container, sources: fixture.sources,
+                                              ledger: ledger, now: later)
+        let closed = try #require(second.checked.first { $0.sessionId == Self.bare })
+        #expect(closed.tokenSkip == nil)
+        #expect(closed.counters == .transcript)
+        #expect(closed.comparison.ratios[.output] != nil)
+        #expect(closed.comparison.matched)
+        #expect(ledger.judged(now: later).contains(Self.bare))
+        #expect(ledger.pending(now: later) == [Self.goneOn])
+        // Each session counted once: both were counted on the first run.
+        #expect(Set(second.checked.map(\.sessionId)) == [Self.bare, Self.goneOn])
+        #expect(DataCanary.newlyChecked(second, counted: counted) == 0)
+    }
+
+    @Test("waiting for counters is not waiting once the requests mismatch, nor for a reason that holds")
+    func settled() {
+        func session(_ skip: Canary.SkipReason?, _ mismatches: [Canary.Mismatch] = []) -> DataCanary.CheckedSession {
+            DataCanary.CheckedSession(
+                sessionId: Self.bare, ccVersion: nil,
+                comparison: Canary.Comparison(ratios: [.requests: 1], mismatches: mismatches),
+                tokenSkip: skip)
+        }
+        for skip in [Canary.SkipReason.noCounters, .turnsAfterSave, .notFinished] {
+            #expect(!session(skip).settled, "\(skip)")
+            #expect(session(skip, [.init(kind: .requests, ratio: 2)]).settled, "\(skip)")
+        }
+        for skip in [nil, Canary.SkipReason.derived, .countersShort, .tooOld, .noTiming,
+                     .beganBeforeProcess, .ranOtherWorkFirst] {
+            #expect(session(skip).settled, "\(String(describing: skip))")
+        }
     }
 }

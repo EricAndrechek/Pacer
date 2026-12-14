@@ -222,10 +222,12 @@ own `PACE_RUN`; that still works.)
   When Pacer has a **live value** for a window (the last reading plus what
   the spend since it adds), the gate judges that, and the safe limit is 100%
   minus the live value's own error at the window's burn: 1 point under 20%/h,
-  2 up to 60%/h, 3 above, and one more when the live value does not rest on
-  the login's own mature fit (a new login's first fits, or the rate of the
-  other logins on its plan); from 60%/h such a value also stops no later than
-  the reading alone would. Otherwise (no fit yet, or a reading over 15 minutes
+  2 up to 60%/h, and from 60%/h four minutes of the burn (4 points at 60%/h,
+  6 at 90, 10 at 150), since a faster climb leaves the estimate further
+  behind; one more when the live value does not rest on the login's own
+  mature fit (a new login's first fits, or the rate of the other logins on
+  its plan), and from 60%/h such a value also stops no later than the
+  reading alone would. Otherwise (no fit yet, or a reading over 15 minutes
   old) it judges the reading: 100% minus the window's burn × (the
   reading's age + one worst-case 5-minute poll). Always at least 1 point.
   The burn is the faster of the half-hour rate and the climb over the last
@@ -237,8 +239,8 @@ own `PACE_RUN`; that still works.)
   run on at 88% and 91% while the last minutes climbed at 134%/h. A surge now
   pulls the stop point down within a reading or two; a lull never lifts it
   above what the half hour allows.
-  Heavy use stops near 97% with a live value and near 90% without; light use
-  near 99%. The gate judges the estimate's whole points (`15.6% est` is 15).
+  Heavy use stops near 94–96% with a live value and near 90% without; light
+  use near 99%. The gate judges the estimate's whole points (`15.6% est` is 15).
   `report` shows the estimate with the reading beside it, `json` gives
   `usedPercent` (the reading), `livePercent` (one decimal when
   `liveIsEstimate`), `liveWholePercent` (what the gate judged) and the
@@ -353,54 +355,6 @@ EricAndrechek/Pacer`), which adds the Pacer marketplace and plugin to Claude
 Code's user settings. It prints that first and asks y/N at a terminal;
 anywhere else it needs `--yes`. Run it only when the user asks for it.
 `PACER_CLAUDE` names the `claude` to run; `CLAUDE_CONFIG_DIR` is honoured.
-
-## The tool gate: a pause pushed into a running turn (plugin, opt-in)
-
-The plugin ships a PreToolUse hook, `hooks/pre-tool-pause.sh`, that does
-nothing unless **`PACER_TOOL_GATE=1`** is in the session's environment:
-export it before starting `claude`, or put it in a settings file's `env`
-(`"env": {"PACER_TOOL_GATE": "1"}` in `~/.claude/settings.json` for every
-session, or a project's `.claude/settings.json` for that project). Turned on,
-it asks `pacer gate` about the session's login before tool calls, at most
-once every 10 seconds per session (the verdict is cached in
-`~/.claude/pace/tool-gate-session-<id>.cache`, beside its own state file
-`tool-gate-session-<id>.json`, so the session's own verdict is never
-rewritten). It gates with the session's own `--cap`, `--margin` and `--eta`
-when the session's last verdict (`state-session-<id>.json`) records them,
-and with the defaults (the safe limit) otherwise, so it judges as the
-session's own `wait` does. While that gate says PAUSE, the session's login
-is past its safe limit, and the hook refuses every tool call except what
-saving work needs, with a reason like:
-
-```
-Pacer: 5h at 97% (safe limit 96%) on this session's login. Checkpoint your
-work now, then run `pacer wait` in the background and stop until it exits
-(at once if there is room again). Until then only saving work runs: Read,
-Write, Edit, Bash commands that start with git, gh or pacer, and reporting
-back (SendMessage, SubagentHandback, AskUserQuestion).
-```
-
-(in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
-A plain `wait`, not `--through-next-pause`: started when room is already
-back (a switch landed, the window reset), that one waits for the *next*
-pause to begin and end, while a plain one exits 0 at once. A `pacer`
-command run while refusing drops the cached verdict, so the call after that
-`wait` is judged afresh.
-Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
-`TodoWrite`; the read-only searches `Grep`, `Glob` and `LS`; what a session
-or subagent reports and finishes with, `SubagentHandback`, `SendMessage`,
-`AskUserQuestion`, `ExitPlanMode` and `TaskStop`; and `Bash` whose first
-word, after any `cd <dir> &&` and `VAR=value`, is `git`, `gh` or `pacer`
-(so commit, push, dispatching CI to run during the wait, and `pacer wait`).
-Refused: everything else, `Agent` and `Task` included. A tool call itself
-costs nothing against the limit; the model turn that reads its result does,
-and every tool call is followed by one, so refusing subagents alone would
-not stop a session working through ordinary tool calls, which is how
-sessions met the limit mid-turn. It never refuses when Pacer gives no signal
-(exit 2 or 4: Pacer not installed, not running, misconfigured), on an error
-of its own, or for a call it cannot read. A cache hit runs no `pacer` at all,
-and the gates it does run are left out of the CLI's run log
-(`PACER_RUN_LOG=skip`), which they would otherwise fill.
 
 ## Rotation: when another login ends a pause
 

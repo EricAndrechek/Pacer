@@ -21,8 +21,10 @@ import Testing
 ///
 /// `PACER_CANARY_CURSOR_ROOT` is the folder the copied `projects` came from:
 /// the store's cursors are keyed on the original paths. `cp -p` keeps the
-/// modification dates the quiet rule reads. Optional `PACER_CANARY_NOW` (Unix
-/// seconds): judge as of the moment the copies were taken.
+/// modification dates the quiet rule and the lookback read. Optional
+/// `PACER_CANARY_NOW` (Unix seconds): judge as of the moment the copies were
+/// taken. Optional `PACER_CANARY_HISTORY=1`: also judge every session the copy
+/// holds, whatever its age, which reads all of its transcripts.
 @Suite("Data canary on a real store copy", .serialized,
        .enabled(if: ProcessInfo.processInfo.environment["PACER_CANARY_STORE"] != nil))
 struct DataCanaryRealStoreProbe {
@@ -54,16 +56,20 @@ struct DataCanaryRealStoreProbe {
             return path
         }
 
-        for (label, policy) in [
-            ("standard (7-day lookback)", SessionTotalsCanary.Policy.standard),
-            ("whole history (no lookback)",
-             SessionTotalsCanary.Policy(maxBytesPerRun: .max, lookback: 10 * 365 * 86_400)),
-        ] {
+        // The whole history reads every transcript the copy holds, now that
+        // sessions are found by their transcripts too (#648): opt in.
+        var policies = [("standard (7-day lookback)", SessionTotalsCanary.Policy.standard)]
+        if env["PACER_CANARY_HISTORY"] != nil {
+            policies.append(("whole history (no lookback)",
+                             SessionTotalsCanary.Policy(maxBytesPerRun: .max, lookback: 10 * 365 * 86_400)))
+        }
+        for (label, policy) in policies {
             let started = Date()
             let report = DataCanary.run(container: container, sources: sources, now: now,
                                         policy: policy, cursorPath: cursorPath)
             let ms = Int(Date().timeIntervalSince(started) * 1000)
-            print("[canary-probe] \(label): \(report.sessions) sessions in the config, "
+            print("[canary-probe] \(label): \(report.sessions) sessions "
+                  + "(\(report.transcriptSessions) written within the lookback), "
                   + "\(report.checked.count) judged, \(report.checked.count - report.mismatched.count) match, "
                   + "\(report.mismatched.count) mismatch; read "
                   + String(format: "%.1f MB in %d ms", Double(report.bytesRead) / 1_048_576, ms))
@@ -79,7 +85,8 @@ struct DataCanaryRealStoreProbe {
                 }.joined(separator: " ")
                 let e = session.evidence
                 ratios += " [requests \(e.answeredRequests) answered, \(e.missingRequests.map(String.init) ?? "?") missing, "
-                    + "\(e.unansweredRequests) unanswered; compactions \(e.compactions), recaps \(e.recaps)"
+                    + "\(e.unansweredRequests) unanswered; compactions \(e.compactions), recaps \(e.recaps), "
+                    + "web searches \(e.webSearches); counters \(session.counters.rawValue)"
                     + (e.desktop ? ", desktop]" : "]")
                 let verdict = session.comparison.matched ? "match"
                     : "MISMATCH " + session.comparison.mismatches

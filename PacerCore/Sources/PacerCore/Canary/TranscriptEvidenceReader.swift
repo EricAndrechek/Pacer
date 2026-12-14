@@ -2,17 +2,63 @@ import Foundation
 
 /// Reads one session's transcripts for what the data canary needs from them
 /// (`SessionTotalsCanary.TranscriptEvidence`): the requests Claude Code logged
-/// and answered, and the lines that mark its untranscribed calls.
+/// and answered, the lines that mark its untranscribed calls, and the counters
+/// it saved into the session's own transcript.
 ///
 /// Deliberately not the ingest parser: the canary checks the parser, so it
 /// reads the lines its own way. Claude Code writes compact JSON, so each line
 /// is first searched for a few fixed byte strings and only the few that hold
 /// one are decoded: a request (`"type":"api-request"`), a usage line that
 /// names its request (`"requestRef":"`), a recap or a compaction
-/// (`"subtype":"…"`). Quoted keys can only appear unescaped where they are
-/// keys, so text inside a message can't match. Streams line by line
+/// (`"subtype":"…"`), a WebSearch result (`"searchCount":`), the saved
+/// counters (`"type":"cost-state"`), a Claude Desktop session
+/// (`"entrypoint":"claude-desktop"`). The byte strings only choose what to
+/// decode; what a line is comes from its own top-level fields. Text inside a
+/// message is escaped and can't match, but a tool's input is an object whose
+/// keys appear unescaped: a usage line whose tool input holds
+/// `"type":"cost-state"` is still a usage line. Streams line by line
 /// (correctness rule 3); a line that does not decode is skipped (rule 6).
 public enum TranscriptEvidenceReader {
+
+    /// A line that marks a call Claude Code made off the record, with when.
+    public struct Marker: Sendable, Equatable {
+        public enum Kind: Sendable, Equatable { case compaction, recap, webSearch }
+        public let kind: Kind
+        public let at: Date?
+        /// Searches the line reports (`searchCount`); 1 for the others.
+        public let count: Int
+    }
+
+    /// One answered request's tokens, as its usage lines carry them.
+    public struct Tokens: Sendable, Equatable {
+        public var input: Int64 = 0
+        public var output: Int64 = 0
+        public var cacheRead: Int64 = 0
+        /// 5-minute plus 1-hour writes, read as Pacer reads them: the split
+        /// when the line has one, else the summed field.
+        public var cacheWrite: Int64 = 0
+
+        public init(input: Int64 = 0, output: Int64 = 0, cacheRead: Int64 = 0, cacheWrite: Int64 = 0) {
+            self.input = input
+            self.output = output
+            self.cacheRead = cacheRead
+            self.cacheWrite = cacheWrite
+        }
+
+        /// Each kind the larger of the two copies'.
+        func atLeast(_ other: Tokens) -> Tokens {
+            Tokens(input: max(input, other.input), output: max(output, other.output),
+                   cacheRead: max(cacheRead, other.cacheRead),
+                   cacheWrite: max(cacheWrite, other.cacheWrite))
+        }
+
+        /// Saturating: a corrupt usage line must not trap Pacer.
+        static func + (a: Tokens, b: Tokens) -> Tokens {
+            Tokens(input: a.input.saturatingAdd(b.input), output: a.output.saturatingAdd(b.output),
+                   cacheRead: a.cacheRead.saturatingAdd(b.cacheRead),
+                   cacheWrite: a.cacheWrite.saturatingAdd(b.cacheWrite))
+        }
+    }
 
     /// What one pass found, before the store is asked about the requests.
     public struct Scan: Sendable, Equatable {
@@ -20,14 +66,42 @@ public enum TranscriptEvidenceReader {
         /// line, by request. A request answered only by `<synthetic>` lines
         /// (an error) is not here: Pacer drops those by rule.
         public var answered: [String: String] = [:]
+        /// When each answered request's first usage line was written.
+        public var answeredAt: [String: Date] = [:]
+        /// Each answered request's tokens, each kind the most any copy of its
+        /// usage line carries: output grows while Claude Code streams the
+        /// message and only the finished copy holds all of it (rule 7); the
+        /// other kinds are the same on every copy.
+        public var tokensByRequest: [String: Tokens] = [:]
         /// Request ids Claude Code logged for this session.
         public var logged: Set<String> = []
+        /// Markers counted inside the window `read` was given.
         public var compactions = 0
         public var recaps = 0
+        public var webSearches = 0
+        /// Every marker read, for counting in another window (`markers(in:)`).
+        public var markers: [Marker] = []
         public var desktop = false
         /// A `derived-from` line names a session other than this one: a fork,
         /// whose saved counters start from its parent's (#509).
         public var derived = false
+        /// The counters of the session's last `cost-state` line: what Claude
+        /// Code saved at its latest clean exit (`ClaudeSessionTotals`), saved
+        /// at the newest line of its main transcript before it. A session
+        /// resumed from another directory has a main transcript in each
+        /// project folder; the latest save among them wins.
+        public var counters: ClaudeSessionTotals?
+        /// A main transcript answers a request after those counters were
+        /// saved: the session went on, and they do not hold what followed.
+        public var turnsAfterCounters = false
+        /// The newest timestamp read so far in the main transcript being read.
+        var mainNewest: Date?
+        /// The newest answered request in any main transcript.
+        var mainLatestAnswer: Date?
+        /// Which of `read`'s parts is being read, and which one the counters
+        /// came from.
+        var part = 0
+        var countersPart: Int?
 
         public init() {}
 
@@ -36,6 +110,47 @@ public enum TranscriptEvidenceReader {
 
         /// The answered requests' dedup keys, each once.
         public var answeredKeys: Set<String> { Set(answered.values) }
+
+        /// The dedup keys of requests answered at or after `since`; a usage
+        /// line with no readable time is kept.
+        public func answeredKeys(since: Date?) -> Set<String> {
+            guard let since else { return answeredKeys }
+            var keys = Set<String>()
+            for (ref, key) in answered where (answeredAt[ref].map { $0 >= since } ?? true) {
+                keys.insert(key)
+            }
+            return keys
+        }
+
+        mutating func noteMain(_ at: Date?) {
+            guard let at else { return }
+            if mainNewest.map({ at > $0 }) ?? true { mainNewest = at }
+        }
+
+        /// The transcripts' own tokens: each answered request once.
+        public var transcribed: Tokens { tokensByRequest.values.reduce(Tokens(), +) }
+
+        /// The transcripts' own output: each answered request once.
+        public var transcribedOutput: Int64 { transcribed.output }
+
+        /// Markers inside `window` (all when nil): compactions, recaps, and
+        /// web searches summed over their lines' `searchCount`.
+        public func markers(in window: ClosedRange<Date>?)
+            -> (compactions: Int, recaps: Int, webSearches: Int) {
+            var counts = (compactions: 0, recaps: 0, webSearches: 0)
+            for marker in markers {
+                if let window {
+                    guard let at = marker.at, window.contains(at) else { continue }
+                }
+                // Saturating: `searchCount` is the transcript's number.
+                switch marker.kind {
+                case .compaction: counts.compactions = counts.compactions.saturatingAdd(marker.count)
+                case .recap: counts.recaps = counts.recaps.saturatingAdd(marker.count)
+                case .webSearch: counts.webSearches = counts.webSearches.saturatingAdd(marker.count)
+                }
+            }
+            return counts
+        }
     }
 
     private struct Line: Decodable {
@@ -57,8 +172,67 @@ public enum TranscriptEvidenceReader {
         struct Message: Decodable {
             let id: String?
             let model: String?
+            let usage: Usage?
+        }
+
+        struct Usage: Decodable {
+            let output_tokens: Int64?
+            let input_tokens: Int64?
+            let cache_read_input_tokens: Int64?
+            let cache_creation_input_tokens: Int64?
+            let cache_creation: CacheCreation?
+
+            struct CacheCreation: Decodable {
+                let ephemeral_5m_input_tokens: Int64?
+                let ephemeral_1h_input_tokens: Int64?
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case output_tokens, input_tokens, cache_read_input_tokens,
+                     cache_creation_input_tokens, cache_creation
+            }
+
+            /// `output_tokens` decodes as it always has (a bad one fails the
+            /// line), so which lines answer a request is unchanged. The other
+            /// kinds feed only `countersSkip` and are read leniently: a shape
+            /// not expected counts as none.
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                output_tokens = try c.decodeIfPresent(Int64.self, forKey: .output_tokens)
+                input_tokens = (try? c.decodeIfPresent(Int64.self, forKey: .input_tokens)) ?? nil
+                cache_read_input_tokens =
+                    (try? c.decodeIfPresent(Int64.self, forKey: .cache_read_input_tokens)) ?? nil
+                cache_creation_input_tokens =
+                    (try? c.decodeIfPresent(Int64.self, forKey: .cache_creation_input_tokens)) ?? nil
+                cache_creation = (try? c.decodeIfPresent(CacheCreation.self, forKey: .cache_creation)) ?? nil
+            }
+
+            /// As `JSONLParser` splits it: the explicit tiers when either is
+            /// set, else the summed field (older lines).
+            var tokens: Tokens {
+                let fiveMinute = cache_creation?.ephemeral_5m_input_tokens ?? 0
+                let oneHour = cache_creation?.ephemeral_1h_input_tokens ?? 0
+                let summed = cache_creation_input_tokens ?? 0
+                let write = fiveMinute == 0 && oneHour == 0 && summed > 0
+                    ? summed : fiveMinute.saturatingAdd(oneHour)
+                return Tokens(input: input_tokens ?? 0, output: output_tokens ?? 0,
+                              cacheRead: cache_read_input_tokens ?? 0, cacheWrite: write)
+            }
         }
     }
+
+    /// A WebSearch tool's result line: only its time and the searches the
+    /// side request ran (#555). `toolUseResult` is a string on other tools'
+    /// lines, which then do not decode here.
+    private struct SearchLine: Decodable {
+        let timestamp: String?
+        let toolUseResult: Result?
+
+        struct Result: Decodable { let searchCount: Int? }
+    }
+
+    /// Any line's own `entrypoint`, and nothing else of it.
+    private struct EntryPointLine: Decodable { let entrypoint: String? }
 
     private static let decoder = JSONDecoder()
     private static let requestNeedle = Data(#""type":"api-request""#.utf8)
@@ -66,6 +240,8 @@ public enum TranscriptEvidenceReader {
     private static let subtypeNeedle = Data(#""subtype":""#.utf8)
     private static let derivedNeedle = Data(#""type":"derived-from""#.utf8)
     private static let desktopNeedle = Data(#""entrypoint":"claude-desktop""#.utf8)
+    private static let searchNeedle = Data(#""searchCount":"#.utf8)
+    private static let countersNeedle = Data(#""type":"cost-state""#.utf8)
 
     /// One transcript and how much of it to read.
     public struct Part: Sendable, Equatable {
@@ -82,20 +258,32 @@ public enum TranscriptEvidenceReader {
         }
     }
 
-    /// Read `parts`, the transcripts of `sessionId`. Markers count only inside
-    /// `window` (the counters' span); requests count over the whole session.
+    /// Read `parts`, the transcripts of `sessionId`. Markers are counted
+    /// inside `window` (the counters' span; all when nil) and kept for
+    /// `Scan.markers(in:)`; requests count over the whole session.
     public static func read(
         _ parts: [Part], sessionId: String, window: ClosedRange<Date>?
     ) -> Scan {
         var scan = Scan()
-        for part in parts {
-            // Lineage is the session's own: a subagent file's `derived-from`
-            // must not mark its parent.
+        for (index, part) in parts.enumerated() {
+            // Lineage and saved counters are the session's own: a subagent
+            // file's `derived-from` must not mark its parent.
             let main = part.url.lastPathComponent == "\(sessionId).jsonl"
+            scan.part = index
+            scan.mainNewest = nil
             forEachLine(of: part.url, upTo: part.upTo) { line in
-                take(line, sessionId: sessionId, window: window, main: main, into: &scan)
+                take(line, sessionId: sessionId, main: main, into: &scan)
             }
         }
+        // Across main transcripts, by time: a turn in another folder's copy
+        // after the counters were saved.
+        if let saved = scan.counters?.savedAt, let answered = scan.mainLatestAnswer, answered > saved {
+            scan.turnsAfterCounters = true
+        }
+        let counts = scan.markers(in: window)
+        scan.compactions = counts.compactions
+        scan.recaps = counts.recaps
+        scan.webSearches = counts.webSearches
         return scan
     }
 
@@ -106,24 +294,56 @@ public enum TranscriptEvidenceReader {
         read(files.map { Part(url: $0) }, sessionId: sessionId, window: window)
     }
 
-    static func take(_ line: Data, sessionId: String, window: ClosedRange<Date>?,
-                     main: Bool = true, into scan: inout Scan) {
-        let answers = line.range(of: answerNeedle) != nil
-        if !scan.desktop, line.range(of: desktopNeedle) != nil { scan.desktop = true }
-        guard answers
+    static func take(_ line: Data, sessionId: String, main: Bool = true, into scan: inout Scan) {
+        // Each marker by the line's own fields (the type's comment): a line
+        // that only holds the bytes somewhere inside goes on to the checks
+        // below, where a usage line is read as one.
+        if !scan.desktop, line.range(of: desktopNeedle) != nil,
+           (try? decoder.decode(EntryPointLine.self, from: line))?.entrypoint == "claude-desktop" {
+            scan.desktop = true
+        }
+        if line.range(of: countersNeedle) != nil,
+           let fields = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+           fields["type"] as? String == "cost-state" {
+            if main { takeCounters(fields, sessionId: sessionId, into: &scan) }
+            return
+        }
+        if line.range(of: searchNeedle) != nil,
+           let search = try? decoder.decode(SearchLine.self, from: line),
+           let count = search.toolUseResult?.searchCount {
+            if count > 0 {
+                let at = search.timestamp.flatMap(JSONLLineParser.parseTimestampForImport)
+                scan.markers.append(Marker(kind: .webSearch, at: at, count: count))
+                if main { scan.noteMain(at) }
+            }
+            return
+        }
+        guard line.range(of: answerNeedle) != nil
                 || line.range(of: derivedNeedle) != nil
                 || line.range(of: requestNeedle) != nil
                 || line.range(of: subtypeNeedle) != nil,
               let raw = try? decoder.decode(Line.self, from: line)
         else { return }
+        let at = raw.timestamp.flatMap(JSONLLineParser.parseTimestampForImport)
+        if main { scan.noteMain(at) }
         switch raw.type {
         case "assistant":
-            guard let ref = raw.requestRef, scan.answered[ref] == nil,
+            guard let ref = raw.requestRef,
                   let model = raw.message?.model, !model.isEmpty,
                   model != JSONLLineParser.syntheticModelSentinel,
                   let messageId = raw.message?.id, let requestId = raw.requestId
             else { return }
-            scan.answered[ref] = "\(messageId):\(requestId)"
+            if scan.answered[ref] == nil {
+                scan.answered[ref] = "\(messageId):\(requestId)"
+                scan.answeredAt[ref] = at
+            }
+            let copy = raw.message?.usage?.tokens ?? Tokens()
+            scan.tokensByRequest[ref] = scan.tokensByRequest[ref].map { $0.atLeast(copy) } ?? copy
+            if main {
+                if let at, scan.mainLatestAnswer.map({ at > $0 }) ?? true { scan.mainLatestAnswer = at }
+                // In the file the counters came from, by position.
+                if scan.countersPart == scan.part { scan.turnsAfterCounters = true }
+            }
         case "api-request":
             // A resume can carry another session's log lines into this file.
             guard let id = raw.id, raw.sessionId == nil || raw.sessionId == sessionId else { return }
@@ -143,15 +363,30 @@ public enum TranscriptEvidenceReader {
                 scan.derived = true
             }
         case "system":
-            guard raw.subtype == "compact_boundary" || raw.subtype == "away_summary" else { return }
-            if let window {
-                guard let stamp = raw.timestamp.flatMap(JSONLLineParser.parseTimestampForImport),
-                      window.contains(stamp) else { return }
+            switch raw.subtype {
+            case "compact_boundary": scan.markers.append(Marker(kind: .compaction, at: at, count: 1))
+            case "away_summary": scan.markers.append(Marker(kind: .recap, at: at, count: 1))
+            default: return
             }
-            if raw.subtype == "compact_boundary" { scan.compactions += 1 } else { scan.recaps += 1 }
         default:
             return
         }
+    }
+
+    /// A `cost-state` line of the main transcript: Claude Code's counters for
+    /// the session as its process exited. The latest save wins; its line carries
+    /// no time, so it is placed at the newest line before it.
+    private static func takeCounters(_ fields: [String: Any], sessionId: String, into scan: inout Scan) {
+        guard (fields["sessionId"] as? String).map({ $0 == sessionId }) ?? true,
+              let counters = ClaudeSessionTotals(costState: fields, sessionId: sessionId,
+                                                 savedAt: scan.mainNewest)
+        else { return }
+        // Another folder's copy may hold a later save.
+        if let held = scan.counters,
+           (held.savedAt ?? .distantPast) > (counters.savedAt ?? .distantPast) { return }
+        scan.counters = counters
+        scan.countersPart = scan.part
+        scan.turnsAfterCounters = false
     }
 
     /// The longest line handed on. Every line the canary decodes is small (a

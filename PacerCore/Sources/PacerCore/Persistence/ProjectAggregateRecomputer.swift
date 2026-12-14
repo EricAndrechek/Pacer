@@ -40,7 +40,19 @@ public final class ProjectAggregateRecomputer {
         /// Mirror of `AggregateRecomputer.Stats.fastPathApplied`. See
         /// that doc for the diagnostic intent.
         public var fastPathApplied: Int = 0
+        /// Buckets rebuilt from samples read straight from SQLite
+        /// (`RawSampleReader.BucketReader`), not fetched (#653).
+        public var rawReads: Int = 0
+        /// Of `verifying`, the buckets whose rebuild changed the stored
+        /// totals: drift the incremental path had left (#151, #653).
+        public var driftFound: Int = 0
+        /// Of `verifying`, the buckets rebuilt over a stored row and compared.
+        public var driftChecked: Int = 0
     }
+
+    /// Test seam: false sends every rebuild through the SwiftData fetch, the
+    /// reference the raw read is held to.
+    var readsRaw = true
 
     /// Above this many dirty pairs we hand off to a background
     /// `@ModelActor` worker so the recompute doesn't block MainActor.
@@ -54,12 +66,17 @@ public final class ProjectAggregateRecomputer {
     /// `polluted` opt into the incremental fast path — see
     /// `AggregateRecomputer.recompute` for the design. Empty defaults
     /// preserve legacy behavior.
+    ///
+    /// `verifying`: buckets the live verifier picked and nothing else wrote
+    /// this cycle. Their rebuild is compared with the row it replaces, and
+    /// `Stats.driftFound` counts the ones that differed.
     @discardableResult
     public func recompute(
         pairs: Set<ProjectDatePair>,
         pending: [ProjectDatePair: [TokenSample]] = [:],
         polluted: Set<ProjectDatePair> = [],
-        snapshots: SampleSnapshotCache? = nil
+        snapshots: SampleSnapshotCache? = nil,
+        verifying: Set<ProjectDatePair> = []
     ) async throws -> Stats {
         var stats = Stats(pairsRecomputed: 0, aggregatesUpserted: 0, aggregatesDeleted: 0)
         if pairs.isEmpty { return stats }
@@ -76,6 +93,7 @@ public final class ProjectAggregateRecomputer {
                 pairs: pairs, mode: mode, snapshot: snapshot,
                 snapshots: snapshots ?? SampleSnapshotCache(container: container))
         }
+        var source = ProjectBucketSource(container: container, context: context, enabled: readsRaw)
         for pair in pairs {
             stats.pairsRecomputed += 1
             let pendingForPair = pending[pair] ?? []
@@ -85,10 +103,27 @@ public final class ProjectAggregateRecomputer {
                                  snapshot: snapshot, stats: &stats) {
                 continue
             }
-            try recomputeOne(pair: pair, snapshot: snapshot, stats: &stats)
+            try recomputeOne(pair: pair, snapshot: snapshot, source: &source,
+                             verifying: verifying.contains(pair), stats: &stats)
         }
+        if let failure = source.failure { Self.noteFallback(failure, stats: stats) }
         // No save here — see comment in `AggregateRecomputer.recompute`.
         return stats
+    }
+
+    /// The fetch is never wrong, only slower (#653), so a raw read that gave
+    /// up would otherwise cost time with nothing to say why: one line per
+    /// recompute, and a count by stage (`docs/telemetry-plan.md`, "Project-day
+    /// raw read").
+    nonisolated static func noteFallback(_ failure: RawSampleReader.ReadFailure, stats: Stats) {
+        let rebuilt = stats.pairsRecomputed - stats.fastPathApplied
+        Log.write("ProjectAggregate", "raw read gave up (\(failure)): \(rebuilt - stats.rawReads) of "
+            + "\(rebuilt) bucket rebuild(s) went through the SwiftData fetch")
+        TelemetryCounters.add(fallbackCounter(failure.stage))
+    }
+
+    nonisolated static func fallbackCounter(_ stage: RawSampleReader.ReadFailure.Stage) -> String {
+        "data.project_raw_read.fallback.\(stage.rawValue)"
     }
 
     /// Incremental fast path for the project rollup. Unlike the
@@ -182,6 +217,45 @@ public final class ProjectAggregateRecomputer {
     private func recomputeOne(
         pair: ProjectDatePair,
         snapshot: PricingTable.Snapshot,
+        source: inout ProjectBucketSource,
+        verifying: Bool,
+        stats: inout Stats
+    ) throws {
+        let dateString = pair.date
+        let path = pair.projectPath
+        let key = ProjectDailyAggregate.makeKey(projectPath: path, date: dateString)
+        let existing = try context.fetch(
+            FetchDescriptor<ProjectDailyAggregate>(
+                predicate: #Predicate<ProjectDailyAggregate> { $0.projectDateKey == key }
+            )
+        ).first
+        // What the row held, for the drift count.
+        let before = verifying ? existing?.driftTotals : nil
+
+        if let rows = source.samples(for: pair) {
+            stats.rawReads += 1
+            Self.applySamples(
+                pair: pair, samples: rows, existing: existing, mode: mode, snapshot: snapshot,
+                insert: { context.insert($0) }, delete: { context.delete($0) }, stats: &stats)
+            try syncAccountProjectRows(
+                context: context, projectPath: path, date: dateString,
+                samples: rows, mode: mode, snapshot: snapshot)
+        } else {
+            try recomputeThroughFetch(pair: pair, existing: existing, snapshot: snapshot, stats: &stats)
+        }
+        if let before, let existing {
+            stats.driftChecked += 1
+            // Emptied counts: a row with no samples left behind it.
+            if existing.isDeleted || before != existing.driftTotals { stats.driftFound += 1 }
+        }
+    }
+
+    /// The rebuild's read before #653, and still the one for an in-memory
+    /// store or a context holding an unsaved change to a stored sample.
+    private func recomputeThroughFetch(
+        pair: ProjectDatePair,
+        existing: ProjectDailyAggregate?,
+        snapshot: PricingTable.Snapshot,
         stats: inout Stats
     ) throws {
         let dateString = pair.date
@@ -205,13 +279,6 @@ public final class ProjectAggregateRecomputer {
                 )
             )
         }
-
-        let key = ProjectDailyAggregate.makeKey(projectPath: path, date: dateString)
-        let existing = try context.fetch(
-            FetchDescriptor<ProjectDailyAggregate>(
-                predicate: #Predicate<ProjectDailyAggregate> { $0.projectDateKey == key }
-            )
-        ).first
 
         Self.applySamples(
             pair: pair,
@@ -265,6 +332,69 @@ public final class ProjectAggregateRecomputer {
             insert(row)
         }
         stats.aggregatesUpserted += 1
+    }
+}
+
+/// Where a project-day rebuild reads its samples (#653): straight from SQLite
+/// (`RawSampleReader.BucketReader`) plus the scan context's unsaved inserts,
+/// or nil, which sends the rebuild through the SwiftData fetch.
+///
+/// The fetch sees the context as it stands: the store's rows, this cycle's
+/// unsaved inserts, and this cycle's unsaved changes to stored rows (an
+/// upgrade, a restamp, a path re-canonicalised) and deletions (a duplicate
+/// repaired). The raw read sees the store. Inserts are added here; a change
+/// or a deletion can't be, since it would have to replace the stored row it
+/// changed, which SwiftData does not name in SQLite's terms, so any such
+/// change in the context sends every bucket of this recompute to the fetch.
+/// Live cycles hold none: 2,107 incremental cycles on a busy Mac's log had no
+/// upgrade.
+struct ProjectBucketSource {
+    private let storeURL: URL?
+    private var reader: RawSampleReader.BucketReader?
+    /// Why the raw read gave up; every later bucket of the recompute then
+    /// goes through the fetch. nil while it holds, or when it was never
+    /// tried (an in-memory store, an unsaved change to a stored sample).
+    private(set) var failure: RawSampleReader.ReadFailure?
+    /// The context's unsaved samples, by bucket.
+    private let inserted: [ProjectDatePair: [SampleSnapshot.Row]]
+
+    init(container: ModelContainer, context: ModelContext, enabled: Bool) {
+        let changesStored = context.changedModelsArray.contains { $0 is TokenSample }
+            || context.deletedModelsArray.contains { $0 is TokenSample }
+        storeURL = enabled && !changesStored ? RawSampleReader.storeURL(of: container) : nil
+        var inserted: [ProjectDatePair: [SampleSnapshot.Row]] = [:]
+        if storeURL != nil {
+            for case let sample as TokenSample in context.insertedModelsArray {
+                let pair = ProjectDatePair(
+                    projectPath: sample.projectPath ?? ProjectDailyAggregate.unknownProjectPath,
+                    date: sample.date)
+                inserted[pair, default: []].append(SampleSnapshot.Row(sample))
+            }
+        }
+        self.inserted = inserted
+    }
+
+    /// Test seam: read `storeURL` with nothing unsaved beside it.
+    init(storeURL: URL?) {
+        self.storeURL = storeURL
+        self.inserted = [:]
+    }
+
+    mutating func samples(for pair: ProjectDatePair) -> [SampleSnapshot.Row]? {
+        guard let storeURL, failure == nil else { return nil }
+        if reader == nil { reader = RawSampleReader.BucketReader(storeURL: storeURL) }
+        guard let reader else {
+            failure = RawSampleReader.ReadFailure(stage: .open, code: nil)
+            return nil
+        }
+        // Match the fetch: the unknown bucket is the samples with no path.
+        let path = pair.projectPath == ProjectDailyAggregate.unknownProjectPath ? nil : pair.projectPath
+        guard let stored = reader.projectDay(date: pair.date, projectPath: path) else {
+            failure = reader.failure ?? RawSampleReader.ReadFailure(stage: .step, code: nil)
+            return nil
+        }
+        // After the stored rows, as a fetch lists unsaved inserts.
+        return stored + (inserted[pair] ?? [])
     }
 }
 
