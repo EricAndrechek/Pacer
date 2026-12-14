@@ -356,54 +356,6 @@ Code's user settings. It prints that first and asks y/N at a terminal;
 anywhere else it needs `--yes`. Run it only when the user asks for it.
 `PACER_CLAUDE` names the `claude` to run; `CLAUDE_CONFIG_DIR` is honoured.
 
-## The tool gate: a pause pushed into a running turn (plugin, opt-in)
-
-The plugin ships a PreToolUse hook, `hooks/pre-tool-pause.sh`, that does
-nothing unless **`PACER_TOOL_GATE=1`** is in the session's environment:
-export it before starting `claude`, or put it in a settings file's `env`
-(`"env": {"PACER_TOOL_GATE": "1"}` in `~/.claude/settings.json` for every
-session, or a project's `.claude/settings.json` for that project). Turned on,
-it asks `pacer gate` about the session's login before tool calls, at most
-once every 10 seconds per session (the verdict is cached in
-`~/.claude/pace/tool-gate-session-<id>.cache`, beside its own state file
-`tool-gate-session-<id>.json`, so the session's own verdict is never
-rewritten). It gates with the session's own `--cap`, `--margin` and `--eta`
-when the session's last verdict (`state-session-<id>.json`) records them,
-and with the defaults (the safe limit) otherwise, so it judges as the
-session's own `wait` does. While that gate says PAUSE, the session's login
-is past its safe limit, and the hook refuses every tool call except what
-saving work needs, with a reason like:
-
-```
-Pacer: 5h at 97% (safe limit 96%) on this session's login. Checkpoint your
-work now, then run `pacer wait` in the background and stop until it exits
-(at once if there is room again). Until then only saving work runs: Read,
-Write, Edit, Bash commands that start with git, gh or pacer, and reporting
-back (SendMessage, SubagentHandback, AskUserQuestion).
-```
-
-(in gate-only pacing, `Pacer: 5h is at its limit …`, with no percentage).
-A plain `wait`, not `--through-next-pause`: started when room is already
-back (a switch landed, the window reset), that one waits for the *next*
-pause to begin and end, while a plain one exits 0 at once. A `pacer`
-command run while refusing drops the cached verdict, so the call after that
-`wait` is judged afresh.
-Still allowed: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`,
-`TodoWrite`; the read-only searches `Grep`, `Glob` and `LS`; what a session
-or subagent reports and finishes with, `SubagentHandback`, `SendMessage`,
-`AskUserQuestion`, `ExitPlanMode` and `TaskStop`; and `Bash` whose first
-word, after any `cd <dir> &&` and `VAR=value`, is `git`, `gh` or `pacer`
-(so commit, push, dispatching CI to run during the wait, and `pacer wait`).
-Refused: everything else, `Agent` and `Task` included. A tool call itself
-costs nothing against the limit; the model turn that reads its result does,
-and every tool call is followed by one, so refusing subagents alone would
-not stop a session working through ordinary tool calls, which is how
-sessions met the limit mid-turn. It never refuses when Pacer gives no signal
-(exit 2 or 4: Pacer not installed, not running, misconfigured), on an error
-of its own, or for a call it cannot read. A cache hit runs no `pacer` at all,
-and the gates it does run are left out of the CLI's run log
-(`PACER_RUN_LOG=skip`), which they would otherwise fill.
-
 ## Rotation: when another login ends a pause
 
 A PAUSE on a machine with several logins says what ends it, and stores it in

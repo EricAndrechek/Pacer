@@ -266,13 +266,13 @@ struct PaceStateFile {
     /// The lock a refreshing `status` holds beside this file (#266).
     var lockPath: String { path + ".lock" }
 
-    /// What the plugin's PreToolUse hook names its per-session files by:
-    /// `tool-gate-session-<tag>.json`, its own `pacer gate --state`, and
-    /// `.cache`, the verdict it reuses for 10 seconds.
+    /// The per-session files 0.9.19's opt-in tool gate wrote (removed in
+    /// 0.9.20): `tool-gate-session-<tag>.json` and `.cache`. Kept here only so
+    /// a Mac that turned it on has the leftovers pruned like any session file.
     static let toolGatePrefix = "tool-gate-session-"
 
-    /// `<name>.cache.<pid>`: the hook writes its cache under its own pid and
-    /// renames it into place, so this is left only when it was stopped between.
+    /// `<name>.cache.<pid>`: that hook wrote its cache under its own pid and
+    /// renamed it into place, so this was left only when it stopped between.
     static func isCacheTemporary(_ name: String) -> Bool {
         guard let range = name.range(of: ".cache.", options: .backwards) else { return false }
         let pid = name[range.upperBound...]
@@ -292,10 +292,9 @@ struct PaceStateFile {
         let dir = (path as NSString).deletingLastPathComponent
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
-        // A session's `pacer mode` choice goes with it, and so do the plugin's
-        // tool gate's verdict and cache (`Skills/hooks/pre-tool-pause.sh`),
-        // and a cache's temporary copy (`.cache.<pid>`) that a hook killed
-        // between writing and renaming it left behind.
+        // A session's `pacer mode` choice goes with it, and so do the files
+        // 0.9.19's tool gate left (its verdict, cache and a cache's temporary
+        // copy).
         for name in names where ((name.hasPrefix("state-session-") || name.hasPrefix("mode-session-"))
             && name.hasSuffix(".json"))
             || (name.hasPrefix(Self.toolGatePrefix)
