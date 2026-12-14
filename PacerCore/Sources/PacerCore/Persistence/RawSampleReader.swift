@@ -212,10 +212,16 @@ enum RawSampleReader {
         /// A nil `projectPath` is the samples that have none, as
         /// `ProjectDailyAggregate.unknownProjectPath` collects them.
         func projectDay(date: String, projectPath: String?) -> [SampleSnapshot.Row]? {
-            // Typed out: Xcode 26's checker cannot infer `.noProject` through
-            // `??` after the closure (CI's macos-15/26 runners; Xcode 27 can).
-            let query: Query = projectPath.map { query(date: date, projectPath: $0) } ?? Query.noProject
-            guard let stmt = statement(query) else { return fail(.prepare, code: sqlite3_errcode(db)) }
+            // An explicit if/else, not `projectPath.map { query(…) } ?? .noProject`:
+            // Xcode 26 (CI's macos-15/26 runners) neither infers `.noProject`
+            // through `??` nor resolves `query(…)` past a local named `query`.
+            let chosen: Query
+            if let projectPath {
+                chosen = self.query(date: date, projectPath: projectPath)
+            } else {
+                chosen = .noProject
+            }
+            guard let stmt = statement(chosen) else { return fail(.prepare, code: sqlite3_errcode(db)) }
             guard bind(stmt, date, projectPath) else { return fail(.bind, code: sqlite3_errcode(db)) }
             defer { reset(stmt) }
             var decoder = RowDecoder()
