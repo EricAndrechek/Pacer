@@ -208,7 +208,7 @@ screenshots: verify  ## README screenshots: real window, synthetic data. CI → 
 app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
 	@bin/dev-seed-packages.sh
 	@bin/dev-generate.sh
-	@set -o pipefail; $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
+	@set -o pipefail; $(SLOT) $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
 		-derivedDataPath "$(REPO_ROOT)/Build" \
