@@ -105,16 +105,20 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
         var input: Int64 = 0, output: Int64 = 0, cacheRead: Int64 = 0, cacheCreation: Int64 = 0
         var byModel: [String: Int64] = [:]
         var searches: [String: Int64] = [:]
+        // Saturating: these are another program's numbers, and a corrupt line
+        // must not trap Pacer.
         for (model, value) in usage {
             guard let counts = value as? [String: Any] else { continue }
-            input += Self.int64(counts["inputTokens"]) ?? 0
-            cacheRead += Self.int64(counts["cacheReadInputTokens"]) ?? 0
-            cacheCreation += Self.int64(counts["cacheCreationInputTokens"]) ?? 0
+            input = input.saturatingAdd(Self.int64(counts["inputTokens"]) ?? 0)
+            cacheRead = cacheRead.saturatingAdd(Self.int64(counts["cacheReadInputTokens"]) ?? 0)
+            cacheCreation = cacheCreation.saturatingAdd(Self.int64(counts["cacheCreationInputTokens"]) ?? 0)
             if let tokens = Self.int64(counts["outputTokens"]) {
-                output += tokens
-                byModel[model, default: 0] += tokens
+                output = output.saturatingAdd(tokens)
+                byModel[model] = (byModel[model] ?? 0).saturatingAdd(tokens)
             }
-            if let count = Self.int64(counts["webSearchRequests"]) { searches[model, default: 0] += count }
+            if let count = Self.int64(counts["webSearchRequests"]) {
+                searches[model] = (searches[model] ?? 0).saturatingAdd(count)
+            }
         }
         self.init(
             sessionId: sessionId,
@@ -159,7 +163,7 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
         guard !webSearchRequestsByModel.isEmpty else { return nil }
         return webSearchRequestsByModel
             .filter { !Self.isSmallFastModel($0.key) }
-            .reduce(Int64(0)) { $0 + $1.value }
+            .reduce(Int64(0)) { $0.saturatingAdd($1.value) }
     }
 
     /// Output on every model but Claude Code's small one.
@@ -173,8 +177,8 @@ public struct ClaudeSessionTotals: Sendable, Equatable {
     public var outputTokensExcludingSmallModel: Int64 {
         let small = outputTokensByModel
             .filter { Self.isSmallFastModel($0.key) }
-            .reduce(Int64(0)) { $0 + $1.value }
-        return max(0, outputTokens - small)
+            .reduce(Int64(0)) { $0.saturatingAdd($1.value) }
+        return max(0, outputTokens.saturatingSubtract(small))
     }
 
     /// Whether `model` is Claude Code's default small fast model.
@@ -216,8 +220,12 @@ public enum ClaudeSessionTotalsReader {
             if let usage = entry["lastModelUsage"] as? [String: Any] {
                 for (model, value) in usage {
                     guard let fields = value as? [String: Any] else { continue }
-                    if let tokens = int64(fields["outputTokens"]) { byModel[model, default: 0] += tokens }
-                    if let count = int64(fields["webSearchRequests"]) { searches[model, default: 0] += count }
+                    if let tokens = int64(fields["outputTokens"]) {
+                        byModel[model] = (byModel[model] ?? 0).saturatingAdd(tokens)
+                    }
+                    if let count = int64(fields["webSearchRequests"]) {
+                        searches[model] = (searches[model] ?? 0).saturatingAdd(count)
+                    }
                 }
             }
             let startedAt = double(entry["lastStartTime"])
@@ -276,4 +284,22 @@ public enum ClaudeSessionTotalsReader {
     private static func int64(_ value: Any?) -> Int64? { ClaudeSessionTotals.int64(value) }
 
     private static func double(_ value: Any?) -> Double? { ClaudeSessionTotals.double(value) }
+}
+
+extension FixedWidthInteger {
+    /// `self + other`, held at the type's bounds instead of trapping. The
+    /// canary adds up numbers other programs wrote (Claude Code's counters, a
+    /// transcript's usage), and a corrupt one must not crash Pacer.
+    func saturatingAdd(_ other: Self) -> Self {
+        let (sum, overflow) = addingReportingOverflow(other)
+        guard overflow else { return sum }
+        return other > 0 ? .max : .min
+    }
+
+    /// `self - other`, held at the type's bounds instead of trapping.
+    func saturatingSubtract(_ other: Self) -> Self {
+        let (difference, overflow) = subtractingReportingOverflow(other)
+        guard overflow else { return difference }
+        return other > 0 ? .min : .max
+    }
 }

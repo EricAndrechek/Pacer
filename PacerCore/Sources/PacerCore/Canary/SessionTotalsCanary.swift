@@ -106,7 +106,7 @@ public enum SessionTotalsCanary {
                 outputTokens: info.cumulativeOutputTokens,
                 cacheReadTokens: info.cumulativeCacheReadTokens,
                 cacheWriteTokens: info.cumulativeCacheCreation5mTokens
-                    + info.cumulativeCacheCreation1hTokens,
+                    .saturatingAdd(info.cumulativeCacheCreation1hTokens),
                 firstSeenAt: info.firstSeenAt,
                 lastSeenAt: info.lastSeenAt,
                 ccVersion: info.ccVersion)
@@ -539,7 +539,8 @@ public enum SessionTotalsCanary {
             ratios[.cacheRead] = ratio(claude.cacheReadTokens, pacer.cacheReadTokens)
             ratios[.cacheWrite] = ratio(claude.cacheCreationTokens, pacer.cacheWriteTokens)
 
-            let excess = Double(likeForLike - pacer.outputTokens)
+            // In Double: either side can be any number a corrupt file held.
+            let excess = Double(likeForLike) - Double(pacer.outputTokens)
             if excess > allowance {
                 mismatches.append(Mismatch(kind: .output, ratio: outputAbove))
             } else if outputBelow < low {

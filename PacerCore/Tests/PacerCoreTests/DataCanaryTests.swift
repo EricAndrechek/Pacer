@@ -1413,6 +1413,67 @@ struct DataCanaryTranscriptCountersTests {
         #expect(judged.mismatches.map(\.kind) == [.cacheRead])
         #expect(judged.mismatches.first?.band == "0.9-0.98")
     }
+
+    @Test("counters, usage and search counts too large to add saturate instead of trapping")
+    func hugeValues() throws {
+        let huge: Int64 = 9_000_000_000_000_000_000   // over half of Int64.max
+        func model(_ name: String) -> String {
+            #""\#(name)":{"inputTokens":\#(huge),"outputTokens":\#(huge),"cacheReadInputTokens":\#(huge),"cacheCreationInputTokens":\#(huge),"webSearchRequests":\#(huge)}"#
+        }
+        let costState = #"{"type":"cost-state","sessionId":"\#(Self.id)","startTime":1,"totalDuration":1,"modelUsage":{"#
+            + [model("claude-opus-5-5"), model("claude-sonnet-5-5"), model("claude-haiku-5-5"),
+               model("claude-haiku-4-5")].joined(separator: ",") + "}}"
+        let fields = try #require(try JSONSerialization.jsonObject(with: Data(costState.utf8)) as? [String: Any])
+        let counters = try #require(ClaudeSessionTotals(costState: fields, sessionId: Self.id, savedAt: nil))
+        #expect(counters.inputTokens == .max)
+        #expect(counters.outputTokens == .max)
+        #expect(counters.cacheReadTokens == .max)
+        #expect(counters.cacheCreationTokens == .max)
+        #expect(counters.webSearchRequestsExcludingSmallModel == .max)
+        #expect(counters.outputTokensExcludingSmallModel == 0)
+
+        // A config whose small-model output is larger than its total.
+        let config = """
+        {"projects": {"/Users/someone/Code/acme": {"lastSessionId": "\(Self.id)",
+          "lastTotalInputTokens": 1, "lastTotalOutputTokens": -\(huge),
+          "lastTotalCacheCreationInputTokens": 1, "lastTotalCacheReadInputTokens": 1,
+          "lastModelUsage": {"claude-haiku-5-5": {"outputTokens": \(huge)},
+                             "claude-haiku-4-5": {"outputTokens": \(huge)}}}}}
+        """
+        let entry = try #require(ClaudeSessionTotalsReader.parse(Data(config.utf8)).first)
+        #expect(entry.outputTokensExcludingSmallModel == 0)
+
+        // A transcript's usage lines and WebSearch results.
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let main = dir.appendingPathComponent("\(Self.id).jsonl")
+        let t1 = start.addingTimeInterval(600)
+        let lines = [
+            Self.usageLine("q1", message: "A", at: t1, output: huge, input: huge, cacheRead: huge,
+                           cacheWrite: 0, split: (huge, huge)),
+            Self.usageLine("q2", message: "B", at: t1, output: huge, input: huge, cacheRead: huge,
+                           cacheWrite: huge, split: nil),
+            searchLine(session: Self.id, at: t1, count: .max),
+            searchLine(session: Self.id, at: t1, count: .max),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: main, atomically: true, encoding: .utf8)
+        let scan = TranscriptEvidenceReader.read(files: [main], sessionId: Self.id, window: nil)
+        #expect(scan.transcribed == TranscriptEvidenceReader.Tokens(
+            input: .max, output: .max, cacheRead: .max, cacheWrite: .max))
+        #expect(scan.webSearches == .max)
+
+        // And the comparison takes them as they are.
+        let evidence = Canary.TranscriptEvidence(transcribedOutput: .max, transcribedInput: .max,
+                                                 transcribedCacheRead: .max, transcribedCacheWrite: .max)
+        #expect(Canary.countersSkip(claude: claude(), evidence: evidence) == .countersShort)
+        let pacerHuge = Canary.PacerTotals(inputTokens: .max, outputTokens: .max, cacheReadTokens: .max,
+                                           cacheWriteTokens: .max, firstSeenAt: start, lastSeenAt: saved)
+        #expect(Canary.compare(claude: counters, pacer: pacerHuge) != nil)
+        let negative = ClaudeSessionTotals(sessionId: Self.id, inputTokens: 0, outputTokens: .min,
+                                           cacheReadTokens: 0, cacheCreationTokens: 0,
+                                           outputTokensByModel: ["claude-opus-5-5": .min])
+        #expect(Canary.compare(claude: negative, pacer: pacerHuge) != nil)
+    }
 }
 
 // MARK: - Sessions found by their transcripts (#648)

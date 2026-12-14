@@ -48,9 +48,11 @@ public enum TranscriptEvidenceReader {
                    cacheWrite: max(cacheWrite, other.cacheWrite))
         }
 
+        /// Saturating: a corrupt usage line must not trap Pacer.
         static func + (a: Tokens, b: Tokens) -> Tokens {
-            Tokens(input: a.input + b.input, output: a.output + b.output,
-                   cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite)
+            Tokens(input: a.input.saturatingAdd(b.input), output: a.output.saturatingAdd(b.output),
+                   cacheRead: a.cacheRead.saturatingAdd(b.cacheRead),
+                   cacheWrite: a.cacheWrite.saturatingAdd(b.cacheWrite))
         }
     }
 
@@ -136,10 +138,11 @@ public enum TranscriptEvidenceReader {
                 if let window {
                     guard let at = marker.at, window.contains(at) else { continue }
                 }
+                // Saturating: `searchCount` is the transcript's number.
                 switch marker.kind {
-                case .compaction: counts.compactions += marker.count
-                case .recap: counts.recaps += marker.count
-                case .webSearch: counts.webSearches += marker.count
+                case .compaction: counts.compactions = counts.compactions.saturatingAdd(marker.count)
+                case .recap: counts.recaps = counts.recaps.saturatingAdd(marker.count)
+                case .webSearch: counts.webSearches = counts.webSearches.saturatingAdd(marker.count)
                 }
             }
             return counts
@@ -206,7 +209,8 @@ public enum TranscriptEvidenceReader {
                 let fiveMinute = cache_creation?.ephemeral_5m_input_tokens ?? 0
                 let oneHour = cache_creation?.ephemeral_1h_input_tokens ?? 0
                 let summed = cache_creation_input_tokens ?? 0
-                let write = fiveMinute == 0 && oneHour == 0 && summed > 0 ? summed : fiveMinute + oneHour
+                let write = fiveMinute == 0 && oneHour == 0 && summed > 0
+                    ? summed : fiveMinute.saturatingAdd(oneHour)
                 return Tokens(input: input_tokens ?? 0, output: output_tokens ?? 0,
                               cacheRead: cache_read_input_tokens ?? 0, cacheWrite: write)
             }
