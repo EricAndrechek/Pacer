@@ -541,8 +541,12 @@ money. Give any new forecast the same two layers.
     add`), `make verify` / `make app` / `make install` run `make vendor`, which
     clones or builds it. Don't copy it in by hand after a failed build: Xcode
     caches the missing framework in `Build/`, and `make vendor` clears that.
-  - **Remove:** a worktree that has built is ~1–2 GB (`Build/` plus
-    `PacerCore/.build`). When its PR is squash-merged, `wt remove <branch>`.
+  - **Remove:** a worktree that has built is ~6–7 GB apparent: `Build/`
+    ~4.8 GB, of which ~3.4 GB is Sentry's prebuilt frameworks
+    (`Build/SourcePackages/artifacts`, an APFS clone of main's when the pins
+    match, so little extra on disk) plus `PacerCore/.build` ~1.6 GB. When its
+    PR is squash-merged, `wt remove <branch>`; for a slot, delete its `Build/`
+    when idle and keep `PacerCore/.build` (the expensive part to rebuild).
     `make prune` sweeps every worktree and branch already merged into `main`
     (squash merges included, older than a day).
   - **Subagents** get `wt` worktrees too, not the Agent tool's
@@ -859,7 +863,7 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   wrapped: use `make test FILTER=…`, or prefix it with `taskpolicy -c utility`.
 - **A slot lock for heavy steps** (#532). Utility QoS did not stop two agents'
   fresh-worktree builds and a DuckDB ingest of a 2.7 GB copy from starving his
-  running Pacer for 245 s, so `test`, `verify`, `test-ingest-parity`,
+  running Pacer for 245 s, so `test`, `verify`, `app`, `test-ingest-parity`,
   `ingest-harness` and `upgrade-matrix` also take one of `PACER_HEAVY_SLOTS`
   slots (default 2) across every worktree (`bin/heavy-slot.py`, lock files in
   `~/Library/Caches/Pacer-dev-builds/slots`). A step that finds them taken says
