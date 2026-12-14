@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import SwiftData
 import Testing
 @testable import PacerCore
@@ -158,6 +159,45 @@ struct ProjectDayRawReadTests {
             $0.projectPath == pair.projectPath && $0.date == pair.date
         }.reduce(Int64(0)) { $0 + $1.outputTokens } + 1_000
         #expect(row.outputTokens == expected)
+    }
+
+    /// A raw read that gives up says why, and the rest of its recompute takes
+    /// the fetch without trying again.
+    @Test func aRawReadThatGivesUpSaysWhy() throws {
+        let dir = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let pair = ProjectDatePair(projectPath: ProjectDailyAggregate.unknownProjectPath, date: "2026-12-01")
+        func failure(_ url: URL?) -> RawSampleReader.ReadFailure? {
+            var source = ProjectBucketSource(storeURL: url)
+            guard source.samples(for: pair) == nil else { return nil }
+            #expect(source.samples(for: pair) == nil)
+            return source.failure
+        }
+        func database(_ name: String, _ sql: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            var db: OpaquePointer?
+            #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK, "\(name)")
+            return url
+        }
+
+        // No file: it will not open read-only.
+        #expect(failure(dir.appendingPathComponent("missing.sqlite"))?.stage == .open)
+        // A database without the table: the query will not prepare.
+        let other = try database("other.sqlite", "CREATE TABLE ZOTHER (Z_PK INTEGER PRIMARY KEY)")
+        #expect(failure(other) == RawSampleReader.ReadFailure(stage: .prepare, code: SQLITE_ERROR))
+        // A row the model could not have written: no model.
+        let columns = "Z_PK INTEGER PRIMARY KEY, ZDATE TEXT, ZMODEL TEXT, ZPROJECTPATH TEXT, ZSESSIONID TEXT, "
+            + "ZSAMPLEDAT REAL, ZLOCALHOUR INTEGER, ZCCVERSION TEXT, ZINPUTTOKENS INTEGER, "
+            + "ZOUTPUTTOKENS INTEGER, ZCACHEREADTOKENS INTEGER, ZCACHECREATION5MTOKENS INTEGER, "
+            + "ZCACHECREATION1HTOKENS INTEGER, ZSOURCECOSTUSD REAL, ZACCOUNTID TEXT, ZSPEED TEXT, "
+            + "ZINFERENCEGEO TEXT"
+        let broken = try database("broken.sqlite", "CREATE TABLE ZTOKENSAMPLE (\(columns)); "
+            + "INSERT INTO ZTOKENSAMPLE (ZDATE, ZSAMPLEDAT, ZLOCALHOUR) VALUES ('2026-12-01', 1.0, 3)")
+        #expect(failure(broken) == RawSampleReader.ReadFailure(stage: .decode, code: nil))
+        #expect("\(RawSampleReader.ReadFailure(stage: .prepare, code: SQLITE_ERROR))" == "prepare (SQLite 1)")
+        #expect(ProjectAggregateRecomputer.fallbackCounter(.decode) == "data.project_raw_read.fallback.decode")
     }
 
     /// The whole point: each read is planned on the index it was chosen for.

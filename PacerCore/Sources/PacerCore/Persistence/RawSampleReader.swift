@@ -159,6 +159,8 @@ enum RawSampleReader {
         private var statements: [Query: OpaquePointer] = [:]
         /// Rows per day, counted once a recompute.
         private var dayRows: [String: Int64] = [:]
+        /// Why the last `projectDay` gave nil, for the caller's log line.
+        private(set) var failure: ReadFailure?
 
         enum Query: CaseIterable {
             /// A named project's day, through the date index.
@@ -211,16 +213,24 @@ enum RawSampleReader {
         /// `ProjectDailyAggregate.unknownProjectPath` collects them.
         func projectDay(date: String, projectPath: String?) -> [SampleSnapshot.Row]? {
             let query = projectPath.map { query(date: date, projectPath: $0) } ?? .noProject
-            guard let stmt = statement(query), bind(stmt, date, projectPath) else { return nil }
+            guard let stmt = statement(query) else { return fail(.prepare, code: sqlite3_errcode(db)) }
+            guard bind(stmt, date, projectPath) else { return fail(.bind, code: sqlite3_errcode(db)) }
             defer { reset(stmt) }
             var decoder = RowDecoder()
             var out: [SampleSnapshot.Row] = []
             while true {
                 let step = sqlite3_step(stmt)
                 if step == SQLITE_DONE { return out }
-                guard step == SQLITE_ROW, let row = decoder.row(stmt) else { return nil }
+                guard step == SQLITE_ROW else { return fail(.step, code: step) }
+                guard let row = decoder.row(stmt) else { return fail(.decode, code: nil) }
                 out.append(row)
             }
+        }
+
+        /// Note why, and give the caller its nil.
+        private func fail(_ stage: ReadFailure.Stage, code: Int32?) -> [SampleSnapshot.Row]? {
+            failure = ReadFailure(stage: stage, code: code)
+            return nil
         }
 
         /// Which index a named project's day is read through: the project's,
@@ -278,6 +288,26 @@ enum RawSampleReader {
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
         }
+    }
+
+    /// Why a raw read gave up, so the fetch it falls back to is not silent.
+    struct ReadFailure: Equatable, Sendable, CustomStringConvertible {
+        enum Stage: String, Sendable {
+            /// The store file would not open read-only.
+            case open
+            /// A query would not prepare: a renamed table or column.
+            case prepare
+            case bind
+            /// SQLite stopped mid-read (busy past the timeout, I/O, corrupt).
+            case step
+            /// A row the model could not have written (a NULL where it has none).
+            case decode
+        }
+        let stage: Stage
+        /// SQLite's result code, where it gave one.
+        let code: Int32?
+
+        var description: String { code.map { "\(stage.rawValue) (SQLite \($0))" } ?? stage.rawValue }
     }
 
     /// What a dedup rebuild needs of one sample.

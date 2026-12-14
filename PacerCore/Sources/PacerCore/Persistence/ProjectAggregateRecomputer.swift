@@ -106,8 +106,24 @@ public final class ProjectAggregateRecomputer {
             try recomputeOne(pair: pair, snapshot: snapshot, source: &source,
                              verifying: verifying.contains(pair), stats: &stats)
         }
+        if let failure = source.failure { Self.noteFallback(failure, stats: stats) }
         // No save here — see comment in `AggregateRecomputer.recompute`.
         return stats
+    }
+
+    /// The fetch is never wrong, only slower (#653), so a raw read that gave
+    /// up would otherwise cost time with nothing to say why: one line per
+    /// recompute, and a count by stage (`docs/telemetry-plan.md`, "Project-day
+    /// raw read").
+    nonisolated static func noteFallback(_ failure: RawSampleReader.ReadFailure, stats: Stats) {
+        let rebuilt = stats.pairsRecomputed - stats.fastPathApplied
+        Log.write("ProjectAggregate", "raw read gave up (\(failure)): \(rebuilt - stats.rawReads) of "
+            + "\(rebuilt) bucket rebuild(s) went through the SwiftData fetch")
+        TelemetryCounters.add(fallbackCounter(failure.stage))
+    }
+
+    nonisolated static func fallbackCounter(_ stage: RawSampleReader.ReadFailure.Stage) -> String {
+        "data.project_raw_read.fallback.\(stage.rawValue)"
     }
 
     /// Incremental fast path for the project rollup. Unlike the
@@ -335,7 +351,10 @@ public final class ProjectAggregateRecomputer {
 struct ProjectBucketSource {
     private let storeURL: URL?
     private var reader: RawSampleReader.BucketReader?
-    private var failed = false
+    /// Why the raw read gave up; every later bucket of the recompute then
+    /// goes through the fetch. nil while it holds, or when it was never
+    /// tried (an in-memory store, an unsaved change to a stored sample).
+    private(set) var failure: RawSampleReader.ReadFailure?
     /// The context's unsaved samples, by bucket.
     private let inserted: [ProjectDatePair: [SampleSnapshot.Row]]
 
@@ -355,13 +374,23 @@ struct ProjectBucketSource {
         self.inserted = inserted
     }
 
+    /// Test seam: read `storeURL` with nothing unsaved beside it.
+    init(storeURL: URL?) {
+        self.storeURL = storeURL
+        self.inserted = [:]
+    }
+
     mutating func samples(for pair: ProjectDatePair) -> [SampleSnapshot.Row]? {
-        guard let storeURL, !failed else { return nil }
+        guard let storeURL, failure == nil else { return nil }
         if reader == nil { reader = RawSampleReader.BucketReader(storeURL: storeURL) }
+        guard let reader else {
+            failure = RawSampleReader.ReadFailure(stage: .open, code: nil)
+            return nil
+        }
         // Match the fetch: the unknown bucket is the samples with no path.
         let path = pair.projectPath == ProjectDailyAggregate.unknownProjectPath ? nil : pair.projectPath
-        guard let reader, let stored = reader.projectDay(date: pair.date, projectPath: path) else {
-            failed = true
+        guard let stored = reader.projectDay(date: pair.date, projectPath: path) else {
+            failure = reader.failure ?? RawSampleReader.ReadFailure(stage: .step, code: nil)
             return nil
         }
         // After the stored rows, as a fetch lists unsaved inserts.
