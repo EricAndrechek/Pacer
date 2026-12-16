@@ -242,9 +242,16 @@ struct PaceRotation: Equatable, Sendable {
     /// `roomHoldCap`; `holds` says whether `nextRoomAt` is within it. Judged
     /// at every look from the heartbeat as it is then: a controller can move
     /// its next room earlier (a login renewed) or later.
-    func nextRoom(before reset: Date, now: Date, maxWait: TimeInterval) -> NextRoom? {
+    ///
+    /// The grace runs from `dueSince` when given: the first time the caller
+    /// found the room due. A controller with room now rewrites `nextRoomAt`
+    /// as about now on every loop, so a grace counted from `nextRoomAt`
+    /// itself slid forward with every rewrite and never ran out; from the
+    /// first due look, no later value moves it. A `wait` passes it; a gate,
+    /// which looks once, does not.
+    func nextRoom(before reset: Date, now: Date, maxWait: TimeInterval, dueSince: Date? = nil) -> NextRoom? {
         guard let at = nextRoomAt, at < reset else { return nil }
-        let deadline = at.addingTimeInterval(Self.roomGrace)
+        let deadline = (dueSince ?? at).addingTimeInterval(Self.roomGrace)
         guard deadline > now else { return nil }
         let limit = max(maxWait, min(Self.roomHoldCap, deadline.timeIntervalSince(now)))
         return NextRoom(at: at, holds: at.timeIntervalSince(now) <= limit)

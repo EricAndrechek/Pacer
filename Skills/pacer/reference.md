@@ -410,8 +410,12 @@ earlier (a login renewed) or later is followed, and it resumes on the switch
 as any wait does. Its lines, and any exit 20, name the sooner of
 `nextRoomAt` (`another login in the rotation should have room Tue 5:00 AM
 (switcher)`) and the paused window's reset. It exits 20 when the next room is
-further off than 7 days (naming it), when 10 minutes past it pass with no
-switch, or when the heartbeat goes stale mid-wait (the switcher stopped):
+further off than 7 days (naming it); when 10 minutes pass with no switch
+after the first look that found the next room due (a switcher with room now
+writes it as about now on every loop, and no later value moves that on);
+when a switcher that has a login with room does not switch within
+`--switch-grace` (no hold for its next room follows: it is not moving on its
+own bar); or when the heartbeat goes stale mid-wait (the switcher stopped):
 then, as before, on the far-off reset, naming the soonest reset Pacer knows
 of on any login. With no heartbeat, or no `nextRoomAt`, nothing changes.
 

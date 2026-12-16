@@ -91,6 +91,12 @@ struct PaceNextRoomTests {
         // Passed: held for ten more minutes, then the room it expected did not come.
         #expect(room(now - 599)?.holds == true)
         #expect(room(now - 600) == nil)
+        // A wait's grace runs from the look that first found it due, whatever
+        // the room says since: an hour past, or rewritten as just now.
+        for at in [now - 3_600, now] {
+            #expect(rotation(at).nextRoom(before: reset, now: now, maxWait: 21_600, dueSince: now - 599)?.holds == true)
+            #expect(rotation(at).nextRoom(before: reset, now: now, maxWait: 21_600, dueSince: now - 600) == nil)
+        }
         // Sooner, but beyond a week: named, not held for.
         let far = now + 9 * day
         #expect(room(now + 8 * day, before: far) == .init(at: now + 8 * day, holds: false))
@@ -211,6 +217,49 @@ struct PaceNextRoomTests {
         // The soonest reset Pacer knows of besides this login's.
         #expect(result.out.contains("Another login's limit resets sooner, \(PaceFormat.clock("68400", now: clock.now))."),
                 "\(result.out)")
+    }
+
+    /// A switcher that never switches, writing its next room as about now on
+    /// every loop, as the real one does whenever a login has room by its
+    /// bar: Pacer paused on a window the switcher does not count as spent (a
+    /// per-model weekly cap, a `--cap` below its bar). Each rewrite moved the
+    /// room's grace on, and the wait sat silent until this window reset, days
+    /// later (0.9.21 review). With a target throughout, the switch grace runs
+    /// out and no hold for the room follows it; with none, the room's grace
+    /// runs from the first look that found it due; with a target on every
+    /// other loop, the two together. All stop within both graces.
+    @Test func aSwitcherThatNeverSwitchesEndsTheWaitWithinItsGraces() throws {
+        let cases: [(name: String, targets: (Int) -> [String])] = [
+            ("a target", { _ in ["acct-oth"] }),
+            ("no target", { _ in [] }),
+            ("a target on every other loop", { $0 % 2 == 0 ? ["acct-oth"] : [] }),
+        ]
+        for (name, targets) in cases {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start), targets: targets(0))
+            let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"], extra: Fixtures.inSession(),
+                                 clock: clock, onSleep: { n in
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(clock.now), targets: targets(n))
+            })
+            #expect(result.status == 20, "\(name): \(result.out)")
+            #expect(!result.out.contains("TEST: wait overran"), "\(name): \(result.out)")
+            let held = clock.now.timeIntervalSince(start)
+            #expect(held <= 600 + PaceRotation.roomGrace, "\(name): held \(held) s")
+            #expect(!result.out.contains("later than a wait holds for"), "\(name): \(result.out)")
+            switch name {
+            case "a target":
+                #expect(held <= 600 + 60, "\(name): held \(held) s")
+                #expect(result.out.contains("The account switcher did not switch within 10m.\n"), "\(name): \(result.out)")
+            case "no target":
+                #expect(held <= PaceRotation.roomGrace + 60, "\(name): held \(held) s")
+                #expect(result.out.contains("The account switcher expected room by \(PaceFormat.clock(at: start, now: clock.now)) and did not switch."),
+                        "\(name): \(result.out)")
+            default:
+                #expect(result.out.contains("and did not switch."), "\(name): \(result.out)")
+            }
+        }
     }
 
     /// The switcher stops mid-hold (its heartbeat goes stale): today's rule
