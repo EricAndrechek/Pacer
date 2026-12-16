@@ -52,10 +52,14 @@ final class PaceCapture: @unchecked Sendable {
 /// `onGet` sees every request (to count reads of Pacer), and `nap` replaces
 /// the short pause a `status` takes while another reader refreshes. `later`
 /// runs the command that many seconds from now, for a verdict's expiry.
+/// `clock`, when given, is the run's clock instead (`later` is then unused),
+/// and each sleep moves it on by what the wait asked for, so a wait's time
+/// passes as it would for real: a heartbeat goes stale, a deadline comes.
 /// `marker` is the default login the app wrote down (#343); none by default.
 func runPace(_ box: PaceSandbox, _ args: [String], api: String? = nil,
              unsetState: Bool = false, extra: [String: String] = [:],
              later: TimeInterval = 0,
+             clock: PaceTestClock? = nil,
              onSleep: ((Int) -> Void)? = nil,
              onGet: ((URLRequest) -> Void)? = nil,
              nap: ((TimeInterval) -> Void)? = nil,
@@ -72,9 +76,10 @@ func runPace(_ box: PaceSandbox, _ args: [String], api: String? = nil,
     let capture = PaceCapture()
     var sleeps = 0
     let io = PaceIO(
-        out: capture.append, err: capture.append, now: { Date().addingTimeInterval(later) },
-        sleep: { _ in
+        out: capture.append, err: capture.append, now: { clock?.now ?? Date().addingTimeInterval(later) },
+        sleep: { seconds in
             sleeps += 1
+            clock?.advance(seconds)
             onSleep?(sleeps)
             if sleeps > 50 {
                 capture.append("TEST: wait overran 50 polls\n")
@@ -90,6 +95,17 @@ func runPace(_ box: PaceSandbox, _ args: [String], api: String? = nil,
         loginMarker: { sleeps > 50 ? nil : marker?() })
     let status = Pace.run(args, environment: env, io: io)
     return PaceResult(status: status, out: capture.text)
+}
+
+/// A clock a test owns (`runPace(clock:)`): it moves only when the run
+/// sleeps, or when the test moves it.
+final class PaceTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    /// Whole seconds, as the heartbeat's and the state file's stamps are.
+    init(_ start: Date = Date()) { current = Date(timeIntervalSince1970: floor(start.timeIntervalSince1970)) }
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current.addTimeInterval(seconds) } }
 }
 
 /// Requests seen, from any thread.
