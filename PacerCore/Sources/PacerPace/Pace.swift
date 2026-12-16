@@ -1947,6 +1947,11 @@ final class PaceRun {
         // its next room as about now on every loop cannot hold the wait for
         // days (0.9.21 review).
         var roomDue: (at: Date, since: Date)?
+        // The first look of this pause that found a room due, kept when a
+        // room named later clears `roomDue`: a switcher alternating a due
+        // room with one hours on re-armed a fresh grace at every due look,
+        // and the wait never stopped (0.9.21 review).
+        var firstDue: Date?
         // Whether the last look held for a next room (a room hold or a lapse
         // hold), not for a switch grace: a grace that flickers off for one
         // look is no room hold to lapse from (0.9.21 review).
@@ -2044,6 +2049,7 @@ final class PaceRun {
                 graceSince = nil
                 roomHeld = nil
                 roomDue = nil
+                firstDue = nil
                 roomAnnounced = nil
                 lapseSince = nil
             }
@@ -2203,7 +2209,8 @@ final class PaceRun {
                         continue
                     }
                     lapseSince = nil
-                    if movedLater {
+                    let ranOutThisPause = firstDue.map { now.timeIntervalSince($0) >= PaceRotation.roomGrace } == true
+                    if movedLater && !ranOutThisPause {
                         // Still named later: a new room, with its own grace
                         // from when it comes due, held for while the
                         // switcher is holding and it is sooner than this
@@ -2227,7 +2234,10 @@ final class PaceRun {
                     //
                     // Due on an earlier look: its grace already runs.
                     let dueBefore = roomDue != nil
-                    if roomDue == nil, let since = dueNow { roomDue = (at: room.at, since: since) }
+                    if roomDue == nil, let since = dueNow {
+                        roomDue = (at: room.at, since: since)
+                        if firstDue == nil { firstDue = since }
+                    }
                     roomHeld = room.at
                     outlook = .later
                     writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,

@@ -473,6 +473,27 @@ struct PaceNextRoomTests {
         #expect(held < 600 + PaceRotation.freshFor + 60, "held \(held) s")
     }
 
+    /// A room that came due, then named later for a few loops, then due
+    /// again, over and over: each later run expired the lapse and cleared the
+    /// due room, and the next due look began a fresh grace, so the wait held
+    /// until the window reset (0.9.21 review). The grace runs from the first
+    /// due look of the pause, whatever the switcher writes between.
+    @Test func aDueRoomThatKeepsReturningHasOneGraceNotOneEachTime() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start), holding: true)
+        let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"], extra: Fixtures.inSession(),
+                             clock: clock, onSleep: { n in
+            let room = n % 5 == 4 ? clock.now : clock.now.addingTimeInterval(7_200)
+            try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(room), holding: true)
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(!result.out.contains("TEST: wait overran"), "\(result.out)")
+        let held = clock.now.timeIntervalSince(start)
+        #expect(held < PaceRotation.roomGrace + PaceRotation.freshFor + 120, "held \(held) s")
+    }
+
     /// One loop's heartbeat without the room the wait is holding for: no
     /// next room (null, or left out), one past this login's reset, or a
     /// switcher not holding. Each ended a hold of hours at once, as one stale
