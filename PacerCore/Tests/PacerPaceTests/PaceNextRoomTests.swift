@@ -262,6 +262,33 @@ struct PaceNextRoomTests {
         }
     }
 
+    /// The switcher works its next room out from a reset's seconds left on
+    /// each loop, so it shifts by a second either way, across a minute's edge
+    /// when the reset is on the hour. Said once, not on every shift.
+    @Test func aNextRoomThatShiftsBySecondsIsSaidOnce() throws {
+        let start = PaceTestClock().now
+        // On a minute's edge, then a second either side of it.
+        let next = Date(timeIntervalSince1970: floor(start.addingTimeInterval(68_400).timeIntervalSince1970 / 60) * 60)
+        func shifted(_ n: Int) -> Date { next.addingTimeInterval(TimeInterval(n % 3 - 1)) }
+        for informed in [false, true] {
+            let clock = PaceTestClock(start)
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(shifted(0)))
+            let env = Fixtures.inSession(informed ? ["PACER_PACING": "informed"] : [:])
+            let result = runPace(box, ["wait", "--model", "opus"], extra: env, clock: clock, onSleep: { n in
+                if n == 8 {
+                    try? box.setMetrics(Self.switched)
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth")
+                } else {
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(shifted(n)))
+                }
+            })
+            #expect(result.status == 0, "\(result.out)")
+            let said = result.out.components(separatedBy: "another login in the rotation should have room").count - 1
+            #expect(said == 1, "informed \(informed): \(result.out)")
+        }
+    }
+
     /// The switcher stops mid-hold (its heartbeat goes stale): today's rule
     /// again, stop on the far-off reset, naming the soonest reset Pacer knows.
     @Test func aSwitcherThatStopsDuringTheHoldEndsItAndNamesTheSoonestReset() throws {

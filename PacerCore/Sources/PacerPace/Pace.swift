@@ -1921,8 +1921,8 @@ final class PaceRun {
         if let seeded = seededAnchor() { held = seeded }
         var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
         // The switcher's next room this wait last held a far-off pause for,
-        // and the one it last said it was waiting for.
-        var roomHeld: Date?, roomAnnounced: Date?
+        // and the one it last said it was waiting for, as it printed it.
+        var roomHeld: Date?, roomAnnounced: (at: Date, text: String)?
         // The first look of that hold that found the room due: the room then
         // (`at`) and the look's time (`since`), which the room's grace runs
         // from. Kept whatever later heartbeats say, so a switcher rewriting
@@ -2017,6 +2017,7 @@ final class PaceRun {
                 graceSince = nil
                 roomHeld = nil
                 roomDue = nil
+                roomAnnounced = nil
             }
             if switched || release != nil {
                 if trip == nil, switched, let short = shortOfRoom(on: nowOn, leaving: current) {
@@ -2147,14 +2148,25 @@ final class PaceRun {
                     writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
                                note: "waiting for the account switcher's next room (\(PaceFormat.utcStamp(room.at))): \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
                                tripped: current.trip)
-                    // Said again when the switcher moves it.
-                    if roomAnnounced != room.at {
+                    // Said again when the switcher moves it: when the time
+                    // it prints changes, by a minute or more. The switcher
+                    // works its next room out from a reset's seconds left on
+                    // each loop, so it shifts by a second either way, and
+                    // across a minute's edge that changed the printed time
+                    // with nothing moved. Not once the room is due: its
+                    // grace runs from then, whatever time comes next.
+                    let text = roomText(room)
+                    var say = true
+                    if let last = roomAnnounced {
+                        say = roomDue == nil && last.text != text && abs(room.at.timeIntervalSince(last.at)) >= 60
+                    }
+                    if say {
                         let deadline = (roomDue?.since ?? room.at).addingTimeInterval(PaceRotation.roomGrace)
                         let until = Int(deadline.timeIntervalSince(now).rounded())
                         progress(gateOnly
-                               ? "pace: paused — \(roomText(room)), before this login's reset (\(PaceFormat.clock(left, now: io.now()))); waiting for the switch…\n"
-                               : "pace: \(tripReason(shown)) — \(roomText(room)); waiting up to \(PaceFormat.human(until)) for the switch (the window itself resets \(PaceFormat.clock(left, now: io.now())))…\n")
-                        roomAnnounced = room.at
+                               ? "pace: paused — \(text), before this login's reset (\(PaceFormat.clock(left, now: io.now()))); waiting for the switch…\n"
+                               : "pace: \(tripReason(shown)) — \(text); waiting up to \(PaceFormat.human(until)) for the switch (the window itself resets \(PaceFormat.clock(left, now: io.now())))…\n")
+                        roomAnnounced = (at: room.at, text: text)
                         announced = true
                     }
                     heldForSwitch = true
