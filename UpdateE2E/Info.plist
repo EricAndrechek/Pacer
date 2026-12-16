@@ -32,6 +32,8 @@
 	</dict>
 	<!-- Pacer's own Sparkle settings (App/Info.plist), with the test feed and the
 	     test key the job generates. Never the release key. -->
+	<key>SUAllowsPackageUpdates</key>
+	<false/>
 	<key>SUAutomaticallyUpdate</key>
 	<true/>
 	<key>SUEnableAutomaticChecks</key>
