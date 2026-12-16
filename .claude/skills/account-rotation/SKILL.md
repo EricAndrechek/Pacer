@@ -151,13 +151,19 @@ adopted, never fought.
 **The heartbeat Pacer reads.** Every loop the controller writes
 `~/.claude/pace/rotation.json` (`PACE_ROTATION` overrides it):
 `{"v": 1, "updatedAt": …, "active": "<id>", "holding": false|true, "targets":
-["<id>", …]}`, the accounts it would switch to now by the bar above. A paused
+["<id>", …], "nextRoomAt": "<ISO time>"|null}`. `targets` are the accounts it
+would switch to now by the bar above. `nextRoomAt` is the earliest time another
+account will pass that bar, once its blocking week or 5h window resets (now, if
+one has room); it leaves out a `NEVER`, excluded or reserve slot and one whose
+login ends before then, and is `null` when no reset is known. A paused
 session's `pacer gate` then says a switch is coming instead of "resets in 3d",
 and `pacer wait` holds for the switch (`--switch-grace`, 10 min) instead of
 exiting 20 on a weekly window. Inside `MIN_SWITCH_GAP` after a switch no
 decision pass runs, and the heartbeat carries no targets, so no session waits
 for a second switch that cannot come yet. A heartbeat older than 3 minutes
-counts as a stopped controller. Dry runs never write the live file.
+counts as a stopped controller. Dry runs never write the live file. While the
+active account's missing 5h window is being checked (`NO5_TRUST`), the
+controller decides nothing but keeps the heartbeat fresh, with no targets.
 
 ## Supervising it
 
@@ -178,7 +184,7 @@ still start it as `watch.sh 150 room` by hand.
 | wake | meaning | do |
 |---|---|---|
 | `SWITCH → N [reason]` | it switched | run `stuck.py`, nudge (below) |
-| `hold over` | room is back (a reset or a switch) | same: run `stuck.py`, nudge |
+| `hold over` | room is back (a reset or a switch) | run `stuck.py`, and nudge everyone in the `nudge` list printed under it |
 | `HOLD N at X% … nowhere with room` | the active account is at its limit, nothing qualifies | sessions should already be gating (below); a resume time is fine, a "wind down" is not |
 | `EXTERNAL: active A → B` | someone else switched | nothing; the controller adopted it |
 | `stuck:` lines | a main session stopped on a usage limit | if there is room now, nudge it; else wait for `hold over` |
@@ -199,7 +205,15 @@ every `hold over` or `SWITCH`:
    is `"error":"rate_limit"`, "You've hit your session limit · resets …").
 2. Send each stopped main session a one-line message ("room is back on the
    login, resume").
-3. Resume your own subagents (`SendMessage` to each stopped one).
+3. After a hold, also message the `nudge` list (`nudge.py`, printed with the
+   `hold over` wake). When the reset is beyond `--max-wait`, `pacer wait` exits
+   20 and the session checkpoints and stops **with no limit error**, so
+   `stuck.py` finds nothing. `stopped` sessions wrote nothing after the hold
+   began: tell them to resume. `woke` ones ran a timer since, which does not
+   mean they resumed: "if you stopped at the limit, resume; else ignore this".
+   No stuck session is not proof that work resumed (2026-12-16: o11y and
+   tools-infra sat idle for over two hours after room came back).
+4. Resume your own subagents (`SendMessage` to each stopped one).
 
 `claude agents --json` state `blocked` means a session is waiting on the
 owner's input, not stopped by a limit. Don't nudge it.

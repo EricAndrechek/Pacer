@@ -66,7 +66,11 @@ while :; do
     if [ "$(wc -l <"$WARNED" 2>/dev/null || echo 0)" -gt 1000 ]; then
       tail -n 500 "$WARNED" >"$WARNED.tmp.$$" && mv -f "$WARNED.tmp.$$" "$WARNED"
     fi
-    echo "rotate:"; printf '%s\n' "$hits"; exit 0
+    echo "rotate:"; printf '%s\n' "$hits"
+    # A session that stopped at `pacer wait`'s exit 20 left no limit error, so
+    # stuck.py cannot see it: name everyone who was working when the hold began.
+    if printf '%s\n' "$hits" | grep -q ' hold over'; then python3 -I "$HERE/nudge.py" 2>/dev/null; fi
+    exit 0
   fi
   if ! "$HERE/rotate.sh" status | head -1 | grep -q '^running'; then
     echo "controller NOT running"; "$HERE/rotate.sh" log 3; exit 0
