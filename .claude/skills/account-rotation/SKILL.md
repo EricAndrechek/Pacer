@@ -158,7 +158,9 @@ one has room); it leaves out a `NEVER`, excluded or reserve slot and one whose
 login ends before then, and is `null` when no reset is known. A paused
 session's `pacer gate` then says a switch is coming instead of "resets in 3d",
 and `pacer wait` holds for the switch (`--switch-grace`, 10 min) instead of
-exiting 20 on a weekly window. Inside `MIN_SWITCH_GAP` after a switch no
+exiting 20 on a weekly window. From Pacer 0.9.21, with no target, it also waits
+until `nextRoomAt` plus 10 minutes, re-reading it each look (it moves earlier
+when the owner renews a login); before 0.9.21 it exits 20 there. Inside `MIN_SWITCH_GAP` after a switch no
 decision pass runs, and the heartbeat carries no targets, so no session waits
 for a second switch that cannot come yet. A heartbeat older than 3 minutes
 counts as a stopped controller. Dry runs never write the live file. While the
@@ -217,6 +219,17 @@ every `hold over` or `SWITCH`:
 
 `claude agents --json` state `blocked` means a session is waiting on the
 owner's input, not stopped by a limit. Don't nudge it.
+
+### Renewing a login
+
+A stored login has a fixed lifetime; only the owner can renew it. Ask for
+`cswap login <slot>` **in a real terminal window**. It prints a link, to open in
+a private browser window, and waits for the code to be pasted back, so it cannot
+run from Claude Code's `!` prefix. Name the slot: that replaces the stored login,
+and the live one too if the slot is active, while a bare `cswap login` keeps the
+active account's old login. The wrong account changes nothing. Running sessions
+keep working past the end of a login until their access token runs out (about
+four hours for account 3 on 2026-12-15).
 
 ### Lesson: `/login` does not move running sessions
 

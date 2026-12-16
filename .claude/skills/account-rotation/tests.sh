@@ -293,6 +293,8 @@ t "LG1 a target whose login ends within LOGIN_LEAD is passed over: HOLD" '^[0-9:
   1 "1:null:-:91:ok 3:null:-:0:ok:8640:30 $LS" "" "" '3: 0% room 93, idle, 7d 0% \[login ends in 0h(29|30)m\]'
 t "LG2 on an account whose login ends within LOGIN_LEAD: off it" 'WOULD SWITCH → 1 .*\[off an ending login: 3.s login ends in 0h(29|30)m' \
   3 "3:null:-:10:ok:8640:30 1:null:-:0:ok $LS"
+t "LG5 the warning says how to renew, and that an ended login has ended" '^[0-9:]{8} no switch: 3 at 0%' \
+  3 "3:null:-:10:ok:8640:-34 $LS" "" "" '^[0-9:]{8} ERROR login for slot 3 \(acc3acc0\) has ended: the owner renews it with .cswap login 3. in a terminal window'
 t "LG3 a login ending in 2 h is still fine" '^[0-9:]{8} no switch: 3 at 0%' \
   3 "3:null:-:10:ok:8640:120 1:null:-:0:ok $LS"
 t "LG4 an already-ended login is not a target either" '^[0-9:]{8} HOLD 1 ' \
