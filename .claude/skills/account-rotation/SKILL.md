@@ -158,9 +158,14 @@ one has room); it leaves out a `NEVER`, excluded or reserve slot and one whose
 login ends before then, and is `null` when no reset is known. A paused
 session's `pacer gate` then says a switch is coming instead of "resets in 3d",
 and `pacer wait` holds for the switch (`--switch-grace`, 10 min) instead of
-exiting 20 on a weekly window. From Pacer 0.9.21, with no target, it also waits
-until `nextRoomAt` plus 10 minutes, re-reading it each look (it moves earlier
-when the owner renews a login); before 0.9.21 it exits 20 there. Inside `MIN_SWITCH_GAP` after a switch no
+exiting 20 on a weekly window. From Pacer 0.9.21 it also waits until
+`nextRoomAt` plus 10 minutes, re-reading it each look (it moves earlier when the
+owner renews a login), **but only while `holding` is true**: a pause on a limit
+the controller does not track (a per-model cap, a `--cap` below its bar) would
+otherwise sit for days. A `nextRoomAt` that goes null, moves later, or a
+`holding` that drops for one loop is kept for 3 minutes before the wait gives
+up. So `holding` must stay true for the whole of a hold, a weekly one included.
+Before 0.9.21 the wait exits 20 there. Inside `MIN_SWITCH_GAP` after a switch no
 decision pass runs, and the heartbeat carries no targets, so no session waits
 for a second switch that cannot come yet. A heartbeat older than 3 minutes
 counts as a stopped controller. Dry runs never write the live file. While the
