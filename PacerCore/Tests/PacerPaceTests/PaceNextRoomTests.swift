@@ -513,6 +513,81 @@ struct PaceNextRoomTests {
         }
     }
 
+    /// A room that came due as a fixed instant, then slides a fixed step
+    /// ahead of the switcher's stamp on every loop. It stays due by the
+    /// switcher's clock, so it never reads as a room moved later and
+    /// followed afresh: the hold still ends 10 minutes past the room that
+    /// came due.
+    @Test func aDueRoomThatThenSlidesAFixedStepAheadStillEndsTheHold() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        let first = start.addingTimeInterval(600)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(first))
+        let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"], extra: Fixtures.inSession(),
+                             clock: clock, onSleep: { n in
+            let room = n < 12 ? first : clock.now.addingTimeInterval(90)
+            try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(room))
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(!result.out.contains("TEST: wait overran"), "\(result.out)")
+        let deadline = first.addingTimeInterval(PaceRotation.roomGrace)
+        #expect(clock.now >= deadline && clock.now < deadline.addingTimeInterval(60), "\(clock.now) vs \(deadline)")
+        #expect(result.out.contains("The account switcher expected room by \(PaceFormat.clock(at: first, now: clock.now)) and did not switch."),
+                "\(result.out)")
+    }
+
+    /// A switcher that dies mid-hold, seen by a wait whose looks are further
+    /// apart than a heartbeat stays fresh (`--interval 300`). Every look
+    /// after the first finds it stale. The gap rule restarts the stale clock
+    /// only for a gap longer than a switcher's loop past the wait's own
+    /// interval, so regular looks, however far apart, still count, and the
+    /// hold ends on the second stale look. So does one for a room that
+    /// stays gone from a live heartbeat.
+    @Test func aWaitWithLooksSpacedPastAHeartbeatsFreshnessStillEndsTheHold() throws {
+        for dead in [true, false] {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start.addingTimeInterval(68_400)))
+            var sleeps = 0
+            let result = runPace(box, ["wait", "--model", "opus", "--interval", "300"], extra: Fixtures.inSession(),
+                                 clock: clock, onSleep: { n in
+                sleeps = n
+                if !dead { try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null") }
+            })
+            #expect(result.status == 20, "dead \(dead): \(result.out)")
+            #expect(sleeps == 2, "dead \(dead): \(sleeps) sleeps")
+            #expect(result.out.contains(dead ? "The account switcher stopped answering, so no switch is coming."
+                                              : "The account switcher no longer expects room before this login's reset."),
+                    "dead \(dead): \(result.out)")
+        }
+    }
+
+    /// A switcher that dies mid-hold while the Mac also sleeps through part
+    /// of the stale stretch. The sleep restarts the stale clock once (the
+    /// first look after it is not enough), and the wait's regular looks after
+    /// it still end the hold, `freshFor` after the wake.
+    @Test func aDeadSwitcherStillEndsTheHoldAcrossASleep() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start.addingTimeInterval(68_400)))
+        var woke: Date?
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+            // Stale from the 13th look on; asleep for an hour after the 15th.
+            if n == 15 {
+                clock.advance(3_600)
+                woke = clock.now
+            }
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(!result.out.contains("TEST: wait overran"), "\(result.out)")
+        let after = clock.now.timeIntervalSince(try #require(woke))
+        #expect(after >= PaceRotation.freshFor && after < PaceRotation.freshFor + 15, "\(after)")
+        #expect(result.out.contains("The account switcher stopped answering, so no switch is coming."), "\(result.out)")
+    }
+
     /// Informed, a wait whose hold for the room ran out reads the heartbeat
     /// once more for its other-logins line, and finds the room still about
     /// now: a hold, not a room further off than a wait holds for. The line
