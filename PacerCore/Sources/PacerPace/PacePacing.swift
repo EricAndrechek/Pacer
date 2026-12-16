@@ -162,11 +162,14 @@ struct PaceModeFile {
 ///      "nextRoomAt": "2026-11-18T05:00:00Z"}
 ///
 /// `targets` are the accounts it would switch to now (an id, or the first 8
-/// characters of one), by its own bar. `nextRoomAt`, optional, is the
+/// characters of one), by its own bar; `holding`, that it has nowhere to go
+/// and counts the active account as spent. `nextRoomAt`, optional, is the
 /// earliest time it expects any account other than the active one to pass
 /// that bar (about `updatedAt` when a target has room now); null or absent
-/// when it does not know. A file older than `freshFor` describes a controller
-/// that has stopped, and is ignored.
+/// when it does not know. It is a switch to wait for only while the
+/// controller is `holding`: one that is not counts the active account as
+/// having room and will not move off it at that time. A file older than
+/// `freshFor` describes a controller that has stopped, and is ignored.
 struct PaceRotation: Equatable, Sendable {
     let updatedAt: Date
     let active: String
@@ -233,9 +236,18 @@ struct PaceRotation: Equatable, Sendable {
         let holds: Bool
     }
 
-    /// Nil when the controller named no time, or one no sooner than `reset`
-    /// (the window's own reset ends the pause first), or one whose grace
-    /// has passed with no switch: the room it expected did not come.
+    /// Nil when the controller is not holding, named no time, or named one
+    /// no sooner than `reset` (the window's own reset ends the pause first),
+    /// or one whose grace has passed with no switch: the room it expected did
+    /// not come.
+    ///
+    /// Not holding, the controller counts the active account as having room
+    /// by its own bar, so it will not move off it when another account's room
+    /// comes. Pacer can pause on a window the controller does not share (a
+    /// per-model weekly cap, a `--cap` below its bar), and its next room then
+    /// held a wait for days, to stop at this window's reset after all (0.9.21
+    /// review). The live heartbeat looks like that whenever the active
+    /// account has room: `holding: false`, no targets, a room days away.
     ///
     /// Otherwise the effective `--max-wait` is the longer of `maxWait` and
     /// the time to `nextRoomAt` plus `roomGrace`, that time capped at
@@ -250,7 +262,7 @@ struct PaceRotation: Equatable, Sendable {
     /// first due look, no later value moves it. A `wait` passes it; a gate,
     /// which looks once, does not.
     func nextRoom(before reset: Date, now: Date, maxWait: TimeInterval, dueSince: Date? = nil) -> NextRoom? {
-        guard let at = nextRoomAt, at < reset else { return nil }
+        guard holding, let at = nextRoomAt, at < reset else { return nil }
         let deadline = (dueSince ?? at).addingTimeInterval(Self.roomGrace)
         guard deadline > now else { return nil }
         let limit = max(maxWait, min(Self.roomHoldCap, deadline.timeIntervalSince(now)))
@@ -286,9 +298,9 @@ struct PaceRotation: Equatable, Sendable {
 enum PaceSwitchOutlook: String, Sendable {
     /// A rotation controller is running and has a target with room.
     case expected
-    /// A rotation controller is running with no target now, and expects one
-    /// to have room (`nextRoomAt`) sooner than the paused window resets and
-    /// within what `wait` holds for: `wait` holds for that switch.
+    /// A rotation controller is running and holding, with no target now, and
+    /// expects one to have room (`nextRoomAt`) sooner than the paused window
+    /// resets and within what `wait` holds for: `wait` holds for that switch.
     case later
     /// Another login has room, but nothing says a switch is coming.
     case possible

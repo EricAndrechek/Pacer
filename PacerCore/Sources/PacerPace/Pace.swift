@@ -529,8 +529,9 @@ final class PaceRun {
     /// Whether a switch can end this run's pause, worked out on a PAUSE.
     private var outlook: PaceSwitchOutlook = .none
     /// A running switcher's next room (`nextRoomAt`) as it bore on that
-    /// pause, when it was sooner than the window's reset: what `.later`
-    /// waits for, or, not holding, a time beyond what a wait holds for.
+    /// pause, when it was sooner than the window's reset and the switcher
+    /// was holding: what `.later` waits for, or, when it does not hold, a
+    /// time beyond what a wait holds for.
     private var switcherRoom: PaceRotation.NextRoom?
     private let home: String
     /// The model was `auto` before it was resolved, so a verdict records
@@ -1378,7 +1379,10 @@ final class PaceRun {
     /// A running switcher is believed over Pacer's own reading of the other
     /// logins: it knows its exclusions and caps, and when it is holding, no
     /// switch is coming whatever the other logins look like, until the next
-    /// room it names (`nextRoomAt`) for a window resetting in `resetsIn`.
+    /// room it names (`nextRoomAt`) for a window resetting in `resetsIn`. Not
+    /// holding and with no target, it names no switch at all: it counts this
+    /// login as having room, so its next room is no time it moves off it
+    /// (`PaceRotation.nextRoom`).
     private func switchOutlook(resetsIn: String?) -> (PaceSwitchOutlook, PaceOtherLogins?) {
         switcherRoom = nil
         guard followsLogin else { return (.none, nil) }
@@ -2147,10 +2151,12 @@ final class PaceRun {
                     // stopped on this login's week, Monday, while another
                     // login's reset came Tuesday and the switcher moved to it,
                     // with nothing left to wake the session. A running
-                    // switcher that names a next room sooner than this reset
-                    // is held for, up to `roomGrace` past the first look that
-                    // finds it due, within `roomHoldCap`
-                    // (`PaceRotation.nextRoom`).
+                    // switcher that is holding and names a next room sooner
+                    // than this reset is held for, up to `roomGrace` past the
+                    // first look that finds it due, within `roomHoldCap`
+                    // (`PaceRotation.nextRoom`). Not holding, it is not moving
+                    // off this login (a per-model cap, a `--cap` below its
+                    // bar), and the wait stops as it always did.
                     if roomDue == nil, room.at <= now { roomDue = (at: room.at, since: now) }
                     roomHeld = room.at
                     outlook = .later
