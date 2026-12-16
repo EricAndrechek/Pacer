@@ -2099,9 +2099,10 @@ final class PaceRun {
             // this window's reset. Read again at every look: the switcher
             // moves it earlier when a login is renewed, or later. Its grace
             // runs from the first look that found it due (`roomDue`), this
-            // one if none has yet.
-            let dueSince = roomDue?.since ?? (rotating?.nextRoomAt.map { $0 <= now } == true ? now : nil)
-            let room = nextRoom(rotating, resetsIn: left, dueSince: dueSince)
+            // one if none has yet (`PaceRotation.dueSince`: due by this
+            // clock, or by the switcher's own).
+            let dueNow = rotating?.dueSince(now: now)
+            let room = nextRoom(rotating, resetsIn: left, dueSince: roomDue?.since ?? dueNow)
             if let secs = left.flatMap(PaceFormat.integer), secs > maxWait {
                 // A window that resets beyond `--max-wait` (a weekly one, and
                 // on an Ultra login every pause is weekly) used to end the
@@ -2157,7 +2158,9 @@ final class PaceRun {
                     // (`PaceRotation.nextRoom`). Not holding, it is not moving
                     // off this login (a per-model cap, a `--cap` below its
                     // bar), and the wait stops as it always did.
-                    if roomDue == nil, room.at <= now { roomDue = (at: room.at, since: now) }
+                    // Due on an earlier look: its grace already runs.
+                    let dueBefore = roomDue != nil
+                    if roomDue == nil, let since = dueNow { roomDue = (at: room.at, since: since) }
                     roomHeld = room.at
                     outlook = .later
                     writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
@@ -2168,12 +2171,14 @@ final class PaceRun {
                     // works its next room out from a reset's seconds left on
                     // each loop, so it shifts by a second either way, and
                     // across a minute's edge that changed the printed time
-                    // with nothing moved. Not once the room is due: its
-                    // grace runs from then, whatever time comes next.
+                    // with nothing moved. Not once the room was due on an
+                    // earlier look: its grace runs from then, whatever time
+                    // comes next. A room moved to one due on arrival (by the
+                    // switcher's clock, `PaceRotation.dueSince`) is said.
                     let text = roomText(room)
                     var say = true
                     if let last = roomAnnounced {
-                        say = roomDue == nil && last.text != text && abs(room.at.timeIntervalSince(last.at)) >= 60
+                        say = !dueBefore && last.text != text && abs(room.at.timeIntervalSince(last.at)) >= 60
                     }
                     if say {
                         let deadline = (roomDue?.since ?? room.at).addingTimeInterval(PaceRotation.roomGrace)

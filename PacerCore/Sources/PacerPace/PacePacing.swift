@@ -255,18 +255,33 @@ struct PaceRotation: Equatable, Sendable {
     /// at every look from the heartbeat as it is then: a controller can move
     /// its next room earlier (a login renewed) or later.
     ///
-    /// The grace runs from `dueSince` when given: the first time the caller
-    /// found the room due. A controller with room now rewrites `nextRoomAt`
-    /// as about now on every loop, so a grace counted from `nextRoomAt`
-    /// itself slid forward with every rewrite and never ran out; from the
-    /// first due look, no later value moves it. A `wait` passes it; a gate,
-    /// which looks once, does not.
+    /// The grace runs from `dueSince` when given: when the caller first
+    /// found the room due (`dueSince(now:)`). A controller with room now
+    /// rewrites `nextRoomAt` as about now on every loop, so a grace counted
+    /// from `nextRoomAt` itself slid forward with every rewrite and never ran
+    /// out; from the first due look, no later value moves it. A `wait` passes
+    /// it; a gate, which looks once, does not.
     func nextRoom(before reset: Date, now: Date, maxWait: TimeInterval, dueSince: Date? = nil) -> NextRoom? {
         guard holding, let at = nextRoomAt, at < reset else { return nil }
         let deadline = (dueSince ?? at).addingTimeInterval(Self.roomGrace)
         guard deadline > now else { return nil }
         let limit = max(maxWait, min(Self.roomHoldCap, deadline.timeIntervalSince(now)))
         return NextRoom(at: at, holds: at.timeIntervalSince(now) <= limit)
+    }
+
+    /// When a wait's grace for the next room runs from, at a look at `now`
+    /// that finds it due; nil while it is not due. Due by the wait's clock
+    /// (`nextRoomAt` has passed: from this look), or by the controller's own
+    /// (within `freshFor` of the `updatedAt` it wrote it with: from the room
+    /// itself). A controller that writes its next room a fixed step ahead of
+    /// its own stamp on every loop (`updatedAt` + 90 s) never came due by the
+    /// wait's clock, and held it until the paused window reset (0.9.21
+    /// review). Counted from the room itself, a room that is a fixed instant
+    /// keeps its full `roomGrace` past it, however early it comes due.
+    func dueSince(now: Date) -> Date? {
+        guard let at = nextRoomAt else { return nil }
+        if at <= now { return now }
+        return at <= updatedAt.addingTimeInterval(Self.freshFor) ? at : nil
     }
 
     /// Targets other than the accounts being judged, matched loosely: the

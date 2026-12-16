@@ -111,6 +111,25 @@ struct PaceNextRoomTests {
         #expect(notHolding.nextRoom(before: reset, now: now, maxWait: 21_600) == nil)
     }
 
+    /// Due by the wait's clock (from the look), or by the switcher's own:
+    /// within `freshFor` of its stamp (from the room itself).
+    @Test func aNextRoomIsDueByEitherClock() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func due(_ at: TimeInterval?, stamped: TimeInterval = 0) -> Date? {
+            PaceRotation(updatedAt: now + stamped, active: "a1b2c3d4", holding: true, targets: [],
+                         nextRoomAt: at.map { now + $0 }).dueSince(now: now)
+        }
+        #expect(due(nil) == nil)
+        #expect(due(-3_600) == now)
+        #expect(due(0) == now)
+        #expect(due(90) == now + 90)
+        #expect(due(180) == now + 180)
+        #expect(due(181) == nil)
+        // Stamped a minute ago: its own clock is a minute behind this one.
+        #expect(due(120, stamped: -60) == now + 120)
+        #expect(due(121, stamped: -60) == nil)
+    }
+
     // MARK: - wait
 
     /// The incident, with a switcher that says when it expects room: the wait
@@ -354,6 +373,33 @@ struct PaceNextRoomTests {
             default:
                 #expect(result.out.contains("and did not switch."), "\(name): \(result.out)")
             }
+        }
+    }
+
+    /// A controller that writes its next room a fixed step ahead of its own
+    /// stamp on every loop (`updatedAt` + 90 s), never a fixed instant. By the
+    /// wait's clock it never came due, and the hold slid on with every write
+    /// until this window reset, days later (0.9.21 review). Within
+    /// `freshFor` of the stamp it is due by the controller's own clock, so
+    /// its grace runs out as a room written as about now does: from the
+    /// first room it named, never later than 10 minutes past it.
+    @Test func aNextRoomSlidingAFixedStepAheadComesDueByTheSwitchersClock() throws {
+        for step in [30, 90, 180] as [TimeInterval] {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start.addingTimeInterval(step)))
+            let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"], extra: Fixtures.inSession(),
+                                 clock: clock, onSleep: { _ in
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(clock.now.addingTimeInterval(step)))
+            })
+            #expect(result.status == 20, "\(step): \(result.out)")
+            #expect(!result.out.contains("TEST: wait overran"), "\(step): \(result.out)")
+            let held = clock.now.timeIntervalSince(start)
+            #expect(held >= step + PaceRotation.roomGrace && held < step + PaceRotation.roomGrace + 60,
+                    "\(step): held \(held) s")
+            #expect(result.out.contains("The account switcher expected room by \(PaceFormat.clock(at: start.addingTimeInterval(step), now: clock.now)) and did not switch."),
+                    "\(step): \(result.out)")
         }
     }
 
