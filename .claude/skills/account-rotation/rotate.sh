@@ -485,9 +485,52 @@ hb_targets=""
 # path; a dry run writes it only to an explicit PACE_ROTATION (tests.sh), never
 # to the live one.
 HEARTBEAT=${PACE_ROTATION:-$HOME/.claude/pace/rotation.json}
+# When the controller next expects somewhere to go, for the heartbeat's
+# nextRoomAt: the earliest time another account passes the target bar, once
+# its blocking week or 5h window resets. `pacer wait` stays armed until then;
+# without it a hold past --max-wait ended every wait (exit 20), named only the
+# active login's reset, and nothing woke those sessions when another account
+# came back (2026-12-15 10:08Z to 12-16 05:02Z). An account whose login ends
+# before that time does not count: it will not be a target. Sets NEXT_ROOM to
+# an epoch, or empty when no reset is known.
+next_room() {  # active slot
+  local s sid v w l t le cap
+  NEXT_ROOM=""
+  for s in "${SLOTS[@]}"; do
+    [ "$s" = "$1" ] && continue
+    sid=${ID[$s]}; v=$(eff5 "$sid"); w=$(eff7 "$sid")
+    never "$s" || excluded "$s" || [ "$s" = "${RSV:-}" ] && continue
+    [ "${STAT[$sid]:-?}" = ok ] && [ "$v" != - ] && [ "$w" != - ] || continue
+    t=$now; cap=$(wkmax "$s")
+    if [ $(( cap - w )) -le "$n7" ]; then
+      l=$(left7 "$sid"); [ "$l" = - ] && continue
+      t=$(( now + l ))
+    fi
+    if [ $(( $(switch_at "$sid") - v )) -lt "$need" ]; then
+      l=$(left5 "$sid"); [ "$l" = - ] && continue
+      [ $(( now + l )) -gt "$t" ] && t=$(( now + l ))
+    fi
+    just_left "$s" && [ $(( left_at + MIN_SWITCH_GAP )) -gt "$t" ] && t=$(( left_at + MIN_SWITCH_GAP ))
+    le=${LEXP[$s]:-}
+    if [ -n "$le" ] && [ "$le" != - ] && [ $(( now + le - t )) -le "$LOGIN_LEAD" ]; then continue; fi
+    if [ -z "$NEXT_ROOM" ] || [ "$t" -lt "$NEXT_ROOM" ]; then NEXT_ROOM=$t; fi
+  done
+  # No switch can come inside the gap after the last one.
+  if [ -n "$NEXT_ROOM" ] && [ $(( last_switch + MIN_SWITCH_GAP )) -gt "$NEXT_ROOM" ]; then
+    NEXT_ROOM=$(( last_switch + MIN_SWITCH_GAP ))
+  fi
+}
+# The last hold's start and end (epochs), for nudge.py.
+note_hold() {  # start|end
+  [ "$DRY" = 1 ] && return 0
+  if [ "$1" = start ]; then echo "$now" >"$STATE_DIR/hold.since"
+  elif [ -s "$STATE_DIR/hold.since" ]; then
+    echo "$(cat "$STATE_DIR/hold.since") $now" >"$STATE_DIR/hold.last"; rm -f "$STATE_DIR/hold.since"
+  fi
+}
 write_heartbeat() {
   [ "$DRY" = 1 ] && [ -z "${PACE_ROTATION:-}" ] && return 0
-  local t list="" holding=false
+  local t list="" holding=false next=null
   # No pass this loop (inside MIN_SWITCH_GAP, right after a switch): no
   # targets. The last pass's list was judged from the login just left and may
   # name the one now active, so repeating it let a paused `pacer wait` hold
@@ -501,9 +544,10 @@ write_heartbeat() {
     done
   fi
   [ "$hold_said" = 1 ] && holding=true
+  [ -n "${NEXT_ROOM:-}" ] && next="\"$(date -u -r "$NEXT_ROOM" +%Y-%m-%dT%H:%M:%SZ)\""
   mkdir -p "$(dirname "$HEARTBEAT")" 2>/dev/null || return 0
-  printf '{"v": 1, "updatedAt": "%s", "active": "%s", "holding": %s, "targets": [%s]}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$holding" "$list" >"$HEARTBEAT.tmp.$$" \
+  printf '{"v": 1, "updatedAt": "%s", "active": "%s", "holding": %s, "targets": [%s], "nextRoomAt": %s}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$holding" "$list" "$next" >"$HEARTBEAT.tmp.$$" \
     && mv -f "$HEARTBEAT.tmp.$$" "$HEARTBEAT"
 }
 # When the active slot last changed (our switch, an adopted external one, or
@@ -775,6 +819,9 @@ while :; do
   if [ "$mine" = - ] || [ "$mywk" = - ]; then
     if [ "$mywk" != - ] && [ -n "${NO5_SINCE[$actid]:-}" ]; then
       gap_warn_due "$now" && say "WARN no 5h window reported for the active account $act yet; holding until that has lasted $(( NO5_TRUST / 60 )) min"
+      # The controller is running and its weekly figures are good: keep the
+      # heartbeat fresh, with no targets, or Pacer counts it as stopped.
+      hb_pass=0; next_room "$act"; write_heartbeat "$actid"
     else
       gap_warn_due "$now" && say "WARN no reading for the active account $act; holding"
     fi
@@ -946,7 +993,7 @@ while :; do
       # every 30 min so a long hold is still visible in the log.
       if [ "$hold_said" = 0 ]; then
         say "HOLD $act at ${mine}% (switch point ${at}%, 7d ${mywk_show}, 5h resets in $(fmt_left "$myleft")); nowhere with ${need}+ points of room (${BRIDGE_MIN_MINUTES} min at ${burn}%/h, $burn_src) ($others)"
-        hold_said=1; hold_since=$now; hold_burn=$burn
+        hold_said=1; hold_since=$now; hold_burn=$burn; note_hold start
       elif [ $(( now - hold_since )) -ge 1800 ]; then
         say "holding: $act at ${mine}%, 7d ${mywk_show}, resets in $(fmt_left "$myleft") ($others)"
         hold_since=$now
@@ -956,7 +1003,7 @@ while :; do
       [ "$myexp" = 1 ] && note="; $act's own $(( at - mine )) points of room are lost at its reset first, so it stays"
       say "no switch: $act at ${mine}% < switch point ${at}% (5h resets in $(fmt_left "$myleft"), 7d ${mywk}%), best target ${best:-none}${best:+ at ${bestv}% (room ${bestroom}, $(win_desc "${ID[$best]}"))}$note"
     fi
-    if [ "$held" = 0 ] && [ "$hold_said" = 1 ]; then say "hold over: on $(active_slot)"; hold_said=0; hold_burn=0; fi
+    if [ "$held" = 0 ] && [ "$hold_said" = 1 ]; then say "hold over: on $(active_slot)"; hold_said=0; hold_burn=0; note_hold end; fi
   fi
   # Stale login (2026-10-26): after a /login the default login moved to another
   # account, but running sessions kept the token they started with and went on
@@ -997,6 +1044,7 @@ while :; do
   # The marker can be wrong (see REPAIR above): then the account this loop
   # decided on is the active one.
   if [ "$foreign_now" = 1 ]; then hb_act=${last_set:-$act}; else hb_act=$(active_slot); fi
+  next_room "${hb_act:-$act}"
   write_heartbeat "${ID[${hb_act:-$act}]:-$actid}"
   [ "$DRY" = 1 ] && exit 0
   sleep 60

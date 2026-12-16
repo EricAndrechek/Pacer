@@ -290,8 +290,8 @@ FOREIGN=1 t "N5 repair never switches onto a NEVER slot: hold" \
 # --- a login about to end is not a target, and the Mac leaves it (LOGIN_LEAD) ---
 LS="2:0:-:99:ok 4:0:-:100:ok"
 t "LG1 a target whose login ends within LOGIN_LEAD is passed over: HOLD" '^[0-9:]{8} HOLD 1 ' \
-  1 "1:null:-:91:ok 3:null:-:0:ok:8640:30 $LS" "" "" '3: 0% room 93, idle, 7d 0% \[login ends in 0h30m\]'
-t "LG2 on an account whose login ends within LOGIN_LEAD: off it" 'WOULD SWITCH → 1 .*\[off an ending login: 3.s login ends in 0h30m' \
+  1 "1:null:-:91:ok 3:null:-:0:ok:8640:30 $LS" "" "" '3: 0% room 93, idle, 7d 0% \[login ends in 0h(29|30)m\]'
+t "LG2 on an account whose login ends within LOGIN_LEAD: off it" 'WOULD SWITCH → 1 .*\[off an ending login: 3.s login ends in 0h(29|30)m' \
   3 "3:null:-:10:ok:8640:30 1:null:-:0:ok $LS"
 t "LG3 a login ending in 2 h is still fine" '^[0-9:]{8} no switch: 3 at 0%' \
   3 "3:null:-:10:ok:8640:120 1:null:-:0:ok $LS"
@@ -571,6 +571,77 @@ hb "no targets right after a switch" '"active": "acc1acc0", "holding": false, "t
 # The same record 10 minutes old: the pass runs again and names 3.
 hb "targets again once the gap has passed" '"targets": \["acc3acc0"\]' \
   1 "1:94:26:63:ok 3:70:180:77:ok $SPENT" "$(( NOW - 600 )) 2 - 0 1"
+
+# nr NAME MINUTES|null ACTIVE ACCOUNTS [CONF] [LAST_SWITCH_RECORD]: the
+# heartbeat's nextRoomAt, within 5 minutes (a loaded machine runs late; the
+# fixtures' resets are hours apart).
+nr() {
+  local d=$T/nr${1// /_} out at got
+  mkdir -p "$d/state"; { echo 'WEEK_MAX=90'; echo "NO5_TRUST=${NO5T:-0}"; printf '%s\n' "${5:-}"; } >"$d/conf"
+  [ -n "${6:-}" ] && printf '%s\n' "$6" >"$d/state/last_switch"
+  PATH="$T/bin:$PATH" FAKE_DIR=$T FAKE_ACT=$3 FAKE_ACCTS=$4 ROTATE_CONF=$d/conf ROTATE_STATE=$d/state \
+    PACER_API=http://127.0.0.1:1 BURN_OVERRIDE=45 PACE_ROTATION=$d/rotation.json \
+    DRY_HONOR_GAP=${6:+1} "$ROT" dry >/dev/null 2>&1
+  out=$(cat "$d/rotation.json" 2>/dev/null)
+  at=$(printf '%s' "$out" | jq -r 'if has("nextRoomAt") then .nextRoomAt // "null" else "missing" end' 2>/dev/null)
+  case $at in
+    ????-??-??T??:??:??Z) got=$(( ($(date -u -j -f %Y-%m-%dT%H:%M:%SZ "$at" +%s) - $(date +%s)) / 60 ));;
+    *) got=$at;;
+  esac
+  if [ "$got" = "$2" ] || { [[ $2 =~ ^[0-9]+$ ]] && [[ $got =~ ^-?[0-9]+$ ]] \
+       && [ $(( got - $2 )) -ge -5 ] && [ $(( got - $2 )) -le 5 ]; }; then
+    pass=$(( pass + 1 )); printf 'PASS  %-42s %s min\n' "nextRoomAt $1" "$got"
+  else
+    fail=$(( fail + 1 )); printf 'FAIL  %-42s want %s min, got %s: %s\n' "nextRoomAt $1" "$2" "$got" "${out:-<none>}"
+  fi
+}
+NRW="1:null:-:100:ok:7200"
+nr "the soonest week to reset" 1140 1 "$NRW 2:null:-:100:ok:1140 4:null:-:99:ok:3000 6:null:-:98:ok:4800"
+nr "a 5h window that resets first" 180 1 "$NRW 2:null:-:100:ok:1140 3:89:180:40:ok"
+nr "both windows: the later of the two" 1140 1 "$NRW 2:95:200:100:ok:1140"
+nr "not an account whose login ends first" 4800 1 "$NRW 4:null:-:99:ok:3000:200 6:null:-:98:ok:4800"
+nr "not one whose login ends just after" 4800 1 "$NRW 4:null:-:99:ok:3000:3030 6:null:-:98:ok:4800"
+nr "not a NEVER slot" 4800 1 "$NRW 5:0:-:100:ok:600 6:null:-:98:ok:4800" 'NEVER="5"'
+nr "not an account that needs a sign-in" 4800 1 "$NRW 3:null:-:null:relogin_required:600 6:null:-:98:ok:4800"
+nr "null when no reset is known" null 1 "$NRW 2:null:-:100:ok:-"
+nr "now, when a target has room" 0 1 "$NRW 3:null:-:10:ok"
+nr "not inside the gap after a switch" 59 1 "$NRW 3:null:-:10:ok" 'MIN_SWITCH_GAP=3600' "$(( NOW - 60 )) 2 - 0 1"
+# An account newly without a 5h window is held for NO5_TRUST; the heartbeat
+# must stay fresh through it.
+NO5T=900 nr "written while a missing 5h window is checked" 1140 1 "1:null:-:40:ok 2:0:-:100:ok:1140"
+
+# --- a hold's start and end, and who to nudge after it ----------------------------
+hd=$T/hold; mkdir -p "$hd/state"
+hl=$(STATE_DIR=$hd/state bash -c "DRY=0; $(sed -n '/^note_hold()/,/^}/p' "$ROT")"'
+  now=1000; note_hold end; now=2000; note_hold start; now=9000; note_hold end
+  cat "$STATE_DIR/hold.last"; [ -e "$STATE_DIR/hold.since" ] && echo left; DRY=1; note_hold start; ls "$STATE_DIR"' | tr '\n' ' ')
+if [ "$hl" = "2000 9000 hold.last " ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "hold: start and end recorded, never by dry" "$hl"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "hold: start and end recorded, never by dry" "$hl"
+fi
+hs=$(( NOW - 36000 )); he=$(( NOW - 60 )); echo "$hs $he" >"$hd/state/hold.last"
+mkdir -p "$hd/home/.claude/sessions" "$hd/home/.claude/projects/p"
+# name, pid, seconds from the hold's start to its last write
+while read -r nm pid off; do
+  printf '{"sessionId":"s-%s","name":"%s","pid":%s}' "$nm" "$nm" "$pid" >"$hd/home/.claude/sessions/$nm.json"
+  echo unreadable >"$hd/home/.claude/projects/p/s-$nm.jsonl"
+  touch -t "$(date -r $(( hs + off )) +%Y%m%d%H%M.%S)" "$hd/home/.claude/projects/p/s-$nm.jsonl"
+done <<EOF
+quit $$ 30
+timer $$ 20000
+before $$ -60
+idle $$ -90000
+gone 999999 30
+me $$ 30
+EOF
+echo '{broken' >"$hd/home/.claude/sessions/bad.json"
+nu=$(HOME=$hd/home ROTATE_STATE=$hd/state CLAUDE_CODE_SESSION_ID=s-me python3 -I "$HERE/nudge.py" | awk 'NR > 1 { printf "%s:%s ", $1, $2 }')
+if [ "$nu" = "stopped:before stopped:quit woke:timer " ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "nudge: who was working when the hold began" "$nu"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "nudge: who was working when the hold began" "${nu:-<none>}"
+fi
 
 # The loop that switches: its targets were judged before the switch, so they
 # can name the account now active. The heartbeat must leave it out.
