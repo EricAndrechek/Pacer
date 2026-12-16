@@ -715,7 +715,7 @@ while :; do
       case "$st" in
         relogin_required|no_credentials)
           if [ "${BAD_SAID[$s]:-}" != ERROR ]; then
-            say "ERROR slot $s (${ID[$s]}) is $st: out of rotation until the owner logs in with Claude Code as that account, then runs \`cswap add\`"
+            say "ERROR slot $s (${ID[$s]}) is $st: out of rotation until the owner renews it: \`cswap login $s\` in a terminal window"
             BAD_SAID[$s]=ERROR
           fi;;
         *)
@@ -727,14 +727,14 @@ while :; do
     fi
     PREV_STAT[$s]=$st
     # A login has a fixed lifetime (Claude Code's refreshTokenExpiresAt); only a
-    # fresh /login renews it. Warn 3 days and 1 day ahead so the owner re-logs at a
+    # fresh sign-in renews it. Warn 3 days and 1 day ahead so the owner re-logs at a
     # time that suits him, not when a 2 a.m. switch finds the slot dead
     # (account 3, 2026-10-19: lapsed 15:50Z, found dead at 21:43Z).
     le=${LEXP[$s]:-}
     if [ -n "$le" ] && [ "$le" != - ] && [ "$st" = ok ]; then
       lvl=""; [ "$le" -le 259200 ] && lvl=WARN; [ "$le" -le 86400 ] && lvl=ERROR
       if [ -n "$lvl" ] && [ "${LEXP_SAID[$s]:-}" != "$lvl" ]; then
-        say "$lvl login for slot $s (${ID[$s]}) expires in $(fmt_left "$le"): the owner needs to /login as that account, then \`cswap add\` (and switch back if it isn't the one in use)"
+        say "$lvl login for slot $s (${ID[$s]}) $([ "$le" -gt 0 ] && echo "expires in $(fmt_left "$le")" || echo "has ended"): the owner renews it with \`cswap login $s\` in a terminal window"
         LEXP_SAID[$s]=$lvl
       fi
     fi
