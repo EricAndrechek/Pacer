@@ -63,8 +63,9 @@ reader for all of them, so a hundred lanes cost one read.
    - exit 0 (`pace: GO.`) → dispatch the wave, as wide as the task calls for,
      and give every subagent the clause in §2.
    - exit 10 (`pace: PAUSE — …`) → dispatch nothing new; step 2. The line says
-     what ends the pause: a login switch the account switcher is making, a
-     switch to another login with room (tell the user), or the reset.
+     what ends the pause: a login switch the account switcher is making, or
+     one it expects when its next login has room, a switch to another login
+     with room (tell the user), or the reset.
 2. **On PAUSE, checkpoint** (crash-safe, never on the default branch):
    - in each active worktree, `git add -A && git commit -m "pace-checkpoint"`
      (or `git stash push -u`);
@@ -85,9 +86,12 @@ reader for all of them, so a hundred lanes cost one read.
    commits), re-arm step 0, and carry on.
    - **Exit 20:** the limit resets further out than a wait sleeps through
      (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
-     manifest, tell the user when it resets, and stop. When an account
-     switcher is running and has a login with room, `wait` holds for the
-     switch first (`--switch-grace`, 10 min) rather than stopping.
+     manifest, tell the user when room is back (the line names the soonest
+     time it knows), and stop. When an account switcher is running and has a
+     login with room, `wait` holds for the switch first (`--switch-grace`,
+     10 min) rather than stopping. When every login it moves to is spent but
+     it names its next room, `wait` holds until then (10 min past it, at most
+     7 days), and stops only if that is further off or the switcher stops.
 
 Exit codes:
 
@@ -95,7 +99,7 @@ Exit codes:
 |---|---|---|---|---|---|---|---|
 | `gate` | go | pause | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | go | pause | unknown / stale | — | — | — | — |
-| `wait` | resume | — | — | checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait` | resume | — | — | checkpoint & stop: no room within `--max-wait`, nor a running switcher's next room within 7 days | no Pacer | misconfigured | bad `--window` |
 | `wait --until-pause` | no pause in `--max-wait`: re-arm | pause | — | — | no Pacer | misconfigured | bad `--window` |
 
 - **2, no Pacer** — nothing to read. No signal, not no budget: proceed ungated.

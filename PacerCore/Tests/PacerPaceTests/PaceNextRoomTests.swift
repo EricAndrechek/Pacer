@@ -1,0 +1,321 @@
+import Foundation
+import PacerCore
+import Testing
+import PacerTestSandbox
+@testable import PacerPace
+
+/// `pacer wait` with a running account switcher that names its next room
+/// (`nextRoomAt` in its heartbeat; `PaceRotation.nextRoom`).
+///
+/// On 2026-12-15 every login in an owner's rotation was spent. A session's
+/// plain `pacer wait` exited 20 on the active login's weekly reset, five days
+/// off. Another login reset 19 hours later and the switcher moved to it, but
+/// the session had stopped, and nothing woke it. Fictional accounts.
+@Suite("pace: wait holds for a switcher's next room")
+struct PaceNextRoomTests {
+    typealias Fixtures = PacePacingModeTests
+
+    /// Every login spent: this one's week resets in 5 days, the other's in 19 hours.
+    static let allSpent = Fixtures.login("acct-main0000", active: true, seven: 0.99, sevenReset: 432_000)
+        + Fixtures.login("acct-other000", active: false, seven: 0.99, sevenReset: 68_400)
+    /// The switcher has moved to the other login, whose week has just reset.
+    static let switched = Fixtures.login("acct-main0000", active: false, seven: 0.99, sevenReset: 432_000)
+        + Fixtures.login("acct-other000", active: true, seven: 0.05, sevenReset: 604_000)
+    /// A window resetting further off than a week (9 days), and another
+    /// login's (8 days).
+    static let farOff = Fixtures.login("acct-main0000", active: true, seven: 0.99, sevenReset: 777_600)
+        + Fixtures.login("acct-other000", active: false, seven: 0.99, sevenReset: 700_000)
+
+    /// The switcher's heartbeat, stamped `at`. `nextRoomAt` is the field's
+    /// raw JSON (`"\"…Z\""`, `null`, `12345`), or nil to leave it out.
+    static func heartbeat(_ box: PaceSandbox, at: Date, nextRoomAt: String?, active: String = "acct-mai",
+                          targets: [String] = []) throws {
+        let dir = box.dir.appendingPathComponent(".claude/pace")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let list = targets.map { "\"\($0)\"" }.joined(separator: ", ")
+        let room = nextRoomAt.map { ", \"nextRoomAt\": \($0)" } ?? ""
+        try "{\"v\": 1, \"updatedAt\": \"\(PaceFormat.utcStamp(at))\", \"active\": \"\(active)\", \"holding\": \(targets.isEmpty), \"targets\": [\(list)]\(room)}\n"
+            .write(to: dir.appendingPathComponent("rotation.json"), atomically: true, encoding: .utf8)
+    }
+
+    /// An instant as the switcher writes it, quoted.
+    static func stamp(_ date: Date) -> String { "\"\(PaceFormat.utcStamp(date))\"" }
+
+    /// How every line names a next room at `date`.
+    static func room(_ date: Date, now: Date) -> String {
+        "another login in the rotation should have room \(PaceFormat.clock(at: date, now: now)) (switcher)"
+    }
+
+    // MARK: - The contract
+
+    @Test func nextRoomAtIsReadLenientlyAndAnythingElseIsAbsent() throws {
+        let path = TestSandbox.path + "pace-rotation-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let now = Date()
+        func read(_ field: String?) throws -> PaceRotation? {
+            let room = field.map { ", \"nextRoomAt\": \($0)" } ?? ""
+            try "{\"v\": 1, \"updatedAt\": \"\(PaceFormat.utcStamp(now))\", \"active\": \"a1b2c3d4\", \"holding\": true, \"targets\": []\(room)}\n"
+                .write(toFile: path, atomically: true, encoding: .utf8)
+            return PaceRotation.read(path: path, now: now)
+        }
+        let at = try #require(PaceFormat.isoFormatter.date(from: "2026-12-15T05:00:00Z"))
+        #expect(try read("\"2026-12-15T05:00:00Z\"")?.nextRoomAt == at)
+        let fractional = try #require(try read("\"2026-12-15T05:00:00.250Z\"")?.nextRoomAt)
+        #expect(abs(fractional.timeIntervalSince(at) - 0.25) < 0.001)
+        // Absent, null, or not an instant: no next room, and the heartbeat
+        // itself still reads.
+        let unusable: [String?] = [nil, "null", "\"\"", "\"tomorrow\"", "\"2026-12-15\"", "\"2026-12-15T05:00:00\"",
+                                   "1765774800", "true", "[\"2026-12-15T05:00:00Z\"]", "{}"]
+        for field in unusable {
+            let rotation = try #require(try read(field), "\(field ?? "absent")")
+            #expect(rotation.nextRoomAt == nil, "\(field ?? "absent")")
+            #expect(rotation.holding)
+        }
+    }
+
+    @Test func aNextRoomCountsWhenSoonerThanTheResetWithinItsGraceAndAWeek() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let day: TimeInterval = 86_400
+        func rotation(_ at: Date?) -> PaceRotation {
+            PaceRotation(updatedAt: now, active: "a1b2c3d4", holding: true, targets: [], nextRoomAt: at)
+        }
+        let reset = now + 5 * day
+        func room(_ at: Date?, before: Date = reset, maxWait: TimeInterval = 21_600) -> PaceRotation.NextRoom? {
+            rotation(at).nextRoom(before: before, now: now, maxWait: maxWait)
+        }
+        #expect(room(nil) == nil)
+        // Sooner than the reset: held for.
+        #expect(room(now + day) == .init(at: now + day, holds: true))
+        // No sooner: the reset ends the pause first.
+        #expect(room(reset) == nil)
+        // Passed: held for ten more minutes, then the room it expected did not come.
+        #expect(room(now - 599)?.holds == true)
+        #expect(room(now - 600) == nil)
+        // Sooner, but beyond a week: named, not held for.
+        let far = now + 9 * day
+        #expect(room(now + 8 * day, before: far) == .init(at: now + 8 * day, holds: false))
+        #expect(room(now + 7 * day, before: far)?.holds == true)
+        // A --max-wait longer than that is the caller's own.
+        #expect(room(now + 8 * day, before: far, maxWait: 9 * day)?.holds == true)
+    }
+
+    // MARK: - wait
+
+    /// The incident, with a switcher that says when it expects room: the wait
+    /// holds past --max-wait, and resumes on the switch.
+    @Test func aWaitHoldsForTheSwitchersNextRoomAndResumesOnTheSwitch() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        let next = start.addingTimeInterval(68_400)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+        var midWait = ""
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+            if n == 1 { midWait = box.stateText }
+            if n == 3 {
+                try? box.setMetrics(Self.switched)
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth")
+            }
+        })
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: paused — \(Self.room(next, now: start)), before this login's reset ("
+                                    + "\(PaceFormat.clock("432000", now: start))); waiting for the switch…\n"), "\(result.out)")
+        #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(result.out)")
+        #expect(!result.out.contains("Checkpoint and stop"), "\(result.out)")
+        #expect(!Fixtures.hasPercent(result.out), "\(result.out)")
+        #expect(midWait.contains("\"status\": \"paused\""), "\(midWait)")
+        #expect(midWait.contains("\"switch\": \"later\""), "\(midWait)")
+    }
+
+    /// The switcher moves onto its next room before Pacer's data shows the
+    /// new login (#531): the switch the wait held for is made, not called
+    /// off, though the heartbeat no longer names a next room.
+    @Test func aSwitchOntoTheNextRoomPacersDataHasNotShownYetIsWaitedFor() throws {
+        let clock = PaceTestClock()
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        try Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(clock.now.addingTimeInterval(68_400)))
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+            if n == 3 { try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth") }
+            if n == 5 { try? box.setMetrics(Self.switched) }
+        })
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(result.out)")
+        #expect(!result.out.contains("Checkpoint and stop"), "\(result.out)")
+    }
+
+    @Test func aNextRoomBeyondAWeekStopsTheWaitAndNamesIt() throws {
+        for informed in [false, true] {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.farOff)
+            let next = start.addingTimeInterval(8 * 86_400)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+            let env = Fixtures.inSession(informed ? ["PACER_PACING": "informed"] : [:])
+            let result = runPace(box, ["wait", "--model", "opus"], extra: env, clock: clock)
+            #expect(result.status == 20, "\(result.out)")
+            // Dated: a weekday alone would be next week's.
+            let when = PaceFormat.clock(at: next, now: start)
+            #expect(when.split(separator: " ").count == 5, "\(when)")
+            #expect(result.out.contains(Self.room(next, now: start)), "\(result.out)")
+            if informed {
+                #expect(result.out.contains("— beyond the 7 days a wait holds for. Checkpoint and stop; resume after \(when).\n"),
+                        "\(result.out)")
+            } else {
+                #expect(result.out.contains("), but later than a wait holds for (7 days). Checkpoint and stop; tell the user when room is back (\(when)).\n"),
+                        "\(result.out)")
+                #expect(!Fixtures.hasPercent(result.out), "\(result.out)")
+            }
+            #expect(box.stateText.contains("\"switch\": \"none\""), "\(box.stateText)")
+        }
+    }
+
+    /// The switcher can move its next room while a wait holds for it: each
+    /// look judges the heartbeat as it is then.
+    @Test func aNextRoomMovedBeyondAWeekMidWaitStopsAndNamesIt() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.farOff)
+        let first = start.addingTimeInterval(86_400), moved = start.addingTimeInterval(8 * 86_400)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(first))
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+            try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(n >= 2 ? moved : first))
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(result.out.contains("pace: paused — \(Self.room(first, now: start))"), "\(result.out)")
+        #expect(result.out.contains("pace: \(Self.room(moved, now: start)), sooner than this login's reset"), "\(result.out)")
+    }
+
+    /// A login renewed: the switcher's next room comes five minutes from now
+    /// instead of three days. The wait says so, and the deadline is the new
+    /// room's, not the one it started with.
+    @Test func aNextRoomMovedEarlierIsFollowedAndItsDeadlineApplies() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        let first = start.addingTimeInterval(3 * 86_400), earlier = start.addingTimeInterval(300)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(first))
+        let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"],
+                             extra: Fixtures.inSession(["PACER_PACING": "informed"]), clock: clock, onSleep: { n in
+            // The switcher keeps looping; from its second loop it expects
+            // room sooner. It never switches.
+            try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(n >= 2 ? earlier : first))
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(result.out.contains("— \(Self.room(first, now: start)); waiting up to "), "\(result.out)")
+        #expect(result.out.contains("— \(Self.room(earlier, now: start)); waiting up to "), "\(result.out)")
+        // Held until ten minutes past the earlier room, one look after.
+        let deadline = earlier.addingTimeInterval(PaceRotation.roomGrace)
+        #expect(clock.now >= deadline && clock.now < deadline.addingTimeInterval(60), "\(clock.now) vs \(deadline)")
+        #expect(result.out.contains("The account switcher expected room by \(PaceFormat.clock(at: earlier, now: clock.now)) and did not switch."),
+                "\(result.out)")
+        // The soonest reset Pacer knows of besides this login's.
+        #expect(result.out.contains("Another login's limit resets sooner, \(PaceFormat.clock("68400", now: clock.now))."),
+                "\(result.out)")
+    }
+
+    /// The switcher stops mid-hold (its heartbeat goes stale): today's rule
+    /// again, stop on the far-off reset, naming the soonest reset Pacer knows.
+    @Test func aSwitcherThatStopsDuringTheHoldEndsItAndNamesTheSoonestReset() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start.addingTimeInterval(68_400)))
+        var sleeps = 0
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock,
+                             onSleep: { sleeps = $0 })
+        #expect(result.status == 20, "\(result.out)")
+        // It held until the heartbeat was older than a running switcher's.
+        #expect(Double(sleeps * 15) > PaceRotation.freshFor && sleeps < 20, "\(sleeps)")
+        #expect(result.out.contains("beyond --max-wait. Checkpoint and stop; tell the user when it resets."), "\(result.out)")
+        #expect(result.out.contains("Another login's limit resets sooner, \(PaceFormat.clock("68400", now: clock.now))."),
+                "\(result.out)")
+        #expect(result.out.contains("The account switcher stopped answering, so no switch is coming."), "\(result.out)")
+        #expect(!Fixtures.hasPercent(result.out), "\(result.out)")
+    }
+
+    /// No heartbeat, or one with no usable next room: the wait stops as it
+    /// always has, word for word.
+    @Test func withNoNextRoomTheWaitStopsAsItAlwaysHas() throws {
+        let start = PaceTestClock().now
+        func run(_ heartbeat: String??) throws -> PaceResult {
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            if case .some(let field) = heartbeat { try Self.heartbeat(box, at: start, nextRoomAt: field) }
+            return runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: PaceTestClock(start))
+        }
+        let before = try run(.none)
+        #expect(before.status == 20, "\(before.out)")
+        #expect(before.out.contains("pace: the limit resets \(PaceFormat.clock("432000", now: start)), beyond --max-wait. Checkpoint and stop; tell the user when it resets.\n"),
+                "\(before.out)")
+        // Left out, null, not an instant, or no sooner than the reset.
+        let fields: [String?] = [nil, "null", "\"tomorrow\"", "1765774800", "\"2026-12-15T05:00:00\"",
+                                 Self.stamp(start.addingTimeInterval(500_000))]
+        for field in fields {
+            let result = try run(.some(field))
+            #expect(result.status == 20, "\(field ?? "absent"): \(result.out)")
+            #expect(result.out == before.out, "\(field ?? "absent"): \(result.out)")
+        }
+    }
+
+    /// A pause that resets within --max-wait still names a sooner next room.
+    @Test func aWaitForANearResetNamesASoonerNextRoom() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let fiveFull = Fixtures.login("acct-main0000", active: true, five: 0.99, seven: 0.3, fiveReset: 10_800)
+            + Fixtures.login("acct-other000", active: false, five: 0.99, seven: 0.3, fiveReset: 3_600)
+        let fiveSwitched = Fixtures.login("acct-main0000", active: false, five: 0.99, seven: 0.3, fiveReset: 10_800)
+            + Fixtures.login("acct-other000", active: true, five: 0.02, seven: 0.3, fiveReset: 18_000)
+        let box = try PaceSandbox(metrics: fiveFull)
+        let next = start.addingTimeInterval(3_600)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+        var midWait = ""
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+            if n == 1 { midWait = box.stateText }
+            if n == 2 {
+                try? box.setMetrics(fiveSwitched)
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth")
+            }
+        })
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: paused — waiting for room: \(Self.room(next, now: start)), or the reset ("
+                                    + "\(PaceFormat.clock("10800", now: start)))…\n"), "\(result.out)")
+        #expect(midWait.contains("\"switch\": \"later\""), "\(midWait)")
+    }
+
+    // MARK: - gate and status
+
+    /// The gate's PAUSE is where a session decides to wait or stop: with a
+    /// next room to hold for, it says wait.
+    @Test func theGatesPauseSaysToWaitForTheSwitchersNextRoom() throws {
+        let start = PaceTestClock().now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        let next = start.addingTimeInterval(68_400)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+        let gate = runPace(box, ["gate", "--model", "opus"], extra: Fixtures.inSession(), clock: PaceTestClock(start))
+        #expect(gate.status == 10, "\(gate.out)")
+        #expect(gate.out.contains("pace: PAUSE — this login is at its limit until \(PaceFormat.clock("432000", now: start)); "
+                                  + "\(Self.room(next, now: start)). Checkpoint, then run `pacer wait` in the background: it resumes on the switch."),
+                "\(gate.out)")
+        #expect(box.stateText.contains("\"switch\": \"later\""), "\(box.stateText)")
+        let status = runPace(box, ["status", "--model", "opus", "--no-refresh"], extra: Fixtures.inSession(),
+                             clock: PaceTestClock(start))
+        #expect(status.status == 10, "\(status.out)")
+        #expect(status.out.contains("paused: checkpoint and wait — the account switcher expects another login in the rotation to have room before this one resets"),
+                "\(status.out)")
+        // Informed: the numbers, and the next room beside the other logins.
+        let informed = runPace(box, ["gate", "--model", "opus"], extra: Fixtures.inSession(["PACER_PACING": "informed"]),
+                               clock: PaceTestClock(start))
+        #expect(informed.out.contains(" — \(Self.room(next, now: start)); `pacer wait` holds for the switch\n"), "\(informed.out)")
+    }
+
+    @Test func theGatesPauseNamesANextRoomBeyondAWeekAndSaysStop() throws {
+        let start = PaceTestClock().now
+        let box = try PaceSandbox(metrics: Self.farOff)
+        let next = start.addingTimeInterval(8 * 86_400)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+        let gate = runPace(box, ["gate", "--model", "opus"], extra: Fixtures.inSession(), clock: PaceTestClock(start))
+        #expect(gate.status == 10, "\(gate.out)")
+        #expect(gate.out.contains("; \(Self.room(next, now: start)), later than a wait holds for. Checkpoint, stop, and tell the user when room is back."),
+                "\(gate.out)")
+        #expect(box.stateText.contains("\"switch\": \"none\""), "\(box.stateText)")
+    }
+}
