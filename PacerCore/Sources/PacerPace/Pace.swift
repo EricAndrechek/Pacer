@@ -1456,15 +1456,24 @@ final class PaceRun {
     }
 
     /// The other-logins line a PAUSE adds in informed mode, with what a
-    /// switch would do.
-    private func informedOthers(_ others: PaceOtherLogins?) -> String {
+    /// switch would do. `namingRoom: false` where the line before it already
+    /// named a next room further off than a wait holds for.
+    private func informedOthers(_ others: PaceOtherLogins?, namingRoom: Bool = true) -> String {
         guard let others else { return "" }
         var line = others.line(now: io.now())
         switch outlook {
         case .expected: line += " — the account switcher has a target with room; `pacer wait` resumes on the switch"
         case .later: line += switcherRoom.map { " — \(roomText($0)); `pacer wait` holds for the switch" } ?? ""
         case .possible: line += " — a switch to one ends this pause"
-        case .none: line += switcherRoom.map { " — \(roomText($0)), later than a wait holds for" } ?? ""
+        case .none:
+            // Only a room that is further off than a wait holds for, which
+            // the gate's informed PAUSE names nowhere else. A wait that stops
+            // after its hold for the room ran out finds the room still
+            // holding on a fresh read (`.later` made `.none`): "later than a
+            // wait holds for" would be false there (0.9.21 review).
+            if namingRoom, let room = switcherRoom, !room.holds {
+                line += " — \(roomText(room)), later than a wait holds for"
+            }
         }
         return line + "\n"
     }
@@ -2192,7 +2201,7 @@ final class PaceRun {
                         io.out("pace: \(roomText(room)), sooner than this login's reset (\(PaceFormat.clock(left, now: io.now()))), but later than a wait holds for (\(PaceRotation.roomHoldCapText)). Checkpoint and stop; tell the user when room is back (\(next)).\n")
                     } else {
                         io.out("pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)); \(roomText(room)), in \(PaceFormat.human(Int(room.at.timeIntervalSince(io.now()).rounded()))) — beyond the \(PaceRotation.roomHoldCapText) a wait holds for. Checkpoint and stop; resume after \(next).\n")
-                        progress(informedOthers(others))
+                        progress(informedOthers(others, namingRoom: false))
                     }
                     throw PaceExit(code: 20)
                 }

@@ -166,6 +166,8 @@ struct PaceNextRoomTests {
             if informed {
                 #expect(result.out.contains("— beyond the 7 days a wait holds for. Checkpoint and stop; resume after \(when).\n"),
                         "\(result.out)")
+                // Once: the other-logins line after it does not say it again.
+                #expect(result.out.components(separatedBy: Self.room(next, now: start)).count == 2, "\(result.out)")
             } else {
                 #expect(result.out.contains("), but later than a wait holds for (7 days). Checkpoint and stop; tell the user when room is back (\(when)).\n"),
                         "\(result.out)")
@@ -260,6 +262,25 @@ struct PaceNextRoomTests {
                 #expect(result.out.contains("and did not switch."), "\(name): \(result.out)")
             }
         }
+    }
+
+    /// Informed, a wait whose hold for the room ran out reads the heartbeat
+    /// once more for its other-logins line, and finds the room still about
+    /// now: a hold, not a room further off than a wait holds for. The line
+    /// must not say "later than a wait holds for" (0.9.21 review).
+    @Test func anInformedStopAfterTheHoldDoesNotCallTheRoomTooFar() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start))
+        let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"],
+                             extra: Fixtures.inSession(["PACER_PACING": "informed"]), clock: clock, onSleep: { _ in
+            try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(clock.now))
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(result.out.contains("and did not switch."), "\(result.out)")
+        #expect(!result.out.contains("later than a wait holds for"), "\(result.out)")
+        #expect(box.stateText.contains("\"switch\": \"none\""), "\(box.stateText)")
     }
 
     /// The switcher works its next room out from a reset's seconds left on
