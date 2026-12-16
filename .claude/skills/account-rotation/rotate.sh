@@ -951,7 +951,12 @@ while :; do
       switch_to "$pick" "off a NEVER slot: $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}")); $act is not for Claude Code"
     elif [ "$pref_live" = 1 ] && [ "$on_pref" = 0 ] && [[ " $qual " == *" ${ID[$PREFER_SLOT]} "* ]]; then
       switch_to "$PREFER_SLOT" "spend first: $PREFER_SLOT at $(eff5 "${ID[$PREFER_SLOT]}")%, 7d $(eff7 "${ID[$PREFER_SLOT]}")%, until $(date -u -r "$PREFER_UNTIL" '+%a %H:%MZ'); $act at ${mine}%, 7d ${mywk}%"
-    elif [ "$outlasts" = 1 ] && [ "$mine" -ge $(( at - 3 )) ]; then
+    # Not when the week is spent: a 5h reset brings back nothing then. This
+    # branch came first and ended a weekly hold (the heartbeat said
+    # holding:false for the rest of the 5h window, so `pacer wait` gave up),
+    # and it blocked the 7-day switch to an account with room (Pacer review,
+    # 2026-12-16).
+    elif [ "$outlasts" = 1 ] && [ "$mine" -ge $(( at - 3 )) ] && ! week_due; then
       [ "$DRY" = 1 ] && say "no switch: $act at ${mine}% rides out its reset in $(fmt_left "$myleft") (at ${burn}%/h it cannot reach 100% first)"
     # Limit: no "GAP below the active" test any more. Any target with room
     # for BRIDGE_MIN_MINUTES of burn beats pausing every session; a nearly full

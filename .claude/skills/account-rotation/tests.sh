@@ -289,6 +289,9 @@ FOREIGN=1 t "N5 repair never switches onto a NEVER slot: hold" \
   1 "1:null:-:79:ok 5:0:-:0:ok 4:null:-:0:ok" 'NEVER=5' "$(( NOW - 3600 )) 1 - - 5"
 # --- a login about to end is not a target, and the Mac leaves it (LOGIN_LEAD) ---
 LS="2:0:-:99:ok 4:0:-:100:ok"
+t "RO1 weekly spent, 5h near its point and resetting: HOLD" '^[0-9:]{8} HOLD 1 ' 1 "1:92:5:100:ok 3:0:-:99:ok 4:0:-:100:ok"
+t "RO2 the same with a target: the 7-day switch" 'WOULD SWITCH → 3 .*\[7-day: 1 at 100%' 1 "1:92:5:100:ok 3:0:-:10:ok 4:0:-:100:ok"
+t "RO3 weekly fine, 5h near its point and resetting: rides out" 'no switch: 1 at 92% rides out its reset' 1 "1:92:5:40:ok 3:0:-:10:ok 4:0:-:100:ok"
 t "LG1 a target whose login ends within LOGIN_LEAD is passed over: HOLD" '^[0-9:]{8} HOLD 1 ' \
   1 "1:null:-:91:ok 3:null:-:0:ok:8640:30 $LS" "" "" '3: 0% room 93, idle, 7d 0% \[login ends in 0h(29|30)m\]'
 t "LG2 on an account whose login ends within LOGIN_LEAD: off it" 'WOULD SWITCH → 1 .*\[off an ending login: 3.s login ends in 0h(29|30)m' \
