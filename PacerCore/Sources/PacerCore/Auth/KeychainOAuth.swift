@@ -31,6 +31,16 @@ public struct OAuthCredential: Sendable, Equatable, Codable {
     /// Max 5× one, and `subscriptionType` calls both "max".
     public let rateLimitTier: String?
 
+    /// Which Claude Desktop login issued this token, as an opaque name
+    /// (`DesktopOAuth.loginIdentity`); nil for every other source (#482).
+    ///
+    /// Desktop writes each token it is issued under the same cache key, so a
+    /// fresh token carries the same name as the one it replaced. That is how
+    /// the poller knows a fresh token's account before its first poll: from
+    /// the lane of an earlier token of the same login, which has read usage.
+    /// A hash, never the account's id, and it names no token.
+    public let desktopLogin: String?
+
     /// Version of the *persisted* shape, for the copy Pacer caches in its own
     /// keychain item.
     ///
@@ -40,12 +50,13 @@ public struct OAuthCredential: Sendable, Equatable, Codable {
     /// added to this struct would decode as nil out of an old blob and stay
     /// nil for the life of the token — months — with nothing to notice.
     /// `rateLimitTier` was exactly that: present in Claude's credentials,
-    /// invisible to Pacer.
+    /// invisible to Pacer. So was `desktopLogin` (3), for the Desktop tokens
+    /// in Pacer's token pool.
     ///
     /// A blob written before this existed decodes as nil, which forces one
     /// re-read and one rewrite. Freshly parsed credentials carry the current
     /// version, so it is one extra read per install, not per poll.
-    public static let currentStoredVersion = 2
+    public static let currentStoredVersion = 3
     public let storedVersion: Int?
 
     public init(
@@ -54,6 +65,7 @@ public struct OAuthCredential: Sendable, Equatable, Codable {
         refreshToken: String? = nil,
         subscriptionType: String?,
         rateLimitTier: String? = nil,
+        desktopLogin: String? = nil,
         storedVersion: Int? = OAuthCredential.currentStoredVersion
     ) {
         self.accessToken = accessToken
@@ -61,6 +73,7 @@ public struct OAuthCredential: Sendable, Equatable, Codable {
         self.refreshToken = refreshToken
         self.subscriptionType = subscriptionType
         self.rateLimitTier = rateLimitTier
+        self.desktopLogin = desktopLogin
         self.storedVersion = storedVersion
     }
 
@@ -76,7 +89,7 @@ public struct OAuthCredential: Sendable, Equatable, Codable {
     public var stampedAsCurrent: OAuthCredential {
         OAuthCredential(accessToken: accessToken, expiresAt: expiresAt,
                         refreshToken: refreshToken, subscriptionType: subscriptionType,
-                        rateLimitTier: rateLimitTier,
+                        rateLimitTier: rateLimitTier, desktopLogin: desktopLogin,
                         storedVersion: OAuthCredential.currentStoredVersion)
     }
 

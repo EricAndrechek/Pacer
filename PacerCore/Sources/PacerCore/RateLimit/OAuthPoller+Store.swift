@@ -46,18 +46,21 @@ extension OAuthPoller {
         var activeKey: String?
         var activeOrg: String?
         var metaPrimaryOrg: String?
+        /// The accounts that back off, saved beside the lanes (#482).
+        var refusals: [String: AccountRefusal] = [:]
     }
 
-    /// Every persisted lane's metadata, and the account the store says is
-    /// active. Pure reads.
+    /// Every persisted lane's metadata, the accounts that back off, and the
+    /// account the store says is active. Pure reads.
     nonisolated static func readLaneMeta(container: ModelContainer) -> LoadedLaneMeta {
         let context = ModelContext(container)
         let rows = (try? context.fetch(FetchDescriptor<TokenLaneMeta>())) ?? []
         var map: [String: LaneMetaSnapshot] = [:]
+        var refusals: [String: AccountRefusal] = [:]
         var metaPrimary: String?
         for r in rows {
             let account = OAuthPollScheduler.AccountStatus(rawValue: r.accountRaw)
-            map[r.id] = LaneMetaSnapshot(
+            let snapshot = LaneMetaSnapshot(
                 id: r.id,
                 sourceRaw: r.sourceRaw,
                 organizationId: r.organizationId,
@@ -67,17 +70,26 @@ extension OAuthPoller {
                 cooldownUntil: r.cooldownUntil,
                 consecutiveFailures: r.consecutiveFailures
             )
+            // An account's backoff, not a lane: never restored onto a token.
+            if r.sourceRaw == AccountRefusal.metaSource {
+                if let saved = AccountRefusal.from(metaRow: snapshot) { refusals[saved.account] = saved.refusal }
+                continue
+            }
+            map[r.id] = snapshot
             if account == .primary, metaPrimary == nil { metaPrimary = r.organizationId }
         }
         // The active account is the source of truth for `activeAccountKey`.
         let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
         let active = accounts.first { $0.isActive }
         return LoadedLaneMeta(meta: map, activeKey: active?.id, activeOrg: active?.organizationId,
-                              metaPrimaryOrg: metaPrimary)
+                              metaPrimaryOrg: metaPrimary, refusals: refusals)
     }
 
     /// Upsert every lane's metadata by fingerprint and delete the rows of
-    /// tokens no longer in the pool. Returns whether the save landed.
+    /// tokens no longer in the pool. Returns whether the save landed. The
+    /// accounts that back off come in as rows of their own
+    /// (`AccountRefusal.metaRow`), so an account whose backoff ended is deleted
+    /// the same way.
     ///
     /// Fetches the whole table, as before: one row per token, a handful, and
     /// the rows to prune are exactly the ones no lane names.

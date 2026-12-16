@@ -1,5 +1,6 @@
 import Foundation
 import CommonCrypto
+import CryptoKit
 
 /// Errors from `DesktopOAuth.read()`. Distinct from `KeychainOAuthError`
 /// because the failure modes differ — Desktop stores its token encrypted,
@@ -191,7 +192,8 @@ public struct DesktopOAuth: Sendable {
                 expiresAt: expiresAt,
                 refreshToken: entry["refreshToken"] as? String,
                 subscriptionType: entry["subscriptionType"] as? String,
-                rateLimitTier: entry["rateLimitTier"] as? String
+                rateLimitTier: entry["rateLimitTier"] as? String,
+                desktopLogin: loginIdentity(cacheKey: key)
             )
             // A missing expiry sorts as "never expires" so it leads.
             rows.append((key, expiresAt ?? .distantFuture, cred))
@@ -201,6 +203,25 @@ public struct DesktopOAuth: Sendable {
                 : $0.key != $1.key ? $0.key < $1.key : $0.cred.accessToken < $1.cred.accessToken
         }
         return rows.map(\.cred)
+    }
+
+    /// An opaque, stable name for the Desktop login a cache entry belongs to
+    /// (`OAuthCredential.desktopLogin`, #482): a hash of the key's first two
+    /// fields, the OAuth client and the account. nil for a key without both.
+    ///
+    /// Desktop writes every token a login is issued under that login's key,
+    /// replacing the one before, so a fresh token has the same name as the
+    /// token it replaced, and two tokens with one name belong to one account.
+    /// The host and the scopes (the rest of the key; the host has colons of
+    /// its own) are left out: neither says whose token it is, and a Desktop
+    /// update that changed the scopes it asks for would otherwise rename the
+    /// login. Hashed so the account's id is not kept beside the token in
+    /// Pacer's token pool.
+    static func loginIdentity(cacheKey: String) -> String? {
+        let fields = cacheKey.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard fields.count >= 2, !fields[0].isEmpty, !fields[1].isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data("\(fields[0]):\(fields[1])".utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Convenience: the single freshest `user:profile` credential. `nil` when

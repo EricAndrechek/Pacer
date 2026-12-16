@@ -18,34 +18,7 @@ import Testing
     /// so a round-trip proves the CommonCrypto wiring (PBKDF2 + AES-128-CBC
     /// + v10 prefix + PKCS#7) is correct.
     private func encryptV10(_ plaintext: Data, keyPassword: Data = testKey) -> String {
-        let key = DesktopOAuth.pbkdf2SHA1(
-            password: keyPassword, salt: Data("saltysalt".utf8),
-            rounds: 1003, keyLength: kCCKeySizeAES128
-        )!
-        let iv = Data(repeating: 0x20, count: kCCBlockSizeAES128)
-        var out = Data(count: plaintext.count + kCCBlockSizeAES128)
-        var moved = 0
-        let status = out.withUnsafeMutableBytes { o in
-            plaintext.withUnsafeBytes { p in
-                key.withUnsafeBytes { k in
-                    iv.withUnsafeBytes { v in
-                        CCCrypt(
-                            CCOperation(kCCEncrypt),
-                            CCAlgorithm(kCCAlgorithmAES),
-                            CCOptions(kCCOptionPKCS7Padding),
-                            k.baseAddress, key.count,
-                            v.baseAddress,
-                            p.baseAddress, plaintext.count,
-                            o.baseAddress, o.count,
-                            &moved
-                        )
-                    }
-                }
-            }
-        }
-        precondition(status == kCCSuccess)
-        out.removeSubrange(moved..<out.count)
-        return (Data("v10".utf8) + out).base64EncodedString()
+        DesktopCacheFixture.encryptV10(plaintext, keyPassword: keyPassword)
     }
 
     private func key(client: String, scopes: String) -> String {
@@ -113,6 +86,41 @@ import Testing
         dict[key(client: "b", scopes: "user:profile")] = ["token": "good", "expiresAt": 1_000_000]
         let cred = DesktopOAuth.freshestProfileCredential(cache: dict)
         #expect(cred?.accessToken == "good")
+    }
+
+    // MARK: - Which login issued a token (#482)
+
+    @Test("a fresh token of the same Desktop login carries the same login name; another account's does not (#482)")
+    func loginIdentitySurvivesATokenRotation() {
+        func login(_ cacheKey: String, _ token: String) -> String? {
+            DesktopOAuth.profileCredentials(cache: [cacheKey: ["token": token, "expiresAt": 1_000_000]])
+                .first?.desktopLogin
+        }
+        let before = login("c1:acct-b:\(Self.host):user:inference user:profile", "old-token")
+        let after = login("c1:acct-b:\(Self.host):user:inference user:profile", "new-token")
+        #expect(before != nil)
+        #expect(before == after, "Desktop replaced the login's token under the same key")
+        // The scopes and the host say nothing of whose token it is.
+        #expect(login("c1:acct-b:https://other.example:user:profile", "t") == before)
+        // Another account, or another client, is another login.
+        #expect(login("c1:acct-c:\(Self.host):user:profile", "t") != before)
+        #expect(login("c2:acct-b:\(Self.host):user:profile", "t") != before)
+        // Never the account's id itself.
+        #expect(before?.contains("acct-b") == false)
+        // A key without a client and an account names no login.
+        #expect(DesktopOAuth.loginIdentity(cacheKey: "justonefield") == nil)
+        #expect(DesktopOAuth.loginIdentity(cacheKey: ":acct:host") == nil)
+    }
+
+    @Test("a credential's Desktop login survives the pool's round trip; an older blob decodes without one (#482)")
+    func loginIdentityIsPersisted() throws {
+        let cred = OAuthCredential(accessToken: "t", expiresAt: nil, subscriptionType: "max", desktopLogin: "0123abcd")
+        let decoded = try JSONDecoder().decode(OAuthCredential.self, from: JSONEncoder().encode(cred))
+        #expect(decoded.desktopLogin == "0123abcd")
+        #expect(decoded.stampedAsCurrent.desktopLogin == "0123abcd")
+        let old = try JSONDecoder().decode(OAuthCredential.self, from: Data(#"{"accessToken":"t","storedVersion":2}"#.utf8))
+        #expect(old.desktopLogin == nil)
+        #expect(!old.isCurrentStoredShape, "a pooled Desktop token is refreshed once to learn its login")
     }
 
     // MARK: - read() orchestration (injected readers)

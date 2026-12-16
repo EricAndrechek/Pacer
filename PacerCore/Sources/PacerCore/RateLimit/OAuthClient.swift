@@ -203,7 +203,7 @@ public struct OAuthClient: Sendable {
         case .failure(let error):
             return .failure(error)
         }
-        let result = await performFetch(credential: credential)
+        let result = await performFetch(credential: credential).result
         // Preserve the single-token path's behavior: a 401 on the held
         // copy drops it so the next poll re-derives from the sources.
         if case .failure(.unauthorized) = result, fromHeldStore {
@@ -219,13 +219,31 @@ public struct OAuthClient: Sendable {
     /// selection won't re-pick it) but never touches the held store;
     /// lane lifecycle is the poller's job.
     public func fetchUsage(using credential: OAuthCredential) async -> Result<RateLimitSnapshot, OAuthClientError> {
+        await performFetch(credential: credential).result
+    }
+
+    /// One poll's answer, and the account the response named.
+    public struct UsageResponse: Sendable {
+        public let result: Result<RateLimitSnapshot, OAuthClientError>
+        /// The response's `anthropic-organization-id`, whatever its status;
+        /// nil when there was no response or no header. A good reading always
+        /// carries it (and it is in `RateLimitSnapshot` too). Whether Anthropic
+        /// sends it with a refusal is not documented, so a caller must work
+        /// without it: the poller uses it, when present, to tell whose token a
+        /// refused one is before it has ever read usage (#482).
+        public let organizationId: String?
+    }
+
+    /// `fetchUsage(using:)`, with the account the response named whatever its
+    /// status (`UsageResponse.organizationId`).
+    public func fetchUsageResponse(using credential: OAuthCredential) async -> UsageResponse {
         await performFetch(credential: credential)
     }
 
     /// The shared HTTP round-trip: build → send → status-branch → decode.
     /// On 401 it rejects the token; held-store cleanup is left to the
     /// caller so the specific-token path doesn't disturb resolution state.
-    private func performFetch(credential: OAuthCredential) async -> Result<RateLimitSnapshot, OAuthClientError> {
+    private func performFetch(credential: OAuthCredential) async -> UsageResponse {
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "GET"
         request.setValue("Bearer \(credential.accessToken)", forHTTPHeaderField: "Authorization")
@@ -242,7 +260,14 @@ public struct OAuthClient: Sendable {
         do {
             (data, response) = try await transport(request)
         } catch {
-            return .failure(.transport(underlying: error))
+            return UsageResponse(result: .failure(.transport(underlying: error)), organizationId: nil)
+        }
+        // The account this response belongs to: the same-account guard's
+        // input on a good reading, and on a refusal, when it is there, whose
+        // token was refused.
+        let orgId = response.value(forHTTPHeaderField: "anthropic-organization-id")
+        func answer(_ result: Result<RateLimitSnapshot, OAuthClientError>) -> UsageResponse {
+            UsageResponse(result: result, organizationId: orgId)
         }
 
         let body = String(data: data, encoding: .utf8) ?? "<non-UTF8 body, \(data.count) bytes>"
@@ -253,17 +278,14 @@ public struct OAuthClient: Sendable {
             // This token is bad. Blocklist it so resolution / lane
             // selection falls through to the next candidate.
             rejected.reject(credential.accessToken)
-            return .failure(.unauthorized(body: truncate(body, max: 200)))
+            return answer(.failure(.unauthorized(body: truncate(body, max: 200))))
         case 429:
-            return .failure(.rateLimited(
+            return answer(.failure(.rateLimited(
                 retryAfter: parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
-            ))
+            )))
         default:
-            return .failure(.http(status: response.statusCode, body: truncate(body, max: 200)))
+            return answer(.failure(.http(status: response.statusCode, body: truncate(body, max: 200))))
         }
-
-        // Same-account guard input: the account this response belongs to.
-        let orgId = response.value(forHTTPHeaderField: "anthropic-organization-id")
 
         // Decode. We tolerate either window being missing/null and
         // tolerate `resets_at: null`. Only a wholly-broken shape is a
@@ -272,9 +294,9 @@ public struct OAuthClient: Sendable {
         do {
             snapshot = try decode(body: data, sampledAt: now(), organizationId: orgId)
         } catch {
-            return .failure(.responseSchemaMismatch(error.localizedDescription))
+            return answer(.failure(.responseSchemaMismatch(error.localizedDescription)))
         }
-        return .success(snapshot)
+        return answer(.success(snapshot))
     }
 
     /// All usable (non-expired, non-rejected) candidate credentials for

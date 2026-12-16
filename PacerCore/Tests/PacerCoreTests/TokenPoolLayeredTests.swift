@@ -22,21 +22,7 @@ import Testing
 
     /// Mirror of `DesktopOAuth.decrypt` in the encrypt direction.
     private func encryptV10(_ plaintext: Data, keyPassword: Data = testKey) -> String {
-        let key = DesktopOAuth.pbkdf2SHA1(password: keyPassword, salt: Data("saltysalt".utf8),
-                                          rounds: 1003, keyLength: kCCKeySizeAES128)!
-        let iv = Data(repeating: 0x20, count: kCCBlockSizeAES128)
-        var out = Data(count: plaintext.count + kCCBlockSizeAES128)
-        var moved = 0
-        let status = out.withUnsafeMutableBytes { o in
-            plaintext.withUnsafeBytes { p in key.withUnsafeBytes { k in iv.withUnsafeBytes { v in
-                CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
-                        k.baseAddress, key.count, v.baseAddress, p.baseAddress, plaintext.count,
-                        o.baseAddress, o.count, &moved)
-            }}}
-        }
-        precondition(status == kCCSuccess)
-        out.removeSubrange(moved..<out.count)
-        return (Data("v10".utf8) + out).base64EncodedString()
+        DesktopCacheFixture.encryptV10(plaintext, keyPassword: keyPassword)
     }
 
     /// A single `user:profile` cache blob for `token`, encrypted with `key`.

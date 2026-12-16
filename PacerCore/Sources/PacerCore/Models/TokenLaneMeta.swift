@@ -17,6 +17,10 @@ import SwiftData
 /// No secret lives here (no token bytes — only the fingerprint), but the
 /// org id is account-identifying, so like the rest of Pacer's data it
 /// stays in the local App Group store and never leaves the device.
+///
+/// Beside the lanes' rows, one row per account that backs off after being
+/// refused on every lane (#482), with `sourceRaw` `account-refusal`: see
+/// `OAuthPoller.AccountRefusal`, which says what its columns hold.
 @Model
 public final class TokenLaneMeta {
     /// The lane's opaque fingerprint (`OAuthPoller.laneId`) — 12 hex chars

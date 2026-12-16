@@ -302,7 +302,8 @@ import Testing
     private static func twoLanes(
         _ script: ForbiddenScript, second: Bool = true, parked: [String] = [],
         configuration: OAuthPoller.Configuration = .init(laneCooldownBase: 0, laneCooldownMax: 0),
-        switcherLoginsRead: Bool = true, keychainReadable: Bool = true
+        switcherLoginsRead: Bool = true, keychainReadable: Bool = true,
+        desktop: DesktopBox? = nil
     ) throws -> TwoLanes {
         let box = ForbiddenKeychainBox(token: "tokA")
         let kc = KeychainOAuth(rawReader: {
@@ -317,8 +318,14 @@ import Testing
         let parkedCredentials = parked.map {
             OAuthCredential(accessToken: $0, expiresAt: Date().addingTimeInterval(86_400 * 30), subscriptionType: nil)
         }
-        let client = OAuthClient(keychain: kc, parkedCredentials: { parkedCredentials }, transport: transport,
-                                 desktopEnabled: { false }, heldStore: held)
+        // Claude Desktop's token cache when the test gives one, decrypted with
+        // the key Pacer has cached, so no keychain read is ever made.
+        let client = OAuthClient(
+            keychain: kc, parkedCredentials: { parkedCredentials }, transport: transport,
+            desktop: DesktopOAuth(keyReader: { .success(DesktopCacheFixture.key) },
+                                  cacheReader: { desktop?.blobs() }),
+            desktopEnabled: { desktop != nil }, heldStore: held,
+            desktopKeyStore: EphemeralDesktopKeyStore(DesktopCacheFixture.key))
         let clock = TestClock()
         let pool = EphemeralTokenPoolStore()
         let container = try makeContainer()
@@ -1391,27 +1398,30 @@ import Testing
         #expect(OAuthPoller.refusalBackoffMax == OAuthPoller.forbidden403Backoff, "never longer than a park")
     }
 
-    @Test("a non-active account refused on every lane waits a quarter of the streak's age between retries: fewer polls over a day (#482)")
+    @Test("a non-active account refused on every lane waits a quarter of the refusal's age between retries: fewer polls over a day (#482)")
     func refusedEverywhereBacksOff() async throws {
         let backedOff = try await Self.orgBRefusedEverywhere()
         let day = await Self.passes(["tokB", "tokC"], backedOff, for: 24 * Self.hour)
         let exempt = try await Self.orgBRefusedEverywhere(orgBActive: true)
         let exemptDay = await Self.passes(["tokB", "tokC"], exempt, for: 24 * Self.hour)
         for token in ["tokB", "tokC"] {
-            let times = day.times(token)
-            #expect(times.count < exemptDay.times(token).count - 8, "\(token): \(times.count) polls")
-            // The 1st and 2nd 403 cool as always (5, 10 min). From the 3rd on,
-            // each wait is the rule's for the streak's age then, give or take a
-            // loop pass and the account's rotation.
-            guard let start = times.first, times.count > 4 else {
-                Issue.record("\(token) polled \(times.count) times"); continue
-            }
-            for (i, gap) in Self.gaps(times).enumerated() where i >= 2 {
-                let want = OAuthPoller.refusalBackoff(streakAge: times[i].timeIntervalSince(start))
-                #expect(gap >= want && gap <= want + 600, "\(token) wait \(i): \(Int(gap / 60)) min, rule \(Int(want / 60))")
-            }
-            #expect(Self.gaps(times).max() ?? 0 >= 4 * Self.hour, "\(token) reached the longer waits")
+            #expect(day.times(token).count < exemptDay.times(token).count - 8, "\(token): \(day.times(token).count) polls")
+            #expect(day.times(token).count >= 4, "\(token) still takes its turn at the account's slots")
         }
+        // The account backs off, not each token: its retries, whichever token
+        // is due, one a slot. The 1st and 2nd 403 on each token cool as always
+        // (5, then 10 min), and the 3rd on tokB backs the account off. From
+        // then on each wait is the rule's for the account's age, counted from
+        // the first refusal, give or take a loop pass and the sweep's spacing.
+        let account = (day.times("tokB") + day.times("tokC")).sorted()
+        guard let start = account.first, account.count > 6 else {
+            Issue.record("orgB polled \(account.count) times"); return
+        }
+        for (i, gap) in Self.gaps(account).enumerated() where i >= 4 {
+            let want = OAuthPoller.refusalBackoff(streakAge: account[i].timeIntervalSince(start))
+            #expect(gap >= want && gap <= want + 600, "account wait \(i): \(Int(gap / 60)) min, rule \(Int(want / 60))")
+        }
+        #expect(Self.gaps(account).max() ?? 0 >= 4 * Self.hour, "reached the longer waits")
         #expect(backedOff.counts["oauth.lane_backoff.active_exempt"] == 0)
     }
 
@@ -1490,49 +1500,56 @@ import Testing
         #expect(t.counts["oauth.lane_backoff.active_exempt"] > 0)
     }
 
-    @Test("a good reading on a lane ends its backoff: a new refusal cools as ordinary again (#482)")
+    @Test("a good reading ends the account's backoff: a new refusal starts a young one, not the old 6 h (#482)")
     func recoveryResetsTheBackoff() async throws {
         let t = try await Self.orgBRefusedEverywhere()
         _ = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)   // waits are 6 h now
+        #expect(await t.poller.accountRefusalForTesting("orgB") != nil)
         // Each token reads once more, then is refused again.
         let again: [ForbiddenScript.Step] = [.okOrg("orgB"), .status(403, body: Self.accountRefusal)]
         t.script.set("tokB", again)
         t.script.set("tokC", again)
         let after = await Self.passes(["tokB", "tokC"], t, for: 8 * Self.hour)
-        for token in ["tokB", "tokC"] {
-            let times = after.times(token)
-            guard times.count >= 4, let read = times.first else {
-                Issue.record("\(token) polled \(times.count) times"); continue
-            }
-            // The read, then a new streak: three refusals within the ordinary
-            // cooling (5, then 10 min), not 6 h apart.
-            #expect(times[3].timeIntervalSince(read) <= 45 * 60,
-                    "\(token): \(Self.gaps(times).map { Int($0 / 60) }) min")
+        let account = (after.times("tokB") + after.times("tokC")).sorted()
+        guard account.count >= 6, let read = account.first else {
+            Issue.record("orgB polled \(account.count) times"); return
         }
+        // The read, the other token lifted and read too, then a new refusal:
+        // three 403s on the first token within the ordinary cooling, and from
+        // then on the young refusal's waits (an hour), not 6 h.
+        let young = Self.gaps(account.filter { $0.timeIntervalSince(read) <= 4 * Self.hour })
+        #expect(account[4].timeIntervalSince(read) <= 45 * 60, "\(young.map { Int($0 / 60) }) min")
+        #expect(young.count >= 6 && young.allSatisfy { $0 <= Self.hour + 600 }, "\(young.map { Int($0 / 60) }) min")
         let bands = t.counts.under("oauth.lane_backoff.")
         #expect(bands["oauth.lane_backoff.6h"] ?? 0 > 0, "backed off to 6 h before the read")
+        // Backing off again, from the new refusal.
+        let refusal = await t.poller.accountRefusalForTesting("orgB")
+        #expect(refusal.map { $0.since > read } ?? false, "a new refusal: \(String(describing: refusal))")
     }
 
-    @Test("a good reading the loop takes on one lane lifts the other lane's backoff, which then parks beside it (#482)")
+    @Test("a good reading on one lane lifts the other lanes' backoff, which then park beside it (#482)")
     func aSiblingsReadingLiftsTheBackoff() async throws {
         let t = try await Self.orgBRefusedEverywhere()
-        _ = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)   // both wait 6 h now
-        // A 503 ends tokB's streak, so its next one is young (hourly retries)
-        // while tokC's stays old (6 h waits).
-        t.script.set("tokB", [.status(503), .status(403, body: Self.accountRefusal)])
-        _ = await Self.passes(["tokB"], t, for: 7 * Self.hour) { !$0.times("tokB").isEmpty }
-        let split = await Self.passes(["tokB", "tokC"], t, for: 4.5 * Self.hour)
-        guard let lastC = split.times("tokC").last else { Issue.record("tokC not polled"); return }
-        #expect(split.times("tokB").count >= 3, "tokB retries hourly: \(Self.gaps(split.times("tokB")))")
-        // tokB reads fine at its next scheduled poll, with tokC hours from due.
-        t.script.set("tokB", [.okOrg("orgB")])
-        let after = await Self.passes(["tokB", "tokC"], t, for: 2 * Self.hour)
-        guard let read = after.times("tokB").first, let nextC = after.times("tokC").first else {
-            Issue.record("tokB read at \(after.times("tokB")), tokC retried at \(after.times("tokC"))"); return
+        _ = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)   // the account waits 6 h now
+        // Run until a slot has just been taken: both tokens then wait hours.
+        let toSlot = await Self.passes(["tokB", "tokC"], t, for: 7 * Self.hour) {
+            !$0.times("tokB").isEmpty || !$0.times("tokC").isEmpty
         }
-        #expect(read.timeIntervalSince(lastC) < OAuthPoller.refusalBackoffMax - Self.hour,
-                "tokB read well inside tokC's 6 h wait")
-        #expect(nextC >= read && nextC.timeIntervalSince(read) <= 900,
+        guard let slot = (toSlot.times("tokB") + toSlot.times("tokC")).first else {
+            Issue.record("no slot within 7 h"); return
+        }
+        t.clock.advance(by: Self.hour)
+        // tokB reads fine when tested by hand, well inside the account's wait.
+        t.script.set("tokB", [.okOrg("orgB")])
+        #expect(await t.poller.testLane(id: OAuthPoller.laneId("tokB")) == .otherAccount(org: "orgB"))
+        let read = t.clock.now()
+        #expect(read.timeIntervalSince(slot) < OAuthPoller.refusalBackoffMax - Self.hour)
+        #expect(await t.poller.accountRefusalForTesting("orgB") == nil, "the account no longer backs off")
+        let after = await Self.passes(["tokC"], t, for: 2 * Self.hour)
+        guard let nextC = after.times("tokC").first else {
+            Issue.record("tokC not retried after tokB's reading"); return
+        }
+        #expect(nextC.timeIntervalSince(read) <= 900,
                 "tokC retried \(Int(nextC.timeIntervalSince(read) / 60)) min after tokB's reading")
         #expect(after.steps.contains(.polled(.forbiddenParked)), "tokB vouches: tokC alone is refused")
         #expect(t.counts["oauth.lane_parked_403"] == 1)
@@ -1656,37 +1673,213 @@ import Testing
                 == exempt.counts["oauth.lane_park_no_sibling.refused"])
     }
 
-    @Test("a backed-off lane is saved as ordinary cooling: a relaunch does not take it for a park, and its streak starts over (#482)")
-    func backoffIsNotRestoredAsAPark() async throws {
+    @Test("a backed-off account survives a relaunch: no lane is taken for a park, none is polled before the slot, and the age carries on (#482)")
+    func backoffSurvivesARelaunch() async throws {
         let t = try await Self.orgBRefusedEverywhere()
         let before = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)
-        let meta = OAuthPoller.readLaneMeta(container: t.container).meta
+        guard let saved = await t.poller.accountRefusalForTesting("orgB") else {
+            Issue.record("orgB does not back off after 30 h"); return
+        }
+        let meta = OAuthPoller.readLaneMeta(container: t.container)
+        #expect(meta.refusals["orgB"] == saved, "saved beside the lanes")
+        #expect(meta.meta.values.allSatisfy { $0.sourceRaw != OAuthPoller.AccountRefusal.metaSource },
+                "never read back as a lane")
         for token in ["tokB", "tokC"] {
-            let m = meta[OAuthPoller.laneId(token)]
+            let m = meta.meta[OAuthPoller.laneId(token)]
             #expect(m?.cooldownUntil != nil)
             #expect(!OAuthPoller.persistedMetaIsPark(lastPolledAt: m?.lastPolledAt, cooldownUntil: m?.cooldownUntil,
                                                      cooldownMax: t.configuration.laneCooldownMax),
                     "\(token) is saved as ordinary cooling")
         }
-        let declinedBefore = t.counts["oauth.lane_park_declined.no_sibling"]
         let relaunched = t.relaunch()
+        #expect(await relaunched.accountRefusalForTesting("orgB") == saved)
         let relaunchedAt = t.clock.now()
-        let after = await Self.passes(["tokB", "tokC"], t, poller: relaunched, for: 75 * 60)
-        for token in ["tokB", "tokC"] {
-            guard let last = before.times(token).last, let next = after.times(token).first else {
-                Issue.record("\(token) not polled within 75 min of the relaunch"); continue
-            }
-            #expect(next.timeIntervalSince(max(relaunchedAt, last.addingTimeInterval(Self.hour))) <= 600)
-        }
+        let after = await Self.passes(["tokB", "tokC"], t, poller: relaunched, for: 14 * Self.hour)
         #expect(!after.steps.contains(.polled(.forbiddenParked)))
-        // A new streak: its first two 403s on each lane try no park.
-        let refusedAfter = after.times("tokB").count + after.times("tokC").count
-        // Named parts: the Swift 6.0 compiler on the macos-15 runner can't
-        // type-check this as one #expect expression in reasonable time.
-        let declinedNow: Int = t.counts["oauth.lane_park_declined.no_sibling"] - declinedBefore
-        let attemptsB: Int = max(0, after.times("tokB").count - 2)
-        let attemptsC: Int = max(0, after.times("tokC").count - 2)
-        #expect(declinedNow == attemptsB + attemptsC, "\(refusedAfter) refused polls after the relaunch")
+        let account = (after.times("tokB") + after.times("tokC")).sorted()
+        guard let first = account.first, account.count >= 2 else {
+            Issue.record("orgB polled \(account.count) times in 14 h after the relaunch"); return
+        }
+        // Nothing before the slot the last launch set, then the slot's one poll.
+        #expect(first >= saved.retryAt && first.timeIntervalSince(saved.retryAt) <= 600,
+                "first retry \(Int(first.timeIntervalSince(relaunchedAt) / 60)) min after the relaunch")
+        // That refusal is the account's, 30 h old: 6 h to the next, not the
+        // hour a new streak would start at.
+        #expect(account[1].timeIntervalSince(first) >= OAuthPoller.refusalBackoffMax,
+                "\(Self.gaps(account).map { Int($0 / 60) }) min")
+        #expect(account.count <= 3, "\(account.count) refused polls in 14 h")
+        guard let lastBefore = (before.times("tokB") + before.times("tokC")).max() else { return }
+        #expect(first.timeIntervalSince(lastBefore) >= OAuthPoller.refusalBackoffMax - 600)
+    }
+
+    // MARK: - The account backs off, whichever token (#482)
+
+    /// orgA's keychain token (tokA) reads fine; orgB is one Claude Desktop
+    /// login (`loginB`), whose token deskA read once and is then refused.
+    /// Its fresh tokens (deskB, deskC, …) are refused from their first poll,
+    /// or as `fresh` scripts them. Real cooling. Returns once orgB backs off.
+    private static let loginB = "client-1:acct-b:https://api.anthropic.com:user:inference user:profile"
+    private static let freshDesktopTokens = ["deskB", "deskC", "deskD", "deskE", "deskF", "deskG", "deskH",
+                                             "deskI", "deskJ", "deskK", "deskL", "deskM", "deskN"]
+
+    private static func orgBDesktopBacksOff(
+        fresh: [ForbiddenScript.Step] = [.status(403, body: OAuthPollerTests.accountRefusal)]
+    ) async throws -> (t: TwoLanes, desktop: DesktopBox) {
+        let desktop = DesktopBox()
+        desktop.set(loginB, "deskA")
+        var steps: [String: [ForbiddenScript.Step]] = [
+            "tokA": [.okOrg("orgA")], "deskA": [.okOrg("orgB"), .status(403, body: Self.accountRefusal)]]
+        for token in freshDesktopTokens { steps[token] = fresh }
+        let t = try Self.twoLanes(ForbiddenScript(steps), second: false, configuration: .init(), desktop: desktop)
+        for _ in 0..<2 { _ = await t.poller.runOnce() }   // tokA, so orgA is active; then deskA
+        #expect(await t.poller.snapshot().activeAccountKey == "orgA")
+        _ = await Self.passes(["deskA"], t, for: 40 * 60)   // its 403s: 5, 10 min, then the backoff
+        #expect(await t.poller.accountRefusalForTesting("orgB") != nil, "orgB backs off")
+        return (t, desktop)
+    }
+
+    @Test("a fresh Desktop token of an account that backs off waits for the account's slot, not polled at once (#482)")
+    func aFreshTokenInheritsTheBackoff() async throws {
+        let (t, desktop) = try await Self.orgBDesktopBacksOff()
+        guard let slot = await t.poller.accountRefusalForTesting("orgB")?.retryAt else { return }
+        #expect(slot > t.clock.now().addingTimeInterval(15 * 60))
+        // Desktop is issued a fresh token for the same login.
+        desktop.set(Self.loginB, "deskB")
+        await t.poller.rediscoverTokens()
+        #expect(await t.poller.cooldownUntilForTesting(token: "deskB") == slot, "held to the account's slot")
+        #expect(t.counts["oauth.lane_backoff_inherited"] == 1)
+        let beforeSlot = await Self.passes(["deskA", "deskB"], t, for: 2 * Self.hour) {
+            _ in t.clock.now().addingTimeInterval(120) >= slot   // the last pass before the slot
+        }
+        #expect(beforeSlot.times("deskB").isEmpty, "the fresh token is not polled before the slot")
+        #expect(beforeSlot.times("deskA").isEmpty)
+        // At the slot the account is tried once, by one of its tokens, and the
+        // refusal's wait is the account's: never the 5 min a new streak starts at.
+        let atSlot = await Self.passes(["deskA", "deskB"], t, for: 1.5 * Self.hour)
+        let account = (atSlot.times("deskA") + atSlot.times("deskB")).sorted()
+        guard let first = account.first else { Issue.record("orgB not retried at its slot"); return }
+        #expect(first >= slot && first.timeIntervalSince(slot) <= 15 * 60)
+        #expect(account.count == 2 && account[1].timeIntervalSince(first) >= OAuthPoller.refusalBackoffMin,
+                "\(account.count) polls, \(Self.gaps(account).map { Int($0 / 60) }) min apart")
+        #expect(t.counts["oauth.lane_parked_403"] == 0, "the account's refusal, not the token's: no park")
+        #expect(t.counts["oauth.lane_backoff.active_exempt"] == 0)
+    }
+
+    @Test("an account's backoff grows to the 6 h cap across Desktop's fresh tokens: about 4 refused polls a day (#482)")
+    func theBackoffGrowsAcrossTokenRotations() async throws {
+        let (t, desktop) = try await Self.orgBDesktopBacksOff()
+        guard let since = await t.poller.accountRefusalForTesting("orgB")?.since else { return }
+        let tokens = ["deskA"] + Self.freshDesktopTokens
+        // Two days with a fresh token every 4 h, each refused from its first poll.
+        var issued: [String: Date] = [:]
+        var next = 0
+        let run = await Self.passes(tokens, t, for: 48 * Self.hour, beforeEach: {
+            let due = Int(t.clock.now().timeIntervalSince(since) / (4 * Self.hour))
+            if due > next, next < Self.freshDesktopTokens.count {
+                let token = Self.freshDesktopTokens[next]
+                desktop.set(Self.loginB, token)
+                issued[token] = t.clock.now()
+                next = due
+            }
+        })
+        #expect(issued.count >= 10, "Desktop issued \(issued.count) tokens")
+        let account = tokens.flatMap { run.times($0) }.sorted()
+        // Each wait is the rule's for the account's age, whichever token is
+        // tried: a fresh token never restarts it.
+        for (i, gap) in Self.gaps(account).enumerated() {
+            let want = OAuthPoller.refusalBackoff(streakAge: account[i].timeIntervalSince(since))
+            #expect(gap >= want - 60 && gap <= want + 900,
+                    "account wait \(i): \(Int(gap / 60)) min, rule \(Int(want / 60))")
+        }
+        #expect(Self.gaps(account).suffix(3).allSatisfy { $0 >= OAuthPoller.refusalBackoffMax - 60 }, "at the cap")
+        // At the cap: a refused poll every 6 h.
+        let lastDay = account.filter { t.clock.now().timeIntervalSince($0) <= 24 * Self.hour }
+        #expect(lastDay.count <= 5, "\(lastDay.count) refused polls in the last 24 h")
+        // No fresh token was polled before the account's slot: each was tried
+        // at a slot at the earliest, an hour or more after the poll before it.
+        for (token, at) in issued {
+            guard let polled = run.times(token).first else { continue }
+            let previous = account.last { $0 < polled } ?? since
+            #expect(polled.timeIntervalSince(previous) >= OAuthPoller.refusalBackoffMin - 60,
+                    "\(token), issued \(Int(polled.timeIntervalSince(at) / 60)) min before its first poll")
+        }
+        #expect(t.counts["oauth.lane_backoff_inherited"] >= 8)
+        #expect(t.counts["oauth.lane_parked_403"] == 0)
+    }
+
+    @Test("a fresh token of an account that backs off that reads ends the backoff; the old token is retried at once and parks (#482)")
+    func aFreshTokensReadingEndsTheBackoff() async throws {
+        let (t, desktop) = try await Self.orgBDesktopBacksOff(fresh: [.okOrg("orgB")])
+        guard let slot = await t.poller.accountRefusalForTesting("orgB")?.retryAt else { return }
+        desktop.set(Self.loginB, "deskB")
+        let run = await Self.passes(["deskA", "deskB"], t, for: 3 * Self.hour)
+        guard let read = run.times("deskB").first else { Issue.record("deskB never polled"); return }
+        // Held to the slot like any token of the account, then read.
+        #expect(read >= slot)
+        #expect(await t.poller.accountRefusalForTesting("orgB") == nil, "a good reading ends the backoff")
+        // deskA is lifted to its ordinary retry, refused again, and parked:
+        // deskB vouches that the account reads and only deskA is refused.
+        guard let retry = run.times("deskA").first(where: { $0 >= read }) else {
+            Issue.record("deskA not retried after deskB's reading"); return
+        }
+        #expect(retry.timeIntervalSince(read) <= 15 * 60)
+        #expect(run.steps.contains(.polled(.forbiddenParked)))
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
+    }
+
+    @Test("an account in use keeps hourly retries: its fresh token is polled at once, and none waits for a slot (#482)")
+    func anAccountInUseIsNotHeld() async throws {
+        let (t, desktop) = try await Self.orgBDesktopBacksOff()
+        #expect(await t.poller.accountRefusalForTesting("orgB") != nil)
+        // Claude Desktop is in use on orgB from now on.
+        let inUse = { t.clients.desktop(on: "orgB", lastSeenAt: t.clock.now()) }
+        inUse()
+        #expect(await t.poller.activeAccountsChanged() == 1, "deskA's backoff lifted")
+        desktop.set(Self.loginB, "deskB")
+        await t.poller.rediscoverTokens()
+        let issued = t.clock.now()
+        let run = await Self.passes(["deskA", "deskB"], t, for: 12 * Self.hour, beforeEach: inUse)
+        guard let first = run.times("deskB").first else { Issue.record("deskB never polled"); return }
+        #expect(first.timeIntervalSince(issued) <= 15 * 60, "polled at once, as any new token of an account in use")
+        for token in ["deskA", "deskB"] {
+            let gaps = Self.gaps(run.times(token))
+            #expect(run.times(token).count >= 10, "\(token): \(run.times(token).count) polls")
+            #expect(gaps.allSatisfy { $0 <= Self.hour + 600 }, "\(token): \(gaps.map { Int($0 / 60) }) min")
+        }
+        #expect(t.counts["oauth.lane_backoff_inherited"] == 0)
+        #expect(t.counts["oauth.lane_backoff.active_exempt"] > 0)
+    }
+
+    @Test("a refusal that names an account that backs off joins its backoff from the first 403, before any good reading (#482)")
+    func aRefusalNamingTheAccountJoinsItsBackoff() async throws {
+        let t = try await Self.orgBRefusedEverywhere()
+        _ = await Self.passes(["tokB", "tokC"], t, for: 30 * Self.hour)
+        guard let before = await t.poller.accountRefusalForTesting("orgB") else { return }
+        // Claude Code's keychain now holds a token Pacer has never seen; its
+        // refusal names orgB (the active account is still orgA's).
+        t.script.set("tokD", [.refusedBy("orgB")])
+        t.keychain.token = "tokD"
+        await t.poller.rediscoverTokens()
+        let run = await Self.passes(["tokD"], t, for: 5 * Self.hour)
+        guard let polled = run.times("tokD").first else { Issue.record("tokD never polled"); return }
+        #expect(run.times("tokD").count == 1, "polled once at once, then the account's wait: \(run.times("tokD"))")
+        let after = await t.poller.accountRefusalForTesting("orgB")
+        #expect(after?.since == before.since, "the account's refusal, carried on")
+        #expect(after.map { $0.retryAt.timeIntervalSince(polled) } == OAuthPoller.refusalBackoffMax)
+        #expect(t.counts["oauth.poll_403_org.present"] == 1)
+        #expect(t.counts["oauth.poll_403_org.absent"] > 0, "the other refusals named no org")
+        #expect(t.counts["oauth.lane_parked_403"] == 0)
+    }
+
+    @Test("a refusal that names an account that does not back off changes nothing: the token keeps the no-account rules (#482)")
+    func aRefusalWithoutAnAccountKeepsTheNoAccountRules() async throws {
+        // tokA is refused from its first poll, with an org header; tokB reads
+        // orgB. No account backs off, so tokA is judged as a token with no
+        // account, as before: tokB vouches and it parks after three.
+        let t = try Self.twoLanes(ForbiddenScript(["tokA": [.refusedBy("orgB")], "tokB": [.okOrg("orgB")]]))
+        for _ in 0..<6 { _ = await t.poller.runOnce() }
+        #expect(await t.poller.accountRefusalForTesting("orgB") == nil)
+        #expect(t.counts["oauth.lane_parked_403"] == 1)
     }
 
     /// Two distinct orgs are BOTH tracked — neither dropped — and both write
@@ -2465,8 +2658,11 @@ private final class ForbiddenKeychainBox: @unchecked Sendable {
 }
 
 /// Per-token scripted responses for the 403 tests; the last step repeats.
+/// `refusedBy` is a 403 with an account's refusal for a body whose response
+/// names the org (`anthropic-organization-id`).
 private final class ForbiddenScript: @unchecked Sendable {
-    enum Step { case ok, okOrg(String), status(Int, body: String = "{}"), transport, retryAfter(Int)
+    enum Step { case ok, okOrg(String), status(Int, body: String = "{}"), transport, retryAfter(Int),
+                     refusedBy(String)
         static func status(_ c: Int) -> Step { .status(c, body: "{}") } }
     private let lock = NSLock()
     private var steps: [String: [Step]]
@@ -2491,7 +2687,24 @@ private final class ForbiddenScript: @unchecked Sendable {
         case .transport: throw URLError(.notConnectedToInternet)
         case .retryAfter(let seconds):
             return try HTTPOutcome.status(429, headers: ["Retry-After": "\(seconds)"]).materialize()
+        case .refusedBy(let org):
+            return try HTTPOutcome.status(
+                403, body: #"{"type":"error","error":{"type":"permission_error","message":"This organization has been disabled."}}"#,
+                headers: ["anthropic-organization-id": org]).materialize()
         }
+    }
+}
+
+/// Claude Desktop's token cache as a test sets it: cache key → token, one
+/// install. Desktop issuing a login a fresh token is setting its key to a new
+/// one. Every token expires a month from now.
+private final class DesktopBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String: String] = [:]
+    func set(_ cacheKey: String, _ token: String) { lock.lock(); tokens[cacheKey] = token; lock.unlock() }
+    func blobs() -> [String] {
+        lock.lock(); let now = tokens; lock.unlock()
+        return [DesktopCacheFixture.blob(now, expiresAt: Date().addingTimeInterval(86_400 * 30))]
     }
 }
 
