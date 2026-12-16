@@ -82,8 +82,8 @@ struct PaceStateFile {
         var login = ""
         var followsLogin = true
         /// For a pause: whether a login switch can end it (`PaceSwitchOutlook`:
-        /// `expected`, `possible`, `none`), so a gate-only `status` can say
-        /// what to wait for without a percentage.
+        /// `expected`, `later`, `possible`, `none`), so a gate-only `status`
+        /// can say what to wait for without a percentage.
         var switchOutlook = ""
 
         /// Which of the file's verdicts this one is (#530).

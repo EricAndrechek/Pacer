@@ -2263,8 +2263,8 @@ final class PaceRun {
     /// verdict's, as any `wait`), on the login the session is on at each look:
     /// a switch onto a login with room keeps it watching that one. Writes
     /// nothing while there is room, so the gate's verdict stands until it
-    /// trips. Never exits 0: 20 once `--max-wait` passes with no pause (re-arm
-    /// it), 2 with no Pacer, after holding through a restart as `wait` does.
+    /// trips. Exits 0 once `--max-wait` passes with no pause (re-arm it; #649),
+    /// 2 with no Pacer, after holding through a restart as `wait` does.
     private func watchUntilPause() throws -> Never {
         let started = io.now()
         var everRead = false, fails = 0

@@ -289,9 +289,9 @@ own `PACE_RUN`; that still works.)
   the gate's settings as any `wait` does (its own `--account`, `--window`,
   `--cap`, `--margin`, `--model` and `--eta` win), on the login the session
   is on at each look, so a switch onto a login with room keeps it watching
-  that one. It never exits 0: 20 when `--max-wait` passes with no pause
-  (re-arm it), 2 with no Pacer (it holds through a Pacer restart for
-  `--max-age` first). It cannot be combined with `--through-next-pause`;
+  that one. It exits 0 when `--max-wait` passes with no pause (re-arm it),
+  2 with no Pacer (it holds through a Pacer restart for `--max-age`
+  first). It cannot be combined with `--through-next-pause`;
   run them as two background waits.
   **Why:** the gate is pull-only, and a session gates once per wave, not
   per turn. With several sessions on one login, the others' work can fill
@@ -311,8 +311,8 @@ own `PACE_RUN`; that still works.)
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
   of sleeping for days, unless a running account switcher names its next room
   sooner (`nextRoomAt`, see "Rotation" below): then `wait` holds until 10
-  minutes past that room, at most 7 days. For `--until-pause`, how long it
-  watches.
+  minutes past that room, which is before the paused window's own reset (the
+  7-day cap on it rarely binds). For `--until-pause`, how long it watches.
 - `--max-age S` (default 900 = 15 min): how old a state file may be before
   `status` re-gates it (or, with `--no-refresh`, calls it stale). A GO's own
   projected expiry (`goUntil` in the state file) can only shorten it. It is
@@ -405,21 +405,25 @@ the switcher moved to it, with nothing left to wake the session. Now, while
 the heartbeat is fresh and its `nextRoomAt` is sooner than the paused
 window's reset, `wait` holds: its effective `--max-wait` is the longer of
 `--max-wait` and the time to `nextRoomAt` plus 10 minutes, that capped at 7
-days. It reads the heartbeat again at every look, so a next room that moves
-earlier (a login renewed) or later is followed, and it resumes on the switch
-as any wait does. Its lines, and any exit 20, name the sooner of
+days. In practice the ceiling is the paused window's own reset: a next room
+is held for only when it is sooner than that, so the 7-day cap binds only on
+a window that resets further off than a week. It reads the heartbeat again
+at every look, so a next room that moves earlier (a login renewed) or later
+is followed, and it resumes on the switch as any wait does. Its lines name
 `nextRoomAt` (`another login in the rotation should have room Tue 5:00 AM
-(switcher)`) and the paused window's reset. It exits 20 when the next room is
-further off than 7 days (naming it); when 10 minutes pass with no switch
-after the first look that found the next room due (a switcher with room now
-writes it as about now on every loop, and no later value moves that on);
-when a switcher that has a login with room does not switch within
-`--switch-grace` (no hold for its next room follows: it is not moving on its
-own bar); or when the heartbeat stays stale across the wait's own looks for
-3 minutes (the switcher stopped; one stale look, as on the first look after
-the Mac wakes, is not enough, and a gap in the wait's looks starts that
-over): then, as before, on the far-off reset, naming the soonest reset Pacer
-knows of on any login. With no heartbeat, or no `nextRoomAt`, nothing changes.
+(switcher)`) beside the paused window's reset. It exits 20 when the next
+room is further off than 7 days (the line names it, as the time to tell the
+user); when 10 minutes pass with no switch after the first look that found
+the next room due (a switcher with room now writes it as about now on every
+loop, and no later value moves that on); when a switcher that has a login
+with room does not switch within `--switch-grace` (no hold for its next room
+follows: it is not moving on its own bar); when the next room moves past the
+paused window's reset; or when the heartbeat stays stale across the wait's
+own looks for 3 minutes (the switcher stopped; one stale look, as on the
+first look after the Mac wakes, is not enough, and a gap in the wait's looks
+starts that over). After a hold, that line names the far-off reset as before,
+and the soonest reset Pacer knows of on any other login. With no heartbeat,
+or no `nextRoomAt`, nothing changes.
 
 ## The shape of a window over time
 

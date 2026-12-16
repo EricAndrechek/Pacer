@@ -57,7 +57,7 @@ reader for all of them, so a hundred lanes cost one read.
    checkpoint (step 2), then run a plain `wait` (step 3). Not a fresh
    `--through-next-pause`: started after the pause, one that first sees room
    (a switch landed, the window reset) waits for the *next* pause to begin
-   and end. Re-arm both after each resume. Exit 20 means it watched for
+   and end. Re-arm both after each resume. Exit 0 means it watched for
    `--max-wait` with no pause: re-arm it.
 1. **Before each wave or long step:** `pacer gate --model <the model it runs>`.
    - exit 0 (`pace: GO.`) → dispatch the wave, as wide as the task calls for,
@@ -86,12 +86,14 @@ reader for all of them, so a hundred lanes cost one read.
    commits), re-arm step 0, and carry on.
    - **Exit 20:** the limit resets further out than a wait sleeps through
      (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
-     manifest, tell the user when room is back (the line names the soonest
-     time it knows), and stop. When an account switcher is running and has a
-     login with room, `wait` holds for the switch first (`--switch-grace`,
-     10 min) rather than stopping. When every login it moves to is spent but
-     it names its next room, `wait` holds until then (10 min past it, at most
-     7 days), and stops only if that is further off or the switcher stops.
+     manifest, tell the user when room is back (the line says when; after a
+     hold for a switcher, the soonest reset it knows), and stop. When an
+     account switcher is running and has a login with room, `wait` holds for
+     the switch first (`--switch-grace`, 10 min) rather than stopping. When
+     every login it moves to is spent but it names its next room, `wait`
+     holds until then, at most 7 days. It stops when 10 min pass with no
+     switch, when that next room moves past this login's reset, or when the
+     switcher stops.
 
 Exit codes:
 
