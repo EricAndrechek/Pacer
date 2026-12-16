@@ -445,6 +445,34 @@ struct PaceNextRoomTests {
         }
     }
 
+    /// A switch grace is not a room hold. The switcher held for a far room
+    /// (19 hours), then named a target (a switch grace starts), and a loop
+    /// without one cleared the grace; the lapse for "the room this wait held
+    /// for, gone" was then entered from the grace's own hold, and the next
+    /// target started the grace again. Repeated, the wait held until the
+    /// window reset, days later (0.9.21 review). It stops about
+    /// `--switch-grace` after the first target at the latest.
+    @Test func aSwitchGraceThatFlickersOffDoesNotHoldTheWaitToTheReset() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(start.addingTimeInterval(68_400)), holding: true)
+        var firstTarget: Date?
+        let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"], extra: Fixtures.inSession(),
+                             clock: clock, onSleep: { n in
+            if n % 4 == 3 {
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", holding: false)
+            } else {
+                if firstTarget == nil { firstTarget = clock.now }
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(clock.now), targets: ["acct-oth"], holding: false)
+            }
+        })
+        #expect(result.status == 20, "\(result.out)")
+        #expect(!result.out.contains("TEST: wait overran"), "\(result.out)")
+        let held = clock.now.timeIntervalSince(firstTarget ?? start)
+        #expect(held < 600 + PaceRotation.freshFor + 60, "held \(held) s")
+    }
+
     /// One loop's heartbeat without the room the wait is holding for: no
     /// next room (null, or left out), one past this login's reset, or a
     /// switcher not holding. Each ended a hold of hours at once, as one stale

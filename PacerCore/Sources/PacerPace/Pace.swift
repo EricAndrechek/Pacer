@@ -1947,6 +1947,10 @@ final class PaceRun {
         // its next room as about now on every loop cannot hold the wait for
         // days (0.9.21 review).
         var roomDue: (at: Date, since: Date)?
+        // Whether the last look held for a next room (a room hold or a lapse
+        // hold), not for a switch grace: a grace that flickers off for one
+        // look is no room hold to lapse from (0.9.21 review).
+        var heldForRoom = false
         // The last fresh heartbeat this wait read; since when its looks have
         // found none fresh; when it last judged one; and whether that look
         // held the pause for the switcher.
@@ -2108,8 +2112,9 @@ final class PaceRun {
                 }
             }
             lastLook = now
-            let heldBefore = heldForSwitch
+            let heldBefore = heldForRoom
             heldForSwitch = false
+            heldForRoom = false
             // The switcher's next room (`nextRoomAt`), when it is sooner than
             // this window's reset. Read again at every look: the switcher
             // moves it earlier when a login is renewed, or later. Its grace
@@ -2193,6 +2198,7 @@ final class PaceRun {
                                    note: "waiting for the account switcher's next room (\(PaceFormat.utcStamp(kept))): \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
                                    tripped: current.trip)
                         heldForSwitch = true
+                        heldForRoom = true
                         io.sleep(TimeInterval(interval))
                         continue
                     }
@@ -2251,6 +2257,7 @@ final class PaceRun {
                         announced = true
                     }
                     heldForSwitch = true
+                    heldForRoom = true
                     lapseSince = nil
                     io.sleep(TimeInterval(interval))
                     continue
