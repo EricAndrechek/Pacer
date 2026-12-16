@@ -273,13 +273,49 @@ struct PaceNextRoomTests {
         let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock,
                              onSleep: { sleeps = $0 })
         #expect(result.status == 20, "\(result.out)")
-        // It held until the heartbeat was older than a running switcher's.
-        #expect(Double(sleeps * 15) > PaceRotation.freshFor && sleeps < 20, "\(sleeps)")
+        // It held until the heartbeat was older than a running switcher's,
+        // and then stayed so across its own looks for as long again.
+        #expect(Double(sleeps * 15) > 2 * PaceRotation.freshFor && sleeps < 30, "\(sleeps)")
         #expect(result.out.contains("beyond --max-wait. Checkpoint and stop; tell the user when it resets."), "\(result.out)")
         #expect(result.out.contains("Another login's limit resets sooner, \(PaceFormat.clock("68400", now: clock.now))."),
                 "\(result.out)")
         #expect(result.out.contains("The account switcher stopped answering, so no switch is coming."), "\(result.out)")
         #expect(!Fixtures.hasPercent(result.out), "\(result.out)")
+    }
+
+    /// The Mac sleeps through part of a hold. The wait's first look after it
+    /// finds the heartbeat as old as the sleep: the switcher, asleep too, has
+    /// not written since. One stale look is not a stopped switcher (0.9.21
+    /// review): the hold goes on, the switcher's next write is believed, and
+    /// the switch it makes ends the wait.
+    @Test func aHeartbeatStaleOnTheFirstLookAfterASleepKeepsTheHold() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
+        let box = try PaceSandbox(metrics: Self.allSpent)
+        let next = start.addingTimeInterval(68_400)
+        try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+        var afterSleep = ""
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+            switch n {
+            case 3:
+                // Asleep for eight hours; nothing written meanwhile.
+                clock.advance(8 * 3_600)
+            case 4:
+                afterSleep = box.stateText
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(next))
+            case 6:
+                try? box.setMetrics(Self.switched)
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth")
+            default:
+                try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(next))
+            }
+        })
+        #expect(result.status == 0, "\(result.out)")
+        #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(result.out)")
+        #expect(!result.out.contains("Checkpoint and stop"), "\(result.out)")
+        #expect(!result.out.contains("stopped answering"), "\(result.out)")
+        // The look after the sleep still held for the switcher's next room.
+        #expect(afterSleep.contains("\"switch\": \"later\""), "\(afterSleep)")
     }
 
     /// No heartbeat, or one with no usable next room: the wait stops as it

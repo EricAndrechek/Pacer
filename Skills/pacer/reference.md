@@ -415,9 +415,11 @@ after the first look that found the next room due (a switcher with room now
 writes it as about now on every loop, and no later value moves that on);
 when a switcher that has a login with room does not switch within
 `--switch-grace` (no hold for its next room follows: it is not moving on its
-own bar); or when the heartbeat goes stale mid-wait (the switcher stopped):
-then, as before, on the far-off reset, naming the soonest reset Pacer knows
-of on any login. With no heartbeat, or no `nextRoomAt`, nothing changes.
+own bar); or when the heartbeat stays stale across the wait's own looks for
+3 minutes (the switcher stopped; one stale look, as on the first look after
+the Mac wakes, is not enough, and a gap in the wait's looks starts that
+over): then, as before, on the far-off reset, naming the soonest reset Pacer
+knows of on any login. With no heartbeat, or no `nextRoomAt`, nothing changes.
 
 ## The shape of a window over time
 

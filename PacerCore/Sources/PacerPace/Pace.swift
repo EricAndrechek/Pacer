@@ -1929,6 +1929,10 @@ final class PaceRun {
         // its next room as about now on every loop cannot hold the wait for
         // days (0.9.21 review).
         var roomDue: (at: Date, since: Date)?
+        // The last fresh heartbeat this wait read; since when its looks have
+        // found none fresh; when it last judged one; and whether that look
+        // held the pause for the switcher.
+        var lastFresh: PaceRotation?, staleSince: Date?, lastLook: Date?, heldForSwitch = false
         while true {
             refreshScope()
             if !fetchRows() {
@@ -2052,13 +2056,36 @@ final class PaceRun {
                 ? trip! : current.trip
             let left = remaining(current) ?? shown.resetsIn
             let off = current.trip.account.isEmpty ? judgedAccounts : [current.trip.account]
-            let rotating = followsLogin ? rotation() : nil
+            let now = io.now()
+            var rotating: PaceRotation?
+            if followsLogin {
+                if let fresh = rotation() {
+                    rotating = fresh
+                    lastFresh = fresh
+                    staleSince = nil
+                } else if heldForSwitch, let kept = lastFresh {
+                    // One stale look does not end a hold (0.9.21 review).
+                    // After the Mac sleeps, the wait's first look comes
+                    // before the switcher, asleep too, has written again; and
+                    // the switcher skips its write on a loop with no
+                    // readings. Only a heartbeat stale across this wait's own
+                    // looks for `freshFor` is a stopped switcher. A gap in
+                    // those looks longer than a switcher's loop past the
+                    // wait's interval (the Mac asleep) starts that over.
+                    let gap = lastLook.map { now.timeIntervalSince($0) > Double(interval) + 60 } ?? true
+                    if staleSince == nil || gap { staleSince = now }
+                    if let since = staleSince, now.timeIntervalSince(since) < PaceRotation.freshFor { rotating = kept }
+                } else {
+                    staleSince = nil
+                }
+            }
+            lastLook = now
+            heldForSwitch = false
             // The switcher's next room (`nextRoomAt`), when it is sooner than
             // this window's reset. Read again at every look: the switcher
             // moves it earlier when a login is renewed, or later. Its grace
             // runs from the first look that found it due (`roomDue`), this
             // one if none has yet.
-            let now = io.now()
             let dueSince = roomDue?.since ?? (rotating?.nextRoomAt.map { $0 <= now } == true ? now : nil)
             let room = nextRoom(rotating, resetsIn: left, dueSince: dueSince)
             if let secs = left.flatMap(PaceFormat.integer), secs > maxWait {
@@ -2094,6 +2121,7 @@ final class PaceRun {
                                : "pace: \(tripReason(shown)) — the account switcher has a login with room; waiting up to \(PaceFormat.human(switchGrace)) for the switch (the window itself resets \(PaceFormat.clock(left, now: io.now())))…\n")
                         announced = true
                     }
+                    heldForSwitch = true
                     io.sleep(TimeInterval(interval))
                     continue
                 }
@@ -2129,6 +2157,7 @@ final class PaceRun {
                         roomAnnounced = room.at
                         announced = true
                     }
+                    heldForSwitch = true
                     io.sleep(TimeInterval(interval))
                     continue
                 }

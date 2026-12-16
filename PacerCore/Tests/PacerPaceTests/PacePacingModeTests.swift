@@ -342,15 +342,23 @@ struct PacePacingModeTests {
         }
     }
 
+    /// Gone across the wait's own looks for as long as a heartbeat stays
+    /// fresh: a stopped switcher, before the grace is out. One look without
+    /// it is not (`PaceNextRoomTests`).
     @Test func aSwitcherThatStopsMidWaitEndsTheHold() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
         let box = try PaceSandbox(metrics: Self.weekFull)
         try Self.heartbeat(box)
-        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), onSleep: { n in
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), clock: clock, onSleep: { n in
             if n == 2 {
                 try? FileManager.default.removeItem(at: box.dir.appendingPathComponent(".claude/pace/rotation.json"))
             }
         })
         #expect(result.status == 20, "\(result.out)")
+        let held = clock.now.timeIntervalSince(start)
+        #expect(held > PaceRotation.freshFor && held < 600, "\(held)")
+        #expect(!result.out.contains("did not switch within"), "\(result.out)")
     }
 
     // MARK: - wait and a switch Pacer's data has not caught up with (#531)
