@@ -403,6 +403,116 @@ struct PaceNextRoomTests {
         }
     }
 
+    /// The room came due, then the switcher named a later one: a login's
+    /// reading went `unavailable` for a loop and the switcher skipped it,
+    /// naming the next login's reset. The hold's grace ran from the room that
+    /// came due, so a later room within `--max-wait` was cut 10 minutes after
+    /// it, and one beyond stopped the wait at once, saying the switcher
+    /// "no longer expects room before this login's reset" (0.9.21 review).
+    /// Now it is held as before across the wait's own looks for `freshFor`,
+    /// then followed as a new room while the switcher holds, and the switch
+    /// it waits for comes past the old room's grace.
+    @Test func aRoomThatMovesLaterAfterItCameDueIsFollowedAsANewRoom() throws {
+        for later in [7_200, 28_800] as [TimeInterval] {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            let first = start.addingTimeInterval(600), moved = start.addingTimeInterval(later)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(first))
+            var lapsed = ""
+            let result = runPace(box, ["wait", "--model", "opus", "--interval", "60"], extra: Fixtures.inSession(),
+                                 clock: clock, onSleep: { n in
+                if n == 13 { lapsed = box.stateText }
+                if n == 25 {
+                    try? box.setMetrics(Self.switched)
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth")
+                } else {
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(n >= 12 ? moved : first))
+                }
+            })
+            #expect(result.status == 0, "\(later): \(result.out)")
+            #expect(clock.now.timeIntervalSince(start) >= 1_500, "\(later): \(clock.now.timeIntervalSince(start))")
+            #expect(result.out.contains("pace: paused — \(Self.room(first, now: start)), before this login's reset"),
+                    "\(later): \(result.out)")
+            #expect(result.out.contains("pace: paused — \(Self.room(moved, now: start)), before this login's reset"),
+                    "\(later): \(result.out)")
+            #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(later): \(result.out)")
+            #expect(!result.out.contains("Checkpoint and stop"), "\(later): \(result.out)")
+            #expect(!result.out.contains("no longer expects room"), "\(later): \(result.out)")
+            // The look the room moved: still holding for the one that came due.
+            #expect(lapsed.contains("\"switch\": \"later\""), "\(later): \(lapsed)")
+            #expect(lapsed.contains("next room (\(PaceFormat.utcStamp(first)))"), "\(later): \(lapsed)")
+        }
+    }
+
+    /// One loop's heartbeat without the room the wait is holding for: no
+    /// next room (null, or left out), one past this login's reset, or a
+    /// switcher not holding. Each ended a hold of hours at once, as one stale
+    /// heartbeat did before (0.9.21 review). The hold goes on, and the switch
+    /// it waits for ends it.
+    @Test func aNextRoomGoneForOneLookDoesNotEndTheHold() throws {
+        let cases: [(name: String, room: (Date) -> String?, holding: Bool)] = [
+            ("null", { _ in "null" }, true),
+            ("left out", { _ in nil }, true),
+            ("past this reset", { Self.stamp($0.addingTimeInterval(500_000)) }, true),
+            ("not holding", { Self.stamp($0.addingTimeInterval(68_400)) }, false),
+        ]
+        for (name, blip, holding) in cases {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            let next = start.addingTimeInterval(68_400)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+            let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+                switch n {
+                case 3:
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: blip(start), holding: holding)
+                case 6:
+                    try? box.setMetrics(Self.switched)
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: "null", active: "acct-oth")
+                default:
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(next))
+                }
+            })
+            #expect(result.status == 0, "\(name): \(result.out)")
+            #expect(result.out.contains("pace: room is back — switched to a login with room. Resume."), "\(name): \(result.out)")
+            #expect(!result.out.contains("Checkpoint and stop"), "\(name): \(result.out)")
+        }
+    }
+
+    /// The room gone for good: after `freshFor` of the wait's own looks, the
+    /// wait stops, and says why truly. A switcher still holding no longer
+    /// expects room before this login's reset; one not holding is not moving.
+    @Test func aNextRoomGoneForGoodEndsTheHoldAndSaysWhy() throws {
+        let cases: [(room: String, holding: Bool, why: String)] = [
+            ("null", true, "The account switcher no longer expects room before this login's reset."),
+            ("left", false, "The account switcher is no longer holding for another login's room, so no switch is coming."),
+        ]
+        for (field, holding, why) in cases {
+            let clock = PaceTestClock()
+            let start = clock.now
+            let box = try PaceSandbox(metrics: Self.allSpent)
+            let next = start.addingTimeInterval(68_400)
+            try Self.heartbeat(box, at: start, nextRoomAt: Self.stamp(next))
+            var gone: Date?
+            let result = runPace(box, ["wait", "--model", "opus"], extra: Fixtures.inSession(), clock: clock, onSleep: { n in
+                if n >= 3 {
+                    if gone == nil { gone = clock.now }
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: field == "null" ? "null" : Self.stamp(next),
+                                        holding: holding)
+                } else {
+                    try? Self.heartbeat(box, at: clock.now, nextRoomAt: Self.stamp(next))
+                }
+            })
+            #expect(result.status == 20, "\(field): \(result.out)")
+            let after = clock.now.timeIntervalSince(try #require(gone))
+            #expect(after >= PaceRotation.freshFor && after < PaceRotation.freshFor + 15, "\(field): \(after)")
+            #expect(result.out.contains("beyond --max-wait. Checkpoint and stop; tell the user when it resets."), "\(field): \(result.out)")
+            #expect(result.out.contains(why), "\(field): \(result.out)")
+            #expect(!result.out.contains("stopped answering"), "\(field): \(result.out)")
+        }
+    }
+
     /// Informed, a wait whose hold for the room ran out reads the heartbeat
     /// once more for its other-logins line, and finds the room still about
     /// now: a hold, not a room further off than a wait holds for. The line
