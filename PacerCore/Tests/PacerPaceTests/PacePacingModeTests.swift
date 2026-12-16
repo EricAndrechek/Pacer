@@ -342,6 +342,34 @@ struct PacePacingModeTests {
         }
     }
 
+    /// After the switch grace runs out, the stop must not record a switch to
+    /// come: `expected` made an informed stop say "`pacer wait` resumes on
+    /// the switch" right after "did not switch within 10m", and `status` say
+    /// "the account switcher is moving to a login with room" (0.9.21 review).
+    /// The switcher's target has room, so a switch by hand ends the pause:
+    /// `possible`, and `status` says to stop.
+    @Test func aSwitchGraceThatRanOutPromisesNoSwitch() throws {
+        for informed in [false, true] {
+            let box = try PaceSandbox(metrics: Self.weekFull)
+            try Self.heartbeat(box, nextRoomIn: 0)
+            let env = Self.inSession(informed ? ["PACER_PACING": "informed"] : [:])
+            let result = runPace(box, ["wait", "--model", "opus", "--switch-grace", "0"], extra: env)
+            #expect(result.status == 20, "\(result.out)")
+            #expect(result.out.contains("The account switcher did not switch within"), "\(result.out)")
+            #expect(!result.out.contains("resumes on the switch"), "\(result.out)")
+            #expect(box.stateText.contains("\"switch\": \"possible\""), "\(box.stateText)")
+            if informed {
+                #expect(result.out.contains(" — a switch to one ends this pause\n"), "\(result.out)")
+            } else {
+                #expect(result.out.contains("Another login has room: a switch to it would end the pause."), "\(result.out)")
+                let status = runPace(box, ["status", "--model", "opus", "--no-refresh"], extra: Self.inSession())
+                #expect(status.status == 10, "\(status.out)")
+                #expect(status.out.hasPrefix("paused: checkpoint and stop — the limit resets "), "\(status.out)")
+                #expect(status.out.contains("another login has room, and a switch to it ends the pause"), "\(status.out)")
+            }
+        }
+    }
+
     /// Gone across the wait's own looks for as long as a heartbeat stays
     /// fresh: a stopped switcher, before the grace is out. One look without
     /// it is not (`PaceNextRoomTests`).

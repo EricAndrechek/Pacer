@@ -1727,6 +1727,11 @@ final class PaceRun {
         case PaceSwitchOutlook.later.rawValue:
             return "checkpoint and wait — the account switcher expects another login in the rotation to have room before this one resets"
         case PaceSwitchOutlook.possible.rawValue:
+            // A wait that stopped (exit 20) recorded it: its reset is beyond
+            // what a wait sleeps through.
+            if (state.quoted("note") ?? "").hasPrefix("manual:") {
+                return "checkpoint and stop — the limit resets \(clock); another login has room, and a switch to it ends the pause"
+            }
             return "checkpoint and wait — another login has room; a switch to it, or the reset (\(clock)), ends the pause"
         default:
             if (state.quoted("note") ?? "").hasPrefix("manual:") {
@@ -2255,6 +2260,16 @@ final class PaceRun {
                 // Judged on this look's heartbeat above: a stop is not
                 // recorded as a hold because the file changed in between.
                 if outlook == .later { outlook = .none }
+                // Nor as a switch to come after a switch grace ran out: the
+                // switcher still lists its target and has not moved to it,
+                // so `expected` here made an informed stop say "`pacer wait`
+                // resumes on the switch" right after "did not switch within
+                // 10m" (0.9.21 review). Another login has room, and a switch
+                // to it by hand ends the pause: `possible`, as with no
+                // switcher.
+                if graceSince != nil, outlook == .expected {
+                    outlook = others.map { !$0.withRoom.isEmpty } == true ? .possible : .none
+                }
                 let missed = graceSince != nil ? " The account switcher did not switch within \(PaceFormat.human(switchGrace))." : ""
                 writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
                            note: "manual: \(current.trip.label) resets in \(PaceFormat.human(left)) (> max-wait \(PaceFormat.human(maxWait))) — checkpoint & stop",
