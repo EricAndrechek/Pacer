@@ -19,9 +19,9 @@ at a rate limit.** It is not a budget to plan with.
   in the background: quiet until a pause, it exits when room is back. When
   sessions share a login, also `pacer wait --until-pause` (10: a pause; 0: re-arm).
 - **On a pause, or that exit:** commit work in progress, update the resume
-  manifest, dispatch CI that can run meanwhile, then run a plain `pacer wait`
-  in the background, even with one armed. Its exit means room is back (a reset,
-  or a switch to another login): resume. Exit 20: checkpoint, stop, tell the user.
+  manifest, dispatch CI that can run meanwhile, then a plain `pacer wait` in the
+  background, even with one armed. Exit 0 (a reset, a switch up to 7 days off,
+  or usage or forecast falling): resume. Exit 20: checkpoint, stop, tell the user.
 - **Exit 2 is no signal, not no budget:** proceed ungated.
 - Run `pacer report` or `accounts` only when the user asks about usage. If the
   gate says informed pacing is on, the skill's `planning.md` applies.

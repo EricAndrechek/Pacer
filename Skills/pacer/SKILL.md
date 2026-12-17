@@ -57,14 +57,15 @@ reader for all of them, so a hundred lanes cost one read.
    checkpoint (step 2), then run a plain `wait` (step 3). Not a fresh
    `--through-next-pause`: started after the pause, one that first sees room
    (a switch landed, the window reset) waits for the *next* pause to begin
-   and end. Re-arm both after each resume. Exit 20 means it watched for
+   and end. Re-arm both after each resume. Exit 0 means it watched for
    `--max-wait` with no pause: re-arm it.
 1. **Before each wave or long step:** `pacer gate --model <the model it runs>`.
    - exit 0 (`pace: GO.`) → dispatch the wave, as wide as the task calls for,
      and give every subagent the clause in §2.
    - exit 10 (`pace: PAUSE — …`) → dispatch nothing new; step 2. The line says
-     what ends the pause: a login switch the account switcher is making, a
-     switch to another login with room (tell the user), or the reset.
+     what ends the pause: a login switch the account switcher is making, or
+     one it expects when its next login has room, a switch to another login
+     with room (tell the user), or the reset.
 2. **On PAUSE, checkpoint** (crash-safe, never on the default branch):
    - in each active worktree, `git add -A && git commit -m "pace-checkpoint"`
      (or `git stash push -u`);
@@ -85,9 +86,17 @@ reader for all of them, so a hundred lanes cost one read.
    commits), re-arm step 0, and carry on.
    - **Exit 20:** the limit resets further out than a wait sleeps through
      (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
-     manifest, tell the user when it resets, and stop. When an account
-     switcher is running and has a login with room, `wait` holds for the
-     switch first (`--switch-grace`, 10 min) rather than stopping.
+     manifest, tell the user when room is back (the line says when; after a
+     hold for a switcher, the soonest reset it knows), and stop. When an
+     account switcher is running and has a login with room, `wait` holds for
+     the switch first (`--switch-grace`, 10 min) rather than stopping. When
+     every login it moves to is spent (it is holding) and it names its next
+     room, `wait` holds until then, at most 7 days, and follows that room
+     while the switcher holds. A switcher that is not holding is not moving
+     off this login, so nothing is held for it. The hold stops when 10 min
+     pass with no switch once the room is due; when, for 3 min, the switcher
+     stops holding or its next room is gone or past this login's reset (one
+     look is not enough); or when the switcher stops.
 
 Exit codes:
 
@@ -95,7 +104,7 @@ Exit codes:
 |---|---|---|---|---|---|---|---|
 | `gate` | go | pause | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | go | pause | unknown / stale | — | — | — | — |
-| `wait` | resume | — | — | checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait` | resume | — | — | checkpoint & stop: no room within `--max-wait`, nor a holding switcher's next room within 7 days | no Pacer | misconfigured | bad `--window` |
 | `wait --until-pause` | no pause in `--max-wait`: re-arm | pause | — | — | no Pacer | misconfigured | bad `--window` |
 
 - **2, no Pacer** — nothing to read. No signal, not no budget: proceed ungated.

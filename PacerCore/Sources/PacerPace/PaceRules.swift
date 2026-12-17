@@ -619,6 +619,22 @@ enum PaceFormat {
         return clockFormatter.string(from: whole)
     }
 
+    nonisolated(unsafe) private static let datedClockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "EEE MMM d h:mm a"
+        return f
+    }()
+
+    /// An instant as `clock` writes a reset, `Tue 5:00 AM`, with its date
+    /// (`Tue Dec 22 5:00 AM`) once the weekday alone could be next week's or
+    /// last week's.
+    static func clock(at date: Date, now: Date) -> String {
+        let whole = Date(timeIntervalSince1970: floor(date.timeIntervalSince1970))
+        let ahead = date.timeIntervalSince(now)
+        return (ahead > -86_400 && ahead < 6 * 86_400 ? clockFormatter : datedClockFormatter).string(from: whole)
+    }
+
     /// An instant as UTC `22:41Z`: when a GO verdict runs out (#313). UTC,
     /// like the state file's stamps, so a lane and its orchestrator on
     /// different clocks read the same time. Unix time has no leap seconds or

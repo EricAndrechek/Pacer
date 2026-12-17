@@ -418,7 +418,10 @@ public enum Pace {
       --through-next-pause   `wait` armed before a pause (see wait)
       --until-pause          `wait` that exits 10 at the next pause (see wait)
       --max-wait S           longest reset `wait` sleeps for, and how long
-                             --until-pause watches; default 21600
+                             --until-pause watches; default 21600. A running
+                             account switcher's next room (nextRoomAt in its
+                             heartbeat) sooner than the reset is held for,
+                             up to 10 min past it, within 7 days
       --max-age S            how old a verdict may be before `status` calls
                              it stale; default 900. A GO's projected expiry
                              (`goUntil`) can only shorten it
@@ -525,6 +528,11 @@ final class PaceRun {
     private var graceSince: Date?
     /// Whether a switch can end this run's pause, worked out on a PAUSE.
     private var outlook: PaceSwitchOutlook = .none
+    /// A running switcher's next room (`nextRoomAt`) as it bore on that
+    /// pause, when it was sooner than the window's reset and the switcher
+    /// was holding: what `.later` waits for, or, when it does not hold, a
+    /// time beyond what a wait holds for.
+    private var switcherRoom: PaceRotation.NextRoom?
     private let home: String
     /// The model was `auto` before it was resolved, so a verdict records
     /// that and a later `wait` or refresh asks again rather than reusing
@@ -1370,15 +1378,39 @@ final class PaceRun {
     ///
     /// A running switcher is believed over Pacer's own reading of the other
     /// logins: it knows its exclusions and caps, and when it is holding, no
-    /// switch is coming whatever the other logins look like.
-    private func switchOutlook() -> (PaceSwitchOutlook, PaceOtherLogins?) {
+    /// switch is coming whatever the other logins look like, until the next
+    /// room it names (`nextRoomAt`) for a window resetting in `resetsIn`. Not
+    /// holding and with no target, it names no switch at all: it counts this
+    /// login as having room, so its next room is no time it moves off it
+    /// (`PaceRotation.nextRoom`).
+    private func switchOutlook(resetsIn: String?) -> (PaceSwitchOutlook, PaceOtherLogins?) {
+        switcherRoom = nil
         guard followsLogin else { return (.none, nil) }
         let others = otherLogins()
         if let rotation = rotation() {
-            return (rotation.expectsSwitch(off: judgedAccounts) ? .expected : .none, others)
+            if rotation.expectsSwitch(off: judgedAccounts) { return (.expected, others) }
+            switcherRoom = nextRoom(rotation, resetsIn: resetsIn)
+            return (switcherRoom?.holds == true ? .later : .none, others)
         }
         if let others, !others.withRoom.isEmpty { return (.possible, others) }
         return (.none, others)
+    }
+
+    /// The switcher's next room for a window that resets in `resetsIn`
+    /// seconds: nil with no switcher, no reset known, or no room sooner
+    /// than it (`PaceRotation.nextRoom`). `dueSince`: when a wait first
+    /// found it due, which its grace runs from.
+    private func nextRoom(_ rotation: PaceRotation?, resetsIn: String?, dueSince: Date? = nil) -> PaceRotation.NextRoom? {
+        guard let rotation, let secs = resetsIn.flatMap(PaceFormat.integer) else { return nil }
+        let now = io.now()
+        return rotation.nextRoom(before: now.addingTimeInterval(TimeInterval(secs)), now: now,
+                                 maxWait: TimeInterval(maxWait), dueSince: dueSince)
+    }
+
+    /// `another login in the rotation should have room Tue 5:00 AM (switcher)`:
+    /// how every line names a switcher's next room.
+    private func roomText(_ room: PaceRotation.NextRoom) -> String {
+        "another login in the rotation should have room \(PaceFormat.clock(at: room.at, now: io.now())) (switcher)"
     }
 
     /// `Sat 6:59 AM`, or `?`, for a window resetting in `seconds`.
@@ -1394,6 +1426,13 @@ final class PaceRun {
         case .expected:
             return "this login \(at), and the account switcher has a login with room to move to. "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes on the switch."
+        case .later:
+            // Every login in the rotation spent, one sooner than this one: a
+            // session told to stop here stopped for good (2026-12-15).
+            let room = switcherRoom.map { "; \(roomText($0))" } ?? ""
+            return "this login \(at) until \(clock)\(room). "
+                + "Checkpoint, then run `pacer wait` in the background: it resumes on the switch"
+                + (beyond ? "." : " or at the reset.")
         case .possible:
             if beyond {
                 // Nothing will switch on its own, and `wait` does not sleep
@@ -1405,6 +1444,12 @@ final class PaceRun {
                 + "Checkpoint, tell the user, then run `pacer wait` in the background: it resumes on a switch "
                 + "or when the limit resets (\(clock))."
         case .none:
+            if beyond, let room = switcherRoom {
+                // Sooner than this login's reset, but further off than a
+                // wait holds for: the sooner time is the one to tell.
+                return "this login \(at) until \(clock); \(roomText(room)), later than a wait holds for. "
+                    + "Checkpoint, stop, and tell the user when room is back."
+            }
             if beyond {
                 return "this login \(at) until \(clock), longer than a wait sleeps through. "
                     + "Checkpoint, stop, and tell the user when it resets."
@@ -1415,14 +1460,24 @@ final class PaceRun {
     }
 
     /// The other-logins line a PAUSE adds in informed mode, with what a
-    /// switch would do.
-    private func informedOthers(_ others: PaceOtherLogins?) -> String {
+    /// switch would do. `namingRoom: false` where the line before it already
+    /// named a next room further off than a wait holds for.
+    private func informedOthers(_ others: PaceOtherLogins?, namingRoom: Bool = true) -> String {
         guard let others else { return "" }
         var line = others.line(now: io.now())
         switch outlook {
         case .expected: line += " — the account switcher has a target with room; `pacer wait` resumes on the switch"
+        case .later: line += switcherRoom.map { " — \(roomText($0)); `pacer wait` holds for the switch" } ?? ""
         case .possible: line += " — a switch to one ends this pause"
-        case .none: break
+        case .none:
+            // Only a room that is further off than a wait holds for, which
+            // the gate's informed PAUSE names nowhere else. A wait that stops
+            // after its hold for the room ran out finds the room still
+            // holding on a fresh read (`.later` made `.none`): "later than a
+            // wait holds for" would be false there (0.9.21 review).
+            if namingRoom, let room = switcherRoom, !room.holds {
+                line += " — \(roomText(room)), later than a wait holds for"
+            }
         }
         return line + "\n"
     }
@@ -1505,7 +1560,7 @@ final class PaceRun {
     /// pause means on a machine that rotates logins.
     private func recordPause(_ trip: PaceRules.Trip) -> PaceOtherLogins? {
         let others: PaceOtherLogins?
-        (outlook, others) = switchOutlook()
+        (outlook, others) = switchOutlook(resetsIn: trip.resetsIn)
         writeState("paused", trip: trip.label, percent: trip.percentText, resets: trip.resetsIn,
                    note: "\(tripReason(trip)); resets in \(PaceFormat.human(trip.resetsIn))", tripped: trip)
         return others
@@ -1669,7 +1724,14 @@ final class PaceRun {
         switch state.quoted("switch") ?? "" {
         case PaceSwitchOutlook.expected.rawValue:
             return "checkpoint and wait — the account switcher is moving to a login with room"
+        case PaceSwitchOutlook.later.rawValue:
+            return "checkpoint and wait — the account switcher expects another login in the rotation to have room before this one resets"
         case PaceSwitchOutlook.possible.rawValue:
+            // A wait that stopped (exit 20) recorded it: its reset is beyond
+            // what a wait sleeps through.
+            if (state.quoted("note") ?? "").hasPrefix("manual:") {
+                return "checkpoint and stop — the limit resets \(clock); another login has room, and a switch to it ends the pause"
+            }
             return "checkpoint and wait — another login has room; a switch to it, or the reset (\(clock)), ends the pause"
         default:
             if (state.quoted("note") ?? "").hasPrefix("manual:") {
@@ -1876,6 +1938,33 @@ final class PaceRun {
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
         var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
+        // The switcher's next room this wait last held a far-off pause for,
+        // and the one it last said it was waiting for, as it printed it.
+        var roomHeld: Date?, roomAnnounced: (at: Date, text: String)?
+        // The first look of that hold that found the room due: the room then
+        // (`at`) and the look's time (`since`), which the room's grace runs
+        // from. Kept whatever later heartbeats say, so a switcher rewriting
+        // its next room as about now on every loop cannot hold the wait for
+        // days (0.9.21 review).
+        var roomDue: (at: Date, since: Date)?
+        // The first look of this pause that found a room due, kept when a
+        // room named later clears `roomDue`: a switcher alternating a due
+        // room with one hours on re-armed a fresh grace at every due look,
+        // and the wait never stopped (0.9.21 review).
+        var firstDue: Date?
+        // Whether the last look held for a next room (a room hold or a lapse
+        // hold), not for a switch grace: a grace that flickers off for one
+        // look is no room hold to lapse from (0.9.21 review).
+        var heldForRoom = false
+        // The last fresh heartbeat this wait read; since when its looks have
+        // found none fresh; when it last judged one; and whether that look
+        // held the pause for the switcher.
+        var lastFresh: PaceRotation?, staleSince: Date?, lastLook: Date?, heldForSwitch = false
+        // Since when this wait's looks have found the room it was holding for
+        // gone (no next room it may hold for, or a switcher no longer
+        // holding) or, once due, named later: kept for `freshFor` of those
+        // looks, as a stale heartbeat is.
+        var lapseSince: Date?
         while true {
             refreshScope()
             if !fetchRows() {
@@ -1954,6 +2043,16 @@ final class PaceRun {
             // or its usage really fell. A safe limit that rose is none of them.
             let switched = !nowOn.isEmpty && !current.trip.account.isEmpty && nowOn != current.trip.account
             let release = switched ? nil : PaceRules.release(current, rows: rows, now: io.now(), horizon: eta)
+            if switched {
+                // The switch held for came: a pause on the new login is a new
+                // one, with its own grace and its own next room.
+                graceSince = nil
+                roomHeld = nil
+                roomDue = nil
+                firstDue = nil
+                roomAnnounced = nil
+                lapseSince = nil
+            }
             if switched || release != nil {
                 if trip == nil, switched, let short = shortOfRoom(on: nowOn, leaving: current) {
                     // Under the limit, but every session waiting here would
@@ -1991,6 +2090,45 @@ final class PaceRun {
             let shown = (trip?.identity == current.trip.identity && trip?.account == current.trip.account)
                 ? trip! : current.trip
             let left = remaining(current) ?? shown.resetsIn
+            let off = current.trip.account.isEmpty ? judgedAccounts : [current.trip.account]
+            let now = io.now()
+            // A gap in the wait's own looks longer than a switcher's loop past
+            // its interval: the Mac asleep. It starts the stale and lapse
+            // clocks over.
+            let gap = lastLook.map { now.timeIntervalSince($0) > Double(interval) + 60 } ?? true
+            var rotating: PaceRotation?
+            if followsLogin {
+                if let fresh = rotation() {
+                    rotating = fresh
+                    lastFresh = fresh
+                    staleSince = nil
+                } else if heldForSwitch, let kept = lastFresh {
+                    // One stale look does not end a hold (0.9.21 review).
+                    // After the Mac sleeps, the wait's first look comes
+                    // before the switcher, asleep too, has written again; and
+                    // the switcher skips its write on a loop with no
+                    // readings. Only a heartbeat stale across this wait's own
+                    // looks for `freshFor` is a stopped switcher. A gap in
+                    // those looks longer than a switcher's loop past the
+                    // wait's interval (the Mac asleep) starts that over.
+                    if staleSince == nil || gap { staleSince = now }
+                    if let since = staleSince, now.timeIntervalSince(since) < PaceRotation.freshFor { rotating = kept }
+                } else {
+                    staleSince = nil
+                }
+            }
+            lastLook = now
+            let heldBefore = heldForRoom
+            heldForSwitch = false
+            heldForRoom = false
+            // The switcher's next room (`nextRoomAt`), when it is sooner than
+            // this window's reset. Read again at every look: the switcher
+            // moves it earlier when a login is renewed, or later. Its grace
+            // runs from the first look that found it due (`roomDue`), this
+            // one if none has yet (`PaceRotation.dueSince`: due by this
+            // clock, or by the switcher's own).
+            let dueNow = rotating?.dueSince(now: now)
+            var room = nextRoom(rotating, resetsIn: left, dueSince: roomDue?.since ?? dueNow)
             if let secs = left.flatMap(PaceFormat.integer), secs > maxWait {
                 // A window that resets beyond `--max-wait` (a weekly one, and
                 // on an Ultra login every pause is weekly) used to end the
@@ -1998,14 +2136,15 @@ final class PaceRun {
                 // rotation controller switched the login onto one with room.
                 // When a running switcher says it has a target, hold for the
                 // switch, for `--switch-grace`.
-                let off = current.trip.account.isEmpty ? judgedAccounts : [current.trip.account]
-                let rotating = followsLogin ? rotation() : nil
+                //
                 // A switch this wait was already holding for, which the
                 // switcher says it has made onto a login Pacer's data does not
                 // show yet (#531), is still coming: its target is the active
-                // login now, so it is no longer offered as one.
+                // login now, so it is no longer offered as one. That holds for
+                // a switch onto the switcher's next room too.
                 let expecting = rotating.map {
-                    $0.expectsSwitch(off: off) || (graceSince != nil && $0.hasSwitched(off: judgedAccounts))
+                    $0.expectsSwitch(off: off)
+                        || ((graceSince != nil || roomHeld != nil) && $0.hasSwitched(off: judgedAccounts))
                 } ?? false
                 if expecting {
                     if graceSince == nil { graceSince = io.now() }
@@ -2023,35 +2162,178 @@ final class PaceRun {
                                : "pace: \(tripReason(shown)) — the account switcher has a login with room; waiting up to \(PaceFormat.human(switchGrace)) for the switch (the window itself resets \(PaceFormat.clock(left, now: io.now())))…\n")
                         announced = true
                     }
+                    heldForSwitch = true
+                    lapseSince = nil
+                    io.sleep(TimeInterval(interval))
+                    continue
+                }
+                // A room that came due and is named later now, not due: a
+                // login's reading went missing for a loop, and the switcher
+                // skipped it and named the next login's reset. The hold's
+                // grace ran from the room that came due, so it cut a later
+                // room short at 10 minutes, and stopped at once on one beyond
+                // `--max-wait`, saying the switcher expected no room before
+                // this reset (0.9.21 review). A room rewritten as about now
+                // stays due, so it is never one: its grace still runs out.
+                let movedLater = roomDue != nil && rotating?.nextRoomAt != nil && dueNow == nil
+                // The room this look holds for. Not after a grace that ran
+                // out (`graceSince` still set here): the switcher had a login
+                // with room and did not move to it, so it is not moving on
+                // its own bar (a per-model weekly cap, a `--cap` below its
+                // bar). It also writes its next room as about now while it
+                // has a target, and a hold for that slid on with every
+                // rewrite until this window reset, days later (0.9.21 review).
+                var holdFor = graceSince == nil && !movedLater && room?.holds == true ? room : nil
+                // The room that came due has had its grace, and no switch came.
+                let dueRanOut = !movedLater
+                    && roomDue.map { now.timeIntervalSince($0.since) >= PaceRotation.roomGrace } == true
+                if graceSince == nil, holdFor == nil, rotating != nil, let kept = roomHeld,
+                   lapseSince != nil || (heldBefore && !dueRanOut) {
+                    // The room this wait held for, gone from the heartbeat
+                    // (`nextRoomAt` null for a loop, a switcher not holding
+                    // for one) or named later after it came due. One look is
+                    // not enough to end a hold of hours, as one stale
+                    // heartbeat is not (0.9.21 review): a login's reading
+                    // goes `unavailable` or `token_expired` for a loop, and
+                    // the switcher skips it. Held as before for `freshFor` of
+                    // this wait's own looks; a gap in them starts that over.
+                    if lapseSince == nil || gap { lapseSince = now }
+                    if let since = lapseSince, now.timeIntervalSince(since) < PaceRotation.freshFor {
+                        outlook = .later
+                        writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
+                                   note: "waiting for the account switcher's next room (\(PaceFormat.utcStamp(kept))): \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
+                                   tripped: current.trip)
+                        heldForSwitch = true
+                        heldForRoom = true
+                        io.sleep(TimeInterval(interval))
+                        continue
+                    }
+                    lapseSince = nil
+                    let ranOutThisPause = firstDue.map { now.timeIntervalSince($0) >= PaceRotation.roomGrace } == true
+                    if movedLater && !ranOutThisPause {
+                        // Still named later: a new room, with its own grace
+                        // from when it comes due, held for while the
+                        // switcher is holding and it is sooner than this
+                        // window's reset. Otherwise the stop below says why.
+                        roomDue = nil
+                        room = nextRoom(rotating, resetsIn: left, dueSince: dueNow)
+                        holdFor = room?.holds == true ? room : nil
+                    }
+                }
+                if let room = holdFor {
+                    // Every login in the rotation spent (2026-12-15): the wait
+                    // stopped on this login's week, Monday, while another
+                    // login's reset came Tuesday and the switcher moved to it,
+                    // with nothing left to wake the session. A running
+                    // switcher that is holding and names a next room sooner
+                    // than this reset is held for, up to `roomGrace` past the
+                    // first look that finds it due, within `roomHoldCap`
+                    // (`PaceRotation.nextRoom`). Not holding, it is not moving
+                    // off this login (a per-model cap, a `--cap` below its
+                    // bar), and the wait stops as it always did.
+                    //
+                    // Due on an earlier look: its grace already runs.
+                    let dueBefore = roomDue != nil
+                    if roomDue == nil, let since = dueNow {
+                        roomDue = (at: room.at, since: since)
+                        if firstDue == nil { firstDue = since }
+                    }
+                    roomHeld = room.at
+                    outlook = .later
+                    writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
+                               note: "waiting for the account switcher's next room (\(PaceFormat.utcStamp(room.at))): \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
+                               tripped: current.trip)
+                    // Said again when the switcher moves it: when the time
+                    // it prints changes, by a minute or more. The switcher
+                    // works its next room out from a reset's seconds left on
+                    // each loop, so it shifts by a second either way, and
+                    // across a minute's edge that changed the printed time
+                    // with nothing moved. Not once the room was due on an
+                    // earlier look: its grace runs from then, whatever time
+                    // comes next. A room moved to one due on arrival (by the
+                    // switcher's clock, `PaceRotation.dueSince`) is said.
+                    let text = roomText(room)
+                    var say = true
+                    if let last = roomAnnounced {
+                        say = !dueBefore && last.text != text && abs(room.at.timeIntervalSince(last.at)) >= 60
+                    }
+                    if say {
+                        let deadline = (roomDue?.since ?? room.at).addingTimeInterval(PaceRotation.roomGrace)
+                        let until = Int(deadline.timeIntervalSince(now).rounded())
+                        progress(gateOnly
+                               ? "pace: paused — \(text), before this login's reset (\(PaceFormat.clock(left, now: io.now()))); waiting for the switch…\n"
+                               : "pace: \(tripReason(shown)) — \(text); waiting up to \(PaceFormat.human(until)) for the switch (the window itself resets \(PaceFormat.clock(left, now: io.now())))…\n")
+                        roomAnnounced = (at: room.at, text: text)
+                        announced = true
+                    }
+                    heldForSwitch = true
+                    heldForRoom = true
+                    lapseSince = nil
                     io.sleep(TimeInterval(interval))
                     continue
                 }
                 let others: PaceOtherLogins?
-                (outlook, others) = switchOutlook()
+                (outlook, others) = switchOutlook(resetsIn: left)
+                // Judged on this look's heartbeat above: a stop is not
+                // recorded as a hold because the file changed in between.
+                if outlook == .later { outlook = .none }
+                // Nor as a switch to come after a switch grace ran out: the
+                // switcher still lists its target and has not moved to it,
+                // so `expected` here made an informed stop say "`pacer wait`
+                // resumes on the switch" right after "did not switch within
+                // 10m" (0.9.21 review). Another login has room, and a switch
+                // to it by hand ends the pause: `possible`, as with no
+                // switcher.
+                if graceSince != nil, outlook == .expected {
+                    outlook = others.map { !$0.withRoom.isEmpty } == true ? .possible : .none
+                }
                 let missed = graceSince != nil ? " The account switcher did not switch within \(PaceFormat.human(switchGrace))." : ""
                 writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
                            note: "manual: \(current.trip.label) resets in \(PaceFormat.human(left)) (> max-wait \(PaceFormat.human(maxWait))) — checkpoint & stop",
                            tripped: current.trip)
+                if graceSince == nil, roomDue == nil, let room, !room.holds {
+                    // Sooner than this login's reset, but beyond the longest a
+                    // wait holds for: the sooner time is the one to tell. Not
+                    // when a hold for the switcher ran out here: that line
+                    // says what did not come.
+                    let next = PaceFormat.clock(at: room.at, now: io.now())
+                    if gateOnly {
+                        io.out("pace: \(roomText(room)), sooner than this login's reset (\(PaceFormat.clock(left, now: io.now()))), but later than a wait holds for (\(PaceRotation.roomHoldCapText)). Checkpoint and stop; tell the user when room is back (\(next)).\n")
+                    } else {
+                        io.out("pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)); \(roomText(room)), in \(PaceFormat.human(Int(room.at.timeIntervalSince(io.now()).rounded()))) — beyond the \(PaceRotation.roomHoldCapText) a wait holds for. Checkpoint and stop; resume after \(next).\n")
+                        progress(informedOthers(others, namingRoom: false))
+                    }
+                    throw PaceExit(code: 20)
+                }
+                let ended = roomHeld == nil ? ""
+                    : roomHoldEnded(due: roomDue, graceRanOut: graceSince != nil, rotating: rotating, others: others,
+                                    resetsIn: secs)
                 if gateOnly {
                     let room = outlook == .possible ? " Another login has room: a switch to it would end the pause." : ""
-                    io.out("pace: the limit resets \(PaceFormat.clock(left, now: io.now())), beyond --max-wait. Checkpoint and stop; tell the user when it resets.\(room)\(missed)\n")
+                    io.out("pace: the limit resets \(PaceFormat.clock(left, now: io.now())), beyond --max-wait. Checkpoint and stop; tell the user when it resets.\(room)\(ended)\(missed)\n")
                 } else {
-                    io.out("pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)) — beyond max-wait. Checkpoint and stop; resume after \(PaceFormat.clock(left, now: io.now())).\(missed)\n")
+                    io.out("pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)) — beyond max-wait. Checkpoint and stop; resume after \(PaceFormat.clock(left, now: io.now())).\(ended)\(missed)\n")
                     progress(informedOthers(others))
                 }
                 throw PaceExit(code: 20)
             }
-            let off = current.trip.account.isEmpty ? judgedAccounts : [current.trip.account]
-            outlook = followsLogin && (rotation()?.expectsSwitch(off: off) ?? false) ? .expected : .none
+            outlook = rotating?.expectsSwitch(off: off) == true ? .expected : (room != nil ? .later : .none)
             let note = current.trip.why == "room"
                 ? "waiting for room: \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))"
                 : "waiting for \(current.trip.label) reset (~\(PaceFormat.human(left)))"
             writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
                        note: note, tripped: current.trip)
             if !announced {
-                progress(gateOnly
-                       ? "pace: paused — waiting for room: a switch to a login with room, or the reset (\(PaceFormat.clock(left, now: io.now())))…\n"
-                       : "pace: \(tripReason(shown)) — waiting ~\(PaceFormat.human(left)) for reset (\(PaceFormat.clock(left, now: io.now())))…\n")
+                // A switcher's next room sooner than the reset is named beside it.
+                let clock = PaceFormat.clock(left, now: io.now())
+                if gateOnly {
+                    progress(room.map { "pace: paused — waiting for room: \(roomText($0)), or the reset (\(clock))…\n" }
+                             ?? "pace: paused — waiting for room: a switch to a login with room, or the reset (\(clock))…\n")
+                } else {
+                    progress("pace: \(tripReason(shown)) — "
+                             + (room.map { "\(roomText($0)); waiting for the switch, or " } ?? "waiting ")
+                             + "~\(PaceFormat.human(left)) for reset (\(clock))…\n")
+                }
                 announced = true
             }
             if trip == nil, !overruled, !gateOnly,
@@ -2061,6 +2343,37 @@ final class PaceRun {
             }
             io.sleep(TimeInterval(interval))
         }
+    }
+
+    /// What a wait's exit-20 line adds when it had held a far-off pause for
+    /// the switcher's next room and stops after all: the soonest reset Pacer
+    /// knows of besides this login's, and why the hold ended. `due` is the
+    /// room the hold found due, and when; a grace that ran out
+    /// (`graceRanOut`) says its own why. Past a due room's grace, no switch
+    /// came; otherwise the room went from the heartbeat for longer than a
+    /// lapse is held through: a switcher not holding is not moving off this
+    /// login, and one still holding expects no room before its reset. A
+    /// stopped switcher switches nothing, but the user can switch, or start
+    /// it again.
+    private func roomHoldEnded(due: (at: Date, since: Date)?, graceRanOut: Bool, rotating: PaceRotation?,
+                               others: PaceOtherLogins?, resetsIn secs: Int) -> String {
+        let now = io.now()
+        var text = ""
+        if let free = others?.spentUntil, free < secs {
+            text += " Another login's limit resets sooner, \(PaceFormat.clock(String(free), now: now))."
+        }
+        if rotating == nil {
+            text += " The account switcher stopped answering, so no switch is coming."
+        } else if graceRanOut {
+            // "did not switch within …" follows.
+        } else if let due, now >= due.since.addingTimeInterval(PaceRotation.roomGrace) {
+            text += " The account switcher expected room by \(PaceFormat.clock(at: due.at, now: now)) and did not switch."
+        } else if rotating?.holding == false {
+            text += " The account switcher is no longer holding for another login's room, so no switch is coming."
+        } else {
+            text += " The account switcher no longer expects room before this login's reset."
+        }
+        return text
     }
 
     /// `wait --until-pause`: a gate every `--interval`, quietly, until it
@@ -2077,8 +2390,8 @@ final class PaceRun {
     /// verdict's, as any `wait`), on the login the session is on at each look:
     /// a switch onto a login with room keeps it watching that one. Writes
     /// nothing while there is room, so the gate's verdict stands until it
-    /// trips. Never exits 0: 20 once `--max-wait` passes with no pause (re-arm
-    /// it), 2 with no Pacer, after holding through a restart as `wait` does.
+    /// trips. Exits 0 once `--max-wait` passes with no pause (re-arm it; #649),
+    /// 2 with no Pacer, after holding through a restart as `wait` does.
     private func watchUntilPause() throws -> Never {
         let started = io.now()
         var everRead = false, fails = 0

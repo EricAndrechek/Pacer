@@ -50,13 +50,18 @@ struct PacePacingModeTests {
         ["CLAUDE_CODE_SESSION_ID": session, "PACER_PACING": ""].merging(more) { $1 }
     }
 
+    /// `nextRoomIn`: a `nextRoomAt` that many seconds after `updatedAt`, as
+    /// a switcher with a target writes it (0: about now); nil leaves it out.
     static func heartbeat(_ box: PaceSandbox, holding: Bool = false, targets: [String] = ["acct-oth"],
-                          active: String = "acct-mai", age: TimeInterval = 10) throws {
+                          active: String = "acct-mai", age: TimeInterval = 10,
+                          nextRoomIn: TimeInterval? = nil) throws {
         let dir = box.dir.appendingPathComponent(".claude/pace")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let stamp = PaceFormat.utcStamp(Date().addingTimeInterval(-age))
+        let at = Date().addingTimeInterval(-age)
+        let stamp = PaceFormat.utcStamp(at)
         let list = targets.map { "\"\($0)\"" }.joined(separator: ", ")
-        try "{\"v\": 1, \"updatedAt\": \"\(stamp)\", \"active\": \"\(active)\", \"holding\": \(holding), \"targets\": [\(list)]}\n"
+        let room = nextRoomIn.map { ", \"nextRoomAt\": \"\(PaceFormat.utcStamp(at.addingTimeInterval($0)))\"" } ?? ""
+        try "{\"v\": 1, \"updatedAt\": \"\(stamp)\", \"active\": \"\(active)\", \"holding\": \(holding), \"targets\": [\(list)]\(room)}\n"
             .write(to: dir.appendingPathComponent("rotation.json"), atomically: true, encoding: .utf8)
     }
 
@@ -321,23 +326,67 @@ struct PacePacingModeTests {
         #expect(result.out.contains("Another login has room: a switch to it would end the pause."), "\(result.out)")
     }
 
+    /// With no next room, and with the one a switcher that has a target
+    /// writes: about now (`nextRoomAt` = `updatedAt`, rewritten every loop).
+    /// Once the grace is out, that must not start a hold of its own: it slid
+    /// on with every rewrite until the paused window reset, days later
+    /// (0.9.21 review).
     @Test func theSwitchGraceRunsOut() throws {
-        let box = try PaceSandbox(metrics: Self.weekFull)
-        try Self.heartbeat(box)
-        let result = runPace(box, ["wait", "--model", "opus", "--switch-grace", "0"], extra: Self.inSession())
-        #expect(result.status == 20, "\(result.out)")
-        #expect(result.out.contains("The account switcher did not switch within"), "\(result.out)")
+        for nextRoomIn in [nil, 0] as [TimeInterval?] {
+            let box = try PaceSandbox(metrics: Self.weekFull)
+            try Self.heartbeat(box, nextRoomIn: nextRoomIn)
+            let result = runPace(box, ["wait", "--model", "opus", "--switch-grace", "0"], extra: Self.inSession())
+            #expect(result.status == 20, "\(String(describing: nextRoomIn)): \(result.out)")
+            #expect(result.out.contains("The account switcher did not switch within"), "\(result.out)")
+            #expect(!result.out.contains("TEST: wait overran"), "\(result.out)")
+        }
     }
 
+    /// After the switch grace runs out, the stop must not record a switch to
+    /// come: `expected` made an informed stop say "`pacer wait` resumes on
+    /// the switch" right after "did not switch within 10m", and `status` say
+    /// "the account switcher is moving to a login with room" (0.9.21 review).
+    /// The switcher's target has room, so a switch by hand ends the pause:
+    /// `possible`, and `status` says to stop.
+    @Test func aSwitchGraceThatRanOutPromisesNoSwitch() throws {
+        for informed in [false, true] {
+            let box = try PaceSandbox(metrics: Self.weekFull)
+            try Self.heartbeat(box, nextRoomIn: 0)
+            let env = Self.inSession(informed ? ["PACER_PACING": "informed"] : [:])
+            let result = runPace(box, ["wait", "--model", "opus", "--switch-grace", "0"], extra: env)
+            #expect(result.status == 20, "\(result.out)")
+            #expect(result.out.contains("The account switcher did not switch within"), "\(result.out)")
+            #expect(!result.out.contains("resumes on the switch"), "\(result.out)")
+            #expect(box.stateText.contains("\"switch\": \"possible\""), "\(box.stateText)")
+            if informed {
+                #expect(result.out.contains(" — a switch to one ends this pause\n"), "\(result.out)")
+            } else {
+                #expect(result.out.contains("Another login has room: a switch to it would end the pause."), "\(result.out)")
+                let status = runPace(box, ["status", "--model", "opus", "--no-refresh"], extra: Self.inSession())
+                #expect(status.status == 10, "\(status.out)")
+                #expect(status.out.hasPrefix("paused: checkpoint and stop — the limit resets "), "\(status.out)")
+                #expect(status.out.contains("another login has room, and a switch to it ends the pause"), "\(status.out)")
+            }
+        }
+    }
+
+    /// Gone across the wait's own looks for as long as a heartbeat stays
+    /// fresh: a stopped switcher, before the grace is out. One look without
+    /// it is not (`PaceNextRoomTests`).
     @Test func aSwitcherThatStopsMidWaitEndsTheHold() throws {
+        let clock = PaceTestClock()
+        let start = clock.now
         let box = try PaceSandbox(metrics: Self.weekFull)
         try Self.heartbeat(box)
-        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), onSleep: { n in
+        let result = runPace(box, ["wait", "--model", "opus"], extra: Self.inSession(), clock: clock, onSleep: { n in
             if n == 2 {
                 try? FileManager.default.removeItem(at: box.dir.appendingPathComponent(".claude/pace/rotation.json"))
             }
         })
         #expect(result.status == 20, "\(result.out)")
+        let held = clock.now.timeIntervalSince(start)
+        #expect(held > PaceRotation.freshFor && held < 600, "\(held)")
+        #expect(!result.out.contains("did not switch within"), "\(result.out)")
     }
 
     // MARK: - wait and a switch Pacer's data has not caught up with (#531)

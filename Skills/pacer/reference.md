@@ -114,7 +114,7 @@ Exit codes:
 |---|---|---|---|---|---|---|---|
 | `gate` | GO | PAUSE | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | GO | PAUSE | unknown / stale | — | — | — | — |
-| `wait` | resume | — | — | far-off reset → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait` | resume | — | — | far-off reset, and no holding switcher's next room within 7 days → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
 | `wait --until-pause` | no pause within `--max-wait` → re-arm | the pause: checkpoint | — | — | no Pacer | misconfigured | bad `--window` |
 
 Three of those are "no signal" rather than "no budget", and they are not the
@@ -272,7 +272,8 @@ own `PACE_RUN`; that still works.)
   the gate's rules say GO it re-gates every `--interval`, prints nothing and
   writes no verdict; once they trip it is `wait`: it records the pause and
   holds it until the reset or a switch with room, within `--max-wait` and
-  `--switch-grace`. It exits 0 when room is back, 20 beyond `--max-wait`,
+  `--switch-grace`, or a holding switcher's next room (see "Rotation"
+  below). It exits 0 when room is back, 20 beyond `--max-wait`,
   2 with no Pacer, printing one line, which on a resume says to arm the next
   one. Run it in the background at session start and after each resume: a
   session that reaches the real limit mid-step cannot start a wait of its
@@ -288,9 +289,9 @@ own `PACE_RUN`; that still works.)
   the gate's settings as any `wait` does (its own `--account`, `--window`,
   `--cap`, `--margin`, `--model` and `--eta` win), on the login the session
   is on at each look, so a switch onto a login with room keeps it watching
-  that one. It never exits 0: 20 when `--max-wait` passes with no pause
-  (re-arm it), 2 with no Pacer (it holds through a Pacer restart for
-  `--max-age` first). It cannot be combined with `--through-next-pause`;
+  that one. It exits 0 when `--max-wait` passes with no pause (re-arm it),
+  2 with no Pacer (it holds through a Pacer restart for `--max-age`
+  first). It cannot be combined with `--through-next-pause`;
   run them as two background waits.
   **Why:** the gate is pull-only, and a session gates once per wave, not
   per turn. With several sessions on one login, the others' work can fill
@@ -308,7 +309,11 @@ own `PACE_RUN`; that still works.)
   the resume.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
-  of sleeping for days. For `--until-pause`, how long it watches.
+  of sleeping for days, unless a running account switcher that is holding
+  names its next room sooner (`nextRoomAt`, see "Rotation" below): then `wait`
+  holds until 10 minutes past that room, which is before the paused window's
+  own reset (the 7-day cap on it rarely binds). For `--until-pause`, how long
+  it watches.
 - `--max-age S` (default 900 = 15 min): how old a state file may be before
   `status` re-gates it (or, with `--no-refresh`, calls it stale). A GO's own
   projected expiry (`goUntil` in the state file) can only shorten it. It is
@@ -366,8 +371,13 @@ the state file as `switch`:
   even when the paused window resets days away.
 - **possible** — no switcher is running, but another login has room. Switching
   to it ends the pause; tell the user, who decides.
+- **later** — an account switcher is running and holding, with no login to
+  move to now, and names its next room (`nextRoomAt`, below) sooner than the
+  paused window's reset. `wait` holds for that switch, even when the window
+  resets beyond `--max-wait`: until 10 minutes past that time, at most 7 days.
 - **none** — no other login has room: wait for the reset, or stop if it is
-  beyond `--max-wait`.
+  beyond `--max-wait`. A switcher's next room further off than 7 days is
+  named in the line, as the time to tell the user, but not waited for.
 
 Pacer cannot see a switcher on its own. A controller tells it by writing a
 heartbeat every loop to `~/.claude/pace/rotation.json` (`PACE_ROTATION`
@@ -375,14 +385,69 @@ overrides the path):
 
 ```json
 {"v": 1, "updatedAt": "2026-11-17T15:06:33Z", "active": "a1b2c3d4",
- "holding": false, "targets": ["e5f6a7b8"]}
+ "holding": false, "targets": ["e5f6a7b8"],
+ "nextRoomAt": "2026-11-18T05:00:00Z"}
 ```
 
 `targets` are the accounts it would switch to now, by its own bar (an id, or
-its first 8 characters); `holding` means it has nowhere to go. A heartbeat
+its first 8 characters); `holding` means it has nowhere to go and counts the
+active account as spent. `nextRoomAt` (optional) is the earliest time it
+expects any account other than the active one to pass that bar, as an ISO-8601
+UTC instant, or `null` when it does not know; absent is `null`, and so is
+anything that is not an instant. It is a switch to wait for only while
+`holding`: a controller that is not counts the active account as having room,
+and does not move off it when another account's room comes. A heartbeat
 older than three minutes is a stopped controller and is ignored. While one is
 fresh, its word wins over Pacer's own reading of the other logins: it knows its
 exclusions and caps.
+
+**A wait with a running switcher holds until the switcher's next room.** When
+every login it moves to is spent, a pause whose window resets beyond
+`--max-wait` (a weekly one) used to end the wait with exit 20 on that reset,
+days off, while another login in the rotation had room the next morning and
+the switcher moved to it, with nothing left to wake the session. Now, while
+the heartbeat is fresh, says `holding`, and its `nextRoomAt` is sooner than
+the paused window's reset, `wait` holds: its effective `--max-wait` is the
+longer of `--max-wait` and the time to `nextRoomAt` plus 10 minutes, that
+capped at 7 days. In practice the ceiling is the paused window's own reset: a
+next room is held for only when it is sooner than that, so the 7-day cap binds
+only on a window that resets further off than a week. A switcher that is not
+holding counts this login as having room by its own bar (Pacer paused on a
+per-model cap, or a `--cap` below its bar) and will not move off it, so its
+next room is not held for: the wait stops as it always has.
+
+It reads the heartbeat again at every look, and resumes on the switch as any
+wait does. While the switcher holds, a next room that moves earlier (a login
+renewed), or later before it comes due, is followed. A room is due once its
+time passes, or once it is within 3 minutes of the heartbeat's own
+`updatedAt`; from the first look that finds it due, the wait gives the switch
+10 minutes (a switcher with room now writes it as about now on every loop,
+and no later value moves that on). A look whose heartbeat drops the room the
+wait holds for (no `nextRoomAt`, one past this login's reset, a switcher no
+longer holding) or, once that room came due, names a later one, does not end
+the hold: the room held for is kept, as a stale heartbeat is, across the
+wait's own looks for 3 minutes (a login's reading goes missing for a loop and
+the switcher skips it). If the switcher is then still holding and names a
+later room sooner than this login's reset, that is followed as a new room,
+with its own 10 minutes from when it comes due; otherwise the wait stops.
+
+Its lines name `nextRoomAt` (`another login in the rotation should have room
+Tue 5:00 AM (switcher)`) beside the paused window's reset. It exits 20 when
+the next room is further off than 7 days (the line names it, as the time to
+tell the user); when 10 minutes pass with no switch after the room came due;
+when a switcher that has a login with room does not switch within
+`--switch-grace` (no hold for its next room follows: it is not moving on its
+own bar; the pause is recorded as `possible` when another login has room, a
+switch by hand); when,
+for 3 minutes of the wait's own looks, the switcher stops holding, or its
+next room is gone or past the paused window's reset; or when the heartbeat
+stays stale across the wait's own looks for 3 minutes (the switcher stopped;
+one stale look, as on the first look after the Mac wakes, is not enough). A
+gap in the wait's looks longer than its interval plus a minute (the Mac
+asleep) starts either 3 minutes over. After a hold, that line names the
+far-off reset as before, the soonest reset Pacer knows of on any other login,
+and why the hold ended. With no heartbeat, or no `nextRoomAt`, nothing
+changes.
 
 ## The shape of a window over time
 

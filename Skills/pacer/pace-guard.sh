@@ -13,6 +13,10 @@
 #      reads and writes ~/.claude/pace/state.json; inside a Claude Code
 #      session, that session's own state-session-<id>.json.
 #
+# With an account switcher running (a heartbeat in ~/.claude/pace/rotation.json
+# naming its next room), the wait can block for days, until it switches: never
+# past the paused window's own reset, nor 7 days.
+#
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARGS=(wait)
@@ -22,7 +26,7 @@ ARGS=(wait)
 "$HERE/pacer" "${ARGS[@]}"; code=$?
 case "$code" in
   0|2) exec claude "$@" ;;   # headroom restored, or no Pacer (cannot gate) → go
-  20)  echo "pace-guard: the blocker resets further out than --max-wait — not launching."
+  20)  echo "pace-guard: pacer wait said to stop (no room within what it waits for; its line above says why) — not launching."
        echo "            Resume later; run: $0 $*" ; exit 20 ;;
   *)   echo "pace-guard: pacer wait exited $code — not launching." ; exit "$code" ;;
 esac
