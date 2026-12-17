@@ -190,7 +190,7 @@ extraction, or an authorization Sparkle asked for) is retried after 30 minutes,
 then 2 hours, then every 6 hours, since each may have cost a full download. The
 app menu keeps "Check for Updates…" under the update item, and a click on the
 update with automatic downloads turned off runs Sparkle's own dialog. Every Sparkle behaviour this relies on is
-pinned with its 2.10.1 file and line in `UpdateDeferral`; a Sparkle bump re-reads
+pinned with its 2.11.0 file and line in `UpdateDeferral`; a Sparkle bump re-reads
 them, and the end-to-end test below runs it.
 
 ### How a release publishes it
@@ -431,12 +431,12 @@ keeps offering what was pulled. Check its newest item is still a release from
 
 A Mac that is several releases behind does not step through them. Sparkle
 reads the whole appcast and offers the newest item it may install
-(`SUAppcastDriver.m` `bestItemFromAppcastItems`, 2.10.1): a Mac on 0.9.0 when
+(`SUAppcastDriver.m` `bestItemFromAppcastItems`, 2.11.0): a Mac on 0.9.0 when
 0.9.5 ships downloads 0.9.5 and installs it, once. It takes the delta whose
 `sparkle:deltaFrom` is its own `CFBundleVersion` when the newest release has
 one (the last five releases do), and the full DMG otherwise or if the delta
 fails. The one exception is an update already downloaded and waiting: Sparkle
-resumes that one before it reads the feed again (`SPUUpdater.m:904-906`, the
+resumes that one before it reads the feed again (`SPUUpdater.m:932-934`, the
 `resumableUpdate` branch), so that Mac installs it and then, on its next
 check, the newest. 0.8.3 to 0.9.5 install a waiting update at the next idle
 moment (`UpdateInstallScheduler`, within a day, three at most), so the gap is
@@ -573,7 +573,8 @@ published that we have not applied and validated ourselves.
 
 ### What a client does when a delta goes wrong
 
-From Sparkle's source (2.10.1, the version 0.8.1–0.8.3 ship):
+From Sparkle's source (2.10.1, which 0.8.1 to 0.9.21 ship, and 2.11.0, which
+changed none of it):
 
 - **Delta download fails** (missing asset, network): falls back to the full
   DMG. `SPUCoreBasedUpdateDriver.m`, `-downloadDriverDidFailToDownloadFileWithError:`
@@ -661,7 +662,7 @@ client run belongs on a disposable machine, which is what the next section does.
 the real update path on a GitHub-hosted `macos-26` runner, with nobody clicking
 anything. The client is `UpdateE2E/`, a small app made of Pacer's own update code
 (`App/Update` compiled verbatim: `PacerUpdater`, `UpdateInstallScheduler`,
-`UpdateStatus`), PacerCore and Sparkle 2.10.1, under its own bundle id. Not Pacer
+`UpdateStatus`), PacerCore and Sparkle 2.11.0, under its own bundle id. Not Pacer
 itself: its build is DuckDB, the forecast networks and the widget, none of which
 the update path touches, and ad hoc it cannot hold its App Group.
 
@@ -689,6 +690,14 @@ which only it sets.
 
 A manual run can also rehearse a key rotation with the same app
 (`-f scenarios=rotation`): [Rotating the EdDSA key](#rotating-the-eddsa-key).
+
+**A release that bumps Sparkle is installed by the old Sparkle**, the one in the
+Pacer each Mac already runs. Before it ships, run the check once more with that
+version in build A and the new one in B and C, in full and by delta:
+
+```sh
+gh workflow run update-e2e.yml --ref <branch> -f scenarios=all -f client_sparkle=2.10.1
+```
 
 ### Pulling a bad release
 
@@ -777,10 +786,10 @@ procedure that follows from it. Nothing in it needs the release key.
 ### What Sparkle accepts
 
 An installed app holds one public key (`SUPublicEDKey`, 32 bytes:
-`SUSignatures.m:149`, `SUHost.m:191`) and an `<enclosure>` carries one signature
+`SUSignatures.m:149`, `SUHost.m:206`) and an `<enclosure>` carries one signature
 (`sparkle:edSignature`, 64 bytes: `SUSignatures.m:25`, read at
 `SUAppcastItem.m:635`). Neither has an "old or new" form, and with two
-`<enclosure>`s in one item only the first is read (`SUAppcast.m:120`,
+`<enclosure>`s in one item only the first is read (`SUAppcast.m:143`,
 `bestNodeInNodes`). A rotation is possible because an app update has two
 proofs to offer and one is enough (`SUUpdateValidator.m:304-417`, "Either DSA
 must be valid, or Apple Code Signing must be valid"; this is the path for an
@@ -799,7 +808,7 @@ key in the new app is not looked at.
 
 A delta has only (1). It is verified before it is unarchived, with the
 installed app's key, and code signing is no fallback for it
-(`AppInstaller.m:279-291`). A refused delta is not the end of the update:
+(`AppInstaller.m:281-293`). A refused delta is not the end of the update:
 Sparkle downloads the full archive in the same cycle
 ([What a client does when a delta goes wrong](#what-a-client-does-when-a-delta-goes-wrong)).
 
@@ -886,7 +895,7 @@ signature its own key verifies.
    the key it has, and comes out trusting the new one.
 2. **Every release after R** is signed with the new key, and its item carries
    `<sparkle:minimumUpdateVersion>` with R's `CFBundleVersion`
-   (`SUAppcastDriver.m:481-485`, Sparkle 2.9.0 and later; 0.8.2 to 0.9.16 embed
+   (`SUAppcastDriver.m:516-520`, Sparkle 2.9.0 and later; 0.8.2 to 0.9.16 embed
    2.10.1). R's item stays in the feed, as every item does. A Mac below R is
    then offered R, installs it, and finds the newest at its catch-up check two
    minutes after it relaunches (`UpdateRetryPolicy.catchUpDelay`). A Sparkle
