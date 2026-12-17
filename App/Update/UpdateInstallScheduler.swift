@@ -18,14 +18,14 @@ import Sparkle
 /// pure rules, and the Sparkle source lines they rely on, are in
 /// `UpdateDeferral` and `UpdateSchedule` (PacerCore).
 ///
-/// **The hold** (since 0.8.3). Without it, Sparkle 2.10 leaves a downloaded
+/// **The hold** (since 0.8.3). Without it, Sparkle 2.11 leaves a downloaded
 /// update's installer waiting for the app to terminate
 /// (`SPUAutomaticUpdateDriver.m` `installerDidFinishPreparationAndWillInstallImmediately:`),
 /// which for a menu-bar agent is never; every later check resumes that
-/// installer without reading the feed (`SPUUpdater.m:904-906`). Returning YES
+/// installer without reading the feed (`SPUUpdater.m:932-934`). Returning YES
 /// from `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)` keeps
 /// the automatic driver alive with the block in hand, which holds Sparkle's
-/// session open (no check starts: `SPUUpdater.m:597`, `:664`, `:713`). The block
+/// session open (no check starts: `SPUUpdater.m:625`, `:692`, `:741`). The block
 /// installs and relaunches with no UI (`finishInstallationWithResponse:…
 /// displayingUserInterface:NO`). An armed hold is called at once; a hold no arm
 /// led to (an update pending for `UpdateDeferral.fallbackAfter`, a critical
@@ -285,6 +285,10 @@ final class UpdateInstallScheduler {
            !(updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates) {
             // Automatic updates were turned off since: the click still gets the
             // update, through Sparkle's own dialog, which asks before it downloads.
+            // `checkForUpdates()` makes Pacer the active app when it is not
+            // (`SPUStandardUserDriver.m:552-557`; from 2.11 with the dashboard
+            // open too, not only in the menu-bar-only state): a click got us
+            // here, and nothing but a click may. Background checks never do.
             dropOptedOut()
             if !updater.sessionInProgress { updater.checkForUpdates() }
             return
@@ -368,8 +372,8 @@ final class UpdateInstallScheduler {
     }
 
     /// Start the check that downloads. `checkForUpdatesInBackground()` begins
-    /// Sparkle's session synchronously (`SPUUpdater.m:603-606`) or refuses
-    /// without one (`:658-666`), so `sessionInProgress` right after it says
+    /// Sparkle's session synchronously (`SPUUpdater.m:631-634`) or refuses
+    /// without one (`:686-694`), so `sessionInProgress` right after it says
     /// which.
     private func arm(_ reason: UpdateSchedule.ArmReason) {
         guard let updater, let version = schedule.pending?.version else { return }

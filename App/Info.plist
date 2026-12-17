@@ -54,6 +54,8 @@
 	<string>$(PACER_POSTHOG_TOKEN)</string>
 	<key>PacerSentryDSN</key>
 	<string>$(PACER_SENTRY_DSN)</string>
+	<key>SUAllowsPackageUpdates</key>
+	<false/>
 	<key>SUAutomaticallyUpdate</key>
 	<true/>
 	<key>SUEnableAutomaticChecks</key>

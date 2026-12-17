@@ -34,7 +34,7 @@ import Synchronization
 /// the window's restorable state. Pacer restores the dashboard itself
 /// (`MainWindowPlacement`: its frame and whether it was open, written when
 /// they changed). Sparkle's installer does not need the notification
-/// either: its progress agent (2.10) waits on `NSRunningApplication`'s
+/// either: its progress agent (2.10 on) waits on `NSRunningApplication`'s
 /// `isTerminated`, which an ended process sets however it ended, and it has
 /// no timeout. So the window comes back open and an update still installs.
 /// Before the reply it also costs the steps of the shutdown not yet run: the

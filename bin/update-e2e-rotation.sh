@@ -19,7 +19,10 @@
 # A variant is <signing>-<build><key>: build 1 is the release every Mac has,
 # 2 the rotation release, 3 the one after it, and the letter is the public key
 # the app embeds (SUPublicEDKey). Variants differ only in Info.plist, which is
-# all a release's version and key are.
+# all a release's version and key are. With PACER_UPDATE_E2E_CLIENT_SPARKLE set
+# (bin/update-e2e.sh), build 1 also has that Sparkle and every later build the
+# pinned one, so the same scenarios show the old client installing the release
+# that bumps it, in full and by delta, and the new client the release after it.
 #
 # Two ways of signing the apps, because what Sparkle allows depends on it
 # (SUUpdateValidator.m -validateUpdateForHost:…, "Either DSA must be valid, or
@@ -67,7 +70,7 @@ set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/update-e2e.sh"
 
 plan() {
-    sed -n '2,63p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 KEYS="a b c"
@@ -100,7 +103,10 @@ make_variant() {
     local out="$1" signing="$2" n="$3" key="$4"
     local app; app="$(rot_app "${out}" "${signing}-${n}${key}")"
     mkdir -p "$(dirname "${app}")"
-    ditto "${out}/rot/base/${APP_NAME}.app" "${app}"
+    local base="${out}/rot/base"
+    # The Mac that has not updated yet, on its own Sparkle if one was asked for.
+    if [ "${n}" = 1 ] && [ -d "${out}/rot/base-client" ]; then base="${out}/rot/base-client"; fi
+    ditto "${base}/${APP_NAME}.app" "${app}"
     /usr/libexec/PlistBuddy \
         -c "Set :CFBundleVersion ${n}" \
         -c "Set :CFBundleShortVersionString 0.0.${n}" \
@@ -162,6 +168,7 @@ build_rotation() {
     command -v xcodegen >/dev/null || die "xcodegen is needed (brew install xcodegen)"
     rm -rf "${rot}"
     mkdir -p "${rot}/keys" "${rot}/archives" "${rot}/base"
+    if [ -n "${CLIENT_SPARKLE}" ]; then mkdir -p "${rot}/base-client"; fi
 
     # The signer, compiled once: every archive and delta is signed three times.
     swiftc -O -o "${rot}/eddsa" "${REPO_ROOT}/bin/sparkle-eddsa.swift"
@@ -171,16 +178,28 @@ build_rotation() {
         say "throwaway EdDSA key ${key}: public $(rot_pub "${out}" "${key}") (generated here; not the release key)"
     done
 
-    # One build of the test app. `build` may have left one in the same <dir>.
-    if [ -d "${out}/v1/${APP_NAME}.app" ]; then
-        say "reusing the version 1 build in ${out}/v1"
-        ditto "${out}/v1/${APP_NAME}.app" "${rot}/base/${APP_NAME}.app"
+    # One build of the test app, and another with the client's Sparkle if one
+    # was asked for. bin/update-e2e.sh's `build` may have left them in <dir>.
+    if [ -d "${out}/v1/${APP_NAME}.app" ] && [ -d "${out}/v2/${APP_NAME}.app" ]; then
+        say "reusing the builds in ${out}"
+        if [ -n "${CLIENT_SPARKLE}" ]; then ditto "${out}/v1/${APP_NAME}.app" "${rot}/base-client/${APP_NAME}.app"; fi
+        ditto "${out}/v2/${APP_NAME}.app" "${rot}/base/${APP_NAME}.app"
     else
-        (cd "${REPO_ROOT}" && xcodegen generate --spec UpdateE2E/project.yml --quiet)
+        if [ -n "${CLIENT_SPARKLE}" ]; then
+            say "building the test app with Sparkle ${CLIENT_SPARKLE}, for build 1"
+            generate_project "${CLIENT_SPARKLE}"
+            xcode_build "${out}" 1 "$(rot_pub "${out}" a)"
+            ditto "${built_product}" "${rot}/base-client/${APP_NAME}.app"
+        fi
+        # Last, so the BinaryDelta found below is the pinned Sparkle's, as a
+        # release's is.
+        generate_project
         say "building the test app once"
         xcode_build "${out}" 1 "$(rot_pub "${out}" a)"
         ditto "${built_product}" "${rot}/base/${APP_NAME}.app"
     fi
+    has_sparkle "${rot}/base/${APP_NAME}.app" "$(pinned_sparkle)"
+    if [ -n "${CLIENT_SPARKLE}" ]; then has_sparkle "${rot}/base-client/${APP_NAME}.app" "${CLIENT_SPARKLE}"; fi
     BINARY_DELTA="$(find_binary_delta "${out}")"
     say "BinaryDelta: ${BINARY_DELTA}"
 
@@ -548,7 +567,7 @@ s_bad_signature_matched() {
 summary() {
     local row
     {
-        echo "### Key-rotation rehearsal (throwaway keys, Sparkle 2.10.1)"
+        echo "### Key-rotation rehearsal (throwaway keys, Sparkle $(pinned_sparkle)${CLIENT_SPARKLE:+; build 1 on ${CLIENT_SPARKLE}})"
         echo
         echo "| Signing/scenario | Offer | Expected | Client did |"
         echo "| --- | --- | --- | --- |"
@@ -580,6 +599,7 @@ run_rotation() {
         || die "nothing built in ${out}: run 'bin/update-e2e-rotation.sh build ${out}' first"
     trap 'stop_app; stop_server' EXIT
     sw_vers | sed 's/^/  /'
+    say "Sparkle: build 1 $(sparkle_of "$(rot_app "${out}" adhoc-1a)"), builds 2 and 3 $(sparkle_of "$(rot_app "${out}" adhoc-2b)")"
     run_one "${out}" s_rotate_then_next "${out}" rotate-then-next no
     run_one "${out}" s_skipped_rotation_adhoc "${out}" skipped-rotation no
     run_one "${out}" s_stepping_stone "${out}"

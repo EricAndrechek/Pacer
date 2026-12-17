@@ -200,7 +200,7 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
     /// it (`UpdateDeferral`, #470). Sparkle asks after reading the feed and
     /// choosing the best item, before downloading anything or calling
     /// `didFindValidUpdate`, and never for an update it is resuming
-    /// (`SPUBasicUpdateDriver.m:150-158`, Sparkle 2.10.1). Throwing vetoes it:
+    /// (`SPUBasicUpdateDriver.m:150-158`, Sparkle 2.11.0). Throwing vetoes it:
     /// the cycle aborts with this error, nothing resumable is kept, and the
     /// next scheduled check runs as usual (the walk-through is in
     /// `UpdateDeferral`). The user's "Check for Updates…" is never vetoed.

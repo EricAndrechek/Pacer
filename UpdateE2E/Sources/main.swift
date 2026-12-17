@@ -15,7 +15,7 @@ import Sparkle
 //   change, and one `launched build=N` line per launch.
 // - `check-now`: run a background check now, the call Pacer itself makes for
 //   its catch-up check and its retries (`checkForUpdatesInBackground`). Sparkle's
-//   six-hour timer runs the same driver (`SPUUpdater.m:603-640`).
+//   six-hour timer runs the same driver (`SPUUpdater.m:631-668`).
 // - `install-now`: while it exists, the Mac reads as idle for a day and Pacer
 //   unused as long, so `UpdateInstallPolicy` itself says install (no window
 //   open: `noWindow`). Pacer's decision code is unchanged; only its inputs are.
@@ -49,7 +49,7 @@ Log.write("E2E", "launched build=\(info["CFBundleVersion"] as? String ?? "?") "
 /// (bin/update-e2e-rotation.sh): Pacer's update code logs an error's domain
 /// and code, never its description, and the rehearsal has to show the sentence
 /// Sparkle refused an update with. Sparkle logs the whole error chain of a
-/// failed cycle in the updater's process (`SPUUpdater.m:797-800`, `SULogError`),
+/// failed cycle in the updater's process (`SPUUpdater.m:825-828`, `SULogError`),
 /// the installer's validation error included, so this process's own log
 /// entries are enough, and reading them needs no privilege.
 @MainActor

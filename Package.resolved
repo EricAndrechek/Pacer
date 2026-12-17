@@ -1,5 +1,5 @@
 {
-  "originHash" : "c7a66705f55c3c035ec2cdf982a529fcaf82c4b529ef7af9cda443809a17a23c",
+  "originHash" : "e2c95bed460b0e19306a9d71433a42df5d53e63d62b59e113250d9458dfa90d6",
   "pins" : [
     {
       "identity" : "sentry-cocoa",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
       "state" : {
-        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
-        "version" : "2.10.1"
+        "revision" : "bef2743ccad93e1c04e70c44cd80252d90d2637f",
+        "version" : "2.11.0"
       }
     }
   ],
