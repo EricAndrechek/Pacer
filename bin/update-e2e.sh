@@ -57,7 +57,7 @@ esac
 PACER_SUITE=YZXWMJ5VBY.com.ericandrechek.pacer
 
 plan() {
-    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() { echo "update-e2e: $*" >&2; exit 1; }

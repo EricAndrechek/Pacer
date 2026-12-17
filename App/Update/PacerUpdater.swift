@@ -78,7 +78,7 @@ final class PacerUpdater: ObservableObject {
     /// Sparkle 2.11 leaves a downloaded Pacer's "from the internet" mark on
     /// the helper it starts during an update (`UpdateHelperQuarantine`). At
     /// launch, long before any update can be installed, and off the main
-    /// thread: it reads eight files.
+    /// thread.
     private func clearHelperQuarantine() {
         guard LaunchMode.isNormalLaunch else { return }
         // The framework's own `Updater.app` is a link into `Versions`.

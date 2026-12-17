@@ -69,6 +69,8 @@ struct MetricKitCPUClassifierTests {
         #expect(Self.decide(Self.arena(("full", -600), ("fifth", 2))) == .unchanged)
         #expect(Self.decide(Self.arena(("full", -600), ("fifth", 2)), stamp: .delivery) == .demoteAsArena)
         #expect(Self.decide(Self.arena(("full", -600), ("fifth", -178)), stamp: .delivery) == .unchanged)
+        // Stamped at delivery: the minutes ended 5 s before, so began at -125.
+        #expect(Self.decide(Self.arena(("full", -600), ("fifth", -123)), stamp: .delivery) == .unchanged)
         #expect(Self.decide(Self.arena(("multi", -600), ("fifth", 1)), value: Self.busy) == .unchanged)
         // Two spells add up: 80 s of a core and 40 s of a fifth can be 90 s.
         #expect(Self.decide(Self.arena(("full", -600), ("fifth", 40), ("full", 80), ("fifth", 200))) == .demoteAsArena)

@@ -84,15 +84,19 @@ public enum MetricKitCPUClassifier {
         case .start:
             DateInterval(start: timestamp, duration: sampledSeconds)
         case .delivery:
-            // A minute either side: the rounding, and the wait before delivery.
-            DateInterval(start: timestamp.addingTimeInterval(-sampledSeconds - 60),
+            // Rounded down, so the delivery was up to a minute later than it
+            // says, and the minutes ended some seconds before that. A longer
+            // wait than 15 s can only make an arena report alert; more time
+            // before the minutes would count busy spells they never saw.
+            DateInterval(start: timestamp.addingTimeInterval(-sampledSeconds - 15),
                          end: timestamp.addingTimeInterval(60))
         }
     }
 
     /// The most CPU seconds the arena could have used in a report's minutes:
-    /// a core in `full`, every core in `multi`, a fifth of one otherwise, each
-    /// with some slack (MetricKit's sampled window is approximate). 0 when it
+    /// a core in `full`, every core in `multi` (more than its workers take), a
+    /// fifth of one otherwise, with some slack (MetricKit's sampled window is
+    /// approximate, and PACER-4K fits by half a second without it). 0 when it
     /// was in neither busy mode: its everyday share never excuses a report.
     static func allowance(in window: DateInterval, sampledSeconds: Double,
                           modes: ArenaBusyModes, cores: Int) -> Double {

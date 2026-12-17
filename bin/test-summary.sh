@@ -26,7 +26,7 @@ ran='Test run with [0-9]+ tests?|Executed [1-9][0-9]* tests?'
 # and linker's errors, and SwiftPM's own lines (less the one per file of a
 # failed batch).
 error='^error: |:[0-9]+:[0-9]+: error: |^ld: |^clang: error: '
-noise='error: -\[|^error: SwiftCompile'
+noise='error: -\[|^error: SwiftCompile|^ld: warning'
 shown=40  # issues, not names: one broken helper can record hundreds
 
 summary() {
