@@ -163,7 +163,7 @@ struct MetricKitCPUClassifierTests {
     func bounded() {
         var modes = Self.arena(("full", 0), ("fifth", 60), ("full", 3600), ("fifth", 3660))
         _ = modes.note("full", at: Self.start.addingTimeInterval(86_400 + 1800))
-        #expect(modes.spans.map { $0.from.timeIntervalSince(Self.start) } == [3600, 86_400 + 1800])
+        #expect(modes.spans.map { $0.from.timeIntervalSince(Self.start) } == [3600.0, 86_400.0 + 1800.0])
         for i in 0..<1_000 {
             _ = modes.note(i.isMultiple(of: 2) ? "multi" : "full", at: Self.start.addingTimeInterval(90_000 + Double(i)))
         }
