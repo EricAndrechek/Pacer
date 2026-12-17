@@ -72,6 +72,27 @@ final class PacerUpdater: ObservableObject {
         // moment is this updater's.
         UpdateInstallScheduler.shared.attach(controller.updater)
         scheduleCatchUpCheck()
+        clearHelperQuarantine()
+    }
+
+    /// Sparkle 2.11 leaves a downloaded Pacer's "from the internet" mark on
+    /// the helper it starts during an update (`UpdateHelperQuarantine`). At
+    /// launch, long before any update can be installed, and off the main
+    /// thread: it reads eight files.
+    private func clearHelperQuarantine() {
+        guard LaunchMode.isNormalLaunch else { return }
+        // The framework's own `Updater.app` is a link into `Versions`.
+        let helper = Bundle(for: SPUUpdater.self).bundleURL
+            .appendingPathComponent("Updater.app").resolvingSymlinksInPath()
+        Task.detached(priority: .utility) {
+            let result = UpdateHelperQuarantine.clear(helper)
+            if result.cleared > 0 {
+                Log.write("Update", "cleared the download mark from the update helper (\(result.cleared) files)")
+            }
+            if let error = result.firstError {
+                Log.write("Update", "could not clear the download mark from the update helper (errno \(error))")
+            }
+        }
     }
 
     /// Just updated (the build differs from the last launch's)? Check again in

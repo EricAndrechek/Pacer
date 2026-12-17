@@ -23,7 +23,9 @@
 # Mac makes when a release bumps Sparkle, with the old client installing it.
 #
 # Scenarios (`run`):
-#   1. newest once: A launches with B in the feed and defers it (no archive is
+#   1. newest once: A, its Sparkle helper marked as downloaded (a first
+#      install's is, and Pacer clears it: `UpdateHelperQuarantine`), launches
+#      with B in the feed and defers it (no archive is
 #      requested); C is added and replaces B as the pending update, still with no
 #      download; at the install moment A downloads C, only C, and relaunches into
 #      it, once.
@@ -308,6 +310,18 @@ publish() {
     for n in "$@"; do cp "${out}/archives/${APP_NAME}-${n}.zip" "${out}/feed/"; done
 }
 
+helper() { (cd "${APP}/Contents/Frameworks/Sparkle.framework/Updater.app" && pwd -P); }
+mark_helper() {
+    # What a copy dragged from a downloaded DMG carries. Only on the helper: on
+    # the app itself, opening it would wait for a person to click Open.
+    xattr -r -w com.apple.quarantine '0081;00000000;Safari;' "$(helper)"
+    check "the helper is marked as downloaded" ge "$(marked_helper_files)" 1
+}
+marked_helper_files() {
+    # `xattr` prints one line per file that has the mark.
+    xattr -r -p com.apple.quarantine "$(helper)" 2>/dev/null | grep -c . || true
+}
+
 launch() {
     open -g "${APP}" 2>/dev/null || {
         echo "  (open failed; starting the executable directly)"
@@ -374,8 +388,13 @@ scenario_newest_once() {
     publish "${out}" 2 3
     write_feed "${out}" 2
     start_server "${out}"
+    mark_helper
     launch
     wait_for 60 "A (build 1) launched" 'launched build=1 ' || return
+    wait_for 30 "A cleared the download mark from Sparkle's helper" \
+        '\[Update\] cleared the download mark from the update helper' || return
+    check "no mark left on the helper" eq "$(marked_helper_files)" 0
+    check "the app's signature still verifies" codesign --verify --deep --strict "${APP}"
     wait_for 120 "A found B and deferred it" 'STATUS phase=available offered=0\.0\.2 .*outcome=available@0\.0\.2' || return
     check "B's archive was never requested" eq "$(grep -c '\.zip' "${out}/server.log" || true)" 0
     check "the deferral is no error and no download" eq "$(log_count '\[Update\] (downloading|installing) ')" 0
