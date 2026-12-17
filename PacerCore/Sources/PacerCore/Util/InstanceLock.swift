@@ -23,7 +23,9 @@ import Foundation
 ///
 /// **Why `flock`.** The kernel releases it when the process ends, however it
 /// ends: a crash or a SIGKILL never leaves a lock behind, so there is nothing
-/// to detect as stale. The file and the pid written in it stay; neither means
+/// to detect as stale. (A child it was launching at that very moment holds a
+/// copy for a fraction of a millisecond more; see `release`. No relaunch is
+/// that quick.) The file and the pid written in it stay; neither means
 /// anything without the lock. The descriptor is close-on-exec: a child that
 /// kept it (the crash relauncher outlives Pacer by design) would hold the lock
 /// for a Pacer that has gone, and the one it relaunches would exit.
@@ -105,10 +107,18 @@ public final class InstanceLock {
         return pid
     }
 
-    /// Give the lock up. The app never does (the kernel does it at exit);
-    /// tests and anything with a shorter-lived holder do.
+    /// Give the lock up. The app never does (the kernel does it at exit); a
+    /// diagnostic run does, before it starts the user's Pacer, and tests do.
+    ///
+    /// Unlocked, not only closed (#669). An `flock` belongs to the open file,
+    /// and it goes with the last descriptor for that file, in any process. A
+    /// child being launched on another thread has one: the kernel copies the
+    /// parent's descriptors into it, and close-on-exec closes them only once
+    /// the new program is in place, `posix_spawn` included. Closing alone left
+    /// the lock held until then, so a launch that came next found it taken.
     public func release() {
         guard descriptor >= 0 else { return }
+        _ = flock(descriptor, LOCK_UN)
         close(descriptor)
         descriptor = -1
     }

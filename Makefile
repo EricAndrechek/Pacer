@@ -46,7 +46,7 @@ SLOT = $(if $(HEAVY),$(HEAVY) -l "$(notdir $(CURDIR)) $@" --)
 
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
-.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-dev-changed test-heavy-slots test-dev-slots app install uninstall reinstall \
+.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-make-summary test-dev-changed test-heavy-slots test-dev-slots app install uninstall reinstall \
         logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
         verify-archive test-ingest-parity ingest-harness archive-metadata-gate upgrade-matrix lint-hangs \
         assign-accounts reassign-account \
@@ -130,12 +130,12 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 	@# running app reads, and one leaked `orgA` scoped the live app (and the
 	@# screenshot renderer) to an account with no rows. PacerPreferences also
 	@# detects a test process on its own; this is the half that cannot drift.
-	@# pipefail: without it the recipe exits with `tail`'s status, so a failing
-	@# run still "passed". Each test process leaves a per-process defaults
+	@# The recipe exits with `swift test`'s own status, saved before anything
+	@# is printed. Each test process leaves a per-process defaults
 	@# plist in ~/Library/Preferences (cfprefsd writes it back even after the
 	@# domain is removed), so they are swept here, whatever the result (#336).
-	@# The full output goes to a log, and a failing run names its failing tests:
-	@# `tail -3` alone said "N issues" and nothing about which (2026-11-17).
+	@# The full output goes to a log, and bin/test-summary.sh shows every test
+	@# run's summary line and names every test that failed (#668).
 	@# FILTER is read unexpanded (make's value function): a pattern may hold
 	@# characters make would expand. test-changed passes PACER_TEST_FILTER.
 	@# Leak guard (bin/test-leak-guard.sh): every test process writes into a
@@ -147,9 +147,7 @@ test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<reg
 		bin/test-leak-guard.sh before "$$snap"; \
 		cd PacerCore && PACER_ISOLATED_DEFAULTS=1 $(SLOT) $(BG) swift test $$(../bin/build-env.sh swift-jobs) \
 			$${filter:+--filter "$$filter"} >"$$log" 2>&1; \
-		status=$$?; tail -3 "$$log"; \
-		if [ $$status -ne 0 ]; then echo "--- failing tests (full log: $$log)"; \
-			grep -E "✘ Test .*(recorded an issue|failed after)|error: -\[|Test Case .* failed" "$$log" | head -40; fi; \
+		status=$$?; ../bin/test-summary.sh "$$log" $$status; \
 		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
 		cd "$(CURDIR)" && bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
 
@@ -160,6 +158,9 @@ test-changed:  ## Run only the PacerCore suites the change since origin/main (BA
 		ALL) $(MAKE) --no-print-directory test;; \
 		*) PACER_TEST_FILTER="$$sel" $(MAKE) --no-print-directory test;; \
 	esac
+
+test-make-summary:  ## Self-test of bin/test-summary.sh (what `make test` shows of its log): several runs, failures named, a build that fails, a process that dies. Seconds, no build.
+	@bin/test-summary.sh --self-test
 
 test-dev-changed:  ## Self-test of bin/dev-changed.py (what `make test-changed` selects): new, untracked, renamed suites in a linked worktree. Seconds, no build.
 	@python3 -I bin/dev-changed-test.py
