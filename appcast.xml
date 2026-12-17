@@ -2845,5 +2845,63 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="1nLdCjkYBAauXhAzEdjVVMCsjxBxLPUl/WjrjZNgLclx9JW0YVb52jmSw4O6kMMaGfSA/N03YNWXbyH0mQT8Dw==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.21</title>
+        <description><![CDATA[<p>Agents wait for the next account instead of stopping.</p>
+<h2>With an account switcher running</h2>
+<p>When every account in your rotation is spent, <code class="notranslate">pacer wait</code> no longer tells a session to stop because the current login resets days away. It keeps waiting for the next account the switcher expects to have room, up to a week, and resumes on the switch. This needs a switcher that writes that time (<code class="notranslate">nextRoomAt</code>) to its heartbeat and says it is holding. Its messages name that time. <code class="notranslate">pacer gate</code>'s pause line points sessions at <code class="notranslate">pacer wait</code> in the same case.</p>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 14:58:07 +0000</pubDate>
+        <sparkle:version>1797518094</sparkle:version>
+        <sparkle:shortVersionString>0.9.21</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.21/Pacer-0.9.21.dmg"
+            length="163589427"
+            type="application/octet-stream"
+            sparkle:edSignature="Q850GFWMjcbeb4kflVNAaC7LFDXb56+bnocjyrUIdsnvh+3HSe7DUjexM+wo8EeTzfzXqGMC/V85JWfnSXoTCw==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.21/Pacer-0.9.21-from-0.9.20.delta"
+                sparkle:deltaFrom="1797405742"
+                length="2104926"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="ZHCbTlfb/xepceSQO/OVZ7Wh4CTXZIlnRmVzlank0zu0V8/a9xYN1dAY7hchzTpMdfocY8s4/kwz3RX1due8CA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.21/Pacer-0.9.21-from-0.9.19.delta"
+                sparkle:deltaFrom="1797270280"
+                length="6204202"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="EoRzF04gHdap5agPIlzA32w2ncUlcHyWQFqBC8GNrxZXqwCu9rxA6xc8U1SRZF2B13SzcXQAJ/kKNUCk6e2cDQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.21/Pacer-0.9.21-from-0.9.18.delta"
+                sparkle:deltaFrom="1797084468"
+                length="6444534"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="Uy2760ZJSg3f4EWgjlioheKPBlLRoon8gVLXyWhyfrsN7oyP5VjNuUw8JSqM6ucyxEXjqzRtWEWPFB+RK+9LDg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.21/Pacer-0.9.21-from-0.9.17.delta"
+                sparkle:deltaFrom="1796951278"
+                length="6980482"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="RdLa1KqfrNdRfcCf29NTkK67MwLHFAv5U+BSt1V/Vwh4dPicLdnaIcG6be3tMESYizSszDar7yhfHIgeVAodDA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.21/Pacer-0.9.21-from-0.9.16.delta"
+                sparkle:deltaFrom="1796748269"
+                length="7878898"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="22gf2mtCWb0TOdNws3lkYS9hPrLKNhCMgul67nKXv8fOyE4pywCJ6+xVMmWTYx/IBz0GTjEVJCqgrrknj898Dg==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
