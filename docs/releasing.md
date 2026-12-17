@@ -781,7 +781,8 @@ one falls back to the full DMG in every case but the one above. The full
 
 The key has never rotated. This section is what a rotation would meet,
 rehearsed with a real Sparkle 2.10.1 client and throwaway keys, and the
-procedure that follows from it. Nothing in it needs the release key.
+procedure that follows from it. Nothing in it needs the release key. Every row
+came out the same from a 2.10.1 client to 2.11.0 releases (2026-12-16).
 
 ### What Sparkle accepts
 
@@ -895,7 +896,7 @@ signature its own key verifies.
    the key it has, and comes out trusting the new one.
 2. **Every release after R** is signed with the new key, and its item carries
    `<sparkle:minimumUpdateVersion>` with R's `CFBundleVersion`
-   (`SUAppcastDriver.m:516-520`, Sparkle 2.9.0 and later; 0.8.2 to 0.9.16 embed
+   (`SUAppcastDriver.m:516-520`, Sparkle 2.9.0 and later; 0.8.2 to 0.9.21 embed
    2.10.1). R's item stays in the feed, as every item does. A Mac below R is
    then offered R, installs it, and finds the newest at its catch-up check two
    minutes after it relaunches (`UpdateRetryPolicy.catchUpDelay`). A Sparkle
