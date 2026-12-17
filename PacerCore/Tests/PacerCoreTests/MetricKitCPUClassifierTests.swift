@@ -41,7 +41,8 @@ struct MetricKitCPUClassifierTests {
         let modes = Self.arena(("fifth", -1254), ("full", 36.2), ("fifth", 124.3))
         #expect(Self.decide(modes, value: "MXCPUException totalCPUTime:90 sec totalSampledTime:119.922 sec")
                 == .demoteAsArena)
-        // Under a speed-up, then a full core, then the share: the busiest counts.
+        // Under a speed-up, then a full core, then the share: each counts for
+        // as long as it lasted.
         let spedUp = Self.arena(("multi", -60), ("full", 30), ("fifth", 60))
         #expect(Self.decide(spedUp, value: Self.busy) == .demoteAsArena)
     }
@@ -59,6 +60,18 @@ struct MetricKitCPUClassifierTests {
         #expect(Self.decide(Self.arena(("full", -3600), ("fifth", -60))) == .unchanged)
         // It began after, and is on now, as the report is sent.
         #expect(Self.decide(Self.arena(("fifth", -600), ("full", 121))) == .unchanged)
+    }
+
+    /// Someone comes back to the Mac, and the arena leaves `full` two seconds
+    /// later. CPU burned from then on is not the arena's.
+    @Test("a moment of a busy mode does not excuse a whole report")
+    func aMomentOfBusy() {
+        #expect(Self.decide(Self.arena(("full", -600), ("fifth", 2))) == .unchanged)
+        #expect(Self.decide(Self.arena(("full", -600), ("fifth", 2)), stamp: .delivery) == .demoteAsArena)
+        #expect(Self.decide(Self.arena(("full", -600), ("fifth", -178)), stamp: .delivery) == .unchanged)
+        #expect(Self.decide(Self.arena(("multi", -600), ("fifth", 1)), value: Self.busy) == .unchanged)
+        // Two spells add up: 80 s of a core and 40 s of a fifth can be 90 s.
+        #expect(Self.decide(Self.arena(("full", -600), ("fifth", 40), ("full", 80), ("fifth", 200))) == .demoteAsArena)
     }
 
     @Test("more CPU than the mode allows is not the grader")

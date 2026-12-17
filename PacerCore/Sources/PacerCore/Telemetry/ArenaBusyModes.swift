@@ -20,7 +20,6 @@ public struct ArenaBusyModes: Codable, Equatable, Sendable {
     /// Oldest first; only the last can be open.
     public private(set) var spans: [Span] = []
 
-    /// Least busy first.
     static let modes = ["full", "multi"]
     /// Reports arrive minutes after the CPU they describe, or at the next
     /// launch. One older than this is judged as if the arena had been idle.
@@ -52,11 +51,13 @@ public struct ArenaBusyModes: Codable, Equatable, Sendable {
         spans[spans.count - 1].to = max(open.from, now)
     }
 
-    /// The busiest mode the arena was in at any moment of `window`; nil when
-    /// it stayed at its share, or nothing is known.
-    public func busiest(in window: DateInterval) -> String? {
-        let during = spans.filter { $0.from < window.end && ($0.to ?? .distantFuture) > window.start }
-        return Self.modes.last { mode in during.contains { $0.mode == mode } }
+    /// How many seconds of `window` the arena was in `mode`; 0 when nothing is
+    /// known about them.
+    public func seconds(of mode: String, in window: DateInterval) -> Double {
+        spans.filter { $0.mode == mode }.reduce(0) { total, span in
+            let from = max(span.from, window.start), to = min(span.to ?? .distantFuture, window.end)
+            return total + max(0, to.timeIntervalSince(from))
+        }
     }
 }
 

@@ -14,13 +14,18 @@
 # CI and an SF Symbols character on a Mac that has that font. Nor on where they
 # start: a log line from the code under test can end up on the same line.
 set -u
+# Bytes, not characters: in a UTF-8 locale `sed` stops at the first invalid
+# byte, and a test's output can hold one. What followed it, failures included,
+# would not be shown.
+export LC_ALL=C
 
 issue='Test .* recorded an issue|error: -\['
 failed='Test .* failed after [0-9.]+ seconds|Test Case .* failed \('
 ran='Test run with [0-9]+ tests?|Executed [1-9][0-9]* tests?'
 # A build that failed or a test process that died names no test: the compiler's
-# errors, and SwiftPM's own lines (less the one per file of a failed batch).
-error='^error: |:[0-9]+:[0-9]+: error: '
+# and linker's errors, and SwiftPM's own lines (less the one per file of a
+# failed batch).
+error='^error: |:[0-9]+:[0-9]+: error: |^ld: |^clang: error: '
 noise='error: -\[|^error: SwiftCompile'
 shown=40  # issues, not names: one broken helper can record hundreds
 
@@ -115,6 +120,22 @@ error: Build failed
 ---' < <(printf '%b\n' '[1/3] Compiling' 'error: SwiftCompile normal arm64 /x/A.swift failed' \
     '/x/A.swift:3:1: \033[1;31merror: \033[1;39mcannot find z in scope\033[0;0m' \
     '    |      `- \033[1;31merror: \033[1;39mcannot find z in scope\033[0;0m' 'error: Build failed' 'error: Build failed')
+
+  expect "a link that fails: the linker's lines" 1 \
+'--- failing tests (full log: log)
+ld: symbol(s) not found for architecture arm64
+clang: error: linker command failed with exit code 1
+error: fatalError
+---' <<'LOG'
+[3/4] Linking PacerCorePackageTests
+ld: symbol(s) not found for architecture arm64
+clang: error: linker command failed with exit code 1
+error: fatalError
+LOG
+
+  expect "an invalid byte in the output hides nothing after it" 1 \
+"$(printf -- '--- failing tests (full log: log)\n✘ Test b() failed after 0.1 seconds with 1 issue.\n---\n✔ Test run with 2 tests in 1 suite passed after 0.1 seconds.\n✘ Test run with 1 test in 1 suite failed after 0.1 seconds with 1 issue.')" \
+    < <(printf '✔ Test run with 2 tests in 1 suite passed after 0.1 seconds.\nraw \377 byte\n✘ Test b() failed after 0.1 seconds with 1 issue.\n✘ Test run with 1 test in 1 suite failed after 0.1 seconds with 1 issue.\n')
 
   expect "a test process that dies: said, though no test failed" 1 \
 '--- failing tests (full log: log)
