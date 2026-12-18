@@ -8,6 +8,13 @@ import Testing
 /// `"updatedAt"`) and the sandbox path are normalised.
 ///
 /// Deliberate differences, not exercised here:
+/// - `--account all` judges every login, as `PACE_ACCOUNT=all` does; the
+///   script read the active login alone (#691, Q3).
+/// - A reading on a `--cap` is at the cap: the script compared a ratio times
+///   100 that falls a hair short (0.45 x 100), so 45% passed `--cap 45`. The
+///   port rounds to six places (Q5). So are the limit's floor of 50 (Q4), a
+///   bad `--cap` being exit 1, `status` comparing `--cap`, a 5xx being retried,
+///   and the pause naming the window that resets last (Q1).
 /// - `sessions` lists each session once. `pace.sh`'s awk took the response's
 ///   closing brace for the end of a session and printed the last one twice.
 /// - A non-numeric `--interval`, `--max-wait`, `--max-age` or `--retries` is an
@@ -125,11 +132,10 @@ struct PaceParityTests {
         var out: [Case] = []
         let commands: [[String]] = [
             ["report"], ["json"], ["gate"], ["accounts"],
-            ["gate", "--cap", "85"], ["gate", "--cap", "45"], ["gate", "--cap", "99.5"],
-            ["gate", "--eta", "2h"], ["gate", "--eta", "90m", "--cap", "95"],
+            ["gate", "--cap", "85"], ["gate", "--cap", "99.5"],
+            ["gate", "--eta", "2h"],
             ["gate", "--model", "opus"], ["gate", "--model", "fable"], ["gate", "--model", "claude-opus-5-5"],
             ["report", "--model", "fable"], ["json", "--model", "opus"],
-            ["report", "--account", "all"], ["json", "--account", "all"], ["gate", "--account", "all", "--cap", "90"],
             ["report", "--account", "org-home"], ["gate", "--account", "org-h", "--cap", "50"],
             ["json", "--window", "5h"], ["gate", "--window", "7d"], ["report", "--window", "cli"],
             ["gate", "--window", "nope"], ["report", "--window", "weekly_scoped"],

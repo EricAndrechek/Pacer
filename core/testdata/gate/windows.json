@@ -1,0 +1,859 @@
+{
+  "about": "Which windows count, and which one a pause names.",
+  "vectors": [
+    {
+      "name": "a-model-cap-binds-only-its-model",
+      "proves": "A full Fable week pauses Fable, not Opus; `all`, or no model at all, is bound by everything.",
+      "rule": "W3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        },
+        {
+          "args": ["gate", "--model", "all"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable", "all"]
+            }
+          }
+        },
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable", "all", ""]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "model-names-match-loosely",
+      "proves": "Case, dashes and the rest of the name do not matter, either way round.",
+      "rule": "W3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Opus 5|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Opus 5 at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Opus 5|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--model", "OPUS"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Opus 5 at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Opus 5|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["claude-opus-5-5", "OPUS"]
+            }
+          }
+        },
+        {
+          "args": ["gate", "--model", "Opus 5"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Opus 5 at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Opus 5|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["claude-opus-5-5", "OPUS", "Opus 5"]
+            }
+          }
+        },
+        {
+          "args": ["gate", "--model", "claude-sonnet-5"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z", "kept": ["claude-opus-5-5", "OPUS", "Opus 5", "claude-sonnet-5"]}
+          }
+        },
+        {
+          "args": ["gate", "--model", "claude-opus-4-1"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z", "kept": ["claude-opus-5-5", "OPUS", "Opus 5", "claude-sonnet-5", "claude-opus-4-1"]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-model-from-the-environment",
+      "proves": "PACE_MODEL is --model, and the flag wins over it.",
+      "rule": "W3",
+      "env": {"PACE_MODEL": "opus"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-gates-as-the-model-it-runs",
+      "proves": "In a session with no --model, the session's own model.",
+      "rule": "W4",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%). (model auto: detected claude-opus-5-5) Informed pacing is on: the pacer skill's planning.md applies."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-running-the-capped-model-pauses",
+      "proves": "The same, with the capped model.",
+      "rule": "W4",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-fable-5-1"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM). (model auto: detected claude-fable-5-1)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-running-two-models-binds-account-windows-only",
+      "proves": "Nothing says which of the two is asking, so no model's cap binds.",
+      "rule": "W4",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-fable-5-1", "models": ["claude-fable-5-1", "claude-sonnet-5"]}
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "auto"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%). (model auto: ambiguous (claude-fable-5-1,claude-sonnet-5) — account-wide windows only; pass --model to gate on yours) Informed pacing is on: the pacer skill's planning.md applies."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-pacer-has-not-seen-is-bound-by-everything",
+      "proves": "Unknown model, so every window binds.",
+      "rule": "W4",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM). (model auto: unknown — every window binds)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-can-be-singled-out",
+      "proves": "--window judges only what it names: by label, identity, in any case, in part.",
+      "rule": "W5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--window", "5h"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--window", "SEVEN"],
+          "expect": {"exit": 0, "out": ["pace: GO — 7d 32% (safe limit 7d 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--window", "weekly_scoped"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--window", "all"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-that-matches-nothing-is-an-error",
+      "proves": "A typo must not read as room: exit 1.",
+      "rule": "W5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--window", "5hr"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --window '5hr' matches no window. Available: 5h, 7d, Fable"]}
+        }
+      ]
+    },
+    {
+      "name": "a-window-that-does-not-bind-the-model-is-refused",
+      "proves": "--window finds the Fable cap, --model opus unbinds it, and nothing is left to judge: exit 1, like a window that does not exist. With --model fable it is judged.",
+      "rule": "W5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--window", "fable", "--model", "opus"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --window 'fable' with --model 'opus' leaves no window to judge. Available: 5h, 7d, Fable"]}
+        },
+        {
+          "args": ["gate", "--window", "fable", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["safecap", "--window", "fable", "--model", "opus"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: --window 'fable' with --model 'opus' leaves no window to judge. Available: 5h, 7d, Fable"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["wait", "--window", "fable", "--model", "opus"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: --window 'fable' with --model 'opus' leaves no window to judge. Available: 5h, 7d, Fable"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-login-with-no-five-hour-window",
+      "proves": "An Ultra login has a week and no five-hour window: the week decides.",
+      "rule": "W6",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "seven_day", "used": 60, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 20, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "seven_day", "used": 98, "resets_in": 320000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 20, "resets_in": 320000, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 7d 60%, Fable 20% (safe limit 7d 98%, Fable 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 7d at 98% >= safe limit 98%, resets in 3d 16h (Sun 1:54 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--window", "5h"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: --window '5h' matches no window. Available: 7d, Fable"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "windows-pacer-has-never-heard-of",
+      "proves": "A window is data: one named by model, surface or kind is judged and labelled like any.",
+      "rule": "W6",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "daily|claude-opus-5|web", "used": 50, "resets_in": 9000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "something||cli", "used": 25, "resets_in": 9000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "monthly", "used": 99, "resets_in": 900000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["claude-opus-5 98", "cli        98", "monthly    98"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — monthly at 99% >= safe limit 98%, resets in 10d 10h (Sat 7:00 PM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "monthly",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "900000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-with-no-reading-is-not-judged",
+      "proves": "No reading is no signal, not 0% and not full.",
+      "rule": "W6",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 7d 32% (safe limit 7d 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-window-with-no-reset-time-is-judged",
+      "proves": "Right after a reset the server sends no reset time; the level still counts.",
+      "rule": "W6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in ? (?)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-whose-reset-is-due-is-skipped",
+      "proves": "100% with a reset already past describes the cycle that ended.",
+      "rule": "W7",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 100, "resets_in": 60, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 100% >= safe limit 98%, resets in 1m (Wed 9:01 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "100", "limit": "98", "resets_in": "60", "switch": "none"}
+          }
+        },
+        {
+          "at": 59,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 100% >= safe limit 98%, resets in 0m (Wed 9:01 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "100", "limit": "98", "resets_in": "1", "switch": "none"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 100%, 7d 32% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-week-alone-can-pause",
+      "proves": "Any one binding window is enough.",
+      "rule": "V1",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 98, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 7d at 98% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "two-windows-full-names-the-one-that-resets-last",
+      "proves": "With the five hours and the week both spent, the PAUSE names the week: room is days away.",
+      "rule": "V2",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "two-windows-full-in-a-session",
+      "proves": "The same as an agent reads it: stop and tell the user, since the week is too far off to wait for.",
+      "rule": "V2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Sun 1:53 AM, longer than a wait sleeps through. Checkpoint, stop, and tell the user when it resets."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "two-windows-full-with-one-reset-time-names-the-first",
+      "proves": "A tie goes to the window Pacer lists first.",
+      "rule": "V2",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-unknown-reset-is-named-after-a-known-one",
+      "proves": "A window with no reset time counts as resetting last, so it is the one named.",
+      "rule": "V2",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM). Another window at its limit has no known reset, so this is the earliest it ends."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-with-no-reset-does-not-hide-the-one-that-has-one",
+      "proves": "The week has a known reset and the five hours none, both full: the week is named, and the text does not promise that it resumes then.",
+      "rule": "V2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 6000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 10:40 AM at the earliest; another window at its limit has no known reset. Checkpoint, stop, and tell the user. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pacer: gate-only pacing — these numbers answer the user's question. They never choose a model, fan-out width or scope; `pacer gate` decides when to stop.",
+              "pace: model auto: detected claude-opus-5-5",
+              "5h           99% used · resets in ?       (?)",
+              "7d           99% used · resets in 1h 40m  (Wed 10:40 AM)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-with-no-reset-that-is-not-full-changes-nothing",
+      "proves": "With only the five hours full (the week has no reset time but is not at its limit) the pause is as before: it resumes then.",
+      "rule": "V2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 10, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

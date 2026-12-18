@@ -111,7 +111,7 @@ Exit codes:
 - **4, misconfigured** — Pacer rejected the request, almost always a token set
   in Pacer but not in `PACE_TOKEN`. Proceed if you must, and **tell the user**:
   the run is unpaced.
-- **3, unknown or stale** — the verdict is about another model, margin or
+- **3, unknown or stale** — the verdict is about another model, margin, cap or
   account, or too old and could not be refreshed. Proceed, and say so.
 
 **Each session has its own state file** (`~/.claude/pace/state-session-<id>.json`;
@@ -249,6 +249,8 @@ from your own terminal.
 - The background waiter dies if the machine sleeps; on wake, re-run the
   orchestrator — the manifest makes that safe.
 - **Pacer restarting does not end a pause.** It installs its own updates, so a
-  long wait will meet a minute where nothing answers; `wait` holds through it.
+  long wait will meet a minute where nothing answers; `wait` holds through it,
+  and through a longer outage until the reset it already knows (then it
+  resumes).
 - `pacing.md` is skipped in Cowork sessions on the desktop, which do not load
   user-scope imports from outside the working directory; the skill still works.
