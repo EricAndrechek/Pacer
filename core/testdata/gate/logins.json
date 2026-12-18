@@ -1,0 +1,433 @@
+{
+  "about": "Whose windows are read.",
+  "vectors": [
+    {
+      "name": "the-active-login-by-default",
+      "proves": "Outside a session the active login is judged, and the line says it is a guess.",
+      "rule": "W1",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — 5h 12%, 7d 30% (safe limit 5h 98%, 7d 98%). (2 accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-is-judged-on-its-own-login",
+      "proves": "The login the session bills, not the active one.",
+      "rule": "W1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "glob0002-side", "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM). (model auto: detected claude-opus-5-5)"],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "300",
+              "switch": "none",
+              "kept": ["auto", "opus"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-account-named-outright",
+      "proves": "--account, or PACE_ACCOUNT, wins over the session's login, and the 8 characters `accounts` prints are enough.",
+      "rule": "W1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate", "--account", "glob0002-side"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM). (model auto: unknown — every window binds)"],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--account", "glob0002"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM). (model auto: unknown — every window binds)"],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "300",
+              "switch": "none",
+              "kept": ["auto@glob0002-side", "auto@glob0002"]
+            }
+          }
+        },
+        {
+          "args": ["gate"],
+          "env": {"PACE_ACCOUNT": "glob0002-side"},
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM). (model auto: unknown — every window binds)"],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "300",
+              "switch": "none",
+              "kept": ["auto@glob0002-side", "auto@glob0002"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-unknown-account-is-misconfigured",
+      "proves": "A name Pacer does not know is refused by Pacer: exit 4.",
+      "rule": "W1",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--account", "nobody"],
+          "expect": {
+            "exit": 4,
+            "out": [],
+            "err": [
+              "pace: Pacer answered HTTP 400 at http://127.0.0.1:7223/metrics: Unknown account \"nobody\". Known: acme0001-main, glob0002-side. NOT gating."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "account-all-judges-every-login",
+      "proves": "--account all judges every login, as PACE_ACCOUNT=all does.",
+      "rule": "W1",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--account", "all"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["report", "--account", "all"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "acme0001 5h           12% used · resets in 1h 40m  (Wed 10:40 AM)",
+              "acme0001 7d           30% used · resets in 3d 16h  (Sun 1:53 AM)",
+              "glob0002 5h           98% used · resets in 5m      (Wed 9:05 AM)",
+              "glob0002 7d           30% used · resets in 3d 16h  (Sun 1:53 AM)"
+            ],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "account-all-from-the-environment-judges-every-login",
+      "proves": "PACE_ACCOUNT=all judges them all.",
+      "rule": "W1",
+      "env": {"PACE_ACCOUNT": "all"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-profile-of-its-own-is-judged-on-its-own-login",
+      "proves": "CLAUDE_CONFIG_DIR names the profile and Pacer knows who is signed into it: its login is judged and the GO does not call it a guess.",
+      "rule": "W1",
+      "env": {"CLAUDE_CONFIG_DIR": "/profiles/side"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "profiles": {"/profiles/side": "glob0002-side"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--cap", "99"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 98%, 7d 30% (cap 99%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-profile-pacer-does-not-know-judges-every-login",
+      "proves": "Nobody is known to be signed in there, so every login's windows bind, not the active one's, and a GO says so.",
+      "rule": "W1",
+      "env": {"CLAUDE_CONFIG_DIR": "/profiles/new"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--cap", "99"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — acme0001 5h 12%, acme0001 7d 30%, glob0002 5h 98%, glob0002 7d 30% (cap 99%). (2 accounts signed in and this session could not be identified — these are every login's numbers, the most constrained deciding; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "several-logins-and-none-active-judges-them-all",
+      "proves": "With nothing to choose by, any login's full window pauses.",
+      "rule": "W1",
+      "world": {
+        "logins": [{"account": "acme0001-main"}, {"account": "glob0002-side"}],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-whose-login-has-no-readings",
+      "proves": "Another login's room is not this one's: no signal, exit 2.",
+      "rule": "W1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60}],
+        "session": {"account": "init0003-third", "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 2,
+            "out": ["pace: Pacer answered but reported no rate-limit windows yet — it may not have polled since launch. Proceeding ungated."],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-in-doubt-is-judged-on-both-logins",
+      "proves": "It may still bill the old login, so the fuller of the two decides, and the line says why.",
+      "rule": "W2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {
+          "account": "acme0001-main",
+          "account_since_ago": 600,
+          "may_still_bill": ["glob0002-side"],
+          "may_still_bill_since_ago": 600,
+          "model": "claude-opus-5-5"
+        }
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM). (model auto: detected claude-opus-5-5) (judged on every login this session may be billing: the login moved to acme0001 at 08:50Z without a switch that running sessions follow, and this session was running before it, so it may still be on glob0002; switching away and back with an account switcher moves every session)"
+            ],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-in-doubt-with-room-on-both",
+      "proves": "Room on both: go, with each login's windows named.",
+      "rule": "W2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACER_PACING": "informed"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}
+        ],
+        "session": {
+          "account": "acme0001-main",
+          "account_since_ago": 600,
+          "may_still_bill": ["glob0002-side"],
+          "may_still_bill_since_ago": 600,
+          "model": "claude-opus-5-5"
+        }
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — acme0001 5h 12%, glob0002 5h 40% (safe limit acme0001 5h 98%, glob0002 5h 98%). (model auto: detected claude-opus-5-5) (judged on every login this session may be billing: the login moved to acme0001 at 08:50Z without a switch that running sessions follow, and this session was running before it, so it may still be on glob0002; switching away and back with an account switcher moves every session) Informed pacing is on: the pacer skill's planning.md applies."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,697 @@
+{
+  "about": "The file itself: its name, its fields, and reading damaged and older ones.",
+  "vectors": [
+    {
+      "name": "the-file-a-go-writes",
+      "proves": "Every field of a GO, and the same again under its model.",
+      "rule": "S7",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 87, "resets_in": 6000, "read_ago": 180, "half_hour_burn": 45}]},
+      "show": ["state_file"],
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "state_file": [
+              "{",
+              "  \"status\": \"go\",",
+              "  \"tripWindow\": \"\",",
+              "  \"model\": \"opus\",",
+              "  \"cap\": \"safe\",",
+              "  \"eta\": 0,",
+              "  \"window\": \"all\",",
+              "  \"autoModel\": false,",
+              "  \"margin\": 0,",
+              "  \"resumeHeadroom\": \"auto\",",
+              "  \"usedPercent\": null,",
+              "  \"resetsInSeconds\": null,",
+              "  \"tripIdentity\": \"\",",
+              "  \"tripAccount\": \"\",",
+              "  \"tripLimit\": null,",
+              "  \"goUntil\": \"2026-01-14T09:09:20Z\",",
+              "  \"account\": \"acme0001-main\",",
+              "  \"accountFlag\": \"\",",
+              "  \"login\": \"\",",
+              "  \"followsLogin\": true,",
+              "  \"switch\": \"\",",
+              "  \"note\": \"5h 87% (safe limit 5h 94%)\",",
+              "  \"updatedAt\": \"2026-01-14T09:00:00Z\",",
+              "  \"verdicts\": {",
+              "    \"opus\": {",
+              "      \"status\": \"go\",",
+              "      \"tripWindow\": \"\",",
+              "      \"model\": \"opus\",",
+              "      \"cap\": \"safe\",",
+              "      \"eta\": 0,",
+              "      \"window\": \"all\",",
+              "      \"autoModel\": false,",
+              "      \"margin\": 0,",
+              "      \"resumeHeadroom\": \"auto\",",
+              "      \"usedPercent\": null,",
+              "      \"resetsInSeconds\": null,",
+              "      \"tripIdentity\": \"\",",
+              "      \"tripAccount\": \"\",",
+              "      \"tripLimit\": null,",
+              "      \"goUntil\": \"2026-01-14T09:09:20Z\",",
+              "      \"account\": \"acme0001-main\",",
+              "      \"accountFlag\": \"\",",
+              "      \"login\": \"\",",
+              "      \"followsLogin\": true,",
+              "      \"switch\": \"\",",
+              "      \"note\": \"5h 87% (safe limit 5h 94%)\",",
+              "      \"updatedAt\": \"2026-01-14T09:00:00Z\"",
+              "    }",
+              "  }",
+              "}"
+            ],
+            "exit": 0,
+            "out": ["pace: GO — 5h 87% (safe limit 5h 94%). Good until 09:09Z: 5h reaches its 94% limit in ~9m at 45%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:09:20Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-file-a-pause-writes",
+      "proves": "Every field of a PAUSE, with a margin and a horizon.",
+      "rule": "S7",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "show": ["state_file"],
+      "steps": [
+        {
+          "args": ["gate", "--margin", "2", "--eta", "1h", "--window", "5h", "--resume-headroom", "8"],
+          "expect": {
+            "state_file": [
+              "{",
+              "  \"status\": \"paused\",",
+              "  \"tripWindow\": \"5h\",",
+              "  \"model\": \"\",",
+              "  \"cap\": \"safe\",",
+              "  \"eta\": 3600,",
+              "  \"window\": \"5h\",",
+              "  \"autoModel\": false,",
+              "  \"margin\": 2,",
+              "  \"resumeHeadroom\": 8,",
+              "  \"usedPercent\": 99,",
+              "  \"resetsInSeconds\": 6000,",
+              "  \"tripIdentity\": \"five_hour\",",
+              "  \"tripAccount\": \"acme0001-main\",",
+              "  \"tripLimit\": 96,",
+              "  \"goUntil\": null,",
+              "  \"account\": \"acme0001-main\",",
+              "  \"accountFlag\": \"\",",
+              "  \"login\": \"\",",
+              "  \"followsLogin\": true,",
+              "  \"switch\": \"none\",",
+              "  \"note\": \"5h at 99% >= safe limit 98% − 2; resets in 1h 40m\",",
+              "  \"updatedAt\": \"2026-01-14T09:00:00Z\",",
+              "  \"verdicts\": {",
+              "    \"\": {",
+              "      \"status\": \"paused\",",
+              "      \"tripWindow\": \"5h\",",
+              "      \"model\": \"\",",
+              "      \"cap\": \"safe\",",
+              "      \"eta\": 3600,",
+              "      \"window\": \"5h\",",
+              "      \"autoModel\": false,",
+              "      \"margin\": 2,",
+              "      \"resumeHeadroom\": 8,",
+              "      \"usedPercent\": 99,",
+              "      \"resetsInSeconds\": 6000,",
+              "      \"tripIdentity\": \"five_hour\",",
+              "      \"tripAccount\": \"acme0001-main\",",
+              "      \"tripLimit\": 96,",
+              "      \"goUntil\": null,",
+              "      \"account\": \"acme0001-main\",",
+              "      \"accountFlag\": \"\",",
+              "      \"login\": \"\",",
+              "      \"followsLogin\": true,",
+              "      \"switch\": \"none\",",
+              "      \"note\": \"5h at 99% >= safe limit 98% − 2; resets in 1h 40m\",",
+              "      \"updatedAt\": \"2026-01-14T09:00:00Z\"",
+              "    }",
+              "  }",
+              "}"
+            ],
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98% − 2, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "96",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "two-models-in-one-file",
+      "proves": "The latest verdict first and whole, then one per model.",
+      "rule": "S7",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "show": ["state_file"],
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "at": 5,
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "state_file": [
+              "{",
+              "  \"status\": \"paused\",",
+              "  \"tripWindow\": \"Fable\",",
+              "  \"model\": \"fable\",",
+              "  \"cap\": \"safe\",",
+              "  \"eta\": 0,",
+              "  \"window\": \"all\",",
+              "  \"autoModel\": false,",
+              "  \"margin\": 0,",
+              "  \"resumeHeadroom\": \"auto\",",
+              "  \"usedPercent\": 99,",
+              "  \"resetsInSeconds\": 319995,",
+              "  \"tripIdentity\": \"weekly_scoped|Fable|\",",
+              "  \"tripAccount\": \"acme0001-main\",",
+              "  \"tripLimit\": 98,",
+              "  \"goUntil\": null,",
+              "  \"account\": \"acme0001-main\",",
+              "  \"accountFlag\": \"\",",
+              "  \"login\": \"\",",
+              "  \"followsLogin\": true,",
+              "  \"switch\": \"none\",",
+              "  \"note\": \"Fable at 99% >= safe limit 98%; resets in 3d 16h\",",
+              "  \"updatedAt\": \"2026-01-14T09:00:05Z\",",
+              "  \"verdicts\": {",
+              "    \"opus\": {",
+              "      \"status\": \"go\",",
+              "      \"tripWindow\": \"\",",
+              "      \"model\": \"opus\",",
+              "      \"cap\": \"safe\",",
+              "      \"eta\": 0,",
+              "      \"window\": \"all\",",
+              "      \"autoModel\": false,",
+              "      \"margin\": 0,",
+              "      \"resumeHeadroom\": \"auto\",",
+              "      \"usedPercent\": null,",
+              "      \"resetsInSeconds\": null,",
+              "      \"tripIdentity\": \"\",",
+              "      \"tripAccount\": \"\",",
+              "      \"tripLimit\": null,",
+              "      \"goUntil\": \"2026-01-14T09:15:00Z\",",
+              "      \"account\": \"acme0001-main\",",
+              "      \"accountFlag\": \"\",",
+              "      \"login\": \"\",",
+              "      \"followsLogin\": true,",
+              "      \"switch\": \"\",",
+              "      \"note\": \"5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%)\",",
+              "      \"updatedAt\": \"2026-01-14T09:00:00Z\"",
+              "    },",
+              "    \"fable\": {",
+              "      \"status\": \"paused\",",
+              "      \"tripWindow\": \"Fable\",",
+              "      \"model\": \"fable\",",
+              "      \"cap\": \"safe\",",
+              "      \"eta\": 0,",
+              "      \"window\": \"all\",",
+              "      \"autoModel\": false,",
+              "      \"margin\": 0,",
+              "      \"resumeHeadroom\": \"auto\",",
+              "      \"usedPercent\": 99,",
+              "      \"resetsInSeconds\": 319995,",
+              "      \"tripIdentity\": \"weekly_scoped|Fable|\",",
+              "      \"tripAccount\": \"acme0001-main\",",
+              "      \"tripLimit\": 98,",
+              "      \"goUntil\": null,",
+              "      \"account\": \"acme0001-main\",",
+              "      \"accountFlag\": \"\",",
+              "      \"login\": \"\",",
+              "      \"followsLogin\": true,",
+              "      \"switch\": \"none\",",
+              "      \"note\": \"Fable at 99% >= safe limit 98%; resets in 3d 16h\",",
+              "      \"updatedAt\": \"2026-01-14T09:00:05Z\"",
+              "    }",
+              "  }",
+              "}"
+            ],
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319995",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-name-of-the-file",
+      "proves": "PACE_RUN's name, else the first 8 characters of the session's id, else state.json.",
+      "rule": "S1",
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "show": ["files"],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+          "expect": {"exit": 0, "out": ["pace: GO. (model auto: detected claude-opus-5-5)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACE_RUN": "night"},
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO. (model auto: detected claude-opus-5-5)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"},
+            "files": [
+              "state-night.json",
+              "state-night.json.lock",
+              "state-session-0f3c9a12.json",
+              "state-session-0f3c9a12.json.lock",
+              "state.json",
+              "state.json.lock"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-file-named-outright",
+      "proves": "--state wins over PACE_STATE, which wins over PACE_RUN.",
+      "rule": "S1",
+      "env": {"PACE_RUN": "night", "PACE_STATE": "~/.claude/pace/env.json"},
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "show": ["files"],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--state", "~/.claude/pace/flag.json"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"},
+            "files": ["env.json", "env.json.lock", "flag.json", "flag.json.lock"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "one-sessions-pause-is-not-anothers",
+      "proves": "A --cap 10 in one session does not pause the next: each has its own file.",
+      "rule": "S1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "show": ["files"],
+      "steps": [
+        {
+          "args": ["gate", "--cap", "10", "--model", "opus"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "40",
+              "limit": "10",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "opus"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "7b1d44e0-0000-4000-8000-000000000002"},
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: no verdict yet — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"},
+            "files": ["state-session-0f3c9a12.json", "state-session-0f3c9a12.json.lock", "state-session-7b1d44e0.json", "state-session-7b1d44e0.json.lock"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-file-from-an-older-pacer",
+      "proves": "No expiry, no per-model section: its age alone decides, 600 s here and 901 later.",
+      "rule": "S7",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T08:50:00Z\"",
+        "}"
+      ],
+      "steps": [
+        {"args": ["status", "--model", "opus", "--no-refresh"], "expect": {"exit": 0, "reads": 0, "out": ["go"], "verdict": {"status": "go"}}},
+        {
+          "at": 301,
+          "args": ["status", "--no-refresh"],
+          "expect": {"exit": 3, "reads": 0, "out": ["stale: last gated 15m ago (max 900s) — treat as unknown and re-gate."], "verdict": {"status": "go"}}
+        }
+      ]
+    },
+    {
+      "name": "a-pause-from-an-older-pacer",
+      "proves": "It ends 600 s after it was written, which is now.",
+      "rule": "S7",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"paused\",",
+        "  \"tripWindow\": \"5h\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"usedPercent\": 600,",
+        "  \"resetsInSeconds\": 600,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T08:50:00Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["stale: the 5h pause has expired — that window reset since; re-gate."],
+            "verdict": {"status": "paused", "used": "600", "resets_in": "600"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-gate-keeps-an-older-pacers-verdict",
+      "proves": "Gating for another model does not take the old file's verdict away.",
+      "rule": "S7",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T08:50:00Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "opus", "--no-refresh"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-a-week-old-is-kept",
+      "proves": "Seven days to the second.",
+      "rule": "S7",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-07T09:00:00Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-over-a-week-old-is-dropped",
+      "proves": "One second more.",
+      "rule": "S7",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-07T08:59:59Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-file-cut-short",
+      "proves": "What is there is read, but with no time of writing it cannot be trusted: status gates again.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": ["{", "  \"status\": \"go\",", "  \"tripWindow\": \"\",", "  \"model\": \"opus\","],
+      "steps": [
+        {
+          "args": ["status", "--no-refresh"],
+          "expect": {"exit": 3, "reads": 0, "out": ["stale: the verdict has no readable time — treat as unknown and re-gate."], "verdict": {"status": "go"}}
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict has no readable time — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-file-that-is-no-verdict",
+      "proves": "Nothing to read in it: status gates again.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": ["{}"],
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict has no readable time — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-from-the-future",
+      "proves": "The clock was set back an hour: a verdict dated ahead of it is stale, and status gates again.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"goUntil\": \"2026-01-14T10:15:00Z\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T10:00:00Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict is dated in the future — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-a-minute-ahead-of-the-clock",
+      "proves": "Exactly 60 s ahead is within the skew two clocks may have: it stands.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"goUntil\": \"2026-01-14T10:15:00Z\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T09:01:00Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 10:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T10:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-a-second-more-than-a-minute-ahead",
+      "proves": "One more second ahead of the clock is stale.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"goUntil\": \"2026-01-14T10:15:00Z\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T09:01:01Z\"",
+        "}"
+      ],
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict is dated in the future — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    }
+  ]
+}
