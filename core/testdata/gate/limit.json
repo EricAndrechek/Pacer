@@ -224,15 +224,46 @@
       ]
     },
     {
-      "name": "a-reading-hours-old-is-still-judged",
-      "proves": "Five hours without a reading, so no burn: the old 40% is judged against 98, and nothing says how old it is.",
+      "name": "a-reading-hours-old-is-still-judged-and-says-how-old",
+      "proves": "Five hours without a reading, so no burn: the old 40% is judged against 98, and the GO says how old it is. It stays a GO.",
       "rule": "L1",
-      "doubt": "Q12",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 1000, "read_ago": 18000}]},
       "steps": [
         {
           "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). (the 5h reading is 5h 0m old)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-at-max-age-does-not-say-so",
+      "proves": "Exactly --max-age (900 s) old is not older: no note. One second more is.",
+      "rule": "L1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 900}]},
+      "steps": [
+        {
+          "args": ["gate"],
           "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-reading-a-second-over-max-age-says-so",
+      "proves": "901 s old is older than --max-age.",
+      "rule": "L1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 901}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). (the 5h reading is 15m old)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
         }
       ]
     },

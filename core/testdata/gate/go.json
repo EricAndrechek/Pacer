@@ -57,7 +57,11 @@
         },
         {
           "args": ["gate", "--max-age", "30"],
-          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:00:30Z"}}
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). (the 5h reading is 1m old)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:00:30Z"}
+          }
         }
       ]
     },

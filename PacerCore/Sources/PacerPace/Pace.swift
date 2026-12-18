@@ -1255,6 +1255,18 @@ final class PaceRun {
         return " (the login moved to \(lag.login.prefix(8)) moments ago and Pacer's data still says \(lag.judged.prefix(8)); judged on that, re-gating within a minute)"
     }
 
+    /// A GO judged on a reading older than `--max-age` says so: with no recent
+    /// readings there is no burn, so the old level is held to the 98% limit
+    /// and the GO is weaker than it looks. It stays a GO.
+    private func oldReadingText() -> String {
+        let old = bindingRows.compactMap { row -> String? in
+            guard let age = row.sampleAge.flatMap({ $0.isEmpty ? nil : PaceFormat.number($0) }),
+                  age > Double(maxAge) else { return nil }
+            return "the \(row.label) reading is \(PaceFormat.human(Int(age))) old"
+        }
+        return old.isEmpty ? "" : " (\(old.joined(separator: ", ")))"
+    }
+
     private func goExpiry() -> PaceRules.Expiry? {
         PaceRules.goExpiry(bindingRows, cap: cap, margin: margin, horizon: eta)
     }
@@ -1585,9 +1597,9 @@ final class PaceRun {
             if gateOnly {
                 // Go, and nothing else: a percentage here is what agents
                 // planned with (`PacingMode`).
-                io.out("pace: GO.\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\n")
+                io.out("pace: GO.\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\(oldReadingText())\n")
             } else {
-                io.out("pace: GO — \(summary()) (\(capNote())).\(untilText())\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\(informedHint())\n")
+                io.out("pace: GO — \(summary()) (\(capNote())).\(untilText())\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\(oldReadingText())\(informedHint())\n")
             }
             throw PaceExit(code: 0)
         }

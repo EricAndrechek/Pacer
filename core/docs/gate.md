@@ -60,7 +60,7 @@ vectors hold every line whole.
 | B2 | With a smaller climb it is measured between whole-point ticks, back to a tenth of the window (16.8 hours for a week), and is at most one point over the time since the last tick. No tick is a burn of 0, which is not the same as none. | now |
 | B3 | A second rate covers the 10 minutes up to the newest reading, if that is at most 10 minutes old and they climb 2 points over at least 5. | now |
 | B4 | Only readings of one cycle count, with no gap over 30 minutes. A fall is a reset. Reset times less than half a window apart are one cycle: the server's jitter. | now |
-| L1 | With no burn, the limit is 98%. | now, Q12 |
+| L1 | With no burn, the limit is 98%. A GO from a reading older than `--max-age` says how old it is; it stays a GO. | now |
 | L2 | The burn is the faster of B1/B2 and B3: a surge lowers the limit at once, a lull does not raise it. | now |
 | L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1, and the limit is never under 50. An unknown age is 300 s. | now |
 | L4 | `--margin N` takes N off. `--cap N` replaces the limit; it is a number from 0 to 100 or `safe`, else exit 1. With both, the lower counts. Percentages are the ratio × 100 rounded to six places, so 57% is not under `--cap 57`. | now |
@@ -157,9 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q12** No reading is too old to judge. One from five hours ago has no burn, is
-  held against 98%, and the GO does not say how old it is. Where readings come
-  only from sessions that run, as on Linux, this will be common.
 - **Q13** For a reset days away the gate says stop, and `status` then says "wait
   for the reset".
 - **Q14** (no vector) The 300 s in L3 is the Mac poller's slowest pace. A running

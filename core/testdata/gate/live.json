@@ -835,7 +835,11 @@
         {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         96"]}},
         {
           "args": ["gate"],
-          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 96%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 96%). (the 5h reading is 15m old)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
         }
       ]
     },
