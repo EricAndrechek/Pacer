@@ -226,9 +226,17 @@ are 132 KB; hourly, 551 KB.
   request would break the free limit of 100,000 rows written a day, so requests
   stay in batches there. Open: dropping repeats within that limit, and how
   updates reach a deployed template.
-- *Not planned:* one we host; Postgres (one person's data does not need it; the
-  store interface leaves room); DuckDB's Quack as the sync (both ends must be
-  DuckDB, no push, no offline merge, protocol not yet stable in 2.0).
+- *Another service:* the hub sits behind a small interface (send a batch, read
+  totals, follow changes). Everything sent is append-only with a unique id and
+  settings are "latest wins", so any service that ingests, drops repeats by id
+  and streams can stand in. Only finished requests are sent, so a service that
+  keeps the first copy is right too. On a copy of a real archive, DuckDB gave
+  daily totals over 1.66 M requests in about 10 ms and took 1,000 more in about
+  6 ms, so behind such a service, with one process owning the file, it needs no
+  separate totals table.
+- *Not planned:* one we host; Postgres (one person's data does not need it);
+  DuckDB's Quack as the sync itself (both ends must be DuckDB, no push, no
+  offline merge, protocol not yet stable in 2.0).
 - A box that will vanish sends as it works and at session end, and downloads
   only settings and current limits, never history.
 
@@ -305,8 +313,8 @@ Copilot monthly allowance and the Gemini app's daily prompt counts: one pace
 function served all three. Today's app names Claude's two windows 1,145 times
 in 109 files.
 
-A provider that needs browser cookies or a product's private calls stays
-outside the released Pacer; the released ones use documented sources.
+No provider that needs browser cookies or a product's private calls is included
+for now (owner's decision).
 
 Built in from day one, because stored data cannot be fixed later:
 
