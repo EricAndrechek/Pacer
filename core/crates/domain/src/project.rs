@@ -32,12 +32,13 @@ pub const PROJECT_RULES: u64 = 1;
 pub fn project_of(writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
     // What was there when it was gone says less than what it was.
     let was_there = |look: &&FolderObservation| look.state != FolderState::Gone;
+    let looks = in_time(looks);
     let seen: Vec<_> = looks.iter().copied().filter(was_there).collect();
     if seen.is_empty() {
-        repository_at(looks.to_vec())
+        repository_at(&looks)
             .unwrap_or_else(|| name::in_folder(writer, name::outside_worktrees(folder)))
     } else {
-        repository_at(seen).unwrap_or_else(|| name::in_folder(writer, folder))
+        repository_at(&seen).unwrap_or_else(|| name::in_folder(writer, folder))
     }
 }
 
@@ -112,6 +113,7 @@ impl Projects {
         held: &[ProjectId],
         choices: &[ProjectChoice],
     ) -> Self {
+        let looks = &in_time(looks)[..];
         let checkouts = checkouts(looks);
         let moves = moves(&checkouts);
         let copied = copied(&moves);
@@ -226,8 +228,8 @@ impl Projects {
     }
 }
 
-/// One repository on one machine, its worktrees included, as it was seen over
-/// time.
+/// One repository on one machine, its worktrees included, as it was seen: the
+/// oldest look first.
 type Checkout<'a> = Vec<&'a FolderObservation>;
 
 fn checkouts<'a>(looks: &[&'a FolderObservation]) -> Vec<Checkout<'a>> {
@@ -238,7 +240,7 @@ fn checkouts<'a>(looks: &[&'a FolderObservation]) -> Vec<Checkout<'a>> {
             checkouts.entry(main).or_default().push(look);
         }
     }
-    checkouts.into_values().map(in_time).collect()
+    checkouts.into_values().collect()
 }
 
 /// What is known about a checkout's address changing from one to another.
@@ -357,15 +359,17 @@ fn copied(moves: &Moves) -> BTreeSet<ProjectId> {
     copied
 }
 
-/// A name made from the path of a known checkout is that checkout's project.
+/// A name made from the path of a known checkout, or of a folder seen in it, is
+/// that checkout's project.
 fn fold_places(checkouts: &[Checkout], groups: &mut Groups) {
     let mut places: BTreeMap<ProjectId, (UtcMs, ProjectId)> = BTreeMap::new();
     for looks in checkouts {
-        let Some(project) = repository_at(looks.clone()) else {
+        let Some(project) = repository_at(looks) else {
             continue;
         };
         for look in looks {
-            for path in look.repository.iter().flat_map(|it| [&it.main, &it.top]) {
+            let checkout = look.repository.iter().flat_map(|it| [&it.main, &it.top]);
+            for path in checkout.chain([&look.folder]) {
                 let here = (look.at, project.clone());
                 let place = places
                     .entry(name::in_folder(&look.writer, path))
@@ -432,7 +436,7 @@ fn described(
         project.names.insert(name.clone());
     }
     let mut seen: BTreeMap<&ProjectId, bool> = BTreeMap::new();
-    for look in in_time(looks.to_vec()) {
+    for look in looks {
         let name = name_at(look);
         let Some(shown) = shown_as.get(&name) else {
             continue;
@@ -454,14 +458,13 @@ fn described(
     all
 }
 
-/// What the repository at one place is called, from looks at that place alone:
-/// by the last address it had. A repository whose address was taken away keeps
+/// What the repository at one place is called, from looks at that place alone,
+/// the oldest first: by the last address it had. A repository whose address was taken away keeps
 /// it; another repository put in the same place does not inherit it.
-fn repository_at(looks: Vec<&FolderObservation>) -> Option<ProjectId> {
-    let mut looks = in_time(looks);
-    looks.retain(|look| look.repository.is_some());
-    let last = looks.last()?;
-    let same = looks.iter().rev().filter(|look| !is_another(look, last));
+fn repository_at(looks: &[&FolderObservation]) -> Option<ProjectId> {
+    let mut latest = looks.iter().rev().filter(|it| it.repository.is_some());
+    let last = latest.next()?;
+    let same = std::iter::once(last).chain(latest.filter(|look| !is_another(look, last)));
     let mut addresses = same.filter_map(|look| address_at(look));
     Some(addresses.next().unwrap_or_else(|| name_at(last)))
 }
@@ -509,10 +512,13 @@ fn is_another(a: &FolderObservation, b: &FolderObservation) -> bool {
 }
 
 /// Oldest first, the same order whatever order they came in.
-fn in_time(mut looks: Vec<&FolderObservation>) -> Vec<&FolderObservation> {
+fn in_time<'a>(looks: &[&'a FolderObservation]) -> Vec<&'a FolderObservation> {
+    let mut looks = looks.to_vec();
     looks.sort_by(|a, b| {
-        let told_apart = || spelled(*a).cmp(&spelled(*b));
-        a.at.cmp(&b.at).then_with(told_apart)
+        let place = |look: &'a FolderObservation| (look.at, &look.writer, &look.folder);
+        // Two copies of one look, which a store would have made one.
+        let copies = || spelled(*a).cmp(&spelled(*b));
+        place(a).cmp(&place(b)).then_with(copies)
     });
     looks
 }

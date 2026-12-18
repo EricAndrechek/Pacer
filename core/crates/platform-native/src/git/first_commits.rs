@@ -1,12 +1,16 @@
 //! The commits a repository began with. Two clones of one repository share them
 //! whatever they are called, and no two repositories share one by accident.
 
+use std::collections::HashMap;
 use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+use super::paths;
 
 /// Git walks the whole history for this: 10 to 70 ms for repositories of up to
 /// 3,000 commits, 0.8 s for 300,000 (0.1 s once git has written its commit
@@ -14,9 +18,45 @@ use std::time::{Duration, Instant};
 /// rename of such a repository is asked about instead of recognised.
 const LIMIT: Duration = Duration::from_secs(2);
 
-/// All commits without a parent that the checkout at `top` descends from,
-/// sorted. Empty when git cannot say.
-pub fn read(git: &Path, top: &Path) -> Vec<String> {
+/// Asks git, once for each checkout: a year of use leaves thousands of folders
+/// that lay in the same few.
+#[derive(Default)]
+pub struct FirstCommits {
+    git: OnceLock<Option<PathBuf>>,
+    known: Mutex<HashMap<Moment, Vec<String>>>,
+}
+
+/// A checkout, the branch it is on, and when its repository was made: another
+/// one in the same place is a new question.
+type Moment = (PathBuf, String, Option<SystemTime>);
+
+impl FirstCommits {
+    /// All commits without a parent that the checkout at `top` descends from,
+    /// sorted. Empty when git cannot say.
+    pub fn of(&self, top: &Path, git_dir: &Path) -> Vec<String> {
+        let made = git_dir.metadata().and_then(|found| found.created()).ok();
+        let branch = paths::read_line(&git_dir.join("HEAD")).unwrap_or_default();
+        let moment = (git_dir.to_owned(), branch, made);
+        if let Some(known) = self.known().get(&moment) {
+            return known.clone();
+        }
+        let Some(git) = self.git.get_or_init(find_git) else {
+            return Vec::new();
+        };
+        let commits = read(git, top);
+        // There may be a first commit tomorrow.
+        if !commits.is_empty() {
+            self.known().insert(moment, commits.clone());
+        }
+        commits
+    }
+
+    fn known(&self) -> MutexGuard<'_, HashMap<Moment, Vec<String>>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn read(git: &Path, top: &Path) -> Vec<String> {
     let output = run(git, top).unwrap_or_default();
     let is_hash = |line: &&str| line.len() >= 40 && line.bytes().all(|b| b.is_ascii_hexdigit());
     let mut commits: Vec<_> = output.lines().filter(is_hash).map(str::to_owned).collect();
@@ -69,7 +109,7 @@ fn run(git: &Path, top: &Path) -> Option<String> {
 /// The git to run. On a Mac without Apple's developer tools `/usr/bin/git` is
 /// only a program that opens a window offering to install them, so there the real
 /// one is looked for.
-pub fn find_git() -> Option<PathBuf> {
+fn find_git() -> Option<PathBuf> {
     let stand_in = Path::new("/usr/bin/git");
     let path = env::var_os("PATH").unwrap_or_default();
     let on_path = env::split_paths(&path).map(|folder| folder.join("git"));

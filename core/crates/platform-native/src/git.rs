@@ -25,6 +25,7 @@ use pacer_domain::{
 use pacer_ports::Folders;
 
 use config::Config;
+use first_commits::FirstCommits;
 
 /// For one look, git's own time included. A healthy disk answers in
 /// milliseconds; a network disk whose server is gone may never answer.
@@ -40,7 +41,7 @@ pub struct GitFolders {
 /// What is the same for every look.
 struct Machine {
     home: Option<PathBuf>,
-    git: Option<PathBuf>,
+    first_commits: FirstCommits,
 }
 
 /// What one look found.
@@ -61,7 +62,7 @@ impl GitFolders {
     pub fn with_home(home: Option<PathBuf>) -> Self {
         let machine = Machine {
             home: home.map(|home| fs::canonicalize(&home).unwrap_or(home)),
-            git: first_commits::find_git(),
+            first_commits: FirstCommits::default(),
         };
         Self {
             machine: Arc::new(machine),
@@ -194,8 +195,9 @@ impl Machine {
         if let Some(config) = &checkout.config {
             repository.remotes = self.remotes(config);
         }
-        if let (Some(git), true) = (&self.git, checkout.has_whole_history()) {
-            repository.first_commits = first_commits::read(git, &checkout.top);
+        if checkout.has_whole_history() {
+            let commits = self.first_commits.of(&checkout.top, &checkout.git_dir);
+            repository.first_commits = commits;
         }
         repository
     }
@@ -234,6 +236,8 @@ impl Machine {
 /// A folder git works in, and where it keeps the repository.
 struct Checkout {
     top: PathBuf,
+    /// What git keeps for this checkout alone.
+    git_dir: PathBuf,
     /// What git calls the common directory: shared by every worktree.
     common: PathBuf,
     /// Made by `git worktree add`.
@@ -275,6 +279,7 @@ impl Checkout {
         Ok(Some(Self {
             top: folder.to_owned(),
             is_worktree: common != git_dir,
+            git_dir,
             common,
             config: Some(config),
         }))
@@ -286,6 +291,7 @@ impl Checkout {
         (worktrees.file_name()? == "worktrees").then(|| {
             Some(Self {
                 top: top.to_owned(),
+                git_dir: git_dir.to_owned(),
                 common: worktrees.parent()?.to_owned(),
                 is_worktree: true,
                 config: None,
