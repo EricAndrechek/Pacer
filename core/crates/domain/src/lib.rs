@@ -16,6 +16,7 @@ mod ids;
 mod limit;
 mod machine;
 mod open;
+pub mod price;
 mod record;
 mod request;
 mod session;
