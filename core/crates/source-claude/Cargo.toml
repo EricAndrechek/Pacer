@@ -1,0 +1,22 @@
+[package]
+name = "pacer-source-claude"
+description = "Everything that knows Claude Code: what its files look like, and which facts they hold."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+memchr.workspace = true
+pacer-domain.workspace = true
+pacer-ports.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+pacer-ports = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

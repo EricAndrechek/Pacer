@@ -1,0 +1,316 @@
+//! Files to batches: several read at once, in memory that does not grow with them.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fs::File;
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread;
+
+use pacer_domain::{Fact, FactKey, WriterId};
+use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop};
+
+use super::checkpoint::{Saved, SoFar, Stamp};
+use super::files::Transcript;
+use super::lines::{Found, Lines};
+use super::reader::Reader;
+use super::source;
+
+/// A batch is handed over when it holds this many facts…
+const FACTS: usize = 2000;
+/// …or the checkpoints of this many files. Most files are small and unchanged, and
+/// storing each on its own would take longer than reading them.
+const FILES: usize = 500;
+
+/// Below this many files with news, starting threads takes longer than reading.
+const WORTH_SHARING: usize = 8;
+
+type Out<'a> = &'a mut dyn FnMut(Batch) -> Result<(), Stop>;
+
+/// Reads what is new in `files`. The facts are the same in whatever order and by
+/// however many readers the files are read, because nothing is carried from one
+/// file to another; copies of one request in two of them are for the store to merge.
+pub fn read(
+    files: &[Transcript],
+    from: &[Checkpoint],
+    writer: &WriterId,
+    readers: usize,
+    out: Out,
+) -> Result<Pass, SourceError> {
+    let known: HashMap<&str, &[u8]> = from
+        .iter()
+        .filter_map(|known| Some((known.item.as_str(), known.state.as_deref()?)))
+        .collect();
+    let news: Vec<_> = files
+        .iter()
+        .filter_map(|file| News::of(file, &known))
+        .collect();
+    if readers == 1 || news.len() < WORTH_SHARING {
+        let mut gathered = Gathered::new(writer);
+        for news in &news {
+            gathered.read(news, out)?;
+        }
+        return gathered.finish(out);
+    }
+    share(&news, readers, writer, out)
+}
+
+/// A file with something to read, and where reading it stopped.
+struct News<'a> {
+    file: &'a Transcript,
+    item: String,
+    saved: Option<Saved>,
+}
+
+impl<'a> News<'a> {
+    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Option<Self> {
+        // A name that is no text is at worst shared by two files, and each then
+        // finds that the other's place is not its own.
+        let item = file.path.to_string_lossy().into_owned();
+        let saved = known
+            .get(item.as_str())
+            .and_then(|state| Saved::read(state));
+        if saved
+            .as_ref()
+            .is_some_and(|saved| saved.stamp == file.stamp)
+        {
+            return None;
+        }
+        Some(Self { file, item, saved })
+    }
+}
+
+fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<Pass, SourceError> {
+    let next = AtomicUsize::new(0);
+    // One waiting for each reader: more would only hold memory.
+    let (send, receive) = sync_channel(readers);
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..readers)
+            .map(|_| {
+                let (send, next) = (send.clone(), &next);
+                scope.spawn(move || read_some(news, next, writer, &send))
+            })
+            .collect();
+        drop(send);
+        let mut stopped = false;
+        for batch in receive {
+            if out(batch).is_err() {
+                // Leaving the loop closes the channel, and each reader then finds
+                // that nobody takes its next batch.
+                stopped = true;
+                break;
+            }
+        }
+        let mut pass = Pass::default();
+        for thread in threads {
+            match thread.join() {
+                Ok(Ok(some)) => add(&mut pass, some),
+                Ok(Err(_)) => stopped = true,
+                Err(_) => {
+                    return Err(SourceError::Failed {
+                        what: "reading transcripts",
+                        code: None,
+                    });
+                }
+            }
+        }
+        if stopped {
+            Err(SourceError::Stopped)
+        } else {
+            Ok(pass)
+        }
+    })
+}
+
+fn read_some(
+    news: &[News],
+    next: &AtomicUsize,
+    writer: &WriterId,
+    send: &SyncSender<Batch>,
+) -> Result<Pass, SourceError> {
+    let mut out = |batch| send.send(batch).map_err(|_| Stop);
+    let mut gathered = Gathered::new(writer);
+    while let Some(news) = news.get(next.fetch_add(1, Ordering::Relaxed)) {
+        gathered.read(news, &mut out)?;
+    }
+    gathered.finish(&mut out)
+}
+
+fn add(pass: &mut Pass, more: Pass) {
+    pass.skipped += more.skipped;
+    pass.drift.extend(more.drift);
+}
+
+/// What one reader has read and not handed over yet.
+struct Gathered<'a> {
+    writer: &'a WriterId,
+    facts: Vec<Fact>,
+    /// Where in `facts` each is. A streamed answer is several lines, and all but
+    /// the kept copy would only be stored to be replaced.
+    places: HashMap<FactKey, usize>,
+    checkpoints: Vec<Checkpoint>,
+    pass: Pass,
+}
+
+impl<'a> Gathered<'a> {
+    fn new(writer: &'a WriterId) -> Self {
+        Self {
+            writer,
+            facts: Vec::new(),
+            places: HashMap::new(),
+            checkpoints: Vec::new(),
+            pass: Pass::default(),
+        }
+    }
+
+    /// Reads one file to its end. One that cannot be read is left for the next
+    /// time, and does not keep the others from being read.
+    fn read(&mut self, news: &News, out: Out) -> Result<(), Stop> {
+        let Ok(Some((mut lines, so_far))) = open(news) else {
+            return Ok(());
+        };
+        let mut reader = Reader::new(self.writer, &news.file.part, so_far);
+        loop {
+            // Until its end is reached, what is saved must not say that the file
+            // needs no look. What was read before a disk failed is still right.
+            let (more, stamp) = match lines.next_line() {
+                Ok(Some(Found::Line(line))) => {
+                    reader.line(line);
+                    (true, Stamp::default())
+                }
+                Ok(Some(Found::TooLong)) => {
+                    reader.pass.skipped += 1;
+                    (true, Stamp::default())
+                }
+                Ok(None) => (false, news.file.stamp),
+                Err(_) => (false, Stamp::default()),
+            };
+            for fact in reader.facts.drain(..) {
+                self.take(fact);
+            }
+            let full = self.facts.len() >= FACTS;
+            if full || !more {
+                let saved = Saved::new(lines.offset(), lines.tail(), stamp, reader.so_far.clone());
+                self.checkpoints.push(Checkpoint {
+                    source: source(),
+                    item: news.item.clone(),
+                    state: Some(saved.write()),
+                });
+            }
+            if full || self.checkpoints.len() >= FILES {
+                self.hand_over(out)?;
+            }
+            if !more {
+                break;
+            }
+        }
+        add(&mut self.pass, reader.pass);
+        Ok(())
+    }
+
+    fn take(&mut self, fact: Fact) {
+        match self.places.entry(fact.key()) {
+            Entry::Occupied(place) => {
+                let kept = &mut self.facts[*place.get()];
+                *kept = kept.clone().merge(fact);
+            }
+            Entry::Vacant(place) => {
+                place.insert(self.facts.len());
+                self.facts.push(fact);
+            }
+        }
+    }
+
+    fn hand_over(&mut self, out: Out) -> Result<(), Stop> {
+        self.places.clear();
+        out(Batch {
+            facts: std::mem::take(&mut self.facts),
+            settings: Vec::new(),
+            checkpoints: std::mem::take(&mut self.checkpoints),
+        })
+    }
+
+    fn finish(mut self, out: Out) -> Result<Pass, SourceError> {
+        if !self.checkpoints.is_empty() {
+            self.hand_over(out)?;
+        }
+        Ok(self.pass)
+    }
+}
+
+/// The file at the place reading stopped, or at its start when it is no longer the
+/// file that was read: shorter, or with other bytes before that place.
+fn open(news: &News) -> io::Result<Option<(Lines<File>, SoFar)>> {
+    let mut file = File::open(&news.file.path)?;
+    if let Some(saved) = &news.saved {
+        if let Some(lines) = Lines::resume(file, saved.offset)?
+            && lines.tail() == saved.tail
+        {
+            return Ok(Some((lines, saved.so_far.clone())));
+        }
+        file = File::open(&news.file.path)?;
+    }
+    Ok(Lines::resume(file, 0)?.map(|lines| (lines, SoFar::default())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::super::files::find;
+    use super::super::testing::Folder;
+    use super::*;
+
+    /// What a read of these files says: how many facts, and which files it is done
+    /// with.
+    fn read_all(files: &[Transcript], from: &[Checkpoint], readers: usize) -> (usize, Vec<String>) {
+        let (mut facts, mut items) = (0, Vec::new());
+        let writer = WriterId::new("w1");
+        let pass = read(files, from, &writer, readers, &mut |batch| {
+            facts += batch.facts.len();
+            items.extend(batch.checkpoints.into_iter().map(|done| done.item));
+            Ok(())
+        });
+        assert_eq!(pass.unwrap(), Pass::default());
+        items.sort();
+        (facts, items)
+    }
+
+    #[test]
+    fn a_file_that_is_gone_or_closed_by_the_time_it_is_read_stops_no_other() {
+        let folder = Folder::new();
+        let line = |id: usize| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-03-01T12:00:00.000Z","sessionId":"s","requestId":"r{id}","cwd":"/work","version":"1","message":{{"id":"m{id}","model":"model-a","stop_reason":"end_turn","usage":{{"input_tokens":1,"output_tokens":1}}}}}}"#
+            ) + "\n"
+        };
+        for id in 0..20 {
+            folder.file(&format!("acme/s/subagents/{id}.jsonl"), line(id));
+        }
+        let mut files = find(&[folder.path().to_owned()], None);
+        fs::remove_file(&files[3].path).unwrap();
+        // A folder where the file was: it can be opened and not be read.
+        fs::remove_file(&files[7].path).unwrap();
+        fs::create_dir(&files[7].path).unwrap();
+        for readers in [1, 4] {
+            let (facts, items) = read_all(&files, &[], readers);
+            assert_eq!(facts, 18);
+            assert!(!items.contains(&files[3].path.display().to_string()));
+        }
+
+        // One left unread is not taken for done: it is tried again.
+        let unread = files.swap_remove(7);
+        let writer = WriterId::new("w1");
+        let mut saved = Vec::new();
+        let one = std::slice::from_ref(&unread);
+        let mut keep = |batch: Batch| {
+            saved.extend(batch.checkpoints);
+            Ok(())
+        };
+        read(one, &[], &writer, 1, &mut keep).unwrap();
+        fs::remove_dir(&unread.path).unwrap();
+        fs::write(&unread.path, line(99)).unwrap();
+        assert_eq!(read_all(one, &saved, 1).0, 1);
+    }
+}
