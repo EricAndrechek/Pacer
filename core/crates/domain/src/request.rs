@@ -379,11 +379,14 @@ mod tests {
 
         let mut written = request(Some("m"), 11, true, 289);
         written.folder = Some("/w/acme".into());
+        written.writer = WriterId::new("w2");
         let settled = settle(vec![pushed.clone(), written.clone()]);
         assert_eq!(settled.len(), 1);
         assert_eq!(settled[0].at, written.at);
         assert_eq!(settled[0].folder, written.folder);
         assert_eq!(settled[0].cost, pushed.cost);
+        // Whichever machine knows the account or the folder is asked.
+        assert!(settled[0].writers().map(WriterId::as_str).eq(["w1", "w2"]));
 
         // A transcript whose last line never came: the push has the real output,
         // the transcript still has the folder.

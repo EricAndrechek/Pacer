@@ -107,25 +107,23 @@ pub(crate) trait Kind: Serialize + PartialEq {
         None
     }
 
-    /// Whether this copy is kept over `other`, which has the same key. A total
-    /// order that looks only at the two copies, so the answer never depends on
-    /// which arrived first, and never at who wrote them, which merging changes. Unless a kind has a better reason, the copy that
-    /// spells out smaller is kept: arbitrary, and the same everywhere.
+    /// Whether this copy is kept over `other`, which has the same key and, by then,
+    /// the same writers. A total order that looks only at the two copies, so the
+    /// answer never depends on which arrived first. Unless a kind has a better
+    /// reason, the copy that spells out smaller is kept: arbitrary, and the same
+    /// everywhere.
     fn beats(&self, other: &Self) -> bool {
         spelled(self) < spelled(other)
     }
 }
 
-/// A copy as text without its writers, its fields sorted by name: the last
-/// tie-break. Sorted, because a field this version keeps in `extras` is an ordinary
-/// one to a newer Pacer, and both must choose the same copy.
+/// A copy as text, its fields sorted by name: the last tie-break. Sorted, because
+/// a field this version keeps in `extras` is an ordinary one to a newer Pacer, and
+/// both must choose the same copy.
 pub(crate) fn spelled<T: Serialize + ?Sized>(fact: &T) -> String {
-    let mut fields = serde_json::to_value(fact).unwrap_or_default();
-    if let Some(fields) = fields.as_object_mut() {
-        fields.remove("writer");
-        fields.remove("other_writers");
-    }
-    fields.to_string()
+    serde_json::to_value(fact)
+        .map(|fields| fields.to_string())
+        .unwrap_or_default()
 }
 
 /// Gives both copies the writers of either: the smallest is `writer`, the others
@@ -151,6 +149,8 @@ pub(crate) fn share_writers<K: Kind>(mine: &mut K, theirs: &mut K) {
 
 /// The copy to keep of two with the same key, known to everyone who had either.
 pub(crate) fn keep<K: Kind>(mut mine: K, mut theirs: K) -> K {
+    // First, so that who wrote a copy has no say in which one is kept: merging
+    // changes that, and the answer would depend on what was merged before.
     share_writers(&mut mine, &mut theirs);
     if theirs.beats(&mine) { theirs } else { mine }
 }
