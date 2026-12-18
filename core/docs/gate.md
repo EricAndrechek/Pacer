@@ -49,7 +49,7 @@ vectors hold every line whole.
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
 | W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. | now |
 | W5 | `--window` keeps the windows whose label or id contains the text. None is exit 1: a typo is no free pass. So is a window that the `--model` leaves unbound, so nothing is judged. | now |
-| W6 | Windows are data, not a fixed set: no five hours, an unknown kind and no reset time are all judged alike. A window with no reading is not judged. | now |
+| W6 | Windows are data, not a fixed set: no short window, an unknown kind and no reset time are all judged alike. A window with no reading is not judged. | now |
 | W7 | A window whose reset is due is skipped. | now |
 
 ### The burn and the limit
