@@ -37,7 +37,8 @@ than quietly reporting the active login's numbers, because "GO at 0%" off an
 idle account is the most expensive thing this tool can say. A session pinned to
 its own profile (`CLAUDE_CONFIG_DIR`, which is how two accounts run at once)
 gets that account's windows: the script hands Pacer the directory and Pacer
-resolves it, because only Pacer knows which login is signed into it. Otherwise
+resolves it, because only Pacer knows which login is signed into it; a
+profile whose login Pacer does not know is judged on every login. Otherwise
 the active login. `--account all` shows every account, prefixed by id;
 `--account <id>` picks one, and the 8-character id `accounts` prints is
 enough. A `wait` looks the session's account up again on every poll, so a switch onto a login with headroom ends it. A `/login` run in another session does not move sessions already running: they keep their token. After a login change no switcher explains, such a session is judged on every login it may still be billing (the most constrained decides) and the verdict says so. Switching away and back with your account switcher moves every session and ends that.

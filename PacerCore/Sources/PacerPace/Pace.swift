@@ -1056,10 +1056,21 @@ final class PaceRun {
     private func scopeCaveat() -> String {
         if !want.isEmpty, want != "all" { return "" }
         if allAccounts <= 1 { return "" }
-        if gateOnly {
-            return " (\(allAccounts) accounts signed in and this session could not be identified — this verdict is about the active login, which may not be the one billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+        let judged = Set(rows.map(\.account)).count
+        // A profile Pacer knows is answered with its own login: nothing was guessed.
+        if scope.contains(where: { $0.name == "config_dir" }), judged <= 1 { return "" }
+        let tail = "pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+        if judged > 1 {
+            // Not the active login's alone: every login's windows bind, so
+            // the most constrained decides.
+            return gateOnly
+                ? " (\(allAccounts) accounts signed in and this session could not be identified — this verdict judges every login; \(tail)"
+                : " (\(allAccounts) accounts signed in and this session could not be identified — these are every login's numbers, the most constrained deciding; \(tail)"
         }
-        return " (\(allAccounts) accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+        if gateOnly {
+            return " (\(allAccounts) accounts signed in and this session could not be identified — this verdict is about the active login, which may not be the one billing you; \(tail)"
+        }
+        return " (\(allAccounts) accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; \(tail)"
     }
 
     private func tripReason(_ trip: PaceRules.Trip) -> String {

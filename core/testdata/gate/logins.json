@@ -240,9 +240,8 @@
     },
     {
       "name": "a-profile-of-its-own-is-judged-on-its-own-login",
-      "proves": "CLAUDE_CONFIG_DIR names the profile and Pacer knows who is signed into it. The GO still calls it the active login's numbers.",
+      "proves": "CLAUDE_CONFIG_DIR names the profile and Pacer knows who is signed into it: its login is judged and the GO does not call it a guess.",
       "rule": "W1",
-      "doubt": "Q7",
       "env": {"CLAUDE_CONFIG_DIR": "/profiles/side"},
       "world": {
         "logins": [
@@ -268,21 +267,14 @@
         },
         {
           "args": ["gate", "--cap", "99"],
-          "expect": {
-            "exit": 0,
-            "out": [
-              "pace: GO — 5h 98%, 7d 30% (cap 99%). (2 accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
-            ],
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
-          }
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 98%, 7d 30% (cap 99%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         }
       ]
     },
     {
       "name": "a-profile-pacer-does-not-know-judges-every-login",
-      "proves": "Nobody is known to be signed in there, so every login's windows bind, not the active one's.",
+      "proves": "Nobody is known to be signed in there, so every login's windows bind, not the active one's, and a GO says so.",
       "rule": "W1",
-      "doubt": "Q7",
       "env": {"CLAUDE_CONFIG_DIR": "/profiles/new"},
       "world": {
         "logins": [
@@ -303,6 +295,16 @@
             "exit": 10,
             "out": ["pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
             "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--cap", "99"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — acme0001 5h 12%, acme0001 7d 30%, glob0002 5h 98%, glob0002 7d 30% (cap 99%). (2 accounts signed in and this session could not be identified — these are every login's numbers, the most constrained deciding; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }
       ]

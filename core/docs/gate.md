@@ -44,7 +44,7 @@ vectors hold every line whole.
 
 | | Rule | |
 |---|---|---|
-| W1 | The login is the first of these: `--account` (a unique prefix will do, or `all`), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. `--account all` (or `PACE_ACCOUNT=all`) judges every login, whatever else is known. Several logins and none of these: all are judged. A GO that had to guess says so. | now, Q7 |
+| W1 | The login is the first of these: `--account` (a unique prefix will do, or `all`), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. `--account all` (or `PACE_ACCOUNT=all`) judges every login, whatever else is known. With none of these and several logins, none active: all are judged. A profile (`CLAUDE_CONFIG_DIR`) whose login Pacer does not know also judges every login. A GO that had to guess says so, and says whose numbers they were: the active login's only when they are. | now |
 | W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. | now |
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
 | W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. | now |
@@ -157,9 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q7** In a `CLAUDE_CONFIG_DIR` whose login Pacer does not know, every login is
-  judged; the skill says the active one. In one it knows, a GO still calls the
-  numbers "the active login's".
 - **Q8** `status` compares model names as text, so `claude-opus-5-5` is refused
   a verdict for `opus`. `status --model all` accepts any one model's verdict.
   `status --cap` is ignored.
