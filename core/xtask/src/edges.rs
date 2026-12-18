@@ -1,0 +1,219 @@
+//! Which crate may use which.
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+
+struct Crate {
+    name: &'static str,
+    /// The crates of this workspace it may use, as a normal, build or dev
+    /// dependency. A crate tested against a real store is not behind a wall.
+    uses: &'static [&'static str],
+    /// The crates from outside it may use. `None`: any that [`ONLY_IN`] allows.
+    outside: Option<&'static [&'static str]>,
+    /// Has its own `[lints]`, because it must call the system with `unsafe`.
+    own_lints: bool,
+}
+
+const fn krate(name: &'static str, uses: &'static [&'static str]) -> Crate {
+    Crate {
+        name,
+        uses,
+        outside: None,
+        own_lints: false,
+    }
+}
+
+const PLAIN: &[&str] = &["pacer-domain", "pacer-ports"];
+
+/// The table in `docs/core-design.md`, "Modules and interfaces". Crates that do
+/// not exist yet are listed, so that adding one as designed changes nothing here.
+const CRATES: &[Crate] = &[
+    Crate {
+        outside: Some(&["serde", "serde_json", "sha2", "proptest"]),
+        ..krate("pacer-domain", &[])
+    },
+    Crate {
+        outside: Some(&["serde_json", "proptest"]),
+        ..krate("pacer-ports", &["pacer-domain"])
+    },
+    krate("pacer-store-sqlite", PLAIN),
+    krate("pacer-source-claude", PLAIN),
+    Crate {
+        own_lints: true,
+        ..krate("pacer-platform-native", PLAIN)
+    },
+    krate("pacer-engine", PLAIN),
+    krate("pacer-forecast", PLAIN),
+    krate("pacer-api", &["pacer-domain"]),
+    krate(
+        "pacer-daemon",
+        &["pacer-domain", "pacer-ports", "pacer-engine", "pacer-api"],
+    ),
+    krate(
+        "pacer-client",
+        &["pacer-domain", "pacer-ports", "pacer-api"],
+    ),
+    krate(
+        "pacer",
+        &[
+            "pacer-domain",
+            "pacer-ports",
+            "pacer-store-sqlite",
+            "pacer-source-claude",
+            "pacer-platform-native",
+            "pacer-engine",
+            "pacer-forecast",
+            "pacer-api",
+            "pacer-daemon",
+            "pacer-client",
+        ],
+    ),
+    Crate {
+        outside: Some(&[]),
+        own_lints: true,
+        ..krate("pacer-statusline", &[])
+    },
+    krate("xtask", &[]),
+];
+
+/// Outside crates that give away what only one crate may do.
+const ONLY_IN: &[(&str, &str)] = &[
+    ("rusqlite", "pacer-store-sqlite"),
+    ("libsqlite3-sys", "pacer-store-sqlite"),
+    ("notify", "pacer-platform-native"),
+    ("objc2", "pacer-platform-native"),
+    ("security-framework", "pacer-platform-native"),
+    ("zbus", "pacer-platform-native"),
+];
+
+#[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
+pub fn check(root: &Path) -> Result<Vec<String>, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let metadata: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let mut problems = edge_problems(&metadata);
+    for package in packages(&metadata) {
+        let name = text(package, "name");
+        let manifest = std::fs::read_to_string(text(package, "manifest_path"))
+            .map_err(|error| error.to_string())?;
+        let own_lints = CRATES
+            .iter()
+            .any(|known| known.name == name && known.own_lints);
+        if !own_lints
+            && !manifest
+                .replace(' ', "")
+                .contains("[lints]\nworkspace=true")
+        {
+            problems.push(format!(
+                "{name} does not inherit the workspace lints ([lints] workspace = true)"
+            ));
+        }
+    }
+    Ok(problems)
+}
+
+fn edge_problems(metadata: &Value) -> Vec<String> {
+    let ours: Vec<_> = packages(metadata)
+        .map(|package| text(package, "name"))
+        .collect();
+    let mut problems = Vec::new();
+    for package in packages(metadata) {
+        let name = text(package, "name");
+        let Some(known) = CRATES.iter().find(|known| known.name == name) else {
+            problems.push(format!(
+                "{name} is not in the table in xtask/src/edges.rs: say what it may use"
+            ));
+            continue;
+        };
+        for dependency in package["dependencies"].as_array().into_iter().flatten() {
+            let dependency = text(dependency, "name");
+            let inside =
+                ours.contains(&dependency) || CRATES.iter().any(|known| known.name == dependency);
+            let allowed = if inside {
+                known.uses.contains(&dependency)
+            } else {
+                known
+                    .outside
+                    .is_none_or(|outside| outside.contains(&dependency))
+                    && ONLY_IN
+                        .iter()
+                        .all(|(only, home)| *only != dependency || *home == name)
+            };
+            if !allowed {
+                problems.push(format!(
+                    "{name} may not use {dependency} (xtask/src/edges.rs)"
+                ));
+            }
+        }
+    }
+    problems
+}
+
+fn packages(metadata: &Value) -> impl Iterator<Item = &Value> {
+    metadata["packages"].as_array().into_iter().flatten()
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value[field].as_str().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn problems(name: &str, dependency: &str) -> Vec<String> {
+        edge_problems(
+            &json!({ "packages": [{ "name": name, "dependencies": [{ "name": dependency }] }] }),
+        )
+    }
+
+    #[test]
+    fn the_walls_stand() {
+        assert!(problems("pacer-engine", "pacer-ports").is_empty());
+        assert!(problems("pacer-store-sqlite", "rusqlite").is_empty());
+        assert!(problems("pacer", "pacer-store-sqlite").is_empty());
+        for (name, dependency) in [
+            ("pacer-engine", "pacer-store-sqlite"),
+            ("pacer-engine", "rusqlite"),
+            ("pacer-source-claude", "pacer-engine"),
+            ("pacer-domain", "tokio"),
+            ("pacer-domain", "pacer-ports"),
+            ("pacer-statusline", "serde"),
+            ("pacer-something-new", "serde"),
+        ] {
+            assert_eq!(
+                problems(name, dependency).len(),
+                1,
+                "{name} -> {dependency}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_table_names_only_crates_it_has() {
+        for krate in CRATES {
+            for used in krate.uses {
+                assert!(
+                    CRATES.iter().any(|known| known.name == *used),
+                    "{} uses {used}",
+                    krate.name
+                );
+            }
+        }
+    }
+}

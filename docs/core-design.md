@@ -126,7 +126,7 @@ unique everywhere, and never edited.
   3 of 3 matched), so both sources land on one row. On a real 1.66 M-row
   store, five request ids carried two messages, hence the message id in the
   key; 131 rows had no request id. Those stay local and never sync.
-- **Limit reading:** key = account, window, source and time bucket, because a
+- **Limit reading:** key = account, window, scope (which model), source and minute, because a
   reading has no id of its own.
 - **Session event:** start, name change, end, folder.
 - **API error / limit hit.**
@@ -168,7 +168,8 @@ repository.
 - **The project is computed from that**, so the rule can improve later without
   touching history: the `origin` address without scheme, user, password or
   port, host aliases resolved. Any password or token is removed before anything
-  is written. Two logins to one server are one project.
+  is written. Two logins to one server are one project,
+  except for an ssh path inside a home folder, which is another place for each.
 - **A renamed repository** joins its old history automatically when the same
   checkout's address changed (the address is read again while the folder
   exists; today's app reads it once). When it could also be a fork or a copied

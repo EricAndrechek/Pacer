@@ -1,0 +1,134 @@
+//! What the operating system does for Pacer. Small separate interfaces, so that
+//! whoever needs the time is not handed the credentials too.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use pacer_domain::{LoginId, ProviderId, UtcMs};
+
+use crate::failed;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlatformError {
+    /// This system has no such thing, or it is locked or switched off.
+    Unavailable(&'static str),
+    /// The person or the system said no.
+    Denied,
+    /// Anything else. `what` was being done, and the code the system or a library
+    /// gave for it.
+    Failed {
+        what: &'static str,
+        code: Option<i32>,
+    },
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(why) => write!(f, "unavailable: {why}"),
+            Self::Denied => f.write_str("not permitted"),
+            Self::Failed { what, code } => failed(f, what, *code),
+        }
+    }
+}
+
+impl std::error::Error for PlatformError {}
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> UtcMs;
+    fn sleep(&self, time: Duration);
+}
+
+/// A token or password. It can be used and not much else: it has no text form,
+/// cannot be copied and cannot be written into a record, so it cannot reach a
+/// log, a fact or a message by accident.
+///
+/// ```
+/// assert_eq!(pacer_ports::Secret::new("x".into()).expose(), "x");
+/// ```
+/// ```compile_fail
+/// println!("{:?}", pacer_ports::Secret::new("x".into()));
+/// ```
+/// ```compile_fail
+/// println!("{}", pacer_ports::Secret::new("x".into()));
+/// ```
+/// ```compile_fail
+/// let copy = pacer_ports::Secret::new("x".into()).clone();
+/// ```
+/// ```compile_fail
+/// serde_json::to_string(&pacer_ports::Secret::new("x".into()));
+/// ```
+pub struct Secret(Box<str>);
+
+impl Secret {
+    pub fn new(secret: String) -> Self {
+        Self(secret.into_boxed_str())
+    }
+
+    /// For the one call that sends it where it belongs.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Names a login without holding it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CredentialRef {
+    pub provider: ProviderId,
+    /// `None` is the machine's ordinary login.
+    pub login: Option<LoginId>,
+}
+
+/// Reads logins an agent has made. Never refreshes or changes one.
+pub trait CredentialReader: Send + Sync {
+    fn list(&self, provider: &ProviderId) -> Result<Vec<CredentialRef>, PlatformError>;
+    fn read(&self, which: &CredentialRef) -> Result<Secret, PlatformError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    Granted,
+    Denied,
+    NotAsked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// A notice with the same id replaces this one.
+    pub id: String,
+    pub title: String,
+    pub body: String,
+}
+
+pub trait Notifier: Send + Sync {
+    fn permission(&self) -> Permission;
+    fn post(&self, notice: &Notice) -> Result<(), PlatformError>;
+    fn withdraw(&self, id: &str) -> Result<(), PlatformError>;
+}
+
+pub type OnChange = Box<dyn Fn(&[PathBuf]) + Send + Sync>;
+
+pub trait Watcher: Send + Sync {
+    /// Calls `changed` with paths that were created, written or removed under
+    /// `roots`, until the guard is dropped. A hint, not a record: changes may be
+    /// joined together or missed, so a slow regular pass is still needed.
+    fn watch(&self, roots: &[PathBuf], changed: OnChange) -> Result<WatchGuard, PlatformError>;
+}
+
+/// Ends the watching when dropped.
+pub struct WatchGuard(Option<Box<dyn FnOnce() + Send>>);
+
+impl WatchGuard {
+    pub fn new(end: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(end)))
+    }
+}
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        if let Some(end) = self.0.take() {
+            end();
+        }
+    }
+}

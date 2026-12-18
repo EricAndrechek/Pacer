@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/EricAndrechek/Pacer"
+publish = false
+
+# Every dependency of every crate is named here once, with the reason it exists.
+[workspace.dependencies]
+pacer-domain = { path = "crates/domain" }
+pacer-ports = { path = "crates/ports" }
+serde = { version = "1.0.230", features = ["derive"] }
+# float_roundtrip: a reading must come back as the exact number that was written.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+# Finds line ends and the few lines worth parsing in gigabytes of transcripts.
+# serde_json brings it already.
+memchr = "2.8.3"
+# The hash that chains batches and shows a damaged one, and by which a source
+# knows a file it has read part of.
+sha2 = { version = "0.11.3", default-features = false }
+# Random orders and repeats of batches, for the store's conformance tests only.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+# Every crate inherits these (checked by `cargo xtask check`) except the two
+# that must call the operating system directly: platform-native and statusline.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.cargo]
+# pacer-ports is listed before the first crate that uses it.
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+disallowed_methods = "warn" # the list, with reasons, is in clippy.toml
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

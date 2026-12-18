@@ -1,0 +1,128 @@
+//! What every [`Store`] must do, as tests that take one. A store's own tests
+//! need a single line:
+//!
+//! ```ignore
+//! #[test]
+//! fn keeps_the_rules_of_a_store() {
+//!     pacer_ports::testing::conformance::check(&|| Box::new(open_an_empty_store()));
+//! }
+//! ```
+//!
+//! Every random test compares with [`super::MemoryStore`], so passing them also means
+//! giving the same answers as a count from scratch. What these cannot see is
+//! what happens between processes and over a restart: a store that outlives its
+//! process tests that itself.
+
+#![allow(clippy::panic)] // a failed test panics
+
+mod histories;
+mod limits;
+mod usage;
+mod writing;
+
+use std::fmt::Debug;
+
+use pacer_domain::{Fact, NanoUsd, RequestId, Zone};
+
+use super::FlatRules;
+use crate::{Batch, ChangeSet, Dim, Filter, Grain, Store, UsageQuery, Views, WriterRole};
+
+/// Opens a new, empty store.
+pub type Open<'a> = &'a dyn Fn() -> Box<dyn Store>;
+
+const RULES: FlatRules = FlatRules {
+    nano_per_token: 3,
+    nano_per_token_b: 3,
+    by_remote: true,
+};
+
+/// Runs every test. Panics at the first that fails, after printing its name.
+pub fn check(open: Open) {
+    macro_rules! run {
+        ($($group:ident::$test:ident,)+) => {$(
+            println!("conformance: {}", stringify!($group::$test));
+            $group::$test(open);
+        )+};
+    }
+    run![
+        usage::adds_up_by_hand,
+        usage::a_request_seen_two_ways_counts_once,
+        usage::links_and_looks_learned_late_move_it,
+        usage::an_imported_copy_takes_nothing_away,
+        usage::a_total_never_adds_to_requests_it_covers,
+        usage::projects_that_are_one_make_one_list,
+        usage::folders_nobody_has_looked_at_are_listed,
+        limits::one_window_can_hold_several,
+        limits::a_reading_finds_its_account_later,
+        limits::a_reading_from_the_future_hides_nothing,
+        writing::a_store_has_an_id_of_its_own,
+        writing::a_batch_is_all_or_nothing,
+        writing::one_writer_at_a_time,
+        writing::two_commands_do_no_work_twice,
+        writing::a_change_needs_only_its_own_checkpoints,
+        writing::changes_are_reported_and_can_be_followed,
+        writing::only_a_changed_price_is_worked_out_again,
+        histories::any_order_and_any_repetition_give_one_answer,
+        histories::changed_rules_are_worked_out_again,
+        histories::two_machines_merge_either_way,
+    ];
+}
+
+pub(super) fn ok<T, E: Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+fn batch(facts: impl IntoIterator<Item = Fact>) -> Batch {
+    Batch {
+        facts: facts.into_iter().collect(),
+        ..Batch::default()
+    }
+}
+
+fn apply(store: &dyn Store, batch: Batch) -> ChangeSet {
+    ok(ok(store.writer(WriterRole::Command)).apply(batch, &RULES))
+}
+
+fn usage(
+    store: &dyn Views,
+    filter: Filter,
+    by: &[Dim],
+) -> Vec<(Vec<Option<String>>, u64, NanoUsd)> {
+    let query = UsageQuery {
+        filter,
+        span: None,
+        grain: Grain::Whole,
+        zone: Zone::utc(),
+        by: by.to_vec(),
+    };
+    let rows = ok(store.usage(&query)).value;
+    rows.into_iter()
+        .map(|row| (row.by, row.usage.tokens.all(), row.usage.cost))
+        .collect()
+}
+
+fn by_name(name: &str, tokens: u64) -> (Vec<Option<String>>, u64, NanoUsd) {
+    (
+        vec![Some(name.to_owned())],
+        tokens,
+        NanoUsd(tokens as i64 * RULES.nano_per_token),
+    )
+}
+
+fn id(request: &str) -> RequestId {
+    RequestId::new(request, Some("m".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::MemoryStore;
+
+    #[test]
+    fn the_in_memory_store_conforms() {
+        check(&|| Box::new(MemoryStore::default()));
+    }
+}
