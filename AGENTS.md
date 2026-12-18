@@ -758,6 +758,26 @@ same scenes on each SDK and diffing:
   (see README for the full invocation).
 - Local dev runs through Xcode with the user's own team selected.
 
+## The Rust core (`core/`)
+
+Pacer is moving onto a Rust core, in stages: `docs/core-design.md` (the items
+marked [decided] are the owner's), tracked in #682. `core/README.md` has the
+layout, the commands and the rules; `core/docs/record-format.md` the format
+facts are stored and exported in. Before changing anything there, know that:
+
+- **The app does not use it yet,** so a change there needs no `make test` and
+  no macOS CI: `ci.yml` ignores it and `core.yml` runs it on Linux, on drafts
+  too. The exception is `core/testdata`, the cases the Swift tests read as well.
+- **The correctness rules above hold in both.** When you fix one of them
+  (which copy of a message wins, reset-time jitter, cache tiers) on one side,
+  check the other, until the Mac moves onto the core.
+- **Walls are checked, not agreed on.** Which crate may use which is a table in
+  `core/xtask/src/edges.rs`; `cargo xtask check` fails on an edge it does not
+  allow, and on one provider's window names outside `source-claude`.
+- **Stored facts cannot be repaired later.** A change to a key, to which copy
+  wins, or to what a field in `pacer-domain` means is a change to the design,
+  however green the tests. Adding an optional field is fine.
+
 ## Team IDs and signing
 
 Pacer ships from `YZXWMJ5VBY` (Eric Andrechek's Apple Developer team). The

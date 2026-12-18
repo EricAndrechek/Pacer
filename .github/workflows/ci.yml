@@ -2,10 +2,12 @@ name: CI
 
 on:
   # The website (site/) builds and deploys on Cloudflare Workers Builds, with its own
-  # checks; a change that touches only site/ needs none of the macOS jobs.
+  # checks; a change that touches only site/ needs none of the macOS jobs. The
+  # Rust core (core/) has its own Linux workflow, core.yml. The one part of it
+  # the Swift tests read is core/testdata, the cases both must agree on.
   push:
     branches: [main]
-    paths-ignore: ['site/**']
+    paths-ignore: ['site/**', 'core/**', '!core/testdata/**', '.github/workflows/core.yml']
   # The account's macOS runners take about one job at a time and a run is ~5
   # macOS jobs, so CI runs once per release candidate, not per feature (owner,
   # 2026-12-04): no `synchronize`-on-draft work, because every job below is
@@ -23,6 +25,9 @@ on:
     # CCusageGroundTruthTests), is kept.
     paths-ignore:
       - 'site/**'
+      - 'core/**'
+      - '!core/testdata/**'
+      - '.github/workflows/core.yml'
       - 'docs/**'
       - '!docs/research/ccusage-outputs/**'
       - 'AGENTS.md'

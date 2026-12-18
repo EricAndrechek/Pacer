@@ -1,0 +1,113 @@
+//! Where facts come from. A source knows one way an agent leaves a trace and
+//! nothing of the store: it is told where it stopped, and hands over batches.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pacer_domain::{Fact, ProviderId, SourceId, UtcMs};
+
+use crate::{Batch, Checkpoint, failed};
+
+/// An agent Pacer can read: what its crate exports, and the one line the program
+/// adds to its list.
+pub struct Provider {
+    pub id: ProviderId,
+    pub name: String,
+    pub sources: Vec<Arc<dyn UsageSource>>,
+    pub pushed: Vec<Arc<dyn PushSource>>,
+}
+
+/// Something Pacer reads: transcripts, an inbox file, a usage endpoint.
+///
+/// One call reads what is new and returns, so a command that opens the store,
+/// catches up and exits does exactly what a daemon does each time it is woken.
+pub trait UsageSource: Send + Sync {
+    fn id(&self) -> SourceId;
+
+    /// When the daemon should call [`UsageSource::catch_up`] again.
+    fn wake(&self) -> Wake;
+
+    /// Hands everything since `from` to `out`, in batches small enough to hold in
+    /// memory, each with the checkpoints that make it unnecessary to read again.
+    /// `out` returns once the batch is stored; on [`Stop`] return at once.
+    ///
+    /// `changed` is what the watcher reported, files or folders, and `from` is then
+    /// only what [`crate::Ledger::checkpoints`] gives for those, so that one new line
+    /// costs the same however many files there are. `None` is a look at everything,
+    /// with every checkpoint: at the start and now and then, as a watcher can miss
+    /// a change.
+    ///
+    /// A line that cannot be read is skipped and counted, never an error.
+    fn catch_up(
+        &self,
+        changed: Option<&[PathBuf]>,
+        from: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError>;
+}
+
+/// Something an agent sends to Pacer as it works: telemetry, a plugin's
+/// readings, a statusline's input.
+pub trait PushSource: Send + Sync {
+    fn id(&self) -> SourceId;
+
+    /// What one message says. Reads nothing else.
+    fn decode(&self, message: &[u8], received: UtcMs) -> Result<(Vec<Fact>, Pass), SourceError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wake {
+    /// When something under these folders changes.
+    Changes(Vec<PathBuf>),
+    Every(Duration),
+}
+
+/// What a source could not use, counted, so that a change in an agent's format
+/// shows instead of quietly losing data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pass {
+    pub skipped: u64,
+    /// Names of fields that are new or missing. Names only, never a value.
+    pub drift: BTreeSet<String>,
+}
+
+/// The engine wants no more: it is shutting down, or could not store the batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stop;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceError {
+    /// Nothing to read here now: no such folder, no network. Try again later.
+    Unavailable(&'static str),
+    /// The login was refused. Trying again with the same one is pointless.
+    Unauthorized,
+    Stopped,
+    /// Anything else. `what` was being done, and the code the system or a library
+    /// gave for it.
+    Failed {
+        what: &'static str,
+        code: Option<i32>,
+    },
+}
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(why) => write!(f, "unavailable: {why}"),
+            Self::Unauthorized => f.write_str("the login was refused"),
+            Self::Stopped => f.write_str("stopped"),
+            Self::Failed { what, code } => failed(f, what, *code),
+        }
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+impl From<Stop> for SourceError {
+    fn from(_: Stop) -> Self {
+        Self::Stopped
+    }
+}

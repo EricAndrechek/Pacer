@@ -1,0 +1,247 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use pacer_domain::{
+    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, RemoteAddress, Request, SourceId,
+    TokenTotals, UtcMs, WriterId,
+};
+
+use super::lock;
+use crate::{
+    Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Notice, Notifier, OnChange,
+    Pass, Permission, PlatformError, Secret, SourceError, Stop, UsageSource, Wake, WatchGuard,
+    Watcher,
+};
+
+/// A clock that moves only when told to, or when something sleeps on it.
+pub struct ManualClock(Mutex<UtcMs>);
+
+impl ManualClock {
+    pub fn at(now: UtcMs) -> Self {
+        Self(Mutex::new(now))
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> UtcMs {
+        *lock(&self.0)
+    }
+
+    fn sleep(&self, time: Duration) {
+        lock(&self.0).0 += i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
+    }
+}
+
+/// One price for every token of a model, and a project for each remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlatRules {
+    pub nano_per_token: i64,
+    /// For `model-b` alone.
+    pub nano_per_token_b: i64,
+    /// Off: every folder is a project of its own.
+    pub by_remote: bool,
+}
+
+impl Default for FlatRules {
+    fn default() -> Self {
+        Self {
+            nano_per_token: 3,
+            nano_per_token_b: 3,
+            by_remote: true,
+        }
+    }
+}
+
+impl FlatRules {
+    /// A model with no price.
+    pub const UNPRICED: &str = "model-unpriced";
+
+    fn price(&self, model: &ModelId) -> Option<i64> {
+        match model.as_str() {
+            Self::UNPRICED => None,
+            "model-b" => Some(self.nano_per_token_b),
+            _ => Some(self.nano_per_token),
+        }
+    }
+}
+
+impl Deriver for FlatRules {
+    fn cost_version(&self, _provider: &ProviderId, model: &ModelId) -> u64 {
+        self.price(model).map_or(0, |price| price as u64 + 1)
+    }
+
+    fn project_version(&self) -> u64 {
+        u64::from(self.by_remote)
+    }
+
+    fn cost(&self, request: &Request) -> Option<NanoUsd> {
+        let price = self.price(request.model.as_ref()?)?;
+        Some(NanoUsd(
+            TokenTotals::from(&request.tokens).all() as i64 * price,
+        ))
+    }
+
+    fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
+        let looks = if self.by_remote { looks } else { &[] };
+        let remotes = looks
+            .iter()
+            .rev()
+            .filter_map(|look| look.repository.as_ref()?.remotes.first());
+        let known = |address: &&RemoteAddress| !address.as_str().is_empty();
+        match remotes.map(|remote| &remote.address).find(known) {
+            Some(address) => ProjectId::new(format!("git:{address}")),
+            None => ProjectId::new(format!("{writer}:{folder}")),
+        }
+    }
+}
+
+/// Hands over prepared batches, one after the other, and remembers in its
+/// checkpoint how many it has handed over.
+pub struct ListSource {
+    pub id: SourceId,
+    pub batches: Vec<Batch>,
+}
+
+impl UsageSource for ListSource {
+    fn id(&self) -> SourceId {
+        self.id.clone()
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::Every(Duration::from_secs(60))
+    }
+
+    fn catch_up(
+        &self,
+        _changed: Option<&[PathBuf]>,
+        from: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        let done = from
+            .first()
+            .and_then(|checkpoint| checkpoint.state.as_ref()?.first().copied())
+            .unwrap_or(0);
+        for (index, batch) in (1u8..).zip(&self.batches).skip(usize::from(done)) {
+            let mut batch = batch.clone();
+            batch.checkpoints = vec![Checkpoint {
+                source: self.id.clone(),
+                item: "list".into(),
+                state: Some(vec![index]),
+            }];
+            out(batch)?;
+        }
+        Ok(Pass::default())
+    }
+}
+
+/// Logins given by the test.
+#[derive(Default)]
+pub struct MemoryCredentials(pub BTreeMap<CredentialRef, String>);
+
+impl CredentialReader for MemoryCredentials {
+    fn list(&self, provider: &ProviderId) -> Result<Vec<CredentialRef>, PlatformError> {
+        Ok(self
+            .0
+            .keys()
+            .filter(|which| which.provider == *provider)
+            .cloned()
+            .collect())
+    }
+
+    fn read(&self, which: &CredentialRef) -> Result<Secret, PlatformError> {
+        let secret = self
+            .0
+            .get(which)
+            .ok_or(PlatformError::Unavailable("no such login"))?;
+        Ok(Secret::new(secret.clone()))
+    }
+}
+
+/// Keeps what is on screen, by id.
+#[derive(Default)]
+pub struct RecordingNotifier(Mutex<BTreeMap<String, Notice>>);
+
+impl RecordingNotifier {
+    pub fn showing(&self) -> Vec<Notice> {
+        lock(&self.0).values().cloned().collect()
+    }
+}
+
+impl Notifier for RecordingNotifier {
+    fn permission(&self) -> Permission {
+        Permission::Granted
+    }
+
+    fn post(&self, notice: &Notice) -> Result<(), PlatformError> {
+        lock(&self.0).insert(notice.id.clone(), notice.clone());
+        Ok(())
+    }
+
+    fn withdraw(&self, id: &str) -> Result<(), PlatformError> {
+        lock(&self.0).remove(id);
+        Ok(())
+    }
+}
+
+type Watch = (Vec<PathBuf>, OnChange);
+
+/// Reports the changes a test says happened.
+#[derive(Default)]
+pub struct ManualWatcher(Arc<Mutex<BTreeMap<u64, Watch>>>);
+
+impl ManualWatcher {
+    pub fn change(&self, paths: &[PathBuf]) {
+        for (roots, changed) in lock(&self.0).values() {
+            let seen: Vec<_> = paths
+                .iter()
+                .filter(|path| roots.iter().any(|root| path.starts_with(root)))
+                .cloned()
+                .collect();
+            if !seen.is_empty() {
+                changed(&seen);
+            }
+        }
+    }
+}
+
+impl Watcher for ManualWatcher {
+    fn watch(&self, roots: &[PathBuf], changed: OnChange) -> Result<WatchGuard, PlatformError> {
+        let mut watches = lock(&self.0);
+        let id = watches.last_key_value().map_or(0, |(id, _)| id + 1);
+        watches.insert(id, (roots.to_vec(), changed));
+        let all = Arc::clone(&self.0);
+        Ok(WatchGuard::new(move || {
+            lock(&all).remove(&id);
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_guard_ends_the_watch() {
+        let (watcher, seen) = (ManualWatcher::default(), Arc::new(Mutex::new(0)));
+        let count = Arc::clone(&seen);
+        let guard = watcher
+            .watch(
+                &["/w/acme".into()],
+                Box::new(move |paths| *lock(&count) += paths.len()),
+            )
+            .unwrap();
+        watcher.change(&["/w/acme/a".into(), "/w/globex/b".into()]);
+        drop(guard);
+        watcher.change(&["/w/acme/a".into()]);
+        assert_eq!(*lock(&seen), 1);
+    }
+
+    #[test]
+    fn sleeping_moves_a_manual_clock() {
+        let clock = ManualClock::at(UtcMs(1_000));
+        clock.sleep(Duration::from_secs(2));
+        assert_eq!(clock.now(), UtcMs(3_000));
+    }
+}

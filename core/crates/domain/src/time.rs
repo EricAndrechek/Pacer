@@ -1,0 +1,238 @@
+//! UTC milliseconds, the 15-minute slots totals are kept in, and local days.
+//!
+//! Every time-zone offset in use is a multiple of 15 minutes (India is +5:30,
+//! Nepal +5:45), so totals per UTC quarter hour add up to exact local days for
+//! any zone, chosen when the question is asked. Totals per UTC hour do not.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+pub const SLOT_MS: i64 = 15 * MINUTE_MS;
+
+/// Milliseconds since 1970-01-01 00:00 UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UtcMs(pub i64);
+
+impl UtcMs {
+    /// The first moment a fact may not claim: year 10000. It keeps arithmetic on
+    /// times from outside far from overflow.
+    pub(crate) const END: Self = Self(253_402_300_800_000);
+
+    pub fn slot(self) -> Slot {
+        Slot(self.0.div_euclid(SLOT_MS))
+    }
+}
+
+/// A quarter hour of UTC, counted from 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Slot(pub i64);
+
+impl Slot {
+    pub fn start(self) -> UtcMs {
+        UtcMs(self.0.saturating_mul(SLOT_MS))
+    }
+}
+
+/// Slots from `from` up to but not including `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotSpan {
+    pub from: Slot,
+    pub to: Slot,
+}
+
+impl SlotSpan {
+    pub fn contains(self, slot: Slot) -> bool {
+        self.from <= slot && slot < self.to
+    }
+}
+
+/// A calendar day: days since 1970-01-01. Displays as `2026-12-18`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Day(pub i64);
+
+/// A calendar month. Displays as `2026-12`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Month {
+    pub year: i64,
+    pub month: u8,
+}
+
+impl Day {
+    /// Year, month and day of month (Howard Hinnant's `civil_from_days`).
+    fn civil(self) -> (i64, i64, i64) {
+        let z = self.0 + 719_468;
+        let era = z.div_euclid(146_097);
+        let day_of_era = z.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 {
+            shifted + 3
+        } else {
+            shifted - 9
+        };
+        (year_of_era + era * 400 + i64::from(month <= 2), month, day)
+    }
+
+    pub fn month(self) -> Month {
+        let (year, month, _) = self.civil();
+        Month {
+            year,
+            month: month as u8,
+        }
+    }
+}
+
+impl fmt::Display for Day {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (year, month, day) = self.civil();
+        write!(f, "{year:04}-{month:02}-{day:02}")
+    }
+}
+
+impl fmt::Display for Month {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}", self.year, self.month)
+    }
+}
+
+/// A time zone as its offsets from UTC and when each began. Whoever can read the
+/// system's zone database builds it; nothing here knows zone names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zone {
+    /// Minutes east of UTC before the first change.
+    first: i64,
+    /// (from when, minutes east of UTC), oldest first.
+    changes: Vec<(UtcMs, i64)>,
+}
+
+impl Zone {
+    pub fn utc() -> Self {
+        Self::fixed(0)
+    }
+
+    pub fn fixed(minutes_east: i32) -> Self {
+        Self::with_changes(minutes_east, [])
+    }
+
+    pub fn with_changes(first: i32, changes: impl IntoIterator<Item = (UtcMs, i32)>) -> Self {
+        let mut changes: Vec<_> = changes
+            .into_iter()
+            .map(|(at, min)| (at, i64::from(min)))
+            .collect();
+        changes.sort_unstable();
+        Self {
+            first: i64::from(first),
+            changes,
+        }
+    }
+
+    fn minutes_at(&self, at: UtcMs) -> i64 {
+        let past = self.changes.partition_point(|(from, _)| *from <= at);
+        past.checked_sub(1)
+            .map_or(self.first, |i| self.changes[i].1)
+    }
+
+    pub fn day_of(&self, at: UtcMs) -> Day {
+        Day((at.0 + self.minutes_at(at) * MINUTE_MS).div_euclid(DAY_MS))
+    }
+
+    /// The slots of a local day: 92 or 100 of them when the clocks change.
+    pub fn slots_of(&self, day: Day) -> SlotSpan {
+        SlotSpan {
+            from: self.start_of(day).slot(),
+            to: self.start_of(Day(day.0 + 1)).slot(),
+        }
+    }
+
+    fn start_of(&self, day: Day) -> UtcMs {
+        let midnight = day.0 * DAY_MS;
+        // The offset in force at midnight is one of the offsets around it. A
+        // zone that skips midnight has no such moment, and the day then starts
+        // at the change itself, which is where the later candidate lands.
+        let around = [midnight - DAY_MS, midnight + DAY_MS].map(|at| self.minutes_at(UtcMs(at)));
+        let candidates = around.map(|minutes| UtcMs(midnight - minutes * MINUTE_MS));
+        let fits = candidates
+            .into_iter()
+            .filter(|at| self.day_of(*at) == day)
+            .min();
+        fits.unwrap_or_else(|| candidates[0].max(candidates[1]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn days_and_months_are_calendar_ones() {
+        assert_eq!(Day(0).to_string(), "1970-01-01");
+        assert_eq!(Day(19_782).to_string(), "2024-02-29");
+        assert_eq!(Day(20_805).to_string(), "2026-12-18");
+        assert_eq!(Day(20_805).month().to_string(), "2026-12");
+        assert_eq!(Day(-1).to_string(), "1969-12-31");
+    }
+
+    #[test]
+    fn a_day_has_92_or_100_slots_when_the_clocks_change() {
+        // New York 2026: to -4 h on 8 March 07:00 UTC, back on 1 November 06:00 UTC.
+        let zone = Zone::with_changes(
+            -300,
+            [
+                (UtcMs(1_772_953_200_000), -240),
+                (UtcMs(1_793_512_800_000), -300),
+            ],
+        );
+        let slots = |at: i64| {
+            let span = zone.slots_of(zone.day_of(UtcMs(at)));
+            span.to.0 - span.from.0
+        };
+        assert_eq!(slots(1_772_953_200_000), 92);
+        assert_eq!(slots(1_793_512_800_000), 100);
+        assert_eq!(slots(1_781_000_000_000), 96);
+    }
+
+    proptest! {
+        /// The reason for 15 minutes: a moment and its slot are always in the
+        /// same local day, :30 and :45 offsets and clock changes included.
+        #[test]
+        fn a_slot_never_straddles_a_local_day(
+            at in 0i64..2_500_000_000_000,
+            quarters in -48i32..=56,
+            change in 0i64..2_777_777,
+            then in -48i32..=56,
+        ) {
+            let zone = Zone::with_changes(quarters * 15, [(Slot(change).start(), then * 15)]);
+            let day = zone.day_of(UtcMs(at));
+            prop_assert_eq!(zone.day_of(UtcMs(at).slot().start()), day);
+        }
+
+        #[test]
+        fn the_slots_of_a_day_are_exactly_those_in_it(
+            at in 0i64..2_500_000_000_000,
+            quarters in -48i32..=52,
+            change in 0i64..2_777_777,
+            shift in prop::sample::select(vec![-4i32, -2, 2, 4]),
+        ) {
+            let turn = Slot(change).start();
+            let zone = Zone::with_changes(quarters * 15, [(turn, (quarters + shift) * 15)]);
+            // Clocks put back just after midnight would split a day in two.
+            prop_assume!(zone.day_of(turn) >= zone.day_of(UtcMs(turn.0 - 1)));
+            let day = zone.day_of(UtcMs(at));
+            let span = zone.slots_of(day);
+            prop_assert!(span.contains(UtcMs(at).slot()));
+            prop_assert_eq!(zone.day_of(span.from.start()), day);
+            prop_assert!(zone.day_of(Slot(span.to.0).start()) > day);
+        }
+    }
+}
