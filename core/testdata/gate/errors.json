@@ -127,40 +127,54 @@
       ]
     },
     {
-      "name": "an-error-from-pacer",
-      "proves": "Any other answer that is not windows: exit 4 with its first line, no second try. `accounts` says there are none, exit 0.",
+      "name": "a-5xx-from-pacer-is-silence",
+      "proves": "A 5xx answer is tried again like silence and then no answer: exit 2 everywhere, `accounts`, `report` and `json` included. (Another 4xx is exit 4, above.)",
       "rule": "E2",
-      "doubt": "Q11",
       "world": {"pacer": "503"},
       "steps": [
         {
           "args": ["gate"],
           "expect": {
-            "exit": 4,
-            "out": [],
-            "err": ["pace: Pacer answered HTTP 503 at http://127.0.0.1:7223/metrics: refused. NOT gating."],
+            "exit": 2,
+            "took": 3,
+            "out": [
+              "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
+              "pace: no Pacer — proceeding ungated."
+            ],
             "verdict": {"status": "unknown"}
           }
         },
         {
           "args": ["wait"],
           "expect": {
-            "exit": 4,
-            "out": [],
-            "err": ["pace: Pacer answered HTTP 503 at http://127.0.0.1:7223/metrics: refused. NOT gating."],
+            "exit": 2,
+            "took": 3,
+            "out": [
+              "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
+              "pace: cannot gate; proceeding ungated."
+            ],
             "verdict": {"status": "unknown"}
           }
         },
         {
           "args": ["report"],
           "expect": {
-            "exit": 4,
-            "out": [],
-            "err": ["pace: Pacer answered HTTP 503 at http://127.0.0.1:7223/metrics: refused. NOT gating."],
+            "exit": 2,
+            "took": 3,
+            "out": ["pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated."],
             "verdict": {"status": "unknown"}
           }
         },
-        {"args": ["accounts"], "expect": {"exit": 0, "out": ["pace: Pacer reports no accounts yet."], "verdict": {"status": "unknown"}}}
+        {
+          "args": ["accounts"],
+          "expect": {
+            "exit": 2,
+            "took": 3,
+            "out": ["pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated."],
+            "verdict": {"status": "unknown"}
+          }
+        },
+        {"args": ["json"], "expect": {"exit": 2, "took": 3, "out": ["{\"ok\": false, \"reason\": \"off\"}"], "verdict": {"status": "unknown"}}}
       ]
     },
     {

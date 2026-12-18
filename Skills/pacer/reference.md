@@ -123,7 +123,9 @@ same as each other:
 
 - **2, no Pacer** — there is nothing to read: Pacer is not installed, or its
   command line could not be found or could not open Pacer's data. Not the
-  local API being off: with it off, `pacer` reads Pacer's data directly.
+  local API being off: with it off, `pacer` reads Pacer's data directly. A
+  server error (5xx) is tried again like silence and then counts as no answer,
+  for `accounts`, `report` and `json` too.
   Proceed ungated; this is the ordinary case on a machine without Pacer.
 - **4, misconfigured** — Pacer answered and rejected the request, almost always
   a token set in Pacer but not in `PACE_TOKEN`. Proceed if you must, but **tell

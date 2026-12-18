@@ -119,8 +119,8 @@ vectors hold every line whole.
 
 | | Rule | |
 |---|---|---|
-| E1 | No answer (three tries, 1 s and 2 s apart) or no windows yet is exit 2. No signal is not no budget: work goes on ungated. | now |
-| E2 | A refusal is exit 4, on stderr, at once. The verdict on file becomes `unknown`. | now, Q11 |
+| E1 | No answer (three tries, 1 s and 2 s apart; a 5xx answer counts as none) or no windows yet is exit 2, for `accounts`, `report` and `json` too. No signal is not no budget: work goes on ungated. | now |
+| E2 | A refusal (a 4xx answer) is exit 4, on stderr, at once. The verdict on file becomes `unknown`. | now |
 | E3 | A bad argument is exit 1, on stderr, and writes nothing. | now |
 | O1 | `report` prints a row per window; `json` the same for scripts. | now; estimates stage 4 |
 | O2 | Other logins are `with room` (A2's points, on every account-wide window), `near` or `spent`. With a switcher, room is among its targets. | now |
@@ -157,8 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q11** An HTTP 500 gets no second try, where silence gets three. `accounts`
-  then says there are none, and exits 0.
 - **Q12** No reading is too old to judge. One from five hours ago has no burn, is
   held against 98%, and the GO does not say how old it is. Where readings come
   only from sessions that run, as on Linux, this will be common.

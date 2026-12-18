@@ -907,6 +907,13 @@ final class PaceRun {
                     return false
                 case nil, 200:
                     break
+                case let code? where code >= 500:
+                    // Pacer failing, restarting or busy is not an answer about
+                    // the limits: tried again as silence is, and no answer
+                    // after the last try.
+                    if attempt < retries { io.sleep(TimeInterval(attempt)) }
+                    attempt += 1
+                    continue
                 case let code?:
                     fetchReason = "http"
                     httpCode = String(code)
@@ -2781,7 +2788,16 @@ final class PaceRun {
     /// How many accounts, on what plan, with how many sessions drawing on
     /// each, and where each window stands. One read of `/metrics`.
     private func cmdAccounts() throws {
-        guard let response = get(api), !response.body.isEmpty else {
+        // A 5xx is tried again as `fetchRows` does, then it is no answer.
+        var response: PaceResponse?
+        for attempt in 1...max(1, retries) {
+            response = get(api)
+            guard let status = response?.status, status >= 500 else { break }
+            response = nil
+            if attempt < retries { io.sleep(TimeInterval(attempt)) }
+        }
+        fetchReason = "off"
+        guard let response, !response.body.isEmpty else {
             apiOffNote()
             throw PaceExit(code: offExitCode)
         }
