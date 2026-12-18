@@ -1,0 +1,22 @@
+[package]
+name = "pacer-sign"
+description = "Writes and signs the update feed. For the release workflow; not part of Pacer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed25519-dalek = { workspace = true, features = ["pem"] }
+ml-dsa = { workspace = true, features = ["pkcs8", "zeroize"] }
+pacer-domain.workspace = true
+pacer-update.workspace = true
+pkcs8.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+ml-dsa = { workspace = true, features = ["alloc"] }
+
+[lints]
+workspace = true

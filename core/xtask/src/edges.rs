@@ -46,10 +46,19 @@ const CRATES: &[Crate] = &[
     },
     krate("pacer-engine", PLAIN),
     krate("pacer-forecast", PLAIN),
+    krate("pacer-update", PLAIN),
+    // Holds private keys for a moment, in the release workflow. Nothing uses it.
+    krate("pacer-sign", &["pacer-domain", "pacer-update"]),
     krate("pacer-api", &["pacer-domain"]),
     krate(
         "pacer-daemon",
-        &["pacer-domain", "pacer-ports", "pacer-engine", "pacer-api"],
+        &[
+            "pacer-domain",
+            "pacer-ports",
+            "pacer-engine",
+            "pacer-api",
+            "pacer-update",
+        ],
     ),
     krate(
         "pacer-client",
@@ -68,6 +77,7 @@ const CRATES: &[Crate] = &[
             "pacer-api",
             "pacer-daemon",
             "pacer-client",
+            "pacer-update",
         ],
     ),
     Crate {
@@ -86,6 +96,7 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("objc2", "pacer-platform-native"),
     ("security-framework", "pacer-platform-native"),
     ("zbus", "pacer-platform-native"),
+    ("pkcs8", "pacer-sign"),
 ];
 
 #[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer

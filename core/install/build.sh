@@ -1,0 +1,52 @@
+#!/bin/sh
+# Builds the Linux program the way it is released: static, with everything it needs
+# inside, so one file runs on every Linux.
+#
+#   core/install/build.sh linux-x86_64 FOLDER
+#   core/install/build.sh linux-aarch64 FOLDER
+#
+# It runs in one exact container image (compiler, C compiler and musl), with the
+# source at one path and the versions in Cargo.lock, so the same commit gives the same
+# bytes on any machine. Nothing else on the machine is used but Docker.
+#
+#   CORE_RELEASE_CARGO  what to build. Until there is a `pacer` crate, its stand-in.
+#   PACER_VERSION       what the stand-in calls itself
+#   CORE_RELEASE_CACHE  a folder to keep the compiled crates in, for trying things out
+set -eu
+
+image=rust:1.100.1-alpine3.23@sha256:226a19bf7e90a828425ed382f5cba449b855835b79499e7417db928b7732ba67
+what=${CORE_RELEASE_CARGO:---package pacer-update --example stand_in --features self-update}
+
+case "$1" in
+  linux-x86_64) platform=linux/amd64 triple=x86_64-unknown-linux-musl ;;
+  linux-aarch64) platform=linux/arm64 triple=aarch64-unknown-linux-musl ;;
+  *) echo "build.sh: $1 is neither linux-x86_64 nor linux-aarch64" >&2 && exit 2 ;;
+esac
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+
+# The whole repository, because prices come from site/public. Read-only: a build that
+# changed its own source would not be the source's build.
+set -- --rm --platform "$platform" -v "$repo:/src:ro" -v "$out:/out"
+if [ -n "${CORE_RELEASE_CACHE:-}" ]; then
+  mkdir -p "$CORE_RELEASE_CACHE"
+  set -- "$@" -v "$CORE_RELEASE_CACHE:/build"
+fi
+
+# RUSTUP_TOOLCHAIN: the image's own compiler, not a download of what
+# rust-toolchain.toml lists beside it (clippy, WebAssembly).
+docker run "$@" \
+  -e RUSTUP_TOOLCHAIN="1.100.1-$triple" -e CARGO_TARGET_DIR=/build -e CARGO_INCREMENTAL=0 \
+  -e PACER_VERSION="${PACER_VERSION:-}" -e WHAT="$what" -e TRIPLE="$triple" \
+  -w /src/core "$image" sh -euc '
+    [ -n "$PACER_VERSION" ] || unset PACER_VERSION
+    apk add --quiet --no-cache gcc musl-dev make
+    # shellcheck disable=SC2086 # several words
+    cargo build --profile ship --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
+    # Where cargo put the one program it built.
+    program=$(sed -n "s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" /tmp/built)
+    cp "$program" /out/pacer
+  '
+chmod 755 "$out/pacer"
+ls -l "$out/pacer"

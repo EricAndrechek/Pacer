@@ -1,0 +1,107 @@
+# The update feed
+
+How a Linux Pacer learns that there is a newer one. Read by `crates/update`, written by
+`crates/sign`, and by the install script. On a Mac, Sparkle does this
+([`docs/releasing.md`](../../docs/releasing.md)).
+
+**A machine installs a program only if its SHA-256 is in a feed signed by both of
+Pacer's keys.** Nothing else counts: not the address, the certificate, or who stores the
+files. Each channel has one file, `updates/<channel>.feed` on the site, with the same file
+in the repository as a second address. A program knows only the addresses and public keys it
+was built with, so **the addresses never move**.
+
+```
+pacer-feed 1
+ed25519 <signature, base64>
+ml-dsa-65 <signature, base64>
+
+{
+  "format": 1,
+  "channel": "stable",
+  "issued": 1800000000000,
+  "expires": 1807776000000,
+  "releases": [
+    {
+      "version": "0.3.0",
+      "published": 1800000000000,
+      "rollout_hours": 48,
+      "minimum": "0.2.0",
+      "builds": {
+        "linux-aarch64": { "url": "https://…", "size": 8123456, "sha256": "9f86…0a08" }
+      }
+    }
+  ]
+}
+```
+
+What is signed is every byte after the first empty line, as it is. Nothing is sorted or
+reformatted first. Signatures and text are one file, so they cannot be out of step.
+Ed25519 is RFC 8032 and ML-DSA-65 is FIPS 204 with an empty context, so OpenSSL 3.5 checks
+them (`pkeyutl -verify -rawin`).
+
+| Field | Meaning |
+| --- | --- |
+| `format` | A program that knows only 1 refuses 2 and says to run the install script. New fields do not need a new format: what is unknown is passed over. |
+| `channel` | A feed for one channel cannot be shown to a machine on another. |
+| `issued`, `expires` | UTC milliseconds. See "An old feed". |
+| `releases` | Newest first. A machine takes the newest that is newer than itself, not pulled, has a build for it, and whose `minimum` it has reached. |
+| `rollout_hours` | Each machine's turn comes at a fixed point in these hours, worked out from its random id and the version. The id is never sent. Until then it takes the release before. Someone who types `pacer update` does not wait. 0: everyone at once. |
+| `minimum` | The oldest version that can go straight to this one. Older ones take a release in between; if there is none, they say to run the install script. |
+| `pulled` | Nobody is given it any more. Machines that have it stay on it until a newer one is out: Pacer never goes back. |
+| `size` | The download stops there, whatever the server sends. |
+
+**An old feed** is still correctly signed, so someone who controls the network could show it
+to hold machines back. A machine remembers the newest `issued` it has seen and refuses
+anything older. One that has seen nothing is protected by `expires`, 90 days: sign again
+before then (`pacer-sign renew`). An expired feed stops updates, not Pacer.
+
+## Replacing a key
+
+Feeds may carry several signatures of a kind, and a program may trust several keys of a
+kind. One good signature of each kind is enough.
+
+1. Make the new key. Release a version that trusts the old and the new one
+   (`TrustedKeys::pacer`). Its feed is signed with the old key.
+2. From then on sign with both. Older programs read the old signature, newer ones either.
+3. Later, release a version that trusts only the new key. Go on signing with both while
+   versions from before step 1 are in use; it costs 4 KB. When the old signature goes, they
+   can no longer read the feed and need the install script.
+
+**One private key is stolen:** it signs nothing alone. Replace it as above.
+**Both are stolen:** whoever also controls what the machines download can install
+anything. Do step 1 at once, stop using the old keys, and tell people to run the install
+script; no signature can fix this.
+
+## If one of the two algorithms is broken
+
+Nothing happens to machines out there: the other signature is still needed and still
+holds. Release a version that asks for a third kind beside the good one, and go on writing
+the broken kind for older programs, which still look for it. A line of a kind they do not
+know they pass over.
+
+The same goes for a mistake in one of the two libraries. They share no code with each other
+or with the TLS.
+
+## Signing
+
+`pacer-sign` (`add`, `pull`, `renew`, `check`) takes the private keys from
+`CORE_UPDATE_ED25519_KEY` and `CORE_UPDATE_MLDSA65_KEY` (PEM, as `openssl genpkey` writes
+them), reads its own output back with Pacer's public keys, and writes nothing if that
+fails. The rollout counts from the moment of `add`, so publish the same day.
+
+## The first install
+
+A shell cannot check an ML-DSA signature on most machines, and whoever could change the
+feed on the site could change the install script too. So the script does not pretend: **a
+first install trusts the site over HTTPS.** It takes the size and SHA-256 from the feed
+there, so whoever only controls where the programs are stored (GitHub releases) gains
+nothing. From then on the program trusts the two keys alone. To check by hand, with
+OpenSSL 3.5 and the public keys in `crates/update/keys` (raw; put the 12 bytes
+`302a300506032b6570032100`, or the 22 bytes `308207b2300b0609608648016503040312038207a100`,
+in front):
+
+```sh
+sed '1,/^$/d' stable.feed > text
+sed -n 's/^ml-dsa-65 //p' stable.feed | base64 -d > signature
+openssl pkeyutl -verify -rawin -pubin -inkey ml-dsa-65.der -sigfile signature -in text
+```
