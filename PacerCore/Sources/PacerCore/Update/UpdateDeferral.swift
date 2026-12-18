@@ -6,10 +6,10 @@ import Foundation
 ///
 /// **Why.** A downloaded update waits for a quiet moment (`UpdateInstallPolicy`),
 /// and while it waits Sparkle reads no feed: the hold keeps its session open and
-/// every check returns on `sessionInProgress` (Sparkle 2.10.1 `SPUUpdater.m:597`,
-/// `:664`, `:713`, `:760`; `resetUpdateCycle` does nothing either, `:964`). Once
+/// every check returns on `sessionInProgress` (Sparkle 2.11.0 `SPUUpdater.m:625`,
+/// `:692`, `:741`, `:788`; `resetUpdateCycle` does nothing either, `:992`). Once
 /// the session ends, a prepared installer is resumed without reading the feed
-/// (`SPUUpdater.m:904-906`, `SPUBasicUpdateDriver.m:100-109`). So a Mac that held
+/// (`SPUUpdater.m:932-934`, `SPUBasicUpdateDriver.m:100-109`). So a Mac that held
 /// 0.9.5 for days installed 0.9.5, then found 0.9.6 on its next check and
 /// installed again. Sparkle has no supported way to drop a held update (the
 /// only clean cancel, `SPUCancelInstallation`, is sent for a Skip,
@@ -27,10 +27,10 @@ import Foundation
 /// `SPUAutomaticUpdateDriver.m:131-134`, `:146-153`), keeps nothing resumable
 /// (`SPUCoreBasedUpdateDriver.m:388`), and the next check is scheduled at the
 /// normal interval (`SPUAutomaticUpdateDriver.m:150` gives NO to "show next
-/// update immediately" for any error but 4008; `SPUUpdater.m:872`, `:889`).
+/// update immediately" for any error but 4008; `SPUUpdater.m:900`, `:917`).
 /// When `UpdateSchedule` arms, Pacer calls `checkForUpdatesInBackground()` and
 /// this lets that check through: Sparkle reads the feed then, picks the newest
-/// item and its delta (`SUAppcastDriver.m:451`), downloads it, and hands the
+/// item and its delta (`SUAppcastDriver.m:486`), downloads it, and hands the
 /// install block over (`SPUAutomaticUpdateDriver.m:104-129`).
 ///
 /// Deferred are only the updates Sparkle would download silently anyway: a
@@ -49,7 +49,7 @@ public enum UpdateDeferral {
         public var background: Bool
         /// `SPUUpdater.automaticallyDownloadsUpdates`. Off, a background check
         /// runs Sparkle's scheduled driver, which asks before downloading
-        /// (`SPUUpdater.m:622-639`): nothing to defer.
+        /// (`SPUUpdater.m:650-667`): nothing to defer.
         public var automaticDownloads: Bool
         public var critical: Bool
         public var informationOnly: Bool
@@ -103,8 +103,8 @@ public enum UpdateDeferral {
     }
 
     /// The veto's error. Pacer's own domain, and a code Sparkle does not use:
-    /// Sparkle compares error codes without their domain (`SPUUpdater.m:798`,
-    /// `:803`; `SPUAutomaticUpdateDriver.m:150`; `SPUCoreBasedUpdateDriver.m:388`;
+    /// Sparkle compares error codes without their domain (`SPUUpdater.m:826`,
+    /// `:831`; `SPUAutomaticUpdateDriver.m:150`; `SPUCoreBasedUpdateDriver.m:388`;
     /// `SPUUIBasedUpdateDriver.m:464`, `:482`), so 1001 would read as "no
     /// update", 4007 as a cancelled install, and 4008 would keep the update
     /// resumable and start the next check at once.

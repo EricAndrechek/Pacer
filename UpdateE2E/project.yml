@@ -10,7 +10,7 @@
 # Group, so on an unattended runner its store and the widget would be the test.
 # What the test is about is the same here: `PacerUpdater` (Sparkle's delegate),
 # `UpdateInstallScheduler` and `UpdateStatus`, the same PacerCore, and Sparkle
-# 2.10.1 embedded and signed the way release builds do it. Five app-target
+# 2.11.0 embedded and signed the way release builds do it. Five app-target
 # symbols those files name are stood in for by Sources/Shims.swift.
 name: PacerUpdateE2E
 options:
@@ -39,7 +39,7 @@ packages:
   Sparkle:
     # The version Pacer ships (project.yml); a Sparkle bump is a reviewed change.
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.1
+    exactVersion: 2.11.0
 
 targets:
   PacerUpdateE2E:

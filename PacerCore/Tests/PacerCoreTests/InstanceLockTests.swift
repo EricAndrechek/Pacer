@@ -118,9 +118,9 @@ struct InstanceLockTests {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: lockf)
         process.arguments = ["-k", url.path, "/bin/cat"]
-        let input = Pipe()
+        let input = Pipe(), output = Pipe()
         process.standardInput = input
-        process.standardOutput = FileHandle.nullDevice
+        process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
         defer { try? input.fileHandleForWriting.close() }
@@ -140,6 +140,10 @@ struct InstanceLockTests {
             Issue.record("expected the launch to exit while another process holds the lock")
             return
         }
+        // `lockf` locks and then forks `cat`, and until `cat` is in place that
+        // child has a copy of the lock too (#669). An echo says it is.
+        try input.fileHandleForWriting.write(contentsOf: Data("x".utf8))
+        _ = try output.fileHandleForReading.read(upToCount: 1)
 
         kill(process.processIdentifier, SIGKILL)
         process.waitUntilExit()
@@ -157,6 +161,29 @@ struct InstanceLockTests {
         let lock = try #require(Self.held(InstanceLock.acquire(at: url)))
         #expect(fcntl(lock.descriptor, F_GETFD) & FD_CLOEXEC != 0)
         lock.release()
+    }
+
+    /// `close` alone does not give an `flock` up while any other descriptor for
+    /// the same open file is left, and a child being launched on another
+    /// thread holds one until its program is in place, close-on-exec or not.
+    /// Other suites launch hundreds of children in this process, and one kept
+    /// a released lock held on CI (#669). The copy stands in for that child.
+    @Test("a released lock is free even while a child being launched still has a copy of it")
+    func releaseWithAnInheritedCopy() throws {
+        let url = Self.scratchLock()
+        defer { Self.cleanUp(url) }
+        let lock = try #require(Self.held(InstanceLock.acquire(at: url, pid: 4242)))
+        let inherited = dup(lock.descriptor)
+        try #require(inherited >= 0)
+        defer { close(inherited) }
+        // While it is held, the copy changes nothing.
+        #expect(Self.held(InstanceLock.acquire(at: url, pid: 5151)) == nil)
+
+        lock.release()
+        let attempt = InstanceLock.acquire(at: url, pid: 5151)
+        #expect(InstanceGate.decide(attempt, relaunched: false) == .run)
+        #expect(InstanceLock.recordedHolder(at: url) == 5151)
+        Self.held(attempt)?.release()
     }
 
     @Test("a lock that cannot be opened launches ungated")

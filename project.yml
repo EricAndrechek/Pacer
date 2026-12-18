@@ -64,16 +64,19 @@ packages:
     # it on launch and every 6h via SPUStandardUpdaterController.
     # See docs/releasing.md for the keypair + secrets setup.
     #
-    # Pinned to the version every release from 0.8.2 to 0.9.2 shipped (the
-    # release logs check out 2.10.1; the 0.9.2 bundle's Sparkle.framework
-    # says 2.10.1). With `from:` and Package.resolved gitignored, each build
-    # took whatever 2.x was newest that day, and local builds kept an older
-    # one (a main checkout still had 2.9.2): the update path users ran was not the one a local
-    # build tested. `UpdateInstallScheduler` leans on Sparkle internals
-    # (the willInstallUpdateOnQuit hand-off holding the session open), so a
-    # Sparkle bump is a reviewed change.
+    # Pinned exactly, because the update path is the one thing a later release
+    # cannot fix. 0.8.2 to 0.9.21 ship 2.10.1; 2.11.0 ships from 0.9.22. With
+    # `from:` and Package.resolved gitignored, each build took whatever 2.x was
+    # newest that day, and local builds kept an older one (a main checkout
+    # still had 2.9.2): the update path users ran was not the one a local build
+    # tested. `UpdateInstallScheduler` leans on Sparkle internals (the
+    # willInstallUpdateOnQuit hand-off holding the session open), so a Sparkle
+    # bump is a reviewed change: re-read the source lines `UpdateDeferral`
+    # names, bump UpdateE2E/project.yml too, `make resolve-packages`, and run
+    # the update check from the old Sparkle to the new one (docs/releasing.md,
+    # "Testing the update path end to end").
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.1
+    exactVersion: 2.11.0
   Sentry:
     # Crash reports and usage telemetry (docs/telemetry-plan.md). App target
     # only: the widget and the CLI never run the SDK; their crashes reach
@@ -176,6 +179,16 @@ targets:
         # (Sparkle applies them on the agent's next relaunch). Users who turn
         # off automatic updates in the updater prefs keep the prompt-first flow.
         SUAutomaticallyUpdate: true
+        # Pacer ships .dmg and .delta updates, never an installer package, so
+        # a feed item that is one is refused (Sparkle 2.11; older ones ignore
+        # the key). A .dmg, a .delta and an item without an enclosure are all
+        # "application" updates to Sparkle (SUAppcastItem.m:754-767), which
+        # this key does not touch. Sparkle's two newer switches are NOT to be
+        # added alone: SUAllowsKeyRotationBeforeExtraction = false without
+        # SUVerifyUpdateBeforeExtraction, or SURequireFeedBundleIdentifier
+        # without SURequireSignedFeed, and the updater refuses to start
+        # (SPUUpdater.m:385-399): a Mac on that build never updates again.
+        SUAllowsPackageUpdates: false
         # Hand freed heap back to the system (#337). libmalloc reads this once,
         # at process start, so it has to come from the launch environment.
         # Without it, a real-store upgrade left 3.3 GB of empty-but-dirty heap

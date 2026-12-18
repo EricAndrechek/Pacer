@@ -18,8 +18,14 @@
 # The archives are signed with an EdDSA key made in <dir> by
 # bin/sparkle-eddsa.swift keygen. Never the release key.
 #
+# PACER_UPDATE_E2E_CLIENT_SPARKLE=<version> builds A, the installed Mac, with
+# that Sparkle and leaves B and C on the pinned one: the update every installed
+# Mac makes when a release bumps Sparkle, with the old client installing it.
+#
 # Scenarios (`run`):
-#   1. newest once: A launches with B in the feed and defers it (no archive is
+#   1. newest once: A, its Sparkle helper marked as downloaded (a first
+#      install's is, and Pacer clears it: `UpdateHelperQuarantine`), launches
+#      with B in the feed and defers it (no archive is
 #      requested); C is added and replaces B as the pending update, still with no
 #      download; at the install moment A downloads C, only C, and relaunches into
 #      it, once.
@@ -41,12 +47,17 @@ INSTALL_DIR="${HOME}/Applications"
 APP="${INSTALL_DIR}/${APP_NAME}.app"
 HANDLES="${HOME}/Library/Application Support/PacerUpdateE2E"
 LOG="${HANDLES}/app.log"
+# The Sparkle of the installed Mac, when it is not the pinned one (above).
+CLIENT_SPARKLE="${PACER_UPDATE_E2E_CLIENT_SPARKLE:-}"
+case "${CLIENT_SPARKLE}" in
+    *[!0-9.]*) echo "update-e2e: PACER_UPDATE_E2E_CLIENT_SPARKLE is a version, like 2.10.1" >&2; exit 1 ;;
+esac
 # The test app's PacerPreferences suite: the App Group's name, which an
 # unentitled app reads and writes as a plain user-domain plist.
 PACER_SUITE=YZXWMJ5VBY.com.ericandrechek.pacer
 
 plan() {
-    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() { echo "update-e2e: $*" >&2; exit 1; }
@@ -98,6 +109,33 @@ sign_app() {
     codesign --verify --deep --strict "${app}"
 }
 
+pinned_sparkle() { sed -n 's/^    exactVersion: //p' "${REPO_ROOT}/UpdateE2E/project.yml"; }
+
+sparkle_of() {
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+        "$1/Contents/Frameworks/Sparkle.framework/Versions/Current/Resources/Info.plist"
+}
+
+generate_project() {
+    # generate_project [Sparkle version]: UpdateE2E/project.yml's project, or the
+    # same one pinned to another Sparkle.
+    local spec="UpdateE2E/project.yml" version="${1:-}"
+    if [ -n "${version}" ]; then
+        # Beside the real spec, whose paths are relative to it.
+        spec="UpdateE2E/project.client-sparkle.yml"
+        sed "s/^    exactVersion: .*/    exactVersion: ${version}/" "${REPO_ROOT}/UpdateE2E/project.yml" > "${REPO_ROOT}/${spec}"
+    fi
+    (cd "${REPO_ROOT}" && xcodegen generate --spec "${spec}" --quiet)
+    if [ -n "${version}" ]; then rm -f "${REPO_ROOT}/${spec}"; fi
+}
+
+has_sparkle() {
+    # has_sparkle <app> <version>: the app embeds that Sparkle, or the run would
+    # prove something else than it says.
+    local got; got="$(sparkle_of "$1")"
+    [ "${got}" = "$2" ] || die "$1 embeds Sparkle ${got}, not $2"
+}
+
 built_product=""
 xcode_build() {
     # xcode_build <out> <build number> <public key>: one Release build of the
@@ -127,10 +165,13 @@ build() {
     fi
     local pub; pub="$(swift "${REPO_ROOT}/bin/sparkle-eddsa.swift" pubkey "${out}/test.key")"
     say "test EdDSA public key ${pub} (generated here; not the release key)"
-    (cd "${REPO_ROOT}" && xcodegen generate --spec UpdateE2E/project.yml --quiet)
-    local n built
+    local n built sparkle
+    generate_project "${CLIENT_SPARKLE}"
     for n in 1 2 3; do
-        say "building version ${n} (0.0.${n})"
+        sparkle="$(pinned_sparkle)"
+        if [ "${n}" = 1 ]; then sparkle="${CLIENT_SPARKLE:-${sparkle}}"; fi
+        if [ "${n}" = 2 ] && [ -n "${CLIENT_SPARKLE}" ]; then generate_project; fi
+        say "building version ${n} (0.0.${n}) with Sparkle ${sparkle}"
         xcode_build "${out}" "${n}" "${pub}"
         mkdir -p "${out}/v${n}"
         ditto "${built_product}" "${out}/v${n}/${APP_NAME}.app"
@@ -138,6 +179,7 @@ build() {
         [ "${built}" = "${n}" ] || die "version ${n} came out as build ${built}"
         [ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "${out}/v${n}/${APP_NAME}.app/Contents/Info.plist")" = "${pub}" ] \
             || die "version ${n} does not carry the test key"
+        has_sparkle "${out}/v${n}/${APP_NAME}.app" "${sparkle}"
         sign_app "${out}/v${n}/${APP_NAME}.app"
         if [ "${n}" != 1 ]; then
             local zip="${out}/archives/${APP_NAME}-${n}.zip"
@@ -268,6 +310,18 @@ publish() {
     for n in "$@"; do cp "${out}/archives/${APP_NAME}-${n}.zip" "${out}/feed/"; done
 }
 
+helper() { (cd "${APP}/Contents/Frameworks/Sparkle.framework/Updater.app" && pwd -P); }
+mark_helper() {
+    # What a copy dragged from a downloaded DMG carries. Only on the helper: on
+    # the app itself, opening it would wait for a person to click Open.
+    xattr -r -w com.apple.quarantine '0081;00000000;Safari;' "$(helper)"
+    check "the helper is marked as downloaded" ge "$(marked_helper_files)" 1
+}
+marked_helper_files() {
+    # `xattr` prints one line per file that has the mark.
+    xattr -r -p com.apple.quarantine "$(helper)" 2>/dev/null | grep -c . || true
+}
+
 launch() {
     open -g "${APP}" 2>/dev/null || {
         echo "  (open failed; starting the executable directly)"
@@ -334,8 +388,13 @@ scenario_newest_once() {
     publish "${out}" 2 3
     write_feed "${out}" 2
     start_server "${out}"
+    mark_helper
     launch
     wait_for 60 "A (build 1) launched" 'launched build=1 ' || return
+    wait_for 30 "A cleared the download mark from Sparkle's helper" \
+        '\[Update\] cleared the download mark from the update helper' || return
+    check "no mark left on the helper" eq "$(marked_helper_files)" 0
+    check "the app's signature still verifies" codesign --verify --deep --strict "${APP}"
     wait_for 120 "A found B and deferred it" 'STATUS phase=available offered=0\.0\.2 .*outcome=available@0\.0\.2' || return
     check "B's archive was never requested" eq "$(grep -c '\.zip' "${out}/server.log" || true)" 0
     check "the deferral is no error and no download" eq "$(log_count '\[Update\] (downloading|installing) ')" 0
@@ -410,6 +469,7 @@ run() {
         || die "nothing built in ${out}: run 'bin/update-e2e.sh build ${out}' first"
     trap 'stop_app; stop_server' EXIT
     sw_vers | sed 's/^/  /'
+    say "Sparkle: A $(sparkle_of "${out}/v1/${APP_NAME}.app"), B $(sparkle_of "${out}/v2/${APP_NAME}.app"), C $(sparkle_of "${out}/v3/${APP_NAME}.app")"
     scenario_newest_once "${out}" || true
     [ "${failures}" -eq 0 ] || { dump "${out}"; }
     local before="${failures}"

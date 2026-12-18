@@ -72,6 +72,27 @@ final class PacerUpdater: ObservableObject {
         // moment is this updater's.
         UpdateInstallScheduler.shared.attach(controller.updater)
         scheduleCatchUpCheck()
+        clearHelperQuarantine()
+    }
+
+    /// Sparkle 2.11 leaves a downloaded Pacer's "from the internet" mark on
+    /// the helper it starts during an update (`UpdateHelperQuarantine`). At
+    /// launch, long before any update can be installed, and off the main
+    /// thread.
+    private func clearHelperQuarantine() {
+        guard LaunchMode.isNormalLaunch else { return }
+        // The framework's own `Updater.app` is a link into `Versions`.
+        let helper = Bundle(for: SPUUpdater.self).bundleURL
+            .appendingPathComponent("Updater.app").resolvingSymlinksInPath()
+        Task.detached(priority: .utility) {
+            let result = UpdateHelperQuarantine.clear(helper)
+            if result.cleared > 0 {
+                Log.write("Update", "cleared the download mark from the update helper (\(result.cleared) files)")
+            }
+            if let error = result.firstError {
+                Log.write("Update", "could not clear the download mark from the update helper (errno \(error))")
+            }
+        }
     }
 
     /// Just updated (the build differs from the last launch's)? Check again in
@@ -200,7 +221,7 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
     /// it (`UpdateDeferral`, #470). Sparkle asks after reading the feed and
     /// choosing the best item, before downloading anything or calling
     /// `didFindValidUpdate`, and never for an update it is resuming
-    /// (`SPUBasicUpdateDriver.m:150-158`, Sparkle 2.10.1). Throwing vetoes it:
+    /// (`SPUBasicUpdateDriver.m:150-158`, Sparkle 2.11.0). Throwing vetoes it:
     /// the cycle aborts with this error, nothing resumable is kept, and the
     /// next scheduled check runs as usual (the walk-through is in
     /// `UpdateDeferral`). The user's "Check for Updates…" is never vetoed.

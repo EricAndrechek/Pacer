@@ -16,6 +16,9 @@ name: Update e2e
 # in the job (bin/update-e2e-rotation.sh; docs/releasing.md, "Rotating the
 # EdDSA key"): `gh workflow run update-e2e.yml -f scenarios=rotation`. Pull
 # requests never run it: their job takes no longer for it.
+#
+# A release that bumps Sparkle is installed by the old one. Before such a
+# release: `-f scenarios=all -f client_sparkle=<the version Macs have now>`.
 
 on:
   workflow_dispatch:
@@ -25,6 +28,10 @@ on:
         type: choice
         options: [update, rotation, all]
         default: update
+      client_sparkle:
+        description: "The Sparkle of the installed Mac (build A or 1), when a release bumps it: 2.10.1. Empty: the pinned one, like every other build."
+        type: string
+        default: ""
   pull_request:
     branches: [main]
     # No CI on drafts: the job below is skipped until ready_for_review.
@@ -53,6 +60,8 @@ jobs:
     # client a released Pacer runs.
     runs-on: macos-26
     timeout-minutes: 45
+    env:
+      PACER_UPDATE_E2E_CLIENT_SPARKLE: ${{ inputs.client_sparkle }}
     steps:
       - uses: actions/checkout@v5
 

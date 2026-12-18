@@ -107,12 +107,17 @@ final class TelemetryController {
 
     /// Scope tags every crash, hang and MetricKit report carries.
     /// `arena.cpu_mode` follows the arena's governor (full core when plugged
-    /// in and idle, a fifth otherwise, `multi` under Speed up, `paused` at critical memory pressure), so a CPU report says which was on.
-    /// PacerCore only calls the closure on a change; here it is a tag write.
+    /// in and idle, a fifth otherwise, `multi` under Speed up, `paused` at critical memory pressure), so a report says which was on when it was sent.
+    /// When each busy mode was on is kept too (`ArenaBusyModeLog`), for a CPU
+    /// report that arrives after it ended. PacerCore only calls the closure on
+    /// a change, off the main thread; here it is a tag write and, as a busy
+    /// mode starts or ends, a small defaults write.
     private func tagScope() {
         SentrySDK.configureScope { $0.setTag(value: Self.buildConfig, key: "build.config") }
+        let busyModes = ArenaBusyModeLog.shared
         let tag: @Sendable (String) -> Void = { mode in
             SentrySDK.configureScope { $0.setTag(value: mode, key: "arena.cpu_mode") }
+            busyModes.note(mode)
         }
         ArenaBudgetGovernor.onModeChange = tag
         if let mode = ArenaBudgetGovernor.lastModeName { tag(mode) }
@@ -250,13 +255,14 @@ final class TelemetryController {
     /// A CPU report the forecast grader plausibly caused (PACER-Z, PACER-C)
     /// is recorded at `info` under one fingerprint, so it neither emails nor
     /// reopens an issue each time. It still spends the MetricKit budget above.
-    /// The evidence is the mode tag and the CPU rate: frames carry no names
-    /// here (`MetricKitCPUClassifier`).
+    /// The evidence is the arena's mode in the report's own minutes and the CPU
+    /// rate: frames carry no names here (`MetricKitCPUClassifier`).
     nonisolated private static func demoteGraderCPUReport(_ event: Event) {
         let exception = event.exceptions?.first
+        guard exception?.mechanism?.type == MetricKitCPUClassifier.mechanism else { return }
         let decision = MetricKitCPUClassifier.decide(
-            mechanism: exception?.mechanism?.type, mode: event.tags?["arena.cpu_mode"],
-            exceptionValue: exception?.value, cores: ProcessInfo.processInfo.activeProcessorCount)
+            mechanism: exception?.mechanism?.type, exceptionValue: exception?.value, timestamp: event.timestamp,
+            modes: ArenaBusyModeLog.shared.modes, cores: ProcessInfo.processInfo.activeProcessorCount)
         guard decision == .demoteAsArena else { return }
         event.level = .info
         event.fingerprint = MetricKitCPUClassifier.fingerprint
