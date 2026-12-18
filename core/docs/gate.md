@@ -1,13 +1,13 @@
 # The gate: when `pacer` says stop
 
 What today's Swift command line (`PacerCore/Sources/PacerPace/`) does, so the
-Rust core can do the same (#691). It describes and does not improve; doubts are
-questions at the end. Every rule has an id and at least one vector in
+Rust core can do the same (#691). It describes what the Swift code does after the
+fixes decided in #691; where the core differs on purpose, it is listed at the end. Every rule has an id and at least one vector in
 `core/testdata/gate/`, whose expected answers the Swift code wrote.
 
 A rule is marked **now** (needed on headless Linux) or **stage 4** (waits for
 forecasts or the live estimate; until then the core says it runs without them).
-**Q** points at a question. What only the Mac needs is listed after the rules.
+What only the Mac needs is listed after the rules.
 
 ## The commands
 
@@ -75,7 +75,7 @@ vectors hold every line whole.
 | V2 | The pause names the window that resets last among those at their limit: that is when work can resume. No reset time comes after every known one; a tie goes to the first listed. | now |
 | V3 | A GO ends when the first binding window would reach its limit at its burn, unless it resets before: at least 60 s, at most `--max-age`. | now |
 | V4 | `--eta D` also pauses when a window is forecast to fill within D, ends a GO when one would be, and ends that pause when the forecast clears. | stage 4 |
-| P1 | In a session no percentages are printed, only go, pause and what to do: agents planned with the numbers. `--pacing` beats `PACER_PACING`, the session's mode file and that default, in this order. An unusable setting warns on stderr and is skipped. | now, Q13 |
+| P1 | In a session no percentages are printed, only go, pause and what to do: agents planned with the numbers. `--pacing` beats `PACER_PACING`, the session's mode file and that default, in this order. An unusable setting warns on stderr and is skipped. For a reset further off than `--max-wait`, `status` says stop like `gate`. | now |
 
 ### The state file
 
@@ -146,18 +146,14 @@ and burns are rounded to six places. The other files run command lines:
   of stdout (`out`) and stderr (`err`), the seconds it `took`, how often `status`
   read the windows (`reads`), and the latest `verdict` on file.
 - `needs` names what the core lacks before stage 4 (`live`, `forecast`).
-  `doubt` names a question: the vector shows what happens today.
 
 After a change to the Swift rules, `PACER_GATE_VECTORS=write make test
 FILTER=GateVectorTests` writes every `expect` again. Without the variable the
 suite fails on any difference.
 
-## Questions
+## Where the core differs
 
-The Swift code does these today. Each looks like a mistake, or worth a decision
-before it is copied.
-
-- **Q13** For a reset days away the gate says stop, and `status` then says "wait
-  for the reset".
-- **Q14** (no vector) The 300 s in L3 is the Mac poller's slowest pace. A running
-  session pushes readings faster, so on Linux it may stop earlier than needed.
+- **Q14** (no vector) L3's 300 s is the Mac poller's slowest pace, and the Mac
+  keeps it. The core uses the gap it sees between readings of that window, at
+  most 300 s: a running session pushes readings faster, and padding for the
+  slow pace would stop it earlier than needed on Linux.

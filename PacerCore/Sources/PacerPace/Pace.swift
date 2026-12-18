@@ -1820,6 +1820,9 @@ final class PaceRun {
     /// A paused verdict as a gate-only `status` says it: what to wait for,
     /// never the percentage the full note carries.
     private func gateOnlyPausedNote(_ state: PaceStateFile) -> String {
+        // A reset further off than `--max-wait` is what `gate` tells to stop
+        // for, and `status` says the same, not "wait for the reset".
+        let beyond = state.bare("resetsInSeconds").flatMap(PaceFormat.integer).map { $0 > maxWait } ?? false
         var clock = "?"
         if let stamp = state.quoted("updatedAt"), let written = PaceFormat.isoFormatter.date(from: stamp),
            let resets = state.bare("resetsInSeconds").flatMap(Double.init) {
@@ -1834,12 +1837,12 @@ final class PaceRun {
         case PaceSwitchOutlook.possible.rawValue:
             // A wait that stopped (exit 20) recorded it: its reset is beyond
             // what a wait sleeps through.
-            if (state.quoted("note") ?? "").hasPrefix("manual:") {
+            if beyond || (state.quoted("note") ?? "").hasPrefix("manual:") {
                 return "checkpoint and stop — the limit resets \(clock); another login has room, and a switch to it ends the pause"
             }
             return "checkpoint and wait — another login has room; a switch to it, or the reset (\(clock)), ends the pause"
         default:
-            if (state.quoted("note") ?? "").hasPrefix("manual:") {
+            if beyond || (state.quoted("note") ?? "").hasPrefix("manual:") {
                 return "checkpoint and stop — the limit resets \(clock)"
             }
             return "checkpoint and wait for the reset (\(clock))"

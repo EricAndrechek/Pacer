@@ -346,9 +346,8 @@
     },
     {
       "name": "a-session-told-to-stop-for-a-far-reset",
-      "proves": "Past --max-wait the gate says stop. `status` says wait, days.",
+      "proves": "Past --max-wait the gate says stop, and `status` says the same.",
       "rule": "P1",
-      "doubt": "Q13",
       "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
       "world": {
         "readings": [
@@ -381,7 +380,7 @@
           "expect": {
             "exit": 10,
             "reads": 0,
-            "out": ["paused: checkpoint and wait for the reset (Sun 1:53 AM)"],
+            "out": ["paused: checkpoint and stop — the limit resets Sun 1:53 AM"],
             "verdict": {
               "status": "paused",
               "account": "acme0001-main",
@@ -456,6 +455,56 @@
             "out": [],
             "err": ["pace: --pacing 'loud' is not a pacing mode (gate or informed)"],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reset-exactly-at-max-wait-is-waited-for",
+      "proves": "A reset exactly --max-wait off is not beyond it: gate and status both say wait. One second more says stop, from both.",
+      "rule": "P1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 0}],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate", "--max-wait", "600"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 9:10 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "args": ["status", "--max-wait", "600"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: checkpoint and wait for the reset (Wed 9:10 AM)"],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--max-wait", "599"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 9:10 AM, longer than a wait sleeps through. Checkpoint, stop, and tell the user when it resets. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "args": ["status", "--max-wait", "599"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: checkpoint and stop — the limit resets Wed 9:10 AM"],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
           }
         }
       ]
