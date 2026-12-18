@@ -297,8 +297,10 @@ Shipped from the marketplace entry Pacer already has, each with its own switch:
 - **For agents:** today's skill, plus pausing done by the plugin instead of by
   commands the agent must remember to run. Tested: while paused, the plugin
   refused a command and the agent ended its turn; when there was room, the
-  plugin started a new turn and the work went on. `pacer gate` and `pacer wait`
-  stay for scripts, `claude -p` and other agents.
+  plugin started a new turn and the work went on. The shipped one does not lock
+  tools (owner's decision): it tells the agent to commit and stop, starts no new
+  subagents, and wakes it when there is room. `pacer gate` and `pacer wait` stay
+  for scripts, `claude -p` and other agents.
 
 ## Statusline step
 
