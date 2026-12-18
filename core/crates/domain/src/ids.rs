@@ -61,7 +61,9 @@ impl AccountId {
 
     /// Who bills this account. The whole id when it names no realm.
     pub fn realm(&self) -> &str {
-        self.0.split_once('/').map_or(self.0.as_str(), |(realm, _)| realm)
+        self.0
+            .split_once('/')
+            .map_or(self.0.as_str(), |(realm, _)| realm)
     }
 }
 

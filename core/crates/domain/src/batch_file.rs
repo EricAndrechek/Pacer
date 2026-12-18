@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::record::Head;
-use crate::{FORMAT_VERSION, Fact, Record, RecordError, UtcMs, WriterId, read_record, write_record};
+use crate::{
+    FORMAT_VERSION, Fact, Record, RecordError, UtcMs, WriterId, read_record, write_record,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchHeader {
@@ -61,7 +63,10 @@ impl fmt::Display for BatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotABatch => f.write_str("not a Pacer batch"),
-            Self::Newer(version) => write!(f, "batch format {version}, this Pacer reads {FORMAT_VERSION}"),
+            Self::Newer(version) => write!(
+                f,
+                "batch format {version}, this Pacer reads {FORMAT_VERSION}"
+            ),
             Self::CutOff => f.write_str("the batch is incomplete"),
             Self::Damaged => f.write_str("the batch was changed after it was written"),
         }
@@ -84,7 +89,13 @@ pub fn write_batch(header: &BatchHeader, records: &[Record]) -> (String, String)
         count += 1;
     }
     let hash = hash(&text);
-    text.push_str(&line("end", &Trailer { count, sha256: hash.clone() }));
+    text.push_str(&line(
+        "end",
+        &Trailer {
+            count,
+            sha256: hash.clone(),
+        },
+    ));
     (text, hash)
 }
 
@@ -102,7 +113,12 @@ pub fn read_batch(text: &str) -> Result<BatchFile, BatchError> {
     if hash != trailer.sha256 || lines.len() as u64 != trailer.count {
         return Err(BatchError::Damaged);
     }
-    let mut batch = BatchFile { header, records: Vec::with_capacity(lines.len()), unreadable: Vec::new(), hash };
+    let mut batch = BatchFile {
+        header,
+        records: Vec::with_capacity(lines.len()),
+        unreadable: Vec::new(),
+        hash,
+    };
     for (index, line) in lines {
         match read_record(line) {
             Ok(record) => batch.records.push(record),
@@ -113,22 +129,34 @@ pub fn read_batch(text: &str) -> Result<BatchFile, BatchError> {
 }
 
 fn line<T: Serialize>(kind: &str, body: &T) -> String {
-    let mut line = serde_json::to_string(&Line { v: FORMAT_VERSION, t: kind, body }).unwrap_or_default();
+    let mut line = serde_json::to_string(&Line {
+        v: FORMAT_VERSION,
+        t: kind,
+        body,
+    })
+    .unwrap_or_default();
     line.push('\n');
     line
 }
 
 /// `None` when the line is something else.
 fn read_line<'a, T: Deserialize<'a>>(kind: &str, line: &'a str) -> Result<Option<T>, BatchError> {
-    let Ok(head) = serde_json::from_str::<Head>(line) else { return Ok(None) };
+    let Ok(head) = serde_json::from_str::<Head>(line) else {
+        return Ok(None);
+    };
     if head.v > FORMAT_VERSION {
         return Err(BatchError::Newer(head.v));
     }
-    Ok((head.t == kind).then(|| serde_json::from_str(line).ok()).flatten())
+    Ok((head.t == kind)
+        .then(|| serde_json::from_str(line).ok())
+        .flatten())
 }
 
 fn hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -137,8 +165,15 @@ mod tests {
     use crate::limit::tests::reading;
 
     fn batch() -> (String, String) {
-        let header = BatchHeader { writer: WriterId::new("w1"), seq: 1, prev: None, at: UtcMs(5) };
-        let records: Vec<_> = (0..3).map(|i| Record::Fact(reading(i * 60_000, 40.0).into())).collect();
+        let header = BatchHeader {
+            writer: WriterId::new("w1"),
+            seq: 1,
+            prev: None,
+            at: UtcMs(5),
+        };
+        let records: Vec<_> = (0..3)
+            .map(|i| Record::Fact(reading(i * 60_000, 40.0).into()))
+            .collect();
         write_batch(&header, &records)
     }
 
@@ -146,7 +181,10 @@ mod tests {
     fn a_batch_comes_back_and_names_itself() {
         let (text, hash) = batch();
         let read = read_batch(&text).unwrap();
-        assert_eq!((read.records.len(), read.unreadable.len(), &read.hash), (3, 0, &hash));
+        assert_eq!(
+            (read.records.len(), read.unreadable.len(), &read.hash),
+            (3, 0, &hash)
+        );
         assert_eq!(write_batch(&read.header, &read.records), (text, hash));
     }
 
@@ -155,9 +193,15 @@ mod tests {
         let (text, _) = batch();
         for end in 1..text.len() {
             let error = read_batch(&text[..end]).unwrap_err();
-            assert!(matches!(error, BatchError::CutOff | BatchError::NotABatch), "{end}: {error:?}");
+            assert!(
+                matches!(error, BatchError::CutOff | BatchError::NotABatch),
+                "{end}: {error:?}"
+            );
         }
-        assert_eq!(read_batch(&text.replacen("0.4", "0.5", 1)), Err(BatchError::Damaged));
+        assert_eq!(
+            read_batch(&text.replacen("0.4", "0.5", 1)),
+            Err(BatchError::Damaged)
+        );
     }
 
     #[test]
@@ -165,9 +209,21 @@ mod tests {
         let (text, _) = batch();
         let (body, _) = text.rsplit_once("{\"v\":1,\"t\":\"end\"").unwrap();
         let body = body.replacen("\"fraction\":0.4", "\"fraction\":\"x\"", 1);
-        let text = format!("{body}{}", line("end", &Trailer { count: 3, sha256: hash(&body) }));
+        let text = format!(
+            "{body}{}",
+            line(
+                "end",
+                &Trailer {
+                    count: 3,
+                    sha256: hash(&body)
+                }
+            )
+        );
         let read = read_batch(&text).unwrap();
         assert_eq!(read.records.len(), 2);
-        assert!(matches!(read.unreadable[..], [(2, RecordError::Malformed { .. })]));
+        assert!(matches!(
+            read.unreadable[..],
+            [(2, RecordError::Malformed { .. })]
+        ));
     }
 }

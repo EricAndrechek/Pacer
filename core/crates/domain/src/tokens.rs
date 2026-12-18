@@ -36,8 +36,24 @@ pub struct Tokens {
 
 impl Tokens {
     pub(crate) fn check(&self) -> Result<(), Invalid> {
-        let Self { input, output, cache_read, cache_write_5m, cache_write_1h, input_mixed, thinking } = self;
-        for count in [input, output, cache_read, cache_write_5m, cache_write_1h, input_mixed, thinking] {
+        let Self {
+            input,
+            output,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            input_mixed,
+            thinking,
+        } = self;
+        for count in [
+            input,
+            output,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            input_mixed,
+            thinking,
+        ] {
             bounded("tokens", *count)?;
         }
         Ok(())
@@ -60,7 +76,10 @@ impl Tally {
 
 impl From<Option<u64>> for Tally {
     fn from(count: Option<u64>) -> Self {
-        Self { sum: count.unwrap_or(0), reported: u64::from(count.is_some()) }
+        Self {
+            sum: count.unwrap_or(0),
+            reported: u64::from(count.is_some()),
+        }
     }
 }
 
@@ -80,10 +99,17 @@ pub struct TokenTotals {
 impl TokenTotals {
     /// Everything read and written. Leaves `thinking` out: `output` has it.
     pub fn all(&self) -> u64 {
-        [self.input, self.output, self.cache_read, self.cache_write_5m, self.cache_write_1h, self.input_mixed]
-            .iter()
-            .map(|tally| tally.sum)
-            .sum()
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write_5m,
+            self.cache_write_1h,
+            self.input_mixed,
+        ]
+        .iter()
+        .map(|tally| tally.sum)
+        .sum()
     }
 }
 
@@ -103,7 +129,9 @@ impl From<&Tokens> for TokenTotals {
 
 /// Billionths of a US dollar. Whole numbers, because sums of fractions depend on
 /// the order they are added in and a total must not.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct NanoUsd(pub i64);
 
@@ -132,7 +160,12 @@ impl Usage {
 
     fn of(requests: u64, tokens: &Tokens, cost: Option<NanoUsd>) -> Self {
         let unpriced = if cost.is_none() { requests } else { 0 };
-        Self { requests, tokens: tokens.into(), cost: cost.unwrap_or_default(), unpriced }
+        Self {
+            requests,
+            tokens: tokens.into(),
+            cost: cost.unwrap_or_default(),
+            unpriced,
+        }
     }
 
     pub fn add(&mut self, other: &Self) {
@@ -172,21 +205,37 @@ mod tests {
 
     #[test]
     fn not_reported_is_not_zero() {
-        let silent = Tokens { output: Some(5), ..Tokens::default() };
-        let zero = Tokens { output: Some(5), thinking: Some(0), ..Tokens::default() };
+        let silent = Tokens {
+            output: Some(5),
+            ..Tokens::default()
+        };
+        let zero = Tokens {
+            output: Some(5),
+            thinking: Some(0),
+            ..Tokens::default()
+        };
         assert_eq!(TokenTotals::from(&silent).thinking.known(), None);
         assert_eq!(TokenTotals::from(&zero).thinking.known(), Some(0));
     }
 
     #[test]
     fn thinking_is_inside_output() {
-        let tokens = Tokens { input: Some(10), output: Some(5), thinking: Some(4), ..Tokens::default() };
+        let tokens = Tokens {
+            input: Some(10),
+            output: Some(5),
+            thinking: Some(4),
+            ..Tokens::default()
+        };
         assert_eq!(TokenTotals::from(&tokens).all(), 15);
     }
 
     #[test]
     fn taking_away_undoes_adding() {
-        let tokens = |n, thinking| Tokens { input: Some(n), thinking, ..Tokens::default() };
+        let tokens = |n, thinking| Tokens {
+            input: Some(n),
+            thinking,
+            ..Tokens::default()
+        };
         let one = Usage::of(1, &tokens(3, None), Some(NanoUsd(7)));
         let two = Usage::of(1, &tokens(4, Some(1)), None);
         let mut sum = one;

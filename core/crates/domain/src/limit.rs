@@ -71,7 +71,10 @@ pub struct Amount {
 
 impl Amount {
     pub fn share(fraction: f64) -> Self {
-        Self { fraction: Some(fraction), ..Self::default() }
+        Self {
+            fraction: Some(fraction),
+            ..Self::default()
+        }
     }
 
     /// The share used, from whichever numbers were given. `None` is "no signal",
@@ -143,7 +146,15 @@ impl Kind for LimitReading {
         };
         let bucket = self.at.0.div_euclid(LIMIT_BUCKET_MS).to_string();
         let (window, source) = (self.window.as_str(), self.source.as_str());
-        FactKey::join(&["limit", self.provider.as_str(), owner, id, window, source, &bucket])
+        FactKey::join(&[
+            "limit",
+            self.provider.as_str(),
+            owner,
+            id,
+            window,
+            source,
+            &bucket,
+        ])
     }
 
     fn check(&self) -> Result<(), Invalid> {
@@ -152,7 +163,13 @@ impl Kind for LimitReading {
         if let Some(account) = &self.account {
             named("account", account.as_str())?;
         }
-        let Amount { fraction, used, left, total, unit: _ } = &self.amount;
+        let Amount {
+            fraction,
+            used,
+            left,
+            total,
+            unit: _,
+        } = &self.amount;
         for number in [fraction, used, left, total, &self.step, &self.low_by] {
             amount("limit", *number)?;
         }
@@ -160,7 +177,10 @@ impl Kind for LimitReading {
             moment("starts or resets", at)?;
         }
         match self.length_ms {
-            Some(length) if length <= 0 => Err(Invalid { field: "length_ms", problem: "is not positive" }),
+            Some(length) if length <= 0 => Err(Invalid {
+                field: "length_ms",
+                problem: "is not positive",
+            }),
             _ => Ok(()),
         }
     }
@@ -225,7 +245,11 @@ pub(crate) mod tests {
         assert!(same_cycle(None, cycle, length));
         assert!(!same_cycle(Some(UtcMs(cycle.0 + length)), cycle, length));
         assert!(!same_cycle(Some(UtcMs(cycle.0 - length)), cycle, length));
-        assert!(!same_cycle(Some(UtcMs(cycle.0 + length / 2)), cycle, length));
+        assert!(!same_cycle(
+            Some(UtcMs(cycle.0 + length / 2)),
+            cycle,
+            length
+        ));
     }
 
     #[test]
@@ -233,24 +257,51 @@ pub(crate) mod tests {
         let minute = 29_433_333 * LIMIT_BUCKET_MS;
         let (early, late) = (reading(minute + 5, 46.0), reading(minute + 50, 47.0));
         assert_eq!(Kind::key(&early), Kind::key(&late));
-        assert_eq!(Fact::from(late.clone()).merge(early.clone().into()), Fact::from(late.clone()));
-        assert_eq!(Fact::from(early).merge(late.clone().into()), Fact::from(late));
-        assert_ne!(Kind::key(&reading(minute, 46.0)), Kind::key(&reading(minute + LIMIT_BUCKET_MS, 46.0)));
+        assert_eq!(
+            Fact::from(late.clone()).merge(early.clone().into()),
+            Fact::from(late.clone())
+        );
+        assert_eq!(
+            Fact::from(early).merge(late.clone().into()),
+            Fact::from(late)
+        );
+        assert_ne!(
+            Kind::key(&reading(minute, 46.0)),
+            Kind::key(&reading(minute + LIMIT_BUCKET_MS, 46.0))
+        );
     }
 
     #[test]
     fn readings_without_an_account_stay_apart_by_machine() {
-        let unknown = |writer| LimitReading { account: None, writer: WriterId::new(writer), ..reading(5, 1.0) };
+        let unknown = |writer| LimitReading {
+            account: None,
+            writer: WriterId::new(writer),
+            ..reading(5, 1.0)
+        };
         assert_ne!(Kind::key(&unknown("w1")), Kind::key(&unknown("w2")));
-        let known = |writer| LimitReading { writer: WriterId::new(writer), ..reading(5, 1.0) };
+        let known = |writer| LimitReading {
+            writer: WriterId::new(writer),
+            ..reading(5, 1.0)
+        };
         assert_eq!(Kind::key(&known("w1")), Kind::key(&known("w2")));
     }
 
     #[test]
     fn a_share_comes_from_whatever_was_reported() {
-        let counts = |used, left, total| Amount { used, left, total, ..Amount::default() };
-        assert_eq!(counts(Some(34.0), None, Some(100.0)).used_fraction(), Some(0.34));
-        assert_eq!(counts(None, Some(25.0), Some(100.0)).used_fraction(), Some(0.75));
+        let counts = |used, left, total| Amount {
+            used,
+            left,
+            total,
+            ..Amount::default()
+        };
+        assert_eq!(
+            counts(Some(34.0), None, Some(100.0)).used_fraction(),
+            Some(0.34)
+        );
+        assert_eq!(
+            counts(None, Some(25.0), Some(100.0)).used_fraction(),
+            Some(0.75)
+        );
         assert_eq!(counts(Some(12.5), None, None).used_fraction(), None);
         assert_eq!(counts(Some(0.0), None, Some(0.0)).used_fraction(), None);
         assert_eq!(Amount::share(1.04).used_fraction(), Some(1.04));

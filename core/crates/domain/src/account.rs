@@ -45,10 +45,23 @@ pub struct AccountLink {
 
 impl Kind for AccountLink {
     fn key(&self) -> FactKey {
-        let (provider, writer, at) = (self.provider.as_str(), self.writer.as_str(), self.at.0.to_string());
+        let (provider, writer, at) = (
+            self.provider.as_str(),
+            self.writer.as_str(),
+            self.at.0.to_string(),
+        );
         match (&self.session, &self.login) {
-            (Some(session), _) => FactKey::join(&["account", provider, writer, "session", session.as_str(), &at]),
-            (None, Some(login)) => FactKey::join(&["account", provider, writer, "login", login.as_str(), &at]),
+            (Some(session), _) => FactKey::join(&[
+                "account",
+                provider,
+                writer,
+                "session",
+                session.as_str(),
+                &at,
+            ]),
+            (None, Some(login)) => {
+                FactKey::join(&["account", provider, writer, "login", login.as_str(), &at])
+            }
             (None, None) => FactKey::join(&["account", provider, writer, "login", &at]),
         }
     }
@@ -75,8 +88,16 @@ impl AccountLinks {
         for link in links {
             let provider = link.provider.clone();
             match &link.session {
-                Some(session) => all.sessions.entry((provider, session.clone())).or_default().push(link),
-                None => all.logins.entry((provider, link.writer.clone(), link.login.clone())).or_default().push(link),
+                Some(session) => all
+                    .sessions
+                    .entry((provider, session.clone()))
+                    .or_default()
+                    .push(link),
+                None => all
+                    .logins
+                    .entry((provider, link.writer.clone(), link.login.clone()))
+                    .or_default()
+                    .push(link),
             }
         }
         for links in all.sessions.values_mut().chain(all.logins.values_mut()) {
@@ -96,7 +117,11 @@ impl AccountLinks {
             latest(links, request.at).or_else(|| latest(links, links.first()?.at))
         });
         let login = || {
-            let login = (request.provider.clone(), request.writer.clone(), request.login.clone());
+            let login = (
+                request.provider.clone(),
+                request.writer.clone(),
+                request.login.clone(),
+            );
             latest(self.logins.get(&login)?, request.at)
         };
         session.or_else(login).map(|link| &link.account)
@@ -153,7 +178,11 @@ mod tests {
             link(100, "acme", None, Evidence::LoginFile),
             link(150, "initech", Some("s1"), Evidence::Response),
         ]);
-        let account = |at, session| links.account_of(&request(at, session, None)).map(AccountId::as_str);
+        let account = |at, session| {
+            links
+                .account_of(&request(at, session, None))
+                .map(AccountId::as_str)
+        };
         assert_eq!(account(99, "s2"), None);
         assert_eq!(account(199, "s2"), Some("anthropic/acme"));
         assert_eq!(account(200, "s2"), Some("anthropic/globex"));
@@ -175,8 +204,15 @@ mod tests {
     #[test]
     fn two_machines_links_at_one_moment_resolve_the_same_either_way() {
         let here = link(1, "acme", Some("s"), Evidence::Response);
-        let there = AccountLink { writer: WriterId::new("w2"), ..link(1, "globex", Some("s"), Evidence::Response) };
-        let answer = |links: [AccountLink; 2]| AccountLinks::new(links).account_of(&request(5, "s", None)).cloned();
+        let there = AccountLink {
+            writer: WriterId::new("w2"),
+            ..link(1, "globex", Some("s"), Evidence::Response)
+        };
+        let answer = |links: [AccountLink; 2]| {
+            AccountLinks::new(links)
+                .account_of(&request(5, "s", None))
+                .cloned()
+        };
         assert_eq!(answer([here.clone(), there.clone()]), answer([there, here]));
     }
 }

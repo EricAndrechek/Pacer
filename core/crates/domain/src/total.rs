@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::fact::{FactKey, Invalid, Kind, amount, bounded, moment, named, spelled};
 use crate::{
-    AccountId, Extras, ModelId, ProviderId, ReportedCost, Request, SessionId, Tokens, TurnId, UtcMs, WriterId,
+    AccountId, Extras, ModelId, ProviderId, ReportedCost, Request, SessionId, Tokens, TurnId,
+    UtcMs, WriterId,
 };
 
 /// Usage known only as a total: of a session, a turn, or a stretch of time such
@@ -85,8 +86,14 @@ impl Kind for UsageTotal {
     }
 
     fn check(&self) -> Result<(), Invalid> {
-        if self.session.is_none() && self.turn.is_none() && (self.from.is_none() || self.to.is_none()) {
-            return Err(Invalid { field: "total", problem: "does not say what it covers" });
+        if self.session.is_none()
+            && self.turn.is_none()
+            && (self.from.is_none() || self.to.is_none())
+        {
+            return Err(Invalid {
+                field: "total",
+                problem: "does not say what it covers",
+            });
         }
         for at in [self.from, self.to].into_iter().flatten() {
             moment("from or to", at)?;
@@ -100,6 +107,9 @@ impl Kind for UsageTotal {
     }
 
     fn beats(&self, other: &Self) -> bool {
-        self.at.cmp(&other.at).then_with(|| spelled(other).cmp(&spelled(self))).is_gt()
+        self.at
+            .cmp(&other.at)
+            .then_with(|| spelled(other).cmp(&spelled(self)))
+            .is_gt()
     }
 }

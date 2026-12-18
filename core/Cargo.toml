@@ -25,7 +25,10 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # that must call the operating system directly: platform-native and statusline.
 [workspace.lints.rust]
 unsafe_code = "forbid"
-missing_debug_implementations = "allow"
+
+[workspace.lints.cargo]
+# pacer-ports is listed before the first crate that uses it.
+unused_workspace_dependencies = "allow"
 
 [workspace.lints.clippy]
 disallowed_methods = "warn" # the list, with reasons, is in clippy.toml

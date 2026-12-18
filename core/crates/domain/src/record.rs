@@ -17,6 +17,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub(crate) const ENVELOPE: [&str; 3] = ["v", "t", "key"];
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // nearly every record is a fact
 pub enum Record {
     Fact(Fact),
     Setting(SettingChange),
@@ -43,7 +44,10 @@ pub enum RecordError {
 impl fmt::Display for RecordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Newer(version) => write!(f, "record format {version}, this Pacer reads {FORMAT_VERSION}"),
+            Self::Newer(version) => write!(
+                f,
+                "record format {version}, this Pacer reads {FORMAT_VERSION}"
+            ),
             Self::Malformed { column } => write!(f, "malformed record at column {column}"),
             Self::Invalid(invalid) => invalid.fmt(f),
             Self::WrongKey => f.write_str("the record's key does not match its fields"),
@@ -56,7 +60,9 @@ impl std::error::Error for RecordError {}
 impl From<serde_json::Error> for RecordError {
     fn from(error: serde_json::Error) -> Self {
         // Not the error's own text, which quotes the value it did not expect.
-        Self::Malformed { column: error.column() }
+        Self::Malformed {
+            column: error.column(),
+        }
     }
 }
 
@@ -87,12 +93,18 @@ pub(crate) struct Head<'a> {
 /// The record as one line, without the line break.
 pub fn write_record(record: &Record) -> String {
     let line = match record {
-        Record::Fact(fact) => {
-            serde_json::to_string(&Line { v: FORMAT_VERSION, t: fact.kind(), key: fact.key(), body: fact })
-        }
-        Record::Setting(change) => {
-            serde_json::to_string(&Line { v: FORMAT_VERSION, t: "setting", key: change.slot(), body: change })
-        }
+        Record::Fact(fact) => serde_json::to_string(&Line {
+            v: FORMAT_VERSION,
+            t: fact.kind(),
+            key: fact.key(),
+            body: fact,
+        }),
+        Record::Setting(change) => serde_json::to_string(&Line {
+            v: FORMAT_VERSION,
+            t: "setting",
+            key: change.slot(),
+            body: change,
+        }),
         Record::Unknown(fields) => serde_json::to_string(fields),
     };
     // Maps with text keys and finite numbers always become JSON.
@@ -140,10 +152,17 @@ mod tests {
     fn a_line_comes_back_byte_for_byte() {
         let record = read_record(REQUEST).unwrap();
         assert_eq!(write_record(&record), REQUEST);
-        let Record::Fact(Fact::Request(request)) = record else { panic!("a request") };
+        let Record::Fact(Fact::Request(request)) = record else {
+            panic!("a request")
+        };
         assert_eq!(request.tokens.output, Some(289));
         assert_eq!(request.tokens.thinking, None);
-        assert_eq!(request.extras.get(&ProviderId::new("claude-code"), "ttft_ms"), Some(&Value::from(812)));
+        assert_eq!(
+            request
+                .extras
+                .get(&ProviderId::new("claude-code"), "ttft_ms"),
+            Some(&Value::from(812))
+        );
     }
 
     #[test]
@@ -168,10 +187,22 @@ mod tests {
     #[test]
     fn a_bad_line_says_why_and_never_quotes_itself() {
         let error = |line: &str| read_record(line).unwrap_err();
-        assert_eq!(error(&REQUEST.replace(r#""v":1"#, r#""v":2"#)), RecordError::Newer(2));
-        assert!(matches!(error(&REQUEST[..200]), RecordError::Malformed { .. }));
-        assert_eq!(error(&REQUEST.replace("req_1\",\"message", "req_2\",\"message")), RecordError::WrongKey);
-        assert!(matches!(error(&REQUEST.replace("1766000000000", "-5")), RecordError::Invalid(_)));
+        assert_eq!(
+            error(&REQUEST.replace(r#""v":1"#, r#""v":2"#)),
+            RecordError::Newer(2)
+        );
+        assert!(matches!(
+            error(&REQUEST[..200]),
+            RecordError::Malformed { .. }
+        ));
+        assert_eq!(
+            error(&REQUEST.replace("req_1\",\"message", "req_2\",\"message")),
+            RecordError::WrongKey
+        );
+        assert!(matches!(
+            error(&REQUEST.replace("1766000000000", "-5")),
+            RecordError::Invalid(_)
+        ));
         let secret = error(&REQUEST.replace("\"out\":289", "\"out\":\"hunter2\""));
         assert!(!format!("{secret} {secret:?}").contains("hunter2"));
     }

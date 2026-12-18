@@ -69,17 +69,25 @@ impl Day {
         let z = self.0 + 719_468;
         let era = z.div_euclid(146_097);
         let day_of_era = z.rem_euclid(146_097);
-        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let year_of_era =
+            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
         let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
         let shifted = (5 * day_of_year + 2) / 153;
         let day = day_of_year - (153 * shifted + 2) / 5 + 1;
-        let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+        let month = if shifted < 10 {
+            shifted + 3
+        } else {
+            shifted - 9
+        };
         (year_of_era + era * 400 + i64::from(month <= 2), month, day)
     }
 
     pub fn month(self) -> Month {
         let (year, month, _) = self.civil();
-        Month { year, month: month as u8 }
+        Month {
+            year,
+            month: month as u8,
+        }
     }
 }
 
@@ -116,14 +124,21 @@ impl Zone {
     }
 
     pub fn with_changes(first: i32, changes: impl IntoIterator<Item = (UtcMs, i32)>) -> Self {
-        let mut changes: Vec<_> = changes.into_iter().map(|(at, min)| (at, i64::from(min))).collect();
+        let mut changes: Vec<_> = changes
+            .into_iter()
+            .map(|(at, min)| (at, i64::from(min)))
+            .collect();
         changes.sort_unstable();
-        Self { first: i64::from(first), changes }
+        Self {
+            first: i64::from(first),
+            changes,
+        }
     }
 
     fn minutes_at(&self, at: UtcMs) -> i64 {
         let past = self.changes.partition_point(|(from, _)| *from <= at);
-        past.checked_sub(1).map_or(self.first, |i| self.changes[i].1)
+        past.checked_sub(1)
+            .map_or(self.first, |i| self.changes[i].1)
     }
 
     pub fn day_of(&self, at: UtcMs) -> Day {
@@ -132,7 +147,10 @@ impl Zone {
 
     /// The slots of a local day: 92 or 100 of them when the clocks change.
     pub fn slots_of(&self, day: Day) -> SlotSpan {
-        SlotSpan { from: self.start_of(day).slot(), to: self.start_of(Day(day.0 + 1)).slot() }
+        SlotSpan {
+            from: self.start_of(day).slot(),
+            to: self.start_of(Day(day.0 + 1)).slot(),
+        }
     }
 
     fn start_of(&self, day: Day) -> UtcMs {
@@ -142,7 +160,10 @@ impl Zone {
         // at the change itself, which is where the later candidate lands.
         let around = [midnight - DAY_MS, midnight + DAY_MS].map(|at| self.minutes_at(UtcMs(at)));
         let candidates = around.map(|minutes| UtcMs(midnight - minutes * MINUTE_MS));
-        let fits = candidates.into_iter().filter(|at| self.day_of(*at) == day).min();
+        let fits = candidates
+            .into_iter()
+            .filter(|at| self.day_of(*at) == day)
+            .min();
         fits.unwrap_or_else(|| candidates[0].max(candidates[1]))
     }
 }
@@ -167,7 +188,10 @@ mod tests {
         // New York 2026: to -4 h on 8 March 07:00 UTC, back on 1 November 06:00 UTC.
         let zone = Zone::with_changes(
             -300,
-            [(UtcMs(1_772_953_200_000), -240), (UtcMs(1_793_512_800_000), -300)],
+            [
+                (UtcMs(1_772_953_200_000), -240),
+                (UtcMs(1_793_512_800_000), -300),
+            ],
         );
         let slots = |at: i64| {
             let span = zone.slots_of(zone.day_of(UtcMs(at)));

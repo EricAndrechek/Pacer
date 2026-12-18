@@ -50,7 +50,14 @@ impl SettingChange {
     #[must_use]
     pub fn merge(self, other: Self) -> Self {
         let later = (self.at, &self.writer).cmp(&(other.at, &other.writer));
-        if later.then_with(|| spelled(&self).cmp(&spelled(&other))).is_ge() { self } else { other }
+        if later
+            .then_with(|| spelled(&self).cmp(&spelled(&other)))
+            .is_ge()
+        {
+            self
+        } else {
+            other
+        }
     }
 }
 

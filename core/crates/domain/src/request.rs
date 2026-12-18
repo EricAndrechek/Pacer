@@ -5,7 +5,9 @@ use std::cmp::Reverse;
 use serde::{Deserialize, Serialize};
 
 use crate::fact::{FactKey, Invalid, Kind, amount, named, spelled};
-use crate::{Extras, LoginId, ModelId, ProviderId, SessionId, Tokens, TurnId, Unit, UtcMs, WriterId};
+use crate::{
+    Extras, LoginId, ModelId, ProviderId, SessionId, Tokens, TurnId, Unit, UtcMs, WriterId,
+};
 
 /// One call to a model. Holds only what cannot change: no cost of ours, no
 /// project, no account and no local date, which are all worked out later.
@@ -78,13 +80,23 @@ pub struct RequestId {
 
 impl RequestId {
     pub fn new(request: impl Into<String>, message: Option<String>) -> Self {
-        Self { request: Some(request.into()), message, part: None, local: None }
+        Self {
+            request: Some(request.into()),
+            message,
+            part: None,
+            local: None,
+        }
     }
 
     /// For a request the provider gave no id. It cannot be recognised on another
     /// machine, so it is counted here and never sent elsewhere.
     pub fn local(id: impl Into<String>) -> Self {
-        Self { request: None, message: None, part: None, local: Some(id.into()) }
+        Self {
+            request: None,
+            message: None,
+            part: None,
+            local: Some(id.into()),
+        }
     }
 
     #[must_use]
@@ -109,7 +121,12 @@ impl RequestId {
 impl Kind for Request {
     fn key(&self) -> FactKey {
         let provider = self.provider.as_str();
-        let RequestId { request, message, part, local } = &self.id;
+        let RequestId {
+            request,
+            message,
+            part,
+            local,
+        } = &self.id;
         let Some(request) = request else {
             return FactKey::join(&[
                 "request-local",
@@ -120,17 +137,29 @@ impl Kind for Request {
         };
         let message = message.as_deref().unwrap_or_default();
         match part {
-            Some(part) => FactKey::join(&["request", provider, request, message, &part.to_string()]),
+            Some(part) => {
+                FactKey::join(&["request", provider, request, message, &part.to_string()])
+            }
             None => FactKey::join(&["request", provider, request, message]),
         }
     }
 
     fn check(&self) -> Result<(), Invalid> {
-        let RequestId { request, message, part: _, local } = &self.id;
+        let RequestId {
+            request,
+            message,
+            part: _,
+            local,
+        } = &self.id;
         match (request, local) {
             (Some(request), None) => named("request", request)?,
             (None, Some(local)) => named("local", local)?,
-            _ => return Err(Invalid { field: "request", problem: "needs either the provider's id or a local one" }),
+            _ => {
+                return Err(Invalid {
+                    field: "request",
+                    problem: "needs either the provider's id or a local one",
+                });
+            }
         }
         if let Some(message) = message {
             named("message", message)?;
@@ -147,7 +176,10 @@ impl Kind for Request {
     /// the larger output (a later snapshot always is), else the earliest.
     fn beats(&self, other: &Self) -> bool {
         let rank = |copy: &Self| (copy.finished, copy.tokens.output, Reverse(copy.at));
-        rank(self).cmp(&rank(other)).then_with(|| spelled(other).cmp(&spelled(self))).is_gt()
+        rank(self)
+            .cmp(&rank(other))
+            .then_with(|| spelled(other).cmp(&spelled(self)))
+            .is_gt()
     }
 }
 
@@ -168,7 +200,20 @@ impl Request {
             pushed.id = self.id.clone();
             std::mem::swap(self, &mut pushed);
         }
-        let Self { session, turn, model, folder, login, client, speed, region, cost, tokens, extras, .. } = pushed;
+        let Self {
+            session,
+            turn,
+            model,
+            folder,
+            login,
+            client,
+            speed,
+            region,
+            cost,
+            tokens,
+            extras,
+            ..
+        } = pushed;
         fill(&mut self.session, session);
         fill(&mut self.turn, turn);
         fill(&mut self.model, model);
@@ -199,15 +244,21 @@ fn fill<T>(known: &mut Option<T>, other: Option<T>) {
 /// makes the result independent of the order they came in.
 pub fn settle(mut copies: Vec<Request>) -> Vec<Request> {
     copies.sort_by_cached_key(Kind::key);
-    let unnamed = |copy: &Request| !copy.id.is_local() && copy.id.message.is_none() && copy.id.part.is_none();
-    let Some(position) = copies.iter().position(unnamed) else { return copies };
+    let unnamed =
+        |copy: &Request| !copy.id.is_local() && copy.id.message.is_none() && copy.id.part.is_none();
+    let Some(position) = copies.iter().position(unnamed) else {
+        return copies;
+    };
     if copies.len() == 1 {
         return copies;
     }
     let pushed = copies.remove(position);
     // With several messages it belongs to one of them; which one is unknown, so
     // it goes to the first whole message, the same one everywhere.
-    let home = copies.iter().position(|copy| copy.id.part.is_none()).unwrap_or(0);
+    let home = copies
+        .iter()
+        .position(|copy| copy.id.part.is_none())
+        .unwrap_or(0);
     copies[home].absorb(pushed);
     copies
 }
@@ -232,7 +283,11 @@ mod tests {
             login: None,
             client: None,
             finished,
-            tokens: Tokens { input: Some(3), output: Some(output), ..Tokens::default() },
+            tokens: Tokens {
+                input: Some(3),
+                output: Some(output),
+                ..Tokens::default()
+            },
             speed: None,
             region: None,
             cost: None,
@@ -242,32 +297,54 @@ mod tests {
 
     fn kept(copies: &[Request]) -> Request {
         let merged = copies.iter().cloned().map(Fact::from).reduce(Fact::merge);
-        let Some(Fact::Request(kept)) = merged else { panic!("a request stays a request") };
+        let Some(Fact::Request(kept)) = merged else {
+            panic!("a request stays a request")
+        };
         kept
     }
 
     #[test]
     fn a_stream_keeps_its_finished_copy() {
         // The shape Claude Code writes: output 1, 1, then 289 with a stop reason.
-        let stream =
-            [request(Some("m"), 10, false, 1), request(Some("m"), 12, false, 1), request(Some("m"), 13, true, 289)];
+        let stream = [
+            request(Some("m"), 10, false, 1),
+            request(Some("m"), 12, false, 1),
+            request(Some("m"), 13, true, 289),
+        ];
         assert_eq!(kept(&stream), stream[2]);
         // Finished beats a larger output, and the larger output beats the earlier.
-        assert_eq!(kept(&[request(Some("m"), 1, false, 900), stream[2].clone()]), stream[2]);
-        assert_eq!(kept(&[request(Some("m"), 1, false, 1), request(Some("m"), 2, false, 5)]).tokens.output, Some(5));
+        assert_eq!(
+            kept(&[request(Some("m"), 1, false, 900), stream[2].clone()]),
+            stream[2]
+        );
+        assert_eq!(
+            kept(&[
+                request(Some("m"), 1, false, 1),
+                request(Some("m"), 2, false, 5)
+            ])
+            .tokens
+            .output,
+            Some(5)
+        );
     }
 
     #[test]
     fn a_replay_keeps_the_earliest_copy() {
         let first = request(Some("m"), 10, true, 289);
-        let replay = Request { session: Some(SessionId::new("s0")), ..request(Some("m"), 20, true, 289) };
+        let replay = Request {
+            session: Some(SessionId::new("s0")),
+            ..request(Some("m"), 20, true, 289)
+        };
         assert_eq!(kept(&[replay, first.clone()]), first);
     }
 
     #[test]
     fn telemetry_stands_in_until_the_transcript_arrives() {
         let mut pushed = request(None, 10, true, 289);
-        pushed.cost = Some(ReportedCost { amount: 0.25, unit: Unit::usd() });
+        pushed.cost = Some(ReportedCost {
+            amount: 0.25,
+            unit: Unit::usd(),
+        });
         assert_eq!(settle(vec![pushed.clone()]), vec![pushed.clone()]);
 
         let mut written = request(Some("m"), 11, true, 289);
@@ -280,16 +357,33 @@ mod tests {
 
         // A transcript whose last line never came: the push has the real output,
         // the transcript still has the folder.
-        let cut = Request { finished: false, tokens: Tokens { output: Some(1), ..Tokens::default() }, ..written };
+        let cut = Request {
+            finished: false,
+            tokens: Tokens {
+                output: Some(1),
+                ..Tokens::default()
+            },
+            ..written
+        };
         let settled = settle(vec![cut.clone(), pushed]);
-        assert_eq!((settled[0].tokens.output, settled[0].finished), (Some(289), true));
+        assert_eq!(
+            (settled[0].tokens.output, settled[0].finished),
+            (Some(289), true)
+        );
         assert_eq!((&settled[0].folder, &settled[0].id), (&cut.folder, &cut.id));
     }
 
     #[test]
     fn two_messages_of_one_request_both_count() {
-        let copies = vec![request(Some("m2"), 2, true, 5), request(None, 1, true, 4), request(Some("m1"), 1, true, 4)];
-        let outputs: Vec<_> = settle(copies).iter().map(|copy| copy.tokens.output).collect();
+        let copies = vec![
+            request(Some("m2"), 2, true, 5),
+            request(None, 1, true, 4),
+            request(Some("m1"), 1, true, 4),
+        ];
+        let outputs: Vec<_> = settle(copies)
+            .iter()
+            .map(|copy| copy.tokens.output)
+            .collect();
         assert_eq!(outputs, [Some(4), Some(5)]);
     }
 
@@ -303,7 +397,10 @@ mod tests {
         assert!(local("w1").id.is_local());
         assert_ne!(local("w1").key(), local("w2").key());
         assert!(Fact::from(local("w1")).check().is_ok());
-        let nameless = Request { id: RequestId::new("", None), ..request(None, 1, true, 1) };
+        let nameless = Request {
+            id: RequestId::new("", None),
+            ..request(None, 1, true, 1)
+        };
         assert!(Fact::from(nameless).check().is_err());
     }
 

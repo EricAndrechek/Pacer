@@ -34,7 +34,13 @@ pub struct SessionEvent {
 impl Kind for SessionEvent {
     fn key(&self) -> FactKey {
         let at = self.at.0.to_string();
-        FactKey::join(&["session", self.provider.as_str(), self.session.as_str(), self.event.as_str(), &at])
+        FactKey::join(&[
+            "session",
+            self.provider.as_str(),
+            self.session.as_str(),
+            self.event.as_str(),
+            &at,
+        ])
     }
 
     fn check(&self) -> Result<(), Invalid> {

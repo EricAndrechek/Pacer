@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AccountLink, FolderObservation, LimitReading, ProviderError, ProviderId, Request, SessionEvent, UsageTotal, UtcMs,
-    WriterId,
+    AccountLink, FolderObservation, LimitReading, ProviderError, ProviderId, Request, SessionEvent,
+    UsageTotal, UtcMs, WriterId,
 };
 
 /// Fields Pacer has no name for, kept, exported and merged as they came.
@@ -56,7 +56,10 @@ impl FactKey {
     /// Joins with `/`, escaping it inside a part so two facts can never share a
     /// key by the accident of what their ids contain.
     pub(crate) fn join(parts: &[&str]) -> Self {
-        let escaped: Vec<_> = parts.iter().map(|part| part.replace('%', "%25").replace('/', "%2F")).collect();
+        let escaped: Vec<_> = parts
+            .iter()
+            .map(|part| part.replace('%', "%25").replace('/', "%2F"))
+            .collect();
         Self(escaped.join("/"))
     }
 
@@ -203,24 +206,44 @@ const MOST: u64 = 1_000_000_000_000;
 
 pub(crate) fn bounded(field: &'static str, count: Option<u64>) -> Result<(), Invalid> {
     match count {
-        Some(count) if count > MOST => Err(Invalid { field, problem: "is too large" }),
+        Some(count) if count > MOST => Err(Invalid {
+            field,
+            problem: "is too large",
+        }),
         _ => Ok(()),
     }
 }
 
 pub(crate) fn amount(field: &'static str, amount: Option<f64>) -> Result<(), Invalid> {
     match amount {
-        Some(amount) if !amount.is_finite() => Err(Invalid { field, problem: "is not a number" }),
+        Some(amount) if !amount.is_finite() => Err(Invalid {
+            field,
+            problem: "is not a number",
+        }),
         _ => Ok(()),
     }
 }
 
 pub(crate) fn named(field: &'static str, id: &str) -> Result<(), Invalid> {
-    if id.is_empty() { Err(Invalid { field, problem: "is empty" }) } else { Ok(()) }
+    if id.is_empty() {
+        Err(Invalid {
+            field,
+            problem: "is empty",
+        })
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn moment(field: &'static str, at: UtcMs) -> Result<(), Invalid> {
-    if at >= UtcMs(0) && at < UtcMs::END { Ok(()) } else { Err(Invalid { field, problem: "is not a plausible time" }) }
+    if at >= UtcMs(0) && at < UtcMs::END {
+        Ok(())
+    } else {
+        Err(Invalid {
+            field,
+            problem: "is not a plausible time",
+        })
+    }
 }
 
 fn provider_name(provider: &ProviderId) -> Result<(), Invalid> {
@@ -229,6 +252,9 @@ fn provider_name(provider: &ProviderId) -> Result<(), Invalid> {
     if provider.as_str().chars().all(plain) {
         Ok(())
     } else {
-        Err(Invalid { field: "provider", problem: "has a character other than a-z, 0-9 and -" })
+        Err(Invalid {
+            field: "provider",
+            problem: "has a character other than a-z, 0-9 and -",
+        })
     }
 }

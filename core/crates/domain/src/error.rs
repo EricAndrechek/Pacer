@@ -48,7 +48,14 @@ impl Kind for ProviderError {
         let session = self.session.as_ref().map_or("", SessionId::as_str);
         let request = self.request.as_deref().unwrap_or_default();
         let at = self.at.0.to_string();
-        FactKey::join(&["error", self.provider.as_str(), self.writer.as_str(), session, request, &at])
+        FactKey::join(&[
+            "error",
+            self.provider.as_str(),
+            self.writer.as_str(),
+            session,
+            request,
+            &at,
+        ])
     }
 
     fn check(&self) -> Result<(), Invalid> {

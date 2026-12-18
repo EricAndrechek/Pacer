@@ -29,7 +29,8 @@ pub use error::{ErrorKind, ProviderError};
 pub use fact::{Extras, Fact, FactKey, Invalid};
 pub use folder::{FolderObservation, FolderState, Remote, RemoteAddress, Repository};
 pub use ids::{
-    AccountId, LoginId, ModelId, ProjectId, ProviderId, SessionId, SourceId, TurnId, Unit, WindowId, WriterId,
+    AccountId, LoginId, ModelId, ProjectId, ProviderId, SessionId, SourceId, TurnId, Unit,
+    WindowId, WriterId,
 };
 pub use limit::{Amount, AtEnd, LIMIT_BUCKET_MS, LimitReading, LimitScope, WindowKind, same_cycle};
 pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};

@@ -86,9 +86,15 @@ impl RemoteAddress {
         let rest = rest.rsplit('@').next().unwrap_or_default();
         // In git's short form, `host:path`, the first colon starts the path; with
         // a scheme it starts a port.
-        let end = rest.find(|c| c == '/' || (c == ':' && !has_scheme)).unwrap_or(rest.len());
+        let end = rest
+            .find(|c| c == '/' || (c == ':' && !has_scheme))
+            .unwrap_or(rest.len());
         let (host, path) = rest.split_at(end);
-        let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+        let host = host
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         Self(format!("{host}/{}", path.trim_matches([':', '/'])))
     }
 
@@ -117,7 +123,12 @@ impl fmt::Display for RemoteAddress {
 
 impl Kind for FolderObservation {
     fn key(&self) -> FactKey {
-        FactKey::join(&["folder", self.writer.as_str(), &self.folder, &self.at.0.to_string()])
+        FactKey::join(&[
+            "folder",
+            self.writer.as_str(),
+            &self.folder,
+            &self.at.0.to_string(),
+        ])
     }
 
     fn check(&self) -> Result<(), Invalid> {
@@ -134,10 +145,22 @@ mod tests {
         for (address, expected) in [
             ("https://github.com/acme/app.git", "github.com/acme/app.git"),
             ("https://GitHub.com/acme/App", "github.com/acme/App"),
-            ("https://user:secret@github.com/acme/app", "github.com/acme/app"),
-            ("https://secret@github.com:8443/acme/app?token=secret#secret", "github.com/acme/app"),
-            ("https://user:sec/ret@x@github.com/acme/app", "github.com/acme/app"),
-            ("ssh://git@git.globex.example:2222/acme/app", "git.globex.example/acme/app"),
+            (
+                "https://user:secret@github.com/acme/app",
+                "github.com/acme/app",
+            ),
+            (
+                "https://secret@github.com:8443/acme/app?token=secret#secret",
+                "github.com/acme/app",
+            ),
+            (
+                "https://user:sec/ret@x@github.com/acme/app",
+                "github.com/acme/app",
+            ),
+            (
+                "ssh://git@git.globex.example:2222/acme/app",
+                "git.globex.example/acme/app",
+            ),
             ("git@github.com:acme/app.git", "github.com/acme/app.git"),
             ("user:secret@github.com/acme/app", "github.com/acme/app"),
             ("work-alias:acme/app", "work-alias/acme/app"),
