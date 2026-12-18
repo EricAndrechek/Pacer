@@ -704,15 +704,26 @@
       ]
     },
     {
-      "name": "a-cap-of-57-lets-57-through",
-      "proves": "Pacer serves percentages as ratios: 0.57 x 100 is a hair under 57, so a reading on the cap passes (as do 29 and 58).",
+      "name": "a-reading-on-the-cap-pauses",
+      "proves": "Percentages are compared after rounding to six places, so 57% is not under --cap 57; 58 and 100 are room.",
       "rule": "L4",
-      "doubt": "Q5",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 57, "resets_in": 6000, "read_ago": 60}]},
       "steps": [
         {
           "args": ["gate", "--cap", "57"],
-          "expect": {"exit": 0, "out": ["pace: GO — 5h 57% (cap 57%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 57% >= cap 57%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "57",
+              "limit": "57",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
         },
         {
           "args": ["gate", "--cap", "56"],
@@ -729,23 +740,94 @@
               "switch": "none"
             }
           }
+        },
+        {
+          "args": ["gate", "--cap", "58"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 57% (cap 58%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--cap", "100"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 57% (cap 100%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         }
       ]
     },
     {
-      "name": "a-cap-that-is-not-a-number-pauses-everything",
-      "proves": "A --cap that cannot be read is taken as 0 and always pauses, where --margin is refused.",
+      "name": "a-reading-of-29-on-the-cap-pauses",
+      "proves": "The same for 29, another ratio that falls a hair short.",
       "rule": "L4",
-      "doubt": "Q5",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 29, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "29"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 29% >= cap 29%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "29",
+              "limit": "29",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-of-58-on-the-cap-pauses",
+      "proves": "The same for 58.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 58, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "58"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 58% >= cap 58%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "58",
+              "limit": "58",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-cap-that-is-not-a-percentage-is-refused",
+      "proves": "A --cap that is neither a number nor safe, or outside 0 to 100, is exit 1 and writes nothing, like a bad --margin; 0 and 100 are valid.",
+      "rule": "L4",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 3, "resets_in": 6000, "read_ago": 60}]},
       "steps": [
         {
           "args": ["gate", "--cap", "high"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not 'high'"]}
+        },
+        {
+          "args": ["gate", "--cap", "101"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '101'"]}
+        },
+        {
+          "args": ["gate", "--cap", "-1"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '-1'"]}
+        },
+        {
+          "args": ["gate", "--cap", "0"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — 5h at 3% >= cap high%, resets in 1h 40m (Wed 10:40 AM)."],
+            "out": ["pace: PAUSE — 5h at 3% >= cap 0%, resets in 1h 40m (Wed 10:40 AM)."],
             "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "3", "limit": "0", "resets_in": "6000", "switch": "none"}
           }
+        },
+        {
+          "args": ["gate", "--cap", "safe"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 3% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         }
       ]
     }

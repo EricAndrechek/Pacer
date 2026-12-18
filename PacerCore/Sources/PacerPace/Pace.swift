@@ -405,8 +405,8 @@ public enum Pace {
       --model NAME|auto|all  which per-model caps bind (account-wide windows
                              always do); default auto where
                              CLAUDE_CODE_SESSION_ID is set, else all
-      --cap N                pause at N% (default: each window's safe limit,
-                             see `safecap`)
+      --cap N                pause at N%, 0 to 100 (default: each window's
+                             safe limit, see `safecap`)
       --margin N             stop N points below each window's safe limit;
                              with --cap, the lower of the two wins
       --eta DURATION         also pause when a window is projected to fill
@@ -612,7 +612,7 @@ final class PaceRun {
                 return v
             }
             switch flag {
-            case "--cap":      let v = try value(); cap = v == "safe" ? .safe : .value(v); given.insert("cap")
+            case "--cap":      let v = try value(); cap = try capValue(v); given.insert("cap")
             case "--margin":   margin = try points(try value(), flag); given.insert("margin")
             case "--interval": interval = try integer(try value(), flag); intervalSet = true
             case "--window":   window = try value(); given.insert("window")
@@ -721,6 +721,16 @@ final class PaceRun {
     private func points(_ text: String, _ name: String) throws -> Int {
         guard let v = Int(text), v >= 0 else { try die("\(name) takes a whole number of points, 0 or more, not '\(text)'") }
         return v
+    }
+
+    /// A cap: `safe`, or a percentage from 0 to 100. Anything else is refused
+    /// as a bad `--margin` is, not read as 0, which would always pause.
+    private func capValue(_ text: String) throws -> PaceRules.Cap {
+        if text == "safe" { return .safe }
+        guard let v = Double(text), v.isFinite, v >= 0, v <= 100 else {
+            try die("--cap takes a percentage from 0 to 100, or safe, not '\(text)'")
+        }
+        return .value(text)
     }
 
     /// `--resume-headroom`: whole points, or `auto` (nil) for the default.
@@ -959,7 +969,9 @@ final class PaceRun {
             if p.name == "pacer_account_info" {
                 if p.label("active") == "true" { active = p.label("account") }
             } else if p.name == "pacer_rate_limit_used_ratio" {
-                pct[slot(p)] = p.value * 100
+                // To six places: 0.57 × 100 is a hair under 57, and a reading
+                // on a `--cap` must not pass for that.
+                pct[slot(p)] = (p.value * 100 * 1_000_000).rounded() / 1_000_000
             } else if p.name == "pacer_rate_limit_live_used_ratio" {
                 // A tenth at most: undo the ratio's float error (0.426 × 100).
                 live[slot(p)] = (p.value * 1000).rounded() / 10
