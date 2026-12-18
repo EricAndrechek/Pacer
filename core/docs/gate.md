@@ -72,7 +72,7 @@ vectors hold every line whole.
 | | Rule | |
 |---|---|---|
 | V1 | PAUSE when any binding window is at or over its limit. | now |
-| V2 | The pause names the window that resets last among those at their limit: that is when work can resume. No reset time comes after every known one; a tie goes to the first listed. | now |
+| V2 | The pause names the window that resets last among those at their limit: that is when work can resume. A window with no known reset is named only when none of those at its limit has one; when one is also full, the text says another window has no known reset and does not promise a resume. A tie goes to the first listed. | now |
 | V3 | A GO ends when the first binding window would reach its limit at its burn, unless it resets before: at least 60 s, at most `--max-age`. | now |
 | V4 | `--eta D` also pauses when a window is forecast to fill within D, ends a GO when one would be, and ends that pause when the forecast clears. | stage 4 |
 | P1 | In a session no percentages are printed, only go, pause and what to do: agents planned with the numbers. `--pacing` beats `PACER_PACING`, the session's mode file and that default, in this order. An unusable setting warns on stderr and is skipped. For a reset further off than `--max-wait`, `status` says stop like `gate`. | now |
@@ -84,7 +84,7 @@ vectors hold every line whole.
 | S1 | In `~/.claude/pace/`: `state-<PACE_RUN>.json`, else `state-session-<first 8 of the session id>.json`, else `state.json`. `--state`, then `PACE_STATE`, name one outright. One session's pause is not another's. | now |
 | S2 | It holds the latest verdict, and the latest per model (and `--account`) under `verdicts`. `status` answers from the named model's; with no model, from the latest. | now |
 | S3 | `status` gates again, by the verdict's own settings, when there is none, it has no readable time or one more than 60 s ahead of the clock, it is older than `--max-age` (an `unknown`, left by a failed gate: older than 60 s), a GO has reached `goUntil`, or a pause its reset. | now |
-| S4 | `status` refuses (3) a verdict for another model, `--margin`, `--cap` or `--account`. Models match as in W3. `--model all` takes only a verdict gated for all models. | now |
+| S4 | `status` refuses (3) a verdict for another model, `--margin`, `--cap` or `--account`. Models match as in W3: `status --model X` takes the verdict under the exact name, else the most recent not-stale one under any name that matches (whichever was gated last), same `--account`. `--model all` takes only a verdict gated for all models, and a verdict that judged all models answers for no named model. | now |
 | S5 | One reader gates again, under an exclusive `flock` on `<file>.lock`. The others look every 0.1 s for 3 s, then answer 3. A `gate` waits 1 s for the lock, then writes anyway. A dead process frees it. | now |
 | S6 | `--no-refresh` only reads the file. | now |
 | S7 | One key to a line, written beside and renamed. Missing keys are tolerated, except the time: older files have no `goUntil` or `verdicts`. After 7 days a verdict is dropped, and so is another session's file. | now |

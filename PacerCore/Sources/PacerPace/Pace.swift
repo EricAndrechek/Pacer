@@ -1232,7 +1232,29 @@ final class PaceRun {
     /// refresh rewrites the file.
     private func callerVerdict() -> PaceStateFile {
         let file = PaceStateFile(path: statePath)
-        return verdictKey.flatMap { file.verdict(for: $0) } ?? file
+        guard let key = verdictKey else { return file }
+        let exact = file.verdict(for: key)
+        if let exact, staleness(exact) == nil { return exact }
+        // No fresh verdict under that exact name: one gated under another name
+        // for the same model answers (W3: `opus` is `claude-opus-5-5`), the
+        // most recent that is not stale. Not `auto`'s, not one that judged all
+        // models, and only for the same `--account`: as under the exact name.
+        if !modelAuto, model != "auto", model != "all" {
+            let flag = account
+            let matches = file.keptVerdicts().filter { kept in
+                guard kept.key != key, kept.verdict.bare("autoModel") != "true",
+                      (kept.verdict.quoted("accountFlag") ?? "") == flag else { return false }
+                let gated = kept.verdict.quoted("model") ?? ""
+                return !gated.isEmpty && gated != "all" && Self.sameModel(gated, model)
+            }.map(\.verdict)
+            func newest(_ list: [PaceStateFile]) -> PaceStateFile? {
+                list.max { ($0.age(now: io.now()) ?? .max) > ($1.age(now: io.now()) ?? .max) }
+            }
+            if let fresh = newest(matches.filter { staleness($0) == nil }) { return fresh }
+            if let exact { return exact }
+            if let old = newest(matches) { return old }
+        }
+        return exact ?? file
     }
 
     /// The login the app wrote down, while Pacer's data still names another
@@ -1476,6 +1498,12 @@ final class PaceRun {
     private func gateOnlyPause(_ trip: PaceRules.Trip) -> String {
         let at = trip.why == "eta" ? "has reached the point the gate stops at" : "is at its limit"
         let clock = resetClock(trip.resetsIn)
+        // Another window at its limit has no known reset: nothing says when
+        // this pause ends, so "it resumes then" would be a promise.
+        if trip.othersUnknownReset {
+            return "this login \(at) until \(clock) at the earliest; another window at its limit has no known reset. "
+                + "Checkpoint, stop, and tell the user."
+        }
         let beyond = trip.resetsIn.flatMap(PaceFormat.integer).map { $0 > maxWait } ?? false
         switch outlook {
         case .expected:
@@ -1628,7 +1656,7 @@ final class PaceRun {
         if gateOnly {
             return "pace: PAUSE — \(gateOnlyPause(trip))\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
         }
-        return "pace: PAUSE — \(tripReason(trip)), resets in \(PaceFormat.human(trip.resetsIn)) (\(PaceFormat.clock(trip.resetsIn, now: io.now()))).\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
+        return "pace: PAUSE — \(tripReason(trip)), resets in \(PaceFormat.human(trip.resetsIn)) (\(PaceFormat.clock(trip.resetsIn, now: io.now()))).\(trip.othersUnknownReset ? " Another window at its limit has no known reset, so this is the earliest it ends." : "")\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
     }
 
     /// Why a verdict cannot be obeyed as it stands.
@@ -1639,6 +1667,8 @@ final class PaceRun {
         /// was set back): a verdict that cannot say how old it is stands for
         /// nothing.
         case undated
+        /// Dated more than a minute ahead of the clock.
+        case future
         case expired(trip: String)
         /// A GO past its `goUntil`: a window it binds was projected to reach
         /// its limit by then (#313).
@@ -1653,7 +1683,8 @@ final class PaceRun {
             switch self {
             case .missing: return "no verdict yet"
             case .old(let age): return "the verdict was \(age < 60 ? "\(age)s" : "\(age / 60)m") old"
-            case .undated: return "the verdict has no usable time"
+            case .undated: return "the verdict has no readable time"
+            case .future: return "the verdict is dated in the future"
             case .expired(let trip): return "the \(trip.isEmpty ? "window" : trip) pause had expired"
             case .spent(let until): return "the go verdict ran out at \(PaceFormat.utcClock(until))"
             case .loginMoved(let to, _): return "the login moved to \(to.prefix(8))"
@@ -1668,7 +1699,8 @@ final class PaceRun {
 
     private func staleness(_ state: PaceStateFile) -> Staleness? {
         guard state.exists else { return .missing }
-        guard let age = state.age(now: io.now()), age >= -Self.clockSkew else { return .undated }
+        guard let age = state.age(now: io.now()) else { return .undated }
+        if age < -Self.clockSkew { return .future }
         if age > maxAge { return .old(age: age) }
         // An `unknown` is what a failed gate leaves. Pacer may be back within
         // the minute, so it must not hold a fan-out blind for a whole shelf life.
@@ -1774,7 +1806,10 @@ final class PaceRun {
             io.out("stale: last gated \(age / 60)m ago (max \(state.quoted("status") == "unknown" ? min(maxAge, Self.unknownLife) : maxAge)s) — treat as unknown and re-gate.\n")
             throw PaceExit(code: 3)
         case .undated?:
-            io.out("stale: the verdict has no usable time — treat as unknown and re-gate.\n")
+            io.out("stale: the verdict has no readable time — treat as unknown and re-gate.\n")
+            throw PaceExit(code: 3)
+        case .future?:
+            io.out("stale: the verdict is dated in the future (the clock was set back?) — treat as unknown and re-gate.\n")
             throw PaceExit(code: 3)
         default:
             break

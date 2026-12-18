@@ -752,8 +752,105 @@
           "args": ["gate"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in ? (?)."],
-            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "switch": "none"}
+            "out": [
+              "pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM). Another window at its limit has no known reset, so this is the earliest it ends."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-with-no-reset-does-not-hide-the-one-that-has-one",
+      "proves": "The week has a known reset and the five hours none, both full: the week is named, and the text does not promise that it resumes then.",
+      "rule": "V2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 6000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 10:40 AM at the earliest; another window at its limit has no known reset. Checkpoint, stop, and tell the user. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pacer: gate-only pacing — these numbers answer the user's question. They never choose a model, fan-out width or scope; `pacer gate` decides when to stop.",
+              "pace: model auto: detected claude-opus-5-5",
+              "5h           99% used · resets in ?       (?)",
+              "7d           99% used · resets in 1h 40m  (Wed 10:40 AM)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-with-no-reset-that-is-not-full-changes-nothing",
+      "proves": "With only the five hours full (the week has no reset time but is not at its limit) the pause is as before: it resumes then.",
+      "rule": "V2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 10, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
           }
         }
       ]

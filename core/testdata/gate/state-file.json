@@ -573,7 +573,7 @@
       "steps": [
         {
           "args": ["status", "--no-refresh"],
-          "expect": {"exit": 3, "reads": 0, "out": ["stale: the verdict has no usable time — treat as unknown and re-gate."], "verdict": {"status": "go"}}
+          "expect": {"exit": 3, "reads": 0, "out": ["stale: the verdict has no readable time — treat as unknown and re-gate."], "verdict": {"status": "go"}}
         },
         {
           "args": ["status"],
@@ -581,7 +581,7 @@
             "exit": 0,
             "reads": 1,
             "out": ["go (until 09:15Z)"],
-            "err": ["pace: the verdict has no usable time — re-gated."],
+            "err": ["pace: the verdict has no readable time — re-gated."],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }
@@ -600,7 +600,7 @@
             "exit": 0,
             "reads": 1,
             "out": ["go (until 09:15Z)"],
-            "err": ["pace: the verdict has no usable time — re-gated."],
+            "err": ["pace: the verdict has no readable time — re-gated."],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }
@@ -631,7 +631,7 @@
             "exit": 0,
             "reads": 1,
             "out": ["go (until 09:15Z)"],
-            "err": ["pace: the verdict has no usable time — re-gated."],
+            "err": ["pace: the verdict is dated in the future — re-gated."],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }
@@ -687,7 +687,7 @@
             "exit": 0,
             "reads": 1,
             "out": ["go (until 09:15Z)"],
-            "err": ["pace: the verdict has no usable time — re-gated."],
+            "err": ["pace: the verdict is dated in the future — re-gated."],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }

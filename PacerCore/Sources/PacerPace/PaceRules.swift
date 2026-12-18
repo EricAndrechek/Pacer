@@ -368,6 +368,9 @@ enum PaceRules {
         var fromSafe = true
         /// For "room": the points below its limit a resume needs.
         var room = 0
+        /// Another window at its limit has no known reset: this one is named
+        /// for its time, but the pause does not end then.
+        var othersUnknownReset = false
     }
 
     // MARK: - How long a GO holds (#313)
@@ -537,6 +540,7 @@ enum PaceRules {
     static func evaluate(_ rows: [PaceRow], cap: Cap, margin: Int = 0, horizon: Int) -> Trip? {
         var best: Trip?
         var bestSeconds = 0.0
+        var unknownReset = false
         for row in rows {
             let safe = safeLimit(row)
             let limit = limit(row, cap: cap, margin: margin)
@@ -554,8 +558,20 @@ enum PaceRules {
                 continue
             }
             // The pause names the window that resets last: that is when work
-            // can resume. No reset time comes after every known one.
-            let s = row.resetsIn.map(PaceFormat.number) ?? .infinity
+            // can resume. A window with no known reset is named only when
+            // none of those at their limit has one; else it is flagged.
+            guard let known = row.resetsIn.map(PaceFormat.number) else {
+                unknownReset = true
+                if best == nil {
+                    best = Trip(label: row.label, percentText: row.percentText, resetsIn: row.resetsIn,
+                                why: why, hitEta: row.hitEta, limit: limit,
+                                identity: row.identity, account: row.account, safe: safe,
+                                fromSafe: cap.number.map { limit < $0 } ?? true)
+                    bestSeconds = -1
+                }
+                continue
+            }
+            let s = known
             if best == nil || s > bestSeconds {
                 best = Trip(label: row.label, percentText: row.percentText, resetsIn: row.resetsIn,
                             why: why, hitEta: row.hitEta, limit: limit,
@@ -564,6 +580,7 @@ enum PaceRules {
                 bestSeconds = s
             }
         }
+        if unknownReset, bestSeconds >= 0 { best?.othersUnknownReset = true }
         return best
     }
 }

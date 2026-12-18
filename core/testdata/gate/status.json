@@ -592,6 +592,268 @@
       ]
     },
     {
+      "name": "a-full-name-finds-the-verdict-gated-for-a-short-one",
+      "proves": "status --model claude-opus-5-5 answers from the opus verdict whichever model was gated last (here sonnet last); claude-sonnet-5 from the sonnet one; another model matches none.",
+      "rule": "S4",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Sonnet|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--model", "sonnet"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Sonnet at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Sonnet|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "sonnet"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:15Z)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Sonnet|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "sonnet"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "claude-sonnet-5"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: Sonnet at 99% >= safe limit 98%; resets in 3d 16h"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Sonnet|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "sonnet"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "claude-haiku-5"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for 'sonnet', not 'claude-haiku-5' — re-gate."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Sonnet|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "sonnet"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-full-name-finds-the-verdict-the-other-order",
+      "proves": "The same with opus gated last.",
+      "rule": "S4",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Sonnet|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "sonnet"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Sonnet at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Sonnet|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z", "kept": ["sonnet", "opus"]}
+          }
+        },
+        {
+          "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:15Z)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z", "kept": ["sonnet", "opus"]}
+          }
+        },
+        {
+          "args": ["status", "--model", "claude-sonnet-5"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: Sonnet at 99% >= safe limit 98%; resets in 3d 16h"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z", "kept": ["sonnet", "opus"]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "of-two-matching-names-the-most-recent-answers",
+      "proves": "Verdicts gated for opus and for opus-5 both match claude-opus-5-5: the later gate answers, in either order.",
+      "rule": "S4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 70,
+          "args": ["gate", "--model", "opus-5"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:10Z", "kept": ["opus", "opus-5"]}
+          }
+        },
+        {
+          "at": 80,
+          "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:16Z)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:10Z", "kept": ["opus", "opus-5"]}
+          }
+        },
+        {
+          "at": 130,
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:17:10Z", "kept": ["opus", "opus-5"]}
+          }
+        },
+        {
+          "at": 140,
+          "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:17Z)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:17:10Z", "kept": ["opus", "opus-5"]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-stale-match-does-not-answer-beside-a-fresh-one",
+      "proves": "The newer verdict (a pause whose window has since reset) is stale; the older GO under another matching name answers.",
+      "rule": "S4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [{"at": 100, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 60, "read_ago": 0}]}}],
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus-5"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 100,
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 1m (Wed 9:02 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "60",
+              "switch": "none",
+              "kept": ["opus-5", "opus"]
+            }
+          }
+        },
+        {
+          "at": 110,
+          "args": ["status", "--model", "claude-opus-5-5", "--no-refresh"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 99% >= safe limit 98%; resets in 1m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "60",
+              "switch": "none",
+              "kept": ["opus-5", "opus"]
+            }
+          }
+        },
+        {
+          "at": 170,
+          "args": ["status", "--model", "claude-opus-5-5", "--no-refresh"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:15Z)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "60",
+              "switch": "none",
+              "kept": ["opus-5", "opus"]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "each-model-keeps-its-own-verdict",
       "proves": "Gated for two models, each is answered from its own; with no model, from the latest.",
       "rule": "S2",

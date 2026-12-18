@@ -257,7 +257,8 @@ own `PACE_RUN`; that still works.)
   safe limit, so the reserve tracks the burn instead of being a fixed number.
   With `--cap`, each window takes the lower of the two. `status` refuses a
   verdict gated with a different margin or cap, and a model by the name the gate
-  matches it by (`opus` is `claude-opus-5-5`); `--model all` takes only a verdict
+  matches it by (`opus` is `claude-opus-5-5`: `status --model claude-opus-5-5`
+  answers from the `opus` verdict, the most recent that is not stale); `--model all` takes only a verdict
   gated for all models.
 - `--model NAME|auto|all` (default: `auto` in a Claude Code session, else
   `all`): only gate on windows that constrain this model. `auto` asks Pacer

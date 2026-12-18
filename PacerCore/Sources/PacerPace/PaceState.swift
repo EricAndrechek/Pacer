@@ -253,6 +253,14 @@ struct PaceStateFile {
         return PaceStateFile(path: path, slotText: slot.lines.joined(separator: "\n"))
     }
 
+    /// Every verdict the file keeps per model (#530), with its key, in file order.
+    func keptVerdicts() -> [(key: String, verdict: PaceStateFile)] {
+        guard slotText == nil, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        return Self.slots(in: text).map { slot in
+            (slot.key, PaceStateFile(path: path, slotText: slot.lines.joined(separator: "\n")))
+        }
+    }
+
     var exists: Bool { slotText != nil || FileManager.default.fileExists(atPath: path) }
 
     /// The part of a session id a default state file is named by: its first
