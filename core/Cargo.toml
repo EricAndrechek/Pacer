@@ -12,7 +12,11 @@ publish = false
 # Every dependency of every crate is named here once, with the reason it exists.
 [workspace.dependencies]
 pacer-domain = { path = "crates/domain" }
+pacer-engine = { path = "crates/engine" }
+pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
+pacer-source-claude = { path = "crates/source-claude" }
+pacer-store-sqlite = { path = "crates/store-sqlite" }
 serde = { version = "1.0.230", features = ["derive"] }
 # float_roundtrip: a reading must come back as the exact number that was written.
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
@@ -25,8 +29,19 @@ sha2 = { version = "0.11.3", default-features = false }
 # The store. `bundled` compiles SQLite in, so every machine runs the version the
 # tests ran on; `cache` keeps the statements a writer repeats for each fact.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+# The offset from UTC at a moment, which only the system's C library knows. The
+# standard library has nothing for it, and the crates that do bring a calendar too.
+libc = "0.2.191"
+# Splits a command line into its parts and nothing more: no dependency of its own.
+lexopt = "0.3.2"
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+# What people get is built once and started many times a day.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 
 # Every crate inherits these (checked by `cargo xtask check`) except the two
 # that must call the operating system directly: platform-native and statusline.

@@ -11,5 +11,13 @@ publish.workspace = true
 pacer-domain.workspace = true
 pacer-ports.workspace = true
 
-[lints]
-workspace = true
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# The workspace's, but for `unsafe`: the system is called from here.
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+disallowed_methods = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
