@@ -44,7 +44,7 @@ vectors hold every line whole.
 
 | | Rule | |
 |---|---|---|
-| W1 | The login is the first of these: `--account` (a unique prefix will do), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. Several logins and none of these: all are judged. A GO that had to guess says so. | now, Q3, Q7 |
+| W1 | The login is the first of these: `--account` (a unique prefix will do, or `all`), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. `--account all` (or `PACE_ACCOUNT=all`) judges every login, whatever else is known. Several logins and none of these: all are judged. A GO that had to guess says so. | now, Q7 |
 | W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. | now |
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
 | W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. | now |
@@ -157,8 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q3** `--account all` judges only the active login. The help and the skill
-  say every login, which is what `PACE_ACCOUNT=all` does.
 - **Q4** The limit has no floor. A big jump between two readings can put it
   under zero, and an empty window pauses.
 - **Q5** 57% passes `--cap 57`, as do 29 and 58: percentages travel as ratios,

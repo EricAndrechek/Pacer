@@ -171,10 +171,9 @@
       ]
     },
     {
-      "name": "account-all-judges-only-the-active-login",
-      "proves": "--account all reads one login, where the help says every login.",
+      "name": "account-all-judges-every-login",
+      "proves": "--account all judges every login, as PACE_ACCOUNT=all does.",
       "rule": "W1",
-      "doubt": "Q3",
       "world": {
         "logins": [
           {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
@@ -191,28 +190,30 @@
         {
           "args": ["gate", "--account", "all"],
           "expect": {
-            "exit": 0,
-            "out": [
-              "pace: GO — 5h 12%, 7d 30% (safe limit 5h 98%, 7d 98%). (2 accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
-            ],
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h on glob0002 at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
           }
         },
         {
           "args": ["report", "--account", "all"],
           "expect": {
             "exit": 0,
-            "out": ["5h           12% used · resets in 1h 40m  (Wed 10:40 AM)", "7d           30% used · resets in 3d 16h  (Sun 1:53 AM)"],
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+            "out": [
+              "acme0001 5h           12% used · resets in 1h 40m  (Wed 10:40 AM)",
+              "acme0001 7d           30% used · resets in 3d 16h  (Sun 1:53 AM)",
+              "glob0002 5h           98% used · resets in 5m      (Wed 9:05 AM)",
+              "glob0002 7d           30% used · resets in 3d 16h  (Sun 1:53 AM)"
+            ],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
           }
         }
       ]
     },
     {
       "name": "account-all-from-the-environment-judges-every-login",
-      "proves": "PACE_ACCOUNT=all does judge them all.",
+      "proves": "PACE_ACCOUNT=all judges them all.",
       "rule": "W1",
-      "doubt": "Q3",
       "env": {"PACE_ACCOUNT": "all"},
       "world": {
         "logins": [

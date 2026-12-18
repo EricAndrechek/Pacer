@@ -844,7 +844,11 @@ final class PaceRun {
     private func setScope() {
         scope = []
         want = env["PACE_ACCOUNT"] ?? ""
-        if !account.isEmpty, account != "all" {
+        if account == "all" {
+            // Every login judged, from the flag as from PACE_ACCOUNT: it must
+            // not fall back to the session's or the active one.
+            want = "all"
+        } else if !account.isEmpty {
             scope = [URLQueryItem(name: "account", value: account)]
             want = account
         } else if !sessionAccount.isEmpty, !sessionMayStillBill.isEmpty {
