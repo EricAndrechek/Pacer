@@ -1,0 +1,105 @@
+use serde::{Deserialize, Serialize};
+
+use crate::fact::{FactKey, Invalid, Kind, amount, bounded, moment, named, spelled};
+use crate::{
+    AccountId, Extras, ModelId, ProviderId, ReportedCost, Request, SessionId, Tokens, TurnId, UtcMs, WriterId,
+};
+
+/// Usage known only as a total: of a session, a turn, or a stretch of time such
+/// as a provider's billing day. It stands in for requests Pacer never saw and is
+/// never added to requests it covers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageTotal {
+    pub provider: ProviderId,
+    pub writer: WriterId,
+    /// When the provider said it. A later total of the same work replaces it.
+    pub at: UtcMs,
+    /// What it covers: everything that matches each of these that is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<UtcMs>,
+    /// Up to, not including.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<UtcMs>,
+    /// The account it is for, on every machine. `None`: this machine's work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(flatten)]
+    pub tokens: Tokens,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<ReportedCost>,
+    #[serde(flatten)]
+    pub extras: Extras,
+}
+
+impl UsageTotal {
+    /// The moment its usage is counted at.
+    pub fn counted_at(&self) -> UtcMs {
+        self.from.unwrap_or(self.at)
+    }
+
+    /// Whether `request`, which belonged to `account`, is part of this total. One
+    /// such request is enough to leave the total out of every sum. A request
+    /// whose account or model is unknown may be part of it, so it counts as one:
+    /// showing too little beats counting work twice.
+    pub fn covers(&self, request: &Request, account: Option<&AccountId>) -> bool {
+        fn agree<T: PartialEq>(mine: Option<&T>, theirs: Option<&T>) -> bool {
+            mine.is_none() || theirs.is_none() || mine == theirs
+        }
+        self.provider == request.provider
+            && (self.account.is_some() || self.writer == request.writer)
+            && agree(self.account.as_ref(), account)
+            && agree(self.model.as_ref(), request.model.as_ref())
+            && (self.session.is_none() || self.session == request.session)
+            && (self.turn.is_none() || self.turn == request.turn)
+            && self.from.is_none_or(|from| from <= request.at)
+            && self.to.is_none_or(|to| request.at < to)
+    }
+}
+
+impl Kind for UsageTotal {
+    fn key(&self) -> FactKey {
+        let time = |at: Option<UtcMs>| at.map(|at| at.0.to_string()).unwrap_or_default();
+        let (owner, id) = match &self.account {
+            Some(account) => ("account", account.as_str()),
+            None => ("writer", self.writer.as_str()),
+        };
+        FactKey::join(&[
+            "total",
+            self.provider.as_str(),
+            owner,
+            id,
+            self.session.as_ref().map_or("", SessionId::as_str),
+            self.turn.as_ref().map_or("", TurnId::as_str),
+            &time(self.from),
+            &time(self.to),
+            self.model.as_ref().map_or("", ModelId::as_str),
+        ])
+    }
+
+    fn check(&self) -> Result<(), Invalid> {
+        if self.session.is_none() && self.turn.is_none() && (self.from.is_none() || self.to.is_none()) {
+            return Err(Invalid { field: "total", problem: "does not say what it covers" });
+        }
+        for at in [self.from, self.to].into_iter().flatten() {
+            moment("from or to", at)?;
+        }
+        if let Some(cost) = &self.cost {
+            amount("cost", Some(cost.amount))?;
+            named("cost unit", cost.unit.as_str())?;
+        }
+        bounded("requests", self.requests)?;
+        self.tokens.check()
+    }
+
+    fn beats(&self, other: &Self) -> bool {
+        self.at.cmp(&other.at).then_with(|| spelled(other).cmp(&spelled(self))).is_gt()
+    }
+}

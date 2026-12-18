@@ -1,0 +1,258 @@
+//! Limits as data. No limit of any provider is named in this crate: an id, a
+//! kind of window, an amount and a scope describe all of them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::fact::{FactKey, Invalid, Kind, amount, moment, named, spelled};
+use crate::open::open_enum;
+use crate::{AccountId, Extras, ProviderId, SourceId, Unit, UtcMs, WindowId, WriterId};
+
+/// Readings have no id of their own. Two of the same limit from the same source
+/// within one minute are the same reading, and the later one is kept.
+pub const LIMIT_BUCKET_MS: i64 = 60_000;
+
+open_enum! {
+    /// When a limit gives its room back.
+    WindowKind {
+        /// A set length that begins with the first use.
+        Rolling = "rolling",
+        /// A set length that repeats whether or not it is used.
+        Fixed = "fixed",
+        /// With the calendar: at midnight, or on the first of the month.
+        Calendar = "calendar",
+        /// A little at a time, with no moment of reset.
+        Continuous = "continuous",
+        /// Never: a balance that runs down.
+        None = "none",
+        Unknown = "unknown",
+    }
+}
+
+open_enum! {
+    /// What a limit counts. [`LimitReading::scope_of`] says which one.
+    LimitScope {
+        Account = "account",
+        Model = "model",
+        /// Several products or models that draw on one limit.
+        Group = "group",
+        /// An amount that several accounts draw on.
+        Pool = "pool",
+    }
+}
+
+open_enum! {
+    /// What happens when a limit is used up.
+    AtEnd {
+        /// Requests are refused until it resets.
+        Blocked = "blocked",
+        /// Further use is paid for, up to a budget.
+        Budget = "budget",
+        /// Requests still work, slower or on a smaller model.
+        Degraded = "degraded",
+    }
+}
+
+/// How much of a limit is used, in the terms the provider used: a share, or
+/// counts in some unit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Amount {
+    /// 1.0 is the whole limit. Some providers report more than that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<Unit>,
+}
+
+impl Amount {
+    pub fn share(fraction: f64) -> Self {
+        Self { fraction: Some(fraction), ..Self::default() }
+    }
+
+    /// The share used, from whichever numbers were given. `None` is "no signal",
+    /// never zero: a balance without a total has no share.
+    pub fn used_fraction(&self) -> Option<f64> {
+        if self.fraction.is_some() {
+            return self.fraction;
+        }
+        let total = self.total.filter(|total| *total > 0.0)?;
+        let used = self.used.or_else(|| self.left.map(|left| total - left))?;
+        Some(used / total)
+    }
+}
+
+/// What one source said about one limit at one moment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LimitReading {
+    pub provider: ProviderId,
+    pub writer: WriterId,
+    pub at: UtcMs,
+    pub source: SourceId,
+    /// `None` when nothing said whose limit this is. Kept, never guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
+    pub window: WindowId,
+    /// The provider's name for it, for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "window_kind")]
+    pub kind: WindowKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<i64>,
+    pub scope: LimitScope,
+    /// The model, group or pool; nothing for an account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_of: Option<String>,
+    #[serde(flatten)]
+    pub amount: Amount,
+    /// The smallest difference this source can show, in the terms of `amount`:
+    /// 0.01 for a whole percent. `None` when it is as exact as it was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// By how much the truth may be higher, when a source is known to round
+    /// down or to lag. Whoever compares with a safe limit adds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_by: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<UtcMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<UtcMs>,
+    /// In order: a budget and then blocked, say. Empty when not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at_end: Vec<AtEnd>,
+    /// The provider said it is refusing requests over this limit right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusing: Option<bool>,
+    #[serde(flatten)]
+    pub extras: Extras,
+}
+
+impl Kind for LimitReading {
+    fn key(&self) -> FactKey {
+        // Two machines reading one account's limit in the same minute saw the
+        // same thing. Without an account they cannot know that, so each keeps
+        // its own.
+        let (owner, id) = match &self.account {
+            Some(account) => ("account", account.as_str()),
+            None => ("writer", self.writer.as_str()),
+        };
+        let bucket = self.at.0.div_euclid(LIMIT_BUCKET_MS).to_string();
+        let (window, source) = (self.window.as_str(), self.source.as_str());
+        FactKey::join(&["limit", self.provider.as_str(), owner, id, window, source, &bucket])
+    }
+
+    fn check(&self) -> Result<(), Invalid> {
+        named("window", self.window.as_str())?;
+        named("source", self.source.as_str())?;
+        if let Some(account) = &self.account {
+            named("account", account.as_str())?;
+        }
+        let Amount { fraction, used, left, total, unit: _ } = &self.amount;
+        for number in [fraction, used, left, total, &self.step, &self.low_by] {
+            amount("limit", *number)?;
+        }
+        for at in [self.starts, self.resets].into_iter().flatten() {
+            moment("starts or resets", at)?;
+        }
+        match self.length_ms {
+            Some(length) if length <= 0 => Err(Invalid { field: "length_ms", problem: "is not positive" }),
+            _ => Ok(()),
+        }
+    }
+
+    fn beats(&self, other: &Self) -> bool {
+        let rank = |copy: &Self| (copy.at, copy.amount.used_fraction());
+        rank(self)
+            .partial_cmp(&rank(other))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| spelled(other).cmp(&spelled(self)))
+            .is_gt()
+    }
+}
+
+/// Whether a reading that resets at `reading` belongs to the cycle that resets
+/// at `cycle`, for a window `length_ms` long.
+///
+/// Never compare reset times with `==`: a server works them out again for each
+/// answer, and one cycle carries thousands that differ by milliseconds. Resets
+/// of neighbouring cycles are a whole window apart, so "within half a window" is
+/// never ambiguous. A reading with no reset time belongs: that is what a window
+/// looks like after a reset, before the next use starts it again.
+pub fn same_cycle(reading: Option<UtcMs>, cycle: UtcMs, length_ms: i64) -> bool {
+    reading.is_none_or(|reading| reading.0.abs_diff(cycle.0) < length_ms.unsigned_abs() / 2)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::Fact;
+
+    pub(crate) fn reading(at: i64, percent: f64) -> LimitReading {
+        LimitReading {
+            provider: ProviderId::new("claude-code"),
+            writer: WriterId::new("w1"),
+            at: UtcMs(at),
+            source: SourceId::new("statusline"),
+            account: Some(AccountId::in_realm("anthropic", "acme")),
+            window: WindowId::new("week"),
+            label: None,
+            kind: WindowKind::Fixed,
+            length_ms: Some(7 * 24 * 3_600_000),
+            scope: LimitScope::Account,
+            scope_of: None,
+            amount: Amount::share(percent / 100.0),
+            step: Some(0.01),
+            low_by: Some(0.01),
+            starts: None,
+            resets: None,
+            at_end: vec![AtEnd::Budget, AtEnd::Blocked],
+            refusing: None,
+            extras: Extras::default(),
+        }
+    }
+
+    #[test]
+    fn a_cycle_absorbs_jitter_but_not_its_neighbour() {
+        let length = 5 * 3_600_000;
+        let cycle = UtcMs(1_766_000_000_000);
+        assert!(same_cycle(Some(UtcMs(cycle.0 + 412)), cycle, length));
+        assert!(same_cycle(Some(UtcMs(cycle.0 - 412)), cycle, length));
+        assert!(same_cycle(None, cycle, length));
+        assert!(!same_cycle(Some(UtcMs(cycle.0 + length)), cycle, length));
+        assert!(!same_cycle(Some(UtcMs(cycle.0 - length)), cycle, length));
+        assert!(!same_cycle(Some(UtcMs(cycle.0 + length / 2)), cycle, length));
+    }
+
+    #[test]
+    fn the_later_reading_of_a_minute_is_kept() {
+        let minute = 29_433_333 * LIMIT_BUCKET_MS;
+        let (early, late) = (reading(minute + 5, 46.0), reading(minute + 50, 47.0));
+        assert_eq!(Kind::key(&early), Kind::key(&late));
+        assert_eq!(Fact::from(late.clone()).merge(early.clone().into()), Fact::from(late.clone()));
+        assert_eq!(Fact::from(early).merge(late.clone().into()), Fact::from(late));
+        assert_ne!(Kind::key(&reading(minute, 46.0)), Kind::key(&reading(minute + LIMIT_BUCKET_MS, 46.0)));
+    }
+
+    #[test]
+    fn readings_without_an_account_stay_apart_by_machine() {
+        let unknown = |writer| LimitReading { account: None, writer: WriterId::new(writer), ..reading(5, 1.0) };
+        assert_ne!(Kind::key(&unknown("w1")), Kind::key(&unknown("w2")));
+        let known = |writer| LimitReading { writer: WriterId::new(writer), ..reading(5, 1.0) };
+        assert_eq!(Kind::key(&known("w1")), Kind::key(&known("w2")));
+    }
+
+    #[test]
+    fn a_share_comes_from_whatever_was_reported() {
+        let counts = |used, left, total| Amount { used, left, total, ..Amount::default() };
+        assert_eq!(counts(Some(34.0), None, Some(100.0)).used_fraction(), Some(0.34));
+        assert_eq!(counts(None, Some(25.0), Some(100.0)).used_fraction(), Some(0.75));
+        assert_eq!(counts(Some(12.5), None, None).used_fraction(), None);
+        assert_eq!(counts(Some(0.0), None, Some(0.0)).used_fraction(), None);
+        assert_eq!(Amount::share(1.04).used_fraction(), Some(1.04));
+    }
+}

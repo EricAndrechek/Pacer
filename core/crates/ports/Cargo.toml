@@ -1,0 +1,24 @@
+[package]
+name = "pacer-ports"
+description = "The interfaces between Pacer's engine and everything it can be given: stores, sources, the system."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# In-memory versions of every interface, and the tests a store must pass.
+# For dev-dependencies: `pacer-ports = { workspace = true, features = ["testing"] }`.
+testing = ["dep:proptest"]
+
+[dependencies]
+pacer-domain.workspace = true
+proptest = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+# What CI builds with; rustup installs it. Bumped on purpose, so a new clippy
+# never fails a change that did not cause it.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

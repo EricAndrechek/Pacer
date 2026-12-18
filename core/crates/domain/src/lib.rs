@@ -1,0 +1,41 @@
+//! What Pacer knows, and the rules that need nothing but what it knows.
+//!
+//! Facts ([`Fact`]) are what was observed: written once, keyed so that two
+//! machines can merge their histories in any order. Everything else (cost,
+//! projects, totals) is worked out from them and can always be rebuilt.
+//!
+//! Nothing here reads a file, a clock or the network, and the crate compiles to
+//! WebAssembly: the same counting runs in a daemon, a command and a hub.
+
+mod account;
+mod batch_file;
+mod error;
+mod fact;
+mod folder;
+mod ids;
+mod limit;
+mod open;
+mod record;
+mod request;
+mod session;
+mod setting;
+mod time;
+mod tokens;
+mod total;
+
+pub use account::{AccountLink, AccountLinks, Evidence};
+pub use batch_file::{BatchError, BatchFile, BatchHeader, read_batch, write_batch};
+pub use error::{ErrorKind, ProviderError};
+pub use fact::{Extras, Fact, FactKey, Invalid};
+pub use folder::{FolderObservation, FolderState, Remote, RemoteAddress, Repository};
+pub use ids::{
+    AccountId, LoginId, ModelId, ProjectId, ProviderId, SessionId, SourceId, TurnId, Unit, WindowId, WriterId,
+};
+pub use limit::{Amount, AtEnd, LIMIT_BUCKET_MS, LimitReading, LimitScope, WindowKind, same_cycle};
+pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};
+pub use request::{ReportedCost, Request, RequestId, settle};
+pub use session::{SessionEvent, SessionEventKind};
+pub use setting::{SettingChange, SettingScope};
+pub use time::{Day, Month, SLOT_MS, Slot, SlotSpan, UtcMs, Zone};
+pub use tokens::{NanoUsd, Tally, TokenTotals, Tokens, Usage};
+pub use total::UsageTotal;

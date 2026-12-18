@@ -1,0 +1,234 @@
+//! The envelope every fact shares: who said it, when, its key, what it must
+//! satisfy, and which of two copies of it is kept.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    AccountLink, FolderObservation, LimitReading, ProviderError, ProviderId, Request, SessionEvent, UsageTotal, UtcMs,
+    WriterId,
+};
+
+/// Fields Pacer has no name for, kept, exported and merged as they came.
+///
+/// Two kinds arrive here and cannot collide. What a provider said is stored
+/// under `<provider>.<name>` ([`Extras::set`]). A name without a dot was written
+/// by a newer Pacer, and is written back untouched.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Extras(BTreeMap<String, Value>);
+
+impl Extras {
+    pub fn set(&mut self, provider: &ProviderId, name: &str, value: Value) {
+        self.0.insert(format!("{provider}.{name}"), value);
+    }
+
+    pub fn get(&self, provider: &ProviderId, name: &str) -> Option<&Value> {
+        self.0.get(&format!("{provider}.{name}"))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
+    /// Adds what `other` has and this does not.
+    pub(crate) fn fill(&mut self, other: &Self) {
+        for (name, value) in &other.0 {
+            self.0.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+/// Names one fact, the same on every machine that has it, and begins with the
+/// kind of fact it names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FactKey(String);
+
+impl FactKey {
+    /// Joins with `/`, escaping it inside a part so two facts can never share a
+    /// key by the accident of what their ids contain.
+    pub(crate) fn join(parts: &[&str]) -> Self {
+        let escaped: Vec<_> = parts.iter().map(|part| part.replace('%', "%25").replace('/', "%2F")).collect();
+        Self(escaped.join("/"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for FactKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why a fact cannot be accepted. Names the field, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid {
+    pub field: &'static str,
+    pub problem: &'static str,
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.field, self.problem)
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// What every kind of fact defines.
+pub(crate) trait Kind: Serialize + PartialEq {
+    fn key(&self) -> FactKey;
+
+    /// Checks on the fields only this kind has.
+    fn check(&self) -> Result<(), Invalid>;
+
+    /// Whether this copy is kept over `other`, which has the same key. A total
+    /// order that looks only at the two copies, so the answer never depends on
+    /// which arrived first. Unless a kind has a better reason, the copy that
+    /// spells out smaller is kept: arbitrary, and the same everywhere.
+    fn beats(&self, other: &Self) -> bool {
+        spelled(self) < spelled(other)
+    }
+}
+
+/// A copy as text with its fields in a fixed order: the last tie-break.
+pub(crate) fn spelled<T: Serialize + ?Sized>(fact: &T) -> String {
+    serde_json::to_string(fact).unwrap_or_default()
+}
+
+macro_rules! facts {
+    ($($(#[$meta:meta])* $variant:ident($kind:ty) = $word:literal),+ $(,)?) => {
+        /// Something observed. Never edited; a better copy of the same fact
+        /// replaces a worse one by [`Fact::merge`].
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum Fact {
+            $($(#[$meta])* $variant($kind),)+
+        }
+
+        impl Fact {
+            /// The word for this kind of fact in a record and in its key.
+            pub fn kind(&self) -> &'static str {
+                match self { $(Self::$variant(_) => $word,)+ }
+            }
+
+            pub fn provider(&self) -> &ProviderId {
+                match self { $(Self::$variant(fact) => &fact.provider,)+ }
+            }
+
+            pub fn writer(&self) -> &WriterId {
+                match self { $(Self::$variant(fact) => &fact.writer,)+ }
+            }
+
+            pub fn at(&self) -> UtcMs {
+                match self { $(Self::$variant(fact) => fact.at,)+ }
+            }
+
+            /// Unique among every fact of every machine.
+            pub fn key(&self) -> FactKey {
+                match self { $(Self::$variant(fact) => Kind::key(fact),)+ }
+            }
+
+            /// Whether the fact may be stored. A source drops and counts one
+            /// that may not; a store refuses the whole batch.
+            pub fn check(&self) -> Result<(), Invalid> {
+                provider_name(self.provider())?;
+                named("writer", self.writer().as_str())?;
+                moment("at", self.at())?;
+                match self { $(Self::$variant(fact) => Kind::check(fact),)+ }
+            }
+
+            /// The copy to keep of two with the same key. The same answer in any
+            /// order and however often a copy is seen.
+            #[must_use]
+            pub fn merge(self, other: Self) -> Self {
+                let replace = match (&self, &other) {
+                    $((Self::$variant(mine), Self::$variant(theirs)) => theirs.beats(mine),)+
+                    _ => false,
+                };
+                debug_assert_eq!(self.key(), other.key());
+                if replace { other } else { self }
+            }
+
+            pub(crate) fn from_json(kind: &str, json: &str) -> Option<serde_json::Result<Self>> {
+                match kind {
+                    $($word => Some(serde_json::from_str::<$kind>(json).map(|mut fact| {
+                        for envelope in crate::record::ENVELOPE {
+                            fact.extras.remove(envelope);
+                        }
+                        Self::$variant(fact)
+                    })),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl Serialize for Fact {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                match self { $(Self::$variant(fact) => fact.serialize(s),)+ }
+            }
+        }
+
+        $(impl From<$kind> for Fact {
+            fn from(fact: $kind) -> Self {
+                Self::$variant(fact)
+            }
+        })+
+    };
+}
+
+facts! {
+    Request(Request) = "request",
+    Limit(LimitReading) = "limit",
+    Session(SessionEvent) = "session",
+    Folder(FolderObservation) = "folder",
+    Account(AccountLink) = "account",
+    Total(UsageTotal) = "total",
+    Error(ProviderError) = "error",
+}
+
+/// More than any one request, limit or day holds, and small enough that sums of
+/// millions of them stay exact.
+const MOST: u64 = 1_000_000_000_000;
+
+pub(crate) fn bounded(field: &'static str, count: Option<u64>) -> Result<(), Invalid> {
+    match count {
+        Some(count) if count > MOST => Err(Invalid { field, problem: "is too large" }),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn amount(field: &'static str, amount: Option<f64>) -> Result<(), Invalid> {
+    match amount {
+        Some(amount) if !amount.is_finite() => Err(Invalid { field, problem: "is not a number" }),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn named(field: &'static str, id: &str) -> Result<(), Invalid> {
+    if id.is_empty() { Err(Invalid { field, problem: "is empty" }) } else { Ok(()) }
+}
+
+pub(crate) fn moment(field: &'static str, at: UtcMs) -> Result<(), Invalid> {
+    if at >= UtcMs(0) && at < UtcMs::END { Ok(()) } else { Err(Invalid { field, problem: "is not a plausible time" }) }
+}
+
+fn provider_name(provider: &ProviderId) -> Result<(), Invalid> {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    named("provider", provider.as_str())?;
+    if provider.as_str().chars().all(plain) {
+        Ok(())
+    } else {
+        Err(Invalid { field: "provider", problem: "has a character other than a-z, 0-9 and -" })
+    }
+}
