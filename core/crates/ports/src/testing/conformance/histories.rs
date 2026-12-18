@@ -137,7 +137,7 @@ pub fn two_machines_merge_either_way(open: Open) {
             let facts = batch
                 .facts
                 .iter()
-                .filter(|fact| !matches!(fact, Fact::Request(r) if r.id.is_local()));
+                .filter(|fact| !matches!(fact, Fact::Request(r) if r.id.is_local() || !r.finished));
             Batch {
                 facts: facts.cloned().collect(),
                 ..batch.clone()

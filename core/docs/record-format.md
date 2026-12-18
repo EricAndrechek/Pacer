@@ -6,22 +6,22 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 
 ## Every record
 
-- `v`: the format version. It is raised only when an older reader would
-  misunderstand a line. A reader refuses a line with a higher one.
-- `t`: the kind of record. A kind a reader does not know is written back exactly
-  as it came and is not stored.
-- `key`: the record's identity, the same on every machine. It is made from the
-  other fields, so a reader checks it, and a service that only drops repeats
-  needs nothing else. Parts are joined with `/`; `%` and `/` inside one are
-  written `%25` and `%2F`.
+- `v`: the format version. It is raised only when an older reader would misunderstand a
+  line. A reader refuses a line with a higher one.
+- `t`: the kind of record. A reader does not store a kind it does not know, so it keeps
+  the batch file and reads it again once it knows every kind in it.
+- `key`: the record's identity, the same on every machine. It is made from the other
+  fields, so a reader checks it, and a service that only drops repeats needs nothing else.
+  Parts are joined with `/`; `%` and `/` inside one are written `%25` and `%2F`.
 - `at`: UTC, milliseconds since 1970. `provider`: the agent it is about (`a-z`, `0-9`, `-`).
 - `writer`: the random id of the store that wrote it. When several did, the smallest, and
   `other_writers` has the rest, sorted.
 - **A missing field means "not known".** It is never zero, and never written as null
   (except a setting's removed `value`).
-- **Fields a reader does not know are kept** and written back. A provider's own
-  fields have its name and a dot in front (`claude-code.ttft_ms`); a name without
-  a dot belongs to a later Pacer. Whole numbers beyond 64 bits must be text.
+- **Fields and words a reader does not know are kept** and written back, also inside
+  `repo`, a remote and `cost`. A provider's own fields have its name and a dot in front
+  (`claude-code.ttft_ms`); a name without a dot belongs to a later Pacer. Whole numbers
+  beyond 64 bits must be text.
 
 ## Kinds
 
@@ -39,18 +39,21 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 {"v":1,"t":"setting","key":"setting/gate.safe_percent/account/anthropic%2Facme","name":"gate.safe_percent","scope":"account","scope_of":"anthropic/acme","value":null,"at":1766000000000,"writer":"w1"}
 ```
 
-- **request**: the token kinds `in`, `out`, `cache_read`, `cache_5m`, `cache_1h` and
-  `in_mixed` (input whose cached part is unknown) never overlap. `thinking` is
-  inside `out`. `part` marks every model call but the last of an answer that took
-  several. `local` replaces `request` when the provider gave no id; such a record
-  (`request-local/…`) is never sent to another machine.
-- **limit**: `fraction` (1 is all of it), or `used`, `left`, `total` and `unit`.
-  `step` is the source's smallest difference, `low_by` how much higher the truth
-  may be. The key names whose limit it is, its `window`, `scope`, `scope_of`, `source` and
-  the minute. Whose: the `account`, else the `writer` and its `login`, else the `session`,
-  else the `writer`.
-- **account**: from `at` on, a session, or else a login (`login`; absent for the
-  machine's ordinary one), belonged to `account`.
+- **request**: only the agent's transcript sets `message`. Telemetry that names no
+  `request` is dropped, not given a `local` id: the transcript has it too. The token kinds
+  `in`, `out`, `cache_read`, `cache_5m`, `cache_1h` and `in_mixed` (input whose cached
+  part is unknown) never overlap. `thinking` is inside `out`. `part` marks every model
+  call but the last of an answer that took several. `local` replaces `request` when the
+  provider gave no id; such a record (`request-local/…`) is never sent to another machine.
+- **limit**: `fraction` (1 is all of it), or `used`, `left`, `total` and `unit`. `step` is
+  the source's smallest difference, `low_by` how much higher the truth may be. The key
+  names whose limit it is, its `window`, `scope`, `scope_of`, `source` and the minute.
+  Whose: the `account`, else the `writer` and its `login`, else the `session`, else the
+  `writer`.
+- **account**: from `at` on, a session, or else a login (`login`; absent for the machine's
+  ordinary one), belonged to `account`.
+- **machine**: what it was like from `at` on, written when that changes. The name is
+  personal: it is for this person's own screens, and nothing sends it by itself.
 - **total**: work known only as a sum. It covers what matches every one of `session`,
   `turn`, `from`/`to`, `account` and `model` that is set.
 
@@ -68,12 +71,15 @@ writers of both (a setting does not):
 | any, still tied | write each one's fields, without `v`, `t`, `key` and the writers, as JSON sorted by name: the one that sorts first as bytes (setting: last) |
 
 A request with no `message` and one with it are both kept. Only the one with it is
-counted, completed with what the other knows (`settle` in `request.rs`).
+counted, completed with what the other knows; of several, the first finished one by key
+takes that (`settle` in `request.rs`). Readings kept under a session or a login are put
+together when their account is known (`settle_limits` in `limit.rs`).
 
 ## Batches
 
 A file of records that never changes once written: one series per writer, each naming
-the batch before it. Compressed with zstd by whoever stores it.
+the batch before it. Compressed with zstd by whoever stores it. Of requests it holds only
+those that are `done` and have the provider's id.
 
 ```
 {"v":1,"t":"batch","writer":"w1","seq":12,"prev":"<sha256 of batch 11>","at":1766000000000}

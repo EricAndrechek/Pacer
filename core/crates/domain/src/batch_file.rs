@@ -75,13 +75,17 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
-/// The batch as text, and its hash. Requests without a provider's id are left
-/// out: no other machine could recognise one, so it would be counted again.
+/// The batch as text, and its hash. It holds no request without a provider's id:
+/// no other machine could recognise one, so it would be counted again. Nor one that
+/// is not finished: it comes in a later batch once it is, so that a service that
+/// keeps the first copy of everything is right too.
 pub fn write_batch(header: &BatchHeader, records: &[Record]) -> (String, String) {
     let mut text = line("batch", header);
     let mut count = 0;
     for record in records {
-        if matches!(record, Record::Fact(Fact::Request(request)) if request.id.is_local()) {
+        if let Record::Fact(Fact::Request(request)) = record
+            && (request.id.is_local() || !request.finished)
+        {
             continue;
         }
         text.push_str(&write_record(record));
@@ -186,6 +190,23 @@ mod tests {
             (3, 0, &hash)
         );
         assert_eq!(write_batch(&read.header, &read.records), (text, hash));
+    }
+
+    #[test]
+    fn a_batch_holds_only_requests_that_are_final_everywhere() {
+        let request = |id: &str, done: bool| {
+            let line = format!(
+                r#"{{"v":1,"t":"request","provider":"claude-code","writer":"w1","at":5,{id},"done":{done}}}"#
+            );
+            read_record(&line).unwrap()
+        };
+        let records = [
+            request(r#""request":"r1""#, true),
+            request(r#""request":"r2""#, false),
+            request(r#""local":"line-9""#, true),
+        ];
+        let (text, _) = write_batch(&read_batch(&batch().0).unwrap().header, &records);
+        assert_eq!(read_batch(&text).unwrap().records, records[..1]);
     }
 
     #[test]

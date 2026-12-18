@@ -65,6 +65,11 @@ pub struct ReportedCost {
 }
 
 /// What tells one request from every other.
+///
+/// Every source must name a request the same way, or it counts twice. Only the
+/// transcript sets the message: what another source takes for its id may not be
+/// the same one. Telemetry that names no request is dropped and not given a local
+/// id, because the transcript has that request too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId {
     /// The provider's id. Missing on a few old or foreign records.
@@ -259,6 +264,10 @@ fn fill<T>(known: &mut Option<T>, other: Option<T>) {
 /// it, so the one without a message id only stands in until the other arrives,
 /// and then adds what the other does not know. Both stay stored, which is what
 /// makes the result independent of the order they came in.
+///
+/// Of several messages, the one without an id belongs to one, and which is unknown.
+/// It goes to the first finished one, the same everywhere: an unfinished message
+/// would take its numbers, which are then counted beside the finished one's.
 pub fn settle(mut copies: Vec<Request>) -> Vec<Request> {
     copies.sort_by_cached_key(Kind::key);
     let unnamed =
@@ -270,11 +279,11 @@ pub fn settle(mut copies: Vec<Request>) -> Vec<Request> {
         return copies;
     }
     let pushed = copies.remove(position);
-    // With several messages it belongs to one of them; which one is unknown, so
-    // it goes to the first whole message, the same one everywhere.
+    let whole = |copy: &Request| copy.id.part.is_none();
     let home = copies
         .iter()
-        .position(|copy| copy.id.part.is_none())
+        .position(|copy| whole(copy) && copy.finished)
+        .or_else(|| copies.iter().position(whole))
         .unwrap_or(0);
     copies[home].absorb(pushed);
     copies
@@ -406,6 +415,20 @@ mod tests {
             .map(|copy| copy.tokens.output)
             .collect();
         assert_eq!(outputs, [Some(4), Some(5)]);
+    }
+
+    #[test]
+    fn a_push_goes_to_the_message_that_was_finished() {
+        let copies = vec![
+            request(Some("m1"), 1, false, 1),
+            request(None, 2, true, 289),
+            request(Some("m2"), 2, true, 289),
+        ];
+        let outputs: Vec<_> = settle(copies)
+            .iter()
+            .map(|copy| copy.tokens.output)
+            .collect();
+        assert_eq!(outputs, [Some(1), Some(289)]);
     }
 
     #[test]
