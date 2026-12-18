@@ -196,6 +196,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pacer-engine"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
+ "pacer-ports",
+]
+
+[[package]]
 name = "pacer-platform-native"
 version = "0.1.0"
 dependencies = [

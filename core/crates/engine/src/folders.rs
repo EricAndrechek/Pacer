@@ -1,0 +1,238 @@
+//! Looking at folders while they exist, and not more often than it helps.
+//!
+//! A folder is looked at when a request first names it, then once a day for as
+//! long as it is there, because its repository can get another address. One that
+//! is gone is looked at again only when a request names it again: thousands of
+//! them are worktrees that will never come back.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use pacer_domain::{FolderObservation, FolderState, ProviderId, SourceId, UtcMs};
+use pacer_ports::{Batch, Checkpoint, Ledger, StoreResult};
+
+use crate::catch_up::{Engine, Named, Progress};
+
+const HOUR: i64 = 60 * 60 * 1000;
+/// While a folder is there.
+const LOOK_AGAIN: i64 = 24 * HOUR;
+/// After a look that found nothing out, such as at a disk that is not connected.
+const TRY_AGAIN: i64 = HOUR;
+
+/// Looks stored at once.
+const BATCH: usize = 500;
+
+/// Half the cores and no more than this, as for reading transcripts. A look waits
+/// for the disk, and sometimes for git.
+const MOST_LOOKERS: usize = 8;
+
+/// The item under which the store keeps when the next look is due, so that a
+/// command with nothing new does not go through every folder to find out. All the
+/// others are folders, whose names begin otherwise.
+const NEXT: &str = "next";
+
+fn source() -> SourceId {
+    SourceId::new("folders")
+}
+
+fn checkpoint(item: &str, at: i64) -> Checkpoint {
+    Checkpoint {
+        source: source(),
+        item: item.to_owned(),
+        state: Some(at.to_string().into_bytes()),
+    }
+}
+
+fn read(checkpoint: &Checkpoint) -> Option<i64> {
+    std::str::from_utf8(checkpoint.state.as_deref()?)
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// What is known about one folder.
+struct Known {
+    folder: String,
+    last: Option<FolderObservation>,
+    /// The last time it was looked at, if there was nothing to store then.
+    tried: Option<i64>,
+}
+
+impl Known {
+    /// From when on it should be looked at. `None`: not before a request names it.
+    fn due(&self) -> Option<i64> {
+        let stored = self.last.as_ref().map(|look| look.at.0);
+        let looked = stored.max(self.tried);
+        match (&self.last, looked) {
+            (Some(look), _) if look.state == FolderState::Gone => None,
+            (Some(_), Some(at)) => Some(at + LOOK_AGAIN),
+            (None, Some(at)) => Some(at + TRY_AGAIN),
+            (_, None) => Some(i64::MIN),
+        }
+    }
+}
+
+/// Whether something due at `due` is to be done `now`. A time further off than any
+/// that is ever set was set by a clock that was wrong.
+fn is_due(due: i64, now: i64) -> bool {
+    due <= now || due > now + LOOK_AGAIN
+}
+
+impl Engine<'_> {
+    /// Looks at the folders that are due, for about as long as `most`, and returns
+    /// how many are left.
+    pub(crate) fn look_at_folders(
+        &self,
+        ledger: &mut dyn Ledger,
+        agent: &ProviderId,
+        named: &Named,
+        most: Duration,
+        progress: &mut dyn FnMut(Progress),
+    ) -> StoreResult<usize> {
+        let UtcMs(now) = self.clock.now();
+        let next = ledger.checkpoints(&source(), Some(&[PathBuf::from(NEXT)]))?;
+        let next = next.first().and_then(read);
+        if named.is_empty() && next.is_some_and(|next| !is_due(next, now)) {
+            return Ok(0);
+        }
+
+        let mut folders = self.known_folders(ledger)?;
+        let is_due = |known: &Known| match known.due() {
+            Some(due) => is_due(due, now),
+            None => named.contains_key(&known.folder),
+        };
+        // The ones in use first: they are still there, and the next question is
+        // likely about them.
+        folders.sort_by_key(|known| {
+            let newest = named.get(&known.folder).map(|at| at.0);
+            std::cmp::Reverse((is_due(known), newest))
+        });
+        let due = folders.iter().filter(|known| is_due(known)).count();
+        let done = if due == 0 {
+            0
+        } else {
+            progress(Progress::Looking { folders: due });
+            self.look_at(ledger, agent, &mut folders[..due], now, most)?
+        };
+
+        let left = due - done;
+        let soonest = if left > 0 {
+            i64::MIN
+        } else {
+            let times = folders.iter().filter_map(Known::due);
+            times.min().unwrap_or(now + LOOK_AGAIN)
+        };
+        if next != Some(soonest) {
+            ledger.apply(
+                Batch {
+                    checkpoints: vec![checkpoint(NEXT, soonest)],
+                    ..Batch::default()
+                },
+                self.rules,
+            )?;
+        }
+        Ok(left)
+    }
+
+    /// The folders of this machine: what is in one of another machine's only that
+    /// machine can tell.
+    fn known_folders(&self, ledger: &dyn Ledger) -> StoreResult<Vec<Known>> {
+        let mut tried: HashMap<_, _> = ledger
+            .checkpoints(&source(), None)?
+            .into_iter()
+            .filter_map(|checkpoint| Some((read(&checkpoint)?, checkpoint.item)))
+            .map(|(at, item)| (item, at))
+            .collect();
+        let folders = self.store.folders()?.value.into_iter();
+        Ok(folders
+            .filter(|folder| folder.writer == *self.store.id())
+            .map(|mut folder| Known {
+                tried: tried.remove(&folder.folder),
+                last: folder.looks.pop(),
+                folder: folder.folder,
+            })
+            .collect())
+    }
+
+    /// Several looks at a time. Returns how many folders were looked at, and leaves
+    /// in each what is known of it now.
+    fn look_at(
+        &self,
+        ledger: &mut dyn Ledger,
+        agent: &ProviderId,
+        due: &mut [Known],
+        now: i64,
+        most: Duration,
+    ) -> StoreResult<usize> {
+        let until = now.saturating_add(i64::try_from(most.as_millis()).unwrap_or(i64::MAX));
+        let names: Vec<_> = due.iter().map(|known| known.folder.clone()).collect();
+        let turn = AtomicUsize::new(0);
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let lookers = (cores / 2).clamp(1, MOST_LOOKERS).min(names.len());
+        let (send, receive) = mpsc::channel();
+        let look = |send: mpsc::Sender<_>| {
+            loop {
+                let index = turn.fetch_add(1, Ordering::Relaxed);
+                let at = self.clock.now();
+                let Some(folder) = names.get(index).filter(|_| at.0 < until) else {
+                    break;
+                };
+                let found = self.folders.look(agent, self.store.id(), at, folder);
+                if send.send((index, at, found)).is_err() {
+                    break; // the store took no more
+                }
+            }
+        };
+        thread::scope(|scope| {
+            for _ in 0..lookers {
+                let send = send.clone();
+                scope.spawn(|| look(send));
+            }
+            drop(send);
+
+            let mut done = 0;
+            let mut batch = Batch::default();
+            for (index, at, found) in receive {
+                done += 1;
+                let known = &mut due[index];
+                match found.filter(|look| is_news(known.last.as_ref(), look)) {
+                    Some(look) => {
+                        batch.facts.push(look.clone().into());
+                        known.last = Some(look);
+                    }
+                    None => {
+                        batch.checkpoints.push(checkpoint(&known.folder, at.0));
+                        known.tried = Some(at.0);
+                    }
+                }
+                if batch.facts.len() + batch.checkpoints.len() >= BATCH {
+                    ledger.apply(std::mem::take(&mut batch), self.rules)?;
+                }
+            }
+            ledger.apply(batch, self.rules)?;
+            Ok(done)
+        })
+    }
+}
+
+/// Whether a look says anything that the last one did not.
+fn is_news(last: Option<&FolderObservation>, look: &FolderObservation) -> bool {
+    let Some(last) = last else { return true };
+    let mut last = last.clone();
+    last.at = look.at;
+    last.provider.clone_from(&look.provider);
+    if let (Some(then), Some(now)) = (&mut last.repository, &look.repository)
+        && now.first_commits.is_empty()
+    {
+        // Git did not say this time, which is not a change.
+        then.first_commits.clear();
+    }
+    last != *look
+}
+
+#[cfg(test)]
+mod tests;
