@@ -62,7 +62,7 @@ vectors hold every line whole.
 | B4 | Only readings of one cycle count, with no gap over 30 minutes. A fall is a reset. Reset times less than half a window apart are one cycle: the server's jitter. | now |
 | L1 | With no burn, the limit is 98%. | now, Q12 |
 | L2 | The burn is the faster of B1/B2 and B3: a surge lowers the limit at once, a lull does not raise it. | now |
-| L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1. An unknown age is 300 s. | now, Q4 |
+| L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1, and the limit is never under 50. An unknown age is 300 s. | now |
 | L4 | `--margin N` takes N off. `--cap N` replaces the limit. With both, the lower counts. | now, Q5 |
 | L5 | A live estimate, on a reading at most 900 s old, is judged instead, in whole points. It keeps its own error: 1 point under 20%/h, 2 under 60, then 4 minutes of burn; 1 more when the rates are not the login's own (and from 60%/h at least L3's margin); and the climb since, past 60 s of age. | stage 4 |
 | L6 | With no B1/B2, the forecast's slope stands in. | stage 4 |
@@ -157,8 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q4** The limit has no floor. A big jump between two readings can put it
-  under zero, and an empty window pauses.
 - **Q5** 57% passes `--cap 57`, as do 29 and 58: percentages travel as ratios,
   and 0.57 × 100 is a hair under 57. `--cap high` is taken as 0 and always
   pauses, where a bad `--margin` is refused.

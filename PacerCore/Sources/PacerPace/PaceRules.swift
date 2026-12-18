@@ -175,7 +175,10 @@ enum PaceRules {
         }
         if m < 1 { m = 1 }
         let points = m == m.rounded(.towardZero) ? Int(m) : Int(m) + 1
-        return 100 - points
+        // Never under 50: a big jump between two readings made the burn so
+        // high that the limit went below zero and an empty window paused.
+        // `--cap` and `--margin` can still go lower.
+        return max(50, 100 - points)
     }
 
     /// How far usage can climb before a fresher reading arrives: the burn

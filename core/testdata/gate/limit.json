@@ -455,22 +455,35 @@
       ]
     },
     {
-      "name": "a-jump-between-two-polls-can-pause-at-zero",
-      "proves": "The margin has no ceiling: at 900%/h the limit is under zero, and an empty window pauses.",
+      "name": "a-jump-between-two-polls-stops-at-the-floor",
+      "proves": "The limit from burn is never under 50: at 900%/h it is 50, not under zero, so an empty window is a GO.",
       "rule": "L3",
-      "doubt": "Q4",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 0, "resets_in": 6000, "read_ago": 120, "ten_minute_burn": 900}]},
       "steps": [
-        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         -5"]}},
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         50"]}},
         {
           "args": ["gate"],
           "expect": {
-            "exit": 10,
-            "out": ["pace: PAUSE — 5h at 0% >= safe limit -5%, resets in 1h 40m (Wed 10:40 AM)."],
-            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "0", "limit": "-5", "resets_in": "6000", "switch": "none"}
+            "exit": 0,
+            "out": ["pace: GO — 5h 0% (safe limit 5h 50%). Good until 09:03Z: 5h reaches its 50% limit in ~3m at 900%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:03:20Z"}
           }
         }
       ]
+    },
+    {
+      "name": "a-burn-just-above-the-floor",
+      "proves": "At 420%/h and 120 s the burn can add 49 points: the limit is 51, above the floor.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 0, "resets_in": 6000, "read_ago": 120, "ten_minute_burn": 420}]},
+      "steps": [{"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         51"]}}]
+    },
+    {
+      "name": "a-burn-just-under-the-floor",
+      "proves": "At 430%/h the burn can add 51 points, which would put the limit at 49: it is 50.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 0, "resets_in": 6000, "read_ago": 120, "ten_minute_burn": 430}]},
+      "steps": [{"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         50"]}}]
     },
     {
       "name": "margin-stops-short-of-the-safe-limit",
