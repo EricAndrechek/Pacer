@@ -1,0 +1,460 @@
+{
+  "about": "How long a GO lasts, the forecast pause, and what is said to whom.",
+  "vectors": [
+    {
+      "name": "a-go-with-nothing-climbing-lasts-max-age",
+      "proves": "No burn, nothing to run out of: 15 minutes.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-go-ends-when-the-window-reaches-its-limit",
+      "proves": "7 points to go at 45%/h: 9 min 20 s, and the line says so.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 87, "resets_in": 6000, "read_ago": 180, "half_hour_burn": 45}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 87% (safe limit 5h 94%). Good until 09:09Z: 5h reaches its 94% limit in ~9m at 45%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:09:20Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-go-lasts-at-least-a-minute",
+      "proves": "One point at 150%/h is 24 s; a GO is never shorter than 60 s.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 84, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 150}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 84% (safe limit 5h 85%). Good until 09:01Z: 5h reaches its 85% limit in ~0m at 150%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-shorter-max-age",
+      "proves": "--max-age shortens it, even under the minute.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--max-age", "300"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:05:00Z"}}
+        },
+        {
+          "args": ["gate", "--max-age", "30"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:00:30Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-window-that-resets-first-does-not-end-a-go",
+      "proves": "It gets there in 560 s and resets in 559: not this cycle.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 87, "resets_in": 559, "read_ago": 180, "half_hour_burn": 45}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 87% (safe limit 5h 94%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-window-that-resets-just-then-does",
+      "proves": "Reset in 560 s: it gets there.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 87, "resets_in": 560, "read_ago": 180, "half_hour_burn": 45}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 87% (safe limit 5h 94%). Good until 09:09Z: 5h reaches its 94% limit in ~9m at 45%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:09:20Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-soonest-window-ends-a-go",
+      "proves": "The week is a point away at 12%/h, 5 minutes; the five hours have longer.",
+      "rule": "V3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 80, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 40},
+          {"account": "acme0001-main", "window": "seven_day", "used": 96, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 12}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 80%, 7d 96% (safe limit 5h 96%, 7d 98%). Good until 09:10Z: 7d reaches its 98% limit in ~10m at 12%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:10:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-cap-that-does-not-bind-does-not-end-a-go",
+      "proves": "Fable is about to fill, which is nothing to Opus.",
+      "rule": "V3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 94, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 40}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, Fable 94% (safe limit 5h 98%, Fable 96%). Good until 09:03Z: Fable reaches its 96% limit in ~3m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:03:00Z", "kept": ["opus", "fable"]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-go-ends-at-the-cap-it-was-given",
+      "proves": "The limit it runs to is the one it was judged by.",
+      "rule": "V3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 50, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 30}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "55"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 50% (cap 55%). Good until 09:10Z: 5h reaches its 55% limit in ~10m at 30%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:10:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--margin", "41"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 50% (safe limit 5h 97% − 41). Good until 09:12Z: 5h reaches its 56% limit in ~12m at 30%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:12:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-forecast-pauses-inside-its-horizon",
+      "proves": "Projected full in 90 minutes: --eta 90m pauses, --eta 89m does not.",
+      "rule": "V4",
+      "needs": ["forecast"],
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 9000, "read_ago": 60, "fills_in": 5400}]},
+      "steps": [
+        {
+          "args": ["gate", "--eta", "90m"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 60% is projected to fill in 1h 30m (horizon 1h 30m), resets in 2h 30m (Wed 11:30 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "98",
+              "resets_in": "9000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--eta", "89m"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 60% (safe limit 5h 98%). Good until 09:01Z: 5h is then projected to fill within 1h 29m."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"}
+          }
+        },
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 60% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "the-forecast-ends-a-go-before-its-horizon",
+      "proves": "Full in 100 minutes, horizon 90: the GO lasts 10.",
+      "rule": "V4",
+      "needs": ["forecast"],
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 9000, "read_ago": 60, "fills_in": 6000}]},
+      "steps": [
+        {
+          "args": ["gate", "--eta", "90m"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 60% (safe limit 5h 98%). Good until 09:10Z: 5h is then projected to fill within 1h 30m."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:10:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "durations-for-eta",
+      "proves": "90m, 2h, 45s and plain seconds; 0 is off; anything else is refused.",
+      "rule": "V4",
+      "needs": ["forecast"],
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 9000, "read_ago": 60, "fills_in": 5400}]},
+      "steps": [
+        {
+          "args": ["gate", "--eta", "2h"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 60% is projected to fill in 1h 30m (horizon 2h 0m), resets in 2h 30m (Wed 11:30 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "98",
+              "resets_in": "9000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--eta", "5400"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 60% is projected to fill in 1h 30m (horizon 1h 30m), resets in 2h 30m (Wed 11:30 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "98",
+              "resets_in": "9000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--eta", "45s"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 60% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--eta", "0"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 60% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--eta", "soon"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: cannot read duration 'soon' (try 90m, 2h, or plain seconds)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-is-told-go-and-nothing-else",
+      "proves": "Inside a session no percentage is printed: agents planned with it.",
+      "rule": "P1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO. (model auto: detected claude-opus-5-5)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-session-told-to-pause-for-a-near-reset",
+      "proves": "What to do and when room is back; the state file keeps the numbers.",
+      "rule": "P1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: checkpoint and wait for the reset (Wed 10:40 AM)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-told-to-stop-for-a-far-reset",
+      "proves": "Past --max-wait the gate says stop. `status` says wait, days.",
+      "rule": "P1",
+      "doubt": "Q13",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Sun 1:53 AM, longer than a wait sleeps through. Checkpoint, stop, and tell the user when it resets. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: checkpoint and wait for the reset (Sun 1:53 AM)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "where-the-words-come-from",
+      "proves": "--pacing beats PACER_PACING, which beats the session's mode file, which beats the default.",
+      "rule": "P1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}],
+        "mode_file": "{\n  \"mode\": \"informed\"\n}\n"
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). Informed pacing is on: the pacer skill's planning.md applies."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "env": {"PACER_PACING": "gate"},
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "env": {"PACER_PACING": "gate"},
+          "args": ["gate", "--model", "opus", "--pacing", "informed"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). Informed pacing is on: the pacer skill's planning.md applies."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-pacing-mode-that-cannot-be-read-is-skipped",
+      "proves": "A typo in the setting warns and changes no exit code; on the command it is an error.",
+      "rule": "P1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "mode_file": "{"},
+      "steps": [
+        {
+          "env": {"PACER_PACING": "loud"},
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO."],
+            "err": [
+              "pace: PACER_PACING 'loud' is not a pacing mode (gate or informed); ignoring it.",
+              "pace: the pacing mode file ~/.claude/pace/mode-session-0f3c9a12.json is unreadable; ignoring it (`pacer mode clear` removes it)."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--model", "opus", "--pacing", "loud"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: --pacing 'loud' is not a pacing mode (gate or informed)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    }
+  ]
+}

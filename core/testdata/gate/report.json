@@ -1,0 +1,416 @@
+{
+  "about": "What report, accounts and json print.",
+  "vectors": [
+    {
+      "name": "report-in-a-terminal",
+      "proves": "One row per window of this login, then the others in a line.",
+      "rule": "O1",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 62,
+            "resets_in": 4000,
+            "read_ago": 60,
+            "half_hour_burn": 33,
+            "ten_minute_burn": 70
+          },
+          {"account": "acme0001-main", "window": "seven_day", "used": 81, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 9000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 40, "resets_in": 400000, "read_ago": 60},
+          {"account": "init0003-third", "window": "seven_day", "used": 99, "resets_in": 200000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h           62% used · +33%/h now (+70 last 10m) · resets in 1h 6m   (Wed 10:06 AM)",
+              "7d           81% used · +2%/h now · resets in 3d 16h  (Sun 1:53 AM)",
+              "Fable        99% used · resets in 3d 16h  (Sun 1:53 AM)",
+              "other logins: 1 with room (5h 12%, 7d 40%), 1 spent until Fri"
+            ]
+          }
+        },
+        {
+          "args": ["report", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h           62% used · +33%/h now (+70 last 10m) · resets in 1h 6m   (Wed 10:06 AM)",
+              "7d           81% used · +2%/h now · resets in 3d 16h  (Sun 1:53 AM)",
+              "Fable        99% used · resets in 3d 16h  (Sun 1:53 AM)  — binds Fable only",
+              "other logins: 1 with room (5h 12%, 7d 40%), 1 spent until Fri"
+            ]
+          }
+        },
+        {
+          "args": ["report", "--window", "7d"],
+          "expect": {
+            "exit": 0,
+            "out": ["7d           81% used · +2%/h now · resets in 3d 16h  (Sun 1:53 AM)", "other logins: 1 with room (5h 12%, 7d 40%), 1 spent until Fri"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "report-in-a-session",
+      "proves": "The same under a line saying what the numbers are not for.",
+      "rule": "O1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 62,
+            "resets_in": 4000,
+            "read_ago": 60,
+            "half_hour_burn": 33,
+            "ten_minute_burn": 70
+          },
+          {"account": "acme0001-main", "window": "seven_day", "used": 81, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 9000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 40, "resets_in": 400000, "read_ago": 60},
+          {"account": "init0003-third", "window": "seven_day", "used": 99, "resets_in": 200000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pacer: gate-only pacing — these numbers answer the user's question. They never choose a model, fan-out width or scope; `pacer gate` decides when to stop.",
+              "pace: model auto: detected claude-opus-5-5",
+              "5h           62% used · +33%/h now (+70 last 10m) · resets in 1h 6m   (Wed 10:06 AM)",
+              "7d           81% used · +2%/h now · resets in 3d 16h  (Sun 1:53 AM)",
+              "Fable        99% used · resets in 3d 16h  (Sun 1:53 AM)  — binds Fable only",
+              "other logins: 1 with room (5h 12%, 7d 40%), 1 spent until Fri"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "report-of-a-window-just-read-again",
+      "proves": "Under five minutes of readings it says how long it has been read, and shows no rate.",
+      "rule": "O1",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 62, "resets_in": 4000, "read_ago": 60, "read_for": 120},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60, "read_for": 40}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h           62% used · read for 2 min · resets in 1h 6m   (Wed 10:06 AM)",
+              "7d           30% used · read for under 1 min · resets in 3d 16h  (Sun 1:53 AM)"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "report-with-an-estimate",
+      "proves": "A live estimate is written with its decimal, `est`, and the reading it stands on.",
+      "rule": "O1",
+      "needs": ["live", "forecast"],
+      "world": {
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 15,
+            "resets_in": 17280,
+            "read_ago": 60,
+            "half_hour_burn": 33,
+            "forecast_burn": 0,
+            "live": {"used": 15.6, "estimate": true, "basis": "own", "age": 5}
+          },
+          {"account": "acme0001-main", "window": "seven_day", "used": 81, "resets_in": 320000, "read_ago": 60, "fills_in": 90000}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h         15.6% est · read 15% 1m ago · +33%/h now (+0 avg) · resets in 4h 48m  (Wed 1:48 PM)",
+              "7d           81% used · full in 1d 1h · resets in 3d 16h  (Sun 1:53 AM)"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "other-logins-with-room-near-and-spent",
+      "proves": "Room is room to resume onto, near is under the limit by less, spent is at it.",
+      "rule": "O2",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0},
+          {"account": "umbr0004-four", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 50, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 50, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 40, "resets_in": 320000, "read_ago": 60},
+          {"account": "init0003-third", "window": "seven_day", "used": 94, "resets_in": 320000, "read_ago": 60},
+          {"account": "umbr0004-four", "window": "five_hour", "used": 99, "resets_in": 7000, "read_ago": 60},
+          {"account": "umbr0004-four", "window": "seven_day", "used": 20, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h           50% used · resets in 1h 40m  (Wed 10:40 AM)",
+              "7d           50% used · resets in 3d 16h  (Sun 1:53 AM)",
+              "other logins: 1 with room (5h 12%, 7d 40%), 1 near its limit, 1 spent until 10:56 AM"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "other-logins-need-room-for-this-logins-burn",
+      "proves": "At 60%/h here, a login needs 20 points: 75% is near.",
+      "rule": "O2",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 50, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 80, "resets_in": 6000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {"exit": 0, "out": ["5h           50% used · +60%/h now · resets in 1h 40m  (Wed 10:40 AM)", "other logins: 1 near its limit"]}
+        },
+        {
+          "args": ["report", "--resume-headroom", "5"],
+          "expect": {"exit": 0, "out": ["5h           50% used · +60%/h now · resets in 1h 40m  (Wed 10:40 AM)", "other logins: 1 with room (5h 80%)"]}
+        }
+      ]
+    },
+    {
+      "name": "a-model-cap-does-not-make-a-login-spent",
+      "proves": "Only account-wide windows decide.",
+      "rule": "O2",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 50, "resets_in": 6000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 20, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "weekly_scoped|Fable|", "used": 100, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {"exit": 0, "out": ["5h           50% used · resets in 1h 40m  (Wed 10:40 AM)", "other logins: 1 with room (7d 20%)"]}
+        }
+      ]
+    },
+    {
+      "name": "other-logins-with-a-switcher-running",
+      "proves": "Room counts only among its targets; the rest is outside the rotation.",
+      "rule": "O2",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 62,
+            "resets_in": 4000,
+            "read_ago": 60,
+            "half_hour_burn": 33,
+            "ten_minute_burn": 70
+          },
+          {"account": "acme0001-main", "window": "seven_day", "used": 81, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 9000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 40, "resets_in": 400000, "read_ago": 60},
+          {"account": "init0003-third", "window": "seven_day", "used": 99, "resets_in": 200000, "read_ago": 60}
+        ],
+        "switcher": {"active": "acme0001", "holding": true, "running": true, "targets": []}
+      },
+      "changes": [{"world": {"switcher": {"active": "acme0001", "holding": false, "running": true, "targets": ["glob0002"]}}, "at": 60}],
+      "steps": [
+        {
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h           62% used · +33%/h now (+70 last 10m) · resets in 1h 6m   (Wed 10:06 AM)",
+              "7d           81% used · +2%/h now · resets in 3d 16h  (Sun 1:53 AM)",
+              "Fable        99% used · resets in 3d 16h  (Sun 1:53 AM)",
+              "other logins: 1 with room outside the rotation (5h 12%, 7d 40%), 1 spent until Fri",
+              "rotation: on, holding — no login has room to move to"
+            ]
+          }
+        },
+        {
+          "at": 60,
+          "args": ["report"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "5h           62% used · +33%/h now (+70 last 10m) · resets in 1h 5m   (Wed 10:06 AM)",
+              "7d           81% used · +2%/h now · resets in 3d 16h  (Sun 1:53 AM)",
+              "Fable        99% used · resets in 3d 16h  (Sun 1:53 AM)",
+              "other logins: 1 with room (5h 12%, 7d 40%), 1 spent until Fri",
+              "rotation: on — at this login's limit the account switcher moves sessions to a login with room"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "accounts-lists-every-login",
+      "proves": "Plan, sessions, windows, and whether a switch there would have room.",
+      "rule": "O3",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 62,
+            "resets_in": 4000,
+            "read_ago": 60,
+            "half_hour_burn": 33,
+            "ten_minute_burn": 70
+          },
+          {"account": "acme0001-main", "window": "seven_day", "used": 81, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 9000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 40, "resets_in": 400000, "read_ago": 60},
+          {"account": "init0003-third", "window": "seven_day", "used": 99, "resets_in": 200000, "read_ago": 60}
+        ],
+        "switcher": {"active": "acme0001", "holding": false, "running": true, "targets": ["glob0002"]}
+      },
+      "steps": [
+        {
+          "args": ["accounts"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "3 accounts",
+              "",
+              "  acme0001   max · active login",
+              "    2 sessions drawing on it now",
+              "    5h 62%  7d 81%  Fable 99%",
+              "    room",
+              "",
+              "  glob0002   max",
+              "    0 sessions drawing on it now",
+              "    5h 12%  7d 40%",
+              "    room · rotation target",
+              "",
+              "  init0003   max",
+              "    0 sessions drawing on it now",
+              "    7d 99%",
+              "    spent until Fri",
+              "",
+              "A window is account-wide: every session on a login draws on it. With several logins, no one login's % is the machine's capacity."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "json-for-scripts",
+      "proves": "The same, for a machine: `ok`, the login, the others, each window with its safe limit and whether it binds.",
+      "rule": "O1",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0},
+          {"account": "init0003-third", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 62,
+            "resets_in": 4000,
+            "read_ago": 60,
+            "half_hour_burn": 33,
+            "ten_minute_burn": 70
+          },
+          {"account": "acme0001-main", "window": "seven_day", "used": 81, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 9000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 40, "resets_in": 400000, "read_ago": 60},
+          {"account": "init0003-third", "window": "seven_day", "used": 99, "resets_in": 200000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["json", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "{",
+              "  \"ok\": true,",
+              "  \"at\": \"2026-01-14T09:00:00Z\",",
+              "  \"account\": \"acme0001-main\",",
+              "  \"accountSince\": null,",
+              "  \"otherAccounts\": {\"withRoom\": 1, \"nearLimit\": 0, \"spent\": 1, \"spentUntilSeconds\": 200000, \"logins\": [{\"account\": \"glob0002-side\", \"state\": \"room\", \"freeInSeconds\": null, \"windows\": [{\"label\": \"5h\", \"usedPercent\": 12, \"resetsInSeconds\": 9000}, {\"label\": \"7d\", \"usedPercent\": 40, \"resetsInSeconds\": 400000}]}, {\"account\": \"init0003-third\", \"state\": \"spent\", \"freeInSeconds\": 200000, \"windows\": [{\"label\": \"7d\", \"usedPercent\": 99, \"resetsInSeconds\": 200000}]}]},",
+              "  \"windows\": [",
+              "    {\"account\": \"acme0001-main\", \"identity\": \"five_hour\", \"label\": \"5h\", \"model\": \"\", \"usedPercent\": 62, \"resetsInSeconds\": 4000, \"willHitLimit\": false, \"hitEtaSeconds\": null, \"burnPercentPerHour\": null, \"recentBurnPercentPerHour\": 33, \"shortBurnPercentPerHour\": 70, \"sampleAgeSeconds\": 60, \"safeLimit\": 93, \"binds\": true},",
+              "    {\"account\": \"acme0001-main\", \"identity\": \"seven_day\", \"label\": \"7d\", \"model\": \"\", \"usedPercent\": 81, \"resetsInSeconds\": 320000, \"willHitLimit\": false, \"hitEtaSeconds\": null, \"burnPercentPerHour\": null, \"recentBurnPercentPerHour\": 2, \"sampleAgeSeconds\": 60, \"safeLimit\": 99, \"binds\": true},",
+              "    {\"account\": \"acme0001-main\", \"identity\": \"weekly_scoped|Fable|\", \"label\": \"Fable\", \"model\": \"Fable\", \"usedPercent\": 99, \"resetsInSeconds\": 320000, \"willHitLimit\": false, \"hitEtaSeconds\": null, \"burnPercentPerHour\": null, \"recentBurnPercentPerHour\": null, \"sampleAgeSeconds\": 60, \"safeLimit\": 98, \"binds\": false}",
+              "  ]",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

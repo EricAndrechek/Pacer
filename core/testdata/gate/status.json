@@ -1,0 +1,1000 @@
+{
+  "about": "Reading a verdict: when it stands, when it is gated again, when it is refused.",
+  "vectors": [
+    {
+      "name": "status-reads-the-file-and-asks-nothing",
+      "proves": "A fresh verdict costs no read of Pacer.",
+      "rule": "S2",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 60,
+          "args": ["status", "--model", "opus"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-go-is-good-until-the-second-it-runs-out",
+      "proves": "At 899 s it stands; at 900 it is gated again.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 899,
+          "args": ["status"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 900,
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:30Z)"],
+            "err": ["pace: the go verdict ran out at 09:15Z — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-go-near-the-limit-runs-out-early",
+      "proves": "Good for 560 s, whatever --max-age says.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 87, "resets_in": 6000, "read_ago": 180, "half_hour_burn": 45}]},
+      "changes": [
+        {
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 88, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 5}]},
+          "at": 300
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 87% (safe limit 5h 94%). Good until 09:09Z: 5h reaches its 94% limit in ~9m at 45%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:09:20Z"}
+          }
+        },
+        {
+          "at": 559,
+          "args": ["status", "--no-refresh"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:09Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:09:20Z"}}
+        },
+        {
+          "at": 560,
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["stale: the go verdict ran out at 09:09Z — at the burn it was gated on, a window it binds is at its limit by now; re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:09:20Z"}
+          }
+        },
+        {
+          "at": 560,
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:24Z)"],
+            "err": ["pace: the go verdict ran out at 09:09Z — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:24:20Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-pause-is-good-for-max-age",
+      "proves": "A pause has no expiry of its own but its reset: it stands at 900 s and is stale at 901.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 900,
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 99% >= safe limit 98%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 901,
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["stale: last gated 15m ago (max 900s) — treat as unknown and re-gate."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 901,
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 1,
+            "out": ["paused: 5h at 99% >= safe limit 98%; resets in 1h 24m"],
+            "err": ["pace: the verdict was 15m old — re-gated."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "5099",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-pause-ends-at-its-reset",
+      "proves": "The window reset, so the pause is gated again: go.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60}]},
+      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 600}],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 10m (Wed 9:10 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "at": 599,
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 99% >= safe limit 98%; resets in 10m"],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "at": 600,
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["stale: the 5h pause has expired — that window reset since; re-gate."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "at": 600,
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:25Z)"],
+            "err": ["pace: the 5h pause had expired — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-callers-own-max-age",
+      "proves": "--max-age on status is the caller's patience.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 120,
+          "args": ["status", "--max-age", "119", "--no-refresh"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["stale: last gated 2m ago (max 119s) — treat as unknown and re-gate."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--max-age", "120"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 99% >= safe limit 98%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-verdict-yet-is-gated",
+      "proves": "With no file, status gates once and answers.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: no verdict yet — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "no-verdict-and-no-refresh-is-unknown",
+      "proves": "The pure file read never asks Pacer: exit 3.",
+      "rule": "S6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["status", "--no-refresh"],
+          "expect": {"exit": 3, "reads": 0, "out": ["pace: no state file (~/.claude/pace/state.json) — run 'gate' first."]}
+        }
+      ]
+    },
+    {
+      "name": "a-refresh-keeps-the-gates-settings",
+      "proves": "Gated again by the verdict's own --cap, --window and --model, not this caller's.",
+      "rule": "S3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 50, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 97, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 6000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 97, "resets_in": 320000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+            ]
+          },
+          "at": 900
+        }
+      ],
+      "show": ["state_file"],
+      "steps": [
+        {
+          "args": ["gate", "--cap", "60", "--window", "5h", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 50% (cap 60%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 1000,
+          "args": ["status"],
+          "expect": {
+            "state_file": [
+              "{",
+              "  \"status\": \"paused\",",
+              "  \"tripWindow\": \"5h\",",
+              "  \"model\": \"opus\",",
+              "  \"cap\": 60,",
+              "  \"eta\": 0,",
+              "  \"window\": \"5h\",",
+              "  \"autoModel\": false,",
+              "  \"margin\": 0,",
+              "  \"resumeHeadroom\": \"auto\",",
+              "  \"usedPercent\": 61,",
+              "  \"resetsInSeconds\": 5900,",
+              "  \"tripIdentity\": \"five_hour\",",
+              "  \"tripAccount\": \"acme0001-main\",",
+              "  \"tripLimit\": 60,",
+              "  \"goUntil\": null,",
+              "  \"account\": \"acme0001-main\",",
+              "  \"accountFlag\": \"\",",
+              "  \"login\": \"\",",
+              "  \"followsLogin\": true,",
+              "  \"switch\": \"none\",",
+              "  \"note\": \"5h at 61% >= cap 60%; resets in 1h 38m\",",
+              "  \"updatedAt\": \"2026-01-14T09:16:40Z\",",
+              "  \"verdicts\": {",
+              "    \"opus\": {",
+              "      \"status\": \"paused\",",
+              "      \"tripWindow\": \"5h\",",
+              "      \"model\": \"opus\",",
+              "      \"cap\": 60,",
+              "      \"eta\": 0,",
+              "      \"window\": \"5h\",",
+              "      \"autoModel\": false,",
+              "      \"margin\": 0,",
+              "      \"resumeHeadroom\": \"auto\",",
+              "      \"usedPercent\": 61,",
+              "      \"resetsInSeconds\": 5900,",
+              "      \"tripIdentity\": \"five_hour\",",
+              "      \"tripAccount\": \"acme0001-main\",",
+              "      \"tripLimit\": 60,",
+              "      \"goUntil\": null,",
+              "      \"account\": \"acme0001-main\",",
+              "      \"accountFlag\": \"\",",
+              "      \"login\": \"\",",
+              "      \"followsLogin\": true,",
+              "      \"switch\": \"none\",",
+              "      \"note\": \"5h at 61% >= cap 60%; resets in 1h 38m\",",
+              "      \"updatedAt\": \"2026-01-14T09:16:40Z\"",
+              "    }",
+              "  }",
+              "}"
+            ],
+            "exit": 10,
+            "reads": 1,
+            "out": ["paused: 5h at 61% >= cap 60%; resets in 1h 38m"],
+            "err": ["pace: the verdict was 16m old — re-gated."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "61",
+              "limit": "60",
+              "resets_in": "5900",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-refresh-with-no-pacer-is-unknown",
+      "proves": "A stale GO is not handed out because Pacer is away.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [{"world": {"pacer": "off"}, "at": 900}],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 1000,
+          "args": ["status"],
+          "expect": {
+            "exit": 3,
+            "took": 3,
+            "reads": 0,
+            "out": ["unknown"],
+            "err": ["pace: the verdict was 16m old — re-gated."],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-unknown-verdict-stays-unknown-after-pacer-is-back",
+      "proves": "One failed gate leaves `unknown` for --max-age: status does not count it as stale, though Pacer is back.",
+      "rule": "S3",
+      "doubt": "Q2",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "pacer": "off"},
+      "changes": [{"world": {"pacer": "up"}, "at": 30}],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 2,
+            "took": 3,
+            "out": [
+              "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
+              "pace: no Pacer — proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        },
+        {"at": 60, "args": ["status"], "expect": {"exit": 3, "reads": 0, "out": ["unknown"], "verdict": {"status": "unknown"}}},
+        {"at": 903, "args": ["status"], "expect": {"exit": 3, "reads": 0, "out": ["unknown"], "verdict": {"status": "unknown"}}},
+        {
+          "at": 904,
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:30Z)"],
+            "err": ["pace: the verdict was 15m old — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:04Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "another-models-verdict-is-refused",
+      "proves": "A Sonnet lane may not take an Opus verdict: exit 3, and no read.",
+      "rule": "S4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--model", "sonnet"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for 'opus', not 'sonnet' — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-fuller-name-for-the-same-model-is-refused",
+      "proves": "Caps match names loosely; verdicts match them exactly.",
+      "rule": "S4",
+      "doubt": "Q8",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for 'opus', not 'claude-opus-5-5' — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "status-for-all-models-takes-any-verdict",
+      "proves": "--model all is answered by the Opus verdict, which Fable's full week did not bind.",
+      "rule": "S4",
+      "doubt": "Q8",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["status", "--model", "all"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "each-model-keeps-its-own-verdict",
+      "proves": "Gated for two models, each is answered from its own; with no model, from the latest.",
+      "rule": "S2",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 32% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "at": 10,
+          "args": ["gate", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319990",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:15Z)"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319990",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: Fable at 99% >= safe limit 98%; resets in 3d 16h"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319990",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: Fable at 99% >= safe limit 98%; resets in 3d 16h"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319990",
+              "switch": "none",
+              "kept": ["opus", "fable"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another-margin-is-refused",
+      "proves": "A verdict at the safe limit says nothing about three points short of it.",
+      "rule": "S4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--margin", "3"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was with margin 0, not 3 — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--margin", "3"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98% − 3)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--margin", "3"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "another-cap-is-not-refused",
+      "proves": "--cap on status is ignored, so a verdict at the safe limit answers for it.",
+      "rule": "S4",
+      "doubt": "Q8",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 60% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--cap", "50"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "another-account-is-refused",
+      "proves": "A verdict about this login does not answer for a named one.",
+      "rule": "S4",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — 5h 12%, 7d 30% (safe limit 5h 98%, 7d 98%). (2 accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["status", "--account", "glob0002-side"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for this session's account, not 'glob0002-side' — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--account", "glob0002-side"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 5m (Wed 9:05 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "300",
+              "switch": "none",
+              "kept": ["", "@glob0002-side"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--account", "glob0002-side"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 98% >= safe limit 98%; resets in 5m"],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "300",
+              "switch": "none",
+              "kept": ["", "@glob0002-side"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--account", "acme0001-main"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for account 'glob0002-side', not 'acme0001-main' — re-gate."],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "300",
+              "switch": "none",
+              "kept": ["", "@glob0002-side"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "auto-takes-an-auto-verdict-unasked",
+      "proves": "Gated by auto, read by auto: no lookup.",
+      "rule": "S4",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO. (model auto: detected claude-opus-5-5)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--model", "auto"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "auto-compares-the-model-it-finds",
+      "proves": "Gated for opus by name, read as auto: the session runs claude-opus-5-5, so refused.",
+      "rule": "S4",
+      "doubt": "Q8",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {"exit": 0, "out": ["pace: GO."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--model", "auto"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for 'opus', not 'claude-opus-5-5' — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-hundred-lanes-cost-one-read",
+      "proves": "Another reader holds the lock and gates; this one waits a second and takes its answer.",
+      "rule": "S5",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "lock_held": true},
+      "changes": [{"world": {"lock_held": false}, "at": 1, "run": ["gate"]}],
+      "steps": [
+        {
+          "at": 0,
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "took": 1,
+            "reads": 0,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: no verdict yet — another reader re-gated it."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:01Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reader-that-waits-in-vain",
+      "proves": "The lock is never freed: three seconds, then exit 3.",
+      "rule": "S5",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "lock_held": true},
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {"exit": 3, "took": 3, "reads": 0, "out": ["pace: no state file (~/.claude/pace/state.json) — run 'gate' first."]}
+        }
+      ]
+    },
+    {
+      "name": "a-login-that-moved-makes-a-verdict-stale",
+      "proves": "The GO was the old login's; the new one is nearly full.",
+      "rule": "A4",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "default_login": {"account": "acme0001-main", "changed_ago": 9000}
+      },
+      "changes": [
+        {
+          "world": {
+            "logins": [
+              {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
+              {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
+            ],
+            "default_login": {"account": "glob0002-side", "changed_ago": 0}
+          },
+          "at": 30
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": [
+              "pace: GO — 5h 12%, 7d 30% (safe limit 5h 98%, 7d 98%). (2 accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["status", "--no-refresh"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["stale: the login moved to glob0002 since this verdict was gated (it was gated for acme0001); re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 1,
+            "out": ["paused: 5h at 98% >= safe limit 98%; resets in 4m"],
+            "err": ["pace: the login moved to glob0002 — re-gated."],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "240",
+              "switch": "possible"
+            }
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 98% >= safe limit 98%; resets in 4m"],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "240",
+              "switch": "possible"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-login-that-moved-is-nothing-to-a-named-account",
+      "proves": "A verdict for --account does not follow the login.",
+      "rule": "A4",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "default_login": {"account": "acme0001-main", "changed_ago": 9000}
+      },
+      "changes": [
+        {
+          "world": {
+            "logins": [
+              {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
+              {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
+            ],
+            "default_login": {"account": "glob0002-side", "changed_ago": 0}
+          },
+          "at": 30
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--account", "acme0001-main"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 12%, 7d 30% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["status"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    }
+  ]
+}

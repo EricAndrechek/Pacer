@@ -1,0 +1,908 @@
+{
+  "about": "Waiting a pause out, and watching for one.",
+  "vectors": [
+    {
+      "name": "room-at-the-first-look",
+      "proves": "Nothing to wait for: exit 0 at once, a GO written, nothing printed.",
+      "rule": "T3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [{"args": ["wait"], "expect": {"exit": 0, "out": [], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}}]
+    },
+    {
+      "name": "a-wait-ends-at-the-reset",
+      "proves": "The window rolls over: resume.",
+      "rule": "T3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+            ]
+          },
+          "at": 600
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 600,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~10m for reset (Wed 9:10 AM)…",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 1%, 7d 32%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-is-told-to-resume",
+      "proves": "The same with no percentages, right after the gate's pause.",
+      "rule": "T3",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+            ]
+          },
+          "at": 600
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 9:10 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "at": 30,
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 570,
+            "out": [
+              "pace: waiting by the gate's settings (--model auto).",
+              "pace: paused — waiting for room: a switch to a login with room, or the reset (Wed 9:10 AM)…",
+              "pace: room is back — the limit reset. Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-wait-ends-when-the-reset-is-due",
+      "proves": "The time is up, whatever the last reading still says.",
+      "rule": "T3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 600,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~10m for reset (Wed 9:10 AM)…",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 99%, 7d 32%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-new-cycle-ends-it-early",
+      "proves": "A reset half a window further off is another cycle: still full there, so it waits for that one. Then usage falls.",
+      "rule": "T3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 14940, "read_ago": 60}]}, "at": 60},
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 3, "resets_in": 14910, "read_ago": 60}]}, "at": 90}
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 90,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~1h 40m for reset (Wed 10:40 AM)…",
+              "pace: 5h at 99% >= safe limit 98% — waiting ~4h 9m for reset (Wed 1:10 PM)…",
+              "pace: usage fell — 5h at 3%, below the 98% it paused at (5h 3%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:30Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reset-time-that-drifts-does-not",
+      "proves": "Seconds, or anything under half a window, is the same cycle.",
+      "rule": "T3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60}]},
+      "changes": [
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 541, "read_ago": 60}]}, "at": 60},
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9479, "read_ago": 60}]}, "at": 120},
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 420, "read_ago": 60}]}, "at": 180}
+      ],
+      "steps": [
+        {
+          "args": ["wait", "--interval", "60"],
+          "expect": {
+            "exit": 0,
+            "took": 600,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~10m for reset (Wed 9:10 AM)…",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 99%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "usage-that-fell-ends-it",
+      "proves": "Under the limit it paused at, with the cycle unchanged: resume.",
+      "rule": "T3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 97, "resets_in": 5940, "read_ago": 60}]}, "at": 60}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 60,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~1h 40m for reset (Wed 10:40 AM)…",
+              "pace: usage fell — 5h at 97%, below the 98% it paused at (5h 97%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-limit-that-rises-is-not-room",
+      "proves": "Paused sessions cut the burn, so 95% would pass now; it paused at 93 and holds.",
+      "rule": "T2",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 600, "read_ago": 60, "half_hour_burn": 70}]},
+      "changes": [
+        {
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 540, "read_ago": 60, "half_hour_burn": 5}]},
+          "at": 60
+        },
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 600}
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 600,
+            "out": [
+              "pace: 5h at 95% >= safe limit 93% — waiting ~10m for reset (Wed 9:10 AM)…",
+              "pace: 5h at 95% would pass the limit now (99%), but it paused at 93% — holding until that window resets or falls below it.",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 1%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-wait-holds-the-gates-own-pause",
+      "proves": "The burn fell between the gate and the wait: the gate's limit still holds it.",
+      "rule": "T2",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 600, "read_ago": 60, "half_hour_burn": 70}]},
+      "changes": [
+        {
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 540, "read_ago": 60, "half_hour_burn": 5}]},
+          "at": 60
+        },
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 600}
+      ],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 95% >= safe limit 93%, resets in 10m (Wed 9:10 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "95", "limit": "93", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 540,
+            "out": [
+              "pace: 5h at 95% >= safe limit 93% — waiting ~9m for reset (Wed 9:10 AM)…",
+              "pace: 5h at 95% would pass the limit now (99%), but it paused at 93% — holding until that window resets or falls below it.",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 1%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-wait-told-another-cap-asks-its-own-question",
+      "proves": "--cap 99 was not the gate's rule: room at once.",
+      "rule": "T1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 600, "read_ago": 60, "half_hour_burn": 70}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 95% >= safe limit 93%, resets in 10m (Wed 9:10 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "95", "limit": "93", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {"at": 60, "args": ["wait", "--cap", "99"], "expect": {"exit": 0, "out": [], "verdict": {"status": "go", "go_until": "2026-01-14T09:04:25Z"}}}
+      ]
+    },
+    {
+      "name": "a-bare-wait-judges-by-the-gates-settings",
+      "proves": "--cap 50 paused it, so under 98% is not room: under 50% is.",
+      "rule": "T1",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 97, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 49, "resets_in": 5940, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 97, "resets_in": 320000, "read_ago": 60}
+            ]
+          },
+          "at": 60
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--cap", "50", "--window", "5h"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 60% >= cap 50%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "50",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 15,
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 45,
+            "out": [
+              "pace: waiting by the gate's settings (--cap 50, --window 5h).",
+              "pace: 5h at 60% >= cap 50% — waiting ~1h 39m for reset (Wed 10:40 AM)…",
+              "pace: usage fell — 5h at 49%, below the 50% it paused at (5h 49%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-window-missing-from-the-readings-holds",
+      "proves": "Absent is not empty: held until its reset.",
+      "rule": "T3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}]}, "at": 60}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 600,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~10m for reset (Wed 9:10 AM)…",
+              "pace: reset — the 5h window rolled over; headroom restored (7d 32%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-next-full-window-is-waited-for-in-turn",
+      "proves": "The five hours reset and the week is still full: one wait, two pauses, then it stops.",
+      "rule": "T4",
+      "doubt": "Q1",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 319400, "read_ago": 60}
+            ]
+          },
+          "at": 600
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 10m (Wed 9:10 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+          }
+        },
+        {
+          "at": 15,
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "took": 585,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~9m for reset (Wed 9:10 AM)…",
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319400",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-next-full-window-is-waited-out",
+      "proves": "The same with a week that resets within the hour.",
+      "rule": "T4",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 3000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 2400, "read_ago": 60}
+            ]
+          },
+          "at": 600
+        },
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 2, "resets_in": 15600, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 0, "resets_in": 604800, "read_ago": 60}
+            ]
+          },
+          "at": 3000
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 3000,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~10m for reset (Wed 9:10 AM)…",
+              "pace: 7d at 99% >= safe limit 98% — waiting ~40m for reset (Wed 9:50 AM)…",
+              "pace: reset — the 7d window rolled over; headroom restored (5h 2%, 7d 0%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T10:05:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reset-inside-max-wait-is-waited-for",
+      "proves": "6 hours to the second is within the default.",
+      "rule": "T5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 21600, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["wait", "--interval", "600"],
+          "expect": {
+            "exit": 0,
+            "took": 21600,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% — waiting ~6h 0m for reset (Wed 3:00 PM)…",
+              "pace: reset — the 7d window rolled over; headroom restored (5h 40%, 7d 99%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T15:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reset-past-max-wait-is-not",
+      "proves": "One second more: exit 20, checkpoint and stop.",
+      "rule": "T5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 21601, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "out": ["pace: 7d at 99% >= safe limit 98% and resets in 6h 0m — beyond max-wait. Checkpoint and stop; resume after Wed 3:00 PM."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "21601",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-session-stopped-past-max-wait",
+      "proves": "What the agent is told, and what its subagents then read.",
+      "rule": "T5",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Sun 1:53 AM, longer than a wait sleeps through. Checkpoint, stop, and tell the user when it resets. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "out": [
+              "pace: waiting by the gate's settings (--model auto).",
+              "pace: the limit resets Sun 1:53 AM, beyond --max-wait. Checkpoint and stop; tell the user when it resets."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: checkpoint and stop — the limit resets Sun 1:53 AM"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pacer-restarting-does-not-end-a-pause",
+      "proves": "Nothing answers for five minutes: hold, then go on as before.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 900, "read_ago": 60}]},
+      "changes": [
+        {"world": {"pacer": "off"}, "at": 60},
+        {"world": {"pacer": "up"}, "at": 360},
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 900}
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 906,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~15m for reset (Wed 9:15 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 1%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:06Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "pacer-gone-for-max-age-ends-the-wait-ungated",
+      "proves": "After 15 minutes unread it gives up: exit 2, which a script takes as go, at 99%.",
+      "rule": "T6",
+      "doubt": "Q9",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60}]},
+      "changes": [{"world": {"pacer": "off"}, "at": 60}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 2,
+            "took": 1125,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~2h 30m for reset (Wed 11:30 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
+              "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
+              "pace: cannot gate; proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-token-refused-in-a-wait-ends-it",
+      "proves": "Misconfigured is said at once: exit 4.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60}]},
+      "changes": [{"world": {"pacer": "401"}, "at": 60}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 4,
+            "took": 60,
+            "out": ["pace: 5h at 99% >= safe limit 98% — waiting ~2h 30m for reset (Wed 11:30 AM)…"],
+            "err": [
+              "pace: Pacer requires a token and this one was rejected. Set PACE_TOKEN to the token in Pacer → Settings → Integrations. NOT gating — fix this or the run is unpaced."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-interval-under-five-seconds-is-five",
+      "proves": "The floor, seen in when it notices the reset.",
+      "rule": "T3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 7, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["wait", "--interval", "1"],
+          "expect": {
+            "exit": 0,
+            "took": 10,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~0m for reset (Wed 9:00 AM)…",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 99%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:10Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-forecast-pause-ends-when-the-forecast-clears",
+      "proves": "Paused on --eta, resumed when it no longer projects the fill.",
+      "rule": "V4",
+      "needs": ["forecast"],
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 9000, "read_ago": 60, "fills_in": 1800}]},
+      "changes": [
+        {
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 8940, "read_ago": 60, "fills_in": 3500}]},
+          "at": 60
+        },
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 8910, "read_ago": 60}]}, "at": 90}
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--eta", "1h"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 60% is projected to fill in 30m (horizon 1h 0m), resets in 2h 30m (Wed 11:30 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "98",
+              "resets_in": "9000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 30,
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 60,
+            "out": [
+              "pace: waiting by the gate's settings (--eta 1h 0m).",
+              "pace: 5h at 60% is projected to fill in 29m (horizon 1h 0m) — waiting ~2h 29m for reset (Wed 11:30 AM)…",
+              "pace: forecast cleared — 5h is no longer projected to fill within 1h 0m (5h 61%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:30Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "watching-for-a-pause",
+      "proves": "--until-pause is silent while there is room and exits 10 with the gate's line.",
+      "rule": "T8",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5700, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
+            ]
+          },
+          "at": 300
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait", "--until-pause"],
+          "expect": {
+            "exit": 10,
+            "took": 300,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 1h 35m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "5700",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 99% >= safe limit 98%; resets in 1h 35m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "5700",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "watching-and-seeing-none",
+      "proves": "--max-wait passes with room: exit 0, arm it again.",
+      "rule": "T8",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["wait", "--until-pause", "--max-wait", "900", "--interval", "300"],
+          "expect": {
+            "exit": 0,
+            "took": 900,
+            "out": ["pace: room through 15m of watching, no pause (--max-wait). Re-arm `pacer wait --until-pause` in the background while the work goes on."]
+          }
+        }
+      ]
+    },
+    {
+      "name": "several-sessions-on-one-login-all-hear-the-pause",
+      "proves": "The burn and the level are the login's, so each session's watch trips on the same reading; each writes its own file.",
+      "rule": "T8",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 31}]},
+      "changes": [
+        {
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 96, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 31}]},
+          "at": 120
+        }
+      ],
+      "show": ["files"],
+      "steps": [
+        {
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+          "args": ["wait", "--until-pause", "--model", "opus"],
+          "expect": {
+            "exit": 10,
+            "took": 120,
+            "out": ["pace: PAUSE — this login is at its limit until Wed 10:42 AM. Checkpoint, then run `pacer wait` in the background: it resumes then."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "96",
+              "limit": "96",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "env": {"CLAUDE_CODE_SESSION_ID": "7b1d44e0-0000-4000-8000-000000000002"},
+          "args": ["wait", "--until-pause", "--model", "sonnet"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — this login is at its limit until Wed 10:42 AM. Checkpoint, then run `pacer wait` in the background: it resumes then."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "96",
+              "limit": "96",
+              "resets_in": "6000",
+              "switch": "none"
+            },
+            "files": ["state-session-0f3c9a12.json", "state-session-0f3c9a12.json.lock", "state-session-7b1d44e0.json", "state-session-7b1d44e0.json.lock"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "armed-through-the-next-pause",
+      "proves": "Silent through room and pause; one line when room is back, saying to arm it again.",
+      "rule": "T7",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 900, "read_ago": 60}],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "changes": [
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 780, "read_ago": 60}]}, "at": 120},
+        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 900}
+      ],
+      "steps": [
+        {
+          "args": ["wait", "--through-next-pause"],
+          "expect": {
+            "exit": 0,
+            "took": 900,
+            "out": ["pace: room is back — the limit reset. Resume. Re-arm `pacer wait --through-next-pause` in the background."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "armed-and-the-pause-is-too-long",
+      "proves": "The next pause is a week's: exit 20.",
+      "rule": "T7",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [{"account": "acme0001-main", "window": "seven_day", "used": 60, "resets_in": 320000, "read_ago": 60}],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}]}, "at": 120}],
+      "steps": [
+        {
+          "args": ["wait", "--through-next-pause"],
+          "expect": {
+            "exit": 20,
+            "took": 120,
+            "out": ["pace: the limit resets Sun 1:55 AM, beyond --max-wait. Checkpoint and stop; tell the user when it resets."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "both-ends-at-once-is-an-error",
+      "proves": "Two waits, not one: exit 1.",
+      "rule": "T8",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["wait", "--until-pause", "--through-next-pause"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --until-pause exits at the pause and --through-next-pause after it: run them as two waits"]}
+        }
+      ]
+    }
+  ]
+}
