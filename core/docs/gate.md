@@ -107,7 +107,7 @@ vectors hold every line whole.
 | | Rule | |
 |---|---|---|
 | A1 | A wait looks up the session's login every time. It judges the new one: room ends the pause, a full window becomes the pause. With `--account` it stays. | now |
-| A2 | Room after a switch is more than being under the limit: the window that paused must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`). A login without that window has room. | now, Q10 |
+| A2 | Room after a switch is more than being under the limit: the window that paused must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. | now |
 | A3 | Pacer's windows can lag a login that changed in the last 60 s. `gate` looks again every 0.5 s for 5 s, then gives a GO of one minute and says so. `wait` judges nothing until they agree, for at most `--switch-grace`. | now |
 | A4 | A verdict from before the default login moved is stale, unless it was for `--account`. | now |
 | A5 | A pause records what a switch would do. With no switcher running: `possible` when another login has room, else `none`. | now |
@@ -157,8 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q10** At the switch, exactly five points is room. Once a wait holds for more
-  room, it takes six.
 - **Q11** An HTTP 500 gets no second try, where silence gets three. `accounts`
   then says there are none, and exits 0.
 - **Q12** No reading is too old to judge. One from five hours ago has no burn, is

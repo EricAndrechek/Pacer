@@ -521,7 +521,10 @@ enum PaceRules {
                 return .reset
             }
         }
-        guard row.percent < anchor.trip.limit else { return nil }
+        // A "room" hold's limit is the level that is exactly enough, as at
+        // the switch: sitting on it is room. Any other pause is at or over its
+        // limit, so sitting on it holds.
+        guard row.percent < anchor.trip.limit || (anchor.trip.why == "room" && row.percent <= anchor.trip.limit) else { return nil }
         // A "room" hold's limit is already the level with room enough.
         guard anchor.trip.why == "eta" else { return .drop }
         let projected = horizon > 0 && PaceFormat.number(row.willHit) == 1
