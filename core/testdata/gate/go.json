@@ -410,13 +410,13 @@
           }
         },
         {
-          "env": {"PACER_PACING": "gate"},
           "args": ["gate", "--model", "opus"],
+          "env": {"PACER_PACING": "gate"},
           "expect": {"exit": 0, "out": ["pace: GO."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         },
         {
-          "env": {"PACER_PACING": "gate"},
           "args": ["gate", "--model", "opus", "--pacing", "informed"],
+          "env": {"PACER_PACING": "gate"},
           "expect": {
             "exit": 0,
             "out": ["pace: GO — 5h 40% (safe limit 5h 98%). Informed pacing is on: the pacer skill's planning.md applies."],
@@ -433,8 +433,8 @@
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "mode_file": "{"},
       "steps": [
         {
-          "env": {"PACER_PACING": "loud"},
           "args": ["gate", "--model", "opus"],
+          "env": {"PACER_PACING": "loud"},
           "expect": {
             "exit": 0,
             "out": ["pace: GO."],

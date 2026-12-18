@@ -274,7 +274,7 @@
         ],
         "switcher": {"active": "acme0001", "holding": true, "running": true, "targets": []}
       },
-      "changes": [{"world": {"switcher": {"active": "acme0001", "holding": false, "running": true, "targets": ["glob0002"]}}, "at": 60}],
+      "changes": [{"at": 60, "world": {"switcher": {"active": "acme0001", "holding": false, "running": true, "targets": ["glob0002"]}}}],
       "steps": [
         {
           "args": ["report"],

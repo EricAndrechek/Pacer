@@ -77,6 +77,7 @@
       },
       "changes": [
         {
+          "at": 120,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -89,8 +90,7 @@
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ],
             "switcher": {"active": "glob0002", "holding": false, "running": true, "targets": []}
-          },
-          "at": 120
+          }
         }
       ],
       "steps": [
@@ -640,6 +640,7 @@
       },
       "changes": [
         {
+          "at": 40100,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -652,8 +653,7 @@
               {"account": "glob0002-side", "window": "seven_day", "used": 1, "resets_in": 604800, "read_ago": 60}
             ],
             "switcher": {"active": "glob0002", "holding": false, "running": true, "targets": []}
-          },
-          "at": 40100
+          }
         }
       ],
       "steps": [
@@ -771,8 +771,9 @@
         "switcher": {"active": "acme0001", "holding": true, "next_room_in": 40000, "running": true, "targets": []}
       },
       "changes": [
-        {"world": {"switcher": {"active": "acme0001", "holding": true, "next_room_in": 3000, "running": true, "targets": []}}, "at": 600},
+        {"at": 600, "world": {"switcher": {"active": "acme0001", "holding": true, "next_room_in": 3000, "running": true, "targets": []}}},
         {
+          "at": 3700,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -785,8 +786,7 @@
               {"account": "glob0002-side", "window": "seven_day", "used": 1, "resets_in": 604800, "read_ago": 60}
             ],
             "switcher": {"active": "glob0002", "holding": false, "running": true, "targets": []}
-          },
-          "at": 3700
+          }
         }
       ],
       "steps": [
@@ -823,9 +823,10 @@
         "switcher": {"active": "acme0001", "holding": true, "next_room_in": 40000, "running": true, "targets": []}
       },
       "changes": [
-        {"world": {"switcher": {"active": "acme0001", "holding": true, "running": true, "targets": []}}, "at": 300},
-        {"world": {"switcher": {"active": "acme0001", "holding": true, "next_room_in": 600, "running": true, "targets": []}}, "at": 420},
+        {"at": 300, "world": {"switcher": {"active": "acme0001", "holding": true, "running": true, "targets": []}}},
+        {"at": 420, "world": {"switcher": {"active": "acme0001", "holding": true, "next_room_in": 600, "running": true, "targets": []}}},
         {
+          "at": 1200,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -838,8 +839,7 @@
               {"account": "glob0002-side", "window": "seven_day", "used": 1, "resets_in": 604800, "read_ago": 60}
             ],
             "switcher": {"active": "glob0002", "holding": false, "running": true, "targets": []}
-          },
-          "at": 1200
+          }
         }
       ],
       "steps": [
@@ -875,7 +875,7 @@
         ],
         "switcher": {"active": "acme0001", "holding": true, "next_room_in": 40000, "running": true, "targets": []}
       },
-      "changes": [{"world": {"switcher": {"active": "acme0001", "holding": true, "running": true, "targets": []}}, "at": 300}],
+      "changes": [{"at": 300, "world": {"switcher": {"active": "acme0001", "holding": true, "running": true, "targets": []}}}],
       "steps": [
         {
           "args": ["wait", "--interval", "60"],
@@ -917,7 +917,7 @@
         ],
         "switcher": {"active": "acme0001", "holding": true, "next_room_in": 40000, "running": true, "targets": []}
       },
-      "changes": [{"world": {"switcher": {"active": "acme0001", "holding": true, "next_room_in": 39700, "targets": [], "written_ago": 0}}, "at": 300}],
+      "changes": [{"at": 300, "world": {"switcher": {"active": "acme0001", "holding": true, "next_room_in": 39700, "targets": [], "written_ago": 0}}}],
       "steps": [
         {
           "args": ["wait", "--interval", "60"],
@@ -961,6 +961,7 @@
       },
       "changes": [
         {
+          "at": 3000,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -973,8 +974,7 @@
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 397000, "read_ago": 60}
             ],
             "switcher": {"active": "glob0002", "holding": false, "running": true, "targets": []}
-          },
-          "at": 3000
+          }
         }
       ],
       "steps": [

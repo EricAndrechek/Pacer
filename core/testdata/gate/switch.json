@@ -19,6 +19,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -30,8 +31,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [
@@ -88,7 +88,7 @@
         ],
         "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
       },
-      "changes": [{"world": {"session": {"account": "glob0002-side", "account_since_ago": 0, "model": "claude-opus-5-5"}}, "at": 60}],
+      "changes": [{"at": 60, "world": {"session": {"account": "glob0002-side", "account_since_ago": 0, "model": "claude-opus-5-5"}}}],
       "steps": [
         {
           "args": ["wait"],
@@ -122,6 +122,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -133,10 +134,9 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
-        {"world": {"readings": [{"account": "glob0002-side", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 660}
+        {"at": 660, "world": {"readings": [{"account": "glob0002-side", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -172,6 +172,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -183,8 +184,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 99, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [
@@ -230,6 +230,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -241,8 +242,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 93, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [
@@ -279,6 +279,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -290,10 +291,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 94, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
         {
+          "at": 120,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
@@ -301,10 +302,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 93, "resets_in": 11880, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ]
-          },
-          "at": 120
+          }
         },
         {
+          "at": 180,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5820, "read_ago": 60},
@@ -312,8 +313,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 92, "resets_in": 11820, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399820, "read_ago": 60}
             ]
-          },
-          "at": 180
+          }
         }
       ],
       "steps": [
@@ -350,6 +350,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -361,10 +362,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 80, "resets_in": 11940, "read_ago": 60, "half_hour_burn": 0},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
         {
+          "at": 120,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
@@ -372,8 +373,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 78, "resets_in": 11880, "read_ago": 60, "half_hour_burn": 0},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ]
-          },
-          "at": 120
+          }
         }
       ],
       "steps": [
@@ -410,6 +410,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -421,10 +422,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 75, "resets_in": 11940, "read_ago": 60, "half_hour_burn": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
         {
+          "at": 120,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
@@ -432,8 +433,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 73, "resets_in": 11880, "read_ago": 60, "half_hour_burn": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ]
-          },
-          "at": 120
+          }
         }
       ],
       "steps": [
@@ -470,6 +470,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -481,10 +482,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 97, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
         {
+          "at": 120,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
@@ -492,8 +493,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 95, "resets_in": 11880, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ]
-          },
-          "at": 120
+          }
         }
       ],
       "steps": [
@@ -530,6 +530,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -541,10 +542,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 70, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
         {
+          "at": 120,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
@@ -552,8 +553,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 67, "resets_in": 11880, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ]
-          },
-          "at": 120
+          }
         }
       ],
       "steps": [
@@ -610,6 +610,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -620,8 +621,7 @@
               {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 319940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [
@@ -657,6 +657,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -668,8 +669,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 97, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [
@@ -705,6 +705,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -716,10 +717,9 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 6000}
+        {"at": 6000, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -755,13 +755,13 @@
       },
       "changes": [
         {
+          "at": 2,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
               {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
             ]
-          },
-          "at": 2
+          }
         }
       ],
       "steps": [
@@ -867,6 +867,7 @@
       },
       "changes": [
         {
+          "at": 90,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -878,8 +879,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11910, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399910, "read_ago": 60}
             ]
-          },
-          "at": 90
+          }
         }
       ],
       "steps": [
@@ -953,6 +953,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
@@ -964,10 +965,10 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         },
         {
+          "at": 120,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
@@ -975,8 +976,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 99, "resets_in": 11880, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399880, "read_ago": 60}
             ]
-          },
-          "at": 120
+          }
         }
       ],
       "steps": [
@@ -1074,6 +1074,7 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 5940, "read_ago": 60},
@@ -1081,8 +1082,7 @@
               {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 11940, "read_ago": 60},
               {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [

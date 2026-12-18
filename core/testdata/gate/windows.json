@@ -411,13 +411,13 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "seven_day", "used": 98, "resets_in": 320000, "read_ago": 60},
               {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 20, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [

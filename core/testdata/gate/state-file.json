@@ -279,13 +279,13 @@
           "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         },
         {
-          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
           "args": ["gate"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
           "expect": {"exit": 0, "out": ["pace: GO. (model auto: detected claude-opus-5-5)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         },
         {
-          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACE_RUN": "night"},
           "args": ["gate"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001", "PACE_RUN": "night"},
           "expect": {
             "exit": 0,
             "out": ["pace: GO. (model auto: detected claude-opus-5-5)"],
@@ -333,8 +333,8 @@
       "show": ["files"],
       "steps": [
         {
-          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
           "args": ["gate", "--cap", "10", "--model", "opus"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
           "expect": {
             "exit": 10,
             "out": ["pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then."],
@@ -350,8 +350,8 @@
           }
         },
         {
-          "env": {"CLAUDE_CODE_SESSION_ID": "7b1d44e0-0000-4000-8000-000000000002"},
           "args": ["status", "--model", "opus"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "7b1d44e0-0000-4000-8000-000000000002"},
           "expect": {
             "exit": 0,
             "reads": 1,

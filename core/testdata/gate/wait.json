@@ -20,13 +20,13 @@
       },
       "changes": [
         {
+          "at": 600,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 600
+          }
         }
       ],
       "steps": [
@@ -58,13 +58,13 @@
       },
       "changes": [
         {
+          "at": 600,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 600
+          }
         }
       ],
       "steps": [
@@ -125,8 +125,8 @@
       "rule": "T3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
       "changes": [
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 14940, "read_ago": 60}]}, "at": 60},
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 3, "resets_in": 14910, "read_ago": 60}]}, "at": 90}
+        {"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 14940, "read_ago": 60}]}},
+        {"at": 90, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 3, "resets_in": 14910, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -150,9 +150,9 @@
       "rule": "T3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60}]},
       "changes": [
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 541, "read_ago": 60}]}, "at": 60},
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9479, "read_ago": 60}]}, "at": 120},
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 420, "read_ago": 60}]}, "at": 180}
+        {"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 541, "read_ago": 60}]}},
+        {"at": 120, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9479, "read_ago": 60}]}},
+        {"at": 180, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 420, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -174,7 +174,7 @@
       "proves": "Under the limit it paused at, with the cycle unchanged: resume.",
       "rule": "T3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
-      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 97, "resets_in": 5940, "read_ago": 60}]}, "at": 60}],
+      "changes": [{"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 97, "resets_in": 5940, "read_ago": 60}]}}],
       "steps": [
         {
           "args": ["wait"],
@@ -197,10 +197,10 @@
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 600, "read_ago": 60, "half_hour_burn": 70}]},
       "changes": [
         {
-          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 540, "read_ago": 60, "half_hour_burn": 5}]},
-          "at": 60
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 540, "read_ago": 60, "half_hour_burn": 5}]}
         },
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 600}
+        {"at": 600, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -225,10 +225,10 @@
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 600, "read_ago": 60, "half_hour_burn": 70}]},
       "changes": [
         {
-          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 540, "read_ago": 60, "half_hour_burn": 5}]},
-          "at": 60
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 540, "read_ago": 60, "half_hour_burn": 5}]}
         },
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 600}
+        {"at": 600, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -284,13 +284,13 @@
       },
       "changes": [
         {
+          "at": 60,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 49, "resets_in": 5940, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 97, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 60
+          }
         }
       ],
       "steps": [
@@ -336,7 +336,7 @@
           {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
         ]
       },
-      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}]}, "at": 60}],
+      "changes": [{"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}]}}],
       "steps": [
         {
           "args": ["wait"],
@@ -365,13 +365,13 @@
       },
       "changes": [
         {
+          "at": 600,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 319400, "read_ago": 60}
             ]
-          },
-          "at": 600
+          }
         }
       ],
       "steps": [
@@ -418,22 +418,22 @@
       },
       "changes": [
         {
+          "at": 600,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 2400, "read_ago": 60}
             ]
-          },
-          "at": 600
+          }
         },
         {
+          "at": 3000,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 2, "resets_in": 15600, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 0, "resets_in": 604800, "read_ago": 60}
             ]
-          },
-          "at": 3000
+          }
         }
       ],
       "steps": [
@@ -581,9 +581,9 @@
       "rule": "T6",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 900, "read_ago": 60}]},
       "changes": [
-        {"world": {"pacer": "off"}, "at": 60},
-        {"world": {"pacer": "up"}, "at": 360},
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 900}
+        {"at": 60, "world": {"pacer": "off"}},
+        {"at": 360, "world": {"pacer": "up"}},
+        {"at": 900, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -607,7 +607,7 @@
       "rule": "T6",
       "doubt": "Q9",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60}]},
-      "changes": [{"world": {"pacer": "off"}, "at": 60}],
+      "changes": [{"at": 60, "world": {"pacer": "off"}}],
       "steps": [
         {
           "args": ["wait"],
@@ -630,7 +630,7 @@
       "proves": "Misconfigured is said at once: exit 4.",
       "rule": "T6",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60}]},
-      "changes": [{"world": {"pacer": "401"}, "at": 60}],
+      "changes": [{"at": 60, "world": {"pacer": "401"}}],
       "steps": [
         {
           "args": ["wait"],
@@ -674,10 +674,10 @@
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 9000, "read_ago": 60, "fills_in": 1800}]},
       "changes": [
         {
-          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 8940, "read_ago": 60, "fills_in": 3500}]},
-          "at": 60
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 8940, "read_ago": 60, "fills_in": 3500}]}
         },
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 8910, "read_ago": 60}]}, "at": 90}
+        {"at": 90, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 8910, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -724,13 +724,13 @@
       },
       "changes": [
         {
+          "at": 300,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5700, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 32, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 300
+          }
         }
       ],
       "steps": [
@@ -793,15 +793,15 @@
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 31}]},
       "changes": [
         {
-          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 96, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 31}]},
-          "at": 120
+          "at": 120,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 96, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 31}]}
         }
       ],
       "show": ["files"],
       "steps": [
         {
-          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
           "args": ["wait", "--until-pause", "--model", "opus"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
           "expect": {
             "exit": 10,
             "took": 120,
@@ -818,8 +818,8 @@
           }
         },
         {
-          "env": {"CLAUDE_CODE_SESSION_ID": "7b1d44e0-0000-4000-8000-000000000002"},
           "args": ["wait", "--until-pause", "--model", "sonnet"],
+          "env": {"CLAUDE_CODE_SESSION_ID": "7b1d44e0-0000-4000-8000-000000000002"},
           "expect": {
             "exit": 10,
             "out": ["pace: PAUSE — this login is at its limit until Wed 10:42 AM. Checkpoint, then run `pacer wait` in the background: it resumes then."],
@@ -847,8 +847,8 @@
         "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
       },
       "changes": [
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 780, "read_ago": 60}]}, "at": 120},
-        {"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 900}
+        {"at": 120, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 780, "read_ago": 60}]}},
+        {"at": 900, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}
       ],
       "steps": [
         {
@@ -871,7 +871,7 @@
         "readings": [{"account": "acme0001-main", "window": "seven_day", "used": 60, "resets_in": 320000, "read_ago": 60}],
         "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
       },
-      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}]}, "at": 120}],
+      "changes": [{"at": 120, "world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}]}}],
       "steps": [
         {
           "args": ["wait", "--through-next-pause"],

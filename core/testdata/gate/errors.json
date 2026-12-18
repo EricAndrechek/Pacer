@@ -85,7 +85,7 @@
       "proves": "The second try is answered.",
       "rule": "E1",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "pacer": "off"},
-      "changes": [{"world": {"pacer": "up"}, "at": 1}],
+      "changes": [{"at": 1, "world": {"pacer": "up"}}],
       "steps": [
         {
           "args": ["gate"],
@@ -98,7 +98,7 @@
       "proves": "401 and 403 are said loudly, on stderr, and not retried: exit 4.",
       "rule": "E2",
       "world": {"pacer": "401"},
-      "changes": [{"world": {"pacer": "403"}, "at": 1}],
+      "changes": [{"at": 1, "world": {"pacer": "403"}}],
       "steps": [
         {
           "args": ["gate"],

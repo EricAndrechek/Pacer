@@ -187,12 +187,12 @@ struct BurnVector: Codable {
 enum GateVectorText {
     static let width = 150
     private static let keys = [
-        "about", "vectors", "name", "proves", "rule", "needs", "doubt", "env", "world", "changes", "state_file",
-        "show", "steps", "at", "run", "args", "logins", "readings", "session", "profiles", "default_login", "switcher",
-        "pacer", "lock_held", "mode_file", "status", "go_until", "account", "window", "active", "plan", "sessions", "used", "limit",
-        "resets_in", "read_ago", "read_for", "half_hour_burn", "ten_minute_burn", "forecast_burn", "fills_in", "live",
-        "estimate", "basis", "age", "expect", "exit", "took", "reads", "out", "err", "verdict",
-        "switch", "kept", "files",
+        "about", "vectors", "name", "proves", "rule", "needs", "doubt", "at", "args", "run", "env", "world", "changes",
+        "state_file", "show", "steps", "logins", "readings", "session", "profiles", "default_login", "switcher", "pacer",
+        "lock_held", "mode_file", "status", "go_until", "account", "window", "active", "plan", "sessions", "used",
+        "limit", "resets_in", "read_ago", "read_for", "half_hour_burn", "ten_minute_burn", "forecast_burn", "fills_in",
+        "live", "estimate", "basis", "age", "expect", "exit", "took", "reads", "out", "err", "verdict", "switch", "kept",
+        "files",
     ]
     private static let rank = Dictionary(keys.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
 

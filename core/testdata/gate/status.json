@@ -57,8 +57,8 @@
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 87, "resets_in": 6000, "read_ago": 180, "half_hour_burn": 45}]},
       "changes": [
         {
-          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 88, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 5}]},
-          "at": 300
+          "at": 300,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 88, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 5}]}
         }
       ],
       "steps": [
@@ -182,7 +182,7 @@
       "proves": "The window reset, so the pause is gated again: go.",
       "rule": "S3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60}]},
-      "changes": [{"world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}, "at": 600}],
+      "changes": [{"at": 600, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60}]}}],
       "steps": [
         {
           "args": ["gate"],
@@ -331,14 +331,14 @@
       },
       "changes": [
         {
+          "at": 900,
           "world": {
             "readings": [
               {"account": "acme0001-main", "window": "five_hour", "used": 61, "resets_in": 6000, "read_ago": 60},
               {"account": "acme0001-main", "window": "seven_day", "used": 97, "resets_in": 320000, "read_ago": 60},
               {"account": "acme0001-main", "window": "weekly_scoped|Fable|", "used": 99, "resets_in": 320000, "read_ago": 60}
             ]
-          },
-          "at": 900
+          }
         }
       ],
       "show": ["state_file"],
@@ -425,7 +425,7 @@
       "proves": "A stale GO is not handed out because Pacer is away.",
       "rule": "S3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
-      "changes": [{"world": {"pacer": "off"}, "at": 900}],
+      "changes": [{"at": 900, "world": {"pacer": "off"}}],
       "steps": [
         {
           "args": ["gate"],
@@ -451,7 +451,7 @@
       "rule": "S3",
       "doubt": "Q2",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "pacer": "off"},
-      "changes": [{"world": {"pacer": "up"}, "at": 30}],
+      "changes": [{"at": 30, "world": {"pacer": "up"}}],
       "steps": [
         {
           "args": ["gate"],
@@ -836,7 +836,7 @@
       "proves": "Another reader holds the lock and gates; this one waits a second and takes its answer.",
       "rule": "S5",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "lock_held": true},
-      "changes": [{"world": {"lock_held": false}, "at": 1, "run": ["gate"]}],
+      "changes": [{"at": 1, "run": ["gate"], "world": {"lock_held": false}}],
       "steps": [
         {
           "at": 0,
@@ -883,14 +883,14 @@
       },
       "changes": [
         {
+          "at": 30,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
               {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
             ],
             "default_login": {"account": "glob0002-side", "changed_ago": 0}
-          },
-          "at": 30
+          }
         }
       ],
       "steps": [
@@ -970,14 +970,14 @@
       },
       "changes": [
         {
+          "at": 30,
           "world": {
             "logins": [
               {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
               {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
             ],
             "default_login": {"account": "glob0002-side", "changed_ago": 0}
-          },
-          "at": 30
+          }
         }
       ],
       "steps": [
