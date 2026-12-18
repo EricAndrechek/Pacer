@@ -1034,11 +1034,20 @@ final class PaceRun {
     private var bindingRows: [PaceRow] { PaceRules.binding(rows, window: window, model: model) }
 
     /// A `--window` that matches nothing is a typo, not "no limits".
-    private func requireSelection() throws {
+    ///
+    /// `judging` is for the commands that judge by the model too: a window
+    /// that exists but binds none of this model's work would leave nothing to
+    /// judge and always say go.
+    private func requireSelection(judging: Bool = false) throws {
         if window.isEmpty || window == "all" { return }
-        if !selectedRows.isEmpty { return }
-        io.err("pace: --window '\(window)' matches no window. Available: \(rows.map(\.label).joined(separator: ", "))\n")
-        throw PaceExit(code: 1)
+        if selectedRows.isEmpty {
+            io.err("pace: --window '\(window)' matches no window. Available: \(rows.map(\.label).joined(separator: ", "))\n")
+            throw PaceExit(code: 1)
+        }
+        if judging, bindingRows.isEmpty {
+            io.err("pace: --window '\(window)' with --model '\(model)' leaves no window to judge. Available: \(rows.map(\.label).joined(separator: ", "))\n")
+            throw PaceExit(code: 1)
+        }
     }
 
     private func autoNoteText() -> String { autoNote.isEmpty ? "" : " (\(autoNote))" }
@@ -1551,7 +1560,7 @@ final class PaceRun {
             if (fetchReason ?? "off") == "off" { io.out("pace: no Pacer — proceeding ungated.\n") }
             throw PaceExit(code: offExitCode)
         }
-        try requireSelection()
+        try requireSelection(judging: true)
         catchUpWithLogin()
         guard let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta) else {
             writeState("go", note: "\(summary()) (\(capNote()))")
@@ -2021,7 +2030,7 @@ final class PaceRun {
             }
             everRead = true
             fails = 0
-            try requireSelection()
+            try requireSelection(judging: true)
             func noteBurns() {
                 for row in rows {
                     if let burn = PaceRules.burnRate(row) { seenBurn[Self.burnKey(row.account, row.identity)] = burn }
@@ -2445,7 +2454,7 @@ final class PaceRun {
             }
             everRead = true
             fails = 0
-            try requireSelection()
+            try requireSelection(judging: true)
             catchUpWithLogin()
             // While Pacer's data still names the login just left (#531), judge
             // nothing: the old login's pause is not this session's any more,
@@ -2590,7 +2599,7 @@ final class PaceRun {
     /// columns.
     private func cmdSafecap() throws {
         guard fetchRows() else { apiOffNote(); throw PaceExit(code: offExitCode) }
-        try requireSelection()
+        try requireSelection(judging: true)
         if !autoNote.isEmpty { io.err("pace: \(autoNote)\n") }
         for row in bindingRows {
             io.out(Self.pad(row.label, 10) + " "

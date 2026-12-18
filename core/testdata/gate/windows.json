@@ -381,10 +381,9 @@
       ]
     },
     {
-      "name": "a-window-that-does-not-bind-the-model-is-a-go",
-      "proves": "--window finds the Fable cap, --model opus unbinds it, and nothing is left to judge.",
+      "name": "a-window-that-does-not-bind-the-model-is-refused",
+      "proves": "--window finds the Fable cap, --model opus unbinds it, and nothing is left to judge: exit 1, like a window that does not exist. With --model fable it is judged.",
       "rule": "W5",
-      "doubt": "Q6",
       "world": {
         "readings": [
           {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
@@ -395,7 +394,57 @@
       "steps": [
         {
           "args": ["gate", "--window", "fable", "--model", "opus"],
-          "expect": {"exit": 0, "out": ["pace: GO —  (safe limit )."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+          "expect": {"exit": 1, "out": [], "err": ["pace: --window 'fable' with --model 'opus' leaves no window to judge. Available: 5h, 7d, Fable"]}
+        },
+        {
+          "args": ["gate", "--window", "fable", "--model", "fable"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["safecap", "--window", "fable", "--model", "opus"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: --window 'fable' with --model 'opus' leaves no window to judge. Available: 5h, 7d, Fable"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["wait", "--window", "fable", "--model", "opus"],
+          "expect": {
+            "exit": 1,
+            "out": [],
+            "err": ["pace: --window 'fable' with --model 'opus' leaves no window to judge. Available: 5h, 7d, Fable"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
         }
       ]
     },

@@ -48,7 +48,7 @@ vectors hold every line whole.
 | W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. | now |
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
 | W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. | now |
-| W5 | `--window` keeps the windows whose label or id contains the text. None is exit 1: a typo is no free pass. | now, Q6 |
+| W5 | `--window` keeps the windows whose label or id contains the text. None is exit 1: a typo is no free pass. So is a window that the `--model` leaves unbound, so nothing is judged. | now |
 | W6 | Windows are data, not a fixed set: no five hours, an unknown kind and no reset time are all judged alike. A window with no reading is not judged. | now |
 | W7 | A window whose reset is due is skipped. | now |
 
@@ -157,8 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q6** `--window fable --model opus` finds a window that does not bind, judges
-  nothing, and always says go.
 - **Q7** In a `CLAUDE_CONFIG_DIR` whose login Pacer does not know, every login is
   judged; the skill says the active one. In one it knows, a GO still calls the
   numbers "the active login's".
