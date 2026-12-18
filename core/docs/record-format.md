@@ -26,13 +26,14 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 
 ```json
 {"v":1,"t":"request","key":"request/claude-code/req_1/msg_1","provider":"claude-code","writer":"w1","at":1766000000000,"request":"req_1","message":"msg_1","session":"s1","model":"model-a","folder":"/w/acme","client":"2.1.352","done":true,"in":3,"out":289,"cache_read":1200,"cache_5m":0,"cache_1h":40,"thinking":120,"cost":{"amount":0.0042,"unit":"usd"},"claude-code.ttft_ms":812}
-{"v":1,"t":"limit","key":"limit/claude-code/account/anthropic%2Facme/week/plugin/29433333","provider":"claude-code","writer":"w1","at":1766000000000,"source":"plugin","account":"anthropic/acme","window":"week","window_kind":"fixed","length_ms":604800000,"scope":"account","fraction":0.46,"step":0.01,"low_by":0.01,"resets":1766300000000,"at_end":["budget","blocked"]}
-{"v":1,"t":"limit","key":"limit/other-agent/writer/w1/day/poll/29433333","provider":"other-agent","writer":"w1","at":1766000000000,"source":"poll","window":"day","window_kind":"calendar","scope":"model","scope_of":"model-b","used":34.0,"total":100.0,"unit":"prompts"}
+{"v":1,"t":"limit","key":"limit/claude-code/account/anthropic%2Facme/week/account//plugin/29433333","provider":"claude-code","writer":"w1","at":1766000000000,"source":"plugin","account":"anthropic/acme","window":"week","window_kind":"fixed","length_ms":604800000,"scope":"account","fraction":0.46,"step":0.01,"low_by":0.01,"resets":1766300000000,"at_end":["budget","blocked"]}
+{"v":1,"t":"limit","key":"limit/other-agent/session/s7/day/model/model-b/poll/29433333","provider":"other-agent","writer":"w1","at":1766000000000,"source":"poll","session":"s7","window":"day","window_kind":"calendar","scope":"model","scope_of":"model-b","used":34.0,"total":100.0,"unit":"prompts"}
 {"v":1,"t":"session","key":"session/claude-code/s1/named/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"session":"s1","event":"named","name":"Fix the build"}
 {"v":1,"t":"folder","key":"folder/w1/%2Fw%2Facme-fix%2Fapi/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"folder":"/w/acme-fix/api","state":"repository","repo":{"main":"/w/acme","top":"/w/acme-fix","subpath":"api","remotes":[{"name":"origin","address":"git.example/acme/app"}],"first_commits":["4b825dc"]}}
 {"v":1,"t":"account","key":"account/claude-code/w1/session/s1/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"account":"anthropic/acme","session":"s1","evidence":"response"}
 {"v":1,"t":"total","key":"total/claude-code/account/anthropic%2Facme///1765929600000/1766016000000/","provider":"claude-code","writer":"w1","at":1766000000000,"from":1765929600000,"to":1766016000000,"account":"anthropic/acme","requests":12,"out":900,"in_mixed":52000}
 {"v":1,"t":"error","key":"error/claude-code/w1/s1/req_2/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"error":"limit_reached","status":429,"session":"s1","request":"req_2"}
+{"v":1,"t":"machine","key":"machine/w1/1766000000000","provider":"pacer","writer":"w1","at":1766000000000,"name":"acme-laptop","os":"macos 26","arch":"arm64","zone":"Europe/London"}
 {"v":1,"t":"setting","key":"setting/gate.safe_percent/everywhere/","name":"gate.safe_percent","scope":"everywhere","value":90,"at":1766000000000,"writer":"w1"}
 {"v":1,"t":"setting","key":"setting/gate.safe_percent/account/anthropic%2Facme","name":"gate.safe_percent","scope":"account","scope_of":"anthropic/acme","value":null,"at":1766000000000,"writer":"w1"}
 ```
@@ -44,7 +45,9 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   (`request-local/…`) is never sent to another machine.
 - **limit**: `fraction` (1 is all of it), or `used`, `left`, `total` and `unit`.
   `step` is the source's smallest difference, `low_by` how much higher the truth
-  may be. The last part of the key is the minute. With no `account` the key names the writer.
+  may be. The key names whose limit it is, its `window`, `scope`, `scope_of`, `source` and
+  the minute. Whose: the `account`, else the `writer` and its `login`, else the `session`,
+  else the `writer`.
 - **account**: from `at` on, a session, or else a login (`login`; absent for the
   machine's ordinary one), belonged to `account`.
 - **total**: work known only as a sum. It covers what matches every one of `session`,

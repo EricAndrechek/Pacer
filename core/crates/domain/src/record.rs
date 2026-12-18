@@ -171,7 +171,7 @@ mod tests {
         // The batch's own first and last line have no key.
         let record = |line: &&str| line.starts_with('{') && line.contains("\"key\":");
         let examples: Vec<_> = specification.lines().filter(record).collect();
-        assert_eq!(examples.len(), 10);
+        assert_eq!(examples.len(), 11);
         for line in examples {
             let record = read_record(line).unwrap_or_else(|error| panic!("{error}: {line}"));
             if !matches!(record, Record::Unknown(_)) {

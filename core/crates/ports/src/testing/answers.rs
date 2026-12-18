@@ -1,20 +1,30 @@
 //! Everything a store answers, as one value two stores can be compared by.
 
-use pacer_domain::{ModelId, ProjectId, SettingChange, UtcMs, WindowId, Zone, write_record};
+use std::collections::BTreeSet;
+
+use pacer_domain::{
+    AccountLink, LimitReading, MachineObservation, ModelId, ProjectId, ProviderError,
+    SettingChange, UtcMs, Zone, write_record,
+};
 
 use super::conformance::ok;
 use super::generate::{self, START};
 use crate::{
-    Cursor, Dim, Filter, Grain, SessionQuery, SessionSummary, UsageQuery, UsageRow, Views,
+    Cursor, Dim, Filter, FolderLooks, Grain, SessionQuery, SessionSummary, UsageQuery, UsageRow,
+    Views,
 };
 
 /// Every question a store can be asked, over everything [`generate`] makes up.
 #[derive(Debug, PartialEq)]
 pub struct Answers {
     usage: Vec<Vec<UsageRow>>,
-    latest: Vec<pacer_domain::LimitReading>,
-    history: Vec<pacer_domain::LimitReading>,
+    latest: Vec<LimitReading>,
+    history: Vec<LimitReading>,
     sessions: Vec<SessionSummary>,
+    links: Vec<AccountLink>,
+    folders: Vec<FolderLooks>,
+    machines: Vec<MachineObservation>,
+    errors: Vec<ProviderError>,
     settings: Vec<Option<SettingChange>>,
     records: Vec<String>,
 }
@@ -34,17 +44,25 @@ pub fn answers(store: &dyn Views) -> Answers {
     let filters = [
         Filter::default(),
         Filter {
-            account: Some(generate::account(0)),
+            accounts: Some([generate::account(0)].into()),
             ..Filter::default()
         },
         Filter {
-            model: Some(ModelId::new("model-a")),
-            project: Some(ProjectId::new("git:git.example/acme/app")),
+            models: Some([ModelId::new("model-a")].into()),
+            projects: Some(
+                ["git:git.example/acme/app", "w1:/w/globex"]
+                    .map(ProjectId::new)
+                    .into(),
+            ),
             ..Filter::default()
         },
         Filter {
-            session: Some(generate::session(1)),
-            provider: Some(generate::provider()),
+            sessions: Some([generate::session(1), generate::session(2)].into()),
+            providers: Some([generate::provider()].into()),
+            ..Filter::default()
+        },
+        Filter {
+            projects: Some(BTreeSet::new()),
             ..Filter::default()
         },
     ];
@@ -76,14 +94,18 @@ pub fn answers(store: &dyn Views) -> Answers {
         }
     }
 
-    let window = WindowId::new("week");
-    let accounts = [generate::account(0), generate::account(1)];
-    let mut latest = ok(store.latest_limits(None)).value;
+    let second_noon = UtcMs(START + 24 * 3_600_000);
+    let mut latest = Vec::new();
+    for until in [second_noon, UtcMs(i64::MAX)] {
+        for account in [None, Some(generate::account(0)), Some(generate::account(1))] {
+            latest.extend(ok(store.latest_limits(account.as_ref(), until)).value);
+        }
+    }
+    let limits: BTreeSet<_> = latest.iter().map(LimitReading::limit).collect();
     let mut history = Vec::new();
-    for account in &accounts {
-        latest.extend(ok(store.latest_limits(Some(account))).value);
-        for since in [0, START + 24 * 3_600_000] {
-            history.extend(ok(store.limit_history(account, &window, UtcMs(since))).value);
+    for limit in &limits {
+        for since in [UtcMs(0), second_noon] {
+            history.extend(ok(store.limit_history(limit, since)).value);
         }
     }
 
@@ -117,6 +139,10 @@ pub fn answers(store: &dyn Views) -> Answers {
         latest,
         history,
         sessions,
+        links: ok(store.account_links()).value,
+        folders: ok(store.folders()).value,
+        machines: ok(store.machines()).value,
+        errors: ok(store.errors(second_noon)).value,
         settings,
         records,
     }

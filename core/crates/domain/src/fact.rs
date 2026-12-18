@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AccountLink, FolderObservation, LimitReading, ProviderError, ProviderId, Request, SessionEvent,
-    UsageTotal, UtcMs, WriterId,
+    AccountLink, FolderObservation, LimitReading, MachineObservation, ProviderError, ProviderId,
+    Request, SessionEvent, UsageTotal, UtcMs, WriterId,
 };
 
 /// Fields Pacer has no name for, kept, exported and merged as they came.
@@ -61,6 +61,11 @@ impl FactKey {
             .map(|part| part.replace('%', "%25").replace('/', "%2F"))
             .collect();
         Self(escaped.join("/"))
+    }
+
+    /// This key with one more part, a number.
+    pub(crate) fn with(self, last: i64) -> Self {
+        Self(format!("{self}/{last}"))
     }
 
     pub fn as_str(&self) -> &str {
@@ -202,6 +207,7 @@ facts! {
     Account(AccountLink) = "account",
     Total(UsageTotal) = "total",
     Error(ProviderError) = "error",
+    Machine(MachineObservation) = "machine",
 }
 
 /// More than any one request, limit or day holds, and small enough that sums of

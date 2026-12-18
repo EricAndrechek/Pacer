@@ -18,7 +18,7 @@ pub use platform::{
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, UsageSource, Wake};
 pub use store::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, Grain, Ledger,
-    Rederive, Revision, SessionPlace, SessionQuery, SessionSummary, Store, StoreError, StoreResult,
-    Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Grain,
+    Ledger, Rederive, Revision, SessionPlace, SessionQuery, SessionSummary, Store, StoreError,
+    StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };

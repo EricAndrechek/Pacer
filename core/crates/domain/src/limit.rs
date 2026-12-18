@@ -1,11 +1,16 @@
 //! Limits as data. No limit of any provider is named in this crate: an id, a
 //! kind of window, an amount and a scope describe all of them.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::fact::{FactKey, Invalid, Kind, amount, moment, named, spelled};
 use crate::open::open_enum;
-use crate::{AccountId, Extras, ProviderId, SourceId, Unit, UtcMs, WindowId, WriterId};
+use crate::{
+    AccountId, AccountLinks, Extras, Fact, LoginId, ProviderId, SessionId, SourceId, Unit, UtcMs,
+    WindowId, WriterId,
+};
 
 /// Readings have no id of their own. Two of the same limit from the same source
 /// within one minute are the same reading, and the later one is kept.
@@ -96,9 +101,16 @@ pub struct LimitReading {
     pub writer: WriterId,
     pub at: UtcMs,
     pub source: SourceId,
-    /// `None` when nothing said whose limit this is. Kept, never guessed.
+    /// `None` when nothing said whose limit this is. Kept, never guessed: it is
+    /// worked out when asked for, from the session or the login ([`settle_limits`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountId>,
+    /// The session whose answer carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Which of the machine's logins it is for, when the source can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginId>,
     pub window: WindowId,
     /// The provider's name for it, for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,33 +147,101 @@ pub struct LimitReading {
     pub extras: Extras,
 }
 
+/// Names one limit, whoever reported it. One window can hold several: the same
+/// `day` for each model, say.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LimitId {
+    pub provider: ProviderId,
+    pub account: Option<AccountId>,
+    pub window: WindowId,
+    pub scope: LimitScope,
+    pub scope_of: Option<String>,
+}
+
+impl LimitReading {
+    pub fn limit(&self) -> LimitId {
+        LimitId {
+            provider: self.provider.clone(),
+            account: self.account.clone(),
+            window: self.window.clone(),
+            scope: self.scope.clone(),
+            scope_of: self.scope_of.clone(),
+        }
+    }
+
+    /// Names one limit as one source sees it: the key without its minute, the
+    /// same for every reading that only differs in when it was taken.
+    pub fn series(&self) -> FactKey {
+        // Two machines reading one account's limit in the same minute saw the
+        // same thing. Without an account nobody knows that, so readings stay
+        // apart as far as they may be about different accounts.
+        let mut parts = vec!["limit", self.provider.as_str()];
+        match (&self.account, &self.login, &self.session) {
+            (Some(account), _, _) => parts.extend(["account", account.as_str()]),
+            // A login's name means something on its own machine only.
+            (None, Some(login), _) => {
+                parts.extend(["login", self.writer.as_str(), login.as_str()]);
+            }
+            (None, None, Some(session)) => parts.extend(["session", session.as_str()]),
+            (None, None, None) => parts.extend(["writer", self.writer.as_str()]),
+        }
+        parts.extend([
+            self.window.as_str(),
+            self.scope.as_str(),
+            self.scope_of.as_deref().unwrap_or_default(),
+            self.source.as_str(),
+        ]);
+        FactKey::join(&parts)
+    }
+}
+
+/// The readings to answer with, given stored ones: each with the account its
+/// session or login is known to belong to, oldest first and then by key.
+///
+/// While nobody knows the account, two sessions store what they read of one limit
+/// under two keys. Once it is known they are two copies of one reading, and one
+/// is kept, as if the account had been known from the start.
+pub fn settle_limits(
+    readings: impl IntoIterator<Item = LimitReading>,
+    links: &AccountLinks,
+) -> Vec<LimitReading> {
+    let mut kept: BTreeMap<FactKey, Fact> = BTreeMap::new();
+    for mut reading in readings {
+        reading.account = links.account_of_reading(&reading).cloned();
+        let key = Kind::key(&reading);
+        let reading = match kept.remove(&key) {
+            Some(copy) => copy.merge(reading.into()),
+            None => reading.into(),
+        };
+        kept.insert(key, reading);
+    }
+    let mut kept: Vec<_> = kept
+        .into_values()
+        .filter_map(|fact| match fact {
+            Fact::Limit(reading) => Some(reading),
+            _ => None,
+        })
+        .collect();
+    kept.sort_by_key(|reading| reading.at);
+    kept
+}
+
 impl Kind for LimitReading {
     fn key(&self) -> FactKey {
-        // Two machines reading one account's limit in the same minute saw the
-        // same thing. Without an account they cannot know that, so each keeps
-        // its own.
-        let (owner, id) = match &self.account {
-            Some(account) => ("account", account.as_str()),
-            None => ("writer", self.writer.as_str()),
-        };
-        let bucket = self.at.0.div_euclid(LIMIT_BUCKET_MS).to_string();
-        let (window, source) = (self.window.as_str(), self.source.as_str());
-        FactKey::join(&[
-            "limit",
-            self.provider.as_str(),
-            owner,
-            id,
-            window,
-            source,
-            &bucket,
-        ])
+        self.series().with(self.at.0.div_euclid(LIMIT_BUCKET_MS))
     }
 
     fn check(&self) -> Result<(), Invalid> {
         named("window", self.window.as_str())?;
         named("source", self.source.as_str())?;
-        if let Some(account) = &self.account {
-            named("account", account.as_str())?;
+        // Empty would share a key with absent.
+        for (field, id) in [
+            ("account", self.account.as_ref().map(AccountId::as_str)),
+            ("session", self.session.as_ref().map(SessionId::as_str)),
+            ("login", self.login.as_ref().map(LoginId::as_str)),
+            ("scope_of", self.scope_of.as_deref()),
+        ] {
+            id.map_or(Ok(()), |id| named(field, id))?;
         }
         let Amount {
             fraction,
@@ -219,6 +299,8 @@ pub(crate) mod tests {
             at: UtcMs(at),
             source: SourceId::new("statusline"),
             account: Some(AccountId::in_realm("anthropic", "acme")),
+            session: None,
+            login: None,
             window: WindowId::new("week"),
             label: None,
             kind: WindowKind::Fixed,

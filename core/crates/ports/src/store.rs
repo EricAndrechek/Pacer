@@ -18,13 +18,16 @@
 //! start together, the second finds nothing left to do.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
+use std::path::PathBuf;
 
 use pacer_domain::{
-    AccountId, Day, Fact, FolderObservation, Invalid, LimitReading, ModelId, Month, NanoUsd,
-    ProjectId, ProviderId, Record, Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan,
-    SourceId, Usage, UtcMs, WindowId, WriterId, Zone,
+    AccountId, AccountLink, Day, Fact, FolderObservation, Invalid, LimitId, LimitReading,
+    MachineObservation, ModelId, Month, NanoUsd, ProjectId, ProviderError, ProviderId, Record,
+    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, Usage, UtcMs,
+    WriterId, Zone,
 };
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -35,8 +38,8 @@ pub enum StoreError {
     Busy(WriterRole),
     /// Written by a newer Pacer. Nothing here may guess at its contents.
     NewerSchema { found: u32, supported: u32 },
-    /// The totals were worked out under other prices or project rules. Run
-    /// [`Ledger::rederive`] before applying anything.
+    /// The totals follow other prices or project rules than the ones given. Apply
+    /// under those, or run [`Ledger::rederive`] with these until it is done.
     RulesChanged,
     /// A fact in the batch breaks [`Fact::check`]. The whole batch was refused.
     Invalid(Invalid),
@@ -88,30 +91,51 @@ pub enum WriterRole {
 /// An open store. Reading needs nothing but this, in any number of processes and
 /// threads at once, and is never blocked by the writer.
 pub trait Store: Views {
+    /// The random id made with this store, which every fact from its machine
+    /// carries as `writer`.
+    fn id(&self) -> &WriterId;
+
     /// The right to write, or [`StoreError::Busy`] at once when it is taken. It
     /// ends when the ledger is dropped, and must also end when its process dies
     /// in any way at all. Only a writer may bring an older schema up to date.
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>>;
 }
 
-pub trait Ledger {
+pub trait Ledger: Send {
     /// All of the batch, or on an error none of it: facts, settings, checkpoints
     /// and the totals they change are one commit.
     ///
     /// Two copies of a fact are resolved by [`Fact::merge`], and the requests to
     /// count by [`pacer_domain::settle`], so the order batches arrive in and how
     /// often one is repeated change no answer.
+    ///
+    /// `derive` must be the rules the totals follow, or nothing is applied and the
+    /// answer is [`StoreError::RulesChanged`]. A price for a model this store has
+    /// never held is no such difference.
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet>;
 
-    /// Works all derived data out again after the rules changed, at most about
-    /// `requests` of them in this call. Answers keep following the old rules
-    /// until the call that returns [`Rederive::Done`]. Progress is kept in the
-    /// store, so it goes on after a restart.
+    /// Moves the totals to the rules given, at most about `requests` requests in
+    /// this call. Only what changed is done again: the requests of a model whose
+    /// [`Deriver::cost_version`] is another, and every project when
+    /// [`Deriver::project_version`] is.
+    ///
+    /// Until the call that returns [`Rederive::Done`], answers follow the old
+    /// rules, and [`Ledger::apply`] goes on working with the old ones; what it
+    /// stores meanwhile is included. After that call it takes only the new ones. A
+    /// daemon that gets new prices keeps both until then. A process that starts
+    /// with new rules has only those, so it finishes this before it applies.
+    ///
+    /// Progress is kept in the store and goes on after a restart. Called with yet
+    /// other rules, it starts again for those.
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive>;
 
-    /// Where `source` stopped reading. All of them in one call: a source can
-    /// have thousands, one for each file.
-    fn checkpoints(&self, source: &SourceId) -> StoreResult<Vec<Checkpoint>>;
+    /// Where `source` stopped reading: everywhere, or with `changed` only at those
+    /// paths and below them. Both are what [`crate::UsageSource::catch_up`] takes.
+    fn checkpoints(
+        &self,
+        source: &SourceId,
+        changed: Option<&[PathBuf]>,
+    ) -> StoreResult<Vec<Checkpoint>>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +157,7 @@ pub struct Batch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
     pub source: SourceId,
+    /// For a file its path, so that a change to it finds where reading stopped.
     pub item: String,
     /// `None` forgets the item, when its file is gone.
     pub state: Option<Vec<u8>>,
@@ -140,13 +165,20 @@ pub struct Checkpoint {
 
 /// The rules that turn facts into totals, given to the store so it keeps none of
 /// its own. Pure: the same facts always give the same result.
+///
+/// A store remembers the versions its totals follow: one for each model it holds
+/// requests of, and one for the projects. A new price list then costs only the
+/// requests of the models whose price it changes.
 pub trait Deriver {
-    /// Different whenever a price or a project rule is, so that a store knows
-    /// its totals are out of date.
-    fn version(&self) -> u64;
+    /// Different whenever any cost this gives for requests of `model` is.
+    fn cost_version(&self, provider: &ProviderId, model: &ModelId) -> u64;
+
+    /// Different whenever [`Deriver::project`] answers differently.
+    fn project_version(&self) -> u64;
 
     /// What the request cost at the price in effect when it was made. `None`
-    /// when its model has no known price, which is never shown as zero.
+    /// when its model is unknown or has no known price, which is never shown as
+    /// zero.
     fn cost(&self, request: &Request) -> Option<NanoUsd>;
 
     /// The project a folder is in. `looks` is everything observed about that
@@ -170,6 +202,7 @@ pub enum Topic {
     Accounts,
     Folders,
     Errors,
+    Machines,
     Settings,
 }
 
@@ -178,13 +211,17 @@ impl Topic {
     /// reports these, so every client hears the same.
     pub fn of(fact: &Fact) -> &'static [Self] {
         match fact {
-            Fact::Request(_) | Fact::Total(_) => &[Self::Usage, Self::Sessions],
+            // A request can name a folder nobody has looked at yet.
+            Fact::Request(_) => &[Self::Usage, Self::Sessions, Self::Folders],
+            Fact::Total(_) => &[Self::Usage, Self::Sessions],
             Fact::Limit(_) => &[Self::Limits],
             Fact::Session(_) => &[Self::Sessions],
-            // Usage moves between projects or accounts when these are learned late.
+            // Usage moves between projects or accounts when these are learned
+            // late, and a reading finds its account.
             Fact::Folder(_) => &[Self::Usage, Self::Sessions, Self::Folders],
-            Fact::Account(_) => &[Self::Usage, Self::Sessions, Self::Accounts],
+            Fact::Account(_) => &[Self::Usage, Self::Limits, Self::Sessions, Self::Accounts],
             Fact::Error(_) => &[Self::Errors],
+            Fact::Machine(_) => &[Self::Machines],
         }
     }
 }
@@ -210,6 +247,8 @@ pub struct Answer<T> {
 }
 
 /// Questions, in the words of the domain. No question takes or returns a query.
+///
+/// A list of facts is sorted by time, the oldest first, and then by key.
 pub trait Views: Send + Sync {
     fn revision(&self) -> StoreResult<Revision>;
 
@@ -217,22 +256,45 @@ pub trait Views: Send + Sync {
     /// nothing in them are absent.
     fn usage(&self, query: &UsageQuery) -> StoreResult<Answer<Vec<UsageRow>>>;
 
-    /// The newest reading of each limit from each source, sorted by account,
-    /// window and source. `None` asks for every account, and the readings no
-    /// account is known for. How old one is, and whether its window has since
-    /// reset, is for the caller to weigh.
-    fn latest_limits(&self, account: Option<&AccountId>) -> StoreResult<Answer<Vec<LimitReading>>>;
+    /// The newest reading of each limit from each source up to `until`, sorted by
+    /// [`LimitReading::series`]. `until` is the caller's clock: a reading dated
+    /// later is from a machine whose clock is wrong, and would otherwise hide every
+    /// true one until that time comes. `None` asks for every account, and the
+    /// readings no account is known for. How old one is, and whether its window has
+    /// since reset, is for the caller to weigh.
+    ///
+    /// Here and in [`Views::limit_history`], each reading has the account it is now
+    /// known to belong to, and is there once: [`pacer_domain::settle_limits`], given
+    /// those stored in the stretch of time asked for.
+    fn latest_limits(
+        &self,
+        account: Option<&AccountId>,
+        until: UtcMs,
+    ) -> StoreResult<Answer<Vec<LimitReading>>>;
 
-    /// Every reading of one limit from `since` on, oldest first, all sources.
+    /// Every reading of one limit from `since` on, from all sources. When `limit`
+    /// has no account, those no account is known for: they may be about several,
+    /// which their session and login tell apart.
     fn limit_history(
         &self,
-        account: &AccountId,
-        window: &WindowId,
+        limit: &LimitId,
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>>;
 
     /// Sessions that made a request the query matches, the latest first.
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>>;
+
+    /// Every link, for [`pacer_domain::AccountLinks::new`].
+    fn account_links(&self) -> StoreResult<Answer<Vec<AccountLink>>>;
+
+    /// Every folder that was looked at or that a request names, sorted by machine
+    /// and then by folder.
+    fn folders(&self) -> StoreResult<Answer<Vec<FolderLooks>>>;
+
+    /// What every machine was like, each change. A machine's last one is now.
+    fn machines(&self) -> StoreResult<Answer<Vec<MachineObservation>>>;
+
+    fn errors(&self, since: UtcMs) -> StoreResult<Answer<Vec<ProviderError>>>;
 
     /// The value set at exactly this scope.
     fn setting(&self, key: &str, scope: &SettingScope) -> StoreResult<Option<SettingChange>>;
@@ -260,14 +322,16 @@ pub struct UsageQuery {
     pub by: Vec<Dim>,
 }
 
-/// Only what matches every field that is set.
+/// Only what matches every field that is set: any one of its ids, and nothing at
+/// all when it has none. Several, because projects that turned out to be one are
+/// folded together over the answers, and their sessions are still one list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
-    pub provider: Option<ProviderId>,
-    pub account: Option<AccountId>,
-    pub project: Option<ProjectId>,
-    pub model: Option<ModelId>,
-    pub session: Option<SessionId>,
+    pub providers: Option<BTreeSet<ProviderId>>,
+    pub accounts: Option<BTreeSet<AccountId>>,
+    pub projects: Option<BTreeSet<ProjectId>>,
+    pub models: Option<BTreeSet<ModelId>>,
+    pub sessions: Option<BTreeSet<SessionId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,6 +381,16 @@ pub struct SessionQuery {
 /// Where a session stands in the order [`Views::sessions`] answers in: the latest
 /// first, then by provider and id.
 pub type SessionPlace = (Reverse<UtcMs>, ProviderId, SessionId);
+
+/// A folder on one machine, and what was observed about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderLooks {
+    pub writer: WriterId,
+    pub folder: String,
+    /// The oldest first. Empty when a request names the folder and nobody has
+    /// looked at it yet.
+    pub looks: Vec<FolderObservation>,
+}
 
 /// A session, as far as the query's span and filter reach. Its projects, with
 /// their shares, are a [`UsageQuery`] by project filtered to the session.

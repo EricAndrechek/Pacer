@@ -14,6 +14,7 @@ mod fact;
 mod folder;
 mod ids;
 mod limit;
+mod machine;
 mod open;
 mod record;
 mod request;
@@ -32,7 +33,11 @@ pub use ids::{
     AccountId, LoginId, ModelId, ProjectId, ProviderId, SessionId, SourceId, TurnId, Unit,
     WindowId, WriterId,
 };
-pub use limit::{Amount, AtEnd, LIMIT_BUCKET_MS, LimitReading, LimitScope, WindowKind, same_cycle};
+pub use limit::{
+    Amount, AtEnd, LIMIT_BUCKET_MS, LimitId, LimitReading, LimitScope, WindowKind, same_cycle,
+    settle_limits,
+};
+pub use machine::MachineObservation;
 pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};
 pub use request::{ReportedCost, Request, RequestId, settle};
 pub use session::{SessionEvent, SessionEventKind};

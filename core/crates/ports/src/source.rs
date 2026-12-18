@@ -35,9 +35,16 @@ pub trait UsageSource: Send + Sync {
     /// memory, each with the checkpoints that make it unnecessary to read again.
     /// `out` returns once the batch is stored; on [`Stop`] return at once.
     ///
+    /// `changed` is what the watcher reported, files or folders, and `from` is then
+    /// only what [`crate::Ledger::checkpoints`] gives for those, so that one new line
+    /// costs the same however many files there are. `None` is a look at everything,
+    /// with every checkpoint: at the start and now and then, as a watcher can miss
+    /// a change.
+    ///
     /// A line that cannot be read is skipped and counted, never an error.
     fn catch_up(
         &self,
+        changed: Option<&[PathBuf]>,
         from: &[Checkpoint],
         out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
     ) -> Result<Pass, SourceError>;

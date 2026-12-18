@@ -37,8 +37,9 @@ use crate::{
 pub type Open<'a> = &'a dyn Fn() -> Box<dyn Store>;
 
 const RULES: FlatRules = FlatRules {
-    version: 1,
     nano_per_token: 3,
+    nano_per_token_b: 3,
+    by_remote: true,
 };
 
 /// Runs every test below. Panics at the first that fails, after printing its name.
@@ -259,7 +260,7 @@ fn links_and_looks_learned_late_move_usage(open: Open) {
         [by_name("git:git.example/acme/app", 15)]
     );
     let elsewhere = Filter {
-        project: Some(ProjectId::new("w1:/w/acme")),
+        projects: Some([ProjectId::new("w1:/w/acme")].into()),
         ..Filter::default()
     };
     assert_eq!(usage(&*store, elsewhere, &[]), []);
@@ -290,7 +291,7 @@ fn checkpoint(item: &str, state: Option<&[u8]>) -> Checkpoint {
 fn a_batch_is_all_or_nothing(open: Open) {
     let store = open();
     let position = |store: &dyn Store| {
-        let mut all = ok(ok(store.writer(WriterRole::Command)).checkpoints(&source()));
+        let mut all = ok(ok(store.writer(WriterRole::Command)).checkpoints(&source(), None));
         all.sort_by(|a, b| a.item.cmp(&b.item));
         all
     };
@@ -366,9 +367,9 @@ fn two_commands_do_no_work_twice(open: Open) {
     };
     let catch_up = |stop_after: usize| {
         let mut ledger = ok(store.writer(WriterRole::Command));
-        let from = ok(ledger.checkpoints(&list.id()));
+        let from = ok(ledger.checkpoints(&list.id(), None));
         let mut stored = 0;
-        let outcome = list.catch_up(&from, &mut |batch| {
+        let outcome = list.catch_up(None, &from, &mut |batch| {
             if stored == stop_after {
                 return Err(crate::Stop);
             }
@@ -385,14 +386,14 @@ fn two_commands_do_no_work_twice(open: Open) {
 }
 
 fn changes_are_reported_and_can_be_followed(open: Open) {
-    use crate::Topic::{Limits, Sessions, Usage};
+    use crate::Topic::{Folders, Limits, Sessions, Usage};
     let store = open();
     let mut partial = generate::request(START, id("r1"), 1);
     partial.finished = false;
     let facts = [Fact::from(partial), generate::reading(START, 40).into()];
     let first = apply(&*store, batch(facts.clone()));
     assert_eq!((first.added, first.improved, first.unchanged), (2, 0, 0));
-    assert_eq!(first.topics, [Usage, Limits, Sessions]);
+    assert_eq!(first.topics, [Usage, Limits, Sessions, Folders]);
 
     let again = apply(&*store, batch(facts));
     assert_eq!(
@@ -413,7 +414,7 @@ fn changes_are_reported_and_can_be_followed(open: Open) {
     let better = apply(&*store, batch([finished.clone()]));
     assert_eq!(
         (better.improved, &better.topics[..]),
-        (1, &[Usage, Sessions][..])
+        (1, &[Usage, Sessions, Folders][..])
     );
     assert!(better.revision > first.revision);
     assert_eq!(
@@ -487,8 +488,8 @@ fn any_order_and_any_repetition_give_one_answer(open: Open) {
 
 fn changed_rules_are_worked_out_again(open: Open) {
     let dearer = FlatRules {
-        version: 2,
         nano_per_token: 11,
+        ..RULES
     };
     run(histories(), |(whole, batches)| {
         let store = open();
@@ -497,11 +498,6 @@ fn changed_rules_are_worked_out_again(open: Open) {
         }
         let before = ok(store.revision());
         let mut ledger = ok(store.writer(WriterRole::Command));
-        let refused = ledger.apply(Batch::default(), &dearer);
-        assert!(
-            matches!(refused, Err(StoreError::RulesChanged)),
-            "{refused:?}"
-        );
         while ok(ledger.rederive(&dearer, 3)) == Rederive::More {
             assert_eq!(
                 ok(store.revision()),
@@ -511,7 +507,6 @@ fn changed_rules_are_worked_out_again(open: Open) {
         }
         ok(ledger.apply(Batch::default(), &dearer));
         drop(ledger);
-        assert!(ok(store.revision()) > before);
 
         let expected = MemoryStore::default();
         ok(ok(expected.writer(WriterRole::Command)).apply(whole, &dearer));

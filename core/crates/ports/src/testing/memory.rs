@@ -3,25 +3,39 @@
 //! interesting way, which makes it the answer sheet for the others.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use pacer_domain::{
-    AccountId, AccountLinks, Fact, FactKey, FolderObservation, LimitReading, ModelId, ProjectId,
-    ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange, SettingScope,
-    SourceId, Usage, UtcMs, WindowId, WriterId, settle,
+    AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, LimitId, LimitReading,
+    MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record, Request,
+    SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Usage, UtcMs, WriterId,
+    settle, settle_limits,
 };
 
 use super::lock;
 use crate::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, Grain, Ledger,
-    Rederive, Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic,
-    UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Grain,
+    Ledger, Rederive, Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult,
+    Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 
-#[derive(Default)]
 pub struct MemoryStore {
+    id: WriterId,
     state: Mutex<State>,
     holder: Mutex<Option<WriterRole>>,
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        Self {
+            id: WriterId::new(format!("memory-{}", MADE.fetch_add(1, Ordering::Relaxed))),
+            state: Mutex::default(),
+            holder: Mutex::default(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -31,7 +45,11 @@ struct State {
     facts: BTreeMap<FactKey, (u64, Fact)>,
     settings: BTreeMap<FactKey, (u64, SettingChange)>,
     checkpoints: BTreeMap<(SourceId, String), Vec<u8>>,
-    rules: Option<u64>,
+    /// The rules `counted` follows.
+    prices: BTreeMap<(ProviderId, ModelId), u64>,
+    projects: Option<u64>,
+    /// How many requests [`Ledger::rederive`] has been allowed since it last finished.
+    redone: usize,
     counted: Vec<Counted>,
 }
 
@@ -48,6 +66,10 @@ struct Counted {
 }
 
 impl Store for MemoryStore {
+    fn id(&self) -> &WriterId {
+        &self.id
+    }
+
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {
         let mut holder = lock(&self.holder);
         if let Some(other) = *holder {
@@ -71,7 +93,7 @@ impl Ledger for MemoryLedger<'_> {
         batch.facts.iter().try_for_each(Fact::check)?;
         batch.settings.iter().try_for_each(SettingChange::check)?;
         let mut state = lock(&self.0.state);
-        if state.rules.is_some_and(|rules| rules != derive.version()) {
+        if !state.follows(derive) {
             return Err(StoreError::RulesChanged);
         }
 
@@ -105,18 +127,33 @@ impl Ledger for MemoryLedger<'_> {
         Ok(done)
     }
 
-    fn rederive(&mut self, derive: &dyn Deriver, _requests: usize) -> StoreResult<Rederive> {
+    /// Counting anew is one step here. What is done in several is the waiting, so
+    /// that whoever is tested against this store goes through it too.
+    fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
         let mut state = lock(&self.0.state);
-        if state.rules.is_some_and(|rules| rules != derive.version()) {
+        if !state.follows(derive) {
+            state.redone = state.redone.saturating_add(requests.max(1));
+            if state.redone < state.to_redo(derive) {
+                return Ok(Rederive::More);
+            }
             state.recount(derive);
             state.changes += 1; // the answers changed, so the revision must
         }
+        state.redone = 0;
         Ok(Rederive::Done)
     }
 
-    fn checkpoints(&self, source: &SourceId) -> StoreResult<Vec<Checkpoint>> {
+    fn checkpoints(
+        &self,
+        source: &SourceId,
+        changed: Option<&[PathBuf]>,
+    ) -> StoreResult<Vec<Checkpoint>> {
         let state = lock(&self.0.state);
-        let mine = state.checkpoints.iter().filter(|((of, _), _)| of == source);
+        let wanted = |item: &str| {
+            changed.is_none_or(|paths| paths.iter().any(|path| Path::new(item).starts_with(path)))
+        };
+        let all = state.checkpoints.iter();
+        let mine = all.filter(|((of, item), _)| of == source && wanted(item));
         Ok(mine
             .map(|((source, item), position)| Checkpoint {
                 source: source.clone(),
@@ -177,13 +214,57 @@ impl State {
         self.facts.values().map(|(_, fact)| fact)
     }
 
-    fn recount(&mut self, derive: &dyn Deriver) {
-        self.rules = Some(derive.version());
-
-        let links = AccountLinks::new(self.all().filter_map(|fact| match fact {
-            Fact::Account(link) => Some(link.clone()),
+    fn links(&self) -> impl Iterator<Item = &AccountLink> {
+        self.all().filter_map(|fact| match fact {
+            Fact::Account(link) => Some(link),
             _ => None,
-        }));
+        })
+    }
+
+    fn requests(&self) -> impl Iterator<Item = &Request> {
+        self.all().filter_map(|fact| match fact {
+            Fact::Request(request) => Some(request),
+            _ => None,
+        })
+    }
+
+    /// Whether `counted` is what `derive` would make of the facts.
+    fn follows(&self, derive: &dyn Deriver) -> bool {
+        let same = |((provider, model), version): (&(ProviderId, ModelId), &u64)| {
+            *version == derive.cost_version(provider, model)
+        };
+        self.projects
+            .is_none_or(|version| version == derive.project_version())
+            && self.prices.iter().all(same)
+    }
+
+    /// How many requests the rules of `derive` can change something for.
+    fn to_redo(&self, derive: &dyn Deriver) -> usize {
+        let moved = self.projects != Some(derive.project_version());
+        let repriced = |request: &Request| {
+            let Some(model) = request.model.clone() else {
+                return false;
+            };
+            let version = derive.cost_version(&request.provider, &model);
+            self.prices.get(&(request.provider.clone(), model)) != Some(&version)
+        };
+        self.requests()
+            .filter(|request| (moved && request.folder.is_some()) || repriced(request))
+            .count()
+    }
+
+    fn recount(&mut self, derive: &dyn Deriver) {
+        self.projects = Some(derive.project_version());
+        self.prices = self
+            .requests()
+            .filter_map(|request| Some((request.provider.clone(), request.model.clone()?)))
+            .map(|of| {
+                let version = derive.cost_version(&of.0, &of.1);
+                (of, version)
+            })
+            .collect();
+
+        let links = AccountLinks::new(self.links().cloned());
         let mut looks: BTreeMap<(&WriterId, &str), Vec<&FolderObservation>> = BTreeMap::new();
         let mut groups: BTreeMap<FactKey, Vec<Request>> = BTreeMap::new();
         for fact in self.all() {
@@ -254,18 +335,17 @@ impl State {
         filter: &Filter,
         span: Option<pacer_domain::SlotSpan>,
     ) -> impl Iterator<Item = &Counted> {
-        fn fits<T: PartialEq>(wanted: &Option<T>, has: &Option<T>) -> bool {
-            wanted.is_none() || wanted == has
+        fn fits<T: Ord>(wanted: &Option<BTreeSet<T>>, has: Option<&T>) -> bool {
+            wanted
+                .as_ref()
+                .is_none_or(|any_of| has.is_some_and(|has| any_of.contains(has)))
         }
         self.counted.iter().filter(move |one| {
-            filter
-                .provider
-                .as_ref()
-                .is_none_or(|provider| *provider == one.provider)
-                && fits(&filter.account, &one.account)
-                && fits(&filter.project, &one.project)
-                && fits(&filter.model, &one.model)
-                && fits(&filter.session, &one.session)
+            fits(&filter.providers, Some(&one.provider))
+                && fits(&filter.accounts, one.account.as_ref())
+                && fits(&filter.projects, one.project.as_ref())
+                && fits(&filter.models, one.model.as_ref())
+                && fits(&filter.sessions, one.session.as_ref())
                 && span.is_none_or(|span| span.contains(one.at.slot()))
         })
     }
@@ -279,12 +359,20 @@ impl State {
         latest.max_by_key(|event| event.at)?.name.clone()
     }
 
-    fn readings(&self) -> impl Iterator<Item = &LimitReading> {
-        self.all().filter_map(|fact| match fact {
-            Fact::Limit(reading) => Some(reading),
+    fn readings(&self, wanted: impl Fn(UtcMs) -> bool) -> Vec<LimitReading> {
+        let readings = self.all().filter_map(|fact| match fact {
+            Fact::Limit(reading) if wanted(reading.at) => Some(reading.clone()),
             _ => None,
-        })
+        });
+        settle_limits(readings, &AccountLinks::new(self.links().cloned()))
     }
+}
+
+/// Facts come out of the store by key, so a stable sort leaves them by time and then key.
+fn by_time<T>(facts: impl Iterator<Item = T>, at: impl Fn(&T) -> UtcMs) -> Vec<T> {
+    let mut facts: Vec<_> = facts.collect();
+    facts.sort_by_key(at);
+    facts
 }
 
 impl Counted {
@@ -333,45 +421,29 @@ impl Views for MemoryStore {
         })
     }
 
-    fn latest_limits(&self, account: Option<&AccountId>) -> StoreResult<Answer<Vec<LimitReading>>> {
+    fn latest_limits(
+        &self,
+        account: Option<&AccountId>,
+        until: UtcMs,
+    ) -> StoreResult<Answer<Vec<LimitReading>>> {
         self.answer(|state| {
-            let mut latest: BTreeMap<_, &LimitReading> = BTreeMap::new();
-            for reading in state
-                .readings()
+            let readings = state.readings(|at| at <= until).into_iter();
+            let latest: BTreeMap<_, _> = readings
                 .filter(|reading| account.is_none() || reading.account.as_ref() == account)
-            {
-                let limit = (
-                    &reading.account,
-                    &reading.window,
-                    &reading.source,
-                    &reading.provider,
-                );
-                let held = latest.entry(limit).or_insert(reading);
-                // Without an account, two machines may have read at the same moment.
-                if (held.at, &held.writer) < (reading.at, &reading.writer) {
-                    *held = reading;
-                }
-            }
-            latest.into_values().cloned().collect()
+                .map(|reading| (reading.series(), reading)) // the oldest first: the last one stays
+                .collect();
+            latest.into_values().collect()
         })
     }
 
     fn limit_history(
         &self,
-        account: &AccountId,
-        window: &WindowId,
+        limit: &LimitId,
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>> {
         self.answer(|state| {
-            let wanted = |reading: &&LimitReading| {
-                reading.account.as_ref() == Some(account)
-                    && reading.window == *window
-                    && reading.at >= since
-            };
-            let mut history: Vec<_> = state.readings().filter(wanted).cloned().collect();
-            history.sort_by(|a, b| {
-                (a.at, &a.source, &a.provider).cmp(&(b.at, &b.source, &b.provider))
-            });
+            let mut history = state.readings(|at| at >= since);
+            history.retain(|reading| reading.limit() == *limit);
             history
         })
     }
@@ -406,6 +478,57 @@ impl Views for MemoryStore {
             });
             sessions.truncate(query.limit);
             sessions
+        })
+    }
+
+    fn account_links(&self) -> StoreResult<Answer<Vec<AccountLink>>> {
+        self.answer(|state| by_time(state.links().cloned(), |link| link.at))
+    }
+
+    fn folders(&self) -> StoreResult<Answer<Vec<FolderLooks>>> {
+        self.answer(|state| {
+            let mut folders: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for request in state.requests() {
+                if let Some(folder) = &request.folder {
+                    folders.entry((&request.writer, folder)).or_default();
+                }
+            }
+            let looks = state.all().filter_map(|fact| match fact {
+                Fact::Folder(look) => Some(look),
+                _ => None,
+            });
+            for look in by_time(looks, |look| look.at) {
+                let folder = folders.entry((&look.writer, &look.folder)).or_default();
+                folder.push(look.clone());
+            }
+            folders
+                .into_iter()
+                .map(|((writer, folder), looks)| FolderLooks {
+                    writer: writer.clone(),
+                    folder: folder.clone(),
+                    looks,
+                })
+                .collect()
+        })
+    }
+
+    fn machines(&self) -> StoreResult<Answer<Vec<MachineObservation>>> {
+        self.answer(|state| {
+            let machines = state.all().filter_map(|fact| match fact {
+                Fact::Machine(machine) => Some(machine.clone()),
+                _ => None,
+            });
+            by_time(machines, |machine| machine.at)
+        })
+    }
+
+    fn errors(&self, since: UtcMs) -> StoreResult<Answer<Vec<ProviderError>>> {
+        self.answer(|state| {
+            let errors = state.all().filter_map(|fact| match fact {
+                Fact::Error(error) if error.at >= since => Some(error.clone()),
+                _ => None,
+            });
+            by_time(errors, |error| error.at)
         })
     }
 

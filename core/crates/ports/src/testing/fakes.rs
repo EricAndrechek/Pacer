@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pacer_domain::{
-    FolderObservation, NanoUsd, ProjectId, ProviderId, Request, SourceId, TokenTotals, UtcMs,
-    WriterId,
+    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId, TokenTotals,
+    UtcMs, WriterId,
 };
 
 use super::lock;
@@ -34,33 +34,57 @@ impl Clock for ManualClock {
     }
 }
 
-/// One price for every token, and a project for each remote.
-#[derive(Debug, Clone, Copy)]
+/// One price for every token of a model, and a project for each remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlatRules {
-    pub version: u64,
     pub nano_per_token: i64,
+    /// For `model-b` alone.
+    pub nano_per_token_b: i64,
+    /// Off: every folder is a project of its own.
+    pub by_remote: bool,
+}
+
+impl Default for FlatRules {
+    fn default() -> Self {
+        Self {
+            nano_per_token: 3,
+            nano_per_token_b: 3,
+            by_remote: true,
+        }
+    }
 }
 
 impl FlatRules {
     /// A model with no price.
     pub const UNPRICED: &str = "model-unpriced";
+
+    fn price(&self, model: &ModelId) -> Option<i64> {
+        match model.as_str() {
+            Self::UNPRICED => None,
+            "model-b" => Some(self.nano_per_token_b),
+            _ => Some(self.nano_per_token),
+        }
+    }
 }
 
 impl Deriver for FlatRules {
-    fn version(&self) -> u64 {
-        self.version
+    fn cost_version(&self, _provider: &ProviderId, model: &ModelId) -> u64 {
+        self.price(model).map_or(0, |price| price as u64 + 1)
+    }
+
+    fn project_version(&self) -> u64 {
+        u64::from(self.by_remote)
     }
 
     fn cost(&self, request: &Request) -> Option<NanoUsd> {
-        let model = request
-            .model
-            .as_ref()
-            .filter(|model| model.as_str() != Self::UNPRICED);
-        model
-            .map(|_| NanoUsd(TokenTotals::from(&request.tokens).all() as i64 * self.nano_per_token))
+        let price = self.price(request.model.as_ref()?)?;
+        Some(NanoUsd(
+            TokenTotals::from(&request.tokens).all() as i64 * price,
+        ))
     }
 
     fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
+        let looks = if self.by_remote { looks } else { &[] };
         let remotes = looks
             .iter()
             .rev()
@@ -90,6 +114,7 @@ impl UsageSource for ListSource {
 
     fn catch_up(
         &self,
+        _changed: Option<&[PathBuf]>,
         from: &[Checkpoint],
         out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
     ) -> Result<Pass, SourceError> {

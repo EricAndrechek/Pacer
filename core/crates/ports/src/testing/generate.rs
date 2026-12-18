@@ -3,10 +3,10 @@
 
 use pacer_domain::{
     AccountId, AccountLink, Amount, AtEnd, ErrorKind, Evidence, Extras, Fact, FolderObservation,
-    FolderState, LimitReading, LimitScope, ModelId, ProviderError, ProviderId, Remote,
-    RemoteAddress, Repository, Request, RequestId, SessionEvent, SessionEventKind, SessionId,
-    SettingChange, SettingScope, SourceId, Tokens, TurnId, UsageTotal, UtcMs, WindowId, WindowKind,
-    WriterId,
+    FolderState, LimitReading, LimitScope, LoginId, MachineObservation, ModelId, ProviderError,
+    ProviderId, Remote, RemoteAddress, Repository, Request, RequestId, SessionEvent,
+    SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Tokens, TurnId, UsageTotal,
+    UtcMs, WindowId, WindowKind, WriterId,
 };
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -95,6 +95,8 @@ pub fn reading(at: i64, percent: u32) -> LimitReading {
         at: UtcMs(at),
         source: SourceId::new("statusline"),
         account: Some(account(0)),
+        session: None,
+        login: None,
         window: WindowId::new("week"),
         label: None,
         kind: WindowKind::Fixed,
@@ -201,19 +203,32 @@ fn requests() -> impl Strategy<Value = Fact> {
         )
 }
 
+fn login() -> impl Strategy<Value = Option<LoginId>> {
+    prop::option::weighted(0.2, Just(LoginId::new("desktop")))
+}
+
 pub fn facts() -> impl Strategy<Value = Fact> {
+    let whose = (
+        prop::option::of(0u8..2),
+        prop::option::of(0u8..4),
+        login(),
+        prop::option::of(select(vec!["model-a", "model-b"])),
+    );
     let limits = (
         writer(),
         at(),
         40u32..60,
-        prop::option::of(0u8..2),
+        whose,
         select(vec!["statusline", "plugin"]),
     )
-        .prop_map(|(writer, at, percent, whose, source)| {
-            let account = whose.map(account);
+        .prop_map(|(writer, at, percent, (whose, of, login, model), source)| {
             Fact::from(LimitReading {
                 writer,
-                account,
+                account: whose.map(account),
+                session: of.map(session),
+                login,
+                scope: model.map_or(LimitScope::Account, |_| LimitScope::Model),
+                scope_of: model.map(String::from),
                 source: SourceId::new(source),
                 ..reading(at, percent)
             })
@@ -251,15 +266,34 @@ pub fn facts() -> impl Strategy<Value = Fact> {
             })
         });
     let evidence = select(vec![Evidence::Response, Evidence::ResetTime]);
-    let links = (writer(), at(), 0u8..2, prop::option::of(0u8..4), evidence).prop_map(
-        |(writer, at, whose, of, evidence)| {
+    let links = (
+        writer(),
+        at(),
+        0u8..2,
+        prop::option::of(0u8..4),
+        login(),
+        evidence,
+    )
+        .prop_map(|(writer, at, whose, of, login, evidence)| {
             Fact::from(AccountLink {
                 writer,
+                login,
                 evidence,
                 ..link(at, account(whose), of.map(session))
             })
-        },
-    );
+        });
+    let machines = (writer(), at(), 0u8..2).prop_map(|(writer, at, n)| {
+        Fact::from(MachineObservation {
+            provider: ProviderId::new("pacer"),
+            writer,
+            at: UtcMs(at),
+            name: Some(format!("acme-{n}")),
+            os: Some("linux 6".into()),
+            arch: None,
+            zone: Some("Asia/Kathmandu".into()),
+            extras: Extras::default(),
+        })
+    });
     let totals = (writer(), at(), 0u8..3, 0u64..50, prop::option::of(0u8..2)).prop_map(
         |(writer, at, covers, input, whose)| {
             Fact::from(UsageTotal {
@@ -291,6 +325,7 @@ pub fn facts() -> impl Strategy<Value = Fact> {
         2 => links,
         1 => totals,
         1 => errors,
+        1 => machines,
     ]
 }
 

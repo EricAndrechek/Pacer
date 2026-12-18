@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::fact::{FactKey, Invalid, Kind, named, spelled};
 use crate::open::open_enum;
-use crate::{AccountId, Extras, LoginId, ProviderId, Request, SessionId, UtcMs, WriterId};
+use crate::{
+    AccountId, Extras, LimitReading, LoginId, ProviderId, Request, SessionId, UtcMs, WriterId,
+};
 
 open_enum! {
     /// How an account became known, best first.
@@ -26,6 +28,11 @@ open_enum! {
 }
 
 /// From `at` on, the session or the login belonged to `account`.
+///
+/// An answer names the account every time. Whoever learns it asks
+/// [`AccountLinks::repeats`] and writes a link only for something new. A store
+/// cannot do that for them: which of two links is the repeat depends on the order
+/// they arrive in, so it keeps every link it is given.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountLink {
     pub provider: ProviderId,
@@ -110,19 +117,64 @@ impl AccountLinks {
     /// first, then its login; the latest link that is not after the request
     /// decides. `None` means unknown, and is shown as that.
     pub fn account_of(&self, request: &Request) -> Option<&AccountId> {
-        let session = request.session.as_ref().and_then(|id| {
-            let links = self.sessions.get(&(request.provider.clone(), id.clone()))?;
+        let Request {
+            provider,
+            writer,
+            session,
+            login,
+            at,
+            ..
+        } = request;
+        self.find(provider, writer, session.as_ref(), login.as_ref(), *at)
+    }
+
+    /// The account a reading names, else the one a request of its session or login
+    /// would have had.
+    pub fn account_of_reading<'a>(&'a self, reading: &'a LimitReading) -> Option<&'a AccountId> {
+        let LimitReading {
+            provider,
+            writer,
+            session,
+            login,
+            at,
+            ..
+        } = reading;
+        let find = || self.find(provider, writer, session.as_ref(), login.as_ref(), *at);
+        reading.account.as_ref().or_else(find)
+    }
+
+    /// Whether `link` says nothing that was not known at its time: the same account
+    /// for the same session or login, on evidence no better.
+    pub fn repeats(&self, link: &AccountLink) -> bool {
+        let provider = link.provider.clone();
+        let links = match &link.session {
+            Some(session) => self.sessions.get(&(provider, session.clone())),
+            None => self
+                .logins
+                .get(&(provider, link.writer.clone(), link.login.clone())),
+        };
+        links
+            .and_then(|links| latest(links, link.at))
+            .is_some_and(|known| known.account == link.account && known.evidence <= link.evidence)
+    }
+
+    fn find(
+        &self,
+        provider: &ProviderId,
+        writer: &WriterId,
+        session: Option<&SessionId>,
+        login: Option<&LoginId>,
+        at: UtcMs,
+    ) -> Option<&AccountId> {
+        let session = session.and_then(|id| {
+            let links = self.sessions.get(&(provider.clone(), id.clone()))?;
             // A session's account is first learned from an answer, just after
             // its first request was made.
-            latest(links, request.at).or_else(|| latest(links, links.first()?.at))
+            latest(links, at).or_else(|| latest(links, links.first()?.at))
         });
         let login = || {
-            let login = (
-                request.provider.clone(),
-                request.writer.clone(),
-                request.login.clone(),
-            );
-            latest(self.logins.get(&login)?, request.at)
+            let login = (provider.clone(), writer.clone(), login.cloned());
+            latest(self.logins.get(&login)?, at)
         };
         session.or_else(login).map(|link| &link.account)
     }
