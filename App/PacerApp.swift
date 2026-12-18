@@ -137,8 +137,9 @@ struct PacerApp: App {
                 // under the application menu, above "Settings…", which
                 // is where every Mac app puts it. The view auto-disables
                 // while a check is already in flight, and adds "Update to …
-                // — Restart" above it while an update is offered.
-                CheckForUpdatesView(updater: updater.updater, style: .menu)
+                // — Restart" above it while an update is offered. A build made
+                // from source shows one line here instead (#679).
+                CheckForUpdatesView(updater: updater, style: .menu)
             }
             // ⌘1..⌘4 jump between sidebar destinations. Live in
             // `.commands` so they're part of the menu-bar responder
@@ -232,7 +233,7 @@ struct PacerApp: App {
         // fixed layout). Replaces the bare `orderFrontStandardAboutPanel`
         // — see AboutView for the rationale.
         Window("About Pacer", id: "about") {
-            AboutView(updater: updater.updater)
+            AboutView(updater: updater)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)

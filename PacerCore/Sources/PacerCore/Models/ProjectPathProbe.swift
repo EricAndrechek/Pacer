@@ -34,11 +34,12 @@ public final class ProjectPathProbe {
     public var gitRoot: String?
 
     /// `remote.origin.url` read from the discovered git repo's
-    /// `.git/config`. Used to detect sibling-dir worktrees: when
+    /// `.git/config`, normalised (`GitRemoteAddress`): never the raw value,
+    /// which can hold a token. Used to detect sibling-dir worktrees: when
     /// two project paths have different `gitRoot` but the same
     /// `originURL`, they're checkouts of the same repo and Pacer
     /// auto-merges them. Nil for paths with no git ancestor OR
-    /// repos that don't have a remote `origin`.
+    /// repos that don't have a remote `origin` Pacer can read.
     public var originURL: String?
 
     public var probedAt: Date

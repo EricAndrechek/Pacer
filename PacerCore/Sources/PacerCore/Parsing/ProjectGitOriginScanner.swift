@@ -36,7 +36,8 @@ public enum ProjectGitOriginScanner {
         public let suggestedSource: String
         /// Path the alias would map TO.
         public let suggestedCanonical: String
-        /// The shared origin URL, shown to the user for context.
+        /// The shared origin (`GitRemoteAddress`), shown to the user for
+        /// context.
         public let originURL: String
 
         public var id: String {
@@ -100,9 +101,10 @@ public enum ProjectGitOriginScanner {
         return out.sorted { $0.id < $1.id }
     }
 
-    /// Read `<path>/.git/config` and parse out the `[remote "origin"]
-    /// → url` line. Returns nil if the file is missing or doesn't have
-    /// a remote.origin section.
+    /// Read `<path>/.git/config` and return the address in its
+    /// `[remote "origin"] → url` line, normalised. Returns nil if the file is
+    /// missing, has no remote.origin section, or names an address
+    /// `GitRemoteAddress` does not read.
     ///
     /// Handles three on-disk shapes:
     ///
@@ -139,7 +141,7 @@ public enum ProjectGitOriginScanner {
         guard let data = try? Data(contentsOf: configURL),
               let text = String(data: data, encoding: .utf8)
         else { return nil }
-        return parseOriginURL(from: text)
+        return parseOrigin(from: text)
     }
 
     /// Given a worktree's `.git` file URL, parse it for the
@@ -180,8 +182,10 @@ public enum ProjectGitOriginScanner {
     }
 
     /// Pure parser for testability. Walks the INI lines looking for
-    /// `[remote "origin"]` and the first `url =` line under it.
-    static func parseOriginURL(from text: String) -> String? {
+    /// `[remote "origin"]` and the first `url =` line under it, and normalises
+    /// that address. The raw one, which can hold a token, goes no further than
+    /// this function (#681).
+    static func parseOrigin(from text: String) -> String? {
         var inOrigin = false
         for rawLine in text.components(separatedBy: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -197,7 +201,7 @@ public enum ProjectGitOriginScanner {
                 if let eq = line.firstIndex(of: "=") {
                     let value = line[line.index(after: eq)...]
                         .trimmingCharacters(in: .whitespaces)
-                    if !value.isEmpty { return value }
+                    if !value.isEmpty { return GitRemoteAddress.normalized(value) }
                 }
             }
         }

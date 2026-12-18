@@ -2101,6 +2101,19 @@ public final class ScanCoordinator {
         // fingerprint check (and the migration that follows).
         let autoAliaser = ProjectGitRootAutoAliaser(context: context)
 
+        // One-time: git remotes stored as they were written, credentials
+        // included (#681). First, because everything below compares them.
+        // Saved here with its version, so a pass that fails further on
+        // neither keeps the credentials nor loses the record.
+        if try fetchMeta(ClaudeCodeMetaKey.gitRemoteVersion) != StoredGitRemotes.currentVersion {
+            let rewritten = try StoredGitRemotes.rewrite(in: context)
+            try writeMeta(ClaudeCodeMetaKey.gitRemoteVersion, value: StoredGitRemotes.currentVersion)
+            try context.save()
+            if rewritten != .init() {
+                log("git remotes: normalised \(rewritten.origins) address(es), \(rewritten.seeds) color seed(s)")
+            }
+        }
+
         // One-shot reconciliation when the canonicalization rule has
         // changed. Today's "4" bump flips the sibling-merge canonical
         // selector from "most-recently-active" to "main worktree
@@ -4162,7 +4175,7 @@ public final class ScanCoordinator {
         }
     }
 
-    /// Record a stable `ProjectMeta.colorSeed` — the git remote origin URL
+    /// Record a stable `ProjectMeta.colorSeed` — the git remote's address
     /// when the project has one, else its canonical path — for every project
     /// that lacks one. Frozen once so the derived donut/legend color
     /// survives folder renames, remote changes, and rank reshuffles.

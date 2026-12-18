@@ -147,6 +147,20 @@ and the release that writes it also checks it is being served.
 | Read by | Pacer 0.9.4 and later (`SUFeedURL`, `CuratedPriceHistory.remoteURL`) | Pacer 0.9.3 and earlier |
 | Written by | the release workflow, reviewed hand edits, and (the price history's `catalog` section only) the [price-catalog-sync workflow](#the-price-list) | a copy of the site copy, never edited on its own |
 
+### Who gets updates
+
+Only a Pacer signed by team `YZXWMJ5VBY` starts Sparkle
+(`UpdateEligibility.releaseTeam`, read from the running app's own signature at
+launch). A build made from source and signed by another team, ad hoc or not at
+all never reads the feed, and shows "Updates are off in builds made from source"
+where "Check for Updates…" would be. A signature that cannot be read leaves
+updates on, so a fault on a Mac cannot strand a release.
+
+Moving releases to another team means changing `releaseTeam` in the first release
+the new team signs: with the old team still in it, that release would never
+update again. `SparkleConfigTests` fails if it differs from the team
+`bin/ship.sh verify` checks a release against.
+
 ### The fallback source
 
 If the site cannot be read, Pacer 0.9.5 and later read
@@ -1133,6 +1147,9 @@ When it goes green, you're ready to tag.
   resubmit by hand: once Apple is answering again, re-run the failed job,
   which builds and submits afresh. A stapled ticket only fits the exact
   binary it was issued for.
+- **"Updates are off in builds made from source" on a Mac with a release** —
+  the app was re-signed (`codesign -dv /Applications/Pacer.app` shows another
+  `TeamIdentifier`, or none). Reinstall it from the DMG or Homebrew.
 - **Sparkle update not detected** — check the feed the Mac reads
   (`https://pacer.andrechek.com/appcast.xml` from 0.9.4, the gh-pages mirror
   before): it must list a `sparkle:version` greater than
