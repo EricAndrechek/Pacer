@@ -1,8 +1,8 @@
 # Pacer core: one engine under every UI
 
-**Status: draft for the owner's review (2026-12-18).** Nothing here is built.
-Decisions marked **[decided]** were made by the owner that day; the rest is a
-proposal. Evidence: [`research/claude-code-data-sources.md`](research/claude-code-data-sources.md)
+**Status: approved by the owner to build (2026-12-18).** Nothing here is built
+yet. Decisions marked **[decided]** are the owner's; change them only with
+him. Evidence: [`research/claude-code-data-sources.md`](research/claude-code-data-sources.md)
 (what Claude Code sends) and the macOS background-agent tests (results below).
 
 ## What changes, and why
@@ -43,6 +43,11 @@ client of it and optional.
    Script installs update themselves by default, with a switch.
 8. No rollback machinery on any platform.
 9. The desktop toolkit for Linux and Windows is chosen at stage 5.
+10. While the core is built, the Mac app gets fixes and small improvements;
+    large data or forecasting features wait for the core.
+11. The first Linux version goes to the owner only, until its numbers match the
+    Mac's. Releasing or announcing it needs the owner's word.
+12. Sync of any kind is later.
 
 ## The pieces
 
@@ -346,7 +351,8 @@ No third-party extension system is planned.
   The plugin posts its readings to the same socket.
 - The optional network API keeps its rules: the user chooses whether it is on
   and whether it needs a token.
-- The CLI talks to the daemon; with no daemon it reads the store directly.
+- The CLI talks to the daemon; with no daemon it catches up and answers from
+  the store itself (see Linux).
 
 ## Two plugins, both optional
 
@@ -404,6 +410,15 @@ From tests on macOS 15.7, 26.6, 27.0 and 27.3
 
 ## Linux
 
+- **Everything works on demand; the daemon only keeps it fresher.** The engine
+  can open the store, catch up, answer and exit. With no daemon (a Docker
+  container, usually without systemd) the plugin appends each reading to an
+  inbox file, and every `pacer` command first takes in the inbox and the new
+  transcript lines, under a lock. Pausing works the same, and the agent plugin
+  does its own waking. Only what needs a running process is lost:
+  OpenTelemetry (transcripts cover it), notifications, automatic updates and
+  polling other accounts. History lives as long as the container unless the
+  data directory is on a volume.
 - One binary in `~/.local/bin` and a systemd user service; on a headless box,
   lingering enabled so it runs with nobody logged in. No root.
 - **Full logins** work as on the Mac: the usage endpoint, several accounts,
