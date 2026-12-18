@@ -595,7 +595,7 @@
             "took": 906,
             "out": [
               "pace: 5h at 99% >= safe limit 98% — waiting ~15m for reset (Wed 9:15 AM)…",
-              "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
               "pace: reset — the 5h window rolled over; headroom restored (5h 1%). Resume."
             ],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:30:06Z"}
@@ -604,11 +604,32 @@
       ]
     },
     {
-      "name": "pacer-gone-for-max-age-ends-the-wait-ungated",
-      "proves": "After 15 minutes unread it gives up: exit 2, which a script takes as go, at 99%.",
+      "name": "pacer-gone-past-max-age-holds-until-the-known-reset",
+      "proves": "Pacer gone for longer than --max-age in the middle of a pause: the wait holds until the reset it already knows, then resumes (0).",
       "rule": "T6",
-      "doubt": "Q9",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"pacer": "off"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 9009,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~2h 30m for reset (Wed 11:30 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+              "pace: reset — the 5h window was due to roll over and Pacer is not answering to confirm it. Resume."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "pacer-gone-with-no-known-reset-ends-the-wait-after-max-age",
+      "proves": "With no reset time to hold for, 15 minutes unread ends the wait: exit 2.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "read_ago": 60}]},
       "changes": [{"at": 60, "world": {"pacer": "off"}}],
       "steps": [
         {
@@ -617,7 +638,7 @@
             "exit": 2,
             "took": 1125,
             "out": [
-              "pace: 5h at 99% >= safe limit 98% — waiting ~2h 30m for reset (Wed 11:30 AM)…",
+              "pace: 5h at 99% >= safe limit 98% — waiting ~? for reset (?)…",
               "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
               "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
               "pace: cannot gate; proceeding ungated."

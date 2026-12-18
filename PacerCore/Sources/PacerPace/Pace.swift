@@ -2058,6 +2058,24 @@ final class PaceRun {
                 // "the server went away" at 95% must not read as "go ahead".
                 if everRead, (fetchReason ?? "off") != "auth" {
                     fails += 1
+                    // A pause with a reset already known does not end early
+                    // because Pacer went away: that reset is when it ends,
+                    // however long Pacer is gone, and then work resumes. With
+                    // no known reset, `--max-age` below is all there is.
+                    if let anchor = held, let reset = anchor.resetsAt {
+                        if io.now() < reset {
+                            if fails == 1 {
+                                progress("pace: Pacer stopped answering (\(fetchReason ?? "off")) — holding the pause until its reset, not resuming.\n")
+                            }
+                            io.sleep(TimeInterval(interval))
+                            continue
+                        }
+                        // Not a GO on file: nothing confirmed the room, so `status` gates again.
+                        writeState("unknown", note: "\(anchor.trip.label) reset was due and Pacer was not answering")
+                        io.out(gateOnly ? "pace: the limit has reset and Pacer is not answering. Resume.\(rearmText)\n"
+                               : "pace: reset — the \(anchor.trip.label) window was due to roll over and Pacer is not answering to confirm it. Resume.\(rearmText)\n")
+                        throw PaceExit(code: 0)
+                    }
                     if fails * interval < maxAge {
                         if fails == 1 {
                             progress("pace: Pacer stopped answering (\(fetchReason ?? "off")) — holding the pause, not resuming.\n")

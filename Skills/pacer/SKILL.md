@@ -249,6 +249,8 @@ from your own terminal.
 - The background waiter dies if the machine sleeps; on wake, re-run the
   orchestrator — the manifest makes that safe.
 - **Pacer restarting does not end a pause.** It installs its own updates, so a
-  long wait will meet a minute where nothing answers; `wait` holds through it.
+  long wait will meet a minute where nothing answers; `wait` holds through it,
+  and through a longer outage until the reset it already knows (then it
+  resumes).
 - `pacing.md` is skipped in Cowork sessions on the desktop, which do not load
   user-scope imports from outside the working directory; the skill still works.

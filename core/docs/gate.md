@@ -98,7 +98,7 @@ vectors hold every line whole.
 | T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds. Room at the first look is exit 0, nothing printed. | now |
 | T4 | If another window is full by then, it waits for that one in turn. | now |
 | T5 | A reset further off than `--max-wait` is exit 20, at once. | now |
-| T6 | Pacer unreadable at the first look is 2 or 4. Later it holds for `--max-age` first, except for a refused token. | now, Q9 |
+| T6 | Pacer unreadable at the first look is 2 or 4. Later, in a pause with a known reset, it holds until that reset and then resumes (0), however long; with none, it holds for `--max-age` and exits 2. A refused token ends it at once. | now |
 | T7 | `--through-next-pause` is silent until a pause, then waits it out. | now |
 | T8 | `--until-pause` is silent until a pause, records it and exits 10. This is how several sessions on one login stop together: the level and the burn are the login's, so they include everyone, and every session's watch sees the same reading. | now |
 
@@ -157,8 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q9** A wait that cannot read Pacer for 15 minutes exits 2, "proceed", in the
-  middle of a pause at 99%.
 - **Q10** At the switch, exactly five points is room. Once a wait holds for more
   room, it takes six.
 - **Q11** An HTTP 500 gets no second try, where silence gets three. `accounts`
