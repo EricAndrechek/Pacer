@@ -18,6 +18,7 @@
 //! let error = pacer_ports::SourceError::Failed { what: &message, code: None };
 //! ```
 
+mod folder;
 mod platform;
 mod source;
 mod store;
@@ -27,6 +28,7 @@ use std::fmt;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use folder::Folders;
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Notice, Notifier, OnChange, Permission, PlatformError,
     Secret, WatchGuard, Watcher,

@@ -17,6 +17,7 @@ mod limit;
 mod machine;
 mod open;
 pub mod price;
+mod project;
 mod record;
 mod request;
 mod session;
@@ -39,6 +40,7 @@ pub use limit::{
     settle_limits,
 };
 pub use machine::MachineObservation;
+pub use project::{PROJECT_RULES, Project, ProjectChoice, Projects, Suggestion, Why, project_of};
 pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};
 pub use request::{ReportedCost, Request, RequestId, settle};
 pub use session::{SessionEvent, SessionEventKind};

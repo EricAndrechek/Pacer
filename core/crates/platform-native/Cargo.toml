@@ -1,0 +1,15 @@
+[package]
+name = "pacer-platform-native"
+description = "What the operating system does for Pacer: one module for each thing, behind the interfaces of pacer-ports."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pacer-domain.workspace = true
+pacer-ports.workspace = true
+
+[lints]
+workspace = true
