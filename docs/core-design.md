@@ -168,7 +168,8 @@ repository.
 - **The project is computed from that**, so the rule can improve later without
   touching history: the `origin` address without scheme, user, password or
   port, host aliases resolved. Any password or token is removed before anything
-  is written. Two logins to one server are one project.
+  is written. Two logins to one server are one project,
+  except for an ssh path inside a home folder, which is another place for each.
 - **A renamed repository** joins its old history automatically when the same
   checkout's address changed (the address is read again while the folder
   exists; today's app reads it once). When it could also be a fork or a copied
