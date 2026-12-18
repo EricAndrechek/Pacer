@@ -4,6 +4,11 @@
 **Date:** May 6, 2026  
 **Objective:** Evaluate push-style alternatives to disk polling for live Claude Code token usage tracking
 
+> **Superseded in part (2026-12-18):** the statusline and OpenTelemetry
+> sections below were written from the documentation. What Claude Code
+> actually sends, measured, is in
+> [`claude-code-data-sources.md`](claude-code-data-sources.md).
+
 ## Executive Summary
 
 This report evaluates four officially documented mechanisms for receiving real-time Claude Code usage data. The statusline mechanism emerges as the strongest choice for Pacer v1, offering push updates via JSON with cumulative session cost/token data, 1-second refresh cadence, and zero configuration burden. OpenTelemetry is the best long-term foundation but requires more orchestration. Hooks provide deterministic execution at specific lifecycle events but lack usage payloads. MCP is one-directional and unsuitable for usage monitoring.
