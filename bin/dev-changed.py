@@ -58,7 +58,7 @@ MAX_FRACTION = 0.6        # a selection above this share of the suites: run ever
 # build input, including anything not listed: unknown means build.
 NOT_BUILD_PREFIXES = (
     "docs/", "research/", "site/", ".github/", ".claude/", ".config/", ".sourcekit-lsp/",
-    "PacerCore/Tests/", "UpdateE2E/", "screenshots/",
+    "PacerCore/Tests/", "UpdateE2E/", "screenshots/", "core/",
 )
 NOT_BUILD_FILES = {".gitignore", ".worktreeinclude", "LICENSE", "README.md", "AGENTS.md", "CLAUDE.md"}
 # Scripts under bin/ that a build does run (the rest are tools around it).
