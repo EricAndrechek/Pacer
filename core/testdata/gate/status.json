@@ -501,10 +501,9 @@
       ]
     },
     {
-      "name": "a-fuller-name-for-the-same-model-is-refused",
-      "proves": "Caps match names loosely; verdicts match them exactly.",
+      "name": "a-fuller-name-for-the-same-model-is-answered",
+      "proves": "Verdicts match model names as caps do: opus is claude-opus-5-5. Another model is still refused.",
       "rule": "S4",
-      "doubt": "Q8",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
       "steps": [
         {
@@ -513,20 +512,23 @@
         },
         {
           "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["status", "--model", "claude-sonnet-5"],
           "expect": {
             "exit": 3,
             "reads": 0,
-            "out": ["unknown: last gate was for 'opus', not 'claude-opus-5-5' — re-gate."],
+            "out": ["unknown: last gate was for 'opus', not 'claude-sonnet-5' — re-gate."],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }
       ]
     },
     {
-      "name": "status-for-all-models-takes-any-verdict",
-      "proves": "--model all is answered by the Opus verdict, which Fable's full week did not bind.",
+      "name": "status-for-all-models-needs-a-verdict-that-judged-everything",
+      "proves": "--model all is refused the Opus verdict, which Fable's full week did not bind; one gated for all models answers.",
       "rule": "S4",
-      "doubt": "Q8",
       "world": {
         "readings": [
           {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
@@ -545,7 +547,47 @@
         },
         {
           "args": ["status", "--model", "all"],
-          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was for 'opus', not 'all' — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--model", "all"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — Fable at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "all"]
+            }
+          }
+        },
+        {
+          "args": ["status", "--model", "all"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: Fable at 99% >= safe limit 98%; resets in 3d 16h"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "weekly_scoped|Fable|",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none",
+              "kept": ["opus", "all"]
+            }
+          }
         }
       ]
     },
@@ -677,10 +719,9 @@
       ]
     },
     {
-      "name": "another-cap-is-not-refused",
-      "proves": "--cap on status is ignored, so a verdict at the safe limit answers for it.",
+      "name": "another-cap-is-refused",
+      "proves": "--cap on status is compared like --margin: a verdict at the safe limit does not answer for 50, nor one at 50 for 60; the same cap does.",
       "rule": "S4",
-      "doubt": "Q8",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60}]},
       "steps": [
         {
@@ -689,7 +730,79 @@
         },
         {
           "args": ["status", "--cap", "50"],
-          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was with cap safe, not 50% — re-gate."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "args": ["gate", "--cap", "50"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 60% >= cap 50%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "50",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "50"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 60% >= cap 50%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "50",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "50.0"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 60% >= cap 50%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "50",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "60"],
+          "expect": {
+            "exit": 3,
+            "reads": 0,
+            "out": ["unknown: last gate was with cap 50%, not 60% — re-gate."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "60",
+              "limit": "50",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
         }
       ]
     },
@@ -806,9 +919,8 @@
     },
     {
       "name": "auto-compares-the-model-it-finds",
-      "proves": "Gated for opus by name, read as auto: the session runs claude-opus-5-5, so refused.",
+      "proves": "Gated for opus by name, read as auto: the session runs claude-opus-5-5, the same model, so answered.",
       "rule": "S4",
-      "doubt": "Q8",
       "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
       "world": {
         "readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}],
@@ -821,12 +933,7 @@
         },
         {
           "args": ["status", "--model", "auto"],
-          "expect": {
-            "exit": 3,
-            "reads": 0,
-            "out": ["unknown: last gate was for 'opus', not 'claude-opus-5-5' — re-gate."],
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
-          }
+          "expect": {"exit": 0, "reads": 0, "out": ["go (until 09:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
         }
       ]
     },

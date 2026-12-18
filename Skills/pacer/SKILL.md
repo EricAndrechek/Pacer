@@ -111,7 +111,7 @@ Exit codes:
 - **4, misconfigured** — Pacer rejected the request, almost always a token set
   in Pacer but not in `PACE_TOKEN`. Proceed if you must, and **tell the user**:
   the run is unpaced.
-- **3, unknown or stale** — the verdict is about another model, margin or
+- **3, unknown or stale** — the verdict is about another model, margin, cap or
   account, or too old and could not be refreshed. Proceed, and say so.
 
 **Each session has its own state file** (`~/.claude/pace/state-session-<id>.json`;

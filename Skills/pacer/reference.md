@@ -128,7 +128,7 @@ same as each other:
 - **4, misconfigured** — Pacer answered and rejected the request, almost always
   a token set in Pacer but not in `PACE_TOKEN`. Proceed if you must, but **tell
   the user**: the run is unpaced and one line of configuration would fix it.
-- **3, unknown or stale** — the verdict is about another model, margin or `--account`,
+- **3, unknown or stale** — the verdict is about another model, margin, cap or `--account`,
   Pacer could not be read to refresh it, or (with `--no-refresh`) no gate has
   run, the last verdict is older than `--max-age` (default 15 min; an `unknown`
   left by a failed gate, 1 min), has no readable time, it was a
@@ -254,7 +254,9 @@ own `PACE_RUN`; that still works.)
 - `--margin N` (default 0; `PACE_MARGIN`): stop N points below each window's
   safe limit, so the reserve tracks the burn instead of being a fixed number.
   With `--cap`, each window takes the lower of the two. `status` refuses a
-  verdict gated with a different margin.
+  verdict gated with a different margin or cap, and a model by the name the gate
+  matches it by (`opus` is `claude-opus-5-5`); `--model all` takes only a verdict
+  gated for all models.
 - `--model NAME|auto|all` (default: `auto` in a Claude Code session, else
   `all`): only gate on windows that constrain this model. `auto` asks Pacer
   what this session is running. Account-wide windows always bind; per-model

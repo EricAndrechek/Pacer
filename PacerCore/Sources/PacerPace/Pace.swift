@@ -1673,6 +1673,14 @@ final class PaceRun {
 
     /// Why this caller cannot take that verdict, or nil if it can: it is about
     /// another model, or another margin.
+    /// Two model names are one model when either contains the other, ignoring
+    /// case and punctuation (`PaceRules.binds`' rule for a window's model).
+    private static func sameModel(_ a: String, _ b: String) -> Bool {
+        let x = PaceRules.normalized(a), y = PaceRules.normalized(b)
+        if x.isEmpty || y.isEmpty { return x == y }
+        return x.contains(y) || y.contains(x)
+    }
+
     private func mismatch(_ state: PaceStateFile) -> String? {
         // `--model auto` takes a verdict gated by `auto` without asking Pacer
         // anything; otherwise the session's model is looked up to compare.
@@ -1680,14 +1688,38 @@ final class PaceRun {
         if model == "auto", !bothAuto { prepare() }
         // A verdict is only about the model it was gated for.
         let gatedModel = state.quoted("model") ?? ""
-        if !bothAuto, !model.isEmpty, model != "all", gatedModel != model {
-            return "unknown: last gate was for '\(gatedModel.isEmpty ? "every model" : gatedModel)', not '\(model)' — re-gate."
+        // Names match as `gate` matches a window's model to the one asked for
+        // (W3): the server says "Fable" where a caller says `claude-fable-5-1`.
+        // `all` is about everything, so only a verdict that judged everything
+        // answers it.
+        let gatedAll = gatedModel.isEmpty || gatedModel == "all"
+        if !bothAuto, !model.isEmpty {
+            let same = model == "all" ? gatedAll : (!gatedAll && Self.sameModel(gatedModel, model))
+            if !same {
+                return "unknown: last gate was for '\(gatedAll ? "every model" : gatedModel)', not '\(model)' — re-gate."
+            }
         }
         // So is a margin: a verdict gated at the safe limit says nothing about
         // a caller who wanted to stop three points short of it (#263).
         let gatedMargin = state.bare("margin").flatMap { Int($0) } ?? 0
         if given.contains("margin"), gatedMargin != margin {
             return "unknown: last gate was with margin \(gatedMargin), not \(margin) — re-gate."
+        }
+        // A cap likewise: a verdict gated at 85 says nothing about a caller
+        // who allows 95. Compared as numbers, so 85 is 85.0.
+        if given.contains("cap") {
+            let gatedCap = state.bare("cap").map { $0.replacingOccurrences(of: "\"", with: "") } ?? "safe"
+            let same: Bool
+            switch cap {
+            case .safe: same = gatedCap == "safe"
+            case .value(let text):
+                same = gatedCap != "safe" && Double(gatedCap) != nil && Double(gatedCap) == Double(text)
+            }
+            if !same {
+                let mine: String
+                if case .value(let text) = cap { mine = "\(text)%" } else { mine = "safe" }
+                return "unknown: last gate was with cap \(gatedCap == "safe" ? "safe" : "\(gatedCap)%"), not \(mine) — re-gate."
+            }
         }
         // And an account named outright (#343): a verdict about this
         // session's login says nothing about an account asked for by id.

@@ -84,7 +84,7 @@ vectors hold every line whole.
 | S1 | In `~/.claude/pace/`: `state-<PACE_RUN>.json`, else `state-session-<first 8 of the session id>.json`, else `state.json`. `--state`, then `PACE_STATE`, name one outright. One session's pause is not another's. | now |
 | S2 | It holds the latest verdict, and the latest per model (and `--account`) under `verdicts`. `status` answers from the named model's; with no model, from the latest. | now |
 | S3 | `status` gates again, by the verdict's own settings, when there is none, it has no readable time or one more than 60 s ahead of the clock, it is older than `--max-age` (an `unknown`, left by a failed gate: older than 60 s), a GO has reached `goUntil`, or a pause its reset. | now |
-| S4 | `status` refuses (3) a verdict for another model, `--margin` or `--account`. | now, Q8 |
+| S4 | `status` refuses (3) a verdict for another model, `--margin`, `--cap` or `--account`. Models match as in W3. `--model all` takes only a verdict gated for all models. | now |
 | S5 | One reader gates again, under an exclusive `flock` on `<file>.lock`. The others look every 0.1 s for 3 s, then answer 3. A `gate` waits 1 s for the lock, then writes anyway. A dead process frees it. | now |
 | S6 | `--no-refresh` only reads the file. | now |
 | S7 | One key to a line, written beside and renamed. Missing keys are tolerated, except the time: older files have no `goUntil` or `verdicts`. After 7 days a verdict is dropped, and so is another session's file. | now |
@@ -157,9 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q8** `status` compares model names as text, so `claude-opus-5-5` is refused
-  a verdict for `opus`. `status --model all` accepts any one model's verdict.
-  `status --cap` is ignored.
 - **Q9** A wait that cannot read Pacer for 15 minutes exits 2, "proceed", in the
   middle of a pause at 99%.
 - **Q10** At the switch, exactly five points is room. Once a wait holds for more
