@@ -17,7 +17,7 @@ reading near a safe limit.
 
 | Need | Source | Setup-token login | When it arrives |
 | --- | --- | --- | --- |
-| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | ~2 s after the request (interactive); at exit (`-p`) |
+| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | ~2 s after the request, `-p` included; whatever is left flushes at exit |
 | Tools, subagents, API errors | OpenTelemetry events | works | ~2 s |
 | 5h / 7d limits | statusline `rate_limits`; headless `rate_limit_event` | works | on each render / each response |
 | Per-model weekly limits | headless `rate_limit_event.usageScopes` | works | each response |
@@ -130,8 +130,9 @@ intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
 
 - **Interactive sessions stream live over OTLP** (http/protobuf, the default
   settings otherwise): each event reached a collector ~2 s after its action,
-  batched per export tick; nothing was held to exit. `-p` runs flush at exit
-  (~1.4 s). With *console* exporters inside the terminal UI only
+  batched per export tick; nothing was held to exit. `-p` streams the same way:
+  in a 21 s run, three of four `api_request` events arrived before it ended.
+  A run shorter than the export interval sends everything at exit (~1.4 s). With *console* exporters inside the terminal UI only
   `user_prompt` and the metrics appeared, and only at exit: an artifact of the
   console exporter, not of Claude Code.
 - Events (`claude_code.<name>`): `user_prompt` (length; text only with
@@ -157,6 +158,10 @@ intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
 - **No rate-limit utilization anywhere in OpenTelemetry**, and no cwd, project
   or session name: join on `session.id` (statusline, or the transcript path).
 - A request at startup on a small model appears before any prompt.
+- **Nothing names the account.** `user.id` is random per install (the same
+  login gave two values in two fresh containers). With a setup token, `claude
+  auth status --json`, `~/.claude.json` and stream-json name no account,
+  organization or email either.
 
 ## Hooks
 
@@ -243,6 +248,11 @@ name (never by value) and reported once per Claude Code version.
 
 ## Open questions
 
+- Measured 2026-12-18: limits from `claude -p` appear only with
+  `--output-format stream-json --verbose`; text and json output carry none, and
+  no statusline command runs. A minimal run of its own (`--model haiku --tools
+  "" --system-prompt "Reply ok." --no-session-persistence`) returned both
+  windows for 400 input and 4 output tokens, `total_cost_usd` 0.000042, 0.5 s.
 - A headless `claude -p` session on a setup-token box shows no statusline;
   its limits exist only in the `stream-json` output of whatever launched it.
 - What `fastWeeklyPace` means, and whether the endpoint rounds or ceils.

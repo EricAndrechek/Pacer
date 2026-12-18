@@ -3,8 +3,7 @@
 **Status: draft for the owner's review (2026-12-18).** Nothing here is built.
 Decisions marked **[decided]** were made by the owner that day; the rest is a
 proposal. Evidence: [`research/claude-code-data-sources.md`](research/claude-code-data-sources.md)
-(what Claude Code sends) and the macOS background-agent tests (results below;
-macOS 15 and 26 still running).
+(what Claude Code sends) and the macOS background-agent tests (results below).
 
 ## What changes, and why
 
@@ -62,8 +61,8 @@ command on PATH links to it.
 
 | Data | Source, in order of preference |
 | --- | --- |
-| Per-request tokens, cache tiers, cost, latency, tools, errors | OpenTelemetry push to the daemon (interactive: ~2 s after each request; `-p`: at exit) |
-| 5h / 7d limits | statusline step; headless `rate_limit_event` where Pacer launches the run; usage endpoint with a full login |
+| Per-request tokens, cache tiers, cost, latency, tools, errors | OpenTelemetry push to the daemon, ~2 s after each request, `claude -p` included |
+| 5h / 7d limits | statusline step; usage endpoint with a full login; on a setup-token box running only `claude -p`, Pacer's own small check (below) |
 | Per-model weekly limits | headless `usageScopes`; usage endpoint |
 | Other accounts' room, readings while nothing runs | usage endpoint, full login only |
 | Session name, folder, prompt-cache state | statusline step |
@@ -76,10 +75,14 @@ Rules the measurements impose:
   is stored with its source and time; near a safe limit the core treats a
   Claude Code reading as up to one point low.
 - The first statusline render of a session has no limits; a headless run on
-  a setup-token box renders no statusline at all. There, limits come from the
-  stream-json of whatever launched the run, or from a 429. `pacer run --
-  claude -p …` as a launcher that reads that stream is an option to weigh in
-  stage 2.
+  a setup-token box renders no statusline at all, and prints limits only with
+  `--output-format stream-json --verbose`. **Proposed:** the daemon sees the
+  run's requests through OpenTelemetry and, when its last reading is old,
+  starts one minimal `claude -p` of its own and reads the limits from that
+  (about 400 tokens). Only while requests are arriving, so it never opens a
+  5-hour window on an idle machine; never more often than every few minutes;
+  with a switch. A `pacer run -- claude -p …` wrapper is not needed: it would
+  have to add those flags and translate the output back.
 - The JSONL stays the ground truth. Pushed data gives freshness; a scan on
   start and on a slow cadence reconciles, so nothing missed while the daemon
   was down is lost.
@@ -115,7 +118,12 @@ else the larger output, else the earliest. That rule gives the same answer in
 any order, so merging facts from two machines can never conflict.
 
 A fact holds only fields that cannot change: UTC time, token counts by tier,
-model, raw folder, session id, Claude Code version, machine id. Not the local
+model, raw folder, session id, Claude Code version, machine id. Two more
+things only this machine knows are written as facts of their own when first
+seen: the git remote of each folder, and which login was active when. A setup
+token names no account anywhere, so `pacer setup` asks for a name; the account
+is linked to requests, never written into them, so naming or merging accounts
+later rewrites nothing. Not in a fact: the local
 date (time zones differ), the cleaned-up project path, or any cost: an earlier
 review of the sync design found those get rewritten in place, and two
 machines would overwrite each other forever.
@@ -143,6 +151,16 @@ wins.
 A versioned JSON Lines record per fact and per setting, used for export,
 import and backup now, and as the wire format if sync comes. Nothing is ever
 deleted from raw history.
+
+### Sync, later
+
+Settled now, because stored history cannot be fixed afterwards: the keys, the
+machine id, the git remote, the account link, and which settings travel. Left
+open: the transport, encryption and pairing, which only move these records.
+[`ios-multidevice-sync.md`](ios-multidevice-sync.md) chose iCloud, which
+Linux cannot use, so its data rules carry over and its transport does not.
+Credentials never sync. Stage 2 proves the shape: export from two machines,
+import both in either order, twice, and get identical totals.
 
 ## Store
 
@@ -184,8 +202,8 @@ are counted by name and reported once per Claude Code version.
 
 ## macOS
 
-From tests on macOS 27 (a signed, notarized app with a Rust daemon; macOS 15
-and 26 results to be added):
+From tests on macOS 15.7, 26.6 and 27.0 (a signed, notarized app with a Rust
+daemon; the chosen layout behaves the same on all three except where noted):
 
 - **Where the daemon lives:** `Pacer.app/Contents/MacOS/pacerd`, signed with
   the app's own bundle identifier. Only then can the daemon post
@@ -200,8 +218,9 @@ and 26 results to be added):
 - **What the user sees once:** one "can run in the background" notice (macOS
   draws a system icon on it for every app) and one Login Items row with
   Pacer's icon. Updates showed neither again.
-- **Turning it off** in Login Items also quits the app; the setup screen
-  watches the daemon come up to show it turning on.
+- **Turning it off** in Login Items also quits the app on macOS 27; on 15 and
+  26 the app stays open and sees the change live. Registering while it is off
+  fails, so the app links to the switch instead.
 - **Keychain:** read through `/usr/bin/security`, silent, as today. The
   keychain API would prompt with the executable's name. Anthropic has said it
   is tightening this item, so a failed read means "unavailable", never a
@@ -265,7 +284,8 @@ files), toast notifications.
   existing scrubber, budget and consent rules
   ([`telemetry-plan.md`](telemetry-plan.md)). The CLI and the statusline step
   never send; they append to local logs the daemon reads.
-- Both switches live in the core's settings. Off means nothing leaves.
+- Both switches live in the core's settings, on by default on Linux as on the
+  Mac, and `pacer setup` says so **[decided]**. Off means nothing leaves.
 - Field-name drift in Claude Code's output is a deduplicated problem report:
   names only, never values.
 
@@ -295,9 +315,8 @@ files), toast notifications.
 
 ## Open questions and risks
 
-- macOS 15 and 26 notification behaviour (tests running), and 27.3.
-- Headless setup-token boxes: is `pacer run` worth building, or is the 429
-  enough?
+- macOS 27.3, if it can be tested on this host.
+- Headless setup-token boxes: the owner's yes or no on Pacer's own small check.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.
