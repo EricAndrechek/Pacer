@@ -19,13 +19,15 @@ reading near a safe limit.
 | --- | --- | --- | --- |
 | Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | ~2 s after the request, `-p` included; whatever is left flushes at exit |
 | Tools, subagents, API errors | OpenTelemetry events | works | ~2 s |
+| 5h / 7d limits, per-model limits **and the organization id** | a Claude Code plugin (hooks module) | works, interactive, `-p` and SDK | each response |
 | 5h / 7d limits | statusline `rate_limits`; headless `rate_limit_event` | works | on each render / each response |
 | Per-model weekly limits | headless `rate_limit_event.usageScopes` | works | each response |
 | Session name, folder, transcript, prompt-cache state | statusline | works | each render |
 | Other accounts' room, readings while nothing runs | `/api/oauth/usage` | **403** | polled |
 | History before setup, reconciliation, ground truth | JSONL transcripts | works | backfill |
 
-Hooks carry no usage or limit data at all.
+Command hooks carry no usage or limit data at all; a plugin's hooks module does
+(next section but one).
 
 ## `/api/oauth/usage` refuses setup tokens
 
@@ -122,6 +124,48 @@ One `{"type":"rate_limit_event","rate_limit_info":{…}}` per response:
 The statusline is not a per-request ledger: it renders only in interactive
 sessions and shows cumulative session figures plus the last request.
 
+## A plugin sees limits and the account, everywhere
+
+A Claude Code plugin whose `hooks/hooks.json` names a hooks module runs inside
+Claude Code. Measured on 2.1.352, with the module posting to a Unix socket
+(`$.http.fetch` with `socketPath`):
+
+- **`http.fetch`** (raised for the engine's own requests): after `next(e)`, the
+  response headers hold `anthropic-organization-id`,
+  `anthropic-ratelimit-unified-{5h,7d}-{utilization,reset,status}` and
+  `…-usage-scopes`. The Authorization header reads `[redacted]`.
+- **`session.measure`** / `$.session.usage()`: the statusline's numbers
+  (`rateLimits: [{kind, percentUsed, resetsAt}]`).
+- **Works in** plain-text `claude -p`, interactive sessions, and the TypeScript
+  and Python Agent SDKs with their default settings. The organization id matched
+  Pacer's own account id (compared by hash) on a Team and an Ultra login.
+- **Loads from one settings entry**: `env.CLAUDE_CODE_PLUGIN_DIRS` in
+  `~/.claude/settings.json` (also from a marketplace, or a folder under
+  `~/.claude/skills`). No question on screen; a user's own statusline still ran.
+- **Cost:** startup 512 ms without, 507 to 517 ms with (12 runs each). Streaming
+  unchanged: time per piece 28.4 ms without, 25.9 ms with (12 runs each).
+- **Failure:** with the receiver stopped or the plugin folder missing, output
+  and exit code were unchanged. A module with a syntax error wrote 131 bytes to
+  stderr and the run succeeded.
+- **Does not load** with `--bare`, safe mode, or SDK `settingSources: []`. The
+  SDK's init message lists the plugin's name. The oldest version that supports
+  modules is not known, nor is the behaviour at a limit (429).
+
+Also checked, and not usable: OpenTelemetry raw bodies and the traces beta (no
+headers); `ANTHROPIC_LOG=debug` (prints headers to stdout); `claude -p
+"/usage"` (session cost only); `ANTHROPIC_BASE_URL` through a local proxy
+(works, but a stopped proxy hangs Claude Code and the token passes through it).
+
+### Which account a setup token belongs to
+
+- The organization id above is the reliable answer.
+- `~/.claude/policy-limits.json.signature.json` also names it (`aud` in a
+  signed token, rewritten each run), but the last login to run wins: on a Mac
+  with several logins it named a different account from the active one.
+- The token itself says nothing: `sk-ant-oat01-`, 86 base64url characters (64
+  random-looking bytes), `-`, a CRC32 of what precedes it, `AA`. The checksum
+  can catch a badly pasted token.
+
 ## OpenTelemetry
 
 Enable with `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_METRICS_EXPORTER=otlp`,
@@ -158,10 +202,10 @@ intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
 - **No rate-limit utilization anywhere in OpenTelemetry**, and no cwd, project
   or session name: join on `session.id` (statusline, or the transcript path).
 - A request at startup on a small model appears before any prompt.
-- **Nothing names the account.** `user.id` is random per install (the same
+- **Nothing in OpenTelemetry names the account.** `user.id` is random per install (the same
   login gave two values in two fresh containers). With a setup token, `claude
   auth status --json`, `~/.claude.json` and stream-json name no account,
-  organization or email either.
+  organization or email either; a plugin does (above).
 
 ## Hooks
 
@@ -253,8 +297,6 @@ name (never by value) and reported once per Claude Code version.
   no statusline command runs. A minimal run of its own (`--model haiku --tools
   "" --system-prompt "Reply ok." --no-session-persistence`) returned both
   windows for 400 input and 4 output tokens, `total_cost_usd` 0.000042, 0.5 s.
-- A headless `claude -p` session on a setup-token box shows no statusline;
-  its limits exist only in the `stream-json` output of whatever launched it.
 - What `fastWeeklyPace` means, and whether the endpoint rounds or ceils.
 - Whether statusline `refreshInterval` or `padding` change render frequency.
 

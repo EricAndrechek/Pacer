@@ -19,7 +19,7 @@ client of it and optional.
 - **Sources Claude Code itself offers.** A login made with `claude
   setup-token` cannot use the usage endpoint at all, and pushed data is
   clearly permitted. The core takes tokens and limits from Claude Code's own
-  OpenTelemetry, statusline and headless output, and polls only where a full
+  OpenTelemetry and a small plugin, and polls only where a full
   login exists.
 - **Sync later.** The data is shaped so that combining two machines is a
   merge, without building any sync now.
@@ -49,7 +49,7 @@ client of it and optional.
 | Piece | What it is | Ships |
 | --- | --- | --- |
 | `pacer` | one Rust binary: the daemon (`pacer daemon`) and the command line | everywhere |
-| statusline step | a tiny `#![no_std]` binary, or a few lines in a user's own native statusline | where the statusline is used |
+| Claude Code plugin | a few lines that hand the limit headers to the daemon | where Claude Code runs |
 | Pacer.app | SwiftUI menu bar and dashboard, widgets: clients of the core | macOS |
 | desktop UI | tray and window, toolkit to be chosen | Linux, Windows (stage 5) |
 
@@ -62,10 +62,10 @@ command on PATH links to it.
 | Data | Source, in order of preference |
 | --- | --- |
 | Per-request tokens, cache tiers, cost, latency, tools, errors | OpenTelemetry push to the daemon, ~2 s after each request, `claude -p` included |
-| 5h / 7d limits | statusline step; usage endpoint with a full login; on a setup-token box running only `claude -p`, Pacer's own small check (below) |
-| Per-model weekly limits | headless `usageScopes`; usage endpoint |
+| 5h / 7d limits, and which account | the plugin; usage endpoint with a full login |
+| Per-model weekly limits | the plugin; usage endpoint |
 | Other accounts' room, readings while nothing runs | usage endpoint, full login only |
-| Session name, folder, prompt-cache state | statusline step |
+| Session name, folder, prompt-cache state | transcripts; the plugin |
 | Everything before setup, and the check on all of it | JSONL transcripts (backfill and reconciliation) |
 
 Rules the measurements impose:
@@ -74,15 +74,16 @@ Rules the measurements impose:
   Claude Code's percentage can sit one point under the endpoint's. A reading
   is stored with its source and time; near a safe limit the core treats a
   Claude Code reading as up to one point low.
-- The first statusline render of a session has no limits; a headless run on
-  a setup-token box renders no statusline at all, and prints limits only with
-  `--output-format stream-json --verbose`. **Proposed:** the daemon sees the
-  run's requests through OpenTelemetry and, when its last reading is old,
-  starts one minimal `claude -p` of its own and reads the limits from that
-  (about 400 tokens). Only while requests are arriving, so it never opens a
-  5-hour window on an idle machine; never more often than every few minutes;
-  with a switch. A `pacer run -- claude -p …` wrapper is not needed: it would
-  have to add those flags and translate the output back.
+- **Proposed: a small Claude Code plugin is the limits source.** Measured: it
+  sees every response's limit headers and the organization id, in interactive
+  sessions, `claude -p` and the Agent SDK, with no extra call, no added startup
+  time and no change to anything printed. It reads only those headers, sends
+  them to the daemon's socket, and does nothing when the daemon is away. One
+  settings entry, in the same consented diff as OpenTelemetry.
+- With it, the statusline step, `pacer run` and checks of Pacer's own are not
+  built. A version of Claude Code too old for plugins gives tokens and cost but
+  no limits, and Pacer says so; the statusline step stays on paper as the
+  fallback if that turns out to matter.
 - The JSONL stays the ground truth. Pushed data gives freshness; a scan on
   start and on a slow cadence reconciles, so nothing missed while the daemon
   was down is lost.
@@ -119,11 +120,10 @@ any order, so merging facts from two machines can never conflict.
 
 A fact holds only fields that cannot change: UTC time, token counts by tier,
 model, raw folder, session id, Claude Code version, machine id. Two more
-things only this machine knows are written as facts of their own when first
-seen: the git remote of each folder, and which login was active when. A setup
-token names no account anywhere, so `pacer setup` asks for a name; the account
-is linked to requests, never written into them, so naming or merging accounts
-later rewrites nothing. Not in a fact: the local
+things only this machine knows are facts of their own, recorded when first
+seen: what git says about a folder (below), and which account a login belongs
+to (the organization id from the plugin). The account is linked to requests,
+never written into them, so merging accounts later rewrites nothing. Not in a fact: the local
 date (time zones differ), the cleaned-up project path, or any cost: an earlier
 review of the sync design found those get rewritten in place, and two
 machines would overwrite each other forever.
@@ -135,9 +135,37 @@ facts, never synced. Cost uses the price in effect when the request was made.
 
 ### Project identity
 
-Each request keeps the raw folder it ran in. Projects are grouped by a key:
-the repository's remote (`git:<host>/<owner>/<repo>`) or, without one, the
-local path. The same repository on two machines is then one project.
+Measured on a real store: 40% of sessions use more than one folder, 93% of
+folders ever used no longer exist, and 4.7% of requests ran outside any
+repository.
+
+- **A request belongs to the folder it ran in.** A session has a list of
+  projects with shares, not one project. Subagents follow the same rule.
+- **The first time a folder is seen, Pacer records what git says**: main
+  checkout, worktree, subfolder, every remote, first commits, and whether it is
+  a temporary folder. It may be gone tomorrow.
+- **The project is computed from that**, so the rule can improve later without
+  touching history: the `origin` address without scheme, user, password or
+  port, host aliases resolved. Any password or token is removed before anything
+  is written. Two logins to one server are one project.
+- **A renamed repository** joins its old history automatically when the same
+  checkout's address changed. When it could also be a fork or a copied
+  template, Pacer asks. It never merges on a folder's name.
+- **No remote, or no repository:** the folder on that machine is the project. A
+  parent folder holding several repositories is its own project; Pacer does not
+  guess which one the work was for.
+- OpenTelemetry carries no folder, so a live request's project is provisional
+  until the transcript confirms it.
+
+### Machines
+
+A random id made with each store, never a hardware id, plus a name the user can
+change. Kept: name, OS and major version, architecture, kind (Mac, Linux, WSL,
+container), Pacer version, time-zone changes. Not kept: serial numbers,
+hardware ids, network addresses, usernames. A copied or migrated store notices
+it has moved and takes a new id that points to the old one. Boxes rebuilt daily
+are grouped by a name given at setup. The id is not part of a request's key,
+and is unrelated to the telemetry id.
 
 ### Settings
 
@@ -146,26 +174,33 @@ config`. Each setting has a scope (this machine, this account, everywhere) and
 a changed-at time, so a later sync knows what travels, and the latest change
 wins.
 
-### One record format
+### One record format, and sync later
 
-A versioned JSON Lines record per fact and per setting, used for export,
-import and backup now, and as the wire format if sync comes. Nothing is ever
-deleted from raw history.
+Plain JSON Lines, compressed with zstd, in small batches that never change
+once written, one series per machine. Used for export, import and backup now,
+and as the wire format if sync comes. Measured: 49 bytes a request, about 82 MB
+for 1.66 M requests, against a 1.9 GB store. Parquet is 12% smaller but cannot
+be appended to; syncing a live database file loses data.
 
-### Sync, later
+- Importing a batch twice, or in any order, changes nothing.
+- Each batch names the one before it, so a gap or a copied machine shows.
+- A setting changed on two machines: the latest change wins. A deletion is a
+  record too, so it cannot come back.
 
-Settled now, because stored history cannot be fixed afterwards: the keys, the
-machine id, the git remote, the account link, and which settings travel. Left
-open: the transport, encryption and pairing, which only move these records.
-[`ios-multidevice-sync.md`](ios-multidevice-sync.md) chose iCloud, which
-Linux cannot use, so its data rules carry over and its transport does not.
-Credentials never sync. Stage 2 proves the shape: export from two machines,
-import both in either order, twice, and get identical totals.
+Settled now, because stored history cannot be repaired: the keys, the folder
+records, the machine id, the account link, the order rules above. Left open:
+where batches live, encryption and pairing.
+[`ios-multidevice-sync.md`](ios-multidevice-sync.md) chose iCloud, which Linux
+cannot use. Credentials never sync. Stage 2 proves the shape: export from two
+machines, import both in either order, twice, and get identical totals.
+
+Nothing is ever deleted from raw history unless the user asks.
 
 ## Store
 
-- SQLite in WAL mode. **One writer, the daemon**; the app, widgets and CLI
-  read. No SwiftData.
+- SQLite in WAL mode, behind one module. **Only Rust opens it**: the daemon
+  writes, the CLI reads directly when no daemon runs, and the app and widgets
+  ask the daemon (how a widget asks is to be tested). No SwiftData.
 - On the Mac it lives in the App Group container, which the widgets can read.
   On Linux, in `$XDG_DATA_HOME/pacer`.
 - Only the daemon migrates; a reader refuses a newer schema and says so.
@@ -174,36 +209,79 @@ import both in either order, twice, and get identical totals.
 - **Targets**, measured on a real store: daemon under 100 MB footprint, near
   zero CPU when Claude Code is quiet.
 
+## Modules and interfaces
+
+Today's `PacerCore` is one module of 433 files in which database rows are the
+objects the screens hold, so the median change touches 8 files in 5 folders.
+The core is about twelve crates, and a crate can only use what its manifest
+lists, so the compiler keeps the walls up:
+
+| Crate | Owns |
+| --- | --- |
+| `domain` | facts, ids, the record format, pure rules (which copy wins, prices, gate arithmetic) |
+| `ports` | the interfaces, in-memory test versions, and the tests every implementation must pass |
+| `store-sqlite` | all SQL |
+| `source-claude` | everything that knows Claude Code |
+| `platform-native` | notifications, credentials, file watching, per OS |
+| `engine` | ingest, gate, alerts; sees only `domain` and `ports` |
+| `forecast` | the forecast engines (stage 4) |
+| `api`, `daemon`, `client` | the messages, the server, the client |
+| `pacer` | the program; the only place implementations are chosen |
+| `statusline` | only if the fallback is needed |
+
+- **Interfaces exist where there are two implementations now** (a test version
+  counts) or certainly soon: store, usage source, notifications, credentials,
+  clock, client. Forecast engines become one at stage 4. Pipeline steps, prices
+  and transport are plain code.
+- **They speak the domain**: "usage per day for this project", never a query.
+- **The store is local and synchronous on purpose.** A remote store would not
+  give sync: sync merges histories written apart, while a shared store is one
+  history with two writers, and every answer would wait on a network. Sync
+  belongs above the store, on the record batches.
+- **One change signal**: each write returns a revision and what kind of thing
+  changed; every client listens to that.
+
+## Other agents and extensions
+
+Nothing but Claude Code is supported now. Built in from day one, because
+stored data cannot be fixed later:
+
+- every fact names the agent that wrote it, and every account says who bills;
+- a limit is data (id, window, unit, scope, what happens at 100%), and the words
+  "five hour" and "seven day" appear only in `source-claude`, checked in CI;
+- token kinds never overlap, and "not reported" is never zero;
+- fields the core does not know are kept, exported and synced as they came.
+
+Codex fits: its session files carry tokens and limits, including a 30-day
+window. No Codex code is written until it is chosen as a feature.
+
+**Extensions are separate programs** that exchange JSON lines with the daemon,
+in any language, turned on by the user. Libraries loaded into Pacer are ruled
+out (no stable Rust binary interface, Mac code signing, one crash takes both
+down), and Cargo packages need a compiler most users lack. Pacer never sends an
+extension a credential, though a program running as the user could read the
+files itself. A forecast from an extension is scored before it is shown. Only
+the message shape is fixed now; the extension system is built when there is a
+first real one.
+
 ## Interface
 
 - **A Unix socket** in the data directory (owner-only permissions): HTTP with
   today's `/v1` routes, so agents, the `pacer` skill and scripts keep working.
-  A separate datagram socket takes statusline bytes.
+  The plugin posts its readings to the same socket.
 - The optional network API keeps its rules: the user chooses whether it is on
   and whether it needs a token.
 - The CLI talks to the daemon; with no daemon it reads the store directly.
 
-## Statusline step
+## Statusline step (fallback, not planned)
 
-Requirements and measurements are in the research doc. In short:
-
-1. No statusline yet: Pacer's binary is the statusline.
-2. A native statusline: a few lines in it send the raw bytes to the datagram
-   socket. Microseconds.
-3. Anything else: Pacer's step in front reads the bytes into a fixed buffer,
-   sends them with a non-blocking send (dropped if the daemon is away), and
-   replaces itself with the user's command (`execve`), the exact bytes on
-   stdin. It costs one process start, about half a millisecond.
-
-It never parses JSON, allocates, writes a file or touches the network. The
-setting falls through to the user's command with shell built-ins if Pacer's
-binary is missing. Parsing happens in the daemon; unknown or missing fields
-are counted by name and reported once per Claude Code version.
+Replaced by the plugin above. The design and its measurements stay in the
+research doc in case older versions of Claude Code need it.
 
 ## macOS
 
-From tests on macOS 15.7, 26.6 and 27.0 (a signed, notarized app with a Rust
-daemon; the chosen layout behaves the same on all three except where noted):
+From tests on macOS 15.7, 26.6, 27.0 and 27.3
+([`research/macos-background-agent.md`](research/macos-background-agent.md)):
 
 - **Where the daemon lives:** `Pacer.app/Contents/MacOS/pacerd`, signed with
   the app's own bundle identifier. Only then can the daemon post
@@ -282,7 +360,7 @@ files), toast notifications.
 
 - The daemon is the only process that sends, through one door with the
   existing scrubber, budget and consent rules
-  ([`telemetry-plan.md`](telemetry-plan.md)). The CLI and the statusline step
+  ([`telemetry-plan.md`](telemetry-plan.md)). The CLI and the plugin
   never send; they append to local logs the daemon reads.
 - Both switches live in the core's settings, on by default on Linux as on the
   Mac, and `pacer setup` says so **[decided]**. Off means nothing leaves.
@@ -300,7 +378,7 @@ files), toast notifications.
    *Gate:* on one frozen real `~/.claude`, the core and today's Swift ingest
    agree row for row on ids and every token field, and on daily totals;
    hand-computed price fixtures pass; gate verdicts match on recorded
-   readings; the statusline step meets its instruction budget.
+   readings; the plugin adds no measurable delay.
 3. **The Mac moves onto the core.** The daemon runs beside today's app first,
    into its own store, compared daily; then the app and widgets read the core
    and SwiftData goes. Every existing raw sample is imported.
@@ -315,12 +393,15 @@ files), toast notifications.
 
 ## Open questions and risks
 
-- macOS 27.3, if it can be tested on this host.
-- Headless setup-token boxes: the owner's yes or no on Pacer's own small check.
+- The daemon beside today's Open-at-Login item, and after a real Sparkle update.
+- How a widget reads from the daemon.
+- The oldest Claude Code version that loads the plugin, and what it sees at a
+  limit.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.
-- OpenTelemetry field names and the statusline JSON are not a stable contract;
+- OpenTelemetry field names, the limit headers and the plugin interface are not a
+  stable contract;
   the daemon must notice drift fast.
 - The store migration (about 1.7 M rows on the largest known store) must be
   quick and restartable.
