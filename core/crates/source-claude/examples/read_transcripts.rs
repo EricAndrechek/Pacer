@@ -104,7 +104,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     for fact in facts.into_values() {
         *kinds.entry(fact.kind().to_owned()).or_default() += 1;
         if let Fact::Error(error) = &fact {
-            *kinds.entry(format!("  {}", error.kind.as_str())).or_default() += 1;
+            *kinds
+                .entry(format!("  {}", error.kind.as_str()))
+                .or_default() += 1;
         }
         if let Fact::Request(request) = fact {
             requests.push(request);

@@ -285,6 +285,20 @@ fn calls_that_cannot_be_read_leave_the_lines_own_usage() {
     }
 }
 
+#[test]
+fn a_blanked_copy_says_the_same_as_the_line_it_is_a_copy_of() {
+    let counts = r#""input_tokens":2,"output_tokens":90,"cache_read_input_tokens":700,"cache_creation_input_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":40}"#;
+    let blank = r#""input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":40}"#;
+    let more = r#""output_tokens_details":{"thinking_tokens":7}"#;
+    let call = format!(r#""iterations":[{{{counts},"type":"message"}}]"#);
+    let original = only(&using(&format!("{counts},{more},{call}")));
+    let copy = only(&using(&format!("{blank},{more},{call}")));
+    assert_eq!(copy, original);
+    assert_eq!(copy.tokens.output, Some(90));
+    // Nothing was used, and nothing says otherwise.
+    assert_eq!(only(&using(blank)).tokens.output, Some(0));
+}
+
 /// Every field, as Claude Code writes them.
 const EVERYTHING: &str = r#"{"type":"assistant","timestamp":"2026-11-04T14:50:06.469Z","requestId":"r1","sessionId":"s1","cwd":"/work/acme","version":"2.1.316","entrypoint":"cli","isSidechain":true,"agentId":"a01","requestedModel":"model-a","advisorModel":"model-b","effort":"xhigh","perTurnEffort":"high","promptCacheRequested":"1h","sessionKind":"bg","gitBranch":"feat/acme","attributionAgent":"Explore","attributionSkill":"acme-skill","attributionPlugin":"globex","attributionMcpServer":"acme-mcp","attributionMcpTool":"list_things","isApiErrorMessage":false,"message":{"id":"m1","model":"model-a","stop_reason":"tool_use","content":[{"type":"text","text":"SECRET"}],"diagnostics":{"cache_miss_reason":{"type":"tools_changed"}},"usage":{"input_tokens":2,"output_tokens":666,"service_tier":"priority","server_tool_use":{"web_search_requests":3,"web_fetch_requests":1},"iterations":[{"input_tokens":2,"output_tokens":666,"type":"message"}]}}}"#;
 

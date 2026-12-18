@@ -70,7 +70,7 @@ pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>
         extras: extras(line, message, usage, around.part),
     };
     let calls: Vec<&Call> = usage.calls().collect();
-    let mut requests = if calls.len() > 1 {
+    let mut requests = if calls.len() > 1 || usage.is_blanked() {
         split(&answer, &calls, |index| {
             identify(line, message, raw, Some(index))
         })?
@@ -113,7 +113,8 @@ fn split(
             )?,
             ..answer.clone()
         };
-        if let Some(kind) = call.kind.get() {
+        // What an only call is called is said with the line's other extras.
+        if let Some(kind) = call.kind.get().filter(|_| calls.len() > 1) {
             request
                 .extras
                 .set(&provider(), "iteration_type", kind.into());
@@ -283,6 +284,19 @@ fn extras(line: &Line, message: &Message, usage: &Usage, part: &Part) -> Extras 
 }
 
 impl Usage<'_> {
+    /// Answers copied into a forked session have zeros here, so that nobody adds
+    /// them up again. The model call below still says what was used, which matters
+    /// once the transcript they were copied from is gone.
+    fn is_blanked(&self) -> bool {
+        let counts = [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+        ];
+        counts.iter().all(|count| *count == Count::Given(0))
+    }
+
     fn calls(&self) -> impl Iterator<Item = &Call<'_>> {
         let calls = self.iterations.0.iter().flatten();
         calls.filter_map(|call| call.0.as_ref())
