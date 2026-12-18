@@ -93,6 +93,8 @@ const ACME: &str = "https://github.com/acme/app.git";
 const ACME_NEW: &str = "git@github.com:acme/app2.git";
 const ACME_NEWER: &str = "git@github.com:acme/app3.git";
 const GLOBEX: &str = "https://github.com/globex/app";
+/// Names a server and no repository.
+const UNREADABLE: &str = "https://github.com/";
 
 fn id(name: &str) -> ProjectId {
     ProjectId::new(name)
@@ -366,6 +368,39 @@ fn which_folders_are_one_project() {
                 see(2, "/w/old").gone(),
             ],
             &["folder:w1:/w/lib", "folder:w1:/w/old", A],
+            &[],
+        ),
+        case(
+            "addresses that cannot be read have nothing in common",
+            vec![
+                see(1, "/w/app").repo(UNREADABLE, &["c1"]),
+                see(2, "/w/lib").repo(UNREADABLE, &["c2"]),
+                see(3, "/w/fork")
+                    .repo(UNREADABLE, &["c3"])
+                    .also("upstream", GLOBEX),
+            ],
+            &["folder:w1:/w/app", "folder:w1:/w/fork", "folder:w1:/w/lib"],
+            &[],
+        ),
+        case(
+            "an address that can no longer be read was not changed",
+            vec![
+                see(1, "/w/app").repo(ACME, &["c1"]),
+                see(2, "/w/app").repo(UNREADABLE, &["c1"]),
+                see(3, "/w/app").repo(ACME_NEW, &["c1"]),
+            ],
+            &[A2],
+            &[],
+        ),
+        case(
+            "no remote called origin, and one that cannot be read",
+            vec![
+                see(1, "/w/app")
+                    .repo("", &["c1"])
+                    .also("a", UNREADABLE)
+                    .also("hub", ACME),
+            ],
+            &[A],
             &[],
         ),
         case(

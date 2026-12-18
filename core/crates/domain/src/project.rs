@@ -489,10 +489,17 @@ fn address_at(look: &FolderObservation) -> Option<ProjectId> {
 
 /// The remote a repository goes by. Git calls it `origin` unless told otherwise;
 /// where nothing has that name, any choice will do if it is always the same.
+///
+/// An `origin` whose address says nothing leaves the repository without one.
+/// Another remote is often the repository it was forked from.
 fn main_remote(look: &FolderObservation) -> Option<&crate::Remote> {
     let remotes = &look.repository.as_ref()?.remotes;
+    let says = |remote: &&crate::Remote| {
+        remote.name == "origin" || name::at_address(&look.writer, &remote.address).is_some()
+    };
     remotes
         .iter()
+        .filter(says)
         .min_by_key(|remote| (remote.name != "origin", &remote.name, &remote.address))
 }
 
