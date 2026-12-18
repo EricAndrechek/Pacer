@@ -25,16 +25,13 @@ const SAME_HOST: [(&str, &str); 4] = [
     ("altssh.bitbucket.org", "bitbucket.org"),
 ];
 
-/// `None` when the address says nothing, such as a path that starts nowhere.
+/// `None` when the address says nothing.
 pub(super) fn at_address(writer: &WriterId, address: &RemoteAddress) -> Option<ProjectId> {
-    let address = as_written(address);
+    let address = address.as_str();
     if address.starts_with('/') {
         return Some(in_folder(writer, address));
     }
     let (host, path) = address.split_once('/')?;
-    if host.is_empty() || path.is_empty() || host.starts_with(['.', '~']) {
-        return None;
-    }
     let same = SAME_HOST.iter().find(|(second, _)| *second == host);
     let host = same.map_or(host, |(_, first)| first);
     // The big servers take any letter case in a path, and people type it as they
@@ -56,11 +53,6 @@ pub(super) fn in_folder(writer: &WriterId, path: &str) -> ProjectId {
 
 pub(super) fn is_address(name: &ProjectId) -> bool {
     name.as_str().starts_with(ADDRESS)
-}
-
-/// The address as someone wrote it, its letter case kept.
-pub(super) fn as_written(address: &RemoteAddress) -> &str {
-    without_git(address.as_str())
 }
 
 fn without_git(path: &str) -> &str {

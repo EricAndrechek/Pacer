@@ -447,7 +447,7 @@ fn described(
             && name::is_address(shown)
         {
             // In time order, so the latest spelling stays.
-            project.place = name::as_written(&remote.address).to_owned();
+            project.place = remote.address.to_string();
         }
     }
     for (shown, temporary) in seen {
