@@ -10,7 +10,12 @@ const FOLDER: &str = "folder:";
 
 /// Where agents, and many people, put worktrees inside a repository. Only for a
 /// folder that is gone, when nobody can ask git any more.
-const WORKTREES: [&str; 2] = ["/.claude/worktrees/", "/.worktrees/"];
+const WORKTREES: [&str; 4] = [
+    "/.claude/worktrees/",
+    "/.worktrees/",
+    "\\.claude\\worktrees\\",
+    "\\.worktrees\\",
+];
 
 /// Second names of a server, for networks where the ordinary ssh port is shut.
 const SAME_HOST: [(&str, &str); 4] = [
@@ -199,6 +204,7 @@ mod tests {
             ("/.worktrees/fix", "/.worktrees/fix"),
             ("/w/app/worktrees/fix", "/w/app/worktrees/fix"),
             ("/w/app-fix", "/w/app-fix"),
+            ("C:\\w\\app\\.worktrees\\fix", "C:\\w\\app"),
         ] {
             assert_eq!(outside_worktrees(folder), around, "{folder}");
         }

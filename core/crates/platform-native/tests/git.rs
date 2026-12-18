@@ -2,12 +2,14 @@
 
 #![cfg(unix)]
 #![allow(clippy::disallowed_methods)] // the tests run git to make repositories
+#![allow(clippy::unwrap_used)] // in what the tests share, too
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use pacer_domain::{FolderObservation, FolderState, ProviderId, Repository, UtcMs, WriterId};
 use pacer_platform_native::git::GitFolders;
@@ -272,7 +274,7 @@ fn a_worktree_outlives_its_main_checkout() {
 
 #[test]
 fn histories_that_cannot_be_read() {
-    let here = Scratch::new();
+    let mut here = Scratch::new();
     here.folder("new").git("new", "init -q");
     here.check("new", ("new", "new", "", &[], 0));
 
@@ -291,6 +293,8 @@ fn histories_that_cannot_be_read() {
         "app",
         "merge -q --allow-unrelated-histories -m both FETCH_HEAD",
     );
+    // Another pass: one does not ask git the same thing twice.
+    here.folders = GitFolders::with_home(None);
     assert_eq!(here.found("app").first_commits.len(), 2);
 }
 
@@ -335,6 +339,37 @@ fn a_folder_this_user_may_not_read_is_not_gone() {
     if !readable {
         assert_eq!(looks, [None, None]);
     }
+}
+
+/// A pipe nobody writes to holds up a read as a dead network disk does.
+#[test]
+fn a_disk_that_does_not_answer_holds_up_one_look_only() {
+    let here = Scratch::new();
+    here.repository("app").folder("disk/app/.git/objects");
+    here.folder("disk/app/.git/refs")
+        .file("disk/app/.git/HEAD", "");
+    let config = here.root.join("disk/app/.git/config");
+    let made = Command::new("mkfifo").arg(&config).status().unwrap();
+    assert!(made.success());
+
+    let started = Instant::now();
+    assert_eq!(here.try_look(&here.path("disk/app")), None);
+    let waited = started.elapsed();
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    // Not asked again, nor anything beside it; the rest of the disk is fine.
+    let started = Instant::now();
+    assert_eq!(here.try_look(&here.path("disk/app")), None);
+    assert_eq!(here.try_look(&here.path("disk/lib")), None);
+    assert!(started.elapsed() < waited / 2);
+    here.check("app", ("app", "app", "", ORIGIN, 1));
+
+    // It answers after all.
+    fs::write(&config, "").unwrap();
+    let back = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        here.try_look(&here.path("disk/lib")).is_some()
+    });
+    assert!(back);
 }
 
 #[test]

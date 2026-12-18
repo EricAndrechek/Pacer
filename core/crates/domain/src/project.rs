@@ -30,10 +30,9 @@ pub const PROJECT_RULES: u64 = 1;
 /// The project of one folder, from looks at that folder, in any order. With no
 /// look at all its path has to do.
 pub fn project_of(writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
-    // What was there when it was gone says less than what it was.
-    let was_there = |look: &&FolderObservation| look.state != FolderState::Gone;
+    // What stands around it since it is gone says less than what it was.
     let looks = in_time(looks);
-    let seen: Vec<_> = looks.iter().copied().filter(was_there).collect();
+    let seen: Vec<_> = looks.iter().copied().filter(|it| was_there(it)).collect();
     if seen.is_empty() {
         repository_at(&looks)
             .unwrap_or_else(|| name::in_folder(writer, name::outside_worktrees(folder)))
@@ -359,8 +358,9 @@ fn copied(moves: &Moves) -> BTreeSet<ProjectId> {
     copied
 }
 
-/// A name made from the path of a known checkout, or of a folder seen in it, is
-/// that checkout's project.
+/// A name made from the path of a known checkout, or of a folder that was seen
+/// in it, is that checkout's project. A folder found gone was not: a repository
+/// of its own may have been there.
 fn fold_places(checkouts: &[Checkout], groups: &mut Groups) {
     let mut places: BTreeMap<ProjectId, (UtcMs, ProjectId)> = BTreeMap::new();
     for looks in checkouts {
@@ -369,7 +369,7 @@ fn fold_places(checkouts: &[Checkout], groups: &mut Groups) {
         };
         for look in looks {
             let checkout = look.repository.iter().flat_map(|it| [&it.main, &it.top]);
-            for path in checkout.chain([&look.folder]) {
+            for path in checkout.chain(was_there(look).then_some(&look.folder)) {
                 let here = (look.at, project.clone());
                 let place = places
                     .entry(name::in_folder(&look.writer, path))
@@ -467,6 +467,10 @@ fn repository_at(looks: &[&FolderObservation]) -> Option<ProjectId> {
     let same = std::iter::once(last).chain(latest.filter(|look| !is_another(look, last)));
     let mut addresses = same.filter_map(|look| address_at(look));
     Some(addresses.next().unwrap_or_else(|| name_at(last)))
+}
+
+fn was_there(look: &FolderObservation) -> bool {
+    look.state != FolderState::Gone
 }
 
 /// What one look alone says.

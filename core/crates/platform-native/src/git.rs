@@ -209,6 +209,7 @@ impl Machine {
                 remotes.push(Remote {
                     name: name.to_owned(),
                     address: self.address(config, url),
+                    extras: Extras::default(),
                 });
             }
         }

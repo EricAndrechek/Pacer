@@ -78,6 +78,7 @@ impl See {
                     .map(|(name, address)| Remote {
                         name: (*name).to_owned(),
                         address: RemoteAddress::parse(address),
+                        extras: Extras::default(),
                     })
                     .collect(),
                 first_commits: self.commits.iter().map(|it| (*it).to_owned()).collect(),
@@ -106,11 +107,10 @@ fn choice(project: &str, other: &str, one: bool, at: i64) -> ProjectChoice {
     }
 }
 
-/// The projects, each as the names in it; and the suggestions.
-fn worked_out(
-    sees: &[See],
-    choices: &[ProjectChoice],
-) -> (Vec<(String, Vec<String>)>, Vec<(String, String, Why)>) {
+/// What each project is shown as, with the names in it.
+type Groups = Vec<(String, Vec<String>)>;
+
+fn worked_out(sees: &[See], choices: &[ProjectChoice]) -> (Groups, Vec<(String, String, Why)>) {
     let looks: Vec<_> = sees.iter().map(See::look).collect();
     let projects = Projects::new(&looks.iter().collect::<Vec<_>>(), &[], choices);
     let groups = projects.all().iter().map(|(shown, project)| {
@@ -366,6 +366,17 @@ fn which_folders_are_one_project() {
                 see(2, "/w/old").gone(),
             ],
             &["folder:w1:/w/lib", "folder:w1:/w/old", A],
+            &[],
+        ),
+        case(
+            "a folder of checkouts is a repository itself, and one of them is gone",
+            vec![
+                see(1, "/w").repo("", &["c0"]),
+                see(1, "/w/app").repo(ACME, &["c1"]),
+                see(2, "/w/app").of("/w", "", &["c0"]).gone(),
+                see(2, "/w/app/api").of("/w", "", &["c0"]).gone(),
+            ],
+            &["folder:w1:/w", A],
             &[],
         ),
         case(

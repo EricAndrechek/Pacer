@@ -57,10 +57,11 @@ impl Config {
     }
 
     /// The name and address of each remote. One with several addresses comes
-    /// several times; git fetches from the first.
+    /// several times; git fetches from the first. Git allows no `:` in a name,
+    /// but a file edited by hand may have a whole address there, password and all.
     pub fn remotes(&self) -> impl Iterator<Item = (&str, &str)> {
         self.all("remote", "url")
-            .filter(|(name, url)| !name.is_empty() && !url.is_empty())
+            .filter(|(name, url)| !name.is_empty() && !name.contains(':') && !url.is_empty())
     }
 
     /// The checkout of a repository that is kept somewhere else.

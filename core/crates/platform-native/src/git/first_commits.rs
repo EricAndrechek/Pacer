@@ -12,46 +12,51 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::paths;
 
-/// Git walks the whole history for this: 10 to 70 ms for repositories of up to
-/// 3,000 commits, 0.8 s for 300,000 (0.1 s once git has written its commit
+/// Git walks the whole history for this: 10 ms for this repository's 600 commits,
+/// 0.8 s for a made-up one of 300,000 (0.1 s once git has written its commit
 /// graph). Beyond the limit the commits stay unknown, which only means that a
 /// rename of such a repository is asked about instead of recognised.
 const LIMIT: Duration = Duration::from_secs(2);
 
-/// Asks git, once for each checkout: a year of use leaves thousands of folders
-/// that lay in the same few.
+/// How long an answer stands. Long enough for one pass over everything: a year of
+/// use leaves thousands of folders that lay in the same few checkouts. Not longer,
+/// because merging another history changes the answer.
+const KNOWN_FOR: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub struct FirstCommits {
     git: OnceLock<Option<PathBuf>>,
-    known: Mutex<HashMap<Moment, Vec<String>>>,
+    known: Mutex<HashMap<Asked, (Instant, Vec<String>)>>,
 }
 
 /// A checkout, the branch it is on, and when its repository was made: another
 /// one in the same place is a new question.
-type Moment = (PathBuf, String, Option<SystemTime>);
+type Asked = (PathBuf, String, Option<SystemTime>);
 
 impl FirstCommits {
     /// All commits without a parent that the checkout at `top` descends from,
     /// sorted. Empty when git cannot say.
+    #[allow(clippy::disallowed_methods)] // how long ago, not what time it is
     pub fn of(&self, top: &Path, git_dir: &Path) -> Vec<String> {
         let made = git_dir.metadata().and_then(|found| found.created()).ok();
         let branch = paths::read_line(&git_dir.join("HEAD")).unwrap_or_default();
-        let moment = (git_dir.to_owned(), branch, made);
-        if let Some(known) = self.known().get(&moment) {
-            return known.clone();
+        let asked = (git_dir.to_owned(), branch, made);
+        if let Some((at, commits)) = self.known().get(&asked)
+            && at.elapsed() < KNOWN_FOR
+        {
+            return commits.clone();
         }
         let Some(git) = self.git.get_or_init(find_git) else {
             return Vec::new();
         };
         let commits = read(git, top);
-        // There may be a first commit tomorrow.
-        if !commits.is_empty() {
-            self.known().insert(moment, commits.clone());
-        }
+        // No answer too: a history too long to walk is not walked for each folder.
+        let answer = (Instant::now(), commits.clone());
+        self.known().insert(asked, answer);
         commits
     }
 
-    fn known(&self) -> MutexGuard<'_, HashMap<Moment, Vec<String>>> {
+    fn known(&self) -> MutexGuard<'_, HashMap<Asked, (Instant, Vec<String>)>> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
