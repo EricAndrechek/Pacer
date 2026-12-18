@@ -2,7 +2,6 @@
 //! nothing of the store: it is told where it stopped, and hands over batches.
 
 use std::collections::BTreeSet;
-use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +9,7 @@ use std::time::Duration;
 
 use pacer_domain::{Fact, ProviderId, SourceId, UtcMs};
 
-use crate::{Batch, Checkpoint};
+use crate::{Batch, Checkpoint, failed};
 
 /// An agent Pacer can read: what its crate exports, and the one line the program
 /// adds to its list.
@@ -79,14 +78,19 @@ pub struct Pass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stop;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
     /// Nothing to read here now: no such folder, no network. Try again later.
-    Unavailable(String),
+    Unavailable(&'static str),
     /// The login was refused. Trying again with the same one is pointless.
     Unauthorized,
     Stopped,
-    Failed(Box<dyn Error + Send + Sync>),
+    /// Anything else. `what` was being done, and the code the system or a library
+    /// gave for it.
+    Failed {
+        what: &'static str,
+        code: Option<i32>,
+    },
 }
 
 impl fmt::Display for SourceError {
@@ -95,12 +99,12 @@ impl fmt::Display for SourceError {
             Self::Unavailable(why) => write!(f, "unavailable: {why}"),
             Self::Unauthorized => f.write_str("the login was refused"),
             Self::Stopped => f.write_str("stopped"),
-            Self::Failed(error) => error.fmt(f),
+            Self::Failed { what, code } => failed(f, what, *code),
         }
     }
 }
 
-impl Error for SourceError {}
+impl std::error::Error for SourceError {}
 
 impl From<Stop> for SourceError {
     fn from(_: Stop) -> Self {

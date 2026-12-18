@@ -1,20 +1,26 @@
 //! What the operating system does for Pacer. Small separate interfaces, so that
 //! whoever needs the time is not handed the credentials too.
 
-use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use pacer_domain::{LoginId, ProviderId, UtcMs};
 
-#[derive(Debug)]
+use crate::failed;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlatformError {
     /// This system has no such thing, or it is locked or switched off.
-    Unavailable(String),
+    Unavailable(&'static str),
     /// The person or the system said no.
     Denied,
-    Failed(Box<dyn Error + Send + Sync>),
+    /// Anything else. `what` was being done, and the code the system or a library
+    /// gave for it.
+    Failed {
+        what: &'static str,
+        code: Option<i32>,
+    },
 }
 
 impl fmt::Display for PlatformError {
@@ -22,12 +28,12 @@ impl fmt::Display for PlatformError {
         match self {
             Self::Unavailable(why) => write!(f, "unavailable: {why}"),
             Self::Denied => f.write_str("not permitted"),
-            Self::Failed(error) => error.fmt(f),
+            Self::Failed { what, code } => failed(f, what, *code),
         }
     }
 }
 
-impl Error for PlatformError {}
+impl std::error::Error for PlatformError {}
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> UtcMs;

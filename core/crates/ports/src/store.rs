@@ -19,7 +19,6 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
-use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -30,9 +29,11 @@ use pacer_domain::{
     WriterId, Zone,
 };
 
+use crate::failed;
+
 pub type StoreResult<T> = Result<T, StoreError>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     /// Someone else holds the ledger.
     Busy(WriterRole),
@@ -44,9 +45,13 @@ pub enum StoreError {
     /// A fact in the batch breaks [`Fact::check`]. The whole batch was refused.
     Invalid(Invalid),
     /// The file cannot be trusted.
-    Corrupt(String),
-    /// Anything else the store's own library reported.
-    Failed(Box<dyn Error + Send + Sync>),
+    Corrupt(&'static str),
+    /// Anything else. `what` was being done, and the code the system or a library
+    /// gave for it.
+    Failed {
+        what: &'static str,
+        code: Option<i32>,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -65,12 +70,12 @@ impl fmt::Display for StoreError {
             Self::RulesChanged => f.write_str("the store's totals need working out again"),
             Self::Invalid(invalid) => write!(f, "refused a fact: {invalid}"),
             Self::Corrupt(what) => write!(f, "the store is damaged: {what}"),
-            Self::Failed(error) => error.fmt(f),
+            Self::Failed { what, code } => failed(f, what, *code),
         }
     }
 }
 
-impl Error for StoreError {}
+impl std::error::Error for StoreError {}
 
 impl From<Invalid> for StoreError {
     fn from(invalid: Invalid) -> Self {

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pacer_domain::{
-    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId, TokenTotals,
-    UtcMs, WriterId,
+    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, RemoteAddress, Request, SourceId,
+    TokenTotals, UtcMs, WriterId,
 };
 
 use super::lock;
@@ -89,7 +89,8 @@ impl Deriver for FlatRules {
             .iter()
             .rev()
             .filter_map(|look| look.repository.as_ref()?.remotes.first());
-        match remotes.map(|remote| &remote.address).next() {
+        let known = |address: &&RemoteAddress| !address.as_str().is_empty();
+        match remotes.map(|remote| &remote.address).find(known) {
             Some(address) => ProjectId::new(format!("git:{address}")),
             None => ProjectId::new(format!("{writer}:{folder}")),
         }
@@ -153,7 +154,7 @@ impl CredentialReader for MemoryCredentials {
         let secret = self
             .0
             .get(which)
-            .ok_or_else(|| PlatformError::Unavailable("no such login".into()))?;
+            .ok_or(PlatformError::Unavailable("no such login"))?;
         Ok(Secret::new(secret.clone()))
     }
 }
