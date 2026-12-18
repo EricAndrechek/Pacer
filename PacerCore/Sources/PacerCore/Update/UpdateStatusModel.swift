@@ -322,6 +322,8 @@ public enum UpdateState: Sendable, Equatable {
 /// The update strings, one place for every surface.
 public enum UpdateCopy {
     public static let checkForUpdates = "Check for Updates…"
+    /// In its place, in a build Pacer's team did not sign (`UpdateEligibility`).
+    public static let sourceBuild = "Updates are off in builds made from source"
 
     /// The sidebar footer's update row, while one is ready: what the click
     /// does, and under it what is waiting.
