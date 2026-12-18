@@ -48,6 +48,7 @@ pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>
     let answer = Request {
         provider: provider(),
         writer: around.writer.clone(),
+        other_writers: vec![],
         at,
         id: id.clone(),
         session: line.session().map(SessionId::new),
@@ -70,7 +71,7 @@ pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>
         extras: extras(line, message, usage, around.part),
     };
     let calls: Vec<&Call> = usage.calls().collect();
-    let mut requests = if calls.len() > 1 || usage.is_blanked() {
+    let mut requests = if calls.len() > 1 || line.is_copy() && usage.is_blanked() {
         split(&answer, &calls, |index| {
             identify(line, message, raw, Some(index))
         })?
@@ -137,6 +138,7 @@ fn for_the_whole_answer(last: &mut Request, line: &Line, usage: &Usage) {
     last.cost = line.cost_usd.0.map(|amount| ReportedCost {
         amount,
         unit: Unit::new("usd"),
+        extras: Extras::default(),
     });
     let Some(tools) = &usage.server_tool_use.0 else {
         return;
@@ -286,7 +288,9 @@ fn extras(line: &Line, message: &Message, usage: &Usage, part: &Part) -> Extras 
 impl Usage<'_> {
     /// Answers copied into a forked session have zeros here, so that nobody adds
     /// them up again. The model call below still says what was used, which matters
-    /// once the transcript they were copied from is gone.
+    /// once the transcript they were copied from is gone. An older copy that does
+    /// not name its original is left at zero: with the true numbers nothing would
+    /// tell the two apart, and the fork could be taken for the maker.
     fn is_blanked(&self) -> bool {
         let counts = [
             self.input_tokens,
@@ -312,11 +316,17 @@ impl Line<'_> {
     /// lines it was forked from, under its own id; newer versions also say on
     /// each answer whose request it was.
     pub fn session(&self) -> Option<&str> {
+        self.copied_from().or(self.session_id.get())
+    }
+
+    fn is_copy(&self) -> bool {
+        self.copied_from().is_some()
+    }
+
+    fn copied_from(&self) -> Option<&str> {
         let forked_from = self.forked_from.0.as_ref();
         let made_by = self.request_session_id.get();
-        made_by
-            .or(forked_from.and_then(|from| from.session_id.get()))
-            .or(self.session_id.get())
+        made_by.or(forked_from.and_then(|from| from.session_id.get()))
     }
 }
 

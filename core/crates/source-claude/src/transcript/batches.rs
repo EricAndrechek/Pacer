@@ -107,7 +107,12 @@ fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<P
             match thread.join() {
                 Ok(Ok(some)) => add(&mut pass, some),
                 Ok(Err(_)) => stopped = true,
-                Err(_) => return Err(SourceError::Failed("a reader of transcripts failed".into())),
+                Err(_) => {
+                    return Err(SourceError::Failed {
+                        what: "reading transcripts",
+                        code: None,
+                    });
+                }
             }
         }
         if stopped {
@@ -247,4 +252,65 @@ fn open(news: &News) -> io::Result<Option<(Lines<File>, SoFar)>> {
         file = File::open(&news.file.path)?;
     }
     Ok(Lines::resume(file, 0)?.map(|lines| (lines, SoFar::default())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::super::files::find;
+    use super::super::testing::Folder;
+    use super::*;
+
+    /// What a read of these files says: how many facts, and which files it is done
+    /// with.
+    fn read_all(files: &[Transcript], from: &[Checkpoint], readers: usize) -> (usize, Vec<String>) {
+        let (mut facts, mut items) = (0, Vec::new());
+        let writer = WriterId::new("w1");
+        let pass = read(files, from, &writer, readers, &mut |batch| {
+            facts += batch.facts.len();
+            items.extend(batch.checkpoints.into_iter().map(|done| done.item));
+            Ok(())
+        });
+        assert_eq!(pass.unwrap(), Pass::default());
+        items.sort();
+        (facts, items)
+    }
+
+    #[test]
+    fn a_file_that_is_gone_or_closed_by_the_time_it_is_read_stops_no_other() {
+        let folder = Folder::new();
+        let line = |id: usize| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-03-01T12:00:00.000Z","sessionId":"s","requestId":"r{id}","cwd":"/work","version":"1","message":{{"id":"m{id}","model":"model-a","stop_reason":"end_turn","usage":{{"input_tokens":1,"output_tokens":1}}}}}}"#
+            ) + "\n"
+        };
+        for id in 0..20 {
+            folder.file(&format!("acme/s/subagents/{id}.jsonl"), line(id));
+        }
+        let mut files = find(&[folder.path().to_owned()], None);
+        fs::remove_file(&files[3].path).unwrap();
+        // A folder where the file was: it can be opened and not be read.
+        fs::remove_file(&files[7].path).unwrap();
+        fs::create_dir(&files[7].path).unwrap();
+        for readers in [1, 4] {
+            let (facts, items) = read_all(&files, &[], readers);
+            assert_eq!(facts, 18);
+            assert!(!items.contains(&files[3].path.display().to_string()));
+        }
+
+        // One left unread is not taken for done: it is tried again.
+        let unread = files.swap_remove(7);
+        let writer = WriterId::new("w1");
+        let mut saved = Vec::new();
+        let one = std::slice::from_ref(&unread);
+        let mut keep = |batch: Batch| {
+            saved.extend(batch.checkpoints);
+            Ok(())
+        };
+        read(one, &[], &writer, 1, &mut keep).unwrap();
+        fs::remove_dir(&unread.path).unwrap();
+        fs::write(&unread.path, line(99)).unwrap();
+        assert_eq!(read_all(one, &saved, 1).0, 1);
+    }
 }

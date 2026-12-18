@@ -7,6 +7,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | --- | --- |
 | `crates/domain` | facts, ids, the [record format](docs/record-format.md), the pure rules: which copy wins, whose request it was, cycles, days |
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
+| `crates/source-claude` | Claude Code: its transcripts, so far; the only crate that knows what its files look like |
 | `xtask` | the checks below that the compiler cannot make |
 
 The crates still to come, and what each may use, are in `xtask/src/edges.rs`.

@@ -292,11 +292,18 @@ fn a_blanked_copy_says_the_same_as_the_line_it_is_a_copy_of() {
     let more = r#""output_tokens_details":{"thinking_tokens":7}"#;
     let call = format!(r#""iterations":[{{{counts},"type":"message"}}]"#);
     let original = only(&using(&format!("{counts},{more},{call}")));
-    let copy = only(&using(&format!("{blank},{more},{call}")));
-    assert_eq!(copy, original);
-    assert_eq!(copy.tokens.output, Some(90));
-    // Nothing was used, and nothing says otherwise.
-    assert_eq!(only(&using(blank)).tokens.output, Some(0));
+    let copied = |from: &str| {
+        let line = using(&format!("{blank},{more},{call}"));
+        only(&line.replace(r#""sessionId":"s1""#, &format!(r#""sessionId":"s2"{from}"#)))
+    };
+    assert_eq!(copied(r#","requestSessionId":"s1""#), original);
+    assert_eq!(original.tokens.output, Some(90));
+
+    // This one does not say that it is a copy, so it must lose to the original.
+    let unmarked = copied("");
+    assert_eq!(unmarked.tokens.output, Some(0));
+    let kept = Fact::from(unmarked).merge(original.clone().into());
+    assert_eq!(kept, Fact::from(original));
 }
 
 /// Every field, as Claude Code writes them.

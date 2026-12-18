@@ -13,7 +13,7 @@ use super::refusals;
 use super::wire::{KNOWN_USAGE, Line, Refusal, Retry, UsageNames};
 use crate::provider;
 
-/// Nine bytes in ten are prompts, tool output and Claude Code's own notes. These
+/// Most of a transcript is prompts, tool output and Claude Code's own notes. These
 /// words tell the other lines apart without parsing: a quotation mark inside a
 /// JSON text has a backslash before it, so nothing anyone wrote or a tool printed
 /// can look like one of them.
@@ -129,7 +129,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The session began with its first line that says when, where and in which
-    /// session it was written. Notes before it may say less.
+    /// session it was written. Notes before it may say less. A fork begins with a
+    /// copy, so its beginning is that of the session it came from.
     fn first(&mut self, line: &Line) {
         if self.so_far.at.is_some() {
             return;
@@ -234,6 +235,7 @@ impl<'a> Reader<'a> {
         SessionEvent {
             provider: provider(),
             writer: self.writer.clone(),
+            other_writers: vec![],
             at,
             session: SessionId::new(session),
             event,

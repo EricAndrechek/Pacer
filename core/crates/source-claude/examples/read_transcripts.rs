@@ -2,11 +2,12 @@
 //! counts only, never a name, a path or anything that was written.
 //!
 //!     cargo run --release -p pacer-source-claude --example read_transcripts -- \
-//!         <folder> [--readers <n>] [--parity <file>]
+//!         <folder> [--readers <n>] [--parity <file>] [--keep no]
 //!
 //! `<folder>` holds `projects`, as `~/.claude` does. With `--parity` the requests
 //! are also written as `tools/parity/compare.py` reads them. That file holds ids,
-//! so it does not belong in a repository.
+//! so it does not belong in a repository. With `--keep no` nothing is kept, which
+//! shows what reading alone takes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -23,6 +24,7 @@ struct Options {
     folder: PathBuf,
     readers: Option<usize>,
     parity: Option<PathBuf>,
+    keep: bool,
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
@@ -31,6 +33,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
         folder: arguments.next().ok_or("which folder?")?.into(),
         readers: None,
         parity: None,
+        keep: true,
     };
     while let Some(name) = arguments.next() {
         let value = arguments.next().ok_or("an option without a value")?;
@@ -39,6 +42,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
                 options.readers = Some(value.to_str().ok_or("not a number")?.parse()?);
             }
             Some("--parity") => options.parity = Some(value.into()),
+            Some("--keep") => options.keep = value != "no",
             _ => return Err("no such option".into()),
         }
     }
@@ -67,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             for checkpoint in batch.checkpoints {
                 checkpoints.insert(checkpoint.item.clone(), checkpoint);
             }
-            for fact in batch.facts {
+            for fact in batch.facts.into_iter().filter(|_| options.keep) {
                 let key = fact.key();
                 let merged = match facts.remove(&key) {
                     Some(known) => known.merge(fact),

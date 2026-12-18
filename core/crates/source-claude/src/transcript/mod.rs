@@ -89,7 +89,7 @@ impl UsageSource for Transcripts {
         let folders = self.places.projects();
         if folders.is_empty() {
             return Err(SourceError::Unavailable(
-                "no folder with Claude Code transcripts".into(),
+                "no folder with Claude Code transcripts",
             ));
         }
         let gone: Vec<_> = from
