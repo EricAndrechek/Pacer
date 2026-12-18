@@ -1,0 +1,46 @@
+# Pacer core
+
+The Rust engine that will sit under every Pacer UI: design and stages in
+[`docs/core-design.md`](../docs/core-design.md), work in #682. Nothing here ships yet.
+
+| Crate | Owns |
+| --- | --- |
+| `crates/domain` | facts, ids, the [record format](docs/record-format.md), the pure rules: which copy wins, whose request it was, cycles, days |
+| `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
+| `xtask` | the checks below that the compiler cannot make |
+
+The crates still to come, and what each may use, are in `xtask/src/edges.rs`.
+
+## Commands
+
+From `core/`:
+
+```sh
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --check
+cargo xtask check
+cargo build -p pacer-domain --target wasm32-unknown-unknown   # needs rustup's cargo
+```
+
+On a Mac someone is using, put `taskpolicy -c utility` in front. CI runs the same on
+Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml`.
+
+## Rules that are enforced
+
+- **A crate uses only what `xtask/src/edges.rs` allows.** A new one needs a line there.
+- **No `unsafe`**, except in `platform-native` and `statusline`.
+- **The system clock, sleeping and starting processes** belong to `platform-native`
+  (`clippy.toml`). Everything else takes a `Clock`.
+- **No `unwrap`, `expect` or `panic`** outside tests.
+- **One provider's window names** appear only in `crates/source-claude`. A limit is data.
+- **A store passes `pacer_ports::testing::conformance::check`:** any order and any repetition
+  of batches gives the same answers as a count from scratch.
+
+## Rules to keep in mind
+
+- A fact holds only what was observed and cannot change. No cost, project, account or
+  local date goes into a request.
+- `None` is "not reported". It is never zero, and an unpriced request is never $0.
+- What a provider says and Pacer has no field for goes into `extras`, untouched.
+- Fixtures are invented (Acme, Globex). This repo is public.

@@ -1,0 +1,55 @@
+name: Core
+
+# The Rust core (core/, #682): format, lints, tests, the walls between its
+# crates, and pacer-domain for WebAssembly, which is what keeps the operating
+# system out of it. Linux only: nothing in core/ needs a Mac, and ci.yml's
+# macOS jobs skip core/. Runs on drafts too, because it is cheap and builders
+# open drafts.
+on:
+  pull_request:
+    paths: ["core/**", ".github/workflows/core.yml"]
+  push:
+    branches: [main]
+    paths: ["core/**", ".github/workflows/core.yml"]
+
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # rustup reads core/rust-toolchain.toml: compiler, clippy, rustfmt, wasm32.
+      # No cache: the timings are in the PR that added this file.
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --all-features --locked
+
+      - name: Crate edges, lints and provider words
+        run: cargo xtask check
+
+      - name: pacer-domain for WebAssembly
+        run: cargo build -p pacer-domain --target wasm32-unknown-unknown --locked

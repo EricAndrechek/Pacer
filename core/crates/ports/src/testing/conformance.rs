@@ -44,8 +44,12 @@ const RULES: FlatRules = FlatRules {
 /// Runs every test below. Panics at the first that fails, after printing its name.
 pub fn check(open: Open) {
     type Test = fn(Open);
-    let tests: [(&str, Test); 10] = [
+    let tests: [(&str, Test); 11] = [
         ("usage adds up by hand", usage_adds_up_by_hand),
+        (
+            "a request seen two ways counts once",
+            a_request_seen_two_ways_counts_once,
+        ),
         (
             "links and looks learned late move usage",
             links_and_looks_learned_late_move_usage,
@@ -196,6 +200,26 @@ fn day(row: &UsageRow) -> String {
     match row.bucket {
         Bucket::Day(day) => day.to_string(),
         other => panic!("asked for days, got {other:?}"),
+    }
+}
+
+/// Telemetry does not know the message id and the transcript does, so the two
+/// have different keys. Both are kept, one is counted ([`pacer_domain::settle`]).
+fn a_request_seen_two_ways_counts_once(open: Open) {
+    let pushed = generate::request(START, RequestId::new("r1", None), 5);
+    let mut written = generate::request(START + 40, id("r1"), 5);
+    written.folder = Some("/w/acme".into());
+    for order in [[&pushed, &written], [&written, &pushed]] {
+        let store = open();
+        for request in order {
+            apply(&*store, batch([Fact::from(request.clone())]));
+            assert_eq!(usage(&*store, Filter::default(), &[])[0].1, 15);
+        }
+        assert_eq!(
+            usage(&*store, Filter::default(), &[Dim::Project]),
+            [by_name("w1:/w/acme", 15)]
+        );
+        assert_eq!(ok(store.records_after(Cursor::default(), 10)).0.len(), 2);
     }
 }
 

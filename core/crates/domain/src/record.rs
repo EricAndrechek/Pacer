@@ -166,6 +166,21 @@ mod tests {
     }
 
     #[test]
+    fn the_specification_shows_real_records() {
+        let specification = include_str!("../../../docs/record-format.md");
+        // The batch's own first and last line have no key.
+        let record = |line: &&str| line.starts_with('{') && line.contains("\"key\":");
+        let examples: Vec<_> = specification.lines().filter(record).collect();
+        assert_eq!(examples.len(), 10);
+        for line in examples {
+            let record = read_record(line).unwrap_or_else(|error| panic!("{error}: {line}"));
+            if !matches!(record, Record::Unknown(_)) {
+                assert_eq!(write_record(&record), line);
+            }
+        }
+    }
+
+    #[test]
     fn a_reading_comes_back_with_its_precision_and_unknown_words() {
         let mut reading = reading(1_766_000_000_000, 46.0);
         reading.kind = WindowKind::from(String::from("lunar"));

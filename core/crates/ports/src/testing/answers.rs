@@ -101,6 +101,7 @@ pub fn answers(store: &dyn Views) -> Answers {
             let Some(last) = page.last() else { break };
             query.after = Some(last.place());
             sessions.extend(page);
+            assert!(sessions.len() < 1_000, "the pages never end");
         }
     }
 

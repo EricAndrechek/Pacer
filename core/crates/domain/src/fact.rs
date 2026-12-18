@@ -105,9 +105,13 @@ pub(crate) trait Kind: Serialize + PartialEq {
     }
 }
 
-/// A copy as text with its fields in a fixed order: the last tie-break.
+/// A copy as text, its fields sorted by name: the last tie-break. Sorted, because
+/// a field this version keeps in `extras` is an ordinary one to a newer Pacer, and
+/// both must choose the same copy.
 pub(crate) fn spelled<T: Serialize + ?Sized>(fact: &T) -> String {
-    serde_json::to_string(fact).unwrap_or_default()
+    serde_json::to_value(fact)
+        .map(|fields| fields.to_string())
+        .unwrap_or_default()
 }
 
 macro_rules! facts {
@@ -256,5 +260,33 @@ fn provider_name(provider: &ProviderId) -> Result<(), Invalid> {
             field: "provider",
             problem: "has a character other than a-z, 0-9 and -",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// serde_json sorts a map by name unless some crate in the build turns on its
+    /// `preserve_order` feature, which would quietly change which copies are kept.
+    #[test]
+    fn a_copy_is_spelled_with_its_fields_in_order() {
+        #[derive(Serialize)]
+        struct Newer {
+            b: u8,
+            a: u8,
+        }
+        #[derive(Serialize)]
+        struct Older {
+            b: u8,
+            #[serde(flatten)]
+            extras: Extras,
+        }
+        let extras = Extras(BTreeMap::from([("a".to_owned(), Value::from(1))]));
+        assert_eq!(spelled(&Newer { b: 2, a: 1 }), r#"{"a":1,"b":2}"#);
+        assert_eq!(
+            spelled(&Older { b: 2, extras }),
+            spelled(&Newer { b: 2, a: 1 })
+        );
     }
 }
