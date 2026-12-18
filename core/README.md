@@ -35,7 +35,8 @@ Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml
 - **The system clock, sleeping and starting processes** belong to `platform-native`
   (`clippy.toml`). Everything else takes a `Clock`.
 - **No `unwrap`, `expect` or `panic`** outside tests.
-- **One provider's window names** appear only in `crates/source-claude`. A limit is data.
+- **One provider's window names** appear only in `crates/source-claude`, and in
+  `testdata/gate`, which records what the Mac app says. A limit is data.
 - **A store passes `pacer_ports::testing::conformance::check`:** any order and any repetition
   of batches gives the same answers as a count from scratch.
 
