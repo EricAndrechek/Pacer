@@ -446,10 +446,9 @@
       ]
     },
     {
-      "name": "an-unknown-verdict-stays-unknown-after-pacer-is-back",
-      "proves": "One failed gate leaves `unknown` for --max-age: status does not count it as stale, though Pacer is back.",
+      "name": "an-unknown-verdict-lasts-a-minute-after-pacer-is-back",
+      "proves": "One failed gate leaves `unknown` good for 60 s, then status gates again.",
       "rule": "S3",
-      "doubt": "Q2",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}], "pacer": "off"},
       "changes": [{"at": 30, "world": {"pacer": "up"}}],
       "steps": [
@@ -466,16 +465,16 @@
           }
         },
         {"at": 60, "args": ["status"], "expect": {"exit": 3, "reads": 0, "out": ["unknown"], "verdict": {"status": "unknown"}}},
-        {"at": 903, "args": ["status"], "expect": {"exit": 3, "reads": 0, "out": ["unknown"], "verdict": {"status": "unknown"}}},
+        {"at": 63, "args": ["status"], "expect": {"exit": 3, "reads": 0, "out": ["unknown"], "verdict": {"status": "unknown"}}},
         {
-          "at": 904,
+          "at": 64,
           "args": ["status"],
           "expect": {
             "exit": 0,
             "reads": 1,
-            "out": ["go (until 09:30Z)"],
-            "err": ["pace: the verdict was 15m old — re-gated."],
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:04Z"}
+            "out": ["go (until 09:16Z)"],
+            "err": ["pace: the verdict was 1m old — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:16:04Z"}
           }
         }
       ]

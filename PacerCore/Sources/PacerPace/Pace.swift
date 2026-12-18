@@ -1580,6 +1580,10 @@ final class PaceRun {
     private enum Staleness {
         case missing
         case old(age: Int)
+        /// No readable time, or one more than a minute ahead of the clock (it
+        /// was set back): a verdict that cannot say how old it is stands for
+        /// nothing.
+        case undated
         case expired(trip: String)
         /// A GO past its `goUntil`: a window it binds was projected to reach
         /// its limit by then (#313).
@@ -1594,6 +1598,7 @@ final class PaceRun {
             switch self {
             case .missing: return "no verdict yet"
             case .old(let age): return "the verdict was \(age < 60 ? "\(age)s" : "\(age / 60)m") old"
+            case .undated: return "the verdict has no usable time"
             case .expired(let trip): return "the \(trip.isEmpty ? "window" : trip) pause had expired"
             case .spent(let until): return "the go verdict ran out at \(PaceFormat.utcClock(until))"
             case .loginMoved(let to, _): return "the login moved to \(to.prefix(8))"
@@ -1601,10 +1606,18 @@ final class PaceRun {
         }
     }
 
+    /// How far ahead of the clock a verdict's time may be (clocks differ a little).
+    private static let clockSkew = 60
+    /// How long an `unknown` stands before `status` gates again.
+    private static let unknownLife = 60
+
     private func staleness(_ state: PaceStateFile) -> Staleness? {
         guard state.exists else { return .missing }
-        guard let age = state.age(now: io.now()) else { return nil }
+        guard let age = state.age(now: io.now()), age >= -Self.clockSkew else { return .undated }
         if age > maxAge { return .old(age: age) }
+        // An `unknown` is what a failed gate leaves. Pacer may be back within
+        // the minute, so it must not hold a fan-out blind for a whole shelf life.
+        if state.quoted("status") == "unknown", age > Self.unknownLife { return .old(age: age) }
         // One small file read, no Pacer: the login the app wrote down against
         // the one the verdict was gated under. No marker, no check.
         if state.followsLogin, let marker = io.loginMarker(),
@@ -1669,10 +1682,15 @@ final class PaceRun {
         }
         // A verdict has a shelf life: a crashed orchestrator's last word is a
         // snapshot of a window that has since moved.
-        let age = state.age(now: io.now())
-        if let age, age > maxAge {
-            io.out("stale: last gated \(age / 60)m ago (max \(maxAge)s) — treat as unknown and re-gate.\n")
+        switch staleness(state) {
+        case .old(let age)?:
+            io.out("stale: last gated \(age / 60)m ago (max \(state.quoted("status") == "unknown" ? min(maxAge, Self.unknownLife) : maxAge)s) — treat as unknown and re-gate.\n")
             throw PaceExit(code: 3)
+        case .undated?:
+            io.out("stale: the verdict has no usable time — treat as unknown and re-gate.\n")
+            throw PaceExit(code: 3)
+        default:
+            break
         }
         if let refusal = mismatch(state) {
             io.out(refusal + "\n")

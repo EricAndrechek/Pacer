@@ -83,11 +83,11 @@ vectors hold every line whole.
 |---|---|---|
 | S1 | In `~/.claude/pace/`: `state-<PACE_RUN>.json`, else `state-session-<first 8 of the session id>.json`, else `state.json`. `--state`, then `PACE_STATE`, name one outright. One session's pause is not another's. | now |
 | S2 | It holds the latest verdict, and the latest per model (and `--account`) under `verdicts`. `status` answers from the named model's; with no model, from the latest. | now |
-| S3 | `status` gates again, by the verdict's own settings, when there is none, it is older than `--max-age`, a GO has reached `goUntil`, or a pause its reset. | now, Q2 |
+| S3 | `status` gates again, by the verdict's own settings, when there is none, it has no readable time or one more than 60 s ahead of the clock, it is older than `--max-age` (an `unknown`, left by a failed gate: older than 60 s), a GO has reached `goUntil`, or a pause its reset. | now |
 | S4 | `status` refuses (3) a verdict for another model, `--margin` or `--account`. | now, Q8 |
 | S5 | One reader gates again, under an exclusive `flock` on `<file>.lock`. The others look every 0.1 s for 3 s, then answer 3. A `gate` waits 1 s for the lock, then writes anyway. A dead process frees it. | now |
 | S6 | `--no-refresh` only reads the file. | now |
-| S7 | One key to a line, written beside and renamed. Missing keys are tolerated: older files have no `goUntil` or `verdicts`. After 7 days a verdict is dropped, and so is another session's file. | now, Q2 |
+| S7 | One key to a line, written beside and renamed. Missing keys are tolerated, except the time: older files have no `goUntil` or `verdicts`. After 7 days a verdict is dropped, and so is another session's file. | now |
 
 ### Waiting
 
@@ -157,10 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q2** Some verdicts do not go stale. One with no readable time stands for
-  good. One from the future (the clock was set back) stands until that time
-  comes. After one failed gate `status` says `unknown` for 15 minutes, though
-  Pacer is back.
 - **Q3** `--account all` judges only the active login. The help and the skill
   say every login, which is what `PACE_ACCOUNT=all` does.
 - **Q4** The limit has no floor. A big jump between two readings can put it

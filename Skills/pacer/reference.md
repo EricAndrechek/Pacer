@@ -129,7 +129,8 @@ same as each other:
   the user**: the run is unpaced and one line of configuration would fix it.
 - **3, unknown or stale** — the verdict is about another model, margin or `--account`,
   Pacer could not be read to refresh it, or (with `--no-refresh`) no gate has
-  run, the last verdict is older than `--max-age` (default 15 min), it was a
+  run, the last verdict is older than `--max-age` (default 15 min; an `unknown`
+  left by a failed gate, 1 min), has no readable time, it was a
   pause whose window has reset since, a GO past its projected expiry, or one gated before the login moved to another account. A verdict has a shelf life: an
   orchestrator that died an hour ago left its last word on disk, and obeying
   it is obeying a window that has since moved.

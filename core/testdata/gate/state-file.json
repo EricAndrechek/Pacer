@@ -566,30 +566,50 @@
     },
     {
       "name": "a-file-cut-short",
-      "proves": "What is there is read. With no time of writing it never grows stale.",
-      "rule": "S7",
-      "doubt": "Q2",
+      "proves": "What is there is read, but with no time of writing it cannot be trusted: status gates again.",
+      "rule": "S3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
       "state_file": ["{", "  \"status\": \"go\",", "  \"tripWindow\": \"\",", "  \"model\": \"opus\","],
       "steps": [
-        {"args": ["status", "--no-refresh"], "expect": {"exit": 0, "reads": 0, "out": ["go"], "verdict": {"status": "go"}}},
-        {"at": 90000, "args": ["status"], "expect": {"exit": 0, "reads": 0, "out": ["go"], "verdict": {"status": "go"}}}
+        {
+          "args": ["status", "--no-refresh"],
+          "expect": {"exit": 3, "reads": 0, "out": ["stale: the verdict has no usable time — treat as unknown and re-gate."], "verdict": {"status": "go"}}
+        },
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict has no usable time — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
       ]
     },
     {
       "name": "a-file-that-is-no-verdict",
-      "proves": "Nothing to read in it: unknown, exit 3, and it is not gated again.",
-      "rule": "S7",
-      "doubt": "Q2",
+      "proves": "Nothing to read in it: status gates again.",
+      "rule": "S3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
       "state_file": ["{}"],
-      "steps": [{"args": ["status"], "expect": {"exit": 3, "reads": 0, "out": ["unknown"], "verdict": {"status": ""}}}]
+      "steps": [
+        {
+          "args": ["status"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict has no usable time — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
     },
     {
       "name": "a-verdict-from-the-future",
-      "proves": "The clock was set back an hour: the GO stands until its own time comes round.",
-      "rule": "S7",
-      "doubt": "Q2",
+      "proves": "The clock was set back an hour: a verdict dated ahead of it is stale, and status gates again.",
+      "rule": "S3",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
       "state_file": [
         "{",
@@ -607,22 +627,68 @@
       "steps": [
         {
           "args": ["status"],
-          "expect": {"exit": 0, "reads": 0, "out": ["go (until 10:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T10:15:00Z"}}
-        },
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict has no usable time — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-a-minute-ahead-of-the-clock",
+      "proves": "Exactly 60 s ahead is within the skew two clocks may have: it stands.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"goUntil\": \"2026-01-14T10:15:00Z\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T09:01:00Z\"",
+        "}"
+      ],
+      "steps": [
         {
-          "at": 4499,
           "args": ["status"],
           "expect": {"exit": 0, "reads": 0, "out": ["go (until 10:15Z)"], "verdict": {"status": "go", "go_until": "2026-01-14T10:15:00Z"}}
-        },
+        }
+      ]
+    },
+    {
+      "name": "a-verdict-a-second-more-than-a-minute-ahead",
+      "proves": "One more second ahead of the clock is stale.",
+      "rule": "S3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60}]},
+      "state_file": [
+        "{",
+        "  \"status\": \"go\",",
+        "  \"tripWindow\": \"\",",
+        "  \"model\": \"opus\",",
+        "  \"cap\": \"safe\",",
+        "  \"goUntil\": \"2026-01-14T10:15:00Z\",",
+        "  \"usedPercent\": null,",
+        "  \"resetsInSeconds\": null,",
+        "  \"note\": \"5h 40% (safe limit 5h 98%)\",",
+        "  \"updatedAt\": \"2026-01-14T09:01:01Z\"",
+        "}"
+      ],
+      "steps": [
         {
-          "at": 4500,
           "args": ["status"],
           "expect": {
             "exit": 0,
             "reads": 1,
-            "out": ["go (until 10:30Z)"],
-            "err": ["pace: the go verdict ran out at 10:15Z — re-gated."],
-            "verdict": {"status": "go", "go_until": "2026-01-14T10:30:00Z"}
+            "out": ["go (until 09:15Z)"],
+            "err": ["pace: the verdict has no usable time — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
           }
         }
       ]
