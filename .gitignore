@@ -119,3 +119,6 @@ screenshots/recordings/
 # never list it in .worktreeinclude. The folder also ignores itself with its
 # own `.gitignore`.
 research/private/
+
+# Python caches: they hold the full path of the file they were made from.
+__pycache__/

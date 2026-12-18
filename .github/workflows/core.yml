@@ -4,13 +4,14 @@ name: Core
 # crates, and pacer-domain for WebAssembly, which is what keeps the operating
 # system out of it. Linux only: nothing in core/ needs a Mac, and ci.yml's
 # macOS jobs skip core/. Runs on drafts too, because it is cheap and builders
-# open drafts.
+# open drafts. The price history is built into the program, so a broken one must
+# fail here.
 on:
   pull_request:
-    paths: ["core/**", ".github/workflows/core.yml"]
+    paths: ["core/**", "site/public/price-history.json", ".github/workflows/core.yml"]
   push:
     branches: [main]
-    paths: ["core/**", ".github/workflows/core.yml"]
+    paths: ["core/**", "site/public/price-history.json", ".github/workflows/core.yml"]
 
 concurrency:
   group: core-${{ github.ref }}
