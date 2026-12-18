@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::fact::{FactKey, Invalid, Kind, amount, bounded, moment, named, spelled};
+use crate::fact::{FactKey, Invalid, Kind, amount, bounded, in_order, moment, named, spelled};
 use crate::{
     AccountId, Extras, ModelId, ProviderId, ReportedCost, Request, SessionId, Tokens, TurnId,
     UtcMs, WriterId,
@@ -13,6 +13,9 @@ use crate::{
 pub struct UsageTotal {
     pub provider: ProviderId,
     pub writer: WriterId,
+    /// See [`Request::other_writers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_writers: Vec<WriterId>,
     /// When the provider said it. A later total of the same work replaces it.
     pub at: UtcMs,
     /// What it covers: everything that matches each of these that is set.
@@ -55,7 +58,7 @@ impl UsageTotal {
             mine.is_none() || theirs.is_none() || mine == theirs
         }
         self.provider == request.provider
-            && (self.account.is_some() || self.writer == request.writer)
+            && (self.account.is_some() || request.writers().any(|writer| *writer == self.writer))
             && agree(self.account.as_ref(), account)
             && agree(self.model.as_ref(), request.model.as_ref())
             && (self.session.is_none() || self.session == request.session)
@@ -85,7 +88,12 @@ impl Kind for UsageTotal {
         ])
     }
 
+    fn writers(&mut self) -> Option<(&mut WriterId, &mut Vec<WriterId>)> {
+        Some((&mut self.writer, &mut self.other_writers))
+    }
+
     fn check(&self) -> Result<(), Invalid> {
+        in_order(&self.writer, &self.other_writers)?;
         if self.session.is_none()
             && self.turn.is_none()
             && (self.from.is_none() || self.to.is_none())

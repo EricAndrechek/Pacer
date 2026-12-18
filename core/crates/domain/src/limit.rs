@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fact::{FactKey, Invalid, Kind, amount, moment, named, spelled};
+use crate::fact::{FactKey, Invalid, Kind, amount, in_order, keep, moment, named, spelled};
 use crate::open::open_enum;
 use crate::{
-    AccountId, AccountLinks, Extras, Fact, LoginId, ProviderId, SessionId, SourceId, Unit, UtcMs,
+    AccountId, AccountLinks, Extras, LoginId, ProviderId, SessionId, SourceId, Unit, UtcMs,
     WindowId, WriterId,
 };
 
@@ -99,6 +99,9 @@ impl Amount {
 pub struct LimitReading {
     pub provider: ProviderId,
     pub writer: WriterId,
+    /// See [`crate::Request::other_writers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_writers: Vec<WriterId>,
     pub at: UtcMs,
     pub source: SourceId,
     /// `None` when nothing said whose limit this is. Kept, never guessed: it is
@@ -159,6 +162,11 @@ pub struct LimitId {
 }
 
 impl LimitReading {
+    /// See [`crate::Request::writers`].
+    pub fn writers(&self) -> impl Iterator<Item = &WriterId> {
+        std::iter::once(&self.writer).chain(&self.other_writers)
+    }
+
     pub fn limit(&self) -> LimitId {
         LimitId {
             provider: self.provider.clone(),
@@ -205,23 +213,16 @@ pub fn settle_limits(
     readings: impl IntoIterator<Item = LimitReading>,
     links: &AccountLinks,
 ) -> Vec<LimitReading> {
-    let mut kept: BTreeMap<FactKey, Fact> = BTreeMap::new();
+    let mut kept: BTreeMap<FactKey, LimitReading> = BTreeMap::new();
     for mut reading in readings {
         reading.account = links.account_of_reading(&reading).cloned();
         let key = Kind::key(&reading);
-        let reading = match kept.remove(&key) {
-            Some(copy) => copy.merge(reading.into()),
-            None => reading.into(),
-        };
+        if let Some(copy) = kept.remove(&key) {
+            reading = keep(copy, reading);
+        }
         kept.insert(key, reading);
     }
-    let mut kept: Vec<_> = kept
-        .into_values()
-        .filter_map(|fact| match fact {
-            Fact::Limit(reading) => Some(reading),
-            _ => None,
-        })
-        .collect();
+    let mut kept: Vec<_> = kept.into_values().collect();
     kept.sort_by_key(|reading| reading.at);
     kept
 }
@@ -231,7 +232,12 @@ impl Kind for LimitReading {
         self.series().with(self.at.0.div_euclid(LIMIT_BUCKET_MS))
     }
 
+    fn writers(&mut self) -> Option<(&mut WriterId, &mut Vec<WriterId>)> {
+        Some((&mut self.writer, &mut self.other_writers))
+    }
+
     fn check(&self) -> Result<(), Invalid> {
+        in_order(&self.writer, &self.other_writers)?;
         named("window", self.window.as_str())?;
         named("source", self.source.as_str())?;
         // Empty would share a key with absent.
@@ -296,6 +302,7 @@ pub(crate) mod tests {
         LimitReading {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),
+            other_writers: vec![],
             at: UtcMs(at),
             source: SourceId::new("statusline"),
             account: Some(AccountId::in_realm("anthropic", "acme")),

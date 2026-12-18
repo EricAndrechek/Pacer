@@ -1,7 +1,7 @@
 //! The envelope every fact shares: who said it, when, its key, what it must
 //! satisfy, and which of two copies of it is kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -101,22 +101,71 @@ pub(crate) trait Kind: Serialize + PartialEq {
     /// Checks on the fields only this kind has.
     fn check(&self) -> Result<(), Invalid>;
 
+    /// Its writer and the others, for a kind whose key several machines can share.
+    fn writers(&mut self) -> Option<(&mut WriterId, &mut Vec<WriterId>)> {
+        None
+    }
+
     /// Whether this copy is kept over `other`, which has the same key. A total
     /// order that looks only at the two copies, so the answer never depends on
-    /// which arrived first. Unless a kind has a better reason, the copy that
+    /// which arrived first, and never at who wrote them, which merging changes. Unless a kind has a better reason, the copy that
     /// spells out smaller is kept: arbitrary, and the same everywhere.
     fn beats(&self, other: &Self) -> bool {
         spelled(self) < spelled(other)
     }
 }
 
-/// A copy as text, its fields sorted by name: the last tie-break. Sorted, because
-/// a field this version keeps in `extras` is an ordinary one to a newer Pacer, and
-/// both must choose the same copy.
+/// A copy as text without its writers, its fields sorted by name: the last
+/// tie-break. Sorted, because a field this version keeps in `extras` is an ordinary
+/// one to a newer Pacer, and both must choose the same copy.
 pub(crate) fn spelled<T: Serialize + ?Sized>(fact: &T) -> String {
-    serde_json::to_value(fact)
-        .map(|fields| fields.to_string())
-        .unwrap_or_default()
+    let mut fields = serde_json::to_value(fact).unwrap_or_default();
+    if let Some(fields) = fields.as_object_mut() {
+        fields.remove("writer");
+        fields.remove("other_writers");
+    }
+    fields.to_string()
+}
+
+/// Gives both copies the writers of either: the smallest is `writer`, the others
+/// follow in order.
+pub(crate) fn share_writers<K: Kind>(mine: &mut K, theirs: &mut K) {
+    let (Some((writer, others)), Some((their_writer, their_others))) =
+        (mine.writers(), theirs.writers())
+    else {
+        return;
+    };
+    if writer == their_writer && others == their_others {
+        return;
+    }
+    let mut all: BTreeSet<_> = others.drain(..).chain(their_others.drain(..)).collect();
+    all.extend([writer.clone(), their_writer.clone()]);
+    if let Some(first) = all.pop_first() {
+        writer.clone_from(&first);
+        *their_writer = first;
+    }
+    others.extend(all);
+    their_others.clone_from(others);
+}
+
+/// The copy to keep of two with the same key, known to everyone who had either.
+pub(crate) fn keep<K: Kind>(mut mine: K, mut theirs: K) -> K {
+    share_writers(&mut mine, &mut theirs);
+    if theirs.beats(&mine) { theirs } else { mine }
+}
+
+/// Checks that the writers are as [`share_writers`] leaves them, or two machines
+/// would write one fact differently.
+pub(crate) fn in_order(writer: &WriterId, others: &[WriterId]) -> Result<(), Invalid> {
+    let all: Vec<_> = std::iter::once(writer).chain(others).collect();
+    if all.is_sorted_by(|a, b| a < b) {
+        Ok(())
+    } else {
+        Err(Invalid {
+            field: "other_writers",
+            problem: "is not sorted after the writer",
+        })
+    }
 }
 
 macro_rules! facts {
@@ -138,6 +187,7 @@ macro_rules! facts {
                 match self { $(Self::$variant(fact) => &fact.provider,)+ }
             }
 
+            /// The machine it is from, the first of them when several have it.
             pub fn writer(&self) -> &WriterId {
                 match self { $(Self::$variant(fact) => &fact.writer,)+ }
             }
@@ -160,16 +210,19 @@ macro_rules! facts {
                 match self { $(Self::$variant(fact) => Kind::check(fact),)+ }
             }
 
-            /// The copy to keep of two with the same key. The same answer in any
+            /// The copy to keep of two with the same key, with the writers of
+            /// both: what is known about a machine's folders and logins holds for
+            /// its facts, whichever copy of them is kept. The same answer in any
             /// order and however often a copy is seen.
             #[must_use]
             pub fn merge(self, other: Self) -> Self {
-                let replace = match (&self, &other) {
-                    $((Self::$variant(mine), Self::$variant(theirs)) => theirs.beats(mine),)+
-                    _ => false,
-                };
                 debug_assert_eq!(self.key(), other.key());
-                if replace { other } else { self }
+                match (self, other) {
+                    $((Self::$variant(mine), Self::$variant(theirs)) => {
+                        Self::$variant(keep(mine, theirs))
+                    })+
+                    (mine, _) => mine,
+                }
             }
 
             pub(crate) fn from_json(kind: &str, json: &str) -> Option<serde_json::Result<Self>> {

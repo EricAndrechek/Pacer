@@ -119,13 +119,13 @@ impl AccountLinks {
     pub fn account_of(&self, request: &Request) -> Option<&AccountId> {
         let Request {
             provider,
-            writer,
             session,
             login,
             at,
             ..
         } = request;
-        self.find(provider, writer, session.as_ref(), login.as_ref(), *at)
+        let (session, login) = (session.as_ref(), login.as_ref());
+        self.find(provider, session, request.writers(), login, *at)
     }
 
     /// The account a reading names, else the one a request of its session or login
@@ -133,13 +133,13 @@ impl AccountLinks {
     pub fn account_of_reading<'a>(&'a self, reading: &'a LimitReading) -> Option<&'a AccountId> {
         let LimitReading {
             provider,
-            writer,
             session,
             login,
             at,
             ..
         } = reading;
-        let find = || self.find(provider, writer, session.as_ref(), login.as_ref(), *at);
+        let (session, login) = (session.as_ref(), login.as_ref());
+        let find = || self.find(provider, session, reading.writers(), login, *at);
         reading.account.as_ref().or_else(find)
     }
 
@@ -158,11 +158,11 @@ impl AccountLinks {
             .is_some_and(|known| known.account == link.account && known.evidence <= link.evidence)
     }
 
-    fn find(
+    fn find<'w>(
         &self,
         provider: &ProviderId,
-        writer: &WriterId,
         session: Option<&SessionId>,
+        mut writers: impl Iterator<Item = &'w WriterId>,
         login: Option<&LoginId>,
         at: UtcMs,
     ) -> Option<&AccountId> {
@@ -173,8 +173,10 @@ impl AccountLinks {
             latest(links, at).or_else(|| latest(links, links.first()?.at))
         });
         let login = || {
-            let login = (provider.clone(), writer.clone(), login.cloned());
-            latest(self.logins.get(&login)?, at)
+            writers.find_map(|writer| {
+                let login = (provider.clone(), writer.clone(), login.cloned());
+                latest(self.logins.get(&login)?, at)
+            })
         };
         session.or_else(login).map(|link| &link.account)
     }
@@ -206,6 +208,7 @@ mod tests {
         Request {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),
+            other_writers: vec![],
             at: UtcMs(at),
             id: RequestId::new("r", None),
             session: Some(SessionId::new(session)),
@@ -243,6 +246,26 @@ mod tests {
         assert_eq!(account(149, "s1"), Some("anthropic/initech"));
         // Another login of the same machine is not the ordinary one.
         assert_eq!(links.account_of(&request(250, "s2", Some("desktop"))), None);
+    }
+
+    #[test]
+    fn a_link_that_says_nothing_new_is_a_repeat() {
+        let known = AccountLinks::new([
+            link(10, "acme", Some("s1"), Evidence::Switcher),
+            link(20, "globex", Some("s1"), Evidence::Response),
+        ]);
+        let repeats = |at, account, session, evidence| {
+            known.repeats(&link(at, account, Some(session), evidence))
+        };
+        assert!(repeats(30, "globex", "s1", Evidence::Response));
+        assert!(repeats(30, "globex", "s1", Evidence::ResetTime));
+        assert!(repeats(15, "acme", "s1", Evidence::Switcher));
+        // Another account, better evidence, an earlier time, another session, the login.
+        assert!(!repeats(30, "acme", "s1", Evidence::Response));
+        assert!(!repeats(15, "acme", "s1", Evidence::Response));
+        assert!(!repeats(5, "acme", "s1", Evidence::Switcher));
+        assert!(!repeats(30, "globex", "s2", Evidence::Response));
+        assert!(!known.repeats(&link(30, "globex", None, Evidence::Response)));
     }
 
     #[test]

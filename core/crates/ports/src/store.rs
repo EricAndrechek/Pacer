@@ -185,6 +185,10 @@ pub trait Deriver {
     /// folder on that machine, oldest first, and may be empty. Projects that
     /// turn out to be one, by a rename or the user's word, are folded together
     /// over the answers and not here, so a merge can be undone.
+    ///
+    /// For a request that several machines have, `writer` is the first of
+    /// [`Request::writers`] that found the folder there, else the first of all: a
+    /// history copied to a new machine names folders that are gone on it.
     fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId;
 }
 

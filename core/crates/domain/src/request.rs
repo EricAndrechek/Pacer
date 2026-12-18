@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fact::{FactKey, Invalid, Kind, amount, named, spelled};
+use crate::fact::{FactKey, Invalid, Kind, amount, in_order, named, share_writers, spelled};
 use crate::{
     Extras, LoginId, ModelId, ProviderId, SessionId, Tokens, TurnId, Unit, UtcMs, WriterId,
 };
@@ -15,6 +15,9 @@ use crate::{
 pub struct Request {
     pub provider: ProviderId,
     pub writer: WriterId,
+    /// The other stores that have it, sorted, when it was merged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_writers: Vec<WriterId>,
     pub at: UtcMs,
     #[serde(flatten)]
     pub id: RequestId,
@@ -144,7 +147,12 @@ impl Kind for Request {
         }
     }
 
+    fn writers(&mut self) -> Option<(&mut WriterId, &mut Vec<WriterId>)> {
+        Some((&mut self.writer, &mut self.other_writers))
+    }
+
     fn check(&self) -> Result<(), Invalid> {
+        in_order(&self.writer, &self.other_writers)?;
         let RequestId {
             request,
             message,
@@ -184,6 +192,12 @@ impl Kind for Request {
 }
 
 impl Request {
+    /// Every machine that has it. What is known only to one of them, the account
+    /// of a login or what git said about a folder, is looked for in this order.
+    pub fn writers(&self) -> impl Iterator<Item = &WriterId> {
+        std::iter::once(&self.writer).chain(&self.other_writers)
+    }
+
     /// The same for every copy of one request, with or without a message id:
     /// what [`settle`] must be given together.
     pub fn group(&self) -> FactKey {
@@ -196,6 +210,7 @@ impl Request {
     /// Takes what only `pushed` knows. Its numbers are used only while this copy
     /// is unfinished: the transcript is the record, a push is only sooner.
     fn absorb(&mut self, mut pushed: Self) {
+        share_writers(self, &mut pushed);
         if !self.finished && pushed.beats(self) {
             pushed.id = self.id.clone();
             std::mem::swap(self, &mut pushed);
@@ -265,6 +280,8 @@ pub fn settle(mut copies: Vec<Request>) -> Vec<Request> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use proptest::prelude::*;
 
     use super::*;
@@ -274,6 +291,7 @@ mod tests {
         Request {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),
+            other_writers: vec![],
             at: UtcMs(at),
             id: RequestId::new("req_1", message.map(String::from)),
             session: Some(SessionId::new("s1")),
@@ -407,13 +425,24 @@ mod tests {
     fn any_copy() -> impl Strategy<Value = Request> {
         let folder = prop::option::of(prop::sample::select(vec!["/w/acme", "/w/globex"]));
         let message = prop::option::of(prop::sample::select(vec!["m1", "m2"]));
-        (message, 0i64..4, any::<bool>(), 0u64..3, folder, 0u8..3).prop_map(
-            |(message, at, finished, output, folder, session)| Request {
-                folder: folder.map(String::from),
-                session: Some(SessionId::new(format!("s{session}"))),
-                ..request(message, at, finished, output)
-            },
+        let writer = prop::sample::select(vec!["w1", "w2", "w3"]);
+        (
+            message,
+            0i64..4,
+            any::<bool>(),
+            0u64..3,
+            folder,
+            0u8..3,
+            writer,
         )
+            .prop_map(
+                |(message, at, finished, output, folder, session, writer)| Request {
+                    writer: WriterId::new(writer),
+                    folder: folder.map(String::from),
+                    session: Some(SessionId::new(format!("s{session}"))),
+                    ..request(message, at, finished, output)
+                },
+            )
     }
 
     proptest! {
@@ -435,7 +464,12 @@ mod tests {
             prop_assert_eq!(&kept(&turned), &expected);
             let (a, b) = turned.split_at(split.index(turned.len() - 1) + 1);
             prop_assert_eq!(&kept(&[kept(b), kept(a)]), &expected);
-            prop_assert!(copies.contains(&expected));
+            // One of the copies, with the writers of all.
+            let writers: BTreeSet<_> = copies.iter().map(|copy| &copy.writer).collect();
+            prop_assert_eq!(expected.writers().collect::<Vec<_>>(), Vec::from_iter(writers));
+            prop_assert!(Fact::from(expected.clone()).check().is_ok());
+            let content = |copy: &Request| Request { writer: WriterId::new(""), other_writers: vec![], ..copy.clone() };
+            prop_assert!(copies.iter().any(|copy| content(copy) == content(&expected)));
         }
     }
 }

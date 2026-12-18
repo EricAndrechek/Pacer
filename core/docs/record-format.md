@@ -14,8 +14,9 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   other fields, so a reader checks it, and a service that only drops repeats
   needs nothing else. Parts are joined with `/`; `%` and `/` inside one are
   written `%25` and `%2F`.
-- `at`: UTC, milliseconds since 1970. `writer`: the random id of the store that
-  wrote it. `provider`: the agent it is about (`a-z`, `0-9`, `-`).
+- `at`: UTC, milliseconds since 1970. `provider`: the agent it is about (`a-z`, `0-9`, `-`).
+- `writer`: the random id of the store that wrote it. When several did, the smallest, and
+  `other_writers` has the rest, sorted.
 - **A missing field means "not known".** It is never zero, and never written as null
   (except a setting's removed `value`).
 - **Fields a reader does not know are kept** and written back. A provider's own
@@ -55,7 +56,8 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 
 ## Two records with one key
 
-The same one is kept on every machine, whatever order they arrive in:
+The same one is kept on every machine, whatever order they arrive in, and it gets the
+writers of both (a setting does not):
 
 | Kind | Kept |
 | --- | --- |
@@ -63,7 +65,7 @@ The same one is kept on every machine, whatever order they arrive in:
 | limit, total | the latest, then (limit) the higher share |
 | account | the better evidence: person, response, login_file, switcher, reset_time |
 | setting | the latest, then the larger `writer` |
-| any, still tied | write each one's fields, without the first three, as JSON sorted by name: the one that sorts first as bytes (setting: last) |
+| any, still tied | write each one's fields, without `v`, `t`, `key` and the writers, as JSON sorted by name: the one that sorts first as bytes (setting: last) |
 
 A request with no `message` and one with it are both kept. Only the one with it is
 counted, completed with what the other knows (`settle` in `request.rs`).

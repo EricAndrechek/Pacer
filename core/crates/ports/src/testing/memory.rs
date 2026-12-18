@@ -8,10 +8,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pacer_domain::{
-    AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, LimitId, LimitReading,
-    MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record, Request,
-    SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Usage, UtcMs, WriterId,
-    settle, settle_limits,
+    AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, LimitId,
+    LimitReading, MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record,
+    Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Usage, UtcMs,
+    WriterId, settle, settle_limits,
 };
 
 use super::lock;
@@ -299,10 +299,13 @@ impl State {
                 provider: request.provider.clone(),
                 account: account.clone(),
                 project: request.folder.as_deref().map(|folder| {
-                    let looks = looks
-                        .get(&(&request.writer, folder))
-                        .map_or(&[][..], Vec::as_slice);
-                    derive.project(&request.writer, folder, looks)
+                    let of = |writer| looks.get(&(writer, folder)).map_or(&[][..], Vec::as_slice);
+                    let found = |look: &&FolderObservation| look.state != FolderState::Gone;
+                    let writer = request
+                        .writers()
+                        .find(|writer| of(writer).iter().any(found))
+                        .unwrap_or(&request.writer);
+                    derive.project(writer, folder, of(writer))
                 }),
                 model: request.model.clone(),
                 session: request.session.clone(),
@@ -489,8 +492,11 @@ impl Views for MemoryStore {
         self.answer(|state| {
             let mut folders: BTreeMap<_, Vec<_>> = BTreeMap::new();
             for request in state.requests() {
-                if let Some(folder) = &request.folder {
-                    folders.entry((&request.writer, folder)).or_default();
+                let Some(folder) = &request.folder else {
+                    continue;
+                };
+                for writer in request.writers() {
+                    folders.entry((writer, folder)).or_default();
                 }
             }
             let looks = state.all().filter_map(|fact| match fact {

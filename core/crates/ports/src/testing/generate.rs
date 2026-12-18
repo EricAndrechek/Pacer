@@ -32,6 +32,7 @@ pub fn request(at: i64, id: RequestId, output: u64) -> Request {
     Request {
         provider: provider(),
         writer: WriterId::new("w1"),
+        other_writers: vec![],
         at: UtcMs(at),
         id,
         session: Some(session(0)),
@@ -92,6 +93,7 @@ pub fn reading(at: i64, percent: u32) -> LimitReading {
     LimitReading {
         provider: provider(),
         writer: WriterId::new("w1"),
+        other_writers: vec![],
         at: UtcMs(at),
         source: SourceId::new("statusline"),
         account: Some(account(0)),
@@ -120,6 +122,7 @@ pub fn total(at: i64, covers: u8, input: u64) -> UsageTotal {
     UsageTotal {
         provider: provider(),
         writer: WriterId::new("w1"),
+        other_writers: vec![],
         at: UtcMs(at),
         session: (covers == 0).then(|| session(3)),
         turn: (covers == 1).then(|| TurnId::new("t1")),
@@ -238,6 +241,7 @@ pub fn facts() -> impl Strategy<Value = Fact> {
             Fact::from(SessionEvent {
                 provider: provider(),
                 writer,
+                other_writers: vec![],
                 at: UtcMs(at),
                 session: session(n),
                 event: if n == 3 {
@@ -254,16 +258,18 @@ pub fn facts() -> impl Strategy<Value = Fact> {
         writer(),
         at(),
         select(vec!["/w/acme", "/w/globex"]),
-        select(vec![
+        prop::option::of(select(vec![
             "git@git.example:acme/app",
             "https://git.example/globex/app",
-        ]),
+        ])),
     )
         .prop_map(|(writer, at, folder, remote)| {
-            Fact::from(FolderObservation {
-                writer,
-                ..look(at, folder, remote)
-            })
+            let mut look = look(at, folder, remote.unwrap_or_default());
+            look.writer = writer;
+            if remote.is_none() {
+                (look.state, look.repository) = (FolderState::Gone, None);
+            }
+            Fact::from(look)
         });
     let evidence = select(vec![Evidence::Response, Evidence::ResetTime]);
     let links = (
