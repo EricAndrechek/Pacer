@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
 
       # rustup reads core/rust-toolchain.toml: compiler, clippy, rustfmt, wasm32.
-      # No cache: the timings are in the PR that added this file.
+      # No cache: a whole run without one takes 40 s (2026-12-18).
       - name: Toolchain
         run: rustup toolchain install
 
