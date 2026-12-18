@@ -75,22 +75,28 @@ Rules the measurements impose:
   Claude Code's percentage can sit one point under the endpoint's. A reading
   is stored with its source and time; near a safe limit the core treats a
   Claude Code reading as up to one point low.
-- **Two ways to read limits, one used at a time.** Setup picks the plugin where
-  it is allowed and wanted, else the statusline step. Never both by default:
-  limits belong to the account, so one normal session keeps every session on it
-  current, and the daemon drops repeats if both happen to run.
+- **Two ways to read limits; what arrives decides, not a guess at setup.** An
+  account switch can turn the plugin off (an organization's settings come with
+  the login), so a choice made once would go stale. Both pass on what they see,
+  the daemon keeps one copy, and whichever still works after a switch carries
+  on by itself.
   - *Plugin:* every response's limit headers and the organization id, in
     interactive sessions, `claude -p` and the Agent SDK; no extra call, no
     measurable delay, nothing printed, nothing added to the agent's context.
   - *Statusline step:* for older Claude Code, organizations that ban outside
     plugins, people who do not want a plugin, and as the way back if plugins
-    lose this data.
+    lose this data. Someone who already has a statusline gets the step in front
+    of it; someone who has none is not given one unless Pacer sees requests on
+    an account with no limit readings, and then it offers it once.
+  - *The account* comes from the plugin. Without it: the login file for a full
+    login, the account switcher, then the reset time matched to a known
+    account; a reading that fits none is kept without an account, not guessed.
   - *Neither runs* in safe mode, or where an organization allows only its own
     hooks. Tokens and cost still arrive (OpenTelemetry, transcripts); limits
     then come from another session on the account or from the usage endpoint.
     `--bare` does not use subscription logins, so it has no limits to read.
-  - When requests arrive without a limit reading for a while, Pacer says which
-    case applies and offers the fix. A reading always shows its age.
+  - A reading always shows its age. `pacer doctor` lists, per account, which
+    source last reported and what is missing.
 - The JSONL stays the ground truth. Pushed data gives freshness; a scan on
   start and on a slow cadence reconciles, so nothing missed while the daemon
   was down is lost.
@@ -138,7 +144,10 @@ machines would overwrite each other forever.
 ### Derived data
 
 Costs, daily and project totals, rollups, forecasts. Always rebuildable from
-facts, never synced. Cost uses the price in effect when the request was made.
+facts. Cost uses the price in effect when the request was made. Totals are kept
+per UTC time slot, account, project and model, change by small additions, and
+each change can be sent on, so a device that keeps no requests can follow them
+(see the hub).
 
 ### Project identity
 
@@ -156,8 +165,11 @@ repository.
   port, host aliases resolved. Any password or token is removed before anything
   is written. Two logins to one server are one project.
 - **A renamed repository** joins its old history automatically when the same
-  checkout's address changed. When it could also be a fork or a copied
-  template, Pacer asks. It never merges on a folder's name.
+  checkout's address changed (the address is read again while the folder
+  exists; today's app reads it once). When it could also be a fork or a copied
+  template, both stay separate and a suggestion waits in the app and in `pacer
+  projects`. It blocks nothing, any merge can be undone, and an answer holds
+  for later folders too. It never merges on a folder's name.
 - **No remote, or no repository:** the folder on that machine is the project. A
   parent folder holding several repositories is its own project; Pacer does not
   guess which one the work was for.
@@ -183,25 +195,47 @@ wins.
 
 ### One record format, and sync later
 
-Plain JSON Lines, compressed with zstd, in small batches that never change
-once written, one series per machine. These are what travels between machines;
-each machine still answers from its own local database, and works the same with
-sync off or the network down. Measured: 49 bytes a request, about 82 MB for
-1.66 M requests and 97 MB with every limit reading, against a 1.9 GB store (of
-which the request table is 625 MB, its seven indexes 592 MB, and the rest
-change history, forecasts and totals that each machine can rebuild). Parquet is
-12% smaller but cannot be appended to. Copying the database itself does not
-merge two machines: Litestream, the closest fit, documents one writer per
-database. It stays an option for backup.
+**What travels** (sizes from a real store, compressed): requests, 82 MB; limit
+readings, 15 MB; and the small things that make them make sense: what git says
+about each folder (921 rows), accounts, plan changes and when each login was
+active (589), the user's merges, collections, names, alerts and settings, and
+the machine. **What does not:** indexes, totals, file positions, change
+history, prices (every machine gets the same list).
 
-- Importing a batch twice, or in any order, changes nothing.
-- Each batch names the one before it, so a gap or a copied machine shows.
-- A setting changed on two machines: the latest change wins. A deletion is a
-  record too, so it cannot come back.
+Plain JSON Lines, compressed with zstd, in small batches that never change once
+written, one series per machine. Importing a batch twice, or in any order,
+changes nothing; each names the one before it, so a gap shows. A setting
+changed on two machines: the latest change wins. A deletion is a record too.
 
-Settled now, because stored history cannot be repaired: the keys, the folder
-records, the machine id, the account link, the order rules above. Left open:
-where batches live, encryption and pairing.
+**The work is small.** Measured with a Rust prototype on 1,666,257 real
+requests (M-series Mac): everything into SQLite with its index and hourly
+totals, 2.3 s, 163 MB; 1,000 new requests from another machine into that store,
+1 ms and 46 KB on the wire. The busiest day in the last month had 55,000.
+
+**A hub, not only a folder of files.** A phone, a widget or a small box should
+not rebuild totals, so something must keep them and push changes. The hub is
+Pacer's own counting code running somewhere: it takes batches, drops repeats,
+keeps totals and limits, and pushes each change. Every machine still has its
+own store and works without it. Every day's totals ever, by project and model,
+are 132 KB; hourly, 551 KB.
+
+- *Self-hosted:* `pacer` in hub mode, one program with SQLite.
+- *Own Cloudflare account:* a template with a Durable Object (SQLite, live push)
+  and stored batches. The same code as WebAssembly is 136 KB and handles 2,000
+  requests in about 1.2 ms on a Mac, against a free limit of 10 ms. One row per
+  request would break the free limit of 100,000 rows written a day, so requests
+  stay in batches there. Open: dropping repeats within that limit, and how
+  updates reach a deployed template.
+- *Not planned:* one we host; Postgres (one person's data does not need it; the
+  store interface leaves room); DuckDB's Quack as the sync (both ends must be
+  DuckDB, no push, no offline merge, protocol not yet stable in 2.0).
+- A box that will vanish sends as it works and at session end, and downloads
+  only settings and current limits, never history.
+
+**Settled now**, because stored history cannot be repaired: the keys, the
+folder records, the machine id, the account link, the order rules. `domain` and
+the counting code have no operating system in them, and CI builds them for
+WebAssembly so it stays true. The hub, encryption and pairing are built later.
 [`ios-multidevice-sync.md`](ios-multidevice-sync.md) chose iCloud, which Linux
 cannot use. Credentials never sync. Stage 2 proves the shape: export from two
 machines, import both in either order, twice, and get identical totals.
@@ -255,8 +289,25 @@ lists, so the compiler keeps the walls up:
 
 ## Other agents
 
-Nothing but Claude Code is supported now. Each agent is its own crate
-(`source-claude`, later `source-copilot` and so on) behind the same interface.
+Nothing but Claude Code is supported now. Each provider is a self-contained
+crate that depends on one small interface crate and nothing else of Pacer's, so
+it can live in this repo or in someone's own, and is added with one line where
+`pacer` lists its providers (then built in, not loaded at run time).
+
+**A provider says what it knows; Pacer does the rest.** It gives its name and
+icon, accounts, limits ("34 of 100 prompts, resets at midnight"), and, if it has
+them, requests with tokens or cost. How it finds out is its own business.
+History, pace, charts, alerts, the menu bar and sync come from Pacer and work
+for any limit that has a level, a start and an end. Claude is written against
+the same interface; what only Claude has (forecasts tuned on it, pausing agents)
+is an optional extra. Checked by compiling a small version with Claude, a
+Copilot monthly allowance and the Gemini app's daily prompt counts: one pace
+function served all three. Today's app names Claude's two windows 1,145 times
+in 109 files.
+
+A provider that needs browser cookies or a product's private calls stays
+outside the released Pacer; the released ones use documented sources.
+
 Built in from day one, because stored data cannot be fixed later:
 
 - every fact names the agent that wrote it, and every account says who bills;
