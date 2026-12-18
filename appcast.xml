@@ -2903,5 +2903,66 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="22gf2mtCWb0TOdNws3lkYS9hPrLKNhCMgul67nKXv8fOyE4pywCJ6+xVMmWTYx/IBz0GTjEVJCqgrrknj898Dg==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.22</title>
+        <description><![CDATA[<p>Updates now use Sparkle 2.11, with its latest security fixes.</p>
+<h2>Changes</h2>
+<ul>
+<li>Pacer's updater moves to Sparkle 2.11.0. Neither of its two security advisories applies to Pacer.</li>
+<li>Pacer now refuses updates that are installer packages, because it never ships them.</li>
+</ul>
+<p><strong>Your data is untouched.</strong></p>]]></description>
+        <pubDate>Fri, 18 Dec 2026 06:33:38 +0000</pubDate>
+        <sparkle:version>1797574137</sparkle:version>
+        <sparkle:shortVersionString>0.9.22</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.22/Pacer-0.9.22.dmg"
+            length="163643543"
+            type="application/octet-stream"
+            sparkle:edSignature="WOg3tRNy+H08w5vbhrxXMgTSm7K7ft2XltPxuMA1/qSATeZ7O9Aoe/mGKGtUsPKNP9yIfd6qt7WiHxyHBKXmAw==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.22/Pacer-0.9.22-from-0.9.21.delta"
+                sparkle:deltaFrom="1797518094"
+                length="4639158"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="M27muFqpSpXUt/4zLWZpQ0PO/a0lhu4T3FmE98Zi6CLA4NvBFlDH4H/22lJqbS1pHFQCvHnX3wap9egaayNwAQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.22/Pacer-0.9.22-from-0.9.20.delta"
+                sparkle:deltaFrom="1797405742"
+                length="4821966"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="3sXqGzBbLIe+ZlRwyUVQa5ag2Ra1F+jwP1L9Z4J69ezc1dpUIxK8DSl4KfVI17k1l0JlNPwcM0ZZ7yOkmdNDAw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.22/Pacer-0.9.22-from-0.9.19.delta"
+                sparkle:deltaFrom="1797270280"
+                length="6651574"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="9286624OZKoEioIb4UfKTLn4U4ZaOEbdz1q8GhecswGXrMDNT0Y1SN3Lfhck0405At9N59jKgamBeWBjgTRhDA==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.22/Pacer-0.9.22-from-0.9.18.delta"
+                sparkle:deltaFrom="1797084468"
+                length="6876858"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="ncigtnHm8Zu7sTNKk2AXfAmvaXDOXPFcvj4kHR30edp4sBpDBvY98oWAwJqBo5+zxfhHoBj54qJgV9abz0V5Dg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.22/Pacer-0.9.22-from-0.9.17.delta"
+                sparkle:deltaFrom="1796951278"
+                length="7263258"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="NnbDonWgnGtWgHkfAoAPuwWbeCbvfUiY+Bybs3lOWb6VYQoVT6JVj+8KPaIGJ97C6zCiXpwoEFcV55Tz+xJfCA==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
