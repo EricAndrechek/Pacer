@@ -1,0 +1,258 @@
+# What Claude Code itself tells us: measured, not assumed
+
+**Measured 2026-12-18 on Claude Code 2.1.352**, in throwaway Linux containers
+(`node:22`, arm64), each logged in only with a `claude setup-token`, on three
+real accounts: an idle Team account with a five-hour window, an Ultra account
+in heavy use (no five-hour window), and an Ultra account at its weekly limit.
+Every claim below was checked against saved samples. It supersedes the
+statusline and OpenTelemetry sections of
+[`realtime-mechanisms.md`](realtime-mechanisms.md) (May 2026, from the docs,
+not measured).
+
+Read this before designing any ingest path that does not go through the
+JSONL transcripts or `/api/oauth/usage`, and before trusting a whole-percent
+reading near a safe limit.
+
+## The short version
+
+| Need | Source | Setup-token login | When it arrives |
+| --- | --- | --- | --- |
+| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | ~2 s after the request (interactive); at exit (`-p`) |
+| Tools, subagents, API errors | OpenTelemetry events | works | ~2 s |
+| 5h / 7d limits | statusline `rate_limits`; headless `rate_limit_event` | works | on each render / each response |
+| Per-model weekly limits | headless `rate_limit_event.usageScopes` | works | each response |
+| Session name, folder, transcript, prompt-cache state | statusline | works | each render |
+| Other accounts' room, readings while nothing runs | `/api/oauth/usage` | **403** | polled |
+| History before setup, reconciliation, ground truth | JSONL transcripts | works | backfill |
+
+Hooks carry no usage or limit data at all.
+
+## `/api/oauth/usage` refuses setup tokens
+
+A `claude setup-token` value gets **HTTP 403 `permission_error`: "OAuth token
+does not meet scope requirement user:profile"** (first seen 2026-06-19,
+re-confirmed 2026-12-18 on two accounts). The token is `user:inference` only.
+A box that logs in with one cannot be polled; it can only be read through
+Claude Code's own outputs below.
+
+## Limit readings
+
+### Statusline (`statusLine` command, stdin JSON)
+
+- `rate_limits.five_hour` / `rate_limits.seven_day`, each
+  `{used_percentage, resets_at}`: **an integer percent**, `resets_at` in epoch
+  seconds. A plan with no five-hour window (Ultra) sends only `seven_day`.
+- **The first render of a session has no `rate_limits`**; the second has it,
+  even before any prompt (Claude Code makes a startup request).
+- At the limit: `used_percentage: 100`.
+- No per-model (scoped) limits.
+
+### Headless (`claude -p … --output-format stream-json --verbose`)
+
+One `{"type":"rate_limit_event","rate_limit_info":{…}}` per response:
+
+- `status` (`allowed` / `rejected`), `rateLimitType` (which window binds),
+  `resetsAt`, `overageStatus`, `overageDisabledReason`, `isUsingOverage`.
+- `unifiedWindows.<five_hour|seven_day>.{utilization, resetsAt, status}`:
+  **`utilization` is a fraction with two decimals** (0.46 = 46%). At the limit
+  a window also carries `surpassedThreshold: 1`. Fable requests add
+  `seven_day_overage_included`.
+- `usageScopes`: per-model weekly limits keyed by an opaque 12-hex scope id.
+  The scope of the request's own model appears as
+  `claimed: {usage_scope, utilization, resets_at, at_limit}`; every other
+  scope sits under `others`. **Claude Code has no id-to-name table** (its
+  bundle says the data comes from the `anthropic-ratelimit-unified-usage-scopes`
+  response header, and the names from claude.ai's organization usage
+  endpoint, which Pacer cannot use). Map an id to a model by which model's
+  requests claim it.
+  Fable's id was the same on two different accounts, so the ids look global
+  per model, not per account.
+- `fastWeeklyPace: {utilization, resetsAt}` appeared on the active Ultra
+  account (absent at the limit). Meaning not yet established.
+- The `result` event carries `usage` with `cache_creation.ephemeral_5m_input_tokens`
+  / `ephemeral_1h_input_tokens`, `modelUsage` per model and `total_cost_usd`.
+
+### Behaviours that matter for gating
+
+- **All sources agree at whole percents.** 7d 45→46% on the active account and
+  5h 0→2% on the Team account read the same in the headless event, the
+  statusline and Pacer's own `/api/oauth/usage` reading, with identical reset
+  times.
+- **Claude Code's figure trails `/api/oauth/usage` by one point** when the
+  value is not whole: 48 vs 49 on 7d and 2 vs 3 on Fable, at the same time.
+  The header looks floored and the endpoint rounded up; the raw value is not
+  exposed by either. Treat a reading from Claude Code as up to one point low
+  near a safe limit.
+- **A response's `rate_limit_event` shows usage from before that response.**
+  The effect of a request appears on the next call. On the Team account about
+  26k output tokens moved 5h by one point.
+- **Nothing finer than 1% is exposed.** Pacer's live meter (46.3 → 46.6 over
+  the same stretch) is the only sub-point estimate, and it needs token counts.
+- **The statusline renders on events, not a timer**: startup, prompts, replies,
+  cost changes, renames. An idle session rendered nothing for 135 s.
+
+### At the limit
+
+- Headless: `status: "rejected"`, `unifiedWindows.<w>.status: "rejected"` with
+  `surpassedThreshold: 1`; `result` has `is_error: true`,
+  `api_error_status: 429`, `api_error: "usage_limit_reached"`, text
+  "You've hit your weekly limit · resets <date>, <time> (UTC)". No retry,
+  0.2–0.4 s, exit code 1, no tokens used.
+- OpenTelemetry: one `claude_code.api_error`, `status_code: 429`, `attempt: 1`,
+  a generic message that does not name the window.
+- `usageScopes.<id>.at_limit` stayed `false`: do not use it to detect a limit.
+- **The account-wide week rejects every model**, Fable included, with Fable's
+  own scope at 1%.
+- Interactive Claude Code offers **"Wait here, then continue automatically at
+  <reset>"** (and "Stop and wait for limit to reset"). Pacer's resume work
+  (#262) should build on that, not duplicate it.
+
+## Session metadata (statusline)
+
+`session_id`, `session_name` (set by `claude -n`, updated live by `/rename`),
+`prompt_id`, `transcript_path`, `cwd`, `workspace.{current_dir,project_dir,added_dirs}`,
+`scratchpad_dir`, `model.{id,display_name}`, `effort.level`, `thinking.enabled`,
+`fast_mode`, `output_style.name`, `version`, `cost.{total_cost_usd,total_duration_ms,total_api_duration_ms,total_lines_added,total_lines_removed}`,
+`context_window.{total_input_tokens,total_output_tokens,context_window_size,used_percentage,remaining_percentage}`,
+`context_window.current_usage.{input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens}`
+(the last request only, cache write not split by tier), `exceeds_200k_tokens`
+(the long-context price tier), and `prompt_cache.{warm,caching_observed,ttl,expires_at,requests,misses,expected_rebuilds,hit_ratio,cache_write_tokens,miss_recache_tokens,last_miss_at,last_miss_cause,miss_causes,recache_tokens_if_cold}`
+(what #232 needs). No git information.
+
+The statusline is not a per-request ledger: it renders only in interactive
+sessions and shows cumulative session figures plus the last request.
+
+## OpenTelemetry
+
+Enable with `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_METRICS_EXPORTER=otlp`,
+`OTEL_LOGS_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_ENDPOINT`, and the export
+intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
+
+- **Interactive sessions stream live over OTLP** (http/protobuf, the default
+  settings otherwise): each event reached a collector ~2 s after its action,
+  batched per export tick; nothing was held to exit. `-p` runs flush at exit
+  (~1.4 s). With *console* exporters inside the terminal UI only
+  `user_prompt` and the metrics appeared, and only at exit: an artifact of the
+  console exporter, not of Claude Code.
+- Events (`claude_code.<name>`): `user_prompt` (length; text only with
+  `OTEL_LOG_USER_PROMPTS=1`), `api_request`, `assistant_response`,
+  `tool_decision` (`decision`, `source`, `tool_name`, `tool_use_id`,
+  `permission_mode`, `request_id`), `tool_result` (`duration_ms`, `success`,
+  sizes; parameters with `OTEL_LOG_TOOL_DETAILS=1`), `subagent_completed`,
+  `api_error` (`status_code`, `error`, `attempt`, `model`, `request_id`),
+  plus plugin, hook and managed-settings events.
+- **`api_request`** carries `input_tokens`, `output_tokens`,
+  `cache_read_tokens`, `cache_creation_tokens`, **`cache_creation_5m_tokens`,
+  `cache_creation_1h_tokens`**, `cost_usd`, `cost_usd_micros`, `duration_ms`,
+  `ttft_ms`, `request_id`, `client_request_id`, `cache_outcome`, `cache_ttl`,
+  `model`, `canonical_model`, `effort`, `speed`, `context_window_size`, and for
+  a subagent's requests `agent_id` and `agent.name`.
+- Every event: `session.id`, `prompt.id`, `event.sequence`, `event.timestamp`,
+  `user.id`, `terminal.type`, service and OS attributes.
+- Metrics: `claude_code.session.count`, `cost.usage`, `token.usage` (`type`:
+  input / output / cacheRead / cacheCreation; no 5m/1h split),
+  `active_time.total`; `query_source` is `main`, `subagent` or `auxiliary`.
+- **`OTEL_RESOURCE_ATTRIBUTES=key=value` appears on every event and metric**:
+  a way to tag a host or project.
+- **No rate-limit utilization anywhere in OpenTelemetry**, and no cwd, project
+  or session name: join on `session.id` (statusline, or the transcript path).
+- A request at startup on a small model appears before any prompt.
+
+## Hooks
+
+Stop, PostToolUse, UserPromptSubmit and SessionStart payloads carry session
+metadata, tool input and output, `transcript_path`, `cwd`, `model`,
+`effort`, `permission_mode`, `last_assistant_message`, and `context_window`
+(size only). **No tokens, cost or limits.**
+
+## A statusline step: the bar it has to meet
+
+Claude Code runs the statusline command on every render of every interactive
+session, through a shell. A slow command there showed up machine-wide: a
+script statusline (a JavaScript tool under `bun`, plus `git` and shell
+children) cost tens to hundreds of milliseconds per render, about 27 CPU-seconds
+a minute at 20 sessions, and stalled terminals. Anything Pacer puts on that
+path is held to the standard below.
+
+### Requirements (owner, 2026-12-18)
+
+- Its own work takes microseconds, blocks on nothing, and allocates nothing
+  per render.
+- **It fails safe.** A broken or half-updated Pacer, a misconfiguration,
+  malformed JSON, new or reorganised fields: in every case the user's own
+  statusline gets the exact bytes Claude Code sent, at once, and nothing is
+  printed in its place.
+- Problems are recorded off the path (the daemon reports them, deduplicated on
+  the device), never from the statusline process itself.
+
+### What the cost floor is (measured on Apple silicon, macOS 27)
+
+From an earlier project that took a native statusline to the floor, with
+instructions retired as the measure (`proc_pid_rusage(RUSAGE_INFO_V6)` read
+from the zombie after `posix_spawn`; cv 0.1–1 %, where CPU and wall time
+moved 10–30 % with load):
+
+- **Any process costs about 9.15 M instructions**: an arm64 program that only
+  calls `write` and `exit`, under dyld. macOS refuses static executables
+  ("Bad executable"), so dyld and libSystem are always paid.
+- Rust with `std`: 17.6 M, because std pulls about 50 dyld imports at about
+  50 k instructions each. Rust `#![no_std]` with 21 imports and the rest
+  looked up with `dlsym` on first use: 12.4 M. An empty Go `main`: 16.5 M.
+  C and Zig came within 4 % of Rust once imports and syscalls were cut, so
+  the language stops mattering there.
+- Wall time for launching a process on the owner's Mac: about 0.8 ms
+  (`/usr/bin/true`); a shell: about 3.1 ms (`sh -c :`).
+- What else made measurable differences: no child processes (reading `.git`
+  in-process instead of running `git` cut total CPU 2–3×); a NEON 16-byte
+  prefilter before any JSON scanning (about 20× fewer instructions on a large
+  transcript); incremental offsets instead of rescans; state in shared memory
+  with seqlocked slots and a compare-and-swap claim, so concurrent sessions
+  start at most one refresh and a render writes no file and fires no FSEvents;
+  slow work in a detached background refresher; `stat` before `open`
+  (19 k against 128 k instructions); fixed stack buffers.
+
+**So a separate binary in the chain costs at least one more process image
+(about 9–12 M instructions, roughly half a millisecond), however little it
+does.** The test wrapper used for the chaining check (a shell script) added
+1–2.7 ms, almost all of it its own process launches.
+
+### The shape that follows
+
+1. **The user has no statusline:** Pacer's own small binary is the
+   statusline. No process is added.
+2. **The user's statusline is a native program:** a few lines in it hand the
+   raw bytes to Pacer (one non-blocking datagram send: microseconds). No
+   process is added.
+3. **Anything else:** Pacer's forwarder goes in front. It reads stdin into a
+   fixed buffer, sends the raw bytes to the daemon's datagram socket with a
+   non-blocking send (dropped if the daemon is absent or busy), puts the same
+   bytes on a pipe as the user's stdin, and `execve`s the user's command:
+   no fork, no JSON parsing, no allocation, no file write, no network.
+   A plain `path args` command is `execve`d directly; one with shell syntax
+   goes through `/bin/sh -c`, as it did without Pacer. Input larger than the
+   buffer is copied through.
+
+The setting itself survives a missing forwarder, with shell builtins only:
+`[ -x <link> ] && exec <link> …; exec <user command>`. The link is a
+user-owned stable path into the app (the same pattern as
+`CommandLineToolInstaller`'s middle link), so an app removed mid-update or a
+broken install falls through to the user's line.
+
+The daemon parses, parse-or-skip. Unknown or missing fields are counted by
+name (never by value) and reported once per Claude Code version.
+
+## Open questions
+
+- A headless `claude -p` session on a setup-token box shows no statusline;
+  its limits exist only in the `stream-json` output of whatever launched it.
+- What `fastWeeklyPace` means, and whether the endpoint rounds or ceils.
+- Whether statusline `refreshInterval` or `padding` change render frequency.
+
+## How it was measured
+
+Throwaway `docker run --rm` containers; the token passed by variable **name**
+(`-e CLAUDE_CODE_OAUTH_TOKEN` with the value in the calling environment), never
+as `-e VAR=value`, which puts it in the process list. Onboarding and the trust
+dialog skipped with a minimal `~/.claude.json`; interactive sessions driven
+under a pseudo-terminal; an `otel/opentelemetry-collector-contrib` receiver
+stamping arrival times; about 40 model calls in all, mostly Haiku.

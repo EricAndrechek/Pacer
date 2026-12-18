@@ -14,6 +14,12 @@ See `docs/design.md` for the full v1 design.
   was ported from, and most of its parsing rules still hold.
 - `docs/research/realtime-mechanisms.md` — analysis of statusline, hooks,
   OTel, MCP for live Claude Code data.
+- `docs/research/claude-code-data-sources.md` — what Claude Code's
+  statusline, headless `stream-json`, OpenTelemetry and hooks actually send,
+  measured on real accounts with setup-token logins (2026-12-18): which
+  source carries limits, tokens and session metadata, how readings lag and
+  round, what a limit looks like, and the cost bar any statusline step must
+  meet. Read before designing an ingest path or a statusline integration.
 - `docs/research/tcc-app-management.md` — investigation of the
   every-launch "would like to access data from other apps" prompt,
   what was tried, current signing/notarization state, and the
