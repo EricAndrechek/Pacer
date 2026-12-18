@@ -183,11 +183,10 @@ public final class ProjectPathAliasManager {
     ///
     /// `rejectAutoMerge: true` also flags this path's `ProjectPathProbe`
     /// so the auto-aliaser won't re-create the alias on the next scan.
-    /// Pass it when deleting an *auto-generated* alias — without it the
-    /// sibling-worktree pass would silently re-merge the path the moment
-    /// its alias was gone. Harmless for manual aliases (their source
-    /// usually has no probe; if it does, blocking a future auto-merge
-    /// that wasn't happening anyway is a no-op).
+    /// Pass it whenever someone deletes an alias to keep the path separate,
+    /// a hand-made one too: without it the sibling-worktree pass silently
+    /// re-merges the path with a checkout of the same remote the moment its
+    /// alias is gone. Not for replacing an alias with another.
     public func remove(sourcePath: String, rejectAutoMerge: Bool = false) throws {
         let descriptor = FetchDescriptor<ProjectPathAlias>(
             predicate: #Predicate<ProjectPathAlias> { $0.sourcePath == sourcePath }

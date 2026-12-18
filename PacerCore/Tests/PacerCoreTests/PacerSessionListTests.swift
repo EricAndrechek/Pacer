@@ -13,7 +13,7 @@ struct PacerSessionListTests {
 
     private static func makeContainer() throws -> ModelContainer {
         try ModelContainer(
-            for: Account.self, AccountSessionInfo.self, ProjectMeta.self,
+            for: Account.self, AccountSessionInfo.self, ProjectPathProbe.self,
             AccountActivation.self, AccountDailyAggregate.self, TokenSample.self,
             RateLimitSample.self, UsageLimitSample.self, ExtraUsageSample.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -69,9 +69,10 @@ struct PacerSessionListTests {
         #expect(row.model == "claude-fable-5-1")
     }
 
-    /// `colorSeed` is a git remote *or* a canonical path — it exists to be a
-    /// stable colour input. Publishing the fallback under a field called
-    /// `repository` would hand a caller a local directory and call it a remote.
+    /// An `origin` can be a folder on this Mac. Publishing that under a field
+    /// called `repository` would hand a caller a directory and call it a
+    /// remote. And a store the CLI reads before the app rewrote it still holds
+    /// remotes as they were written: the token stays out of the output (#681).
     @MainActor
     @Test func onlyARealRemoteIsReportedAsTheRepository() throws {
         let container = try Self.makeContainer()
@@ -79,19 +80,23 @@ struct PacerSessionListTests {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         Self.session(context, id: "s1", account: "a", path: "/tmp/with-remote", minutesAgo: 1, now: now)
         Self.session(context, id: "s2", account: "a", path: "/tmp/no-remote", minutesAgo: 1, now: now)
-        let withRemote = ProjectMeta(projectPath: "/tmp/with-remote")
-        withRemote.colorSeed = "git@github.com:Acme/thing.git"
-        let noRemote = ProjectMeta(projectPath: "/tmp/no-remote")
-        noRemote.colorSeed = "/tmp/some/other/canonical/path"
-        context.insert(withRemote)
-        context.insert(noRemote)
+        Self.session(context, id: "s3", account: "a", path: "/tmp/not-rewritten", minutesAgo: 1, now: now)
+        Self.session(context, id: "s4", account: "a", path: "/tmp/unprobed", minutesAgo: 1, now: now)
+        context.insert(ProjectPathProbe(path: "/tmp/with-remote", gitRoot: "/tmp/with-remote",
+                                        originURL: "git.example.com/Acme/thing"))
+        context.insert(ProjectPathProbe(path: "/tmp/no-remote", gitRoot: "/tmp/no-remote",
+                                        originURL: "/tmp/some/other/checkout"))
+        context.insert(ProjectPathProbe(path: "/tmp/not-rewritten", gitRoot: "/tmp/not-rewritten",
+                                        originURL: "https://alice:EXAMPLETOKEN@git.example.com/Acme/old.git"))
         try context.save()
 
         let rows = try PacerSessionLookupBuilder.list(
             container: container, withinSeconds: 3600, account: nil, now: now).sessions
         #expect(rows.first { $0.projectPath == "/tmp/with-remote" }?.repository
-            == "git@github.com:Acme/thing.git")
+            == "git.example.com/Acme/thing")
         #expect(rows.first { $0.projectPath == "/tmp/no-remote" }?.repository == nil)
+        #expect(rows.first { $0.projectPath == "/tmp/not-rewritten" }?.repository == "git.example.com/Acme/old")
+        #expect(rows.first { $0.projectPath == "/tmp/unprobed" }?.repository == nil)
     }
 
     @MainActor

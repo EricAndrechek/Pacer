@@ -251,6 +251,7 @@ struct UpdateFeedbackCopyTests {
         #expect(UpdateCopy.menuInstall("0.9.5") == "Update to 0.9.5 — Restart")
         #expect(UpdateCopy.downloading("0.9.5") == "Downloading 0.9.5…")
         #expect(UpdateCopy.checkForUpdates == "Check for Updates…")
+        #expect(UpdateCopy.sourceBuild == "Updates are off in builds made from source")
     }
 
     @Test("the status menu offers the install only while an update is available or ready")

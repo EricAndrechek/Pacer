@@ -132,4 +132,8 @@ public enum ClaudeCodeMetaKey {
     /// Bumped to force a one-time backfill that records a stable color
     /// seed (`ProjectMeta.colorSeed`) for every existing project.
     public static let colorSeedVersion = "color_seed_version"
+
+    /// Which `GitRemoteAddress` rules the stored git remotes were rewritten
+    /// under. See `StoredGitRemotes`.
+    public static let gitRemoteVersion = "git_remote_version"
 }

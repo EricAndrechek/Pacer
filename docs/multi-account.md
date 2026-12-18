@@ -491,7 +491,8 @@ tier (`rateLimitTier`, rendered as `Max 20×`) rather than the family, because
 times 20% of a 5× one. `/v1/accounts` carries both `subscriptionType` and, per account, `activeSessions` / `recentSessions`
 — because a rate-limit window is account-wide and a burn rate therefore already
 includes every session drawing on it. `/v1/sessions` lists those sessions with
-their project, path, model and git remote. It deliberately does not carry a
+their project, path, model and git remote (`repository`, as
+`git.example.com/acme/api`: no scheme, login, port or credential). It deliberately does not carry a
 branch: a branch changes without producing a turn for Pacer to observe, so a
 stored one would be wrong more often than right, and a local caller can read it
 from the path at the moment it asks.

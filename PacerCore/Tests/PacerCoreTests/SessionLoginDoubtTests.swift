@@ -182,7 +182,7 @@ struct SessionLoginDoubtTests {
 
     static func makeContainer() throws -> ModelContainer {
         try ModelContainer(
-            for: Account.self, AccountSessionInfo.self, ProjectMeta.self,
+            for: Account.self, AccountSessionInfo.self, ProjectPathProbe.self,
             AccountActivation.self, AccountDailyAggregate.self, DailyAggregate.self,
             SessionInfo.self, TokenSample.self, ClaudeCodeMeta.self,
             RateLimitSample.self, UsageLimitSample.self, ExtraUsageSample.self,

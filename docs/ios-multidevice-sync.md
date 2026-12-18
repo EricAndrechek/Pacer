@@ -178,11 +178,12 @@ fields:
 - `path:<canonical-local-path>` fallback for origin-less / non-git dirs —
   correctly stays per-Mac.
 
-Normalization is **pure-string over the already-cached
-`ProjectPathProbe.originURL`** (zero new `.git/config` reads, honoring the #107
-`originBackfillAttempted` gate): rewrite scp-like syntax, strip
-scheme/userinfo/port (so ssh and https checkouts collapse, and no PAT reaches
-CloudKit), lowercase host only, strip trailing `.git`/slashes. Monorepo
+Normalization is done: `ProjectPathProbe.originURL` holds the address
+`GitRemoteAddress` gives (#681; zero new `.git/config` reads, honoring the #107
+`originBackfillAttempted` gate): scp-like syntax rewritten,
+scheme/userinfo/port stripped (so ssh and https checkouts collapse, and no PAT
+reaches CloudKit), only the host lowercased, trailing `.git`/slashes stripped. An
+address that starts with `/` is a local repository and stays per-Mac. Monorepo
 subprojects fold to the repo by default with an opt-in
 `#<git-root-relative-subpath>` qualifier.
 

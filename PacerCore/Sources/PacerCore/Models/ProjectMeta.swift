@@ -21,8 +21,13 @@ public final class ProjectMeta {
     @Attribute(.unique) public var projectPath: String
 
     /// Frozen color seed captured when the project was first seen — the
-    /// git remote origin URL when the project has one, else its canonical
-    /// path. The UI hashes this into a stable palette color
+    /// git remote's normalised address when the project has one, else its
+    /// canonical path. Pacer 0.9.22 and earlier recorded the address as
+    /// written; those seeds stay as they are, or every such project would
+    /// change color, unless they held a password or a token
+    /// (`StoredGitRemotes`). So this is only ever hashed, never shown or
+    /// compared: the repository is `ProjectPathProbe.originURL`.
+    /// The UI hashes this into a stable palette color
     /// (`pacerProjectColor`). Recording it (rather than hashing the live
     /// path each render) means the color survives a folder rename, a
     /// remote change, or a rank reshuffle. Declared optional with a
