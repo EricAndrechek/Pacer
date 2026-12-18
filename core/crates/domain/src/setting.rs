@@ -6,11 +6,55 @@ use crate::{AccountId, Extras, UtcMs, WriterId};
 
 /// Where a setting holds.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(tag = "scope", content = "scope_of", rename_all = "snake_case")]
+#[serde(from = "ScopeFields", into = "ScopeFields")]
 pub enum SettingScope {
     Everywhere,
     Machine(WriterId),
     Account(AccountId),
+    /// One this version does not know. The change is kept and passed on, and
+    /// answers no question of this version's.
+    Other {
+        word: String,
+        of: Option<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct ScopeFields {
+    scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_of: Option<String>,
+}
+
+impl From<ScopeFields> for SettingScope {
+    fn from(ScopeFields { scope, scope_of }: ScopeFields) -> Self {
+        match (scope.as_str(), scope_of) {
+            ("everywhere", None) => Self::Everywhere,
+            ("machine", Some(of)) => Self::Machine(WriterId::new(of)),
+            ("account", Some(of)) => Self::Account(AccountId::new(of)),
+            (_, of) => Self::Other { word: scope, of },
+        }
+    }
+}
+
+impl From<SettingScope> for ScopeFields {
+    fn from(scope: SettingScope) -> Self {
+        let (word, scope_of) = match scope {
+            SettingScope::Everywhere => ("everywhere", None),
+            SettingScope::Machine(writer) => ("machine", Some(writer.to_string())),
+            SettingScope::Account(account) => ("account", Some(account.to_string())),
+            SettingScope::Other { word, of } => {
+                return Self {
+                    scope: word,
+                    scope_of: of,
+                };
+            }
+        };
+        Self {
+            scope: word.to_owned(),
+            scope_of,
+        }
+    }
 }
 
 /// A setting someone changed. The latest change wins, on every machine.
@@ -32,16 +76,15 @@ pub struct SettingChange {
 impl SettingChange {
     /// The setting that was changed, the same for every change of it.
     pub fn slot(&self) -> FactKey {
-        let (scope, of) = match &self.scope {
-            SettingScope::Everywhere => ("everywhere", ""),
-            SettingScope::Machine(writer) => ("machine", writer.as_str()),
-            SettingScope::Account(account) => ("account", account.as_str()),
-        };
-        FactKey::join(&["setting", &self.key, scope, of])
+        let ScopeFields { scope, scope_of } = self.scope.clone().into();
+        FactKey::join(&["setting", &self.key, &scope, &scope_of.unwrap_or_default()])
     }
 
     pub fn check(&self) -> Result<(), Invalid> {
         named("setting", &self.key)?;
+        let ScopeFields { scope, scope_of } = self.scope.clone().into();
+        named("scope", &scope)?;
+        scope_of.map_or(Ok(()), |of| named("scope_of", &of))?;
         named("writer", self.writer.as_str())?;
         moment("at", self.at)
     }

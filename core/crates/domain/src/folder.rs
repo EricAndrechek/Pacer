@@ -55,12 +55,16 @@ pub struct Repository {
     /// The repository this one is a submodule of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(flatten)]
+    pub extras: Extras,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remote {
     pub name: String,
     pub address: RemoteAddress,
+    #[serde(flatten)]
+    pub extras: Extras,
 }
 
 /// Where a remote is, as `host/path`. The only way to make one is to parse a git

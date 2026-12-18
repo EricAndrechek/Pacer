@@ -16,8 +16,9 @@ use crate::{
 ///
 /// Two kinds arrive here and cannot collide. What a provider said is stored
 /// under `<provider>.<name>` ([`Extras::set`]). A name without a dot was written
-/// by a newer Pacer, and is written back untouched.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// by a newer Pacer, and is written back untouched. Every part of a fact that is an
+/// object of its own has them too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Extras(BTreeMap<String, Value>);
 

@@ -82,6 +82,7 @@ pub fn look(at: i64, folder: &str, remote: &str) -> FolderObservation {
             remotes: vec![Remote {
                 name: "origin".into(),
                 address,
+                extras: Extras::default(),
             }],
             ..Repository::default()
         }),
@@ -342,6 +343,10 @@ pub fn scopes() -> Vec<SettingScope> {
         SettingScope::Everywhere,
         SettingScope::Machine(WriterId::new("w1")),
         SettingScope::Account(account(0)),
+        SettingScope::Other {
+            word: "project".into(),
+            of: Some("git.example/acme/app".into()),
+        },
     ]
 }
 

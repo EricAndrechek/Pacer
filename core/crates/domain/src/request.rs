@@ -60,6 +60,8 @@ pub struct Request {
 pub struct ReportedCost {
     pub amount: f64,
     pub unit: Unit,
+    #[serde(flatten)]
+    pub extras: Extras,
 }
 
 /// What tells one request from every other.
@@ -362,6 +364,7 @@ mod tests {
         pushed.cost = Some(ReportedCost {
             amount: 0.25,
             unit: Unit::usd(),
+            extras: Extras::default(),
         });
         assert_eq!(settle(vec![pushed.clone()]), vec![pushed.clone()]);
 

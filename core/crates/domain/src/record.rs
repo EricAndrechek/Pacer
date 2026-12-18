@@ -192,6 +192,19 @@ mod tests {
     }
 
     #[test]
+    fn what_a_newer_pacer_adds_anywhere_comes_back() {
+        for line in [
+            r#"{"v":1,"t":"folder","key":"folder/w1/%2Fw%2Facme/5","provider":"claude-code","writer":"w1","at":5,"folder":"/w/acme","state":"repository","repo":{"main":"/w/acme","top":"/w/acme","remotes":[{"name":"origin","address":"git.example/acme/app","fetched":7}],"shallow":true}}"#,
+            r#"{"v":1,"t":"total","key":"total/claude-code/writer/w1/s1////","provider":"claude-code","writer":"w1","at":5,"session":"s1","cost":{"amount":2.0,"unit":"usd","of_plan":0.5}}"#,
+            r#"{"v":1,"t":"setting","key":"setting/alerts/project/git.example%2Facme","name":"alerts","scope":"project","scope_of":"git.example/acme","value":true,"at":5,"writer":"w1"}"#,
+        ] {
+            let record = read_record(line).unwrap_or_else(|error| panic!("{error}: {line}"));
+            assert!(!matches!(record, Record::Unknown(_)));
+            assert_eq!(write_record(&record), line);
+        }
+    }
+
+    #[test]
     fn a_kind_from_a_newer_pacer_is_kept_whole() {
         let line = r#"{"at":5,"key":"mood/1","t":"mood","v":1,"writer":"w1"}"#;
         let record = read_record(line).unwrap();
