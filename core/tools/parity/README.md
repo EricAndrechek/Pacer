@@ -50,9 +50,7 @@ D <day_utc> <model> <rows> <input> <output> <cache_read> <cache_5m> <cache_1h> <
 - `thinking`: `-` when the line did not report it (a nil, never 0).
 - `finished`: the finished-message marker (`stop_reason` present) as `1`/`0`;
   `-` when the producer does not know. The Swift store keeps none, so its
-  exports say `-`; `compare.py` treats it as a field like any other, so a
-  Rust export that fills it will show a count for that field only. Normalise
-  before comparing if that is not wanted.
+  exports say `-`, and `compare.py` skips this column where either side does.
 - `session`: the session id, `""` when none.
 - Rows sorted by plain string comparison of every column; `D` lines sorted by
   (day, model). `D` is derived from `R` (UTC day of `ms`); `thinking` there

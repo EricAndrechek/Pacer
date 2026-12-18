@@ -64,6 +64,21 @@ class Parity(unittest.TestCase):
         code, text = self.cmp(a, b)
         self.assertEqual(code, 0, text)
 
+    def test_unknown_finished_is_not_a_difference(self):
+        a = self.run_export("a", ROWS)
+        for mark, other, want in (("-", "1", 0), ("0", "1", 1)):
+            paths = []
+            for name, value in (("x", mark), ("y", other)):
+                paths.append(os.path.join(self.d, name + mark + ".tsv"))
+                with open(a) as f, open(paths[-1], "w") as g:
+                    for line in f:
+                        p = line.split("\t")
+                        if p[0] == "R":
+                            p[9 + 1] = value
+                        g.write("\t".join(p))
+            code, text = self.cmp(*paths)
+            self.assertEqual(code, want, text)
+
     def test_differences_are_counted_and_private(self):
         a = self.run_export("a", ROWS)
         changed = [ROWS[0][:3] + (11,) + ROWS[0][4:], ROWS[2]]  # drop row 2, change input

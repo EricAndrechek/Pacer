@@ -60,7 +60,8 @@ def compare(a_path, b_path, out=sys.stdout):
     say("missing in A (only in B)", len(only_b), [h(k) for k in only_b[:EXAMPLES]])
     both = sorted(set(a) & set(b))
     for i, col in enumerate(R_COLS):
-        bad = [k for k in both if a[k][i] != b[k][i]]
+        bad = [k for k in both if a[k][i] != b[k][i]
+               and not (col == "finished" and "-" in (a[k][i], b[k][i]))]
         say(f"field differs: {col}", len(bad), [h(k) for k in bad[:EXAMPLES]])
     # Daily totals, by (day, model): shown as a count of cells, never a name.
     cells = sorted(set(da) | set(db))
