@@ -37,6 +37,10 @@
   { "why": "secret: an unescaped # in the password", "address": "https://alice:hunt#er2@git.example.com/acme/api.git", "normalized": null },
   { "why": "secret: the scheme was left out", "address": "alice:EXAMPLETOKEN123@git.example.com/acme/api.git", "normalized": null },
   { "why": "secret: the scheme was left out, token only", "address": "EXAMPLETOKEN123@git.example.com/acme/api.git", "normalized": null },
+  { "why": "secret: a password, and the scheme left out", "address": "//alice:hunter2@git.example.com/acme/api.git", "normalized": null },
+  { "why": "secret: a token in a query, without a scheme", "address": "git.example.com/acme/api.git?private_token=hunter2", "normalized": null },
+  { "why": "secret: a token in a fragment, without a scheme", "address": "git.example.com/acme/api.git#hunter2", "normalized": null },
+  { "why": "secret: a query in the short ssh form", "address": "git@git.example.com:acme/api.git?token=hunter2", "normalized": null },
 
   { "why": "home-relative on a personal server: alice", "address": "alice@box.example:api.git", "normalized": "box.example/~alice/api" },
   { "why": "home-relative on a personal server: bob, another repository", "address": "bob@box.example:api.git", "normalized": "box.example/~bob/api" },

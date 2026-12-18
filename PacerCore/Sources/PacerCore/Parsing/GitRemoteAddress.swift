@@ -133,6 +133,8 @@ public enum GitRemoteAddress {
 
         static func read(_ raw: String) -> Parts? {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            // `//alice:token@host/…` is a URL without its scheme, not a folder.
+            if text.hasPrefix("//") { return nil }
             if text.hasPrefix("/") { return Parts(kind: .local, path: text[...]) }
             guard let colon = text.range(of: "://") else { return readSchemeless(text) }
             return readURL(scheme: text[..<colon.lowerBound], rest: text[colon.upperBound...])
@@ -168,6 +170,8 @@ public enum GitRemoteAddress {
         /// git's short ssh form, `[user@]host:path`, or an address that is
         /// already normalised, `host/path`.
         private static func readSchemeless(_ text: String) -> Parts? {
+            // Git knows no query here, so what follows may be anything, a token too.
+            guard !text.contains(where: { $0 == "?" || $0 == "#" }) else { return nil }
             var authority = text.prefix { $0 != ":" && $0 != "/" }
             if authority.contains("["), let close = text.firstIndex(of: "]") {
                 // `user@[host:port]:path` and `[user@host:port]:path`.
