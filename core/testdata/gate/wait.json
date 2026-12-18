@@ -354,9 +354,8 @@
     },
     {
       "name": "the-next-full-window-is-waited-for-in-turn",
-      "proves": "The five hours reset and the week is still full: one wait, two pauses, then it stops.",
+      "proves": "The pause names the week, which resets last; once the five hours roll over the wait stops at once as the week is too far off.",
       "rule": "T4",
-      "doubt": "Q1",
       "world": {
         "readings": [
           {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 600, "read_ago": 60},
@@ -379,8 +378,16 @@
           "args": ["gate"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 10m (Wed 9:10 AM)."],
-            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "resets_in": "600", "switch": "none"}
+            "out": ["pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
+              "switch": "none"
+            }
           }
         },
         {
@@ -388,18 +395,14 @@
           "args": ["wait"],
           "expect": {
             "exit": 20,
-            "took": 585,
-            "out": [
-              "pace: 5h at 99% >= safe limit 98% — waiting ~9m for reset (Wed 9:10 AM)…",
-              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."
-            ],
+            "out": ["pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."],
             "verdict": {
               "status": "paused",
               "account": "acme0001-main",
               "window": "seven_day",
               "used": "99",
               "limit": "98",
-              "resets_in": "319400",
+              "resets_in": "319985",
               "switch": "none"
             }
           }
@@ -443,8 +446,7 @@
             "exit": 0,
             "took": 3000,
             "out": [
-              "pace: 5h at 99% >= safe limit 98% — waiting ~10m for reset (Wed 9:10 AM)…",
-              "pace: 7d at 99% >= safe limit 98% — waiting ~40m for reset (Wed 9:50 AM)…",
+              "pace: 7d at 99% >= safe limit 98% — waiting ~50m for reset (Wed 9:50 AM)…",
               "pace: reset — the 7d window rolled over; headroom restored (5h 2%, 7d 0%). Resume."
             ],
             "verdict": {"status": "go", "go_until": "2026-01-14T10:05:00Z"}

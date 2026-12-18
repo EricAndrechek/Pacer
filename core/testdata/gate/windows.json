@@ -599,10 +599,9 @@
       ]
     },
     {
-      "name": "two-windows-full-names-the-one-that-resets-first",
-      "proves": "With the five hours and the week both spent, the PAUSE names the five hours, though room is days away.",
+      "name": "two-windows-full-names-the-one-that-resets-last",
+      "proves": "With the five hours and the week both spent, the PAUSE names the week: room is days away.",
       "rule": "V2",
-      "doubt": "Q1",
       "world": {
         "readings": [
           {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
@@ -614,14 +613,14 @@
           "args": ["gate"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in 1h 40m (Wed 10:40 AM)."],
+            "out": ["pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
             "verdict": {
               "status": "paused",
               "account": "acme0001-main",
-              "window": "five_hour",
+              "window": "seven_day",
               "used": "99",
               "limit": "98",
-              "resets_in": "6000",
+              "resets_in": "320000",
               "switch": "none"
             }
           }
@@ -630,9 +629,8 @@
     },
     {
       "name": "two-windows-full-in-a-session",
-      "proves": "The same as an agent reads it: wait, it resumes at the five-hour reset. It does not.",
+      "proves": "The same as an agent reads it: stop and tell the user, since the week is too far off to wait for.",
       "rule": "V2",
-      "doubt": "Q1",
       "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
       "world": {
         "readings": [
@@ -645,14 +643,16 @@
           "args": ["gate", "--model", "opus"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then."],
+            "out": [
+              "pace: PAUSE — this login is at its limit until Sun 1:53 AM, longer than a wait sleeps through. Checkpoint, stop, and tell the user when it resets."
+            ],
             "verdict": {
               "status": "paused",
               "account": "acme0001-main",
-              "window": "five_hour",
+              "window": "seven_day",
               "used": "99",
               "limit": "98",
-              "resets_in": "6000",
+              "resets_in": "320000",
               "switch": "none"
             }
           }
@@ -689,8 +689,8 @@
       ]
     },
     {
-      "name": "a-known-reset-is-named-before-an-unknown-one",
-      "proves": "A window with no reset time counts as resetting last.",
+      "name": "an-unknown-reset-is-named-after-a-known-one",
+      "proves": "A window with no reset time counts as resetting last, so it is the one named.",
       "rule": "V2",
       "world": {
         "readings": [
@@ -703,16 +703,8 @@
           "args": ["gate"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM)."],
-            "verdict": {
-              "status": "paused",
-              "account": "acme0001-main",
-              "window": "seven_day",
-              "used": "99",
-              "limit": "98",
-              "resets_in": "320000",
-              "switch": "none"
-            }
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 98%, resets in ? (?)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "99", "limit": "98", "switch": "none"}
           }
         }
       ]

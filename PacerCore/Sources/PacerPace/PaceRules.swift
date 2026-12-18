@@ -527,7 +527,7 @@ enum PaceRules {
     }
 
     /// The binding window that is at or over its limit — or, with a horizon,
-    /// projected to fill inside it — and resets soonest. Nil means headroom.
+    /// projected to fill inside it — and resets last. Nil means headroom.
     static func evaluate(_ rows: [PaceRow], cap: Cap, margin: Int = 0, horizon: Int) -> Trip? {
         var best: Trip?
         var bestSeconds = 0.0
@@ -547,8 +547,10 @@ enum PaceRules {
             } else {
                 continue
             }
-            let s = row.resetsIn.map(PaceFormat.number) ?? 9_999_999
-            if best == nil || s < bestSeconds {
+            // The pause names the window that resets last: that is when work
+            // can resume. No reset time comes after every known one.
+            let s = row.resetsIn.map(PaceFormat.number) ?? .infinity
+            if best == nil || s > bestSeconds {
                 best = Trip(label: row.label, percentText: row.percentText, resetsIn: row.resetsIn,
                             why: why, hitEta: row.hitEta, limit: limit,
                             identity: row.identity, account: row.account, safe: safe,

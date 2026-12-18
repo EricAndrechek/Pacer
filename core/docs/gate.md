@@ -72,7 +72,7 @@ vectors hold every line whole.
 | | Rule | |
 |---|---|---|
 | V1 | PAUSE when any binding window is at or over its limit. | now |
-| V2 | The pause names the window that resets soonest. No reset time is last; a tie goes to the first listed. | now, Q1 |
+| V2 | The pause names the window that resets last among those at their limit: that is when work can resume. No reset time comes after every known one; a tie goes to the first listed. | now |
 | V3 | A GO ends when the first binding window would reach its limit at its burn, unless it resets before: at least 60 s, at most `--max-age`. | now |
 | V4 | `--eta D` also pauses when a window is forecast to fill within D, ends a GO when one would be, and ends that pause when the forecast clears. | stage 4 |
 | P1 | In a session no percentages are printed, only go, pause and what to do: agents planned with the numbers. `--pacing` beats `PACER_PACING`, the session's mode file and that default, in this order. An unusable setting warns on stderr and is skipped. | now, Q13 |
@@ -157,9 +157,6 @@ suite fails on any difference.
 The Swift code does these today. Each looks like a mistake, or worth a decision
 before it is copied.
 
-- **Q1** With the five hours and the week both full, the pause names the five
-  hours and tells an agent "it resumes then". It does not: the wait moves on to
-  the week and exits 20. Naming the last one to reset would be true.
 - **Q2** Some verdicts do not go stale. One with no readable time stands for
   good. One from the future (the clock was set back) stands until that time
   comes. After one failed gate `status` says `unknown` for 15 minutes, though
