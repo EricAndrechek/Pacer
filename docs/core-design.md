@@ -49,7 +49,8 @@ client of it and optional.
 | Piece | What it is | Ships |
 | --- | --- | --- |
 | `pacer` | one Rust binary: the daemon (`pacer daemon`) and the command line | everywhere |
-| Claude Code plugin | a few lines that hand the limit headers to the daemon | where Claude Code runs |
+| Claude Code plugins | one hands limits to the daemon, one pauses and wakes agents; each optional | where Claude Code runs |
+| statusline step | a tiny `#![no_std]` binary, for when the plugin is not used | where Claude Code runs |
 | Pacer.app | SwiftUI menu bar and dashboard, widgets: clients of the core | macOS |
 | desktop UI | tray and window, toolkit to be chosen | Linux, Windows (stage 5) |
 
@@ -62,7 +63,7 @@ command on PATH links to it.
 | Data | Source, in order of preference |
 | --- | --- |
 | Per-request tokens, cache tiers, cost, latency, tools, errors | OpenTelemetry push to the daemon, ~2 s after each request, `claude -p` included |
-| 5h / 7d limits, and which account | the plugin; usage endpoint with a full login |
+| 5h / 7d limits, and which account | the plugin, or the statusline step (no account); usage endpoint with a full login |
 | Per-model weekly limits | the plugin; usage endpoint |
 | Other accounts' room, readings while nothing runs | usage endpoint, full login only |
 | Session name, folder, prompt-cache state | transcripts; the plugin |
@@ -74,16 +75,22 @@ Rules the measurements impose:
   Claude Code's percentage can sit one point under the endpoint's. A reading
   is stored with its source and time; near a safe limit the core treats a
   Claude Code reading as up to one point low.
-- **Proposed: a small Claude Code plugin is the limits source.** Measured: it
-  sees every response's limit headers and the organization id, in interactive
-  sessions, `claude -p` and the Agent SDK, with no extra call, no added startup
-  time and no change to anything printed. It reads only those headers, sends
-  them to the daemon's socket, and does nothing when the daemon is away. One
-  settings entry, in the same consented diff as OpenTelemetry.
-- With it, the statusline step, `pacer run` and checks of Pacer's own are not
-  built. A version of Claude Code too old for plugins gives tokens and cost but
-  no limits, and Pacer says so; the statusline step stays on paper as the
-  fallback if that turns out to matter.
+- **Two ways to read limits, one used at a time.** Setup picks the plugin where
+  it is allowed and wanted, else the statusline step. Never both by default:
+  limits belong to the account, so one normal session keeps every session on it
+  current, and the daemon drops repeats if both happen to run.
+  - *Plugin:* every response's limit headers and the organization id, in
+    interactive sessions, `claude -p` and the Agent SDK; no extra call, no
+    measurable delay, nothing printed, nothing added to the agent's context.
+  - *Statusline step:* for older Claude Code, organizations that ban outside
+    plugins, people who do not want a plugin, and as the way back if plugins
+    lose this data.
+  - *Neither runs* in safe mode, or where an organization allows only its own
+    hooks. Tokens and cost still arrive (OpenTelemetry, transcripts); limits
+    then come from another session on the account or from the usage endpoint.
+    `--bare` does not use subscription logins, so it has no limits to read.
+  - When requests arrive without a limit reading for a while, Pacer says which
+    case applies and offers the fix. A reading always shows its age.
 - The JSONL stays the ground truth. Pushed data gives freshness; a scan on
   start and on a slow cadence reconciles, so nothing missed while the daemon
   was down is lost.
@@ -177,10 +184,15 @@ wins.
 ### One record format, and sync later
 
 Plain JSON Lines, compressed with zstd, in small batches that never change
-once written, one series per machine. Used for export, import and backup now,
-and as the wire format if sync comes. Measured: 49 bytes a request, about 82 MB
-for 1.66 M requests, against a 1.9 GB store. Parquet is 12% smaller but cannot
-be appended to; syncing a live database file loses data.
+once written, one series per machine. These are what travels between machines;
+each machine still answers from its own local database, and works the same with
+sync off or the network down. Measured: 49 bytes a request, about 82 MB for
+1.66 M requests and 97 MB with every limit reading, against a 1.9 GB store (of
+which the request table is 625 MB, its seven indexes 592 MB, and the rest
+change history, forecasts and totals that each machine can rebuild). Parquet is
+12% smaller but cannot be appended to. Copying the database itself does not
+merge two machines: Litestream, the closest fit, documents one writer per
+database. It stays an option for backup.
 
 - Importing a batch twice, or in any order, changes nothing.
 - Each batch names the one before it, so a gap or a copied machine shows.
@@ -227,7 +239,7 @@ lists, so the compiler keeps the walls up:
 | `forecast` | the forecast engines (stage 4) |
 | `api`, `daemon`, `client` | the messages, the server, the client |
 | `pacer` | the program; the only place implementations are chosen |
-| `statusline` | only if the fallback is needed |
+| `statusline` | the statusline step; depends on nothing |
 
 - **Interfaces exist where there are two implementations now** (a test version
   counts) or certainly soon: store, usage source, notifications, credentials,
@@ -241,28 +253,32 @@ lists, so the compiler keeps the walls up:
 - **One change signal**: each write returns a revision and what kind of thing
   changed; every client listens to that.
 
-## Other agents and extensions
+## Other agents
 
-Nothing but Claude Code is supported now. Built in from day one, because
-stored data cannot be fixed later:
+Nothing but Claude Code is supported now. Each agent is its own crate
+(`source-claude`, later `source-copilot` and so on) behind the same interface.
+Built in from day one, because stored data cannot be fixed later:
 
 - every fact names the agent that wrote it, and every account says who bills;
-- a limit is data (id, window, unit, scope, what happens at 100%), and the words
-  "five hour" and "seven day" appear only in `source-claude`, checked in CI;
-- token kinds never overlap, and "not reported" is never zero;
+- a limit belongs to an account and is data: id, window, unit, scope, which
+  products draw on it, and what happens at the end (blocked, or a budget, then
+  blocked). The words "five hour" and "seven day" appear only in
+  `source-claude`, checked in CI;
+- token kinds never overlap; "not reported" is never zero; input whose cached
+  part is unknown is its own kind;
+- a reported cost has a unit (dollars, credits, requests), and a turn can carry
+  a charge for several requests;
+- usage known only as a total (a session, or a day) is stored as a total and
+  never added to requests that cover the same work;
 - fields the core does not know are kept, exported and synced as they came.
 
-Codex fits: its session files carry tokens and limits, including a 30-day
-window. No Codex code is written until it is chosen as a feature.
+Checked against Codex, GitHub Copilot and Google's products (December 2026).
+Copilot: AI credits a month since 2026-06-01, per-call records in the Copilot
+CLI's files, the month's total only from GitHub's billing endpoint. Google:
+Gemini CLI stopped serving individual plans on 2026-06-18; Antigravity reports
+its quota; the Gemini app leaves no usage data on the machine.
 
-**Extensions are separate programs** that exchange JSON lines with the daemon,
-in any language, turned on by the user. Libraries loaded into Pacer are ruled
-out (no stable Rust binary interface, Mac code signing, one crash takes both
-down), and Cargo packages need a compiler most users lack. Pacer never sends an
-extension a credential, though a program running as the user could read the
-files itself. A forecast from an extension is scored before it is shown. Only
-the message shape is fixed now; the extension system is built when there is a
-first real one.
+No third-party extension system is planned.
 
 ## Interface
 
@@ -273,10 +289,22 @@ first real one.
   and whether it needs a token.
 - The CLI talks to the daemon; with no daemon it reads the store directly.
 
-## Statusline step (fallback, not planned)
+## Two plugins, both optional
 
-Replaced by the plugin above. The design and its measurements stay in the
-research doc in case older versions of Claude Code need it.
+Shipped from the marketplace entry Pacer already has, each with its own switch:
+
+- **Readings:** the limits source above. The agent never sees it.
+- **For agents:** today's skill, plus pausing done by the plugin instead of by
+  commands the agent must remember to run. Tested: while paused, the plugin
+  refused a command and the agent ended its turn; when there was room, the
+  plugin started a new turn and the work went on. `pacer gate` and `pacer wait`
+  stay for scripts, `claude -p` and other agents.
+
+## Statusline step
+
+The design and its measurements are in the research doc: Pacer's binary is the
+statusline when there is none, a few lines in a native one, or a step in front
+that passes the bytes on and becomes the user's own command.
 
 ## macOS
 
@@ -396,7 +424,7 @@ files), toast notifications.
 - The daemon beside today's Open-at-Login item, and after a real Sparkle update.
 - How a widget reads from the daemon.
 - The oldest Claude Code version that loads the plugin, and what it sees at a
-  limit.
+  limit. Whether the agent plugin can hold a `claude -p` run.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.

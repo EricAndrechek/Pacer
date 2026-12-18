@@ -151,6 +151,22 @@ Claude Code. Measured on 2.1.352, with the module posting to a Unix socket
   SDK's init message lists the plugin's name. The oldest version that supports
   modules is not known, nor is the behaviour at a limit (429).
 
+What still works where (interactive and `-p` runs, 2.1.352):
+
+| Session | Statusline | Plugin | OpenTelemetry, transcript |
+| --- | --- | --- | --- |
+| normal | yes (not `-p`) | yes | yes |
+| `-p` in an untrusted folder | no | yes | yes |
+| safe mode | no | no | yes |
+| managed: `allowManagedHooksOnly` or `disableAllHooks` | no | no | yes |
+| managed: `strictKnownMarketplaces: []` | yes (not `-p`) | no | yes |
+| `--bare` | runs, without limits | no | no (no subscription login) |
+
+An interactive session in an untrusted folder does not start until it is
+accepted. A plugin with only a hooks module adds nothing to the context
+(`/context` identical on and off). `/context` alone in a fresh `-p` run can show
+a 400k window; real runs used 1M with and without the plugin (15 of 15).
+
 Also checked, and not usable: OpenTelemetry raw bodies and the traces beta (no
 headers); `ANTHROPIC_LOG=debug` (prints headers to stdout); `claude -p
 "/usage"` (session cost only); `ANTHROPIC_BASE_URL` through a local proxy
