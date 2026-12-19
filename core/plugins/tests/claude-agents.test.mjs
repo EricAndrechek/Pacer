@@ -1,0 +1,332 @@
+// The agents plugin against a Claude Code and a `pacer` made of a few functions.
+// `core/docs/gate.md` says what the real `pacer` answers.
+
+import assert from 'node:assert/strict'
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+
+import * as words from '../claude-agents/hooks/words.js'
+
+const HOOKS = new URL('../claude-agents/hooks/', import.meta.url)
+const copies = mkdtempSync(join(tmpdir(), 'pacer-agents-'))
+after(() => rmSync(copies, { recursive: true }))
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const NOW = new Date(2026, 0, 5, 10, 0).getTime()
+const MODEL = 'claude-haiku-5-5'
+
+const settled = async () => {
+  for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done))
+}
+
+/** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0 } = {}) {
+  const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [] }
+  const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app }
+  const answer = async (file, code = 10) => {
+    it.asked++
+    if (it.gate instanceof Error) throw it.gate
+    if (typeof it.gate === 'number') return { exitCode: it.gate }
+    it.files[file] = typeof it.gate === 'string' ? it.gate : JSON.stringify({ status: 'paused', ...it.gate })
+    return { exitCode: code }
+  }
+  const $ = {
+    clock: {
+      now: async () => it.now,
+      sleep: async ms => void (it.slept += ms),
+      after: (ms, work) => {
+        const timer = { at: it.now + ms, work, cancel: () => it.timers.splice(it.timers.indexOf(timer), 1) }
+        it.timers.push(timer)
+        return timer
+      },
+    },
+    command: { register: async command => void (it.command = command.name) },
+    env: { get: async name => env[name] },
+    fs: {
+      exists: async path => !it.isAbsent && path === '/opt/bin/pacer',
+      read: async path => it.files[path],
+    },
+    process: {
+      run: async argv => answer(argv[argv.indexOf('--state') + 1]),
+      spawn: ({ argv }) => {
+        let finish
+        const exit = new Promise(done => (finish = done))
+        const child = { name: argv.join(' '), argv }
+        child.end = async code => {
+          it.children.splice(it.children.indexOf(child), 1)
+          finish({ done: true, value: { code } })
+          await settled()
+        }
+        it.children.push(child)
+        return { next: () => exit, return: async () => void (it.children.includes(child) && child.end()) }
+      },
+    },
+    prompt: { submit: async ({ text }) => void it.said.push(text) },
+    session: { authorize: async () => login && { kind: login }, id: async () => 'abcdef01-2345', model: async () => MODEL },
+    ui: { status: text => void (it.line = text) },
+  }
+
+  // A copy of its own, as a session has: the modules keep what they know.
+  const copy = mkdtempSync(join(copies, 'hooks-'))
+  cpSync(HOOKS, copy, { recursive: true })
+  const { register } = await import(join(copy, 'agents.js'))
+  const hooks = {}
+  register((event, ...rest) => (hooks[event] = rest.at(-1)))
+
+  it.child = word => it.children.find(child => child.name.includes(word))
+  /** Ends `pacer wait`, and then the time that spreads the sessions. */
+  it.room = async () => {
+    await it.child('wait').end(0)
+    await it.children.find(child => child.argv[0] === 'sleep' && child.argv[1] <= 60)?.end(0)
+  }
+  it.pass = async ms => {
+    it.now += ms
+    for (const timer of it.timers.filter(timer => timer.at <= it.now)) timer.work()
+    await settled()
+  }
+  /** A request. Says whether it has been sent yet. */
+  it.request = async (more = {}) => {
+    const request = { isSent: false }
+    const step = hooks['turn.step']($, { model: MODEL, index: 1, ...more }, async function* () {
+      request.isSent = true
+      return 'answer'
+    })
+    request.answer = step.next()
+    await settled()
+    return request
+  }
+  /** A tool call after a request of the same loop: what the agent reads after its result. */
+  it.tool = async (more = {}) => {
+    await it.request(more)
+    const result = { result: 'done', context: ['kept'] }
+    const { context } = await hooks['tool.call']($, { tool: 'Bash', ...more }, async () => result)
+    assert.equal(context[0], 'kept')
+    await settled()
+    return context[1]
+  }
+  it.prompt = async kind => {
+    let passed
+    await hooks['prompt.submit']($, { text: 'x', origin: { kind } }, async e => (passed = e))
+    assert.equal(passed.text, 'x')
+    return passed.context?.[0]
+  }
+  it.go = async () => {
+    const { text } = await hooks['command.run']($)
+    await settled()
+    return text
+  }
+  it.end = async (event, e = {}) => {
+    await hooks[event]($, e, async () => {})
+    await settled()
+  }
+  await hooks['session.start']($, { isInteractive }, async () => {})
+  await settled()
+  return it
+}
+
+const FULL = { tripWindow: '5h', resetsInSeconds: 2 * 3600 }
+const run = more => claudeCode({ isInteractive: false, gate: FULL, ...more })
+const session = more => claudeCode({ gate: FULL, ...more })
+
+// Claude Code reads the source first. At anything else it does not load the plugin, and says
+// so to the user at every start.
+test('each use of $ is a call spelled out', () => {
+  for (const file of ['agents.js', 'pacer.js']) {
+    const uses = readFileSync(new URL(file, HOOKS), 'utf8').match(/\$(\.|\?|\[).{0,40}/g)
+    assert.ok(uses.length > 5)
+    for (const use of uses) assert.match(use, /^\$\.\w+\.\w+\(/)
+  }
+})
+
+test('nothing said is a usage to plan with', () => {
+  const pause = { limit: '5h', when: '2:30 PM', since: '10:00 AM' }
+  const texts = [...Object.values(words), ...Object.values(words.wake)].map(it => {
+    if (typeof it !== 'function') return String(it)
+    return it === words.clock ? '' : it(pause) + it({ ...pause, when: undefined })
+  })
+  assert.ok(texts.length > 12)
+  for (const text of texts) assert.doesNotMatch(text, /%|percent|budget|cheap|undefined|NaN/)
+})
+
+test('a time is a time, with the day when it is another', () => {
+  const at = (...date) => words.clock(new Date(2026, 0, ...date).getTime(), NOW)
+  assert.equal(at(5, 14, 29, 58), '2:30 PM')
+  assert.equal(at(6, 1, 0), 'Tuesday 1:00 AM')
+  assert.equal(at(12, 1, 0), 'January 12 1:00 AM')
+})
+
+test('a run waits, and goes on when there is room', async () => {
+  const it = await run()
+  const request = await it.request()
+  assert.equal(request.isSent, false)
+  assert.equal(it.line, 'this run waits at the 5h limit until there is room, at 12:00 PM or sooner')
+  assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait --model claude-haiku-5-5 --state \S+ --max-wait 21600$/)
+  it.gate = 0
+  await it.room()
+  assert.deepEqual(await request.answer, { done: true, value: 'answer' })
+  assert.deepEqual([it.children, it.timers, it.said, it.line], [[], [], [], undefined])
+  assert.equal(await it.tool(), undefined)
+})
+
+for (const [what, more] of Object.entries({
+  'no Pacer': { isAbsent: true },
+  'no readings': { gate: 2 },
+  'an old Pacer': { gate: 1 },
+  'a Pacer that hangs': { gate: new Error('timeout') },
+  nonsense: { gate: '\0{' },
+  'a pause without a limit': { gate: {} },
+  'an API key': { login: 'api-key' },
+  'another provider': { login: null },
+})) {
+  test(`${what} makes no difference`, async () => {
+    for (const isInteractive of [true, false]) {
+      const it = await claudeCode({ gate: 0, ...more, isInteractive })
+      it.isAbsent = more.isAbsent
+      for (let i = 0; i < 5; i++) {
+        assert.equal((await it.request()).isSent, true)
+        assert.equal(await it.tool(), undefined)
+        assert.equal(await it.prompt('composer'), undefined)
+        await it.pass(2 * MINUTE)
+      }
+      assert.deepEqual([it.children, it.said, it.line], [[], [], undefined])
+      // A Pacer that fails is left alone for a while.
+      if (typeof it.gate !== 'number') assert.ok(it.asked <= 1)
+    }
+  })
+}
+
+test('one look is good for a minute', async () => {
+  const it = await run({ gate: 0 })
+  for (let i = 0; i < 5; i++) await it.request()
+  assert.equal(it.asked, 1)
+  await it.pass(MINUTE)
+  await it.request()
+  assert.equal(it.asked, 2)
+})
+
+test('a reset too far off is not waited for, and the run is told once', async () => {
+  const it = await run({ gate: { tripWindow: '7d', resetsInSeconds: 50 * 3600 } })
+  const request = await it.request()
+  await it.child('wait').end(20)
+  assert.equal(request.isSent, true)
+  assert.match(await it.tool(), /^Pacer: the 7d limit .* too far off to wait for\. Go on, but/)
+  assert.equal(await it.tool(), undefined)
+  assert.equal(it.children.length, 0)
+})
+
+test('a wait that dies lets the run go on, but not while Claude Code ends', async () => {
+  const it = await run()
+  const request = await it.request()
+  await it.child('wait').end(null)
+  assert.equal(it.slept, 2_000)
+  assert.equal(request.isSent, true)
+  assert.equal((await it.request()).isSent, true)
+})
+
+test('a wait that does not end is ended after the reset', async () => {
+  const it = await run()
+  const request = await it.request()
+  it.gate = 0
+  for (let i = 0; i < 12; i++) {
+    await it.pass(10 * MINUTE)
+    await it.child('sleep 600').end(0)
+  }
+  assert.equal(request.isSent, false)
+  await it.pass(5 * MINUTE)
+  assert.equal(it.child('wait'), undefined)
+  await it.pass(2 * MINUTE)
+  assert.equal(request.isSent, true)
+})
+
+test('room that others have filled is waited for again, but not for ever', async () => {
+  const it = await run()
+  const request = await it.request()
+  await it.room()
+  assert.equal(request.isSent, false)
+  await it.room()
+  await it.room()
+  assert.equal(request.isSent, true)
+})
+
+test('an agent is told once, stops, and is started again', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /^Pacer: the 5h limit is nearly used up and resets at 12:00 PM\. Stop here: /)
+  assert.equal(await it.tool(), undefined)
+  assert.equal(it.line, 'paused at the 5h limit, goes on at 12:00 PM. /pacer-go goes on now')
+  assert.equal(it.children.length, 1)
+  it.gate = 0
+  await it.room()
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.line], [[], undefined])
+})
+
+test('a person who types is never held, and the agent is told to do it', async () => {
+  const it = await session()
+  await it.tool()
+  for (const kind of ['composer', 'bridge', 'sdk', undefined]) assert.match(await it.prompt(kind), /The user wrote this/)
+  assert.match(await it.prompt('task-notification'), /so work is paused/)
+  assert.equal((await it.request({ index: 0 })).isSent, true)
+  assert.equal(await it.tool(), undefined)
+})
+
+test('an editor is a person too', async () => {
+  const it = await session({ isInteractive: false, app: 'claude-vscode' })
+  assert.equal((await it.request()).isSent, true)
+  assert.match(await it.tool(), /Stop here/)
+})
+
+test('a subagent at work is told, a new one waits for its first request', async () => {
+  const it = await session()
+  assert.match(await it.tool({ agentId: 'a' }), /end with a report/)
+  assert.match(await it.tool(), /Stop here/)
+  assert.match(await it.tool({ tool: 'Agent' }), /has not begun/)
+  const first = await it.request({ agentId: 'b', index: 0 })
+  assert.equal(first.isSent, false)
+  assert.equal((await it.request({ agentId: 'a' })).isSent, true)
+  it.gate = 0
+  await it.room()
+  assert.equal(first.isSent, true)
+  assert.equal(it.said.length, 1)
+})
+
+test('/pacer-go ends this pause for good, and not the next', async () => {
+  const it = await session()
+  assert.equal(it.command, 'pacer-go')
+  assert.equal(await it.go(), 'Nothing is paused.')
+  await it.tool()
+  const held = await it.request({ agentId: 'b', index: 0 })
+  assert.equal(await it.go(), 'The pause is over. The 5h limit may still stop Claude until 12:00 PM.')
+  assert.equal(held.isSent, true)
+  assert.match(it.said[0], /^The user says to go on now/)
+  assert.deepEqual([it.said.length, it.children, it.line], [1, [], undefined])
+  await it.pass(HOUR)
+  assert.equal(await it.tool(), undefined)
+  await it.pass(2 * HOUR)
+  assert.match(await it.tool(), /Stop here/)
+})
+
+test('what the user stopped or cleared is not started again', async () => {
+  for (const [event, e] of [['turn.complete', { isAborted: true }], ['session.end', {}]]) {
+    const it = await session()
+    await it.tool()
+    await it.end(event, e)
+    assert.equal(it.line, 'the 5h limit is nearly used up and resets at 12:00 PM. /pacer-go ends the pause')
+    it.gate = 0
+    await it.room()
+    assert.deepEqual(it.said, [])
+  }
+})
+
+test('a turn that the limit itself ended is started again', async () => {
+  const it = await session({ gate: 0 })
+  await it.tool()
+  it.gate = FULL
+  await it.end('turn.complete', { reason: 'error' })
+  assert.match(it.line, /^paused at the 5h limit/)
+  it.gate = 0
+  await it.room()
+  assert.equal(it.said.length, 1)
+})

@@ -27,8 +27,9 @@ export const stopSubagent = pause =>
   'that the work can go on from it. Start no subagents.'
 
 export const subagentWaits = pause =>
-  `Pacer: ${nearlyFull(pause)}. The subagent you started has not begun: it waits until ${room(pause)}, ` +
-  'then begins by itself, and its report starts you again. End your turn now and start nothing else.'
+  `Pacer: ${nearlyFull(pause)}. The subagent you started has not begun, unless its model has room: it waits ` +
+  `until ${room(pause)}, then begins by itself, and its report starts you again. End your turn now and start ` +
+  'nothing else.'
 
 export const stillPaused = pause =>
   `Pacer: ${nearlyFull(pause)}, so work is paused. Take note of this message, start nothing new, and end ` +

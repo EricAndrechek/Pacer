@@ -7,7 +7,7 @@
 // Rules: Pacer absent, old, silent, hanging or wrong makes no difference to a session; a
 // wait always has an end; while nobody works, nothing runs.
 //
-// Works from Claude Code 2.1.321 on. It reads the source before it loads it: `$` may only
+// Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
 import { ask } from './pacer.js'
@@ -28,6 +28,7 @@ const SESSION_WAITS_MS = 8 * 24 * HOUR_MS
 // Every session of a login sees room at the same moment, and `pacer wait` does not spread
 // them. Each goes on at some point in this time, if there is still room then.
 const SPREAD_S = 60
+// How long one of the commands runs that keep a request back.
 const STEP_MS = 10 * MINUTE_MS
 // Claude Code kills the commands it runs half a second before it ends. A request that went
 // on at once, because its wait is gone, would still be sent and paid for.
@@ -62,8 +63,6 @@ const looks = new Map()
 // too far off to wait for (`far`), or Pacer cannot say any more (`lost`). Only `on` stops
 // anything. The last three stand until the reset, so that the same pause does not come back.
 const pauses = new Map()
-// The Agent calls made in a pause.
-const waiting = new Set()
 
 const longestWait = () => (attended ? SESSION_WAITS_MS : RUN_WAITS_MS)
 
@@ -87,7 +86,7 @@ async function pauseOf($, model, isFresh = false) {
 
 async function newPause($, model) {
   const said = await ask($, model)
-  if (!said) return undefined
+  if (!said || inForce(model)) return inForce(model)
   const pause = { ...said, model, state: 'on', told: new Set(), children: new Set() }
   pauses.set(model, pause)
   return pause
@@ -167,23 +166,22 @@ async function watchPause($, pause) {
 }
 
 /** What to tell a loop that is about to read a tool's result, once in each pause. */
-async function noteAfter($, e) {
+async function noteAfter($, e, hasStartedOne) {
   const loop = e.agentId ?? MAIN
   const model = models.get(loop)
   if (model === undefined) return undefined
-  const isWaiting = waiting.delete(e.tool_use_id)
   const pause = attended ? await pauseOf($, model) : pauses.get(model)
   if (pause?.state !== (attended ? 'on' : 'far')) return undefined
-  if (pause.told.has(loop) && !isWaiting) return undefined
+  if (pause.told.has(loop) && !hasStartedOne) return undefined
   pause.told.add(loop)
   if (!attended) return words.tooFarToWait(pause)
   if (loop === MAIN) pause.mustWake = true
   void watch(pause)
-  if (isWaiting) return words.subagentWaits(pause)
+  if (hasStartedOne) return words.subagentWaits(pause)
   return loop === MAIN ? words.stop(pause) : words.stopSubagent(pause)
 }
 
-/** Keeps a request back while its model is in a pause. */
+/** Keeps a request back while its model is in a pause: any of a run, the first of a subagent. */
 async function hold($, model) {
   const pause = await pauseOf($, model)
   if (pause?.state !== 'on') return
@@ -201,7 +199,9 @@ async function hold($, model) {
 export const register = on => {
   on('session.start', async ($, e, next) => {
     try {
-      attended = e.isInteractive
+      // An editor and the desktop app run Claude Code as a program does, but a person types.
+      const app = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? ''
+      attended = e.isInteractive || /^claude-(vscode|desktop)/.test(app)
       watch = pause => watchPause($, pause)
       if (attended) {
         await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
@@ -228,17 +228,9 @@ export const register = on => {
     const isMachine = MACHINES.includes(e.origin?.kind)
     pause.told.add(MAIN)
     if (isMachine) pause.mustWake = true
+    show($)
     const note = (isMachine ? words.stillPaused : words.typedInPause)(pause)
     return next({ ...e, context: [...(e.context ?? []), note] })
-  })
-
-  // In a pause a new subagent waits before its first request. In the background, so that
-  // the agent that started it can end its turn.
-  on('agent.spawn', async ($, e, next) => {
-    if (!attended || !inForce(models.get(e.parentAgentId ?? MAIN))) return next(e)
-    waiting.add(e.tool_use_id)
-    const isFixed = e.background || e.isTeammate || e.workflow || e.resume
-    return next(isFixed ? e : { ...e, background: true })
   })
 
   on('turn.step', async function* ($, e, next) {
@@ -253,9 +245,10 @@ export const register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
+    const hasStartedOne = /^(Agent|Task)$/.test(e.tool) && !!inForce(models.get(e.agentId ?? MAIN))
     const done = await next(e)
     if (done.deny !== undefined) return done
-    const note = await noteAfter($, e).catch(() => undefined)
+    const note = await noteAfter($, e, hasStartedOne).catch(() => undefined)
     return note ? { ...done, context: [...(done.context ?? []), note] } : done
   })
 
@@ -289,6 +282,7 @@ export const register = on => {
       pause.mustWake = false
       pause.told.delete(MAIN)
     }
+    show($)
     return next(e)
   })
 }
