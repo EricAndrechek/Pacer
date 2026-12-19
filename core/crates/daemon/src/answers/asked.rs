@@ -4,15 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use pacer_api::{
-    Asked, Each, Moment, ProjectIs, SCHEMA_VERSION, SessionIs, UNATTRIBUTED, Understood, UsedRow,
-    When, public_id,
+    Asked, Each, Moment, ProjectIs, SCHEMA_VERSION, SessionIs, SubfolderIs, UNATTRIBUTED,
+    Understood, UsedRow, When, public_id,
 };
 use pacer_domain::{AccountId, ModelId, ProjectId, ProviderId, SessionId, SlotSpan, UtcMs};
 use pacer_engine::{KnownProjects, sessions_in};
 use pacer_ports::{Bucket, Dim, Filter, Revision, StoreResult, UsageQuery, UsageRow};
 use serde::Serialize;
 
-use super::question::{Question, dim_word};
+use super::question::Question;
+use super::subfolders::by_subfolder;
 use super::{Answers, Whose};
 use crate::routes::Refused;
 
@@ -25,12 +26,14 @@ pub struct Used {
     rows: Vec<UsageRow>,
     projects: Option<Vec<ProjectIs>>,
     sessions: Option<Vec<SessionIs>>,
+    subfolders: Option<Vec<SubfolderIs>>,
     understood: Understood,
 }
 
 impl Used {
     pub fn answer(&self) -> impl Serialize + '_ {
-        let words = self.question.by.iter().copied().map(dim_word);
+        let words = self.question.by.iter();
+        let words = words.map(|dim| self.question.by_word(*dim));
         let from = self.span.map(|span| span.from.start());
         let to = self.span.map(|span| span.to.start());
         // An end that nobody said is one that no moment has.
@@ -50,6 +53,7 @@ impl Used {
             ),
             projects: self.projects.as_deref(),
             sessions: self.sessions.as_deref(),
+            subfolders: self.subfolders.as_deref(),
             understood: &self.understood,
         }
     }
@@ -64,7 +68,7 @@ impl Used {
             },
         };
         let ids = std::iter::zip(&self.question.by, &row.by);
-        let ids = ids.filter_map(|(dim, id)| Some((dim_word(*dim), id.as_deref()?)));
+        let ids = ids.filter_map(|(dim, id)| Some((self.question.by_word(*dim), id.as_deref()?)));
         UsedRow::new(
             when,
             ids.collect(),
@@ -101,7 +105,13 @@ impl Answers<'_> {
         if is_extra {
             query.by.push(Dim::Account);
         }
-        let mut rows = self.store.usage(&query)?.value;
+        let (mut rows, subfolders) = match question.subfolders {
+            true => {
+                let (rows, subfolders) = by_subfolder(self.store, &query)?;
+                (rows, Some(subfolders))
+            }
+            false => (self.store.usage(&query)?.value, None),
+        };
         if let Some(account) = query.by.iter().position(|dim| *dim == Dim::Account) {
             rows.retain(|row| !is_nobodys || row.by[account].is_none());
             for row in &mut rows {
@@ -137,6 +147,7 @@ impl Answers<'_> {
             span,
             projects,
             sessions,
+            subfolders,
             understood: self.understood(span)?,
             rows,
             question,
