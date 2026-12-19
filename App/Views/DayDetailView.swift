@@ -85,7 +85,7 @@ struct DayDetailView: View {
             onOpen: open,
             rowMenu: { row in
                 if row.id != Usage.unknown { Button("Open project") { open(row) } }
-                if let folder = row.extra.folder {
+                if let folder = row.extra.path {
                     Button("Reveal in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
                     }

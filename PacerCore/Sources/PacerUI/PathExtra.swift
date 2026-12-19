@@ -3,12 +3,12 @@ public struct PacerPathExtra: PacerUsageExtra, Sendable, Equatable {
     /// The column's id.
     public static let sessions = "sessions"
     public let sessions: Int
-    /// Where it is on this computer, to be shown in the Finder. A project can be without one here.
-    public let folder: String?
+    /// The folder on this computer, for the row's menu, where the row does not have it otherwise.
+    public let path: String?
 
-    public init(sessions: Int, folder: String? = nil) {
+    public init(sessions: Int, path: String? = nil) {
         self.sessions = sessions
-        self.folder = folder
+        self.path = path
     }
 
     public func sortKey(forColumn id: String) -> PacerUsageSortKey? {

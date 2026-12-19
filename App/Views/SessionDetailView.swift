@@ -50,7 +50,7 @@ struct SessionDetailView: View {
                for: SessionUsed.Question(account: UsageScope.shared.accountId, session: id)) {
             try await SessionUsed.read($0, $1)
         }
-        .task(id: id) { transcript = await Self.transcript(of: id) }
+        .task(id: id) { self.transcript = await Self.transcript(of: id) }
     }
 
     /// It may be one that the account used nothing in.

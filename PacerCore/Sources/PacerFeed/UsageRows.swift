@@ -90,6 +90,6 @@ private extension Usage.Row {
         return PacerUsageRow(
             id: id, label: label, subtitle: place,
             tokens: used.tokens, costParts: used.cost, cost: costUSD ?? 0,
-            extra: PacerPathExtra(sessions: sessions, folder: folder))
+            extra: PacerPathExtra(sessions: sessions, path: folder))
     }
 }
