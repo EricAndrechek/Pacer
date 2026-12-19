@@ -66,12 +66,12 @@ pub enum Wake {
     Every(Duration),
 }
 
-/// What a source could not use, counted, so that a change in an agent's format
-/// shows instead of quietly losing data.
+/// What one look could not use. What stays where it is, such as a line of a transcript, is
+/// not in here: the source tells the store of it ([`Gaps`](crate::Gaps)), so that an answer
+/// says the same whoever looked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pass {
-    /// Lines or messages that could not be read. A newer Pacer may be able to, for as long
-    /// as they are there, so a source that reads the same again counts them at every look.
+    /// Messages that could not be read and are gone.
     pub skipped: u64,
     /// Files and folders that are there and could not be opened or read to their end.
     /// Tried again at every look.
@@ -79,8 +79,8 @@ pub struct Pass {
     /// Messages in a form that only a newer Pacer knows. Kept for it for a while, and said
     /// as long as they are there.
     pub newer: u64,
-    /// Names of numbers about what was used that this version does not count, and of those
-    /// it counts and could not read. Said at every look as well.
+    /// Names of numbers in messages about what was used that this version does not count,
+    /// and of those it counts and could not read.
     pub uncounted: BTreeSet<String>,
     /// Names of fields that are new or missing. Names only, never a value.
     pub drift: BTreeSet<String>,
