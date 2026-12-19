@@ -10,14 +10,19 @@ use super::sight::{Sight, burns};
 use super::words::{exact, human, number, percent, short, signed, stamp};
 use super::{Exit, GO, Gate, exit_of};
 
-const FOR_PEOPLE: &str = "pacer: gate-only pacing — these numbers answer the user's question. \
-     They never choose a model, fan-out width or scope; `pacer gate` decides when to stop.";
+const FOR_PEOPLE: &str = "pacer: These numbers are for answering the user's question. Do not let \
+     them decide which model to use, how many agents to start or what to leave out; `pacer gate` \
+     says when to stop.";
 
 /// Of the column with the names of the limits, when none of them is longer.
 const NAME_WIDTH: usize = 10;
 
-/// Over less time a burn cannot be measured, so there is none beside the level.
-const BURN_NEEDS: i64 = 300;
+/// A reading this old is worth telling: a login's limits are read every few minutes, and an
+/// older one means the numbers beside it may have moved on.
+const OLD_READING: i64 = 300;
+/// How far back the engine counts a session as at work (`LATELY_MS` in the engine's
+/// `limits.rs`). The API's `activeSessions` counts five minutes, so the two differ.
+const RECENTLY: i64 = 15;
 /// Two burns that differ by more than this many points an hour are both told.
 const BURNS_DIFFER: f64 = 5.0;
 
@@ -41,7 +46,7 @@ impl Gate<'_> {
         lines.extend(Others::of(&sight).map(|others| others.line(self.clock())));
         if let Some(heartbeat) = sight.heartbeat.as_ref().filter(|_| sight.follows_login) {
             let line = if heartbeat.expects_switch(&sight.accounts()) {
-                "rotation: on — at this login's limit the account switcher moves sessions to a \
+                "rotation: on — when this login is full, the account switcher moves sessions to a \
                  login with room"
             } else if heartbeat.holding {
                 "rotation: on, holding — no login has room to move to"
@@ -70,27 +75,33 @@ impl Gate<'_> {
         let name = format!("{whose}{:<width$}", window.label);
         let used = percent(window.percent);
         if let Some(over) = window.resets_in.filter(|seconds| *seconds < -LONG_OVER) {
-            let (reset, at) = (human(-over), self.clock().after(over));
-            return format!("{name} reset {reset} ago ({at}); not read since, then {used}% used");
+            return reset_since(&name, over, &used);
         }
         let mut rate = String::new();
         if let Some(burn) = window.half_hour {
-            rate = format!(" · {}%/h now", signed(burn));
-            if let Some(recent) = window.ten_minutes.filter(|n| n - burn > BURNS_DIFFER) {
-                rate += &format!(" ({} last 10m)", signed(recent));
+            // A rate that rounds to nothing says nothing.
+            let recent = window.ten_minutes.filter(|n| n - burn > BURNS_DIFFER);
+            match (signed(burn), recent) {
+                (rounded, None) if rounded == "+0" || rounded == "-0" => {}
+                (rounded, None) => rate = format!(" · {rounded}%/h now"),
+                (rounded, Some(recent)) if rounded == "+0" || rounded == "-0" => {
+                    rate = format!(" · {}%/h in the last 10m", signed(recent));
+                }
+                (rounded, Some(recent)) => {
+                    rate = format!(" · {rounded}%/h now ({} last 10m)", signed(recent));
+                }
             }
         }
-        let read_for = match window.read_for {
-            Some(seconds) if (0..60).contains(&seconds) => " · read for under 1 min".to_owned(),
-            Some(seconds) if (60..BURN_NEEDS).contains(&seconds) => {
-                format!(" · read for {} min", seconds / 60)
-            }
+        // How old the reading is, which is what a person can use. How long it has been
+        // followed is not: nobody can tell what that means.
+        let read = match window.read_ago {
+            Some(seconds) if seconds >= OLD_READING => format!(" · read {} ago", human(seconds)),
             _ => String::new(),
         };
         let binds = match &window.counts {
             counts if self.settings.model().is_bound_by(counts) => String::new(),
-            Counts::SomeModel => "  — binds one model, which Pacer does not know".to_owned(),
-            _ => format!("  — binds {} only", window.label),
+            Counts::SomeModel => "  — only for one model, and Pacer cannot tell which".to_owned(),
+            _ => format!("  — only for {}", window.label),
         };
         let refusing = if window.refusing {
             " · requests over it are being refused"
@@ -99,9 +110,7 @@ impl Gate<'_> {
         };
         let left = window.resets_in.map(|seconds| seconds.max(0));
         let (left, at) = (human(left), self.clock().after(left));
-        format!(
-            "{name} {used:>4}% used{rate}{read_for}{refusing} · resets in {left:<7} ({at}){binds}"
-        )
+        format!("{name} {used:>4}% used{rate}{read}{refusing} · resets in {left:<7} ({at}){binds}")
     }
 
     pub fn json(&mut self) -> Result<Exit, Exit> {
@@ -222,19 +231,17 @@ impl Gate<'_> {
             let login = logins.iter().find(|login| login.account == *account);
             let plan = login.map(|login| login.plan.as_str());
             let plan = plan.filter(|plan| !plan.is_empty());
-            lines.push(format!(
-                "\n  {:<10} {}{}",
-                short(account),
-                plan.unwrap_or("plan unknown"),
-                if is_active(account) {
-                    " · active login"
-                } else {
-                    ""
-                }
-            ));
+            // What nobody said is left out, not called unknown.
+            let about = [plan, is_active(account).then_some("active login")];
+            let about: Vec<_> = about.into_iter().flatten().collect();
+            lines.push(
+                format!("\n  {:<10} {}", short(account), about.join(" · "))
+                    .trim_end()
+                    .to_owned(),
+            );
             let sessions = login.map_or(0, |login| login.sessions);
             lines.push(format!(
-                "    {} drawing on it now",
+                "    {} worked in the last {RECENTLY} minutes",
                 counted(sessions, "session")
             ));
             let own = windows.iter().filter(|window| window.account == *account);
@@ -249,11 +256,11 @@ impl Gate<'_> {
                 continue;
             };
             let state = match (login.state, login.free_in) {
-                (State::Room, _) => "room".to_owned(),
+                (State::Room, _) => "has room".to_owned(),
                 (State::Near, _) => "near its limit".to_owned(),
-                (State::Spent, None) => "spent".to_owned(),
+                (State::Spent, None) => "full".to_owned(),
                 (State::Spent, Some(left)) => {
-                    format!("spent until {}", self.clock().until(left))
+                    format!("full until {}", self.clock().until(left))
                 }
             };
             let is_target = targets.iter().any(|target| same_login(account, target));
@@ -265,8 +272,9 @@ impl Gate<'_> {
             lines.push(format!("    {state}{target}"));
         }
         lines.push(
-            "\nA window is account-wide: every session on a login draws on it. With several \
-             logins, no one login's % is the machine's capacity."
+            "\nEach limit belongs to a whole login: every session on that login uses the same \
+             one. With several logins, no one login's percentage says how much the machine can \
+             still do."
                 .to_owned(),
         );
         self.out(&lines.join("\n"));
@@ -285,4 +293,23 @@ impl Gate<'_> {
 fn counted(number: usize, what: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {what}{plural}")
+}
+
+/// A limit that reset after it was last read. Nothing was read since, so what it was
+/// then is all anybody knows.
+fn reset_since(name: &str, over: i64, used: &str) -> String {
+    format!("{name} reset {} ago, was {used}%", human(-over))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_that_reset_says_what_it_was() {
+        assert_eq!(
+            reset_since("5h           ", -600, "99"),
+            "5h            reset 10m ago, was 99%"
+        );
+    }
 }

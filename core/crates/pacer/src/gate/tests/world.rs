@@ -37,8 +37,18 @@ struct World {
 
 type Shared = Rc<RefCell<World>>;
 
-/// What came out of `case` another way than it was recorded.
+/// What came out of `case` another way than it was recorded, the words of the Mac app
+/// taken as this program's own where it says them otherwise on purpose.
 pub fn differences(case: &Value) -> Vec<String> {
+    differences_of(case, true)
+}
+
+/// The same, to the letter: for the cases that are this program's own.
+pub fn exact_differences(case: &Value) -> Vec<String> {
+    differences_of(case, false)
+}
+
+fn differences_of(case: &Value, in_our_words: bool) -> Vec<String> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let nth = NEXT.fetch_add(1, Ordering::Relaxed);
     let home = std::env::temp_dir().join(format!("pacer-gate-{}-{nth}", std::process::id()));
@@ -72,7 +82,12 @@ pub fn differences(case: &Value) -> Vec<String> {
         let came = take(&world, case, step, last);
         for (what, recorded) in object(&step["expect"]) {
             let came = came.get(&what).unwrap_or(&Value::Null);
-            if *came != recorded {
+            let (came, recorded) = match what.as_str() {
+                // Where the words are not the Mac app's on purpose.
+                "out" | "err" if in_our_words => (same_words(came), same_words(&recorded)),
+                _ => (came.clone(), recorded),
+            };
+            if came != recorded {
                 let name = case["name"].as_str().unwrap();
                 wrong.push(format!(
                     "{name}, step {nth} {}, {what}:\n  recorded {recorded}\n  came     {came}",
@@ -572,4 +587,13 @@ fn texts(value: &Value) -> Vec<String> {
     texts
         .map(|text| text.as_str().unwrap().to_owned())
         .collect()
+}
+
+/// The lines of a case's `out` or `err`, in this program's words.
+fn same_words(value: &Value) -> Value {
+    match value {
+        Value::Array(lines) => Value::Array(lines.iter().map(same_words).collect()),
+        Value::String(line) => Value::String(super::said_otherwise::line_in_our_words(line)),
+        other => other.clone(),
+    }
 }

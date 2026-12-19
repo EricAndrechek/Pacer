@@ -39,7 +39,7 @@ impl<'a> Others<'a> {
             .min()
     }
 
-    /// `other logins: 1 with room (5h 12%, 7d 30%), 1 spent until Sat`
+    /// `other logins: 1 with room (5h 12%, 7d 30%), 1 full until Sat`
     pub fn line(&self, clock: Clock) -> String {
         let (moving, outside): (Vec<_>, Vec<_>) = self
             .are(State::Room)
@@ -64,7 +64,7 @@ impl<'a> Others<'a> {
         if spent > 0 {
             let until = self.spent_until();
             let until = until.map(|seconds| format!(" until {}", clock.until(seconds)));
-            parts.push(format!("{spent} spent{}", until.unwrap_or_default()));
+            parts.push(format!("{spent} full{}", until.unwrap_or_default()));
         }
         format!("other logins: {}", parts.join(", "))
     }

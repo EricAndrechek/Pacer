@@ -34,46 +34,6 @@ impl Task {
     }
 }
 
-pub const HELP: &str = "\
-pacer gate, status, wait, safecap, report, accounts, json: stop before a rate
-limit does, and go on when there is room.
-
-  pacer gate      reads the limits, says go or pause, and keeps the verdict
-  pacer status    the verdict on file, for many readers at once; gates again when
-                  it is old, unless --no-refresh is there
-  pacer wait      sleeps until the pause is over. In the background, the end of
-                  it wakes the agent that runs it.
-                  --until-pause ends when a pause begins
-                  --through-next-pause waits for one to begin, and to end
-  pacer safecap   at how many percent each window makes work stop
-  pacer report    every window, for people; `accounts` by login; `json` for
-                  programs
-
-Exit codes: 0 go, 10 pause, 2 no Pacer (go on without it), 3 no verdict, 4 not
-set up, 20 the limit resets too far off to wait for (stop), 1 a wrong word.
-
-  --model NAME         whose windows count: a name, auto (what the session runs),
-                       or all. In a session, auto.
-  --account ID         another login than the session's; the start of its id will
-                       do. all is every login.
-  --window TEXT        only windows with this in their name
-  --cap N              stop at N percent instead of at the safe limit
-  --margin N           stop N points sooner
-  --max-age SECONDS    how long a verdict holds (900)
-  --state FILE         where it is kept (~/.claude/pace/, one for each session)
-  --pacing gate        go and stop only, without percentages: usual in a session
-  --pacing informed    with them
-
-and for wait:
-  --max-wait SECONDS   the furthest reset it sleeps to (21600)
-  --interval SECONDS   between two looks (15)
-  --resume-headroom N  how many points a new login needs before work moves to it
-  --switch-grace S     how long it waits for a switch of login (600)
-
---eta, the pause before a limit that is coming, needs a forecast. This Pacer has
-none yet, and says so.
-";
-
 /// What was said on the command line or in the environment. `None` is what was not.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {

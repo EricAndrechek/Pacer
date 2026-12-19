@@ -6,6 +6,7 @@
 //! Agents, hooks and scripts read them, and the recorded cases hold every line.
 
 mod file;
+mod help;
 mod known;
 mod options;
 mod others;
@@ -110,7 +111,7 @@ fn answer(
     let (asked, (pacing, warnings)) = match read {
         Ok(read) => read,
         Err(NotRead::Help) => {
-            io.out(options::HELP);
+            io.out(&help::text(task));
             return GO;
         }
         Err(NotRead::Wrong(what)) => {
@@ -309,7 +310,13 @@ impl Gate<'_> {
         let asides = match sight {
             Some(sight) => {
                 let told = self.told(sight);
-                [told.model_note(), told.doubt_note(), told.ahead_note()].concat()
+                [
+                    told.model_note(),
+                    told.doubt_note(),
+                    told.ahead_note(),
+                    told.guess_note(),
+                ]
+                .concat()
             }
             None => say::aside(&self.settings.model_note),
         };
