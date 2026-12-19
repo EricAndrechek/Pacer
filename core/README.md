@@ -53,7 +53,7 @@ install/build.sh linux-aarch64 FOLDER     # the same bytes wherever it runs
 install/test/run.sh FOLDER                # install, update, attack, in four Linuxes
 install/test/real.sh OTHER                # two versions of Pacer and its daemon
 install/test/service.sh OTHER             # after real.sh: the daemon under systemd
-install/test/setup.sh FOLDER/pacer        # setup and doctor, with systemd and without
+install/test/setup.sh PROGRAM             # setup and doctor; its first lines say of which build
 ```
 
 ## Rules that are enforced

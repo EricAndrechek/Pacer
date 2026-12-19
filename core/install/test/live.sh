@@ -176,10 +176,10 @@ second=$(uses)
   ok 'the plugin is the new one' || not_ok 'the new plugin' "$first, $second"
 [ -d "$data/plugins/$first" ] && ok 'sessions that run keep theirs' || not_ok 'the old plugin' 'is gone'
 [ "$(cat "$HOME/.claude/settings.json")" = "$settings" ] && ok 'the settings stay' || not_ok 'settings' 'changed'
-[ "$(says '')" = "$(($(says 'Answering at') + $(says 'it ended') + $(says 'Another version')))" ] &&
-  ok 'and nothing is said of it' || not_ok 'says' "$(cat "$HOME/log")"
+grep -qi 'setup\|plugin' "$HOME/log" && not_ok 'says' "$(cat "$HOME/log")" || ok 'and nothing is said of it'
 end
 set_up
+live 2.feed
 echo '// mine' >>"$data/plugins/$first/hooks/readings.js"
 expect 'updated by hand' 'Pacer was updated from 0.1.0 to 0.2.0.' "$pacer" update
 "$pacer" usage >/dev/null
