@@ -29,8 +29,8 @@ Color is a pure function of a **frozen seed**, not the live path.
 is first seen: the **git origin's address** if the project has one (normalised,
 `GitRemoteAddress`: `git.example.com/acme/api`), else its canonical path. Seeds
 recorded by 0.9.22 and earlier hold the address as it was written and stay that
-way, so no project changed color for it; only a seed that held a password or a
-token was rewritten (#681). Hashing that (not the live path) is what makes the color
+way; only one that held a password, a token or an https username was rewritten,
+which changed that project's color once (#681). Hashing that (not the live path) is what makes the color
 survive a rename or a remote change. The same re-attribution pass that moves
 budgets on an alias merge moves `ProjectMeta` too, so a merged project keeps
 its color. Models need no DB record — their names are already stable; the
