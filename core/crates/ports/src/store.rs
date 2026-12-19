@@ -24,8 +24,8 @@ use std::path::PathBuf;
 use pacer_domain::{
     AccountId, AccountLink, Day, Fact, FolderObservation, Invalid, LimitId, LimitReading,
     MachineObservation, ModelId, Month, NanoUsd, ProjectId, ProviderError, ProviderId, Record,
-    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, Usage, UtcMs,
-    WriterId, Zone,
+    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, StoreFile, Usage,
+    UtcMs, WriterId, Zone,
 };
 
 use crate::failed;
@@ -112,6 +112,10 @@ pub trait Store: Views {
     /// The random id made with this store, which every fact from its machine
     /// carries as `writer`.
     fn id(&self) -> &WriterId;
+
+    /// What tells the file it is in from a copy, as both have the same id. `None` for one
+    /// that is in no file.
+    fn file(&self) -> Option<StoreFile>;
 
     /// The right to write, or [`StoreError::Busy`] at once when it is taken. It
     /// ends when the ledger is dropped, and must also end when its process dies

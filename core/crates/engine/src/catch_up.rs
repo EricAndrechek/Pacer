@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use pacer_domain::{Fact, ProviderId, SessionEventKind, SessionId, SourceId, UtcMs};
 use pacer_ports::{
-    ChangeSet, Clock, Deriver, Folders, Ledger, Pass, Provider, Rederive, Revision, SourceError,
-    Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
+    ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Provider, Rederive, Revision,
+    SourceError, Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
 };
 
 use crate::folders::Looked;
+use crate::machine::AskedHost;
 
 /// How often to ask again for a ledger that another command holds.
 const ASK_AGAIN: Duration = Duration::from_millis(50);
@@ -30,7 +31,10 @@ pub struct Engine<'a> {
     pub rules: &'a dyn Deriver,
     pub clock: &'a dyn Clock,
     pub folders: &'a dyn Folders,
+    /// What this machine is like, if anybody can say.
+    pub host: Option<&'a dyn Host>,
     pub(crate) looked: Looked,
+    pub(crate) asked_host: AskedHost,
 }
 
 impl<'a> Engine<'a> {
@@ -45,7 +49,18 @@ impl<'a> Engine<'a> {
             rules,
             clock,
             folders,
+            host: None,
             looked: Looked::default(),
+            asked_host: AskedHost::default(),
+        }
+    }
+
+    /// Also writes down what the machine is like, when that changes.
+    #[must_use]
+    pub fn on(self, host: &'a dyn Host) -> Self {
+        Self {
+            host: Some(host),
+            ..self
         }
     }
 }
@@ -117,7 +132,7 @@ pub struct News {
 }
 
 impl News {
-    fn add(&mut self, changes: &ChangeSet, oldest: Option<UtcMs>) {
+    pub(crate) fn add(&mut self, changes: &ChangeSet, oldest: Option<UtcMs>) {
         self.topics.extend(&changes.topics);
         self.oldest = self.oldest.into_iter().chain(oldest).min();
     }
@@ -240,6 +255,7 @@ impl Engine<'_> {
             }
             progress(Progress::CountingAnew);
         }
+        self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
         let mut requests = 0;
         let mut stored = Ok(());

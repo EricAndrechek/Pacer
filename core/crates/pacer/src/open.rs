@@ -10,7 +10,7 @@ use pacer_api::{About, source_name};
 use pacer_domain::price::PriceFileError;
 use pacer_engine::{Engine, Freshness, News, Rules, State, Work, price_list};
 use pacer_platform_native::git::GitFolders;
-use pacer_platform_native::{Locations, SystemClock};
+use pacer_platform_native::{Locations, SystemClock, ThisHost};
 use pacer_ports::{Provider, Store, StoreError, Wake};
 use pacer_source_claude::{Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
@@ -34,6 +34,7 @@ pub struct Pacer {
     pub agents: Vec<Provider>,
     rules: Rules,
     folders: GitFolders,
+    host: ThisHost,
     /// The saved price list could not be used.
     pub prices_broken: Option<PriceFileError>,
 }
@@ -66,6 +67,7 @@ impl Pacer {
             agents: vec![claude],
             rules: Rules::new(&prices),
             folders: GitFolders::default(),
+            host: ThisHost::new(VERSION),
             prices_broken,
         })
     }
@@ -77,6 +79,7 @@ impl Pacer {
             &SystemClock,
             &self.folders,
         )
+        .on(&self.host)
     }
 
     /// Takes in what is new, and shows on a terminal what it is waiting for. With a

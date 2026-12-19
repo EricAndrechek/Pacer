@@ -5,7 +5,9 @@ mod common;
 use std::fs::{self, File};
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::{Home, OPUS, line};
+use common::{Home, OPUS, answer, line};
+use pacer_ports::{Store, Views};
+use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
 /// Two days, two models, two folders.
@@ -290,4 +292,41 @@ fn a_folder_used_for_another_repository_leaves_the_history_to_the_first() {
     );
     session("2096-03-03T12:00:00.000", "s3"); // after now, whenever this is run
     assert_eq!(projects(), [(acme.into(), 2), (globex.into(), 1)]);
+}
+
+/// The store keeps its id when it is copied, so it says when it was in which file.
+#[test]
+fn a_copied_store_says_that_it_is_a_copy() {
+    let home = some_work();
+    let machines = |data: &str| {
+        let store = SqliteStore::open(&home.path(data)).unwrap();
+        let machines = store.machines().unwrap().value;
+        assert!(machines.iter().all(|it| it.writer == *store.id()));
+        machines
+    };
+    assert_eq!(home.requests(), 3);
+    assert_eq!(home.requests(), 3);
+    let [first] = &machines("data")[..] else {
+        panic!("once, as nothing changed");
+    };
+    assert!(first.store.is_some() && first.kind.is_some());
+    assert_eq!(first.pacer.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+    // A store that is only moved is still the same.
+    fs::rename(home.data(), home.path("moved")).unwrap();
+    fs::create_dir(home.data()).unwrap();
+    for file in fs::read_dir(home.path("moved")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), home.data().join(file.file_name())).unwrap();
+    }
+    for (data, times) in [("moved", 1), ("data", 2), ("data", 2)] {
+        let mut command = home.command("usage all");
+        command.env("PACER_DATA_DIR", home.path(data));
+        answer(&command.output().unwrap());
+        let found = machines(data);
+        assert_eq!(found.len(), times, "{data}");
+        assert_eq!(&found[0], first);
+        let file = |nth: usize| found[nth].store.clone();
+        assert!(times == 1 || file(1) != file(0));
+    }
 }

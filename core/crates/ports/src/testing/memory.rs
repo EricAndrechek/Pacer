@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, LimitId,
     LimitReading, MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record,
-    Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Usage, UtcMs,
-    WriterId, settle, settle_limits,
+    Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, StoreFile, Usage,
+    UtcMs, WriterId, settle, settle_limits,
 };
 
 use super::lock;
@@ -68,6 +68,10 @@ struct Counted {
 impl Store for MemoryStore {
     fn id(&self) -> &WriterId {
         &self.id
+    }
+
+    fn file(&self) -> Option<StoreFile> {
+        None
     }
 
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {

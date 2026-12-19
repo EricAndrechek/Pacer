@@ -10,10 +10,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use pacer_domain::{
-    AccountId, AccountLink, LimitId, LimitReading, MachineObservation, ProviderError, Record,
-    SettingChange, SettingScope, UtcMs, WriterId,
+    AccountId, AccountLink, Extras, LimitId, LimitReading, MachineObservation, ProviderError,
+    Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId,
 };
 use pacer_ports::{
     Answer, Cursor, FolderLooks, Ledger, Revision, SessionQuery, SessionSummary, Store,
@@ -135,6 +136,22 @@ impl SqliteStore {
 impl Store for SqliteStore {
     fn id(&self) -> &WriterId {
         &self.id
+    }
+
+    fn file(&self) -> Option<StoreFile> {
+        let about = file::path(&self.folder).metadata().ok()?;
+        let made = about.created().ok();
+        let made = made.and_then(|made| made.duration_since(UNIX_EPOCH).ok());
+        let made = made.and_then(|since| i64::try_from(since.as_millis()).ok());
+        #[cfg(unix)]
+        let inode = Some(std::os::unix::fs::MetadataExt::ino(&about));
+        #[cfg(not(unix))]
+        let inode = None;
+        Some(StoreFile {
+            made: made.map(UtcMs),
+            inode,
+            extras: Extras::default(),
+        })
     }
 
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {
