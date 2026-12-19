@@ -10,6 +10,7 @@ use pacer_platform_native::Locations;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
 
 use super::fence;
+use crate::MAKES_NO_SENSE;
 
 pub const NAME: &str = "pacer.service";
 
@@ -167,8 +168,9 @@ Documentation=https://pacer.andrechek.com
 ExecStart={program} daemon
 Restart=always
 RestartSec=5
-# A command that makes no sense makes none the next time.
-RestartPreventExitStatus=1
+# A command that makes no sense makes none the next time, and a second daemon for the same
+# folder is one.
+RestartPreventExitStatus={MAKES_NO_SENSE}
 TimeoutStopSec=5
 {environment}
 [Install]
@@ -241,6 +243,7 @@ mod tests {
             "ExecStart=\"/home/sam/a $$b/pacer\" daemon",
             "Restart=always",
             "RestartSec=5",
+            "RestartPreventExitStatus=1",
             "TimeoutStopSec=5",
             "WantedBy=default.target",
             "Environment=\"PACER_DATA_DIR=/home/sam/50%% \\\"own\\\"\\\\x\"",
