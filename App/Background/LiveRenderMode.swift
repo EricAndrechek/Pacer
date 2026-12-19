@@ -136,7 +136,8 @@ enum LiveRenderMode {
         case .sidebar, .feedback:
             nil
         case .history:
-            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(HistoryView()))
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(
+                HistoryView().frame(height: 1650)))
         case .models:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ModelsView()))
         case .day:
@@ -150,7 +151,7 @@ enum LiveRenderMode {
 
     private static func dearestSession() async -> String? {
         let today = DayUsed.Question(account: UsageScope.shared.accountId, day: PacerToday.shared.key)
-        return try? await DayUsed(CoreFeed.shared.client, today).sessions.first?.id
+        return try? await DayUsed(CoreFeed.shared.client, today).sessions.max { $0.cost < $1.cost }?.id
     }
 
     /// The same for every account.
