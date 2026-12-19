@@ -11,7 +11,8 @@ CREATE TABLE meta (
     id TEXT NOT NULL,
     changes INTEGER NOT NULL,        -- the last `n`, and the revision
     counting INTEGER NOT NULL,       -- the counting rules the totals follow (counting.rs)
-    projects INTEGER                 -- the version of the project rules
+    projects INTEGER,                -- the version of the project rules
+    counted_by INTEGER NOT NULL      -- the Pacer whose rules the totals follow (rederive.rs)
 ) STRICT;
 
 -- Every text that repeats, once. An id of 128 bits is a blob of 17 bytes (pack.rs).

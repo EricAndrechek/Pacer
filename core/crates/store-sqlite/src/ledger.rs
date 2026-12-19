@@ -105,7 +105,14 @@ impl Ledger for SqliteLedger {
 
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
         let what = "working out the totals again";
-        if !self.transaction(what, derive, |writing| writing.follows())? {
+        let follows = self.transaction(what, derive, |writing| {
+            let follows = writing.follows()?;
+            if !follows {
+                writing.give_way_to_a_newer_pacer()?;
+            }
+            Ok(follows)
+        })?;
+        if !follows {
             self.expect(true)?;
         }
         self.transaction(what, derive, |writing| writing.rederive(requests))

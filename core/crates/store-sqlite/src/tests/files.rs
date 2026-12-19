@@ -7,12 +7,13 @@ use std::sync::Barrier;
 
 use pacer_domain::UtcMs;
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Ledger, Revision, Store, StoreError, Views, WriterRole};
+use pacer_ports::{Batch, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole};
 use rusqlite::Connection;
 
 use super::agreement::agree;
 use super::dice::Dice;
 use crate::SqliteStore;
+use crate::counting::PACER;
 use crate::error::Result;
 use crate::file::{self, SCHEMA, Step};
 use crate::testing::Folder;
@@ -302,6 +303,71 @@ fn a_writer_brings_an_older_store_up_to_date() {
     .unwrap();
     assert_eq!(file::version(&older).unwrap(), SCHEMA);
     agree(&store, &memory, &mut Dice::seeded(1, 800));
+}
+
+/// A daemon that still runs after an update, and a command of the new version.
+#[test]
+fn an_older_pacer_leaves_the_totals_of_a_newer_one_alone() {
+    let folder = Folder::new();
+    let (store, memory) = filled(&folder);
+    let counted_by = |by: i64| {
+        let db = connect(&folder);
+        db.execute("UPDATE meta SET counted_by = ?1", [by]).unwrap();
+    };
+    let dearer = FlatRules {
+        nano_per_token: 5,
+        ..RULES
+    };
+    let batch = |seed| Dice::seeded(seed, 600).batch(10);
+    let refused = |rules| {
+        let before = store.revision();
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        assert_eq!(
+            ledger.rederive(rules, 1_000),
+            Err(StoreError::CountedByNewer)
+        );
+        assert_eq!(
+            ledger.apply(batch(50), rules),
+            Err(StoreError::RulesChanged)
+        );
+        assert_eq!(store.revision(), before);
+    };
+    counted_by(PACER + 1);
+    refused(&dearer);
+    agree_while_held(&store, &memory); // it still answers
+
+    // With the same rules it does not matter who writes.
+    for mut ledger in [
+        store.writer(WriterRole::Daemon).unwrap(),
+        memory.writer(WriterRole::Daemon).unwrap(),
+    ] {
+        assert_eq!(ledger.rederive(&RULES, 1_000), Ok(Rederive::Done));
+        ledger.apply(batch(50), &RULES).unwrap();
+    }
+
+    // Nor does the way of counting go back.
+    let db = connect(&folder);
+    db.execute("UPDATE meta SET counting = counting + 1", [])
+        .unwrap();
+    refused(&RULES);
+
+    // The newer one, or the next, counts by its own rules, and that is remembered.
+    for by in [PACER, PACER - 1] {
+        counted_by(by);
+        for mut ledger in [
+            store.writer(WriterRole::Daemon).unwrap(),
+            memory.writer(WriterRole::Daemon).unwrap(),
+        ] {
+            while ledger.rederive(&dearer, 1_000).unwrap() == Rederive::More {}
+        }
+        let sql = "SELECT counted_by FROM meta";
+        let now: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(now, PACER);
+        let all = Dice::new(vec![]).usage_query();
+        let (found, right) = (store.usage(&all).unwrap(), memory.usage(&all).unwrap());
+        assert_eq!(found.value, right.value);
+        db.execute("UPDATE meta SET counting = 0", []).unwrap();
+    }
 }
 
 /// What a disk that is full does in the middle of a batch.

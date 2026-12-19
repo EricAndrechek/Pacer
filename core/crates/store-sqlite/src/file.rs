@@ -96,8 +96,8 @@ fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
     db.execute_batch(include_str!("schema.sql"))?;
     // SQLite's own source of randomness is the system's.
     db.execute(
-        "INSERT INTO meta VALUES (lower(hex(randomblob(16))), 0, ?1, NULL)",
-        [crate::counting::COUNTING],
+        "INSERT INTO meta VALUES (lower(hex(randomblob(16))), 0, ?1, NULL, ?2)",
+        [crate::counting::COUNTING, crate::counting::PACER],
     )?;
     db.pragma_update(None, "application_id", APPLICATION)?;
     db.pragma_update(None, "user_version", SCHEMA)?;

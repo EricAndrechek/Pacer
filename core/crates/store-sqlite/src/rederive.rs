@@ -5,15 +5,32 @@
 //! new cost (sums.rs), which is then worked out again, so nothing a batch brings has to
 //! be known here. The last step puts the new costs in place, a row of `usage` each and
 //! not a request. Projects are that last step: there are as many as folders.
+//!
+//! **Two versions of Pacer on one store**, such as a daemon that still runs and a command
+//! that was just updated, have different rules. Each would find totals that are not its
+//! own and count everything again, in turns, for ever. So a store remembers the Pacer
+//! that counted it last, and an older one with other rules leaves it alone. Versions
+//! decide and not the rules themselves, because of two price lists neither is a higher
+//! number. With the same rules nothing is counted again, and any version may write.
 
 use pacer_domain::UsageTotal;
-use pacer_ports::Rederive;
+use pacer_ports::{Rederive, StoreError};
 use rusqlite::{Connection, params};
 
-use crate::counting::{COUNTING, Writing};
+use crate::counting::{COUNTING, PACER, Writing};
 use crate::error::Result;
 
 impl Writing<'_> {
+    /// Called when the totals follow other rules than the ones at hand.
+    pub fn give_way_to_a_newer_pacer(&self) -> Result<()> {
+        let sql = "SELECT counted_by FROM meta";
+        let counted_by: i64 = self.db.query_row(sql, [], |row| row.get(0))?;
+        if counted_by > PACER {
+            return Err(StoreError::CountedByNewer.into());
+        }
+        Ok(())
+    }
+
     pub fn rederive(&mut self, requests: usize) -> Result<Rederive> {
         let sql = "SELECT counting, projects FROM meta";
         let (counting, projects): (i64, Option<i64>) = self
@@ -60,8 +77,8 @@ impl Writing<'_> {
     fn finish(&mut self) -> Result<()> {
         let n = self.next();
         let projects = self.derive.project_version().cast_signed();
-        let sql = "UPDATE meta SET changes = ?1, counting = ?2, projects = ?3";
-        self.db.execute(sql, [n, COUNTING, projects])?;
+        let sql = "UPDATE meta SET changes = ?1, counting = ?2, projects = ?3, counted_by = ?4";
+        self.db.execute(sql, [n, COUNTING, projects, PACER])?;
         Ok(())
     }
 

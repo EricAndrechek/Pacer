@@ -29,6 +29,19 @@ use crate::works::Works;
 /// everything again ([`Writing::count_everything`]).
 pub const COUNTING: i64 = 1;
 
+/// This version of Pacer, as a number that the next one's is above.
+pub const PACER: i64 = part(env!("CARGO_PKG_VERSION_MAJOR")) * 1_000_000
+    + part(env!("CARGO_PKG_VERSION_MINOR")) * 1_000
+    + part(env!("CARGO_PKG_VERSION_PATCH"));
+
+#[allow(clippy::panic)] // while it is compiled, not while it runs
+const fn part(text: &str) -> i64 {
+    match i64::from_str_radix(text, 10) {
+        Ok(number) if number < 1_000 => number,
+        _ => panic!("a version is three numbers below 1000"),
+    }
+}
+
 /// What a writer remembers from one batch to the next. All of it is also in the store,
 /// so it is thrown away when a batch is, which may have put something in it.
 #[derive(Default)]

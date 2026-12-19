@@ -42,6 +42,9 @@ pub enum StoreError {
     /// Written by a Pacer from before the first release. What its facts are missing
     /// cannot be made up, so no later one brings such a store up to date.
     TrialSchema { found: u32 },
+    /// The totals follow the rules of a newer Pacer, and this one has others. It would
+    /// count everything again by its own, the newer one again by its own, and so on.
+    CountedByNewer,
     /// The totals follow other prices or project rules than the ones given. Apply
     /// under those, or run [`Ledger::rederive`] with these until it is done.
     RulesChanged,
@@ -76,6 +79,9 @@ impl fmt::Display for StoreError {
                     "the store is of a trial version of Pacer (schema {found})"
                 )
             }
+            Self::CountedByNewer => f.write_str(
+                "this Pacer is older than the one that keeps the history here, so update it",
+            ),
             Self::RulesChanged => f.write_str("the store's totals need working out again"),
             Self::Invalid(invalid) => write!(f, "refused a fact: {invalid}"),
             Self::Corrupt(what) => write!(f, "the store is damaged: {what}"),
@@ -141,6 +147,9 @@ pub trait Ledger: Send {
     ///
     /// Progress is kept in the store and goes on after a restart. Called with yet
     /// other rules, it starts again for those.
+    ///
+    /// [`StoreError::CountedByNewer`] when other rules are those of a newer Pacer: of two
+    /// versions at one store the older gives way, and stores nothing from then on.
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive>;
 
     /// Where `source` stopped reading: everywhere, or with `changed` only at those
