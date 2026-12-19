@@ -1,0 +1,294 @@
+// Pauses work before a usage limit and starts it again when there is room.
+//
+// With a person at the prompt: the agent is told to commit and stop, and a new turn starts
+// when there is room. In `claude -p` and the Agent SDK, where nobody can start a turn, the
+// next request waits. No tool is ever refused.
+//
+// Rules: Pacer absent, old, silent, hanging or wrong makes no difference to a session; a
+// wait always has an end; while nobody works, nothing runs.
+//
+// Works from Claude Code 2.1.321 on. It reads the source before it loads it: `$` may only
+// go to functions at the top of a file, and only be used as `$.noun.call(...)`.
+
+import { ask } from './pacer.js'
+import * as words from './words.js'
+
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
+
+// What Pacer said is good for a minute. A look takes about 40 ms, and only work asks for one.
+const GOOD_FOR_MS = MINUTE_MS
+// `pacer wait` ends at the reset. One that does not is ended this much later.
+const LATE_MS = 5 * MINUTE_MS
+// The longest a run with nobody at it waits: Pacer's own default, and more than the
+// longest of the short limits.
+const RUN_WAITS_MS = 6 * HOUR_MS
+// A session waits out any limit: that costs nothing, and the user can end it.
+const SESSION_WAITS_MS = 8 * 24 * HOUR_MS
+// Every session of a login sees room at the same moment, and `pacer wait` does not spread
+// them. Each goes on at some point in this time, if there is still room then.
+const SPREAD_S = 60
+const STEP_MS = 10 * MINUTE_MS
+// Claude Code kills the commands it runs half a second before it ends. A request that went
+// on at once, because its wait is gone, would still be sent and paid for.
+const ENDING_MS = 2_000
+// How often a wait may find the room gone again. More than that is no limit, but a fault.
+const ROUNDS = 3
+
+const MAIN = 'main'
+// Prompts that nobody wrote, or another agent did. Any other is a person's.
+const MACHINES = [
+  'auto-continuation',
+  'coordinator',
+  'observer',
+  'peer',
+  'peer-send-message',
+  'plugin',
+  'projects-relay',
+  'scheduled-trigger',
+  'task-notification',
+]
+
+// Whether a person is at the prompt, so that the agent can be told and woken.
+let attended = false
+// Watches a pause for the session, not for the request or tool that met it: those can be
+// stopped, and what they started stops with them.
+let watch
+// The model of each loop's last request. A loop is the main conversation or a subagent.
+const models = new Map()
+// Models can have limits of their own, so each has its own looks and its own pause.
+const looks = new Map()
+// A pause is `on` until there is room (`over`), the user goes on anyway (`lifted`), it ends
+// too far off to wait for (`far`), or Pacer cannot say any more (`lost`). Only `on` stops
+// anything. The last three stand until the reset, so that the same pause does not come back.
+const pauses = new Map()
+// The Agent calls made in a pause.
+const waiting = new Set()
+
+const longestWait = () => (attended ? SESSION_WAITS_MS : RUN_WAITS_MS)
+
+function inForce(model) {
+  const pause = pauses.get(model)
+  return pause?.state === 'on' ? pause : undefined
+}
+
+/** The pause `model` is in, if any, whatever became of it. */
+async function pauseOf($, model, isFresh = false) {
+  if (inForce(model)) return inForce(model)
+  const now = await $.clock.now()
+  const known = pauses.get(model)
+  if (known && !isFresh && now < (known.until ?? known.at + RUN_WAITS_MS) + LATE_MS) return known
+  const last = looks.get(model)
+  if (last && !known && !isFresh && now - last.at < GOOD_FOR_MS) return last.answer
+  const look = { at: now, answer: newPause($, model) }
+  looks.set(model, look)
+  return look.answer
+}
+
+async function newPause($, model) {
+  const said = await ask($, model)
+  if (!said) return undefined
+  const pause = { ...said, model, state: 'on', told: new Set(), children: new Set() }
+  pauses.set(model, pause)
+  return pause
+}
+
+/** The line under the prompt. */
+function show($) {
+  const pause = [...pauses.values()].find(it => it.state === 'on')
+  $.ui.status(pause && (attended ? words.line(pause) : words.runWaits(pause)))
+}
+
+function settle($, pause, state) {
+  if (pause.state !== 'on') return
+  pause.state = state
+  if (state === 'over') pauses.delete(pause.model)
+  for (const child of pause.children) void child.return().catch(() => {})
+  show($)
+}
+
+/**
+ * Runs a command until it ends, the pause does, or `ms` have passed: its exit code, `late`,
+ * or nothing. A hook has ten seconds of its own and is then skipped. Waiting for a command
+ * does not count, waiting for a timer does.
+ */
+async function until($, pause, argv, ms) {
+  const child = $.process.spawn({ argv, env: pause.env })
+  let isLate = false
+  const timer = $.clock.after(ms, () => {
+    isLate = true
+    void child.return().catch(() => {})
+  })
+  pause.children.add(child)
+  try {
+    let piece
+    do piece = await child.next()
+    while (!piece.done)
+    return isLate ? 'late' : piece.value?.code
+  } catch {
+    return isLate ? 'late' : undefined
+  } finally {
+    pause.children.delete(child)
+    timer.cancel()
+  }
+}
+
+/** Waits for room, and says how the pause ended. */
+async function outcome($, pause) {
+  for (let round = 0; round < ROUNDS; round++) {
+    const left = (pause.until ?? Infinity) - (await $.clock.now())
+    const wait = [...pause.wait, '--max-wait', `${longestWait() / 1000}`]
+    const ended = await until($, pause, wait, Math.min(left, longestWait()) + LATE_MS)
+    if (pause.state !== 'on') return pause.state
+    if (ended === 20) return 'far'
+    if (ended !== 0 && ended !== 'late') {
+      await $.clock.sleep(ENDING_MS)
+      return 'lost'
+    }
+    await until($, pause, ['sleep', `${Math.ceil(Math.random() * SPREAD_S)}`], 2 * SPREAD_S * 1000)
+    if (pause.state !== 'on') return pause.state
+    const said = await ask($, pause.model)
+    if (!said) return 'over'
+    // Filled again, by this limit or another. The work was stopped when it was.
+    Object.assign(pause, { ...said, since: pause.since })
+    show($)
+  }
+  return 'lost'
+}
+
+/** Waits out a pause in the background, then starts the turn that was put off. */
+async function watchPause($, pause) {
+  show($)
+  if (pause.isWatched) return
+  pause.isWatched = true
+  settle($, pause, await outcome($, pause).catch(() => 'lost'))
+  const text = words.wake[pause.state]
+  if (text && pause.mustWake) await $.prompt.submit({ text: text(pause) }).catch(() => {})
+}
+
+/** What to tell a loop that is about to read a tool's result, once in each pause. */
+async function noteAfter($, e) {
+  const loop = e.agentId ?? MAIN
+  const model = models.get(loop)
+  if (model === undefined) return undefined
+  const isWaiting = waiting.delete(e.tool_use_id)
+  const pause = attended ? await pauseOf($, model) : pauses.get(model)
+  if (pause?.state !== (attended ? 'on' : 'far')) return undefined
+  if (pause.told.has(loop) && !isWaiting) return undefined
+  pause.told.add(loop)
+  if (!attended) return words.tooFarToWait(pause)
+  if (loop === MAIN) pause.mustWake = true
+  void watch(pause)
+  if (isWaiting) return words.subagentWaits(pause)
+  return loop === MAIN ? words.stop(pause) : words.stopSubagent(pause)
+}
+
+/** Keeps a request back while its model is in a pause. */
+async function hold($, model) {
+  const pause = await pauseOf($, model)
+  if (pause?.state !== 'on') return
+  pause.hasWaiting = true
+  void watch(pause)
+  // The watch ends the pause, and that the command. In steps, as one that outlives a killed
+  // Claude Code should not stay for days.
+  for (let left = longestWait() + HOUR_MS; left > 0 && pause.state === 'on'; left -= STEP_MS) {
+    if ((await until($, pause, ['sleep', `${STEP_MS / 1000}`], 2 * STEP_MS)) === 0) continue
+    if (pause.state === 'on') await $.clock.sleep(ENDING_MS)
+    return
+  }
+}
+
+export const register = on => {
+  on('session.start', async ($, e, next) => {
+    try {
+      attended = e.isInteractive
+      watch = pause => watchPause($, pause)
+      if (attended) {
+        await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
+      } else {
+        // So that the first request need not wait for it.
+        void pauseOf($, await $.session.model())
+      }
+    } catch {
+      // Without the command there is still the pause's own end.
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: 'pacer-go' }, async $ => {
+    const lifted = [...pauses.values()].filter(pause => pause.state === 'on')
+    // The watch of each starts the turn: Claude Code refuses a prompt from a command.
+    for (const pause of lifted) settle($, pause, 'lifted')
+    return { text: lifted.length > 0 ? words.lifted(lifted[0]) : words.nothingToLift }
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    const pause = attended && inForce(models.get(MAIN))
+    if (!pause) return next(e)
+    const isMachine = MACHINES.includes(e.origin?.kind)
+    pause.told.add(MAIN)
+    if (isMachine) pause.mustWake = true
+    const note = (isMachine ? words.stillPaused : words.typedInPause)(pause)
+    return next({ ...e, context: [...(e.context ?? []), note] })
+  })
+
+  // In a pause a new subagent waits before its first request. In the background, so that
+  // the agent that started it can end its turn.
+  on('agent.spawn', async ($, e, next) => {
+    if (!attended || !inForce(models.get(e.parentAgentId ?? MAIN))) return next(e)
+    waiting.add(e.tool_use_id)
+    const isFixed = e.background || e.isTeammate || e.workflow || e.resume
+    return next(isFixed ? e : { ...e, background: true })
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    try {
+      models.set(e.agentId ?? MAIN, e.model)
+      const isNewSubagent = e.agentId !== undefined && e.index === 0
+      if (!attended || isNewSubagent) await hold($, e.model)
+    } catch {
+      // The request goes out as it would have.
+    }
+    return yield* next(e)
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const done = await next(e)
+    if (done.deny !== undefined) return done
+    const note = await noteAfter($, e).catch(() => undefined)
+    return note ? { ...done, context: [...(done.context ?? []), note] } : done
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    try {
+      if (e.agentId !== undefined) {
+        models.delete(e.agentId)
+      } else if (attended && e.isAborted) {
+        // The user stopped it: it is theirs to start again.
+        for (const pause of pauses.values()) pause.mustWake = false
+        show($)
+      } else if (attended && e.reason === 'error' && models.has(MAIN)) {
+        // Perhaps the limit itself came first.
+        const pause = await pauseOf($, models.get(MAIN), true)
+        if (pause?.state === 'on') {
+          pause.told.add(MAIN)
+          pause.mustWake = true
+          void watch(pause)
+        }
+      }
+    } catch {
+      // The turn has ended either way.
+    }
+    return next(e)
+  })
+
+  // At `/clear` the pause goes on, but what was stopped is not in the next conversation. At
+  // an exit it goes on too: a request that was let go now would still be sent.
+  on('session.end', async ($, e, next) => {
+    for (const pause of pauses.values()) {
+      pause.mustWake = false
+      pause.told.delete(MAIN)
+    }
+    return next(e)
+  })
+}
