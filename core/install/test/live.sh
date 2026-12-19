@@ -211,13 +211,15 @@ counts '0.2.0 stores what is new' "$new" 0.008175
 after=$(of_store changes)
 n=0
 while [ $n -lt 25 ]; do
+  write 1
+  sleep 0.2
   "$old" usage all >/dev/null 2>&1
   "$new" usage all >/dev/null 2>&1
-  touch "$HOME/.claude/projects/acme/s1.jsonl"
   n=$((n + 1))
 done
 sleep 2
-[ "$before" -lt "$after" ] && [ "$(of_store changes)" = "$after" ] &&
+# A request is one change of the store, and so is counting everything again.
+[ "$before" -lt "$after" ] && [ "$(of_store changes)" = $((after + 25)) ] &&
   [ "$(of_store counted_by)" = 2000 ] && ok 'nobody counts again' ||
   not_ok 'counted again' "$before, $after, $(of_store changes), by $(of_store counted_by)"
 answers 0.1.0 && [ "$(says 'it ended')" = 0 ] &&
