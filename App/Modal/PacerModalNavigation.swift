@@ -114,18 +114,12 @@ private struct PacerModalRouter: View {
 
     var body: some View {
         switch destination {
-        // Each takes the place of its line as it is built, as the tabs do in `ContentView`.
-        case .day(let day):
-            PacerModalContent(title: day) { notHere }
+        // It takes the place of its line as it is built, as the tabs do in `ContentView`.
         case .project(_, let name, _):
-            PacerModalContent(title: name) { notHere }
-        case .session(let id, let project):
-            PacerModalContent(title: "Session", subtitle: "\(id.prefix(13)) · \(project)") { notHere }
+            PacerModalContent(title: name) { Text("This is not here yet.").foregroundStyle(.secondary) }
+        case .day(let day): DayDetailView(day: day)
+        case .session(let id, let project): SessionDetailView(id: id, project: project)
         }
-    }
-
-    private var notHere: some View {
-        Text("This is not here yet.").foregroundStyle(.secondary)
     }
 }
 

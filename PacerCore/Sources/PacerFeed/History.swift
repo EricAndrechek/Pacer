@@ -1,0 +1,111 @@
+import Foundation
+import PacerClient
+import PacerCore
+import PacerUI
+
+/// What the History tab draws: a range as a whole, the last year day by day, the last twelve
+/// months, and the days of the range to be ranked.
+///
+/// One value for all four, so that they never show two moments or two accounts beside each other.
+public struct History: Equatable, Sendable {
+    public struct Question: Equatable, Sendable {
+        /// Nil for all of them together.
+        public var account: String?
+        /// Of the first card and of the top days. The year and the months are always that.
+        public var range: TimeRange
+        /// Only what its projects used, or nil for everything.
+        public var collection: String?
+
+        public init(account: String?, range: TimeRange, collection: String? = nil) {
+            self.account = account
+            self.range = range
+            self.collection = collection
+        }
+    }
+
+    public var range: TimeRange
+    public var collections: [PacerCollectionFilterBar.Chip]
+    /// The one of the question, or nil when there is none with that id any more.
+    public var collection: String?
+    /// Nil when nothing was used in the range.
+    public var summary: PacerSummaryModel?
+    public var year: Heatmap
+    /// The last twelve that something was used in.
+    public var months: [PacerChartBucket]
+    public var monthsCost: Double
+    /// Of the range, one row each, the oldest first.
+    public var days: [ModelUsageRow]
+
+    public init(_ daemon: PacerClient, _ question: Question, now: Date = PacerClock.now) async throws {
+        range = question.range
+        let all = try await daemon.collections().collections
+        let chosen = question.collection.flatMap { id in all.first { $0.id == id } }
+        collections = all.map { PacerCollectionFilterBar.Chip($0) }
+        collection = chosen?.id
+
+        var only: [UsageQuestion.Part: [String]] = question.account.map { [.account: [$0]] } ?? [:]
+        if let chosen { only[.project] = chosen.holds }
+        // One without a project would ask for everything.
+        let used = chosen?.holds.isEmpty == true
+            ? Used(days: [], sessions: [], whole: nil, projects: 0)
+            : try await Used(daemon, only: only, range: question.range, now: now)
+
+        let first = question.range.since(now: now).map { DayKey.of($0) }
+        let inRange = used.days.filter { ($0.date ?? "") >= first ?? "" }
+        summary = PacerSummaryModel.days(inRange, from: first, stats: [
+            PacerSummaryFact("sessions", (used.whole?.sessions ?? 0).formatted()),
+            PacerSummaryFact("projects", used.projects.formatted()),
+            PacerSummaryFact("models", Set(inRange.map(\.model)).count.formatted()),
+        ], now: now)
+        year = Heatmap(days: used.days, sessions: used.sessions, now: now)
+        var byMonth = PacerChartBucketBuilder()
+        for row in used.days {
+            guard let month = row.date.flatMap(PacerChartBucket.monthKey) else { continue }
+            byMonth.add(month, row.breakdown, model: row.model ?? Usage.unknown)
+        }
+        months = byMonth.buckets(last: 12)
+        monthsCost = months.reduce(0) { $0 + $1.total }
+        days = ModelUsageRow.days(inRange)
+    }
+}
+
+/// What was asked for it.
+private struct Used {
+    /// By day and model, as far back as the longest of the four goes.
+    var days: [Usage.Row]
+    /// By day, for the year's count of sessions.
+    var sessions: [Usage.Row]
+    /// The range in one row.
+    var whole: Usage.Row?
+    /// How many had something used in them in the range.
+    var projects: Int
+}
+
+private extension Used {
+    init(_ daemon: PacerClient, only: [UsageQuestion.Part: [String]], range: TimeRange, now: Date) async throws {
+        let year = Heatmap.firstDay(now: now)
+        // Twelve months with this one, from the first of the first.
+        let calendar = Calendar.current
+        let month = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
+        let months = calendar.date(byAdding: .month, value: -11, to: month) ?? year
+        let since = range.since(now: now)
+        // Nil is everything there ever was.
+        let longest = since.map { min($0, year, months) }
+        let day = { (date: Date?) in date.map { When.day(DayKey.of($0)) } }
+
+        async let days = daemon.usage(.init(from: day(longest), grain: .day, by: [.model], only: only))
+        async let sessions = daemon.usage(.init(from: day(year), grain: .day, only: only))
+        async let whole = daemon.usage(.init(from: day(since), only: only))
+        async let projects = daemon.usage(.init(from: day(since), by: [.project], only: only))
+        self.init(days: try await days.rows, sessions: try await sessions.rows,
+                  whole: try await whole.rows.first,
+                  projects: try await projects.rows.count { $0.project != nil })
+    }
+}
+
+public extension PacerCollectionFilterBar.Chip {
+    init(_ collection: Collections.Collection, cost: Double? = nil) {
+        self.init(id: collection.id, name: collection.name,
+                  hue: pacerCollectionColor(seed: collection.name, hex: collection.hex), cost: cost)
+    }
+}
