@@ -1,6 +1,6 @@
-//! Stands in for `pacer` until there is one, in the release workflow and in the tests
-//! in containers (`core/install/test`). It does what the real one must do to update:
-//! what `pacer update` prints, and what the daemon does when it was replaced.
+//! Stands in for `pacer` in the tests in containers (`core/install/test`). It does what
+//! the real one must do to update: what `pacer update` prints, and what the daemon does
+//! when it was replaced.
 //!
 //! Its version is set at build time with `PACER_VERSION`. The feed and the keys it
 //! trusts can be set when it runs, which the real one must never allow.

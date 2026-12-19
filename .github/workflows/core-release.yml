@@ -42,9 +42,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # What to build. Until the `pacer` crate is there, its stand-in, which is no Pacer:
-  # change this line to `--package pacer --bin pacer --features self-update`.
-  CORE_RELEASE_CARGO: "--package pacer-update --example stand_in --features self-update"
+  # What to build. `pacer` does not update itself yet: the change that gives it
+  # `pacer update` adds `--features self-update` here, and no release goes to anyone
+  # before that, because it could never be replaced.
+  CORE_RELEASE_CARGO: "--package pacer --bin pacer"
 
 jobs:
   build:

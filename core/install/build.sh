@@ -9,7 +9,8 @@
 # source at one path and the versions in Cargo.lock, so the same commit gives the same
 # bytes on any machine. Nothing else on the machine is used but Docker.
 #
-#   CORE_RELEASE_CARGO  what to build. Until there is a `pacer` crate, its stand-in.
+#   CORE_RELEASE_CARGO  what to build. Without it, the stand-in that the tests here use
+#                       until `pacer` can update itself.
 #   PACER_VERSION       what the stand-in calls itself
 #   CORE_RELEASE_CACHE  a folder to keep the compiled crates in, for trying things out
 set -eu

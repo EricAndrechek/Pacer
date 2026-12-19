@@ -146,7 +146,7 @@ install_pacer() {
       next=$program
       ;;
   esac
-  [ -n "$before" ] || say "Next: $next setup"
+  [ -n "$before" ] || say "Next: $next usage"
 }
 
 uninstall_pacer() {
