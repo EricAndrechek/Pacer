@@ -235,11 +235,21 @@ fn a_shell_and_an_organization_have_a_say() {
     let said = in_shell(YES);
     assert!(said.contains("is set in this shell"), "{said}");
     assert_eq!(sends(&home), None);
-    // Another shell does not have it, and then this one changes nothing any more.
+    // Another shell does not have it. Claude Code's settings go before the first one, so what
+    // it is for would get nothing from then on.
     text(&home, YES);
-    let before = now(&home);
-    assert!(in_shell(YES).contains("nothing had to be changed"));
-    assert_eq!(now(&home), before);
+    assert!(sends(&home).is_some());
+    let mut doctor = command(&home, "doctor");
+    doctor.env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example");
+    let said = String::from_utf8(doctor.output().unwrap().stdout).unwrap();
+    assert!(said.contains("setup --no-background-requests"), "{said}");
+    in_shell(YES);
+    assert_eq!(sends(&home), None);
+    text(&home, YES);
+    // What Claude Code passes on to the programs it starts is Pacer's own.
+    let mut within = command(&home, YES);
+    let within = within.env("CLAUDE_CODE_ENABLE_TELEMETRY", "1").output();
+    assert!(common::answer(&within.unwrap()).contains("nothing had to be changed"));
 
     // It comes with the login, and Pacer's own goes.
     let managed = json!({ "env": { "CLAUDE_CODE_ENABLE_TELEMETRY": "0" } }).to_string();

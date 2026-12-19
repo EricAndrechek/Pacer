@@ -26,7 +26,7 @@ use sending::shown;
 
 pub use json::Splice;
 pub use policy::{Policy, what_is_off};
-pub use sending::{Address, Sending, Sends, TOKEN, is_about_telemetry};
+pub use sending::{Address, ENABLE, Sending, Sends, TOKEN, is_about_telemetry};
 pub use statusline::Step;
 
 /// The marketplace. Not `pacer`, which is the Mac app's plugin on GitHub.

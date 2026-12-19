@@ -6,7 +6,8 @@ use std::fmt;
 use pacer_ports::Secret;
 use serde_json::Value;
 
-const ENABLE: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
+/// Turns telemetry on. The only one that Claude Code passes on to the programs it starts.
+pub const ENABLE: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
 const ENDPOINT: &str = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT";
 const HEADERS: &str = "OTEL_EXPORTER_OTLP_LOGS_HEADERS";
 const BEARER: &str = "Authorization=Bearer ";

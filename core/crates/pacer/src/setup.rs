@@ -45,7 +45,7 @@ use crate::{Failure, print};
 pub use claude::{Claude, Settings};
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
-pub use requests::address;
+pub use requests::{Other, address};
 pub use say::ANSWERS_ARE_KEPT;
 pub use service::{NAME as SERVICE, on_path, own_path};
 

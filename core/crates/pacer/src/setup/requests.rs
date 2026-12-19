@@ -12,7 +12,7 @@ use std::sync::Arc;
 use pacer_daemon::{Intake, is_free};
 use pacer_platform_native::files::user;
 use pacer_ports::Secret;
-use pacer_source_claude::settings::{Address, Sends, TOKEN, is_about_telemetry};
+use pacer_source_claude::settings::{Address, ENABLE, Sends, TOKEN, is_about_telemetry};
 
 use super::Here;
 use super::claude::Claude;
@@ -28,14 +28,17 @@ pub struct Other {
 }
 
 impl Other {
-    /// In this shell. Claude Code has what the shell has that starts it.
-    fn here() -> Option<Self> {
-        Self::among(std::env::vars_os().map(|(name, _)| name))
+    /// In this shell. Claude Code has what the shell has that starts it, and its settings
+    /// go before that: what somebody set up there would go quiet.
+    pub fn here(claude: &Claude) -> Option<Self> {
+        Self::among(std::env::vars_os().map(|(name, _)| name), claude.tells())
     }
 
-    fn among(names: impl Iterator<Item = OsString>) -> Option<Self> {
+    /// With Pacer's own in the settings, Claude Code passes the one that turns telemetry on
+    /// to everything that it starts, this perhaps too, and none of the others.
+    fn among(names: impl Iterator<Item = OsString>, is_told: bool) -> Option<Self> {
         let mut names = names.filter_map(|name| name.into_string().ok());
-        let name = names.find(|name| is_about_telemetry(name))?;
+        let name = names.find(|name| is_about_telemetry(name) && !(is_told && name == ENABLE))?;
         Some(Self { name, file: None })
     }
 }
@@ -91,13 +94,8 @@ pub fn decide(
     if let Some(other) = &claude.telemetry {
         return Ok(Requests::Off(Some(Not::Other(other.clone()))));
     }
-    if let Some(other) = Other::here() {
-        // What is there says itself all that a variable of the shell could change. And
-        // the next shell may not have it.
-        return Ok(match claude.tells() {
-            true => Requests::AsIs,
-            false => Requests::Off(Some(Not::Other(other))),
-        });
+    if let Some(other) = Other::here(claude) {
+        return Ok(Requests::Off(Some(Not::Other(other))));
     }
     intake(&here.data).map(|intake| Requests::On(Arc::new(intake)))
 }
@@ -170,9 +168,13 @@ mod tests {
 
     #[test]
     fn a_variable_of_the_shell_is_seen_by_its_name() {
-        let among = |names: &[&str]| Other::among(names.iter().map(OsString::from));
-        assert_eq!(among(&["PATH", "HOTEL"]), None);
-        let found = among(&["PATH", "OTEL_LOGS_EXPORTER"]).unwrap();
-        assert_eq!(found.name, "OTEL_LOGS_EXPORTER");
+        let among = |names: &[&str], is_told| {
+            Other::among(names.iter().map(OsString::from), is_told).map(|other| other.name)
+        };
+        assert_eq!(among(&["PATH", "HOTEL"], false), None);
+        assert_eq!(among(&["PATH", ENABLE], false).as_deref(), Some(ENABLE));
+        assert_eq!(among(&["PATH", ENABLE], true), None);
+        let theirs = among(&[ENABLE, "OTEL_LOGS_EXPORTER"], true);
+        assert_eq!(theirs.as_deref(), Some("OTEL_LOGS_EXPORTER"));
     }
 }

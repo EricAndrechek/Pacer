@@ -323,6 +323,14 @@ person's own.
   in somebody's shell. `OTEL_METRICS_EXPORTER=none` beside it keeps it asleep.
 - Managed settings win. Telemetry off: nothing arrives. Their own collector for logs:
   everything goes there, as before.
+- **The person's settings go before their shell.** With Pacer's variables in the settings, a
+  collector that only a shell names gets nothing more: no logs, and no metrics either, as
+  `OTEL_METRICS_EXPORTER` is there as `none`.
+- A project's own `.claude/settings.json` has no say: `claude -p` did not use its exporter
+  and endpoint, with or without Pacer's variables (2.1.321, 2.1.353, in a folder marked as
+  trusted). With Pacer's, neither did it use those in `settings.local.json` (2.1.353).
+- Claude Code keeps the mode of `settings.json` (600) when it writes the file itself, and
+  Pacer's variables in it.
 - **The one case that does harm:** managed settings that send *metrics* to a collector
   through the general endpoint. `OTEL_LOGS_EXPORTER=otlp` in the person's settings then
   sends the event log there too, to somebody who did not ask for it, with Pacer's token if

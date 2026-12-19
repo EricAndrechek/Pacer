@@ -7,12 +7,13 @@ use std::os::unix::fs::PermissionsExt;
 use pacer_daemon::{Intake, is_free};
 
 use super::Check;
-use crate::setup::{Claude, Here, Record, Settings, address};
+use crate::setup::{Claude, Here, Other, Record, Settings, address};
 
 const ABOUT: &str = "requests";
 const SETUP: &str = "pacer setup";
 
 pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut Vec<Check>) {
+    checks.extend(claude.tells().then(|| quiet(claude)).flatten());
     let is_wanted = record.is_some_and(|record| record.service && !record.requests_declined);
     for settings in &claude.settings {
         let Ok(there) = &settings.there else { continue };
@@ -88,6 +89,18 @@ fn told(here: &Here, settings: &Settings, port: u16) -> Check {
         0 => Check::ok(ABOUT, text),
         _ => Check::note(ABOUT, text),
     }
+}
+
+/// Setup sees the shell it runs in and no other. Somebody can have telemetry set up for one
+/// folder alone.
+fn quiet(claude: &Claude) -> Option<Check> {
+    let other = Other::here(claude)?;
+    let text = format!(
+        "“{}” is set in this shell, and Claude Code's settings go before it: with Pacer's in \
+         them, what it is for gets nothing.",
+        other.name
+    );
+    Some(Check::todo(ABOUT, text).run("pacer setup --no-background-requests"))
 }
 
 /// Claude Code or a tool for dotfiles can have written the file again.

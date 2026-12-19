@@ -59,6 +59,9 @@ are for logs alone, with 250 ms as the longest wait.
   could send the event log, and Pacer's token with it, to a collector that only asked for metrics. One
   line says that it is left alone. An organization's goes before what Pacer wrote earlier, which is
   then taken out.
+- Setup sees only the shell that it runs in, and Claude Code's settings go before any shell. So where
+  somebody turns telemetry on for one folder, with direnv perhaps, theirs would get nothing. There
+  `pacer doctor` says so, and setup takes Pacer's out.
 - Not into a `settings.json` that is a link. It leads to dotfiles that several computers share, or
   everybody, and the token is for one. `--background-requests` does it all the same.
 - Not for a Claude Code that is too old for the plugin. Those before 2.1.200 do not say which request
