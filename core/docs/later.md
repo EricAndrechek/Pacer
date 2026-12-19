@@ -54,6 +54,17 @@ from the facts, so it can change at any time and correct what came before.
   token does not). That would say whose a session is where no plugin runs.
 - **A refusal of a request no transcript has**: status 429 is a limit or only too fast, and what
   tells them apart is in the words, which are not read.
+- **A line without `requestId` whose event has a `request_id`** would be counted twice: the line is
+  known by its message (`msg_…`) and the event by its request, and an `api_request` event never names
+  the message. With Anthropic's own service both have the same id in everything that was recorded
+  (`anthropic.provider` is `firstParty` and `anthropic.custom_base_url` is false in all of it), so this
+  is about Bedrock, Vertex, Foundry and gateways, of which nothing was recorded. What would settle it:
+  one answer's line and its events from each of them. If the pair exists, the `assistant_response`
+  event may join the two: it has the `request_id`, and a `message.uuid` that may be the `uuid` of the
+  line. Until then, whoever works that way and sees twice the use can turn the events off
+  (`pacer setup --no-background-requests`).
+- **A token that an event had and nobody knew** stays missing after a version came that knows it: the
+  event is not kept. What was used in that time is said to be incomplete for as long as it is shown.
 
 ## Logins and prices
 
