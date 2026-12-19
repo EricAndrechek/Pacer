@@ -529,3 +529,25 @@ fn models_are_told_only_when_the_requests_are_up_to_date() {
     let behind = World::new([day(1, 41.0, "s1").into(), used("3", 5, "model-b")]);
     assert_eq!(behind.session("s1").models, [""; 0]);
 }
+
+#[test]
+fn the_model_of_a_title_is_not_what_a_session_runs() {
+    let used = |id: &str, model: &str, folder: Option<&str>| {
+        let mut used = request(id, NOON, model, "");
+        used.folder = folder.map(str::to_owned);
+        Fact::from(used)
+    };
+    // As telemetry tells of one, before the first answer is there.
+    let title = used("1", "small", None);
+    let begun = World::new([day(0, 40.0, "s1").into(), title.clone()]);
+    assert_eq!(begun.session("s1").models, [""; 0]);
+    let answer = used("2", "large", Some("/work/acme"));
+    let later = World::new([day(0, 40.0, "s1").into(), title.clone(), answer]);
+    assert_eq!(later.session("s1").models, ["large"]);
+
+    // Nor does it show that the transcript was read up to now.
+    let mut old = request("3", NOON - 5 * MINUTE, "large", "/work/acme");
+    old.session = Some(SessionId::new("s1"));
+    let behind = World::new([day(0, 40.0, "s1").into(), title, old.into()]);
+    assert_eq!(behind.session("s1").models, [""; 0]);
+}

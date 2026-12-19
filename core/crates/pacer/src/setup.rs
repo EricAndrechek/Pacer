@@ -17,6 +17,7 @@ mod options;
 mod plan;
 mod record;
 mod remove;
+mod requests;
 mod say;
 mod service;
 
@@ -44,6 +45,7 @@ use crate::{Failure, print};
 pub use claude::{Claude, Settings};
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
+pub use requests::{Other, address};
 pub use say::ANSWERS_ARE_KEPT;
 pub use service::{NAME as SERVICE, on_path, own_path};
 
@@ -106,9 +108,9 @@ impl Here {
             agents: &pacer.agents,
             writer: WriterRole::Command,
             changed: None,
+            pushed: &[],
             patience: Duration::from_secs(2),
             looking: Duration::ZERO,
-            pushed: &[],
             stopping: &AtomicBool::new(false),
         });
         Some(pacer.store)
@@ -156,6 +158,11 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let plan = find(&here, options, record.as_ref());
     let will_ask = plan.can_offer_agents && !options.yes && is_at_terminal();
     let left = if plan.is_empty() {
+        let before = record.as_ref().is_some_and(|it| it.requests_declined);
+        if plan.requests_declined != before {
+            let declined = plan.requests_declined;
+            remember(&here.data, |record| record.requests_declined = declined);
+        }
         print(&say::fine(&here, &plan))?;
         u8::from(plan.leaves_work()) * 2
     } else {
@@ -306,4 +313,10 @@ fn moment(_name: &str) {
     if std::env::var("PACER_TEST_END_AT").is_ok_and(|moment| moment == _name) {
         std::process::abort();
     }
+}
+
+/// Whether a test has set this, as for a background service where there is no systemd.
+/// Never in a build that anybody gets.
+fn is_test(name: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var_os(name).is_some()
 }

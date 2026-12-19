@@ -83,9 +83,9 @@ fn take_in(here: &Here, pacer: &Pacer, checks: &mut Vec<Check>) {
         agents: &pacer.agents,
         writer: WriterRole::Command,
         changed: None,
+        pushed: &[],
         patience: Duration::from_secs(2),
         looking: Duration::from_millis(500),
-        pushed: &[],
         stopping: &AtomicBool::new(false),
     });
     let data = here.short(&here.data);

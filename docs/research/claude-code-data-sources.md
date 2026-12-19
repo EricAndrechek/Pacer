@@ -17,8 +17,9 @@ reading near a safe limit.
 
 | Need | Source | Setup-token login | When it arrives |
 | --- | --- | --- | --- |
-| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | ~2 s after the request, `-p` included; whatever is left flushes at exit |
-| Tools, subagents, API errors | OpenTelemetry events | works | ~2 s |
+| Tokens and cost per request, cache tiers split | the transcript | works | 0.1–0.6 s after the answer, with Pacer's daemon watching |
+| The same of requests that no transcript has, and how long answers took | OpenTelemetry `claude_code.api_request` (OTLP push) | works | one export interval after the answer (5 s; 0.3–1.5 s measured with 1 s), `-p` included; whatever is left flushes at exit |
+| Tools, subagents, API errors | OpenTelemetry events | works | the same |
 | 5h / 7d limits, per-model limits **and the organization id** | a Claude Code plugin (hooks module) | works, interactive, `-p` and SDK | each response |
 | 5h / 7d limits | statusline `rate_limits`; headless `rate_limit_event` | works | on each render / each response |
 | Per-model weekly limits | headless `rate_limit_event.usageScopes` | works | each response |
@@ -209,10 +210,11 @@ Enable with `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_METRICS_EXPORTER=otlp`,
 intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
 
 - **Interactive sessions stream live over OTLP** (http/protobuf, the default
-  settings otherwise): each event reached a collector ~2 s after its action,
+  settings otherwise): each event reached a collector ~2 s after its action (the
+  transcript is sooner, see "As a source of Pacer's"),
   batched per export tick; nothing was held to exit. `-p` streams the same way:
   in a 21 s run, three of four `api_request` events arrived before it ended.
-  A run shorter than the export interval sends everything at exit (~1.4 s). With *console* exporters inside the terminal UI only
+  A run shorter than the export interval sends everything at exit. With *console* exporters inside the terminal UI only
   `user_prompt` and the metrics appeared, and only at exit: an artifact of the
   console exporter, not of Claude Code.
 - Events (`claude_code.<name>`): `user_prompt` (length; text only with
@@ -242,6 +244,112 @@ intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
   login gave two values in two fresh containers). With a setup token, `claude
   auth status --json`, `~/.claude.json` and stream-json name no account,
   organization or email either; a plugin does (above).
+
+### As a source of Pacer's: the four questions
+
+Measured 2026-12-18 on **2.1.321 and 2.1.353** (the newest) in the same kind of
+container: behaviour, time and refusals against a stand-in for the Messages API on the
+same machine (15 rounds each), names and tokens with 20 real Haiku requests.
+
+**1. `http/json` works**, so no protobuf is needed. One `POST` with
+`Content-Type: application/json` and a `Content-Length` per export; 21 events were
+33 kB. Counts are JSON numbers (`intValue`), also where the OTLP specification has texts.
+
+**2. A receiver that is not there costs nothing. One that hangs costs `claude -p` two
+seconds at its end.** In every case the exit code was 0, standard error was empty and an
+interactive session showed nothing about it.
+
+| `claude -p`, median ms from start to end | 2.1.321 | 2.1.353 |
+| --- | --- | --- |
+| telemetry off | 508 | 415 |
+| a receiver that takes it | 491 | 417 |
+| nobody listens | 477 | 410 |
+| it answers 401 | 499 | 397 |
+| it answers 500, 503 | 504, 454 | 392, 369 |
+| it takes the message and never answers, or after 3 s | ~2450 | ~2440 |
+| the same with `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT=250` | 793 (535 without telemetry) | 696 (421) |
+| connections are not even accepted | 2487 | 2409 |
+
+Only `CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS` shortens the last one, and it also cuts the
+person's own exporters short. A proxy from `HTTP_PROXY` is never used for 127.0.0.1.
+
+**3. What no transcript has.** In a short interactive session half of the requests:
+
+| `query_source` | When | Tokens seen |
+| --- | --- | --- |
+| `quota_check` | at the start (2.1.353, not 2.1.321) | 8 in, 1 out |
+| `generate_session_title` | after the first prompt | ~1,200 in, 16 out |
+| `web_fetch_apply` | for each page fetched | ~270 in, ~100 out |
+| `prompt_suggestion` | after an answer | ~30,000 cache read, ~540 in, ~45 out |
+| `compact` | at `/compact` | ~30,000 cache read, ~1,900 in, 670–885 out |
+
+Also without a trace in a transcript: everything under `--no-session-persistence`, and an
+answer whose stream broke and that was asked for again.
+
+- Each had a `request_id` like any other. The requests that are in a transcript too had
+  the same id there, and **all five kinds of tokens were equal** (11 of 11, a subagent's
+  included). `prompt.id` is the transcript's `promptId`, `session.id` its `sessionId`.
+- **An answer that the person interrupts**: the transcript keeps `output_tokens` as it was
+  when the answer began, such as 1. Telemetry since 2.1.349 has `request_status:
+  "cancelled"` and an estimate of what had arrived (33 for 20 words); 2.1.321 sends
+  nothing. `"failed"` is the same for a stream that broke.
+- `api_error` comes once, for the last attempt, with the `request_id` of the transcript's
+  note about it. The attempts before it are only in the transcript. One without a
+  connection has no `request_id` in either.
+- The time of an event is when the answer ended, 6 to 12 ms after the transcript's last
+  line about it and up to a second after its first. Errors can have the very same
+  millisecond in both.
+- **It is not sooner than the transcript** for what both have: Pacer's daemon has a new
+  line in 0.3–0.4 s, and an event waits for the next export, 5 s by default and
+  `OTEL_LOGS_EXPORT_INTERVAL` otherwise.
+
+Text that a person wrote, or that could be, is in `user_prompt` (`prompt`),
+`tool_decision` and `tool_result` (`tool_parameters`, `tool_input`), `assistant_response`
+(`response`), the raw bodies, the `error` of `api_error`, `agent.name`, `skill.name` and
+their like with `OTEL_LOG_TOOL_DETAILS=1`, and in `OTEL_RESOURCE_ATTRIBUTES`. With a full
+login events also carry `user.email`, `user.account_uuid` and `organization.id` (from the
+documentation, not seen here). `query_source` is `agent:custom` for an agent of the
+person's own.
+
+**4. Other people's settings.**
+
+- **Nothing that Claude Code starts inherits `OTEL_*`**: not Bash, not hooks, not MCP
+  servers, also when the variables came from the person's shell (2.1.260 to 2.1.353).
+  Only `CLAUDE_CODE_ENABLE_TELEMETRY` is passed on, which nothing else reads.
+- The variables that name logs (`OTEL_EXPORTER_OTLP_LOGS_*`) leave a person's metrics and
+  traces where they were. Their general `OTEL_EXPORTER_OTLP_HEADERS` and `_COMPRESSION`
+  apply to what Pacer gets as well, unless the ones for logs say otherwise.
+- `CLAUDE_CODE_ENABLE_TELEMETRY=1` would wake an `OTEL_METRICS_EXPORTER` that lies unused
+  in somebody's shell. `OTEL_METRICS_EXPORTER=none` beside it keeps it asleep.
+- Managed settings win. Telemetry off: nothing arrives. Their own collector for logs:
+  everything goes there, as before.
+- **The person's settings go before their shell.** With Pacer's variables in the settings, a
+  collector that only a shell names gets nothing more: no logs, and no metrics either, as
+  `OTEL_METRICS_EXPORTER` is there as `none`.
+- A project's own `.claude/settings.json` has no say: `claude -p` did not use its exporter
+  and endpoint, with or without Pacer's variables (2.1.321, 2.1.353, in a folder marked as
+  trusted). With Pacer's, neither did it use those in `settings.local.json` (2.1.353).
+- Claude Code keeps the mode of `settings.json` (600) when it writes the file itself, and
+  Pacer's variables in it.
+- **The one case that does harm:** managed settings that send *metrics* to a collector
+  through the general endpoint. `OTEL_LOGS_EXPORTER=otlp` in the person's settings then
+  sends the event log there too, to somebody who did not ask for it, with Pacer's token if
+  no header of theirs replaces it. So Pacer turns telemetry on only where neither the
+  managed settings nor the person's name an exporter or an endpoint.
+
+What `pacer setup` writes follows from this: `core/docs/telemetry.md`.
+
+**With Pacer's daemon behind it** (2.1.353, a real session of 8 Haiku requests, beside a
+transcript): the 6 requests in both had the same id, 5 had equal tokens, and the sixth was
+interrupted (output 2 in the transcript, an estimate of 1,313 in telemetry). Two were only in
+telemetry. With `OTEL_LOGS_EXPORT_INTERVAL=1000` an event was stored 0.3 to 1.5 s after its
+answer ended, the transcript's line after 0.1 to 0.6 s. `claude -p` took as long as without
+telemetry, also with the daemon gone or another token (medians of 12: 404 ms off, 383 on, 418
+gone, 402 another token).
+
+**Older versions** name their events and the scope alike. 2.0.50 and 2.1.100 give no
+`request_id`, so nothing could be told apart from the transcript, and 2.1.200 does. Before that
+all numbers were texts.
 
 ## Hooks
 

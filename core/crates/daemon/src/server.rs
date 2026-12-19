@@ -2,7 +2,7 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -47,45 +47,89 @@ impl Server {
     pub fn answer_at(&self, door: Door) -> io::Result<()> {
         let (hub, open) = (Arc::clone(&self.hub), Arc::clone(&self.open));
         let thread = thread::Builder::new().name("door".to_owned());
-        thread.spawn(move || {
-            let door = Arc::new(door);
-            while !hub.bell.is_stopping() {
-                match door.next() {
-                    Ok(line) => let_in(line, &door, &hub, &open),
-                    // As when too many files are open. It would fail again at once.
-                    Err(_) => hub.bell.pause(Duration::from_millis(200)),
-                }
-            }
-        })?;
+        let house = House {
+            serve,
+            most: MOST,
+            open,
+            full: |_| Reply::not_yet(),
+            is_closing: AtomicBool::new(false),
+        };
+        thread.spawn(move || stand_at(door, &hub, &Arc::new(house)))?;
         Ok(())
     }
 }
 
-/// Counts a connection until it is over.
-struct Guest(Arc<AtomicUsize>);
+/// How those are received who come through a door.
+pub struct House<S> {
+    pub serve: S,
+    /// So many at once, and what is said to one more.
+    pub most: usize,
+    pub full: fn(&Hub) -> Reply,
+    /// Those that are there now.
+    pub open: Arc<AtomicUsize>,
+    /// The next one finds the door closed.
+    pub is_closing: AtomicBool,
+}
 
-impl Drop for Guest {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+/// Lets in whoever comes through `door`, each on a thread of its own, until it is closed.
+/// Nothing here waits for anything but the next one: a full row of connections would make
+/// whoever tries another wait.
+pub fn stand_at<S>(door: Door, hub: &Arc<Hub>, house: &Arc<House<S>>)
+where
+    S: Fn(&mut dyn Line, &Door, &Hub) -> io::Result<()> + Send + Sync + 'static,
+{
+    let door = Arc::new(door);
+    let is_over = || hub.bell.is_stopping() || house.is_closing.load(Ordering::Relaxed);
+    while !is_over() {
+        let mut line = match door.next() {
+            Ok(line) => line,
+            // As when too many files are open. It would fail again at once.
+            Err(_) => {
+                hub.bell.pause(Duration::from_millis(200));
+                continue;
+            }
+        };
+        if is_over() {
+            return;
+        }
+        let Some(guest) = Share::take(&house.open, 1, house.most) else {
+            // Small enough for the system to take it at once, whoever does not read it.
+            let _ = http::write(line.as_mut(), &(house.full)(hub));
+            continue;
+        };
+        let (door, hub, house) = (Arc::clone(&door), Arc::clone(hub), Arc::clone(house));
+        let thread = thread::Builder::new().name("guest".to_owned());
+        // Without a thread the connection is closed, which says as much.
+        let _ = thread.spawn(move || {
+            let _guest = guest;
+            // Whoever went away meanwhile needs no answer, and nobody else is concerned.
+            let _ = (house.serve)(line.as_mut(), &door, &hub);
+        });
     }
 }
 
-fn let_in(mut line: Box<dyn Line>, door: &Arc<Door>, hub: &Arc<Hub>, open: &Arc<AtomicUsize>) {
-    let before = open.fetch_add(1, Ordering::Relaxed);
-    let guest = Guest(Arc::clone(open));
-    if before >= MOST {
-        // Small enough for the system to take it at once, whoever does not read it.
-        let _ = http::write(line.as_mut(), &Reply::not_yet());
-        return;
+/// Some of what there is only so much of, until it is dropped.
+pub struct Share {
+    of: Arc<AtomicUsize>,
+    size: usize,
+}
+
+impl Share {
+    /// `None` when more than `most` would be taken with it.
+    pub fn take(of: &Arc<AtomicUsize>, size: usize, most: usize) -> Option<Self> {
+        let before = of.fetch_add(size, Ordering::Relaxed);
+        let share = Self {
+            of: Arc::clone(of),
+            size,
+        };
+        (before + size <= most).then_some(share)
     }
-    let (door, hub) = (Arc::clone(door), Arc::clone(hub));
-    let thread = thread::Builder::new().name("guest".to_owned());
-    // Without a thread the connection is closed, which says as much.
-    let _ = thread.spawn(move || {
-        let _guest = guest;
-        // Whoever went away meanwhile needs no answer, and nobody else is concerned.
-        let _ = serve(line.as_mut(), &door, &hub);
-    });
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        self.of.fetch_sub(self.size, Ordering::Relaxed);
+    }
 }
 
 fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {

@@ -34,6 +34,8 @@ use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake}
 
 pub use places::Places;
 use places::Root;
+pub(crate) use refusals::kind_of_status;
+pub(crate) use usage::plain;
 
 /// The version of this reader, which every request it makes carries. **Raise it when a
 /// line gives more or other facts than before**: every transcript is then read again

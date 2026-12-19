@@ -2,15 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
+use pacer_daemon::Intake;
 use pacer_domain::UtcMs;
 use pacer_platform_native::files::Kept;
 use pacer_platform_native::systemd::{self, Systemd};
-use pacer_source_claude::settings::Plugin;
+use pacer_source_claude::settings::{Plugin, Sends};
 use pacer_source_claude::{ClientVersion, Places, Used};
 
-use super::claude::{Claude, Need, Obstacle, need};
+use super::claude::{Claude, Need, Obstacle, apart, need};
 use super::options::Options;
 use super::record::{Copies, Record};
+use super::requests::{self, Apart, Listener, Requests};
 use super::service::{Found, NAME, Unit, own_path};
 use super::{Heard, Here, carried};
 
@@ -56,6 +58,16 @@ pub struct Plan {
     pub copies: bool,
     /// As the person knows them.
     pub settings: Vec<(PathBuf, Option<PathBuf>, Need)>,
+    /// Whether Claude Code is to tell of its requests.
+    pub requests: Requests,
+    /// And where Pacer cannot listen at all, why.
+    pub requests_trouble: Option<String>,
+    /// Those that stay out of it.
+    pub apart: Vec<(PathBuf, Apart)>,
+    /// What to remember of it.
+    pub requests_declined: bool,
+    /// Where Pacer listened has to go, or was not said yet.
+    pub intake: bool,
     pub step: Option<Why>,
     /// It was asked for or would help, and this build does not have it.
     pub step_missing: bool,
@@ -81,7 +93,7 @@ pub struct Plan {
 impl Plan {
     pub fn is_empty(&self) -> bool {
         let is_change = |need: &Need| matches!(need, Need::Change { .. });
-        !(self.copies || self.linger || self.service.is_to_do())
+        !(self.copies || self.linger || self.intake || self.service.is_to_do())
             && !self.settings.iter().any(|(_, _, need)| is_change(need))
     }
 
@@ -95,6 +107,7 @@ impl Plan {
             )
             || self.tells_nothing
             || self.agents_missing
+            || self.requests == Requests::Off(Some(requests::Not::NoService))
             || self.step_missing && self.step == Some(Why::Asked)
     }
 }
@@ -126,9 +139,30 @@ pub fn make(
     };
     let mut step = why_step(options, claude, &record_or_none, now, heard);
     let step_missing = step.is_some() && carried::STEP.is_none();
+    let systemd = Systemd::find();
+    let service = service(here, options, &systemd);
+    let has_service = service.is_to_do() || service == Service::Fine;
+    let listener = match &service {
+        _ if has_service || super::is_test("PACER_TEST_LISTENER") => Listener::Runs,
+        // Somebody looks after it themselves, or setup was told not to.
+        _ if systemd != Systemd::None && has_unit(here) => Listener::Unknown,
+        _ => Listener::None,
+    };
+    let is_asked = options.background_requests == Some(true);
+    let decided = requests::decide(here, options, claude, &record_or_none, listener);
+    let (requests, requests_trouble) = match decided {
+        Ok(requests) => (requests, None),
+        Err(error) => (Requests::AsIs, Some(error.to_string())),
+    };
+    let mut stays = vec![];
     let settings = claude.settings.iter().map(|found| {
         let step = step.is_some() && !step_missing;
-        let need = need(found, (&plugins, off), step, &here.data);
+        let mut sends = requests.sends();
+        if let Some(why) = apart(found, &requests, is_asked) {
+            stays.push((found.path.clone(), why));
+            sends = Sends::AsIs;
+        }
+        let need = need(found, (&plugins, off), step, sends, &here.data);
         let behind = found.behind_link().map(Path::to_owned);
         (found.path.clone(), behind, need)
     });
@@ -138,14 +172,30 @@ pub fn make(
     if claude.has_step() && step != Some(Why::Asked) {
         step = None;
     }
-    let systemd = Systemd::find();
-    let service = service(here, options, &systemd);
-    let has_service = service.is_to_do() || service == Service::Fine;
+    let saved = Intake::read(&here.data);
+    let is_somewhere = settings.iter().any(|(path, _, need)| {
+        !matches!(need, Need::ByHand { .. }) && !stays.iter().any(|(stays, _)| stays == path)
+    });
+    let intake = match &requests {
+        Requests::On(wanted) => {
+            is_somewhere && !matches!(&saved, Ok(Some(saved)) if *saved == **wanted)
+        }
+        Requests::Off(_) => !matches!(saved, Ok(None)),
+        Requests::AsIs => false,
+    };
     Plan {
         copies: record_or_none.copies != Copies::of_this_program()
             || !carried::is_written(&here.data)
             || !here.inbox().is_dir(),
         settings,
+        requests,
+        requests_trouble,
+        apart: stays,
+        requests_declined: match options.background_requests {
+            Some(wanted) => !wanted,
+            None => record_or_none.requests_declined,
+        },
+        intake,
         step,
         step_missing,
         agents_missing,
@@ -231,6 +281,13 @@ pub fn elsewhere(here: &Here, claude: &Claude) -> Vec<(PathBuf, String)> {
         }
     }
     found
+}
+
+/// Whether there is a service of this name, whoever made it.
+fn has_unit(here: &Here) -> bool {
+    let unit = own_path().ok();
+    let unit = unit.and_then(|program| Unit::new(&here.places, &program).ok());
+    unit.is_some_and(|unit| !matches!(unit.find(), Found::Missing))
 }
 
 fn service(here: &Here, options: Options, systemd: &Systemd) -> Service {

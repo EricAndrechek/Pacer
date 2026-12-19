@@ -331,6 +331,7 @@ pub trait Views: Send + Sync {
     /// What every machine was like, each change. A machine's last one is now.
     fn machines(&self) -> StoreResult<Answer<Vec<MachineObservation>>>;
 
+    /// What was refused or failed since `since`, each once: [`pacer_domain::settle_errors`].
     fn errors(&self, since: UtcMs) -> StoreResult<Answer<Vec<ProviderError>>>;
 
     /// The value set at exactly this scope.

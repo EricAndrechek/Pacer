@@ -19,7 +19,7 @@ mod stream;
 mod usage;
 mod window;
 
-pub use about::{About, SOCKET, source_name};
+pub use about::{About, SOCKET, Telemetry, source_name};
 pub use accounts::{Account, AccountLimits, AccountUsage, Accounts, UNATTRIBUTED, public_id};
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};

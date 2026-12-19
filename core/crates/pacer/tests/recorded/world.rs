@@ -312,7 +312,7 @@ impl World {
                 other_sessions: vec![],
                 turn: None,
                 model: Some(ModelId::new(model)),
-                folder: None,
+                folder: Some("/w/acme".to_owned()), // as each line of a transcript has one
                 other_folders: vec![],
                 login: None,
                 client: None,

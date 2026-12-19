@@ -1,4 +1,4 @@
-//! As much of HTTP/1.1 as the local API needs: one GET for each connection.
+//! As much of HTTP/1.1 as is needed here: one request for each connection.
 //!
 //! Reading the request is `httparse`'s work, which hyper uses too. The small servers
 //! there are (tiny_http, rouille) wait without end for a request that comes slowly, and
@@ -47,6 +47,11 @@ pub struct Request {
     pub host: Option<String>,
     pub origin: Option<String>,
     pub authorization: Option<String>,
+    pub content_type: Option<String>,
+    pub content_encoding: Option<String>,
+    pub content_length: Option<String>,
+    /// What of the body came together with the headers.
+    pub begun: Vec<u8>,
 }
 
 /// Why there is no request.
@@ -54,6 +59,9 @@ pub struct Request {
 pub enum Refused {
     Wrong,
     TooLong,
+    /// Nothing says how much comes after the headers.
+    NoLength,
+    TooLarge,
     TooSlow,
     /// Nobody is there any more to be told anything.
     Gone,
@@ -64,37 +72,65 @@ impl Refused {
         Some(match self {
             Self::Wrong => Reply::text(400, "Bad Request\n"),
             Self::TooLong => Reply::text(431, "Request Header Fields Too Large\n"),
+            Self::NoLength => Reply::text(411, "Length Required\n"),
+            Self::TooLarge => Reply::text(413, "Content Too Large\n"),
             Self::TooSlow => Reply::text(408, "Request Timeout\n"),
             Self::Gone => return None,
         })
     }
 }
 
-/// Reads up to the end of the headers. What comes after is not looked at.
+/// The time by which all of something has to be there, however many pieces it comes in.
+struct Deadline<'a> {
+    clock: &'a dyn Clock,
+    end: i64,
+    patience: i64,
+}
+
+impl<'a> Deadline<'a> {
+    fn after(patience: Duration, clock: &'a dyn Clock) -> Self {
+        let patience = i64::try_from(patience.as_millis()).unwrap_or(i64::MAX);
+        Self {
+            clock,
+            end: clock.now().0.saturating_add(patience),
+            patience,
+        }
+    }
+
+    /// The next piece. Empty when there is no more.
+    fn read<'b>(&self, line: &mut dyn Line, piece: &'b mut [u8]) -> Result<&'b [u8], Refused> {
+        loop {
+            // No longer than the patience, also when the clock is set back meanwhile.
+            let left = (self.end - self.clock.now().0).min(self.patience);
+            let Some(left) = u64::try_from(left).ok().filter(|left| *left > 0) else {
+                return Err(Refused::TooSlow);
+            };
+            line.patience(Duration::from_millis(left))
+                .map_err(|_| Refused::Gone)?;
+            match line.read(piece) {
+                Ok(length) => return Ok(&piece[..length]),
+                Err(error) => match error.kind() {
+                    io::ErrorKind::Interrupted => {}
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                        return Err(Refused::TooSlow);
+                    }
+                    _ => return Err(Refused::Gone),
+                },
+            }
+        }
+    }
+}
+
+/// Reads up to the end of the headers. What comes after is for [`body`].
 pub fn read(line: &mut dyn Line, clock: &dyn Clock) -> Result<Request, Refused> {
-    let patience = i64::try_from(PATIENCE.as_millis()).unwrap_or(i64::MAX);
-    let end = clock.now().0 + patience;
+    let deadline = Deadline::after(PATIENCE, clock);
     let mut head = Vec::new();
     let mut piece = [0; 4096];
     loop {
-        // No longer than the patience, also when the clock is set back meanwhile.
-        let left = (end - clock.now().0).min(patience);
-        let Some(left) = u64::try_from(left).ok().filter(|left| *left > 0) else {
-            return Err(Refused::TooSlow);
-        };
-        line.patience(Duration::from_millis(left))
-            .map_err(|_| Refused::Gone)?;
-        match line.read(&mut piece) {
-            Ok(0) if head.is_empty() => return Err(Refused::Gone),
-            Ok(0) => return Err(Refused::Wrong),
-            Ok(length) => head.extend_from_slice(&piece[..length]),
-            Err(error) => match error.kind() {
-                io::ErrorKind::Interrupted => continue,
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
-                    return Err(Refused::TooSlow);
-                }
-                _ => return Err(Refused::Gone),
-            },
+        match deadline.read(line, &mut piece)? {
+            [] if head.is_empty() => return Err(Refused::Gone),
+            [] => return Err(Refused::Wrong),
+            piece => head.extend_from_slice(piece),
         }
         if let Some(request) = parse(&head)? {
             return Ok(request);
@@ -105,22 +141,79 @@ pub fn read(line: &mut dyn Line, clock: &dyn Clock) -> Result<Request, Refused> 
     }
 }
 
+impl Request {
+    /// How many bytes come after the headers, if that is said and no more than `most`.
+    pub fn length(&self, most: usize) -> Result<usize, Refused> {
+        let length = self.content_length.as_deref().ok_or(Refused::NoLength)?;
+        let is_number = length.bytes().all(|byte| byte.is_ascii_digit());
+        // Too many digits for a number is too large, too.
+        match length.parse() {
+            _ if !is_number || length.is_empty() => Err(Refused::Wrong),
+            Ok(length) if length <= most => Ok(length),
+            _ => Err(Refused::TooLarge),
+        }
+    }
+}
+
+/// The body of `request`, which then has none any more. `length` is what it says itself.
+///
+/// Room is made as it comes: that a length is said costs nothing yet.
+pub fn body(
+    line: &mut dyn Line,
+    clock: &dyn Clock,
+    request: &mut Request,
+    length: usize,
+) -> Result<Vec<u8>, Refused> {
+    let deadline = Deadline::after(PATIENCE, clock);
+    let mut body = std::mem::take(&mut request.begun);
+    request.content_length = None;
+    let mut piece = [0; 16 * 1024];
+    while body.len() < length {
+        match deadline.read(line, &mut piece)? {
+            [] => return Err(Refused::Gone),
+            piece => body.extend_from_slice(piece),
+        }
+    }
+    body.truncate(length);
+    Ok(body)
+}
+
+/// Lets somebody finish who was told no and is still sending, up to `most` bytes. If the
+/// connection was closed on them, they would see that and not the answer, and come again.
+pub fn hear_out(line: &mut dyn Line, clock: &dyn Clock, request: &Request, most: usize) {
+    let length = match request.length(most) {
+        Ok(length) => length,
+        Err(Refused::TooLarge) => most,
+        Err(_) => return,
+    };
+    let deadline = Deadline::after(Duration::from_secs(1), clock);
+    let mut piece = [0; 16 * 1024];
+    let mut heard = request.begun.len();
+    while heard < length {
+        match deadline.read(line, &mut piece) {
+            Ok([]) | Err(_) => return,
+            Ok(piece) => heard += piece.len(),
+        }
+    }
+}
+
 /// `None` when the end is not there yet.
 fn parse(head: &[u8]) -> Result<Option<Request>, Refused> {
     let mut headers = [httparse::EMPTY_HEADER; MOST_HEADERS];
     let mut request = httparse::Request::new(&mut headers);
-    match request.parse(head) {
-        Ok(httparse::Status::Complete(_)) => {}
+    let end = match request.parse(head) {
+        Ok(httparse::Status::Complete(end)) => end,
         Ok(httparse::Status::Partial) => return Ok(None),
         Err(httparse::Error::TooManyHeaders) => return Err(Refused::TooLong),
         Err(_) => return Err(Refused::Wrong),
-    }
+    };
     let (Some(method), Some(target)) = (request.method, request.path) else {
         return Err(Refused::Wrong);
     };
     let mut read = Request {
         method: method.to_owned(),
         target: target.to_owned(),
+        begun: head[end..].to_vec(),
         ..Request::default()
     };
     for header in request.headers.iter() {
@@ -128,6 +221,9 @@ fn parse(head: &[u8]) -> Result<Option<Request>, Refused> {
             "host" => &mut read.host,
             "origin" => &mut read.origin,
             "authorization" => &mut read.authorization,
+            "content-type" => &mut read.content_type,
+            "content-encoding" => &mut read.content_encoding,
+            "content-length" => &mut read.content_length,
             _ => continue,
         };
         // Two of one of these are somebody's trick.
@@ -170,6 +266,9 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
         _ => "Service Unavailable",
     }
@@ -190,6 +289,27 @@ mod tests {
         assert_eq!(request.target, "/v1/session?id=s1");
         assert_eq!(request.host.as_deref(), Some("localhost:7223"));
         assert_eq!(request.origin, None);
+        assert_eq!(request.begun, b"rest");
+    }
+
+    #[test]
+    fn a_length_is_a_number_and_not_too_large() {
+        let length = |said: Option<&str>| {
+            let request = Request {
+                content_length: said.map(str::to_owned),
+                ..Request::default()
+            };
+            request.length(1000)
+        };
+        assert_eq!(length(Some("1000")), Ok(1000));
+        assert_eq!(length(Some("0")), Ok(0));
+        assert_eq!(length(None), Err(Refused::NoLength));
+        for too_large in ["1001", "99999999999999999999999999"] {
+            assert_eq!(length(Some(too_large)), Err(Refused::TooLarge));
+        }
+        for wrong in ["", "-1", "+1", "1, 1", "0x10"] {
+            assert_eq!(length(Some(wrong)), Err(Refused::Wrong), "{wrong}");
+        }
     }
 
     #[test]

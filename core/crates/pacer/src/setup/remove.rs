@@ -5,10 +5,11 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use pacer_daemon::Intake;
 use pacer_platform_native::files::{Kept, OwnPlace};
 use pacer_platform_native::systemd::{self, Systemd};
 use pacer_source_claude::Places;
-use pacer_source_claude::settings::{self, Change};
+use pacer_source_claude::settings::{self, Change, InPlace};
 
 use super::claude::change;
 use super::record::{Record, leave, only_one};
@@ -28,6 +29,7 @@ pub enum Back {
     To {
         place: OwnPlace,
         change: Change,
+        mode: u32,
     },
     /// There was none before setup.
     Delete {
@@ -121,6 +123,9 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
     }
 }
 
+/// By these it is seen in a file that cannot be read as settings.
+const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];
+
 /// `None` when nothing of Pacer's is in it.
 fn back(place: OwnPlace, record: &Record) -> Option<Back> {
     let text = std::str::from_utf8(place.text.as_deref()?).ok()?;
@@ -130,9 +135,7 @@ fn back(place: OwnPlace, record: &Record) -> Option<Back> {
         Ok(change) if change.splices.is_empty() => return None,
         Ok(change) => change,
         // Only if it was ours, or this would be said of every file with a comment.
-        Err(_) if !text.contains(settings::MARKETPLACE) && !text.contains("pacer-statusline") => {
-            return None;
-        }
+        Err(_) if !OURS.iter().any(|ours| text.contains(ours)) => return None,
         Err(error) => return Some(Back::ByHand(error.to_string())),
     };
     if let Err(kept) = place.can_change() {
@@ -147,7 +150,15 @@ fn back(place: OwnPlace, record: &Record) -> Option<Back> {
             folder: file.made_folder,
             place,
         },
-        _ => Back::To { place, change },
+        _ => {
+            let mut file = file.cloned().unwrap_or_default();
+            let mode = file.mode_for(&place, &InPlace::default());
+            Back::To {
+                place,
+                change,
+                mode,
+            }
+        }
     })
 }
 
@@ -166,8 +177,12 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     let mut done = Done::default();
     for settings in &plan.settings {
         let changed = match &settings.back {
-            Back::To { place, change: new } => change(place, Some(&new.text)),
-            Back::Delete { place, folder } => change(place, None).map(|()| {
+            Back::To {
+                place,
+                change: new,
+                mode,
+            } => change(place, Some(&new.text), *mode),
+            Back::Delete { place, folder } => change(place, None, place.mode).map(|()| {
                 if let (true, Some(above)) = (folder, place.path.parent()) {
                     // Claude Code has its own things in it, if it was used since.
                     let _ = fs::remove_dir(above);
@@ -200,6 +215,7 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     if done.is_all() {
         // The readings that wait are history too.
         here.take_in_inbox();
+        Intake::remove(data).map_err(cannot)?;
         carried::remove(data).map_err(cannot)?;
         moment("copies");
         match fs::remove_dir_all(here.inbox()) {

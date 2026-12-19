@@ -348,6 +348,7 @@ impl Dice {
             18 => ProviderError {
                 provider: self.provider(),
                 writer: self.writers().0,
+                source: self.rarely(2, |_| SourceId::new("telemetry")),
                 at: self.at(),
                 kind: ErrorKind::LimitReached,
                 status: Some(429),

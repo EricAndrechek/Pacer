@@ -11,7 +11,7 @@ use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, LimitId,
     LimitReading, MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record,
     Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, StoreFile, Usage,
-    UtcMs, WriterId, settle, settle_limits,
+    UtcMs, WriterId, settle, settle_errors, settle_limits,
 };
 
 use super::lock;
@@ -550,7 +550,7 @@ impl Views for MemoryStore {
                 Fact::Error(error) if error.at >= since => Some(error.clone()),
                 _ => None,
             });
-            by_time(errors, |error| error.at)
+            settle_errors(errors)
         })
     }
 

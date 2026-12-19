@@ -3,7 +3,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{About, Snapshot, WindowNames, seconds_between};
+use pacer_api::{About, Snapshot, Telemetry, WindowNames, seconds_between};
 use pacer_domain::{Fact, UtcMs, Zone};
 use pacer_engine::{Current, News};
 use pacer_ports::{Clock, Revision, Store, StoreResult};
@@ -48,6 +48,7 @@ struct State {
     news: u64,
     up_to_date: Vec<String>,
     folders_left: usize,
+    telemetry: Option<Telemetry>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -128,6 +129,11 @@ impl Hub {
         }
     }
 
+    /// Writes down how it stands with telemetry, which is no news to anybody.
+    pub(crate) fn telemetry(&self, change: impl FnOnce(&mut Option<Telemetry>)) {
+        change(&mut self.state().telemetry);
+    }
+
     /// How often there was news.
     pub(crate) fn news(&self) -> u64 {
         self.state().news
@@ -152,6 +158,7 @@ impl Hub {
         About {
             up_to_date: state.up_to_date.clone(),
             folders_left: state.folders_left,
+            telemetry: state.telemetry.clone(),
             ..self.parts.about.clone()
         }
     }

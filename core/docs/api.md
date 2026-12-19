@@ -54,6 +54,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `build` | The app's. |
 | `store` | New: which store it keeps. Two daemons never share one. |
 | `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, and where nothing can be watched. |
+| `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than could be stored. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 
 ### `/v1/snapshot?account=`

@@ -15,6 +15,9 @@ pub struct Options {
     pub agents: Option<bool>,
     /// `None` leaves it to what Pacer sees.
     pub statusline: Option<bool>,
+    /// Whether Claude Code tells Pacer of each request. `None` leaves it to what was said
+    /// before.
+    pub background_requests: Option<bool>,
     pub no_service: bool,
     pub no_linger: bool,
 }
@@ -35,6 +38,11 @@ asks once. Running it again changes nothing that is right already.
                     statusline, in front of yours and without changing it. Setup
                     offers this by itself where the plugin cannot work.
   --no-statusline   does not offer it
+  --no-background-requests
+                    leaves out what is in no transcript: the requests that
+                    Claude Code makes for titles and summaries, and how long
+                    answers took. It tells the background service of them, by
+                    OpenTelemetry. --background-requests has it again.
   --no-service      adds no background service. Every command then takes in what
                     is new before it answers.
   --no-linger       does not ask systemd to run the service while you are logged
@@ -61,6 +69,8 @@ pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
             Long("no-agents") => options.agents = Some(false),
             Long("statusline") => options.statusline = Some(true),
             Long("no-statusline") => options.statusline = Some(false),
+            Long("background-requests") => options.background_requests = Some(true),
+            Long("no-background-requests") => options.background_requests = Some(false),
             Long("no-service") => options.no_service = true,
             Long("no-linger") => options.no_linger = true,
             other => return Err(misused(other.unexpected())),
@@ -95,7 +105,9 @@ mod tests {
     fn options_are_read() {
         assert_eq!(options(""), Ok(Some(Options::default())));
         assert_eq!(options("--yes --help"), Ok(None));
-        let all = options("--yes --agents --no-statusline --no-service --no-linger");
+        let all =
+            "--yes --agents --no-statusline --no-background-requests --no-service --no-linger";
+        let all = options(all);
         assert_eq!(
             all,
             Ok(Some(Options {
@@ -103,6 +115,7 @@ mod tests {
                 remove: false,
                 agents: Some(true),
                 statusline: Some(false),
+                background_requests: Some(false),
                 no_service: true,
                 no_linger: true,
             }))

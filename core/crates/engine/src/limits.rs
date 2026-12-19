@@ -11,7 +11,9 @@ mod windows;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::gate::{Window, same_login};
-use pacer_domain::{AccountId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId};
+use pacer_domain::{
+    AccountId, ProjectId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId,
+};
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
 pub use owners::Owners;
@@ -185,11 +187,36 @@ impl Asked<'_> {
         /// A limit that does not move is told of a minute late, and a request is stored
         /// when it is done.
         const APART_MS: i64 = 90_000;
-        let filter = Filter {
+        let used = |filter: &Filter, dim: Dim| -> StoreResult<BTreeMap<String, Slot>> {
+            let used = self.views.usage(&UsageQuery {
+                filter: filter.clone(),
+                span: Some(self.lately()),
+                grain: Grain::Slot,
+                zone: pacer_domain::Zone::utc(),
+                by: vec![dim],
+            })?;
+            let mut latest = BTreeMap::new();
+            for mut row in used.value {
+                if let (Bucket::Slot(slot), Some(Some(name))) = (row.bucket, row.by.pop()) {
+                    latest.insert(name, slot); // the earliest slot comes first
+                }
+            }
+            Ok(latest)
+        };
+        let mut filter = Filter {
             providers: Some([self.agent.clone()].into()),
             sessions: Some([id.clone()].into()),
             ..Filter::default()
         };
+        // A request of which nobody knows where it was is the agent's own, as for a title, or
+        // one that its transcript does not have yet. Neither says what the session works with.
+        // When there is nothing else, as at the very beginning, every limit has to count.
+        let places = used(&filter, Dim::Project)?.into_keys();
+        let places: BTreeSet<_> = places.map(ProjectId::new).collect();
+        if places.is_empty() {
+            return Ok(vec![]);
+        }
+        filter.projects = Some(places);
         let last = self.views.sessions(&SessionQuery {
             filter: filter.clone(),
             span: Some(self.lately()),
@@ -201,20 +228,7 @@ impl Asked<'_> {
         if last.is_none_or(|last| last.0 < up_to.0 - APART_MS) {
             return Ok(vec![]);
         }
-        let used = self.views.usage(&UsageQuery {
-            filter,
-            span: Some(self.lately()),
-            grain: Grain::Slot,
-            zone: pacer_domain::Zone::utc(),
-            by: vec![Dim::Model],
-        })?;
-        let mut latest: BTreeMap<String, Slot> = BTreeMap::new();
-        for row in used.value {
-            if let (Bucket::Slot(slot), [Some(model)]) = (row.bucket, &row.by[..]) {
-                latest.insert(model.clone(), slot); // the earliest slot comes first
-            }
-        }
-        let mut models: Vec<_> = latest.into_iter().collect();
+        let mut models: Vec<_> = used(&filter, Dim::Model)?.into_iter().collect();
         models.sort_by_key(|(_, slot)| std::cmp::Reverse(*slot));
         Ok(models.into_iter().map(|(model, _)| model).collect())
     }

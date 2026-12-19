@@ -8,10 +8,11 @@ says what is behind them.
 | What | Where | Taken back by `--remove` |
 | --- | --- | --- |
 | two entries that turn the plugin on | `settings.json` of each Claude Code folder | to the byte; what was changed since stays |
+| nine variables with which Claude Code tells of its requests ([telemetry](telemetry.md)) | `env`, same file, which is for the person alone from then on | the same, and the mode |
 | the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
-| the plugins, the step, `inbox/`, `setup.json` | Pacer's own folder | yes; the store stays |
+| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes; the store stays |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
 It shows all of it, and then asks once. `--yes` is the consent for scripts. Without a terminal and
@@ -54,8 +55,9 @@ How a settings file is changed:
 - The text of the file is changed in place, so order, indents and line ends stay. Every change is in
   `setup.json` as what was there and what is there now. `--remove` takes back exactly these, and where
   the text around them is another one by now, it takes out the entries themselves.
-- A file with comments, or one that is not JSON, is left alone, and setup prints what to add. So is
-  one that is read-only or somebody else's. A link stays, and the file behind it is changed.
+- A file with comments, or one that is not JSON, is left alone, and setup prints what to add (without
+  the variables for telemetry: they have a token in them). So is one that is read-only or somebody
+  else's. A link stays, and the file behind it is changed.
 - The step goes in front of the person's line and never around it: `[ -x STEP ] && STEP DATA; ` and
   then their command as it was. It is offered where the plugin cannot work (an old Claude Code,
   settings that forbid plugins) or was on in a session that had answers and told nothing. Someone who
@@ -112,7 +114,8 @@ a folder of its own. It repairs nothing.
 ## Tests
 
 `crates/pacer/tests/setup.rs` ends setup at each of its steps (`PACER_TEST_END_AT`, in builds for
-development), among others. `install/test/setup.sh` runs the released program in Debian, Ubuntu,
+development), among others. `tests/requests.rs` does the same with telemetry, and
+`PACER_TEST_LISTENER` stands in for the service there. `install/test/setup.sh` runs the released program in Debian, Ubuntu,
 Fedora and Alpine: with systemd as the first process and without, after a restart, killed at any
 moment, on a full disk, for another person's folder and with settings that are a link into a
 read-only store.

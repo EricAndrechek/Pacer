@@ -5,14 +5,15 @@
 //! what a command does, only at once and without being asked: with no daemon every
 //! command still catches up for itself.
 //!
-//! Threads that wait, and no async runtime. There are six at rest, and one more for
-//! each connection, of which this computer has a handful.
+//! Threads that wait, and no async runtime. There are seven at rest, or eight where
+//! telemetry comes in, and one more for each connection, of which this computer has a
+//! handful.
 //!
 //! [`follow`] takes in, on the thread it is called on. [`Server`] answers, on others.
-//! They meet in [`Hub`]. What an agent pushes by itself, as with OpenTelemetry, would
-//! be one more door of the server whose messages go to [`follow`] to be stored: only
-//! one thread writes. [`run_errands`] asks servers, as far as they may be asked, and sends
-//! what it hears the same way. [`renew`] ends it all when there is a newer Pacer.
+//! They meet in [`Hub`]. What an agent sends by itself comes through one more door
+//! ([`take_telemetry`]) and goes to [`follow`] to be stored: only one thread writes.
+//! [`run_errands`] asks servers, as far as they may be asked, and sends what it hears the
+//! same way. [`renew`] ends it all when there is a newer Pacer.
 
 pub mod answers;
 mod bell;
@@ -21,6 +22,7 @@ mod errands;
 mod follow;
 mod http;
 mod hub;
+mod intake;
 mod keep;
 mod renew;
 mod routes;
@@ -32,6 +34,7 @@ pub use door::{Door, OnlyOne, only_one};
 pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};
 pub use follow::{Follow, follow};
 pub use hub::{Hub, Parts};
+pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use renew::{Renew, renew};
 pub use routes::{Reply, reply};

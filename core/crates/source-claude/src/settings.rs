@@ -7,11 +7,14 @@
 //! where an organization sets `disableSideloadFlags`, Claude Code then does not start
 //! (2.1.321 and 2.1.353), and an organization's settings come with the login.
 //!
+//! What tells Pacer of requests as they happen are variables under `env` ([`Sends`]).
+//!
 //! Nothing here reads or writes a file: [`add`] and [`take_out`] turn one text into
 //! another, so that it can be shown before it is done.
 
 mod json;
 mod policy;
+mod sending;
 mod statusline;
 
 use std::fmt;
@@ -19,9 +22,11 @@ use std::fmt;
 use serde::Serialize;
 
 use json::{Node, Object};
+use sending::shown;
 
 pub use json::Splice;
 pub use policy::{Policy, what_is_off};
+pub use sending::{Address, ENABLE, Sending, Sends, TOKEN, is_about_telemetry};
 pub use statusline::Step;
 
 /// The marketplace. Not `pacer`, which is the Mac app's plugin on GitHub.
@@ -31,6 +36,7 @@ const MARKETPLACES: &str = "extraKnownMarketplaces";
 const PLUGINS: &str = "enabledPlugins";
 const STATUSLINE: &str = "statusLine";
 const COMMAND: &str = "command";
+const ENV: &str = "env";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Plugin {
@@ -58,19 +64,20 @@ impl Plugin {
 }
 
 /// What is to be in the settings. What is there already and not named here stays.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Wanted {
+#[derive(Clone, Default)]
+pub struct Wanted<'a> {
     pub plugins: Vec<Plugin>,
     /// Turned off where they are on. No other file says anything of them.
     pub off: Vec<Plugin>,
     /// The folder with the marketplace.
     pub folder: String,
     pub step: Option<Step>,
+    pub sends: Sends<'a>,
 }
 
-impl Wanted {
-    /// What [`add`] puts into settings that have `there`, for a person to read: an entry
-    /// to a line, in JSON. What goes in front of their own statusline is not in it.
+impl Wanted<'_> {
+    /// What [`add`] puts into settings that have `there`, for a person to read: each entry
+    /// in JSON. What goes in front of their own statusline is not in it.
     pub fn entries(&self, there: &InPlace) -> Vec<String> {
         let text = |text: &str| serde_json::Value::from(text).to_string();
         let mut entries = vec![];
@@ -91,6 +98,14 @@ impl Wanted {
         if !new.is_empty() {
             entries.push(format!("\"{PLUGINS}\": {{ {} }}", new.join(", ")));
         }
+        if let Sends::To(address) = self.sends {
+            let missing = there.sending.missing(address);
+            let missing = missing.iter().map(|(name, value)| shown(name, value));
+            let missing: Vec<_> = missing.collect();
+            if !missing.is_empty() {
+                entries.push(format!("\"{ENV}\": {{\n  {}\n}}", missing.join(",\n  ")));
+            }
+        }
         if let Some(step) = &self.step
             && there.own_line.is_none()
             && there.step.as_ref() != Some(step)
@@ -101,6 +116,14 @@ impl Wanted {
             ));
         }
         entries
+    }
+
+    /// The variables that go out of settings that have `there`.
+    pub fn taken_out(&self, there: &InPlace) -> Vec<&'static str> {
+        match self.sends {
+            Sends::Nowhere => there.sending.ours(),
+            Sends::AsIs | Sends::To(_) => vec![],
+        }
     }
 }
 
@@ -205,6 +228,14 @@ pub fn add(text: &str, wanted: &Wanted) -> Result<Change, Unusable> {
     let there = in_place(&change.text)?;
     for plugin in wanted.off.iter().filter(|it| there.plugins.contains(it)) {
         set(&mut change, PLUGINS, &plugin.key(), &false)?;
+    }
+    if let Sends::To(address) = wanted.sends {
+        for (name, value) in there.sending.missing(address) {
+            set(&mut change, ENV, name, &value)?;
+        }
+    }
+    for name in wanted.taken_out(&there) {
+        unset(&mut change, ENV, name)?;
     }
     if let Some(step) = &wanted.step {
         put_before(&mut change, step)?;
@@ -337,6 +368,9 @@ pub fn take_out(text: &str, made: &[Splice]) -> Result<Change, Unusable> {
         unset(&mut change, PLUGINS, &plugin.key())?;
     }
     unset(&mut change, MARKETPLACES, MARKETPLACE)?;
+    for name in in_place(text)?.sending.ours() {
+        unset(&mut change, ENV, name)?;
+    }
     take_from_before(&mut change, made)?;
     Ok(change)
 }
@@ -425,6 +459,7 @@ pub struct InPlace {
     /// another data folder there than here, and the two do not meet.
     pub data_dir: Option<String>,
     pub data_home: Option<String>,
+    pub sending: Sending,
 }
 
 impl InPlace {
@@ -433,6 +468,7 @@ impl InPlace {
             || !self.turned_off.is_empty()
             || self.folder.is_some()
             || self.step.is_some()
+            || !self.sending.ours().is_empty()
     }
 }
 
@@ -465,8 +501,9 @@ pub fn in_place(text: &str) -> Result<InPlace, Unusable> {
         folder: word(&value[MARKETPLACES][MARKETPLACE]["source"]["path"]),
         own_line: has_own.then(|| own.to_owned()),
         step: step.map(|(step, _)| step),
-        data_dir: word(&value["env"]["PACER_DATA_DIR"]),
-        data_home: word(&value["env"]["XDG_DATA_HOME"]),
+        data_dir: word(&value[ENV]["PACER_DATA_DIR"]),
+        data_home: word(&value[ENV]["XDG_DATA_HOME"]),
+        sending: Sending::of(&value[ENV]),
     })
 }
 
