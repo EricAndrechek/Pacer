@@ -41,17 +41,7 @@ enum OffscreenRenderer {
     static func snapshot(
         _ hosting: NSHostingView<AnyView>, size: CGSize, name: String, scheme: ColorScheme
     ) async {
-        hosting.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(
-            contentRect: NSRect(x: -60_000, y: -60_000, width: size.width, height: size.height),
-            styleMask: [.borderless], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        window.contentView = hosting
-        window.orderFrontRegardless()
+        let window = mount(hosting, size: size, scheme: scheme)
 
         // For SwiftUI to mount it and ask, and then for the answers. One that
         // waits too short does not fail, it lies: a card without its numbers
@@ -76,7 +66,7 @@ enum OffscreenRenderer {
 
         // Closed, not just ordered out: for as long as the window lives its views
         // keep asking, and the wait for the next page would have to outlast that.
-        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        defer { unmount(window) }
         guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
             log("⚠️ could not allocate bitmap for \(name)"); return
         }
@@ -92,6 +82,35 @@ enum OffscreenRenderer {
         } catch {
             log("⚠️ write failed for \(name): \(error)")
         }
+    }
+
+    /// Keeps a view mounted and drawing for `seconds`, for what that costs to be measured.
+    static func hold(_ view: some View, width: CGFloat, for seconds: Double) async {
+        let hosting = NSHostingView(rootView: AnyView(view.frame(width: width)))
+        let window = mount(hosting, size: hosting.fittingSize, scheme: .dark)
+        await settle(seconds: seconds)
+        unmount(window)
+    }
+
+    private static func mount(_ hosting: NSHostingView<AnyView>, size: CGSize, scheme: ColorScheme) -> NSWindow {
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: NSRect(x: -60_000, y: -60_000, width: size.width, height: size.height),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        return window
+    }
+
+    private static func unmount(_ window: NSWindow) {
+        window.orderOut(nil)
+        window.contentView = nil
+        window.close()
     }
 
     /// Waits for every answer the views asked for (`RenderReadiness`), and ends the

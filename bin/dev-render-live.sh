@@ -10,6 +10,8 @@
 #                        list of `all` and account ids
 #   PACER_RENDER_PAGES   only these pages, as `menu,label` (`LiveRenderMode.Page`). make: PAGES=
 #   PACER_RENDER_APP     the Pacer.app to draw with, instead of the installed one. make: APP=
+#   PACER_RENDER_HOLD    draw nothing to a file: keep each page mounted for so many seconds and say
+#                        what that cost. make: HOLD=
 #   PACER_SOCKET         another daemon than this Mac's own. Nothing is ever written to either.
 #
 # A build that nobody signed may not read Pacer's settings, and macOS would ask the person at the
@@ -39,6 +41,7 @@ PACER_SCREENSHOT_DIR="$OUT" \
 grep -E '^\[Pacer (render|live-render)\]|\[render:Handoff\]' "$OUT/.render.log" || true
 rm -f "$OUT/.render.log"
 
+[ -z "${PACER_RENDER_HOLD:-}" ] || exit "$status"
 echo
 ls -1 "$OUT"/live-*.png 2>/dev/null | sed 's|^|    |' || echo "    (nothing rendered)"
 [ "$status" -eq 0 ] || { echo "render failed (exit $status)" >&2; exit "$status"; }

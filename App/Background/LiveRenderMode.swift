@@ -10,7 +10,8 @@ import SwiftUI
 /// A process of the same bundle beside the Pacer that somebody works with. It has no window, can
 /// not come to the front and asks only what any view asks, of the daemon at `PACER_SOCKET` or the
 /// owner's own. `PACER_RENDER_LIVE` names the accounts (`auto`: all together, then each) and
-/// `PACER_RENDER_PAGES` the pages, or all of them.
+/// `PACER_RENDER_PAGES` the pages, or all of them. With `PACER_RENDER_HOLD` in seconds nothing is
+/// drawn to a file: each page stays mounted that long and the log says what it cost.
 @MainActor
 enum LiveRenderMode {
     /// A page that shows usage is drawn for each account, as `live-<page>-<account>.png`.
@@ -19,6 +20,9 @@ enum LiveRenderMode {
         case label
         /// What drops down from it.
         case menu
+        /// What is around the tabs: whose numbers, how old, and the line for an engine that does
+        /// not answer. That one is there when `PACER_SOCKET` is nobody's and the account is `all`.
+        case frame
         /// The window's left side, in each state that an update can be in.
         case sidebar
         /// The window to send feedback, in each state.
@@ -36,6 +40,11 @@ enum LiveRenderMode {
         let environment = ProcessInfo.processInfo.environment
         let named = (environment["PACER_RENDER_PAGES"] ?? "").split(separator: ",")
         let pages = named.isEmpty ? Page.allCases : named.compactMap { Page(rawValue: String($0)) }
+        // That none answers is known after a few seconds, and is in the picture then.
+        while CoreFeed.shared.engine == .unknown { try? await Task.sleep(for: .milliseconds(50)) }
+        if let seconds = environment["PACER_RENDER_HOLD"].flatMap(Double.init) {
+            return await measure(pages, seconds)
+        }
         let accounts = await accounts(environment["PACER_RENDER_LIVE"] ?? "")
         log("rendering \(accounts.count) scope(s) → \(ScreenshotMode.outputDirectory.path)")
 
@@ -51,6 +60,26 @@ enum LiveRenderMode {
             for picture in states(of: page) { await draw(picture, as: "\(page.rawValue)-\(picture.name)") }
         }
         log("done")
+    }
+
+    /// What a page costs while the daemon has news, beside what the process costs without any.
+    private static func measure(_ pages: [Page], _ seconds: Double) async {
+        func report(_ name: String, _ hold: () async -> Void) async {
+            await OffscreenRenderer.settle(seconds: 2)
+            let before = ProcessCost.now()
+            await hold()
+            let after = ProcessCost.now()
+            let share = (after.processorSeconds - before.processorSeconds) / seconds * 100
+            log(String(format: "%@: %.2f%% of one core over %.0f s, %.0f MB",
+                       name, share, seconds, Double(after.footprint) / 1_048_576))
+        }
+        await report("nothing") { await OffscreenRenderer.settle(seconds: seconds) }
+        for page in pages {
+            guard let picture = picture(of: page) else { continue }
+            await report(page.rawValue) {
+                await OffscreenRenderer.hold(picture.view, width: picture.width, for: seconds)
+            }
+        }
     }
 
     private static func accounts(_ wanted: String) async -> [String?] {
@@ -81,6 +110,18 @@ enum LiveRenderMode {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
                     }))
+        case .frame:
+            Picture(name: "", width: 560, view: AnyView(
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        AccountScopeControl()
+                        ToolbarFreshness()
+                    }
+                    .padding(8)
+                    EngineLine()
+                }
+                .background(Color(nsColor: .windowBackgroundColor))))
         case .sidebar, .feedback:
             nil
         }
@@ -89,7 +130,7 @@ enum LiveRenderMode {
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu: []
+        case .label, .menu, .frame: []
         case .sidebar: sidebars
         case .feedback: feedbackWindows
         }
@@ -158,5 +199,22 @@ private struct SidebarRender: View {
             .background(Color(nsColor: .windowBackgroundColor))
             // As it appears: they are drawn one after another.
             .onAppear { UpdateStatus.shared.forced = state }
+    }
+}
+
+/// Of this process, as the system counts it.
+private struct ProcessCost {
+    var processorSeconds: Double
+    var footprint: UInt64
+
+    static func now() -> ProcessCost {
+        var usage = rusage_info_v4()
+        _ = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        var ticks = mach_timebase_info_data_t()
+        mach_timebase_info(&ticks)
+        let spent = Double(usage.ri_user_time + usage.ri_system_time) * Double(ticks.numer) / Double(ticks.denom)
+        return ProcessCost(processorSeconds: spent / 1e9, footprint: usage.ri_phys_footprint)
     }
 }

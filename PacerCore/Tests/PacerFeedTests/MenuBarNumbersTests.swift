@@ -84,6 +84,10 @@ import Testing
         let items = try await items(#""scoped":[\#(fable)],"sevenDay":\#(week),"fiveHour":\#(five)"#)
         #expect(items.map(\.displayName) == ["5-hour", "7-day", "Fable"])
         #expect(items.map(\.isScoped) == [false, false, true])
+        // Told by a session, which knows only which model it asked.
+        let told = Self.window("seven_day_overage_included|claude-fable-5|", "claude-fable-5", "weekly", 49)
+        let byId = try await self.items(#""scoped":[\#(told)],"sevenDay":\#(week)"#)
+        #expect(byId.last?.displayName == "Fable 5")
     }
 
     // MARK: - Today

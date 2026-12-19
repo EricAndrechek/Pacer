@@ -1,6 +1,7 @@
 import Foundation
 import PacerClient
 import PacerCore
+import PacerUI
 
 // What the menu bar draws, as plain values, and how each is read. A card has its own file like
 // this one: here `swift test` reaches it, which nothing in the app itself is.
@@ -134,7 +135,8 @@ public extension Snapshot.Limits {
             let isScoped = ![RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay].contains(window.identity)
             return MenuBarWindowItem(
                 key: window.identity,
-                displayName: isScoped ? window.label : MenuBarWindows.name(of: window.identity),
+                // Who told it called it “Fable”, or by the id of the model that was asked.
+                displayName: isScoped ? pacerModelDisplayName(window.label) : MenuBarWindows.name(of: window.identity),
                 usedPercentage: window.usedPercent, sampledAt: window.sampledAt, resetsAt: window.resetsAt,
                 duration: MenuBarWindows.duration(group: window.group), group: window.group, isScoped: isScoped)
         }
