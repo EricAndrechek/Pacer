@@ -115,11 +115,13 @@ impl Telling {
     }
 
     /// The store is open, so that there is something to say of how Pacer is used.
-    pub fn knows(&self, pacer: &Pacer, here: &Locations) {
+    pub fn knows(&self, pacer: &Pacer) {
         if let Some(known) = &self.0 {
             let sources = pacer.agents.iter().map(|agent| agent.sources.len());
             known.work().first = sources.sum();
-            let _ = known.asked.set(Asked::new(pacer, here));
+            if let Some(asked) = Asked::new(pacer.store.clone()) {
+                let _ = known.asked.set(asked);
+            }
         }
     }
 

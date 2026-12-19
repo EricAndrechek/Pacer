@@ -22,7 +22,7 @@ use pacer_store_sqlite::SqliteStore;
 use serde_json::Value;
 
 use crate::progress::Shown;
-use crate::{Failure, prices};
+use crate::{Failure, prices, reports};
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
 pub const INBOX: &str = "inbox";
@@ -139,8 +139,7 @@ impl Pacer {
 
     fn open(what: For, clock: Arc<dyn Clock>) -> Result<Self, Failure> {
         let here = locations()?;
-        let store =
-            SqliteStore::open(&here.data).map_err(|error| {
+        let store = SqliteStore::open(&here.data).map_err(|error| {
             reports::store_failed(&error);
             cannot_open(&error, &here.data)
         })?;

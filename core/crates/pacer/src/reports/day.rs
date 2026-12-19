@@ -18,7 +18,6 @@ use pacer_store_sqlite::SqliteStore;
 
 use super::folder;
 use crate::online::Thing;
-use crate::open::Pacer;
 use crate::setup::{self, Claude, Record};
 use crate::{prices, update, usage as command};
 
@@ -31,16 +30,9 @@ pub struct Asked {
 }
 
 impl Asked {
-    pub fn new(pacer: &Pacer, here: &Locations) -> Self {
-        Self::of(pacer.store.clone(), here)
-    }
-
-    pub fn of(store: Arc<SqliteStore>, here: &Locations) -> Self {
-        let here = setup::Here {
-            data: here.data.clone(),
-            places: here.clone(),
-        };
-        Self { store, here }
+    pub fn new(store: Arc<SqliteStore>) -> Option<Self> {
+        let here = setup::Here::find().ok()?;
+        Some(Self { store, here })
     }
 
     /// `None` when the store does not answer. There is another day.
@@ -152,5 +144,5 @@ pub fn of_store(here: &Locations, day: Day) -> Option<Daily> {
         return None;
     }
     let store = Arc::new(SqliteStore::open(&here.data).ok()?);
-    Asked::of(store, here).day(day)
+    Asked::new(store)?.day(day)
 }

@@ -44,8 +44,8 @@ the computer's. Turning usage data off deletes it, and the next one is another.
   as the server asks. Both servers have a pause of their own. After a week it is deleted.
 - A message is written down before it is sent and has its id from then on. Killed between sending
   it and noting that, the daemon sends it once more with the same id, and both services keep one.
-- A daemon that ended soon after its start, or could not use the store, waits up to ten seconds at
-  its next start until that is told. Otherwise one that always falls over would never tell it.
+- A daemon that crashed soon after its start waits up to ten seconds at its next start until that
+  is told. Otherwise one that always falls over would never tell it.
 
 ## What cannot be in a message
 

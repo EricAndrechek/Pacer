@@ -39,7 +39,7 @@ impl Telling {
         Self
     }
 
-    pub fn knows(&self, _pacer: &Pacer, _here: &Locations) {}
+    pub fn knows(&self, _pacer: &Pacer) {}
 
     pub fn before(&self) {}
 

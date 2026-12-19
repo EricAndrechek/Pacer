@@ -42,7 +42,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let Some(pacer) = open_when_it_can_be(here.as_ref().ok()) else {
         return Ok(());
     };
-    telling.knows(&pacer, &places);
+    telling.knows(&pacer);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let _only = only_one(&pacer.data)
         .map_err(|error| cannot("The data folder cannot be used", &error))?

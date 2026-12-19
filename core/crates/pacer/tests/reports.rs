@@ -560,9 +560,13 @@ fn a_store_that_cannot_be_used_is_told_once() {
     let (home, makers) = (Home::new(), Makers::new());
     fs::create_dir_all(home.data()).unwrap();
     fs::write(home.data().join("store.sqlite"), MARKER.repeat(1000)).unwrap();
-    for _ in 0..4 {
-        let ended = Daemon::start(makers.command(&home, "daemon")).wait_for_its_end();
-        assert_eq!(ended, Some(2));
+    for _ in 0..3 {
+        // It stays, and looks again for as long as it has to.
+        let mut command = makers.command(&home, "daemon");
+        command.env("PACER_TEST_LOOK_AGAIN_MS", "50");
+        let _daemon = Daemon::start(command);
+        wait_for("the problem", || !makers.events().is_empty());
+        thread::sleep(Duration::from_millis(300));
     }
     let events = makers.events();
     assert_eq!(events.len(), 1, "{events:?}");

@@ -12,7 +12,7 @@ says what is behind them.
 | the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
-| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes; the store stays |
+| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes; the store stays, and `reports/` with the switches of `pacer telemetry` |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
 It shows all of it, and then asks once. Where it sets up a service, it also says what that one asks

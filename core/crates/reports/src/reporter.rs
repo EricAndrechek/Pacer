@@ -16,7 +16,6 @@ use crate::id::Random;
 use crate::machine::Machine;
 use crate::notes::{self, Note};
 use crate::posthog::{self, PostHog};
-use crate::problem::{Noticed, Problem};
 use crate::sentry::{self, Sentry};
 use crate::state::{Answer, Kept, Message, State, Waiting};
 use crate::tally::Tally;
@@ -271,26 +270,16 @@ pub fn started() -> Tally {
     }
 }
 
-/// Whether the last daemon ended by itself soon after it began, or could not use the store.
-/// Then the next one may end like that too, and what waits is to be sent before it can.
+/// Whether the last daemon ended by itself soon after it began. Then the next one may too,
+/// and what waits is to be sent before that can happen.
 pub fn is_falling_over(folder: &Path) -> bool {
     const SOON_S: u64 = 60;
     let is_early = |crash: &Crash| crash.command == Command::of("daemon") && crash.after < SOON_S;
-    let is_of_store = |noticed: &Noticed| matches!(noticed.problem, Problem::Store { .. });
     let state = Kept::new(folder.to_owned()).look();
-    let noted = notes::look(folder, state.taken);
-    let is_noted = noted.iter().any(|note| match note {
-        Note::Crash(crash) => is_early(crash),
-        Note::Problem(noticed) => is_of_store(noticed),
-        _ => false,
-    });
+    let mut noted = notes::look(folder, state.taken).into_iter();
     let mut waiting = state.waiting.iter();
-    is_noted
-        || waiting.any(|waiting| match &waiting.message {
-            Message::Crash(crash) => is_early(crash),
-            Message::Problem(noticed) => is_of_store(noticed),
-            Message::Usage(_) => false,
-        })
+    noted.any(|note| matches!(note, Note::Crash(crash) if is_early(&crash)))
+        || waiting.any(|it| matches!(&it.message, Message::Crash(crash) if is_early(crash)))
 }
 
 #[cfg(test)]
