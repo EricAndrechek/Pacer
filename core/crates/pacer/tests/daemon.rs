@@ -91,7 +91,7 @@ fn whoever_shows_something_hears_when_to_ask_again() {
 
     let mut events = Events::of(&daemon, "/v1/changes");
     let first = events.next("changes");
-    assert_eq!(first["topics"].as_array().unwrap().len(), 6);
+    assert_eq!(first["topics"].as_array().unwrap().len(), 7);
     let before = asked("by=model");
     assert_eq!(before["rows"][0]["requests"], 1);
 

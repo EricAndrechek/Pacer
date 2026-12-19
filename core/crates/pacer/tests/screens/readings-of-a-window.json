@@ -1,0 +1,24 @@
+{
+  "account": "bbbbbbbb-2222-4222-8222-0000000000b2",
+  "from": "2026-10-15T00:00:00Z",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "readings": [
+    {
+      "at": "2026-10-15T19:20:00Z",
+      "resetsAt": "2026-10-20T10:00:00Z",
+      "source": "oauth",
+      "usedPercent": 5.5,
+      "window": "seven_day"
+    }
+  ],
+  "revision": 1,
+  "schemaVersion": 1,
+  "windows": [
+    {
+      "group": "weekly",
+      "identity": "seven_day",
+      "label": "7-day",
+      "lengthSeconds": 604800
+    }
+  ]
+}

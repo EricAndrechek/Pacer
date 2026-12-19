@@ -1,0 +1,54 @@
+{
+  "allUnderstood": true,
+  "by": [],
+  "from": "2026-10-15T00:00:00Z",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "grain": "hour",
+  "revision": 1,
+  "rows": [
+    {
+      "at": "2026-10-15T14:00:00Z",
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 100,
+      "cacheRead": 2000,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0.000125,
+        "cacheRead": 0.0002,
+        "input": 0.00004,
+        "output": 0.00005
+      },
+      "costUSD": 0.000415,
+      "firstAt": "2026-10-15T14:05:00Z",
+      "input": 40,
+      "lastAt": "2026-10-15T14:05:00Z",
+      "output": 10,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "at": "2026-10-15T19:00:00Z",
+      "cacheCreation1h": 16500,
+      "cacheCreation5m": 6000,
+      "cacheRead": 769000,
+      "cost": {
+        "cacheCreation1h": 0.118,
+        "cacheCreation5m": 0.075,
+        "cacheRead": 0.14425,
+        "input": 0.000668,
+        "output": 0.1005
+      },
+      "costUSD": 0.438418,
+      "firstAt": "2026-10-15T19:10:00Z",
+      "input": 88,
+      "lastAt": "2026-10-15T19:58:00Z",
+      "output": 4850,
+      "requests": 5,
+      "sessions": 2,
+      "unpriced": 0
+    }
+  ],
+  "schemaVersion": 1,
+  "to": "2026-10-16T00:00:00Z"
+}

@@ -182,6 +182,9 @@ more than the routes above say. They are general on purpose. `/v1/usage` is the 
 use, `/v1/limits/readings` the one about limits, and `/v1/changes` says when to ask again. How
 things are now stays with `/v1/snapshot` and `/v1/accounts`.
 
+`crates/pacer/tests/screens` has questions and what is answered to them, of an invented history, for
+the tests of whoever writes a client.
+
 They refuse with 400 what they do not know, a misspelt parameter too, and the text says what there
 is. A parameter without a value is as one that is not there. **A long answer can break off**, when
 the store or the connection does: it has no length, and what came is then no JSON.
@@ -288,6 +291,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `limits` | `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot` |
 | `accounts` | `/v1/accounts`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
 | `projects` | What has names of projects in it: they can be called something else, or be one |
+| `settings` | What people set up. No answer has it yet |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
 
 An event says no more than that, so that whoever shows one thing asks for one thing. While an agent

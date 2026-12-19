@@ -86,11 +86,12 @@ fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
         Topic::Accounts => Some(Changed::Accounts),
         // A project of another machine can be called by that one's name.
         Topic::Machines => Some(Changed::Projects),
+        Topic::Settings => Some(Changed::Settings),
         Topic::Gaps => Some(Changed::Gaps),
         // Every request names its folder. It is news once that was looked at.
         Topic::Folders => None,
         // In no answer.
-        Topic::Errors | Topic::Settings => None,
+        Topic::Errors => None,
     });
     topics.chain((news.looked > 0).then_some(Changed::Projects))
 }

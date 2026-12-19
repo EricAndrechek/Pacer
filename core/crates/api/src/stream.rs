@@ -26,16 +26,18 @@ pub enum Changed {
     Limits,
     Accounts,
     Projects,
+    Settings,
     Gaps,
 }
 
 impl Changed {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Usage,
         Self::Sessions,
         Self::Limits,
         Self::Accounts,
         Self::Projects,
+        Self::Settings,
         Self::Gaps,
     ];
 }
