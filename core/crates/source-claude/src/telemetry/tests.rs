@@ -172,6 +172,19 @@ fn claude_codes_own_requests_are_like_any_other() {
 }
 
 #[test]
+fn what_claude_code_said_itself_is_no_request() {
+    let told = |model: &str| {
+        let message = message(&json!({
+            "request_id": { "stringValue": "req_1" }, "model": { "stringValue": model },
+            "input_tokens": { "intValue": "10" }, "output_tokens": { "intValue": "5" },
+        }));
+        format!("{:?}", decode(&message).unwrap())
+    };
+    assert!(told("claude-haiku-5-5").contains("req_1"));
+    assert!(!told("<synthetic>").contains("req_1"));
+}
+
+#[test]
 fn an_error_has_its_status_and_not_its_words() {
     let errors = errors(ERRORS);
     let told: Vec<_> = errors

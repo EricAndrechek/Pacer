@@ -11,7 +11,7 @@ use pacer_ports::{Gap, Missed, Why};
 use super::wire::{ERROR, Event, REQUEST};
 use super::{READER, source};
 use crate::provider;
-use crate::transcript::{kind_of_status, plain};
+use crate::transcript::{NO_MODEL, kind_of_status, plain};
 
 /// No extras: what has a field of its own, what says the same as one that has, and what is
 /// nearly always the same. Each would take as much room as all the tokens of a request.
@@ -117,6 +117,9 @@ fn uncounted(event: &Event) -> BTreeSet<String> {
 /// same request. Claude Code up to 2.1.100 gave none.
 fn request(event: &Event, around: &Around) -> Option<Request> {
     let says = &event.attributes;
+    if says.text("model") == Some(NO_MODEL) {
+        return None;
+    }
     let id = RequestId::new(says.text("request_id")?, None);
     let tokens = tokens(event);
     Some(Request {

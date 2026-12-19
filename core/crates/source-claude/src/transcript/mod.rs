@@ -33,6 +33,7 @@ use std::{fs, io, thread};
 use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake};
 
+pub(crate) use answers::NO_MODEL;
 pub use places::Places;
 use places::Root;
 pub(crate) use refusals::kind_of_status;
