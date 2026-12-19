@@ -22,16 +22,17 @@ pub struct Told<T> {
 ///
 /// Within a cycle use does not fall. So one that is a little lower, by no more than
 /// `by_at_most`, says that the limit was looked at and did not move: it arrives before
-/// the session's own answer was counted. One that is lower by more is left out, when a
-/// request that took long can explain it, or when its session only says again what it
-/// said before, as one does that nobody works in. The same goes for one of a cycle that
-/// had ended already.
+/// the session's own answer was counted. One that is lower by more is left out while a
+/// request that took long can explain it, and so is one of a cycle that had ended already.
 ///
 /// What is lower and has no such excuse is believed: the plan became a larger one, or
-/// the provider gave a limit back early.
+/// the provider gave a limit back early. Also when its session says it for the second
+/// time, as what has a date is from an answer of that time.
 ///
-/// One with no date can only show that more is used: what is lower may be from before. Nor
-/// does it say when the limit was looked at, so a level that had a date keeps it.
+/// What has none is drawn again, from whenever, as by a session that nobody works in. It
+/// can only show that more is used than anyone knew: not when it is lower, and not when
+/// its session said the same before. Nor does it say when the limit was looked at, so a
+/// level that had a date keeps it.
 pub fn believe<T: Ord>(
     told: impl IntoIterator<Item = Told<T>>,
     length_ms: i64,
@@ -46,15 +47,22 @@ pub fn believe<T: Ord>(
             mut reading,
             undated,
         } = told;
-        let says = (reading.percent, reading.resets);
+        let before = last.insert(who, (reading.percent, reading.resets));
+        let has_ended = reading.resets.is_some_and(|resets| resets <= reading.at);
         if undated && let Some(level) = believed.last_mut() {
             let cycle = level.resets;
             let is_open = cycle.map_or(level.at.0 + length_ms, |at| at.0) > reading.at.0;
             let same = cycle.is_none_or(|cycle| same_cycle(reading.resets, cycle, length_ms));
             let is_before = !same && reading.resets < cycle;
-            let has_ended = reading.resets.is_some_and(|resets| resets <= reading.at);
-            let is_more = reading.percent > level.percent && !is_before && !has_ended;
-            if is_open && !is_more {
+            let repeats = before.is_some_and(|(percent, then)| {
+                let cycle = match then {
+                    Some(then) => same_cycle(reading.resets, then, length_ms),
+                    None => reading.resets.is_none(),
+                };
+                cycle && percent == reading.percent
+            });
+            let is_old = is_before || has_ended || repeats;
+            if is_open && (is_old || reading.percent <= level.percent) {
                 continue;
             }
             if is_open && same && is_dated {
@@ -62,7 +70,6 @@ pub fn believe<T: Ord>(
                 continue;
             }
         }
-        let before = last.insert(who, says);
         // Only while the window is open that was read last. After its end anything goes.
         let open = believed.last().and_then(|level| {
             let resets = level.resets.filter(|resets| *resets > reading.at)?;
@@ -74,19 +81,10 @@ pub fn believe<T: Ord>(
             if same && (0.0..=by_at_most).contains(&lower_by) {
                 reading.percent = level.percent;
             } else {
-                // Higher than the level, too, when that fell since.
-                let repeats = before.is_some_and(|(percent, then)| {
-                    let cycle = match then {
-                        Some(then) => same_cycle(reading.resets, then, length_ms),
-                        None => reading.resets.is_none(),
-                    };
-                    cycle && percent == reading.percent
-                });
-                let ended = reading.resets.is_some_and(|resets| resets <= reading.at);
                 let is_next = !same && reading.resets.is_some_and(|next| next > resets);
                 let is_lower = !is_next && (!same || lower_by > 0.0);
-                let late = reading.at.0 - level.at.0 < LONGEST_ANSWER_MS;
-                if ended || repeats || is_lower && late {
+                let is_late = reading.at.0 - level.at.0 < LONGEST_ANSWER_MS;
+                if has_ended || is_lower && is_late {
                     continue;
                 }
             }
@@ -146,8 +144,8 @@ mod tests {
         let redrawn = by(&[
             ("a", 1, 40.0, 200),
             ("b", 5, 90.0, 200),
-            ("a", 30, 40.0, 200),
-            ("a", 60, 40.0, 200),
+            ("a?", 30, 40.0, 200),
+            ("a?", 60, 40.0, 200),
         ]);
         assert_eq!(redrawn, [(1, 40.0), (5, 90.0)]);
         // Also when the window it speaks of is over, and whoever it is.
@@ -168,9 +166,41 @@ mod tests {
         let back = by(&[
             ("b", 1, 90.0, 200),
             ("a", 12, 20.0, 200),
-            ("b", 30, 90.0, 200),
+            ("b?", 30, 90.0, 200),
         ]);
         assert_eq!(back, [(1, 90.0), (12, 20.0)]);
+    }
+
+    #[test]
+    fn a_real_fall_is_believed_also_when_it_was_first_told_too_soon() {
+        // Two minutes after, a long request could have told it as well. Each of the next
+        // is from an answer of its own.
+        let same_session = by(&[
+            ("a", 1, 95.0, 200),
+            ("a", 3, 20.0, 200),
+            ("a", 9, 20.0, 200),
+            ("a", 14, 20.0, 200),
+            ("a", 60, 20.0, 200),
+        ]);
+        assert_eq!(same_session, [(1, 95.0), (14, 20.0), (60, 20.0)]);
+        // Whoever told the higher one.
+        let another = by(&[
+            ("b", 1, 95.0, 200),
+            ("a", 3, 20.0, 200),
+            ("a", 14, 20.0, 200),
+        ]);
+        assert_eq!(another, [(1, 95.0), (14, 20.0)]);
+    }
+
+    #[test]
+    fn what_a_long_request_told_is_no_fall_when_it_is_drawn_again() {
+        let redrawn = by(&[
+            ("b", 1, 95.0, 200),
+            ("a", 3, 20.0, 200), // asked before all that
+            ("a?", 33, 20.0, 200),
+            ("a?", 90, 20.0, 200),
+        ]);
+        assert_eq!(redrawn, [(1, 95.0)]);
     }
 
     #[test]
