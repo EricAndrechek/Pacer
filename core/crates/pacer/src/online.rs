@@ -4,6 +4,7 @@
 
 mod asked;
 mod limits;
+mod unanswered;
 
 use std::ffi::OsString;
 
@@ -21,7 +22,8 @@ use crate::open::{Pacer, cannot_open, locations, places};
 use crate::prices::{self, Fetched};
 use crate::reports;
 
-pub use asked::{ago, sentence as came_of};
+pub use asked::{NO_SERVER, ago, sentence as came_of};
+use unanswered::Unanswered;
 
 const HELP: &str = "\
 pacer online [limits|prices on|off]: what the daemon asks servers for, and
@@ -110,17 +112,27 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
         if !Thing::Prices.is_on(store.as_ref()) {
             return Looked::Off;
         }
-        match prices::fetch(web.as_ref(), &data, SystemClock.now()) {
-            Fetched::Same => Looked::Answered(None),
+        let (looked, trouble) = match prices::fetch(web.as_ref(), &data, SystemClock.now()) {
+            Fetched::Same => (Looked::Answered(None), None),
             Fetched::New(says) => {
                 let _ = found.send(());
-                Looked::Answered(says)
+                (Looked::Answered(says), None)
             }
-            Fetched::NoAnswer(why) => Looked::NoAnswer(format!("No new prices: {why}.")),
-            Fetched::NotSaved(why) => {
-                Looked::NoAnswer(format!("New prices cannot be saved: {why}."))
-            }
-        }
+            Fetched::NoServer(why) => (
+                Looked::NoAnswer(format!("No new prices: {why}.")),
+                Some(NO_SERVER.to_owned()),
+            ),
+            Fetched::NoAnswer(why) => (
+                Looked::NoAnswer(format!("No new prices: {why}.")),
+                Some(format!("no list that can be used ({why}).")),
+            ),
+            Fetched::NotSaved(why) => (
+                Looked::NoAnswer(format!("New prices cannot be saved: {why}.")),
+                Some(format!("new prices cannot be saved ({why}).")),
+            ),
+        };
+        unanswered::note(&data, SystemClock.now(), trouble.as_deref());
+        looked
     };
     let mut look = NowAndThen::new(prices::EVERY, pacer.data.join(LOOKED), look);
     Box::new(move |hub| {
@@ -207,6 +219,7 @@ fn show() -> Result<String, Failure> {
         },
         now,
         prices: prices.checked(),
+        unanswered: Unanswered::read(&here.data),
     }))
 }
 
@@ -217,6 +230,7 @@ struct Standing {
     logins: Vec<LoginSeen>,
     now: UtcMs,
     prices: Option<Day>,
+    unanswered: Option<Unanswered>,
 }
 
 fn says(now: &Standing) -> String {
@@ -246,6 +260,10 @@ fn says(now: &Standing) -> String {
         }
     }
     out += &format!("Prices: {}.{prices}\n", word(all_prices));
+    // Of before they were turned off, it would say nothing that matters.
+    if let Some(unanswered) = now.unanswered.as_ref().filter(|_| all_prices) {
+        out += &format!("  {}\n", unanswered.sentence(now.now));
+    }
     if !now.daemon_runs && now.on.contains(&true) {
         out += "The daemon asks for them, and none runs.\n";
     }

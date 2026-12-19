@@ -155,7 +155,7 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
 /// at the last look: after a later setup, the work of somebody who came meanwhile would be
 /// counted as that one's. And it has when each login was asked with. Who sets up twice would
 /// ask too often, and be refused for a while.
-const FETCHED: [&str; 2] = [prices::FILE, "prices-looked"];
+const FETCHED: [&str; 3] = [prices::FILE, "prices-looked", "prices-trouble.json"];
 
 /// By these it is seen in a file that cannot be read as settings.
 const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];

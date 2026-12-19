@@ -89,6 +89,7 @@ be read. It counts from the next time something is stored, and only requests to 
 prices changed are counted again. What is asked says `Pacer/<version>` and nothing else of
 this computer: none of the Mac app's `X-Pacer-…` headers, by which the site counts Macs.
 
+That nobody answered is in `prices-trouble.json` until somebody does, and `pacer online` says it.
 `pacer usage` says how old the prices are when that can matter: a model has none, or the days
 shown are more than a month after the list was checked.
 

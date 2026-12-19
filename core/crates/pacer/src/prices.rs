@@ -102,6 +102,8 @@ pub enum Fetched {
     Same,
     /// Neither place answered with one, and why the first did not.
     NoAnswer(String),
+    /// As far as no server at all was there.
+    NoServer(String),
     /// There is a newer one, but the file cannot be written.
     NotSaved(std::io::ErrorKind),
 }
@@ -141,11 +143,15 @@ pub fn fetch(web: &dyn Web, data: &Path, now: UtcMs) -> Fetched {
             format!("{bad} entries of the new price list could not be read and are left out.")
         }));
     }
-    Fetched::NoAnswer(match trouble {
-        Some(Trouble::Network(error)) => format!("{error}"),
-        Some(Trouble::List(error)) => format!("what the server sent is {error}"),
-        None => String::new(),
-    })
+    use NetworkError::{NotSecure, TooSlow, Unreachable};
+    match trouble {
+        Some(Trouble::Network(error @ (Unreachable | TooSlow | NotSecure))) => {
+            Fetched::NoServer(error.to_string())
+        }
+        Some(Trouble::Network(error)) => Fetched::NoAnswer(error.to_string()),
+        Some(Trouble::List(error)) => Fetched::NoAnswer(format!("what the server sent is {error}")),
+        None => Fetched::NoAnswer(String::new()),
+    }
 }
 
 enum Trouble {

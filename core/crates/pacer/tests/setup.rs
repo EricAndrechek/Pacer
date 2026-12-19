@@ -143,7 +143,12 @@ fn what_the_service_has_made_goes_too_and_a_no_stays() {
         );
         assert_eq!(home.requests(), 1);
         fs::create_dir(home.path("data/reports")).unwrap();
-        let made = ["prices.json", "prices-looked", "reports/state.json"];
+        let made = [
+            "prices.json",
+            "prices-looked",
+            "prices-trouble.json",
+            "reports/state.json",
+        ];
         // Whose work it was, which is as good as history.
         let kept = home.path("data/limits-asked.json");
         for file in made {
