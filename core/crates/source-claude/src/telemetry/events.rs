@@ -1,8 +1,8 @@
 //! An event as a fact.
 
 use pacer_domain::{
-    Extras, Fact, ModelId, ProviderError, ReportedCost, Request, RequestId, SessionId, Tokens,
-    TurnId, Unit, UtcMs, WriterId,
+    Extras, Fact, ModelId, ProviderError, Request, RequestId, SessionId, Tokens,
+    TurnId, UtcMs, WriterId,
 };
 use pacer_ports::Pass;
 
@@ -11,8 +11,13 @@ use super::{READER, source};
 use crate::provider;
 use crate::transcript::{kind_of_status, plain};
 
-/// What has a field of its own, or says the same as one that has: no extra.
-const KNOWN: [&str; 10] = [
+/// No extras: what has a field of its own, what says the same as one that has, and what is
+/// nearly always the same. Each would take as much room as all the tokens of a request.
+///
+/// The cost is among them. Claude Code works it out from the tokens and a price list that
+/// came with it. Pacer does the same with the prices of that day.
+const KNOWN: [&str; 11] = [
+    "context_window_size",
     "cache_creation_1h_tokens",
     "cache_creation_5m_tokens",
     "cache_creation_tokens",
@@ -56,7 +61,6 @@ fn request(event: &Event, around: &Around, pass: &mut Pass) -> Option<Request> {
             pass.uncounted.extend(plain(name).map(str::to_owned));
         }
     }
-    let cost = says.number("cost_usd").and_then(|cost| cost.as_f64());
     Some(Request {
         provider: provider(),
         writer: around.writer.clone(),
@@ -79,11 +83,7 @@ fn request(event: &Event, around: &Around, pass: &mut Pass) -> Option<Request> {
         tokens,
         speed: says.text("speed").map(str::to_owned),
         region: None,
-        cost: cost.map(|amount| ReportedCost {
-            amount,
-            unit: Unit::new("usd"),
-            extras: Extras::default(),
-        }),
+        cost: None,
         extras: extras(event),
     })
 }
