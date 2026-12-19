@@ -33,7 +33,7 @@ use pacer_reports::words::{Command, PauseEnd, Timed, Version};
 
 use crate::open::VERSION;
 
-pub use command::{has_switch_on, is_told, run, turn_off};
+pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
 #[cfg(feature = "self-update")]
 pub use update::update_failed;

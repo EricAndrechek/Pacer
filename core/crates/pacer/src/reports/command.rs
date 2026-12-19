@@ -100,6 +100,11 @@ pub fn has_switch_on(here: &Locations) -> bool {
     !Consent::read(&folder(here)).is_none()
 }
 
+/// Whether a no to it stays.
+pub fn forget(here: &Locations) -> std::io::Result<bool> {
+    pacer_reports::consent::forget(&folder(here))
+}
+
 /// What waits is gone when this returns, also when no daemon runs.
 fn turn(folder: &Path, thing: Thing, on: bool) -> std::io::Result<()> {
     make_folder(folder)?;

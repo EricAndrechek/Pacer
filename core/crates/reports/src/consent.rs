@@ -51,6 +51,31 @@ impl Consent {
     }
 }
 
+/// Takes away all that is in `folder`. Only where somebody has turned a switch off the file
+/// with the switches stays, or Pacer would tell again once it is set up again. Says whether
+/// it did.
+pub fn forget(folder: &Path) -> io::Result<bool> {
+    let is_no = Consent::read(folder) != Consent::ALL;
+    let files = match fs::read_dir(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        files => files?,
+    };
+    for file in files {
+        let file = file?;
+        if is_no && file.file_name() == FILE {
+            continue;
+        }
+        match file.file_type()?.is_dir() {
+            true => fs::remove_dir_all(file.path())?,
+            false => fs::remove_file(file.path())?,
+        }
+    }
+    if !is_no {
+        fs::remove_dir(folder)?;
+    }
+    Ok(is_no)
+}
+
 /// The variable that turns all of it off, whatever the switches say.
 pub fn turned_off_by(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
     let is = |name: &str, words: &[&str]| {
@@ -88,6 +113,29 @@ mod tests {
         fs::remove_file(folder.join(FILE)).unwrap();
         fs::create_dir(folder.join(FILE)).unwrap();
         assert_eq!(Consent::read(&folder), Consent::NONE);
+    }
+
+    #[test]
+    fn all_is_forgotten_but_a_no() {
+        let outer = Folder::new();
+        let folder = outer.join("reports");
+        assert!(!forget(&folder).unwrap());
+        let fill = |consent: Consent| {
+            fs::create_dir_all(folder.join("waiting")).unwrap();
+            fs::write(folder.join("state.json"), "{}").unwrap();
+            consent.write(&folder).unwrap();
+        };
+        fill(Consent::ALL);
+        assert!(!forget(&folder).unwrap());
+        assert!(!folder.exists());
+        let one = Consent {
+            crashes: true,
+            usage: false,
+        };
+        fill(one);
+        assert!(forget(&folder).unwrap());
+        assert_eq!(Consent::read(&folder), one);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
 
     #[test]

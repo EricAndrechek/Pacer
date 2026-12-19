@@ -46,6 +46,11 @@ pub fn turn_off(_here: &Locations) -> io::Result<()> {
     Ok(())
 }
 
+/// What another build has left is not known here.
+pub fn forget(_here: &Locations) -> io::Result<bool> {
+    Ok(false)
+}
+
 pub fn run(_words: Vec<OsString>) -> Result<String, Failure> {
     Ok("This Pacer was built without the code that sends anything, so it sends nothing.\n".into())
 }

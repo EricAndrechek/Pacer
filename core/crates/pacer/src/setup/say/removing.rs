@@ -51,7 +51,7 @@ pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
     }
     if plan.copies {
         text.part([format!(
-            "  The plugins and the inbox in {}",
+            "  What else Pacer has in {}, but for your history",
             here.short(&here.data)
         )]);
     }
@@ -118,6 +118,9 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     let has_store = Pacer::has_store(&here.data);
     if has_store {
         text.part([format!("Your history stays in {}.", here.short(&here.data))]);
+    }
+    if done.keeps_no {
+        text.part(["What you turned off in `pacer telemetry` stays off."]);
     }
     let notes = here.places.home.join(".claude/pace");
     if notes.is_dir() {

@@ -12,7 +12,9 @@ says what is behind them.
 | the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
-| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes; the store stays, and `reports/` with the switches of `pacer telemetry` |
+| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes |
+| `reports/`, `prices.json`, `limits-asked.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
+| the store, which has the history | the same | no |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
 It shows all of it, and then asks once. Where it sets up a service, it also says what that one asks
@@ -132,13 +134,13 @@ be able to end the daemon. After 10 starts within 10 minutes systemd leaves it d
 a panic only the place, as the rest can hold anything), and has `reset-failed` before the restart,
 without which systemd would say no. Commands need no service and go on.
 
-After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
-does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
 No file is ever made of what the daemon has in memory (`LimitCORE=0`, and `PR_SET_DUMPABLE` for one
 that was started by hand), as the token of a login is in there.
 
+After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
+does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
 
-Its path is the one that stays: not a version's own folder at Homebrew. Whether that daemon will also
+The path of its program is the one that stays: not a version's own folder at Homebrew. Whether that daemon will also
 update Pacer is said before the question, in the words of `pacer update --automatic`.
 
 Without systemd there is no service, and nothing is said about it: every command takes in what is new.

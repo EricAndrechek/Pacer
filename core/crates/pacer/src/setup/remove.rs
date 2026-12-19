@@ -15,7 +15,7 @@ use super::claude::change;
 use super::record::{Record, leave, only_one};
 use super::service::{Found, NAME, Unit, own_path};
 use super::{Here, carried, listed, moment};
-use crate::Failure;
+use crate::{Failure, prices, reports};
 
 /// One settings file with something of Pacer's in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub struct Done {
     pub linger: Option<String>,
     /// Claude Code still lists us there, which does nothing.
     pub listed: Vec<PathBuf>,
+    /// Somebody has turned off what Pacer tells its makers, and that stays.
+    pub keeps_no: bool,
 }
 
 impl Done {
@@ -145,6 +147,10 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
         is_held: false,
     }
 }
+
+/// What the service has of servers and can have again, and when it asked for it last: the
+/// prices without their date would not be asked for anew.
+const FETCHED: [&str; 3] = [prices::FILE, "prices-looked", "limits-asked.json"];
 
 /// By these it is seen in a file that cannot be read as settings.
 const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];
@@ -253,6 +259,13 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
             _ => {}
         }
+        for file in FETCHED {
+            match fs::remove_file(data.join(file)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
+                _ => {}
+            }
+        }
+        done.keeps_no = reports::forget(&here.places).map_err(cannot)?;
         // Last: until here, a second try knows what there is to undo.
         Record::remove(data).map_err(cannot)?;
         leave(data, only);

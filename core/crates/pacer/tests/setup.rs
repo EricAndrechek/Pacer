@@ -129,6 +129,42 @@ fn where_there_was_nothing_nothing_is_left() {
     assert_eq!(all(&home.path("")), []);
 }
 
+/// The service makes these, and a person who has Pacer no more has no use for them.
+#[test]
+fn what_the_service_has_made_goes_too_and_a_no_stays() {
+    for said_no in [false, true] {
+        let home = Home::new();
+        text(&home, YES);
+        home.transcript(
+            "acme/one.jsonl",
+            &[line("2026-03-01T10:00:00", "1", OPUS, "/w")],
+        );
+        assert_eq!(home.requests(), 1);
+        fs::create_dir(home.path("data/reports")).unwrap();
+        let made = [
+            "prices.json",
+            "prices-looked",
+            "limits-asked.json",
+            "reports/state.json",
+        ];
+        for file in made {
+            fs::write(home.path("data").join(file), "{}").unwrap();
+        }
+        if said_no {
+            text(&home, "telemetry usage off");
+        }
+        let removed = text(&home, REMOVE);
+        let no = "What you turned off in `pacer telemetry` stays off.";
+        assert_eq!(removed.contains(no), said_no, "{removed}");
+        for file in made {
+            assert!(!home.path("data").join(file).exists(), "{file}");
+        }
+        assert_eq!(home.path("data/reports").exists(), said_no);
+        assert_eq!(home.path("data/reports/switches.json").exists(), said_no);
+        assert_eq!(home.requests(), 1);
+    }
+}
+
 #[test]
 fn history_stays_and_so_does_what_claude_code_put_beside_the_settings() {
     let home = Home::new();
