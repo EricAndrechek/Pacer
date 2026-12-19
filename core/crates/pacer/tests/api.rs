@@ -11,13 +11,14 @@ use std::fs;
 use std::path::Path;
 
 use pacer_api::{WindowName, WindowNames};
+use pacer_daemon::Keep;
 use pacer_daemon::answers::Answers;
 use pacer_domain::price::PriceFile;
 use pacer_domain::{
     AccountId, AccountLink, Amount, Evidence, Extras, Fact, LimitReading, LimitScope, ModelId,
     Request, RequestId, SessionId, SourceId, Tokens, UtcMs, WindowId, WindowKind, WriterId, Zone,
 };
-use pacer_engine::{KnownAccounts, KnownProjects, Rules};
+use pacer_engine::Rules;
 use pacer_ports::{Batch, Store, WriterRole};
 use pacer_source_claude::{API_WINDOWS, provider};
 use pacer_store_sqlite::SqliteStore;
@@ -235,13 +236,13 @@ fn every_question_is_answered_as_the_app_answers_it() {
     let answers = Answers {
         store: &store,
         names: &names,
-        accounts: &KnownAccounts::read(&store, now).unwrap(),
-        projects: &KnownProjects::read(&store).unwrap(),
+        keep: &Keep::default(),
+        lag: None,
         zone: &Zone::utc(),
         now,
     };
     for (file, question) in &history.questions {
-        let reply = pacer_daemon::reply(&answers, question);
+        let reply = pacer_daemon::reply(&answers, question).unwrap();
         assert_eq!(reply.status, 200, "{question}: {}", reply.body);
         let apps = read(&format!("api/{file}"));
         let (ours, apps) = (lines(&reply.body), lines(&apps));

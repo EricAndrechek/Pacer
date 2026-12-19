@@ -20,12 +20,13 @@ const MOST_SESSIONS: usize = 10_000;
 impl Answers<'_> {
     /// The account an `?account=` means: its id, or a beginning that only it has. The
     /// error is what to say to whoever asked.
-    pub fn whose(&self, word: &str) -> Result<Whose, String> {
+    pub fn whose(&self, word: &str) -> StoreResult<Result<Whose, String>> {
         let word = word.trim();
         if word == UNATTRIBUTED {
-            return Ok(Whose::Nobody);
+            return Ok(Ok(Whose::Nobody));
         }
-        let known: Vec<_> = self.accounts.heard.keys().collect();
+        let accounts = self.keep.accounts(self.store, self.now)?;
+        let known: Vec<_> = accounts.heard.keys().collect();
         let whole = known.iter().find(|id| public_id(id) == word);
         let mut begin = known.iter().filter(|id| public_id(id).starts_with(word));
         let is_long = word.chars().count() >= SHORTEST;
@@ -34,17 +35,18 @@ impl Answers<'_> {
             _ => None,
         };
         if let Some(id) = whole.or(only) {
-            return Ok(Whose::Account((**id).clone()));
+            return Ok(Ok(Whose::Account((**id).clone())));
         }
         let mut known: Vec<_> = known.into_iter().map(public_id).collect();
         known.push(UNATTRIBUTED);
         let known = known.join(", ");
-        Err(format!("Unknown account \"{word}\". Known: {known}\n"))
+        Ok(Err(format!("Unknown account \"{word}\". Known: {known}\n")))
     }
 
     /// `/v1/accounts`.
     pub fn accounts(&self) -> StoreResult<Accounts> {
-        let current = self.accounts.current();
+        let known = self.keep.accounts(self.store, self.now)?;
+        let current = known.current();
         let mut usage: BTreeMap<_, _> = self.by_account()?.into_iter().collect();
         let mut sessions = BTreeMap::new();
         // Used at the same time, which takes a login of its own for each: whoever only
@@ -53,7 +55,7 @@ impl Answers<'_> {
         let since = UtcMs(self.now.0 - HOUR_MS);
         for session in sessions_now(self.store, since, MOST_SESSIONS)? {
             let is_active = self.activity(session.last) == Activity::Active;
-            if let Some(account) = self.current_of(&session) {
+            if let Some(account) = self.current_of(&session, &known) {
                 if is_active {
                     used_now.insert(account.clone());
                 }
@@ -63,7 +65,7 @@ impl Answers<'_> {
             }
         }
         let mut accounts = Vec::new();
-        for (id, heard) in &self.accounts.heard {
+        for (id, heard) in &known.heard {
             let used = usage.remove(&Some(id.to_string()));
             let (active_sessions, recent_sessions) = sessions.remove(id).unwrap_or_default();
             let name = fallback_name(id);
@@ -91,7 +93,7 @@ impl Answers<'_> {
             schema_version: SCHEMA_VERSION,
             generated_at: Moment(self.now),
             active_account_id: current.map(|current| public_id(&current.account).to_owned()),
-            parallelism: match (self.accounts.heard.len(), used_now.len()) {
+            parallelism: match (known.heard.len(), used_now.len()) {
                 (..=1, _) => "single",
                 (_, ..=1) => "sequential",
                 _ => "concurrent",

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use pacer_api::to_json;
-use pacer_ports::StoreError;
+use pacer_ports::{StoreError, StoreResult};
 use serde::Serialize;
 
 use crate::answers::{Answers, Whose};
@@ -11,7 +11,7 @@ use crate::answers::{Answers, Whose};
 pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
-/// Answered here from the store. [`crate::server`] has the others.
+/// What is answered here. [`crate::server`] has the others.
 pub const FROM_THE_STORE: [&str; 7] = [
     "/v1/snapshot",
     "/v1/accounts",
@@ -60,16 +60,12 @@ impl Reply {
 }
 
 /// The answer to one of [`FROM_THE_STORE`], asked as `/v1/usage/daily?days=3`.
-pub fn reply(answers: &Answers, target: &str) -> Reply {
+pub fn reply(answers: &Answers, target: &str) -> StoreResult<Reply> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    answer(answers, path, &parameters(query)).unwrap_or_else(|error| match error {
-        Refused::Reply(reply) => reply,
-        // Written to the log, where its owner can see why, and not to whoever asked.
-        Refused::Store(error) => {
-            eprintln!("{path}: {error}");
-            Reply::not_yet()
-        }
-    })
+    match answer(answers, path, &parameters(query)) {
+        Ok(reply) | Err(Refused::Reply(reply)) => Ok(reply),
+        Err(Refused::Store(error)) => Err(error),
+    }
 }
 
 enum Refused {
@@ -94,8 +90,12 @@ fn answer(
         // `config_dir` too names an account, in the app. Nothing tells the core yet
         // whose login is in which folder, and then the app as well answers for all.
         let word = given("account").filter(|word| !word.is_empty());
-        let whose = word.map(|word| answers.whose(word)).transpose();
-        whose.map_err(|why| Refused::Reply(Reply::text(400, why)))
+        let Some(word) = word else {
+            return Ok(None);
+        };
+        let whose = answers.whose(word)?;
+        let whose = whose.map_err(|why| Refused::Reply(Reply::text(400, why)))?;
+        Ok(Some(whose))
     };
     Ok(match path {
         "/v1/snapshot" => Reply::json(&answers.snapshot(whose()?.as_ref())?),

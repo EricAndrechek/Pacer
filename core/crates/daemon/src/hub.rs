@@ -1,0 +1,195 @@
+//! What the thread that takes things in and those that answer have in common.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use pacer_api::{About, Snapshot, WindowNames, seconds_between};
+use pacer_domain::{UtcMs, Zone};
+use pacer_engine::{Current, News};
+use pacer_ports::{Clock, Revision, Store, StoreResult};
+
+use crate::answers::Answers;
+use crate::bell::Bell;
+use crate::keep::Keep;
+use crate::routes::{self, Reply};
+
+/// A snapshot is made again after this long, for what changes with the time alone.
+const FRESH_MS: i64 = 5 * 60 * 1000;
+
+/// What the daemon is made of.
+pub struct Parts {
+    pub store: Arc<dyn Store>,
+    pub clock: Arc<dyn Clock>,
+    /// The zone this computer is in, right until a day after the time given.
+    pub zone: Box<dyn Fn(UtcMs) -> Zone + Send + Sync>,
+    pub names: WindowNames,
+    /// What it says of itself at `/`.
+    pub about: About,
+    /// Writes a sentence to the log.
+    pub say: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+pub struct Hub {
+    parts: Parts,
+    pub bell: Bell,
+    keep: Keep,
+    state: Mutex<State>,
+    told: Condvar,
+    snapshot: Mutex<Option<Kept>>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Counts the times there was something to tell.
+    news: u64,
+    up_to_date: Vec<String>,
+    folders_left: usize,
+}
+
+/// Everybody's snapshot, and for how long it is right.
+#[derive(Clone)]
+struct Kept {
+    of: Revision,
+    made: UtcMs,
+    until: UtcMs,
+    now: Now,
+}
+
+/// How things are now.
+#[derive(Clone)]
+pub struct Now {
+    pub snapshot: Snapshot,
+    pub account: Option<Current>,
+}
+
+impl Hub {
+    pub fn new(parts: Parts) -> Arc<Self> {
+        Arc::new(Self {
+            bell: Bell::new(Arc::clone(&parts.clock)),
+            parts,
+            keep: Keep::default(),
+            state: Mutex::default(),
+            told: Condvar::new(),
+            snapshot: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn clock(&self) -> &dyn Clock {
+        self.parts.clock.as_ref()
+    }
+
+    pub(crate) fn say(&self, sentence: &str) {
+        (self.parts.say)(sentence);
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
+    pub(crate) fn hear(&self, news: &News, up_to_date: Vec<String>, folders_left: usize) {
+        let now = self.clock().now();
+        let zone = (self.parts.zone)(now);
+        let midnight = zone.slots_of(zone.day_of(now)).from.start();
+        let by_others = self.keep.hear(news, midnight);
+        let mut state = self.state();
+        state.up_to_date = up_to_date;
+        state.folders_left = folders_left;
+        if by_others || !news.topics.is_empty() || news.looked > 0 {
+            state.news += 1;
+            self.told.notify_all();
+        }
+    }
+
+    /// How often there was news.
+    pub(crate) fn news(&self) -> u64 {
+        self.state().news
+    }
+
+    /// Waits for news after `news`, for at most `most`.
+    pub(crate) fn wait_for_news(&self, news: u64, most: Duration) {
+        let none = |state: &mut State| state.news == news && !self.bell.is_stopping();
+        let _ = self.told.wait_timeout_while(self.state(), most, none);
+    }
+
+    /// Ends what waits here and in [`crate::follow`].
+    pub fn stop(&self) {
+        self.bell.stop();
+        let state = self.state(); // or whoever is about to wait would miss it
+        self.told.notify_all();
+        drop(state);
+    }
+
+    pub(crate) fn about(&self) -> About {
+        let state = self.state();
+        About {
+            up_to_date: state.up_to_date.clone(),
+            folders_left: state.folders_left,
+            ..self.parts.about.clone()
+        }
+    }
+
+    fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
+        ask(&Answers {
+            store: self.parts.store.as_ref(),
+            names: &self.parts.names,
+            keep: &self.keep,
+            zone: &(self.parts.zone)(now),
+            now,
+            lag: self.lag(now),
+        })
+    }
+
+    fn lag(&self, now: UtcMs) -> Option<i64> {
+        let since = self.bell.waiting_since();
+        Some(since.map_or(0, |since| seconds_between(since, now)))
+    }
+
+    /// The answer to a question that takes the store.
+    pub(crate) fn reply(&self, target: &str) -> Reply {
+        let reply = match target {
+            "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
+            _ => self.with(self.clock().now(), |answers| routes::reply(answers, target)),
+        };
+        reply.unwrap_or_else(|error| {
+            // For whoever runs it. Who asked can only try again.
+            self.say(&format!("A question could not be answered: {error}."));
+            Reply::not_yet()
+        })
+    }
+
+    /// How things are for everybody. One answer for all who ask.
+    pub(crate) fn now(&self) -> StoreResult<Now> {
+        let now = self.clock().now();
+        // Held while one is made, so that of many who ask at once the first makes it.
+        let mut kept = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        let revision = self.parts.store.revision()?;
+        if let Some(kept) = kept.as_ref()
+            && kept.of == revision
+            && (kept.made..kept.until).contains(&now)
+        {
+            let mut told = kept.now.clone();
+            told.snapshot = told.snapshot.at(now);
+            told.snapshot.data_source.ingest_lag_seconds = self.lag(now);
+            return Ok(told);
+        }
+        let (made, tomorrow) = self.with(now, |answers| -> StoreResult<_> {
+            let tomorrow = answers.zone.slots_of(answers.zone.day_of(now)).to.start();
+            let accounts = self.keep.accounts(answers.store, now)?;
+            let made = Now {
+                snapshot: answers.snapshot(None)?,
+                account: accounts.current().cloned(),
+            };
+            Ok((made, tomorrow))
+        })?;
+        let soon = UtcMs(now.0 + FRESH_MS);
+        let resets = made.snapshot.resets().filter(|at| *at > now);
+        *kept = Some(Kept {
+            of: revision,
+            made: now,
+            until: resets.chain([tomorrow, soon]).min().unwrap_or(soon),
+            now: made.clone(),
+        });
+        Ok(made)
+    }
+}

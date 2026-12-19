@@ -22,19 +22,22 @@ const USUAL_LENGTH_MS: i64 = 7 * 24 * HOUR * 1000;
 impl Answers<'_> {
     /// Whose limits to show: the one asked for, else the one that is logged in. Several
     /// accounts have no limit together.
-    fn limited<'a>(&'a self, whose: Option<&'a Whose>) -> Option<&'a AccountId> {
-        match whose {
-            Some(Whose::Account(account)) => Some(account),
+    fn limited(&self, whose: Option<&Whose>) -> StoreResult<Option<AccountId>> {
+        Ok(match whose {
+            Some(Whose::Account(account)) => Some(account.clone()),
             Some(Whose::Nobody) => None,
-            None => self.accounts.current().map(|current| &current.account),
-        }
+            None => {
+                let accounts = self.keep.accounts(self.store, self.now)?;
+                accounts.current().map(|current| current.account.clone())
+            }
+        })
     }
 
     pub(super) fn readings(&self, whose: Option<&Whose>) -> StoreResult<Vec<LimitReading>> {
-        let account = self.limited(whose);
-        let mut readings = limits_now(self.store, account, self.now)?;
+        let account = self.limited(whose)?;
+        let mut readings = limits_now(self.store, account.as_ref(), self.now)?;
         // Asked for nobody's, the store gives everybody's too.
-        readings.retain(|reading| reading.account.as_ref() == account);
+        readings.retain(|reading| reading.account == account);
         Ok(readings)
     }
 
@@ -88,13 +91,13 @@ impl Answers<'_> {
         let hours = hours.unwrap_or(USUAL_HOURS).clamp(1, MOST_HOURS);
         let since = UtcMs(self.now.0 - hours * HOUR * 1000);
         let bucket = bucket_seconds(bucket);
-        let account = self.limited(whose);
+        let account = self.limited(whose)?;
 
         // Also of a limit that is no more, if it was one then.
-        let readings = self.store.latest_limits(account, self.now)?.value;
+        let readings = self.store.latest_limits(account.as_ref(), self.now)?;
         let mut limits: BTreeMap<LimitId, LimitReading> = BTreeMap::new();
-        for reading in readings {
-            if reading.account.as_ref() == account && reading.at >= since {
+        for reading in readings.value {
+            if reading.account == account && reading.at >= since {
                 limits.insert(reading.limit(), reading);
             }
         }

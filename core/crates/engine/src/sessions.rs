@@ -3,10 +3,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::{AccountId, ModelId, ProjectId, SessionId, SlotSpan, Usage, UtcMs, Zone};
+use pacer_domain::{AccountId, ModelId, ProjectId, SessionId, Slot, SlotSpan, Usage, UtcMs, Zone};
 use pacer_ports::{
     Dim, Filter, Grain, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery,
 };
+
+const LATELY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// One session, and what its last request was made with and where.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,7 +27,7 @@ pub struct SessionNow {
 pub fn sessions_now(store: &dyn Store, since: UtcMs, most: usize) -> StoreResult<Vec<SessionNow>> {
     let span = SlotSpan {
         from: since.slot(),
-        to: pacer_domain::Slot(i64::MAX),
+        to: Slot(i64::MAX),
     };
     let found = find(store, Filter::default(), Some(span), most)?.into_iter();
     let found = found.filter(|it| it.last >= since).collect();
@@ -36,12 +38,21 @@ pub fn sessions_now(store: &dyn Store, since: UtcMs, most: usize) -> StoreResult
 pub fn last_session(
     store: &dyn Store,
     accounts: Option<BTreeSet<AccountId>>,
+    now: UtcMs,
 ) -> StoreResult<Option<SessionNow>> {
     let filter = Filter {
         accounts,
         ..Filter::default()
     };
-    let found = find(store, filter, None, 1)?;
+    // It is nearly always of today, and looking through years takes that much longer.
+    let lately = SlotSpan {
+        from: UtcMs(now.0 - LATELY_MS).slot(),
+        to: Slot(i64::MAX),
+    };
+    let mut found = find(store, filter.clone(), Some(lately), 1)?;
+    if found.is_empty() {
+        found = find(store, filter, None, 1)?;
+    }
     Ok(with_details(store, found)?.pop())
 }
 
@@ -109,16 +120,11 @@ fn held(store: &dyn Store, filter: Filter, dim: Dim) -> StoreResult<Vec<(String,
         .collect())
 }
 
-/// What one session used, by one thing.
-type Parts = BTreeMap<Option<String>, Usage>;
-
 fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Vec<SessionNow>> {
     if found.is_empty() {
         return Ok(Vec::new());
     }
-    // One question for all of them. Most sessions have one account and one project, and
-    // need no other.
-    let sessions: BTreeSet<_> = found.iter().map(|it| it.session.clone()).collect();
+    let sessions = found.iter().map(|it| it.session.clone()).collect();
     let rows = store.usage(&UsageQuery {
         filter: Filter {
             sessions: Some(sessions),
@@ -127,38 +133,25 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
         span: None,
         grain: Grain::Whole,
         zone: Zone::utc(),
-        by: vec![Dim::Session, Dim::Account, Dim::Project, Dim::Model],
+        by: vec![Dim::Session, Dim::Model],
     })?;
-    let mut parts: BTreeMap<String, (Usage, [Parts; 3])> = BTreeMap::new();
-    for row in rows.value {
-        let mut by = row.by.into_iter();
-        let Some(Some(session)) = by.next() else {
+    let mut used: BTreeMap<String, (Usage, Vec<(u64, String)>)> = BTreeMap::new();
+    for mut row in rows.value {
+        let (model, session) = (row.by.pop().flatten(), row.by.pop().flatten());
+        let Some(session) = session else {
             continue;
         };
-        let (all, parts) = parts.entry(session).or_default();
+        let (all, models) = used.entry(session).or_default();
         all.add(&row.usage);
-        for (parts, id) in parts.iter_mut().zip(by) {
-            parts.entry(id).or_default().add(&row.usage);
-        }
+        models.extend(model.map(|model| (row.usage.tokens.all(), model)));
     }
     let mut sessions = Vec::new();
     for SessionSummary { session, last, .. } in found {
-        let (usage, [accounts, projects, models]) =
-            parts.remove(session.as_str()).unwrap_or_default();
-        let models = models.into_iter();
-        let models = models.filter_map(|(model, usage)| Some((usage.tokens.all(), model?)));
+        let (usage, models) = used.remove(session.as_str()).unwrap_or_default();
         sessions.push(SessionNow {
-            account: newest(store, accounts, last, |id| Filter {
-                accounts: Some([AccountId::new(id)].into()),
-                ..only(&session)
-            })?
-            .map(AccountId::new),
-            project: newest(store, projects, last, |id| Filter {
-                projects: Some([ProjectId::new(id)].into()),
-                ..only(&session)
-            })?
-            .map(ProjectId::new),
-            top_model: models.max().map(|(_, model)| ModelId::new(model)),
+            account: of_last(store, &session, last, Dim::Account)?.map(AccountId::new),
+            project: of_last(store, &session, last, Dim::Project)?.map(ProjectId::new),
+            top_model: models.into_iter().max().map(|(_, id)| ModelId::new(id)),
             session,
             last,
             usage,
@@ -167,17 +160,43 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
     Ok(sessions)
 }
 
-/// The one of `parts` that the last request, of `last`, belongs to. `None` when that is
+/// Whose, or where, the last request of `session` was, at `last`. `None` when that is
 /// not known of it.
-fn newest(
+fn of_last(
     store: &dyn Store,
-    parts: Parts,
+    session: &SessionId,
     last: UtcMs,
-    filter: impl Fn(&str) -> Filter,
+    dim: Dim,
 ) -> StoreResult<Option<String>> {
-    let is_only = parts.len() == 1;
-    for id in parts.into_keys().flatten() {
-        if is_only || last_use(store, filter(&id))? == Some(last) {
+    // Most sessions have one of each. Of the others, what they did just then is enough
+    // to look through.
+    let slot = SlotSpan {
+        from: last.slot(),
+        to: Slot(last.slot().0 + 1),
+    };
+    let rows = store.usage(&UsageQuery {
+        filter: only(session),
+        span: Some(slot),
+        grain: Grain::Whole,
+        zone: Zone::utc(),
+        by: vec![dim],
+    })?;
+    let mut ids: Vec<_> = rows
+        .value
+        .into_iter()
+        .filter_map(|mut row| row.by.pop())
+        .collect();
+    if ids.len() == 1 {
+        return Ok(ids.pop().flatten());
+    }
+    for id in ids.into_iter().flatten() {
+        let mut filter = only(session);
+        match dim {
+            Dim::Account => filter.accounts = Some([AccountId::new(&id)].into()),
+            _ => filter.projects = Some([ProjectId::new(&id)].into()),
+        }
+        let found = find(store, filter, Some(slot), 1)?;
+        if found.first().is_some_and(|it| it.last == last) {
             return Ok(Some(id));
         }
     }
@@ -231,8 +250,13 @@ mod tests {
             [("s1", "globex", "large", 2), ("s2", "acme", "small", 1)]
         );
         assert_eq!(found[0].last, UtcMs(NOON - HOUR));
-        let last = last_session(&machine.store, None).unwrap().unwrap();
+        let last = last_session(&machine.store, None, UtcMs(NOON))
+            .unwrap()
+            .unwrap();
         assert_eq!(last, found[0]);
+        let much_later = UtcMs(NOON + 1000 * HOUR);
+        let last = last_session(&machine.store, None, much_later).unwrap();
+        assert_eq!(last.as_ref(), Some(&found[0]));
         let one = session_now(&machine.store, &SessionId::new("s3")).unwrap();
         assert_eq!(one.unwrap().last, UtcMs(NOON - 50 * HOUR));
         let none = session_now(&machine.store, &SessionId::new("s4")).unwrap();

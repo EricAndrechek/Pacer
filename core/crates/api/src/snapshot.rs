@@ -144,4 +144,32 @@ impl Snapshot {
             data_source: DataSource::default(),
         }
     }
+
+    /// The same, told a moment later.
+    #[must_use]
+    pub fn at(mut self, now: UtcMs) -> Self {
+        self.generated_at = Moment(now);
+        let limits = self.limits;
+        self.limits = Limits {
+            own: limits
+                .own
+                .into_iter()
+                .map(|(field, window)| (field, window.at(now)))
+                .collect(),
+            scoped: limits
+                .scoped
+                .into_iter()
+                .map(|window| window.at(now))
+                .collect(),
+        };
+        let sampled = self.data_source.last_sample_at;
+        self.data_source.age_seconds = sampled.map(|at| seconds_between(at.0, now));
+        self
+    }
+
+    /// When windows end, and this is over for them.
+    pub fn resets(&self) -> impl Iterator<Item = UtcMs> {
+        let windows = self.limits.own.values().chain(&self.limits.scoped);
+        windows.filter_map(|window| window.resets_at).map(|at| at.0)
+    }
 }

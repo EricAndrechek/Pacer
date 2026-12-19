@@ -8,17 +8,19 @@ mod usage;
 
 use pacer_api::{Snapshot, WindowNames, public_id};
 use pacer_domain::{AccountId, Day, UtcMs, Zone};
-use pacer_engine::{KnownAccounts, KnownProjects};
 use pacer_ports::{Store, StoreResult};
+
+use crate::keep::Keep;
 
 /// What to answer from, at one moment.
 pub struct Answers<'a> {
     pub store: &'a dyn Store,
     pub names: &'a WindowNames,
-    pub accounts: &'a KnownAccounts,
-    pub projects: &'a KnownProjects,
+    pub keep: &'a Keep,
     pub zone: &'a Zone,
     pub now: UtcMs,
+    /// For how many seconds a change has been waiting to be taken in, if anyone knows.
+    pub lag: Option<i64>,
 }
 
 /// Whose use to answer about.
@@ -49,6 +51,7 @@ impl Answers<'_> {
         let mut answer = Snapshot::new(self.now, whose.map(Whose::public));
         (answer.cost, answer.tokens) = self.costs(whose)?;
         (answer.limits, answer.data_source) = self.limits(whose)?;
+        answer.data_source.ingest_lag_seconds = self.lag;
         answer.session = self.running(whose)?;
         Ok(answer)
     }

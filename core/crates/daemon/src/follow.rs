@@ -1,0 +1,272 @@
+//! Taking in what is new: at once when the system says that something changed, and now
+//! and then by looking at everything, as the system can miss a change.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pacer_domain::UtcMs;
+use pacer_engine::{Engine, Freshness, State, Work};
+use pacer_ports::{PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
+
+use crate::hub::Hub;
+
+/// After a first change, for those that come with it: an agent writes several lines for
+/// one answer.
+const GATHER: i64 = 200;
+
+/// From one time that changes are taken in to the next. With [`GATHER`] and what both
+/// take, a line is in the store within a second, and an agent that writes all the time
+/// costs no more than this many small looks.
+const APART: i64 = 600;
+
+const SECOND: i64 = 1000;
+const MINUTE: i64 = 60 * SECOND;
+
+/// A look at everything comes again after this many times as long as it took. So what
+/// costs little is looked at often, and no history is so long that looking for nothing
+/// costs more than a thousandth of the time.
+const WATCHED: i64 = 1000;
+/// Where looking is the only way to see anything.
+const UNWATCHED: i64 = 100;
+
+/// When the store did not take something, as on a full disk.
+const TRY_AGAIN: i64 = 30 * SECOND;
+
+/// For folders nobody has looked at, each time. The rest is for the next.
+const LOOKING: Duration = Duration::from_secs(2);
+
+/// What a command is taking in at this moment is in the store when it is done.
+const PATIENCE: Duration = Duration::from_millis(300);
+
+/// What there is to take in, and with what.
+pub struct Follow<'a> {
+    pub engine: Engine<'a>,
+    pub agents: &'a [Provider],
+    pub watcher: &'a dyn Watcher,
+}
+
+/// Goes on until [`Hub::stop`].
+pub fn follow(with: &Follow, hub: &Arc<Hub>) {
+    let sources = with.agents.iter().flat_map(|agent| {
+        let sources = agent.sources.iter();
+        sources.map(|source| Source {
+            id: format!("{}/{}", agent.id.as_str(), source.id().as_str()),
+            alone: [Provider {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                sources: vec![source.clone()],
+                pushed: vec![],
+            }],
+            watched: None,
+            complete: false,
+            due: UtcMs(i64::MIN),
+            said: None,
+        })
+    });
+    let mut following = Following {
+        with,
+        hub,
+        sources: sources.collect(),
+        trouble: false,
+    };
+    let bell = &hub.bell;
+    let mut earliest = UtcMs(i64::MIN);
+    loop {
+        following.look();
+        bell.wait(duration(
+            following.due().0.saturating_sub(following.now().0),
+        ));
+        if bell.is_stopping() {
+            return;
+        }
+        if bell.waiting_since().is_some() {
+            let apart = earliest.0.saturating_sub(following.now().0);
+            bell.pause(duration(apart.clamp(GATHER, APART)));
+            following.take_changes();
+            earliest = UtcMs(following.now().0 + APART);
+        }
+    }
+}
+
+struct Following<'a> {
+    with: &'a Follow<'a>,
+    hub: &'a Arc<Hub>,
+    sources: Vec<Source>,
+    /// The store does not take anything. Said once.
+    trouble: bool,
+}
+
+struct Source {
+    /// Its agent's name and its own.
+    id: String,
+    /// The agent with this source and no other.
+    alone: [Provider; 1],
+    watched: Option<(Vec<PathBuf>, WatchGuard)>,
+    /// Everything that was there at the last look is in the store.
+    complete: bool,
+    /// When to look at everything again.
+    due: UtcMs,
+    /// What was last said about it, so that it is said once.
+    said: Option<String>,
+}
+
+impl Following<'_> {
+    fn now(&self) -> UtcMs {
+        self.hub.clock().now()
+    }
+
+    fn due(&self) -> UtcMs {
+        let due = self.sources.iter().map(|source| source.due).min();
+        due.unwrap_or(UtcMs(i64::MAX))
+    }
+
+    /// Looks at everything of the sources for which it is time.
+    fn look(&mut self) {
+        for nth in 0..self.sources.len() {
+            let began = self.now();
+            if self.sources[nth].due > began || self.hub.bell.is_stopping() {
+                continue;
+            }
+            // First watched and then looked at, or what changes in between is missed.
+            self.watch(nth);
+            let fresh = self.take_in(&self.sources[nth].alone, None);
+            let is_complete = fresh.state == State::CaughtUp;
+            let took = self.now().0 - began.0;
+            let source = &mut self.sources[nth];
+            source.complete = is_complete;
+            source.due = UtcMs(self.hub.clock().now().0 + source.next_look(&fresh.state, took));
+            self.tell(&fresh);
+        }
+    }
+
+    fn take_changes(&mut self) {
+        let heard = self.hub.bell.take();
+        let now = self.now();
+        for (nth, why) in heard.lost {
+            let source = &mut self.sources[nth];
+            source.watched = None;
+            source.due = now;
+            source.say(self.hub, &why);
+        }
+        if heard.too_much {
+            self.sources.iter_mut().for_each(|source| source.due = now);
+        }
+        if heard.changed.is_empty() {
+            return;
+        }
+        let changed: Vec<_> = heard.changed.into_iter().collect();
+        let fresh = self.take_in(self.with.agents, Some(&changed));
+        match fresh.state {
+            // It may have looked before this changed.
+            State::OtherCommand | State::Daemon => self.hub.bell.ring(0, Ok(&changed)),
+            State::NotStored(_) => {
+                for source in &mut self.sources {
+                    source.complete = false;
+                    source.due = source.due.min(UtcMs(now.0 + TRY_AGAIN));
+                }
+            }
+            State::CaughtUp | State::Stopped => {}
+        }
+        self.tell(&fresh);
+    }
+
+    fn take_in(&self, agents: &[Provider], changed: Option<&[PathBuf]>) -> Freshness {
+        let work = Work {
+            agents,
+            writer: WriterRole::Daemon,
+            changed,
+            patience: PATIENCE,
+            looking: LOOKING,
+            stopping: self.hub.bell.stopping(),
+        };
+        self.with.engine.catch_up(&work, &mut |_| {})
+    }
+
+    /// Tells whoever answers, and the log.
+    fn tell(&mut self, fresh: &Freshness) {
+        if let State::NotStored(why) = &fresh.state {
+            if !self.trouble {
+                self.hub
+                    .say(&format!("Nothing new is stored at the moment: {why}."));
+            }
+            self.trouble = true;
+        } else if fresh.state == State::CaughtUp {
+            self.hub.bell.done();
+            if self.trouble {
+                self.hub.say("What is new is stored again.");
+            }
+            self.trouble = false;
+        }
+        let up_to_date = self.sources.iter().filter(|source| source.is_up_to_date());
+        let up_to_date = up_to_date.map(|source| source.id.clone()).collect();
+        self.hub.hear(&fresh.news, up_to_date, fresh.folders_left);
+    }
+
+    /// Watches what the source says to watch, if it is not watched yet.
+    fn watch(&mut self, nth: usize) {
+        let source = &mut self.sources[nth];
+        let Wake::Changes(roots) = source.alone[0].sources[0].wake() else {
+            source.watched = None;
+            return;
+        };
+        if source
+            .watched
+            .as_ref()
+            .is_some_and(|(watched, _)| *watched == roots)
+        {
+            return;
+        }
+        // What was watched until now first lets go: there may be few to be had.
+        source.watched = None;
+        let bell = self.hub.bell.clone();
+        let ring =
+            Box::new(move |change: Result<&[PathBuf], PlatformError>| bell.ring(nth, change));
+        match self.with.watcher.watch(&roots, ring) {
+            Ok(guard) => {
+                source.watched = Some((roots, guard));
+                source.said = None;
+            }
+            Err(why) => source.say(self.hub, &why),
+        }
+    }
+}
+
+impl Source {
+    fn is_up_to_date(&self) -> bool {
+        self.complete && self.watched.is_some()
+    }
+
+    /// In how many milliseconds to look at everything again.
+    fn next_look(&self, state: &State, took: i64) -> i64 {
+        match state {
+            State::OtherCommand | State::Daemon => return SECOND,
+            State::NotStored(_) => return TRY_AGAIN,
+            State::CaughtUp | State::Stopped => {}
+        }
+        if self.watched.is_some() {
+            return (took * WATCHED).clamp(2 * MINUTE, 30 * MINUTE);
+        }
+        match self.alone[0].sources[0].wake() {
+            // There is nothing to watch yet.
+            Wake::Every(time) => i64::try_from(time.as_millis()).unwrap_or(30 * MINUTE),
+            Wake::Changes(_) => (took * UNWATCHED).clamp(5 * SECOND, 5 * MINUTE),
+        }
+    }
+
+    fn say(&mut self, hub: &Hub, why: &PlatformError) {
+        let why = format!(
+            "{} cannot be watched ({why}), so it is looked at now and then, and what is new shows \
+             later.",
+            self.id
+        );
+        if self.said.as_ref() != Some(&why) {
+            hub.say(&why);
+            self.said = Some(why);
+        }
+    }
+}
+
+fn duration(ms: i64) -> Duration {
+    Duration::from_millis(ms.try_into().unwrap_or(0))
+}

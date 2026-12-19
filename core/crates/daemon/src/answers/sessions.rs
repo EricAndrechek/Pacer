@@ -5,7 +5,7 @@ use pacer_api::{
     seconds_between, usd,
 };
 use pacer_domain::{AccountId, ProjectId, SessionId, UtcMs};
-use pacer_engine::{SessionNow, last_session, models_of, session_now, sessions_now};
+use pacer_engine::{KnownAccounts, SessionNow, last_session, models_of, session_now, sessions_now};
 use pacer_ports::StoreResult;
 
 use super::{Answers, Whose};
@@ -28,28 +28,32 @@ impl Answers<'_> {
         Activity::after(seconds_between(last, self.now))
     }
 
-    fn place(&self, project: &ProjectId) -> Place {
-        let id = self.projects.shown(project);
-        let folder = self.projects.folder(&id).map(str::to_owned);
+    fn place(&self, project: Option<&ProjectId>) -> StoreResult<Option<Place>> {
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let projects = self.keep.projects(self.store, project)?;
+        let id = projects.shown(project);
+        let folder = projects.folder(&id).map(str::to_owned);
         // The app calls a project by its folder, and has no better names.
         let last = folder
             .as_deref()
             .and_then(|it| it.rsplit(['/', '\\']).next());
         let last = last.filter(|last| !last.is_empty()).map(str::to_owned);
-        let name = last.or_else(|| self.projects.name(&id));
-        let address = self.projects.address(&id);
-        Place {
+        let name = last.or_else(|| projects.name(&id));
+        let address = projects.address(&id);
+        Ok(Some(Place {
             name: name.unwrap_or_else(|| id.clone()),
             folder,
             repository: address.map(|address| format!("https://{address}")),
-        }
+        }))
     }
 
     pub(super) fn running(&self, whose: Option<&Whose>) -> StoreResult<Option<Running>> {
         let session = match whose {
-            None => last_session(self.store, None)?,
+            None => last_session(self.store, None, self.now)?,
             Some(Whose::Account(account)) => {
-                last_session(self.store, Some([account.clone()].into()))?
+                last_session(self.store, Some([account.clone()].into()), self.now)?
             }
             Some(Whose::Nobody) => {
                 let last = sessions_now(self.store, UtcMs(0), MOST)?.into_iter();
@@ -59,8 +63,7 @@ impl Answers<'_> {
         let Some(session) = session else {
             return Ok(None);
         };
-        let place = session.project.as_ref().map(|id| self.place(id));
-        let Some(place) = place else {
+        let Some(place) = self.place(session.project.as_ref())? else {
             return Ok(None);
         };
         let tokens = &session.usage.tokens;
@@ -75,15 +78,17 @@ impl Answers<'_> {
 
     /// Whose the next request of `session` would be. One that is not used now stays with
     /// the account it was used with: nothing says that there will be another.
-    pub(super) fn current_of(&self, session: &SessionNow) -> Option<AccountId> {
-        match self.activity(session.last) {
-            Activity::Active => {
-                let current = self.accounts.current_of(&session.session);
-                current.map(|current| current.account)
-            }
+    pub(super) fn current_of(
+        &self,
+        session: &SessionNow,
+        accounts: &KnownAccounts,
+    ) -> Option<AccountId> {
+        let current = match self.activity(session.last) {
+            Activity::Active => accounts.current_of(&session.session),
             _ => None,
-        }
-        .or_else(|| session.account.clone())
+        };
+        let current = current.map(|current| current.account);
+        current.or_else(|| session.account.clone())
     }
 
     /// `/v1/sessions`: those used in the last `within` seconds.
@@ -92,9 +97,10 @@ impl Answers<'_> {
         let within = within.unwrap_or(USUAL_SECONDS).clamp(0.0, 1e10);
         #[allow(clippy::cast_possible_truncation)] // it was just made to fit
         let since = UtcMs(self.now.0 - (within * 1000.0) as i64);
+        let accounts = self.keep.accounts(self.store, self.now)?;
         let mut sessions = Vec::new();
         for session in sessions_now(self.store, since, MOST)? {
-            let current = self.current_of(&session);
+            let current = self.current_of(&session, &accounts);
             let is_asked = match whose {
                 None => true,
                 Some(Whose::Account(account)) => current.as_ref() == Some(account),
@@ -103,7 +109,7 @@ impl Answers<'_> {
             if !is_asked {
                 continue;
             }
-            let place = session.project.as_ref().map(|id| self.place(id));
+            let place = self.place(session.project.as_ref())?;
             let (project, project_path, repository) = match place {
                 Some(place) => (Some(place.name), place.folder, place.repository),
                 None => (None, None, None),
@@ -137,8 +143,9 @@ impl Answers<'_> {
         let models = models_of(self.store, &id)?.into_iter();
         let models = models.filter(|(_, last)| last.0 >= session.last.0 - TOGETHER_MS);
         let models: Vec<_> = models.map(|(model, _)| model.to_string()).collect();
-        let current = self.accounts.current_of(&id);
-        let place = session.project.as_ref().map(|id| self.place(id));
+        let accounts = self.keep.accounts(self.store, self.now)?;
+        let current = accounts.current_of(&id);
+        let place = self.place(session.project.as_ref())?;
         let (project, project_path) = match place {
             Some(place) => (Some(place.name), place.folder),
             None => (None, None),

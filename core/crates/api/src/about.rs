@@ -14,9 +14,9 @@ pub struct About {
     pub schema_version: u32,
     /// The store it keeps, to tell it from a daemon with another data folder.
     pub store: String,
-    /// Everything that was there when it started has been read, and it is told of what
-    /// comes. Until then its answers miss something.
-    pub caught_up: bool,
+    /// Sources of which everything is in the store and that are watched, so that it
+    /// stays so, as `claude-code/transcripts`. A command need not look at these.
+    pub up_to_date: Vec<String>,
     /// Folders nobody has looked at yet, whose projects go by their paths until then.
     pub folders_left: usize,
     pub endpoints: Vec<Cow<'static, str>>,
@@ -31,7 +31,7 @@ impl About {
             version: version.into(),
             schema_version: SCHEMA_VERSION,
             store,
-            caught_up: false,
+            up_to_date: vec![],
             folders_left: 0,
             endpoints: endpoints.iter().map(|path| Cow::from(*path)).collect(),
         }
