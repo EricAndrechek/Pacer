@@ -4,10 +4,16 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{Moment, ProjectIs};
+use crate::{Moment, Port, ProjectIs};
 
 /// What the path of each setting begins with.
 pub const SETTING: &str = "/v1/settings/";
+
+/// Where the token of the API's port is set and taken away. It is told nowhere.
+pub const TOKEN: &str = "/v1/api-token";
+
+/// The one setting with more to it than what was said: somebody else can have the port.
+const PORT: &str = "api.port";
 
 /// Where the setting `name` about these is read and changed. A part can have anything in it.
 pub fn setting_path(name: &str, about: &[String]) -> String {
@@ -46,6 +52,34 @@ pub struct OneSetting {
     pub setting: Setting,
 }
 
+impl Settings {
+    pub fn with_port(mut self, port: &Port) -> Self {
+        let mut settings = self.settings.iter_mut();
+        if let Some(setting) = settings.find(|it| it.name == PORT) {
+            setting.port = Some(port.clone());
+        }
+        self
+    }
+}
+
+impl OneSetting {
+    /// The same, if it is the one that this is about.
+    pub fn with_port(mut self, port: &Port) -> Self {
+        if self.setting.name == PORT {
+            self.setting.port = Some(port.clone());
+        }
+        self
+    }
+}
+
+/// [`TOKEN`]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiToken {
+    pub schema_version: u32,
+    pub is_set: bool,
+}
+
 /// A setting, as it stands.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +100,9 @@ pub struct Setting {
     /// Why what was said is not what holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Of `api.port` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<Port>,
 }
 
 /// `/v1/projects`

@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::{
-    AlertRule, Collection, CollectionFolders, DayCostAlert, DaySummary, EARLY_RESET_IS_ON,
+    AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary, EARLY_RESET_IS_ON,
     LimitAlert, ProjectBudget, ProjectColor, SettingValue, Switched,
 };
 use crate::{
@@ -43,10 +43,12 @@ pub enum SettingName {
     OnlinePrices,
     OnlineKeychain,
     UpdateAutomatic,
+    /// Where the API answers beside the socket, if anywhere.
+    ApiPort,
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 9] = [
+pub const ONE_OF_EACH: [SettingName; 10] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
@@ -56,6 +58,7 @@ pub const ONE_OF_EACH: [SettingName; 9] = [
     SettingName::OnlinePrices,
     SettingName::OnlineKeychain,
     SettingName::UpdateAutomatic,
+    SettingName::ApiPort,
 ];
 
 const PAIR: &str = "project.pair";
@@ -164,6 +167,7 @@ impl SettingName {
             Self::OnlinePrices => "online.prices",
             Self::OnlineKeychain => "online.keychain",
             Self::UpdateAutomatic => "update.automatic",
+            Self::ApiPort => "api.port",
         }
     }
 
@@ -195,7 +199,8 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
-            | Self::UpdateAutomatic => vec![],
+            | Self::UpdateAutomatic
+            | Self::ApiPort => vec![],
         }
     }
 
@@ -227,7 +232,8 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
-            | Self::UpdateAutomatic => true,
+            | Self::UpdateAutomatic
+            | Self::ApiPort => true,
         }
     }
 
@@ -269,6 +275,7 @@ impl SettingName {
             | Self::OnlinePrices
             | Self::OnlineKeychain
             | Self::UpdateAutomatic => settled::<bool>(value),
+            Self::ApiPort => settled::<ApiPort>(value),
         }
     }
 
@@ -283,6 +290,7 @@ impl SettingName {
             Self::AlertDaySummary => Some(DaySummary::default().value()),
             Self::AlertsOn | Self::OnlineKeychain => Some(false.into()),
             Self::OnlineLimits | Self::OnlinePrices => Some(true.into()),
+            Self::ApiPort => Some(ApiPort::default().value()),
             // Depends on who put the program here.
             Self::UpdateAutomatic
             | Self::ProjectPair(..)

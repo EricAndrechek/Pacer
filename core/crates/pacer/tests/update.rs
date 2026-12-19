@@ -43,7 +43,7 @@ fn a_daemon_ends_when_its_program_is_replaced() {
         home.transcript("acme/s1.jsonl", &[line]);
     };
     write("1");
-    let (mut daemon, _) = Daemon::of(&program, &home, "");
+    let mut daemon = Daemon::of(&program, &home);
     daemon.wait_until_up_to_date();
     install(&program);
     write("2");
@@ -52,7 +52,7 @@ fn a_daemon_ends_when_its_program_is_replaced() {
         "Another version of Pacer was put in the place of this one, which ends now. A service \
          starts the new one; without a service, start it yourself.\n"
     );
-    let (next, _) = Daemon::of(&program, &home, "");
+    let next = Daemon::of(&program, &home);
     next.wait_until_up_to_date();
     assert_eq!(home.requests(), 2);
 }
@@ -69,7 +69,7 @@ fn a_daemon_ends_when_its_link_leads_to_another_version() {
     let link = home.path("bin/pacer");
     fs::create_dir_all(link.parent().unwrap()).unwrap();
     symlink(version("0.1.0"), &link).unwrap();
-    let (mut daemon, _) = Daemon::of(&link, &home, "");
+    let mut daemon = Daemon::of(&link, &home);
     let second = version("0.2.0");
     fs::remove_file(&link).unwrap();
     symlink(second, &link).unwrap();
@@ -232,7 +232,7 @@ fn automatic_updates_can_be_turned_on_and_off() {
     let other = Home::new();
     fs::rename(home.data(), other.path("aside")).unwrap();
     assert_eq!(asks(), nobody);
-    let (_daemon, _) = Daemon::of(Path::new(PACER), &home, "");
+    let _daemon = Daemon::of(Path::new(PACER), &home);
     assert_eq!(
         asks(),
         "Automatic updates are on. The daemon looks every 6 hours.\n"
