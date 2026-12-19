@@ -58,12 +58,12 @@ shown are more than a month after the list was checked.
 
 ## Sizes
 
-On a Mac with Apple silicon. The program for Linux is 0.2 MB larger:
+On a Mac with Apple silicon. The program for Linux is 0.3 to 0.4 MB larger:
 
 | Build | Size | Network code |
 | --- | --- | --- |
-| `--no-default-features` | 5.8 MB | none |
-| as it comes (`online`) | 8.6 MB | limits and prices. Nearly all of the 2.9 MB are TLS |
-| our releases (`online` and `self-update`) | 8.8 MB | and updates |
+| `--no-default-features` | 6.2 MB | none |
+| as it comes (`online`) | 9.1 MB | limits and prices. Nearly all of the 2.9 MB are TLS |
+| our releases (`online` and `self-update`) | 9.2 MB | and updates |
 
 `cargo xtask check` proves the column on the right, from what each build is made of.
