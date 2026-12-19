@@ -1,6 +1,7 @@
 //! What comes through the door, with an agent that says a word for each fact.
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -13,6 +14,7 @@ use super::*;
 use crate::bell::MOST_PUSHED;
 use crate::hub::Parts;
 use crate::testing::request;
+use crate::token::TokenFile;
 
 const NOON: i64 = 1_797_595_200_000;
 
@@ -61,14 +63,15 @@ impl World {
             zone: Box::new(|_| Zone::utc()),
             names: WindowNames::new([]),
             about: About::new("0", "w".to_owned(), &[]),
+            token: TokenFile::of("/nowhere".as_ref()),
             say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
         });
         let words = Arc::new(Words::default());
         let door = Door::for_telemetry(0, secret("acme")).unwrap();
-        let port = door.number().unwrap();
+        let port = door.at().unwrap().port();
         say_open(&hub, port);
         let readers: Arc<[Arc<dyn PushSource>]> = Arc::new([words.clone()]);
-        let _close = Letters::new(&readers).receive(door, &hub).unwrap();
+        let _standing = Letters::new(&readers).receive(door, &hub).unwrap();
         Self {
             hub,
             words,

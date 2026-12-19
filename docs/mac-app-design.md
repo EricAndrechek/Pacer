@@ -65,6 +65,7 @@ ranges, sorting).
 | `alert.rule/<id>` | `name`, `metric`, `above`, `account`, `on` | everywhere |
 | `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary` | the amount, `on`, the hour | everywhere |
 | `alerts.on`, `alerts.muted_until/<agent>/<account>/<limit>` | | this computer |
+| `api.port` | `on`, `port`, `address` of the local API; its token is a file, and never a setting | this computer |
 
 An unknown field is kept and passed on, as everywhere in the core. Every shape, with an example and
 what holds where nobody said anything, is in [`core/docs/settings.md`](../core/docs/settings.md).

@@ -16,6 +16,10 @@ use pacer_api::{About, FRESH, SOCKET, setting_path};
 /// coming in. When it does not, finding out for oneself is the shorter way.
 const PATIENCE: Duration = Duration::from_millis(200);
 
+/// For somebody who looks how things stand, or sets something: a daemon that is only busy must
+/// not be said to be none. Where none runs the system says so at once.
+const PATIENCE_TO_LOOK: Duration = Duration::from_secs(2);
+
 /// Longer than the daemon waits for another command that is writing.
 const PATIENCE_TO_CHANGE: Duration = Duration::from_secs(60);
 
@@ -26,13 +30,13 @@ const LONGEST: u64 = 1024 * 1024;
 /// then, or the daemon does not say that it is. Of what was written within the last second it
 /// may not have heard.
 pub fn daemon(folder: &Path, version: &str, store: &str) -> Option<About> {
-    let about = about(folder, format!("/?{FRESH}"));
+    let about = about(folder, format!("/?{FRESH}"), PATIENCE);
     about.filter(|about| about.version == version && about.store == store)
 }
 
-/// The daemon that runs for `folder`, of whatever version it is.
+/// The daemon that runs for `folder`, of whatever version it is. Not for what has to be quick.
 pub fn any_daemon(folder: &Path) -> Option<About> {
-    about(folder, "/".to_owned())
+    about(folder, "/".to_owned(), PATIENCE_TO_LOOK)
 }
 
 /// Has the daemon write down a setting, or take back with `None` what was said of it, so that
@@ -52,9 +56,9 @@ pub fn change(
     exchange(&folder.join(SOCKET), asked, PATIENCE_TO_CHANGE)
 }
 
-fn about(folder: &Path, path: String) -> Option<About> {
+fn about(folder: &Path, path: String, patience: Duration) -> Option<About> {
     let asked = request("GET", &path, "");
-    let (status, answer) = exchange(&folder.join(SOCKET), asked, PATIENCE)?;
+    let (status, answer) = exchange(&folder.join(SOCKET), asked, patience)?;
     let about = serde_json::from_str(&answer).ok();
     about.filter(|_| status == 200)
 }
