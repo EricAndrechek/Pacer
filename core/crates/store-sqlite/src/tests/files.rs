@@ -351,18 +351,26 @@ fn an_older_pacer_leaves_the_totals_of_a_newer_one_alone() {
         .unwrap();
     refused(&RULES);
 
-    // The newer one, or the next, counts by its own rules, and that is remembered.
+    // The newer one, or the next, counts by its own rules. That is remembered from the first
+    // step on, as an older one that came before the last would undo it.
+    let remembered = || {
+        let sql = "SELECT counted_by FROM meta";
+        let now: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(now, PACER);
+    };
     for by in [PACER, PACER - 1] {
         counted_by(by);
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        ledger.rederive(&dearer, 1).unwrap();
+        drop(ledger);
+        remembered();
         for mut ledger in [
             store.writer(WriterRole::Daemon).unwrap(),
             memory.writer(WriterRole::Daemon).unwrap(),
         ] {
             while ledger.rederive(&dearer, 1_000).unwrap() == Rederive::More {}
         }
-        let sql = "SELECT counted_by FROM meta";
-        let now: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
-        assert_eq!(now, PACER);
+        remembered();
         let all = Dice::new(vec![]).usage_query();
         let (found, right) = (store.usage(&all).unwrap(), memory.usage(&all).unwrap());
         assert_eq!(found.value, right.value);

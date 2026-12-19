@@ -122,7 +122,7 @@ impl Ledger for SqliteLedger {
         let follows = self.transaction(what, derive, |writing| {
             let follows = writing.follows()?;
             if !follows {
-                writing.give_way_to_a_newer_pacer()?;
+                writing.take_over()?;
             }
             Ok(follows)
         })?;
