@@ -338,6 +338,31 @@ fn a_reading_without_a_date_puts_the_account_in_doubt() {
     assert_eq!(session.may_still_bill, [""]);
 }
 
+/// Found by random days: what it said then is dated before everything else.
+#[test]
+fn a_clock_that_was_behind_makes_no_second_login() {
+    let next = |reading: LimitReading| LimitReading {
+        resets: Some(UtcMs(NOON + 4 * HOUR + 30 * MINUTE)),
+        ..reading
+    };
+    let over = |reading: LimitReading| LimitReading {
+        resets: Some(UtcMs(NOON - 40 * MINUTE)),
+        ..reading
+    };
+    // The window began half an hour ago, and this is dated when the one before was open.
+    let behind = 300;
+    let world = World::new([
+        over(day(320, 60.0, "s2")).into(),
+        week(320, 80.0, "s2").into(),
+        next(day(behind, 2.0, "s1")).into(),
+        week(behind, 99.0, "s1").into(),
+        next(day(3, 5.0, "s3")).into(),
+        week(3, 99.0, "s3").into(),
+    ]);
+    assert_eq!(world.levels(), [" d 5", " w 99"]);
+    assert_eq!(world.session("s2").account.as_deref(), Some(""));
+}
+
 /// Review, finding 7.
 #[test]
 fn a_clock_that_was_ahead_is_not_believed_when_its_time_has_come() {

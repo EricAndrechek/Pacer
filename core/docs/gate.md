@@ -178,6 +178,7 @@ suite fails on any difference.
 - **A wrong clock** (no vector) What came in before something else and has a later date is from a
   clock that was ahead. Once the clock is right it counts from where it came in. A clock that
   was set back and is put right later is not seen: what was said meanwhile keeps its early date.
+  Only whose it was is told by when its window began, where that is later.
 - **A session that nothing is known of** is judged on the login that is known, like on the Mac,
   and the verdict of its pause has `"newSession": true`. The agents' plugin lets its first
   request go, as the answer says whose it is.

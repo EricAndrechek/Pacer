@@ -291,6 +291,28 @@ fn is_nameless(reading: &LimitReading) -> bool {
     reading.account.is_none() || reading.linked
 }
 
+/// When each was said, to tell whose it is by. No window is told of before it begins. Where
+/// one was, the clock was behind, and it was said no earlier than that, with all that the
+/// same teller said then. By its own date one login would look like two whose windows end at
+/// different times.
+fn said_at(readings: &[LimitReading], now: UtcMs) -> Vec<UtcMs> {
+    let mut begun: BTreeMap<(Teller, UtcMs), UtcMs> = BTreeMap::new();
+    for reading in readings {
+        let is_early = |begun: &UtcMs| begun.0 > reading.at.0 + CLOCKS_APART_MS && *begun <= now;
+        if let Some(at) = reading.begun().filter(is_early) {
+            let last = begun.entry((teller(reading), reading.at)).or_insert(at);
+            *last = at.max(*last);
+        }
+    }
+    let as_told = readings.iter().map(|reading| reading.at);
+    if begun.is_empty() {
+        return as_told.collect();
+    }
+    let began = readings.iter().map(|it| begun.get(&(teller(it), it.at)));
+    let dates = as_told.zip(began);
+    dates.map(|(at, began)| *began.unwrap_or(&at)).collect()
+}
+
 /// Whose each of `readings` is, which are in the order of their time. `None` for those
 /// there is nothing to learn from.
 pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
@@ -310,10 +332,14 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
     let mut words: BTreeMap<(Teller, bool), (Word, Option<usize>)> = BTreeMap::new();
     // What was drawn last without a date. Drawn again it says nothing.
     let mut drawn: BTreeMap<(Teller, Limit), &LimitReading> = BTreeMap::new();
-    let mut whose = Vec::with_capacity(readings.len());
-    for told in readings.chunk_by(|a, b| a.at == b.at) {
-        let at = told[0].at;
-        for reading in told.iter().filter(|it| is_nameless(it)) {
+    let mut whose = vec![0; readings.len()];
+    let dates = said_at(readings, now);
+    let mut order: Vec<_> = (0..readings.len()).collect();
+    order.sort_by_key(|place| dates[*place]);
+    for places in order.chunk_by(|a, b| dates[*a] == dates[*b]) {
+        let at = dates[places[0]];
+        let told = || places.iter().map(|place| &readings[*place]);
+        for reading in told().filter(|it| is_nameless(it)) {
             let teller = teller(reading);
             let (word, _) = words.entry((teller.clone(), reading.undated)).or_default();
             word.retain(|_, cycle| cycle.resets > at);
@@ -324,7 +350,7 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
             });
             if is_other {
                 // So what it said of the others was of another login too.
-                let mine = told.iter().filter(|it| self::teller(it) == teller);
+                let mine = told().filter(|it| self::teller(it) == teller);
                 let mine: Vec<_> = mine.map(limit).collect();
                 word.retain(|limit, _| mine.contains(limit));
             }
@@ -333,7 +359,7 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
                 None => word.remove(&limit(reading)),
             };
         }
-        for reading in told {
+        for (place, reading) in places.iter().zip(told()) {
             let teller = (teller(reading), reading.undated);
             let (word, before) = words.entry(teller).or_default();
             let nth = match &reading.account {
@@ -351,7 +377,7 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
                 Some(Some(last)) if last.amount == reading.amount => {}
                 _ => login.heard = login.heard.max(at),
             }
-            whose.push(nth);
+            whose[*place] = nth;
         }
     }
     let names = logins.names(now);
