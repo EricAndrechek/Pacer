@@ -11,7 +11,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/store-sqlite` | the store in one SQLite file, and the only SQL |
 | `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, and what git says about a folder |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
-| `crates/pacer` | the program: its [command line](docs/usage-json.md), and the one place where implementations are chosen |
+| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), and `gate` with the commands around it, which stop work before a limit does), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |

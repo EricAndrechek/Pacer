@@ -41,6 +41,8 @@ fn recorded_cases_come_out_the_same_from_a_store() {
     assert!(wrong.is_empty(), "{number} in {ran}\n{}", wrong.join("\n"));
 }
 
+/// `None` without the recordings. `PACER_GATE_CASES` names another folder with some, and
+/// `PACER_GATE_CASE` a part of the names of the ones to run.
 fn cases() -> Option<Vec<Value>> {
     let here = || concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/gate").into();
     let folder = std::env::var_os("PACER_GATE_CASES").map_or_else(here, PathBuf::from);
