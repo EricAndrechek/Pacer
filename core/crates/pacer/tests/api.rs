@@ -102,6 +102,8 @@ fn link(writer: &WriterId, at: UtcMs, id: &str, session: Option<&str>) -> Fact {
         session: session.map(SessionId::new),
         login: None,
         evidence: Evidence::Response,
+        plan: None,
+        name: None,
         extras: Extras::default(),
     })
 }

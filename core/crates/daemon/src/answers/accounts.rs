@@ -70,10 +70,16 @@ impl Answers<'_> {
             let used = usage.remove(&Some(id.to_string()));
             let (active_sessions, recent_sessions) = sessions.remove(id).unwrap_or_default();
             let name = fallback_name(id);
+            let described = known.described.get(id).cloned().unwrap_or_default();
+            let word = |name: &str| described.words.get(name).cloned();
             accounts.push(Account {
                 id: public_id(id).to_owned(),
-                label: name.clone(),
+                label: described.name.clone().unwrap_or_else(|| name.clone()),
                 display_name: name,
+                subscription_type: word("subscription_type"),
+                rate_limit_tier: word("rate_limit_tier"),
+                organization_name: described.name,
+                plan: described.plan,
                 is_active: current.is_some_and(|current| current.account == *id),
                 unattributed: false,
                 first_seen_at: Some(Moment(heard.first)),
@@ -129,6 +135,10 @@ fn nobody(usage: pacer_api::AccountUsage) -> Account {
         id: UNATTRIBUTED.to_owned(),
         label: "Unattributed".to_owned(),
         display_name: "Unattributed".to_owned(),
+        organization_name: None,
+        subscription_type: None,
+        rate_limit_tier: None,
+        plan: None,
         is_active: false,
         unattributed: true,
         first_seen_at: None,

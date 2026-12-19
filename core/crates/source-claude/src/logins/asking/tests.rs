@@ -1,0 +1,393 @@
+mod world;
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::time::{Duration, UNIX_EPOCH};
+
+use pacer_domain::{Evidence, Fact, UtcMs};
+use pacer_ports::{NetworkError, Reply};
+
+use super::super::file::tests::{TOKEN, login};
+use super::super::switcher::tests::{ROSTER_TEXT, SECOND};
+use world::*;
+
+const ULTRA: &str = r#","subscriptionType":"max","rateLimitTier":"default_claude_max_20x""#;
+
+#[test]
+fn the_login_is_asked_about_at_once_and_then_as_often_as_is_allowed() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.sign_in(TOKEN, ULTRA);
+    world.clock.set(UtcMs(NOW + 60 * SECOND_MS));
+    let facts = world.round();
+    let expected = (
+        String::new(),
+        "anthropic/acme".into(),
+        60,
+        Evidence::LoginFile,
+        "Ultra".into(),
+    );
+    assert_eq!(links(&facts, world.now()), [expected]);
+    let read = ("usage-endpoint".to_owned(), "anthropic/acme".to_owned());
+    assert_eq!(accounts_read(&facts), [read]);
+    assert_eq!(facts.len(), 1 + 4);
+
+    // Nobody works here: every ten minutes. Then somebody does.
+    assert_eq!(world.server.asked().len(), 1);
+    assert_eq!(world.times(30 * MINUTE), [600, 1200]);
+    world.used.set(Some(world.now()));
+    // The last question was ten minutes ago.
+    assert_eq!(world.times(16 * MINUTE), [0, 300, 600, 900]);
+    assert!(world.times(9 * MINUTE).is_empty());
+    // The same account and plan again are no news.
+    assert_eq!(links(&world.facts, world.now()).len(), 1);
+    assert!(world.says.is_empty(), "{:?}", world.says);
+}
+
+#[test]
+fn a_daemon_started_again_and_again_asks_no_sooner() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.sign_in(TOKEN, "");
+    world.used.set(Some(UtcMs(NOW)));
+    let mut asked = vec![];
+    for _ in 0..40 {
+        world.restart();
+        let start = world.now().0 - NOW;
+        asked.extend(
+            world
+                .times(20 * SECOND_MS)
+                .iter()
+                .map(|at| at + start / SECOND_MS),
+        );
+    }
+    assert_eq!(asked, [0, 300, 600]);
+    assert_eq!(links(&world.facts, world.now()).len(), 1);
+    // Without what it had written down it asks, and tells nothing twice.
+    fs::write(world.home.path().join("data/asked.json"), "{\"tok").unwrap();
+    world.restart();
+    world.round();
+    assert_eq!(links(&world.facts, world.now()).len(), 1);
+}
+
+#[test]
+fn a_login_that_cannot_be_used_is_said_once_and_never_asked_with() {
+    let file = ".claude/.credentials.json";
+    let says = |put: &dyn Fn(&World)| {
+        let mut world = World::new();
+        world.server.is_of(TOKEN, "acme");
+        put(&world);
+        assert!(world.run(3 * HOUR).is_empty());
+        assert_eq!(world.says.len(), 1, "{:?}", world.says);
+        world.says.remove(0)
+    };
+    assert!(says(&|_| {}).contains("not asked"));
+    let sealed = says(&|world| world.put(".claude/.credentials.json.sealed", "{}"));
+    assert!(sealed.contains("encrypted"), "{sealed}");
+    let broken = says(&|world| world.put(file, &login(TOKEN, "")[..50]));
+    assert!(broken.contains("form"), "{broken}");
+    let folder = says(&|world| {
+        world.home.folder(file);
+    });
+    assert!(folder.contains("no file"), "{folder}");
+    let for_requests = says(&|world| {
+        let text = login(TOKEN, "").replace("\"user:profile\"", "\"user:x\"");
+        world.put(file, &text);
+    });
+    assert!(for_requests.contains("setup-token"), "{for_requests}");
+    let ended = says(&|world| {
+        world.put(
+            file,
+            &login(TOKEN, "").replace("1797600000000", "1797595200000"),
+        );
+    });
+    assert!(ended.contains("ended"), "{ended}");
+}
+
+#[test]
+fn a_file_that_changes_is_followed() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.server.is_of(SECOND, "globex");
+    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
+    world.sign_in(TOKEN, "");
+    assert_eq!(world.times(MINUTE), [0]);
+    // Half written at one look and whole at the next, with the same length and time.
+    let whole = login(SECOND, "").replace("1797600000000", "1897600000000");
+    let half = " ".repeat(whole.len());
+    world.put(".claude/.credentials.json", &half);
+    assert!(world.run(5 * SECOND_MS).is_empty());
+    let path = world.home.file(".claude/.credentials.json", &whole);
+    let at = UNIX_EPOCH + Duration::from_millis(world.now().0 as u64 - 5000);
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    let began = world.now();
+    assert_eq!(world.run(MINUTE), [(0, SECOND.to_owned())]);
+    assert!(world.says.is_empty(), "{:?}", world.says);
+    // Whoever worked since the file changed worked for the new one.
+    let told = links(&world.facts, began);
+    assert_eq!(told.len(), 2);
+    assert_eq!((told[1].1.as_str(), told[1].2), ("anthropic/globex", 5));
+
+    // Signed out, and in again with the first, which was asked with lately.
+    fs::remove_file(world.home.path().join(".claude/.credentials.json")).unwrap();
+    assert!(world.run(MINUTE).is_empty());
+    assert_eq!(world.says.len(), 1);
+    world.sign_in(TOKEN, "");
+    let back = world.now();
+    assert_eq!(world.run(5 * MINUTE).len(), 1);
+    let told = links(&world.facts, back);
+    // Known without asking, as the server said it before.
+    assert_eq!(
+        (told.len(), told[2].1.as_str(), told[2].2),
+        (3, "anthropic/acme", 0)
+    );
+}
+
+#[test]
+fn refusals_are_waited_out_and_a_token_that_is_over_is_left_alone() {
+    let mut world = World::new();
+    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
+    world.server.refuses(TOKEN, 429);
+    world.sign_in(TOKEN, "");
+    assert_eq!(world.times(90 * MINUTE), [0, 300, 900, 2100, 4500]);
+    assert_eq!(world.says.len(), 1, "{:?}", world.says);
+    world.server.is_of(TOKEN, "acme");
+    assert_eq!(world.times(HOUR).first(), Some(&2700));
+
+    world.server.refuses(TOKEN, 401);
+    world.sign_in(TOKEN, "");
+    world.says.clear();
+    assert_eq!(world.run(20 * HOUR).len(), 1);
+    assert!(world.says[0].contains("not accepted"), "{:?}", world.says);
+    world.restart();
+    assert!(world.run(HOUR).is_empty());
+    world.server.is_of(SECOND, "acme");
+    world.sign_in(SECOND, "");
+    assert_eq!(world.run(MINUTE), [(0, SECOND.to_owned())]);
+
+    // Nobody there: again every five minutes, as nobody is bothered.
+    world.server.says(SECOND, Err(NetworkError::Unreachable));
+    let gaps = world.times(HOUR);
+    assert!(
+        gaps.windows(2).all(|two| two[1] - two[0] == 300),
+        "{gaps:?}"
+    );
+    // An organization that does not allow it.
+    world.server.refuses(SECOND, 403);
+    world.sign_in(SECOND, "");
+    let asked = world.times(7 * HOUR);
+    assert!(asked.len() <= 8, "{asked:?}");
+    let odd = Reply {
+        status: 200,
+        body: b"<html>".into(),
+        ..Reply::default()
+    };
+    world.server.says(SECOND, Ok(odd));
+    world.run(HOUR);
+    assert!(!accounts_read(&world.facts).is_empty());
+}
+
+#[test]
+fn parked_logins_are_asked_about_too_and_a_switch_is_followed() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.server.is_of(SECOND, "globex");
+    let swap = |file: &str| format!(".local/share/claude-swap/{file}");
+    world.put(&swap("sequence.json"), ROSTER_TEXT);
+    world.park(1, "one@acme.example", TOKEN, ULTRA);
+    world.park(
+        2,
+        "two@globex.example",
+        SECOND,
+        r#","subscriptionType":"team""#,
+    );
+    world.sign_in(TOKEN, ULTRA);
+    let log = "2026-12-01 08:00:00,001 - INFO - Switched from account 2 to 1\n";
+    world.put(&swap("claude-swap.log"), log);
+    // The files alone say whose all of them are, and who was in use before.
+    world.is_online = false;
+    let facts = world.round();
+    let day = (NOW - 1_796_112_000_000) / SECOND_MS;
+    let [acme, globex] = ["anthropic/acme", "anthropic/globex"].map(str::to_owned);
+    let (first, second) = ("claude-swap/1".to_owned(), "claude-swap/2".to_owned());
+    let expected = [
+        (
+            String::new(),
+            acme.clone(),
+            day,
+            Evidence::Switcher,
+            "Ultra".to_owned(),
+        ),
+        (
+            first,
+            acme.clone(),
+            0,
+            Evidence::LoginFile,
+            "Ultra".to_owned(),
+        ),
+        (
+            second,
+            globex.clone(),
+            0,
+            Evidence::LoginFile,
+            "Team".to_owned(),
+        ),
+    ];
+    assert_eq!(links(&facts, world.now()), expected);
+    let name = facts.iter().find_map(|fact| match fact {
+        Fact::Account(link) => link.name.clone(),
+        _ => None,
+    });
+    assert_eq!(name.as_deref(), Some("Acme"));
+
+    // One question at a time, the one in use first, and no token twice.
+    world.is_online = true;
+    let asked = world.run(MINUTE);
+    assert_eq!(asked, [(0, TOKEN.to_owned()), (5, SECOND.to_owned())]);
+    let read: BTreeSet<_> = accounts_read(&world.facts)
+        .into_iter()
+        .map(|it| it.1)
+        .collect();
+    assert_eq!(read, [acme.clone(), globex.clone()].into());
+    assert_eq!(links(&world.facts, world.now()).len(), 3);
+
+    // It switches: first the login, then its log.
+    world.sign_in(SECOND, r#","subscriptionType":"team""#);
+    let switched = world.now();
+    world.clock.set(UtcMs(switched.0 + 5 * SECOND_MS));
+    let facts = world.round();
+    let told = links(&facts, world.now());
+    assert_eq!(
+        told,
+        [(
+            String::new(),
+            globex.clone(),
+            5,
+            Evidence::LoginFile,
+            "Team".into()
+        )]
+    );
+    let line = "2026-12-18 12:01:01,000 - INFO - Switched from account 1 to 2\n";
+    world.put(&swap("claude-swap.log"), &format!("{log}{line}"));
+    let facts = world.round();
+    let told = links(&facts, world.now());
+    assert_eq!(
+        told,
+        [(String::new(), globex, 4, Evidence::Switcher, "Team".into())]
+    );
+    // Told once, also after a restart and in another zone.
+    world.restart();
+    world.round();
+    assert_eq!(links(&world.facts, world.now()).len(), 5);
+    assert!(world.says.is_empty(), "{:?}", world.says);
+}
+
+#[test]
+fn two_tokens_of_one_account_take_turns() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.server.is_of(SECOND, "acme");
+    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
+    world.sign_in(TOKEN, "");
+    let other = login(SECOND, "").replace("1797600000000", "1897600000000");
+    world.put(".config/claude/.credentials.json", &other);
+    world.run(10 * MINUTE);
+    let asked = world.run(HOUR);
+    assert!(
+        asked
+            .windows(2)
+            .all(|two| two[1].0 - two[0].0 == 150 && two[0].1 != two[1].1)
+    );
+    assert_eq!(asked.len(), 24);
+    let told = links(&world.facts, world.now());
+    let folder = world
+        .home
+        .path()
+        .join(".config/claude")
+        .display()
+        .to_string();
+    assert_eq!((told[0].0.as_str(), told[1].0.as_str()), ("", &*folder));
+}
+
+#[test]
+fn what_the_switcher_asked_and_heard_counts() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
+    world.put(".local/share/claude-swap/sequence.json", ROSTER_TEXT);
+    let usage = |at: i64, pct: i64| {
+        let (at, next) = (at / 1000, (at + 10 * MINUTE) / 1000);
+        format!(
+            r#"{{"schemaVersion":2,"accounts":{{"1":{{"organizationUuid":"acme","fetchedAt":{at}.0,
+            "lastAttemptAt":{at}.0,"nextPollAt":{next}.0,
+            "lastGood":{{"five_hour":{{"pct":{pct}.0}}}}}}}}}}"#
+        )
+    };
+    let cache = ".local/share/claude-swap/cache/usage.json";
+    world.put(cache, &usage(NOW - MINUTE, 7));
+    world.sign_in(TOKEN, "");
+    // It asked a minute ago, with the login in use.
+    let mut ours = vec![];
+    let mut its = vec![-60];
+    for round in 0..12 {
+        for (after, _) in world.run(10 * MINUTE - MINUTE * i64::from(round == 0)) {
+            ours.push(after + (world.now().0 - NOW) / 1000 - if round == 0 { 540 } else { 600 });
+        }
+        let now = world.now().0;
+        its.push((now - NOW) / 1000);
+        world.put(cache, &usage(now, 8 + round));
+    }
+    assert!(ours.len() >= 10, "{ours:?}");
+    let apart = |one: &i64| its.iter().map(|it| (one - it).abs()).min().unwrap();
+    assert!(
+        ours.iter().map(apart).min().unwrap() >= 300,
+        "{ours:?} {its:?}"
+    );
+    let swaps: Vec<_> = world
+        .facts
+        .iter()
+        .filter_map(|fact| match fact {
+            Fact::Limit(it) if it.source.as_str() == "claude-swap" => it.amount.fraction,
+            _ => None,
+        })
+        .collect();
+    // Each of its answers once.
+    assert_eq!(swaps.len(), 12);
+    assert_eq!(swaps[..3], [0.07, 0.08, 0.09]);
+}
+
+#[test]
+fn the_token_is_in_nothing_that_comes_out() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    world.sign_in(TOKEN, ULTRA);
+    world.park(2, "two@globex.example", SECOND, "");
+    world.put(".local/share/claude-swap/sequence.json", ROSTER_TEXT);
+    world.run(HOUR);
+    for status in [401, 403, 429, 500] {
+        world.server.refuses(TOKEN, status);
+        world.server.refuses(SECOND, status);
+        world.run(3 * HOUR);
+        world.sign_in(TOKEN, ULTRA);
+    }
+    let kept = fs::read_to_string(world.home.path().join("data/asked.json")).unwrap();
+    let seen = super::super::logins(&world.asking.files.places, world.now());
+    let facts = serde_json::to_string(&world.facts).unwrap();
+    for text in [
+        kept,
+        format!("{seen:?}"),
+        facts,
+        format!("{:?}", world.facts),
+        world.says.join("\n"),
+        format!("{:?}", world.asking.kept),
+    ] {
+        assert!(text.len() > 10);
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(!text.contains("sk-ant"), "{text}");
+    }
+}

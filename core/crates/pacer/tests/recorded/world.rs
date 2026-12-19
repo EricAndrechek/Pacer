@@ -253,6 +253,8 @@ impl World {
             session: session.map(SessionId::new),
             login: None,
             evidence: Evidence::LoginFile,
+            plan: None,
+            name: None,
             extras: Extras::default(),
         }
         .into()

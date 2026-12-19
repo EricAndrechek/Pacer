@@ -52,7 +52,10 @@ fn problems(without: &str, usual: &str, ours: &str) -> Vec<String> {
             code.join(", ")
         ));
     }
-    for (tree, name) in [(usual, "as it comes"), (ours, "with --features self-update")] {
+    for (tree, name) in [
+        (usual, "as it comes"),
+        (ours, "with --features self-update"),
+    ] {
         if !found(tree).contains(&USED) {
             problems.push(format!(
                 "`pacer` {name} does not use {USED}, so xtask/src/network.rs looks for the \

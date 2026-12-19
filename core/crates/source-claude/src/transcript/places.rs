@@ -87,7 +87,7 @@ pub fn is_there(error: &io::Error) -> bool {
 impl Places {
     /// The folders that Claude Code keeps everything in, there or not. Claude Code moved
     /// from `~/.claude` to `~/.config/claude` and back, so it can be both.
-    fn folders(&self) -> Vec<PathBuf> {
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
         let given = |value: &Option<OsString>| value.clone().filter(|value| !value.is_empty());
         match given(&self.config_dir) {
             Some(list) => listed(&list),

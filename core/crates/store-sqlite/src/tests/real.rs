@@ -438,6 +438,8 @@ fn real_history() {
         session: busiest.by[0].clone().map(SessionId::new),
         login: None,
         evidence: Evidence::Response,
+        plan: None,
+        name: None,
         extras: Extras::default(),
     });
     once("its account is learned", || {

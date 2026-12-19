@@ -55,7 +55,10 @@ fn what_is_asked_is_what_the_caller_says() {
 fn a_refusal_is_an_answer() {
     let server = Server::new(|_| Answer::head("429 Too Many Requests\r\nRetry-After: 0"));
     let reply = server.client("Pacer/1").ask(&about(&server.url)).unwrap();
-    assert_eq!((reply.status, reply.header("retry-after")), (429, Some("0")));
+    assert_eq!(
+        (reply.status, reply.header("retry-after")),
+        (429, Some("0"))
+    );
 }
 
 /// A token must not be where a server, or who took its place, points to.
@@ -116,7 +119,10 @@ fn a_long_or_slow_answer_is_none() {
             patience,
             ..about(&url)
         };
-        server.client("Pacer/1").ask(&question).map(|r| r.body.len())
+        server
+            .client("Pacer/1")
+            .ask(&question)
+            .map(|r| r.body.len())
     };
     assert_eq!(ask("/"), Ok(999));
     for path in ["/long", "/endless", "/cut"] {

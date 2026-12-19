@@ -46,6 +46,12 @@ pub struct AccountLink {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginId>,
     pub evidence: Evidence,
+    /// What people call the plan it was on then, if that was known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// What the account is called, such as its organization's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(flatten)]
     pub extras: Extras,
 }
@@ -200,6 +206,8 @@ mod tests {
             session: session.map(SessionId::new),
             login: None,
             evidence,
+            plan: None,
+            name: None,
             extras: Extras::default(),
         }
     }
