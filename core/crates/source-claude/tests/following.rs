@@ -149,6 +149,88 @@ fn what_is_not_counted_is_said_until_its_transcript_is_gone() {
     assert_eq!(said(&machine), (1, [].into()));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_project_that_is_kept_elsewhere_is_read_once() {
+    use std::os::unix::fs::symlink;
+
+    let machine = Machine::new();
+    machine.write("acme/s1.jsonl", answer("r1", "10:00:00.000", 1, true));
+    let projects = machine.at("acme").parent().unwrap().to_owned();
+    let home = projects.ancestors().nth(2).unwrap().to_owned();
+    let elsewhere = home.join(".drive/globex");
+    fs::create_dir_all(elsewhere.join("s2/subagents")).unwrap();
+    fs::write(
+        elsewhere.join("s2/subagents/a.jsonl"),
+        answer("r2", "10:00:00.000", 1, true),
+    )
+    .unwrap();
+    let link = |to: &std::path::Path, name: &str| symlink(to, projects.join(name)).unwrap();
+    link(&elsewhere, "globex");
+    link(&elsewhere, "globex-too");
+    link(&elsewhere.join("s2"), "part-of-globex");
+    link(&projects, "round");
+    link(&projects.join("acme"), "acme-too");
+    link(&home, "home");
+    link(&home.join("gone"), "gone");
+
+    let (pass, _) = machine.catch_up(None);
+    assert_eq!(
+        (machine.ids(), pass.unread),
+        (vec!["r1".into(), "r2".into()], 0)
+    );
+    assert_eq!(machine.checkpoints(), 2);
+    // It is known for the work of a subagent.
+    let kind = machine.requests()[1].extras.clone();
+    assert!(format!("{kind:?}").contains("subagent"));
+    let (_, batches) = machine.catch_up(None);
+    assert!(batches.is_empty());
+
+    // What is new there is noticed and read, and so is a link that is new.
+    let watched = Wake::Changes(vec![projects.clone(), elsewhere.clone()]);
+    assert_eq!(machine.source.wake(), watched);
+    let new = elsewhere.join("s3.jsonl");
+    fs::write(&new, answer("r3", "10:00:00.000", 1, true)).unwrap();
+    machine.catch_up(Some(&[new.to_str().unwrap()]));
+    assert_eq!(machine.ids(), ["r1", "r2", "r3"]);
+    let other = home.join(".drive/initech");
+    fs::create_dir_all(&other).unwrap();
+    let line = answer("r4", "10:00:00.000", 1, true);
+    fs::write(other.join("s4.jsonl"), line).unwrap();
+    link(&other, "initech");
+    machine.catch_up(Some(&["initech"]));
+    assert_eq!(machine.ids(), ["r1", "r2", "r3", "r4"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_opened_is_counted_and_read_once_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let machine = Machine::new();
+    for (file, id) in [("acme/s1", "r1"), ("acme/s2", "r2"), ("globex/s3", "r3")] {
+        let line = answer(id, "10:00:00.000", 1, true);
+        machine.write(&format!("{file}.jsonl"), line);
+    }
+    let set = |path: &str, mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(machine.at(path), mode).unwrap();
+    };
+    set("acme/s1.jsonl", 0);
+    set("globex", 0);
+    if fs::read_dir(machine.at("globex")).is_ok() {
+        return; // root may read anything
+    }
+    for _ in 0..2 {
+        assert_eq!(machine.catch_up(None).0.unread, 2);
+        assert_eq!(machine.ids(), ["r2"]);
+    }
+    set("acme/s1.jsonl", 0o600);
+    set("globex", 0o700);
+    assert_eq!(machine.catch_up(None).0.unread, 0);
+    assert_eq!(machine.ids(), ["r1", "r2", "r3"]);
+}
+
 #[test]
 fn a_deleted_file_is_forgotten_and_its_facts_are_not() {
     let machine = Machine::new();

@@ -131,6 +131,31 @@ fn a_folder_it_may_not_write_to_is_still_read() {
     assert_eq!(said.lines().count(), 1, "{said}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_transcript_it_may_not_open_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    for file in ["acme/s1.jsonl", "acme/s2.jsonl"] {
+        let line = line("2026-03-01T12:00:00.000", file, OPUS, "/work/acme");
+        home.transcript(file, &[line]);
+    }
+    let closed = home.path(".claude/projects/acme/s2.jsonl");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&closed).is_ok() {
+        return; // root may read anything
+    }
+    let json = home.json("usage all");
+    assert_eq!(json["total"]["requests"], 1);
+    assert_eq!(json["notes"][0]["code"], "not_opened");
+    assert_eq!(json["up_to_date"], false);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+    let json = home.json("usage all");
+    assert_eq!(json["total"]["requests"], 2);
+    assert_eq!(json["notes"], Value::Array(vec![]));
+}
+
 #[test]
 fn a_store_that_is_none_is_left_alone() {
     let home = Home::new();

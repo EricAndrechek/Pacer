@@ -73,6 +73,9 @@ pub struct Pass {
     /// Lines or messages that could not be read. A newer Pacer may be able to, for as long
     /// as they are there, so a source that reads the same again counts them at every look.
     pub skipped: u64,
+    /// Files and folders that are there and could not be opened or read to their end.
+    /// Tried again at every look.
+    pub unread: u64,
     /// Names of numbers about what was used that this version does not count, and of those
     /// it counts and could not read. Said at every look as well.
     pub uncounted: BTreeSet<String>,
@@ -83,6 +86,7 @@ pub struct Pass {
 impl AddAssign for Pass {
     fn add_assign(&mut self, more: Self) {
         self.skipped += more.skipped;
+        self.unread += more.unread;
         self.uncounted.extend(more.uncounted);
         self.drift.extend(more.drift);
     }

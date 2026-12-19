@@ -31,6 +31,7 @@ use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake};
 
 pub use places::Places;
+use places::Root;
 
 /// The version of this reader, which every request it makes carries. **Raise it when a
 /// line gives more or other facts than before**: every transcript is then read again
@@ -80,12 +81,13 @@ impl UsageSource for Transcripts {
     }
 
     fn wake(&self) -> Wake {
-        let folders = self.places.projects();
+        let mut folders = self.places.projects();
         if folders.is_empty() {
-            Wake::Every(LOOK_AGAIN)
-        } else {
-            Wake::Changes(folders)
+            return Wake::Every(LOOK_AGAIN);
         }
+        let (linked, _) = places::linked(&folders);
+        folders.extend(linked.into_iter().map(|root| root.folder));
+        Wake::Changes(folders)
     }
 
     fn catch_up(
@@ -95,13 +97,38 @@ impl UsageSource for Transcripts {
         out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
     ) -> Result<Pass, SourceError> {
         // Looked for each time: the folder can appear while Pacer runs.
-        let folders = self.places.projects();
-        if folders.is_empty() {
+        let projects = self.places.projects();
+        if projects.is_empty() {
             return Err(SourceError::Unavailable(
                 "no folder with Claude Code transcripts",
             ));
         }
-        let found = files::find(&folders, changed);
+        // A link that is new stands for what it leads to.
+        let is_link = |path: &Path| {
+            projects.iter().any(|all| path.parent() == Some(all)) && path.is_symlink()
+        };
+        let changed: Option<Vec<_>> = changed.map(|changed| {
+            let followed = changed.iter().map(|path| match is_link(path) {
+                true => fs::canonicalize(path).unwrap_or_else(|_| path.clone()),
+                false => path.clone(),
+            });
+            followed.collect()
+        });
+        // Finding the links takes longer than reading one new line, which is hardly ever
+        // in a project that is kept elsewhere.
+        let in_place = |path: &PathBuf| projects.iter().any(|all| path.starts_with(all));
+        let (linked, unread) = match &changed {
+            Some(changed) if changed.iter().all(in_place) => (vec![], 0),
+            _ => places::linked(&projects),
+        };
+        let roots = projects.into_iter().map(Root::of_projects);
+        let roots: Vec<_> = roots.chain(linked).collect();
+        let found = files::find(&roots, changed.as_deref());
+        let mut pass = Pass {
+            unread: unread + found.unread,
+            ..Pass::default()
+        };
+        let found = found.transcripts;
         // What was found is there, and that is nearly all of them.
         let there: HashSet<_> = found.iter().map(|file| file.path.as_os_str()).collect();
         let gone: Vec<_> = from
@@ -120,7 +147,8 @@ impl UsageSource for Transcripts {
                 ..Batch::default()
             })?;
         }
-        batches::read(&found, from, &self.writer, self.readers, out)
+        pass += batches::read(&found, from, &self.writer, self.readers, out)?;
+        Ok(pass)
     }
 }
 

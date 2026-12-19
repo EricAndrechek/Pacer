@@ -17,16 +17,24 @@ pub struct Note {
 /// What a source came upon and could not use.
 fn left_out(pass: &Pass, agent: &str) -> Vec<(&'static str, bool, String)> {
     let mut notes = Vec::new();
-    let some = |count: u64, what: &str| match count {
-        1 => format!("One {what}"),
-        _ => format!("{} {what}s", super::grouped(count)),
+    let some = |count: u64, one: &str, more: &str| match count {
+        1 => format!("One {one}"),
+        _ => format!("{} {more}", super::grouped(count)),
     };
     if pass.skipped > 0 {
-        let lines = some(pass.skipped, "line");
+        let lines = some(pass.skipped, "line", "lines");
         notes.push((
             "not_understood",
             true,
             format!("{lines} of {agent} could not be understood, so requests may be missing here."),
+        ));
+    }
+    if pass.unread > 0 {
+        let files = some(pass.unread, "file or folder", "files or folders");
+        notes.push((
+            "not_opened",
+            true,
+            format!("{files} of {agent} could not be opened, so requests may be missing here."),
         ));
     }
     if !pass.uncounted.is_empty() {

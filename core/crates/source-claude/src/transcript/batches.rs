@@ -14,6 +14,7 @@ use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop};
 use super::checkpoint::{Saved, SoFar, Stamp};
 use super::files::Transcript;
 use super::lines::{Found, Lines};
+use super::places::is_there;
 use super::reader::Reader;
 use super::source;
 
@@ -168,11 +169,16 @@ impl<'a> Gathered<'a> {
         }
     }
 
-    /// Reads one file to its end. One that cannot be read is left for the next
-    /// time, and does not keep the others from being read.
+    /// Reads one file to its end. One that cannot be read is counted and left for the
+    /// next time, and does not keep the others from being read.
     fn read(&mut self, news: &News, out: Out) -> Result<(), Stop> {
-        let Ok(Some((mut lines, so_far))) = open(news) else {
-            return Ok(());
+        let (mut lines, so_far) = match open(news) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                self.pass.unread += u64::from(is_there(&error));
+                return Ok(());
+            }
         };
         let mut reader = Reader::new(self.writer, &news.file.part, so_far);
         loop {
@@ -188,7 +194,10 @@ impl<'a> Gathered<'a> {
                     (true, Stamp::default())
                 }
                 Ok(None) => (false, news.file.stamp),
-                Err(_) => (false, Stamp::default()),
+                Err(_) => {
+                    self.pass.unread += 1;
+                    (false, Stamp::default())
+                }
             };
             for fact in reader.facts.drain(..) {
                 self.take(fact);
@@ -263,12 +272,17 @@ mod tests {
     use std::fs;
 
     use super::super::files::find;
+    use super::super::places::Root;
     use super::super::testing::Folder;
     use super::*;
 
     /// What a read of these files says: how many facts, and which files it is done
     /// with.
-    fn read_all(files: &[Transcript], from: &[Checkpoint], readers: usize) -> (usize, Vec<String>) {
+    fn read_all(
+        files: &[Transcript],
+        from: &[Checkpoint],
+        readers: usize,
+    ) -> (usize, Vec<String>, u64) {
         let (mut facts, mut items) = (0, Vec::new());
         let writer = WriterId::new("w1");
         let pass = read(files, from, &writer, readers, &mut |batch| {
@@ -276,9 +290,8 @@ mod tests {
             items.extend(batch.checkpoints.into_iter().map(|done| done.item));
             Ok(())
         });
-        assert_eq!(pass.unwrap(), Pass::default());
         items.sort();
-        (facts, items)
+        (facts, items, pass.unwrap().unread)
     }
 
     #[test]
@@ -292,14 +305,15 @@ mod tests {
         for id in 0..20 {
             folder.file(&format!("acme/s/subagents/{id}.jsonl"), line(id));
         }
-        let mut files = find(&[folder.path().to_owned()], None);
+        let roots = [Root::of_projects(folder.path().to_owned())];
+        let mut files = find(&roots, None).transcripts;
         fs::remove_file(&files[3].path).unwrap();
         // A folder where the file was: it can be opened and not be read.
         fs::remove_file(&files[7].path).unwrap();
         fs::create_dir(&files[7].path).unwrap();
         for readers in [1, 4] {
-            let (facts, items) = read_all(&files, &[], readers);
-            assert_eq!(facts, 18);
+            let (facts, items, unread) = read_all(&files, &[], readers);
+            assert_eq!((facts, unread), (18, 1));
             assert!(!items.contains(&files[3].path.display().to_string()));
         }
 
