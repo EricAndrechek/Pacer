@@ -192,6 +192,28 @@ impl OwnPlace {
 /// Puts a file of Pacer's own in its place in one step. Whoever is reading or running
 /// the old one goes on with that.
 pub fn put(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
+    put_beside(path, text, mode, File::sync_all)?;
+    keep_names(path);
+    Ok(())
+}
+
+/// The same for what is made again when it is not as it should be, such as after a power cut.
+/// So the disk may take its time, which is most of the work. Says whether there was anything
+/// to do: not when the file is there with that text.
+pub fn put_if_new(path: &Path, text: &[u8], mode: u32) -> io::Result<bool> {
+    if fs::read(path).is_ok_and(|was| was == text) {
+        return Ok(false);
+    }
+    put_beside(path, text, mode, |_| Ok(()))?;
+    Ok(true)
+}
+
+fn put_beside(
+    path: &Path,
+    text: &[u8],
+    mode: u32,
+    finish: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
     let beside = beside(path);
     match fs::remove_file(&beside) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -206,7 +228,7 @@ pub fn put(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
         // Whatever the umask took.
         file.set_permissions(Permissions::from_mode(mode))?;
         file.write_all(text)?;
-        file.sync_all()?;
+        finish(&file)?;
         // A program that is being written cannot be started.
         drop(file);
         fs::rename(&beside, path)
@@ -214,9 +236,7 @@ pub fn put(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&beside);
     }
-    written?;
-    keep_names(path);
-    Ok(())
+    written
 }
 
 /// Makes a folder and those above it, for the person alone.
@@ -501,6 +521,23 @@ mod tests {
         assert_eq!(mode(&path), 0o700);
         assert_eq!(folder.names(), ["program"]);
         assert!(put(&folder.0.join("no/program"), b"", 0o700).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_as_it_should_be_is_left_alone() {
+        let folder = Folder::new();
+        let path = folder.0.join("file");
+        let number = || fs::metadata(&path).expect("there").ino();
+        assert!(put_if_new(&path, b"one", 0o600).expect("put"));
+        assert_eq!(mode(&path), 0o600);
+        let first = number();
+        assert!(!put_if_new(&path, b"one", 0o600).expect("looked"));
+        assert_eq!(number(), first);
+        let _open = File::open(&path).expect("open"); // or the next may have its number
+        assert!(put_if_new(&path, b"two", 0o600).expect("put"));
+        assert_ne!(number(), first);
+        assert_eq!(fs::read(&path).expect("read"), b"two");
+        assert_eq!(folder.names(), ["file"]);
     }
 
     fn made(folder: &Path, name: &str, mode: u32) -> PathBuf {

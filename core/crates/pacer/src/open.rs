@@ -292,6 +292,7 @@ impl Pacer {
             zone: &zone(now),
             now,
             lag: None,
+            version: VERSION,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
     }

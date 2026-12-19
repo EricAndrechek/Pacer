@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use pacer_api::{SETTING, to_json};
+use pacer_api::{PROMETHEUS, SETTING, to_json};
 use pacer_ports::{StoreError, StoreResult};
 use serde::Serialize;
 
@@ -12,7 +12,8 @@ pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 10] = [
+pub const FROM_THE_STORE: [&str; 11] = [
+    "/metrics",
     "/v1/snapshot",
     "/v1/accounts",
     "/v1/session",
@@ -126,6 +127,10 @@ fn answer(
         Ok(Some(whose))
     };
     Ok(match path {
+        "/metrics" => Reply {
+            kind: PROMETHEUS,
+            ..Reply::text(200, answers.metrics(whose()?.as_ref())?.text())
+        },
         "/v1/snapshot" => Reply::json(&answers.snapshot(whose()?.as_ref())?),
         "/v1/accounts" => Reply::json(&answers.accounts()?),
         "/v1/session" => match given("id").filter(|id| !id.trim().is_empty()) {

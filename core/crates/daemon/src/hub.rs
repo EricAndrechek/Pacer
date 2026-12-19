@@ -49,10 +49,18 @@ pub struct Hub {
     asking: Mutex<()>,
 }
 
+/// How often there was something to tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Times {
+    /// Of what answers can be different about.
+    pub news: u64,
+    /// The widgets' file was written. Never where nobody asked for one.
+    pub widgets: u64,
+}
+
 #[derive(Default)]
 struct State {
-    /// Counts the times there was something to tell.
-    news: u64,
+    times: Times,
     /// Up to which every change is in `changed`, and since when: from before that, or from
     /// another process that wrote, nobody knows what it was.
     revision: Revision,
@@ -178,7 +186,7 @@ impl Hub {
         let changed = changed_by(news).map(|topic| (topic, news.to));
         state.changed.extend(changed);
         if by_others || !news.topics.is_empty() || news.looked > 0 {
-            state.news += 1;
+            state.times.news += 1;
             self.told.notify_all();
         }
     }
@@ -215,15 +223,25 @@ impl Hub {
         });
     }
 
-    /// How often there was news.
-    pub(crate) fn news(&self) -> u64 {
-        self.state().news
+    pub(crate) fn times(&self) -> Times {
+        self.state().times
     }
 
-    /// Waits for news after `news`, for at most `most`.
-    pub(crate) fn wait_for_news(&self, news: u64, most: Duration) {
-        let none = |state: &mut State| state.news == news && !self.bell.is_stopping();
-        let _ = self.told.wait_timeout_while(self.state(), most, none);
+    /// How often there was news.
+    pub(crate) fn news(&self) -> u64 {
+        self.times().news
+    }
+
+    /// The widgets' file was written again. No answer is different for that.
+    pub(crate) fn widgets_changed(&self) {
+        self.state().times.widgets += 1;
+        self.told.notify_all();
+    }
+
+    /// Waits for as long as `is_old` says so of what there was to tell, for at most `most`.
+    pub(crate) fn wait_while(&self, most: Duration, is_old: impl Fn(Times) -> bool) {
+        let waiting = |state: &mut State| is_old(state.times) && !self.bell.is_stopping();
+        let _ = self.told.wait_timeout_while(self.state(), most, waiting);
     }
 
     /// Ends what waits here and in [`crate::follow`].
@@ -261,6 +279,7 @@ impl Hub {
             zone: &(self.parts.zone)(now),
             now,
             lag: self.lag(now),
+            version: &self.parts.about.version,
         })
     }
 
