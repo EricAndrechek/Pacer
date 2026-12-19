@@ -572,7 +572,11 @@ impl World {
                 self.off = 0;
                 self.pass(0);
                 self.note("the clock is right".to_owned());
-                return self.check(nth, model);
+                let checked = self.check(nth, model);
+                // Whoever else was writing takes in what waits. What nobody does before the
+                // time that the clock had shown looks like any other (`core/docs/later.md`).
+                self.gate(nth, model, false);
+                return checked;
             }
             _ => return self.check(nth, model),
         }
