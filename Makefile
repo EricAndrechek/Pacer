@@ -67,9 +67,10 @@ help:  ## Show this help.
 # Build / test
 # ------------------------------------------------------------------
 
-vendor:  ## Make sure Vendor/DuckDB.xcframework and the bundled forecast weights are here (cloned, copied or fetched). Every build target runs it first.
+vendor:  ## Make sure Vendor/DuckDB.xcframework and the bundled forecast weights are here (cloned, copied or fetched), and pacerd built from core/ for this Mac. Every build target runs it first.
 	@$(REPO_ROOT)/bin/dev-vendor.sh
 	@$(REPO_ROOT)/bin/fetch-forecast-weights.sh
+	@$(BG) $(REPO_ROOT)/bin/build-pacerd.sh
 
 fetch-weights:  ## Fetch the forecast networks Pacer bundles (Timestral 5M + 28M) into Vendor/ForecastWeights, SHA-256 pinned. `make vendor` runs it.
 	@$(REPO_ROOT)/bin/fetch-forecast-weights.sh --verify

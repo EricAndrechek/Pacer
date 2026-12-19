@@ -64,7 +64,7 @@ NOT_BUILD_FILES = {".gitignore", ".worktreeinclude", "LICENSE", "README.md", "AG
 # Scripts under bin/ that a build does run (the rest are tools around it).
 BUILD_SCRIPTS = {
     "bin/build-env.sh", "bin/build-git-info.sh", "bin/dev-vendor.sh", "bin/dev-seed-packages.sh", "bin/dev-generate.sh", "Package.resolved",
-    "bin/fetch-forecast-weights.sh", "bin/build-duckdb-xcframework.sh",
+    "bin/fetch-forecast-weights.sh", "bin/build-duckdb-xcframework.sh", "bin/build-pacerd.sh",
 }
 
 # Declarations at the top level only: a nested type is reached through its
