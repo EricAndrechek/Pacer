@@ -12,7 +12,7 @@ enum HistoryRender {
         return [
             ("collection", AnyView(Collection())),
             ("detail", AnyView(
-                HistoryView().frame(height: 900).pacerModalNavigation(.day(today), root: .constant(nil)))),
+                HistoryView().frame(height: 900).pacerModalNavigation(.day(today), root: .constant(.day(today))))),
             ("pointer", AnyView(Pointer(day: today))),
         ]
     }
