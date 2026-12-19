@@ -17,6 +17,8 @@ use serde_json::Value;
 
 pub const OPUS: &str = "claude-opus-4-5-20251101";
 
+pub const PACER: &str = env!("CARGO_BIN_EXE_pacer");
+
 /// Removed when the test is done.
 pub struct Home(PathBuf);
 
@@ -58,7 +60,12 @@ impl Home {
 
     /// `pacer` with these words, in this home and nothing else of the caller's.
     pub fn command(&self, line: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pacer"));
+        self.command_of(Path::new(PACER), line)
+    }
+
+    /// The same with a copy of the program.
+    pub fn command_of(&self, program: &Path, line: &str) -> Command {
+        let mut command = Command::new(program);
         command
             .args(line.split_whitespace())
             .env_clear()
@@ -134,7 +141,12 @@ impl Daemon {
 
     /// And the port it has, if `options` ask for one.
     pub fn with(home: &Home, options: &str) -> (Self, Option<u16>) {
-        let mut command = home.command(&format!("daemon {options}"));
+        Self::of(Path::new(PACER), home, options)
+    }
+
+    /// The same of a copy of the program.
+    pub fn of(program: &Path, home: &Home, options: &str) -> (Self, Option<u16>) {
+        let mut command = home.command_of(program, &format!("daemon {options}"));
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut log = BufReader::new(process.stderr.take().unwrap());
         let mut port = None;

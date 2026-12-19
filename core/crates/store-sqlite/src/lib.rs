@@ -60,6 +60,11 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Whether there is one in this folder, for who does not want to make one.
+    pub fn is_in(folder: &Path) -> bool {
+        file::path(folder).exists()
+    }
+
     /// Opens the store in this folder, and makes both when they are not there.
     ///
     /// Reads a few pages and checks no others: see [`SqliteStore::check`].

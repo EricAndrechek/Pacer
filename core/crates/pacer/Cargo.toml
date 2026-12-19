@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Looks for newer versions and installs them. Only our own release builds have it, and
+# without it there is no network code in the program (`cargo xtask check`).
+self-update = ["pacer-update/self-update"]
+
 [dependencies]
 lexopt.workspace = true
 pacer-api.workspace = true
@@ -18,6 +23,7 @@ pacer-platform-native.workspace = true
 pacer-ports.workspace = true
 pacer-source-claude.workspace = true
 pacer-store-sqlite.workspace = true
+pacer-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

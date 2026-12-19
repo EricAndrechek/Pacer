@@ -22,6 +22,11 @@ impl ManualClock {
     pub fn at(now: UtcMs) -> Self {
         Self(Mutex::new(now))
     }
+
+    /// As when somebody sets it, which can be backwards.
+    pub fn set(&self, now: UtcMs) {
+        *lock(&self.0) = now;
+    }
 }
 
 impl Clock for ManualClock {

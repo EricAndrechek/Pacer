@@ -12,6 +12,7 @@ mod gate;
 mod open;
 mod progress;
 mod span;
+mod update;
 mod usage;
 
 use std::io::{self, ErrorKind, Write};
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Usage(asked) => print(&usage::run(&asked)?),
         Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
+        Command::Update(words) => print(&update::run(words)?),
     });
     match done {
         Ok(code) => ExitCode::from(code),

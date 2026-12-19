@@ -7,14 +7,16 @@ use std::time::Duration;
 use std::{fs, process};
 
 use pacer_api::{About, SOCKET, WindowName, WindowNames};
-use pacer_daemon::{Door, Follow, Hub, Parts, Server, endpoints, follow, only_one};
+use pacer_daemon::{Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, only_one, renew};
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{SystemClock, SystemWatcher, signals};
-use pacer_ports::{Clock, Secret, Store};
+use pacer_ports::{Clock, Secret, Store, StoreError};
 use pacer_source_claude::API_WINDOWS;
+use pacer_store_sqlite::SqliteStore;
 
 use crate::args::DaemonArgs;
-use crate::open::{Pacer, VERSION};
+use crate::open::{Pacer, VERSION, cannot_open, locations};
+use crate::update::{self, Here};
 use crate::{Failure, usage};
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
@@ -26,6 +28,21 @@ const ZONE_MS: i64 = 60 * 1000;
 
 pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let token = asked.token_file.as_deref().map(token).transpose()?;
+    // Early, or a version that comes meanwhile would be taken for this one.
+    let here = Here::find();
+    update::after_an_update();
+    let data = locations()?.data;
+    if let (Ok(here), Err(error @ StoreError::NewerSchema { .. })) =
+        (&here, SqliteStore::open(&data))
+    {
+        // A service would start this one again and again, for ever. It stays, and is out of
+        // the way of a newer daemon.
+        say(&cannot_open(&error, &data).message);
+        while !here.is_replaced() {
+            SystemClock.sleep(GLANCE);
+        }
+        return Ok(());
+    }
     let pacer = Pacer::for_daemon()?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let _only = only_one(&pacer.data)
@@ -80,6 +97,17 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         let port = door.number().unwrap_or(port);
         open(&server, door)?;
         say(&format!("Answering at http://127.0.0.1:{port}."));
+    }
+
+    let renewing = here.and_then(|here| {
+        renew(here.renew(pacer.store.clone()), &hub)
+            .map_err(|error| cannot("A thread cannot be started", &error))
+    });
+    if let Err(failure) = renewing {
+        say(&format!(
+            "{} This daemon does not notice a newer version: start it again after an update.",
+            failure.message
+        ));
     }
 
     follow(

@@ -26,6 +26,12 @@ pub fn daemon(folder: &Path, version: &str, store: &str) -> Option<About> {
     (about.version == version && about.store == store).then_some(about)
 }
 
+/// Whether a daemon runs for `folder`, of whatever version.
+pub fn is_running(folder: &Path) -> bool {
+    let answer = get(&folder.join(SOCKET), "/", PATIENCE);
+    answer.is_some_and(|answer| serde_json::from_str::<About>(&answer).is_ok())
+}
+
 /// The answer at `path`, if there is one in that time.
 fn get(socket: &Path, path: &'static str, patience: Duration) -> Option<String> {
     let (tell, told) = mpsc::channel();

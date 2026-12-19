@@ -66,11 +66,8 @@ impl fmt::Display for StoreError {
             Self::Busy(WriterRole::Command) => {
                 f.write_str("another command is writing to the store")
             }
-            Self::NewerSchema { found, supported } => {
-                write!(
-                    f,
-                    "the store was written by a newer Pacer (schema {found}, this one reads {supported})"
-                )
+            Self::NewerSchema { .. } => {
+                f.write_str("the store was written by a newer Pacer, so update this one")
             }
             Self::TrialSchema { found } => {
                 write!(

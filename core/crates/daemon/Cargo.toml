@@ -13,6 +13,7 @@ pacer-api.workspace = true
 pacer-domain.workspace = true
 pacer-engine.workspace = true
 pacer-ports.workspace = true
+pacer-update.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
