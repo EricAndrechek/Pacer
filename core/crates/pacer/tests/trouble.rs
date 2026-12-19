@@ -78,6 +78,7 @@ fn many_first_ones_at_once_agree_on_one_store() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // the other process has no clock to turn
 fn one_that_was_killed_is_made_up_for_by_the_next() {
     let home = Home::new();
     home.transcript("acme/s1.jsonl", &many(0..HALF));

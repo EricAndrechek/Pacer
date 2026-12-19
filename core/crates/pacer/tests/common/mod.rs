@@ -1,6 +1,8 @@
 //! A home folder with invented work in it, and the real program run in it.
-#![allow(clippy::disallowed_methods)] // these tests start the program
-#![allow(dead_code)] // no file of tests uses all of it
+
+// These tests start the program and wait, each file of them uses a part of this, and
+// a helper that fails is a failed test.
+#![allow(clippy::disallowed_methods, dead_code, clippy::unwrap_used)]
 
 use std::fs;
 use std::io::Write;

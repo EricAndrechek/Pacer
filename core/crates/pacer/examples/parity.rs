@@ -8,14 +8,14 @@
 //! It takes the prices this build carries: a store that was filled with a newer
 //! saved list has other costs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 use pacer_domain::price::{PriceFile, Prices};
-use pacer_domain::{Fact, FactKey, Record, Request, Usage, Zone, settle};
+use pacer_domain::{Fact, Record, Request, Usage, Zone, settle};
 use pacer_ports::{Bucket, Cursor, Dim, Filter, Grain, UsageQuery, Views};
 use pacer_store_sqlite::SqliteStore;
 
@@ -27,18 +27,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let file = arguments.next().ok_or("which file to write?")?;
     let store = SqliteStore::open(&folder)?;
 
-    let requests = requests(&store)?;
-    println!("requests               {}", requests.len());
     let prices = Prices::from(&PriceFile::bundled());
-    let mut days = Days::new();
-    for request in &requests {
-        let day = Zone::utc().day_of(request.at).to_string();
-        let model = model(request).to_owned();
-        let cost = prices.cost(request);
-        let sum = days.entry((day, model)).or_default();
-        sum.add(&Usage::of_request(request, cost));
+    let (mut rows, mut days) = (Vec::new(), Days::new());
+    // Millions of them, so each is let go of once its line is made.
+    let mut copies = requests(&store)?.into_iter().peekable();
+    while let Some(first) = copies.next() {
+        let group = first.group();
+        let mut same = vec![first];
+        while let Some(copy) = copies.next_if(|copy| copy.group() == group) {
+            same.push(copy);
+        }
+        for request in settle(same) {
+            let day = Zone::utc().day_of(request.at).to_string();
+            let day = days.entry((day, model(&request).to_owned())).or_default();
+            day.add(&Usage::of_request(&request, prices.cost(&request)));
+            rows.push(row(&request)?);
+        }
     }
-    write(&requests, &days, BufWriter::new(File::create(file)?))?;
+    println!("requests               {}", rows.len());
+    rows.sort();
+    write(&rows, &days, BufWriter::new(File::create(file)?))?;
 
     let stored = stored(&store)?;
     let wrong = days
@@ -61,9 +69,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Every request, each once.
+/// Every copy of every request, those of one request together.
 fn requests(store: &dyn Views) -> Result<Vec<Request>, Box<dyn Error>> {
-    let mut copies: HashMap<FactKey, Vec<Request>> = HashMap::new();
+    let mut copies = Vec::new();
     let mut cursor = Cursor::default();
     loop {
         let (records, next) = store.records_after(cursor, 20_000)?;
@@ -71,13 +79,13 @@ fn requests(store: &dyn Views) -> Result<Vec<Request>, Box<dyn Error>> {
             break;
         }
         cursor = next;
-        for record in records {
-            if let Record::Fact(Fact::Request(request)) = record {
-                copies.entry(request.group()).or_default().push(request);
-            }
-        }
+        copies.extend(records.into_iter().filter_map(|record| match record {
+            Record::Fact(Fact::Request(request)) => Some(request),
+            _ => None,
+        }));
     }
-    Ok(copies.into_values().flat_map(settle).collect())
+    copies.sort_by_cached_key(Request::group);
+    Ok(copies)
 }
 
 /// The store's own answer, in the same shape.
@@ -104,39 +112,38 @@ fn model(request: &Request) -> &str {
     request.model.as_ref().map_or("", |model| model.as_str())
 }
 
-fn write(requests: &[Request], days: &Days, mut out: impl Write) -> Result<(), Box<dyn Error>> {
-    let mut rows = Vec::with_capacity(requests.len());
-    for request in requests {
-        let session = request.session.as_ref();
-        let session = session.map_or("", |session| session.as_str());
-        let id = serde_json::to_value(&request.id)?;
-        let key = match (request.id.message(), request.id.request()) {
-            (Some(message), Some(sent)) => match id["part"].as_u64() {
-                Some(part) => format!("{message}:{sent}#{part}"),
-                None => format!("{message}:{sent}"),
-            },
-            _ => format!("nokey:{session}:{}", request.at.0),
-        };
-        let tokens = &request.tokens;
-        let counts = [
-            tokens.input,
-            tokens.output,
-            tokens.cache_read,
-            tokens.cache_write_5m,
-            tokens.cache_write_1h,
-        ];
-        let counts = counts
-            .map(|count| count.unwrap_or(0).to_string())
-            .join("\t");
-        let thinking = tokens.thinking.map_or("-".to_owned(), |n| n.to_string());
-        rows.push(format!(
-            "R\t{key}\t{}\t{}\t{counts}\t{thinking}\t{}\t{session}",
-            request.at.0,
-            model(request),
-            u8::from(request.finished),
-        ));
-    }
-    rows.sort();
+fn row(request: &Request) -> Result<String, Box<dyn Error>> {
+    let session = request.session.as_ref();
+    let session = session.map_or("", |session| session.as_str());
+    let id = serde_json::to_value(&request.id)?;
+    let key = match (request.id.message(), request.id.request()) {
+        (Some(message), Some(sent)) => match id["part"].as_u64() {
+            Some(part) => format!("{message}:{sent}#{part}"),
+            None => format!("{message}:{sent}"),
+        },
+        _ => format!("nokey:{session}:{}", request.at.0),
+    };
+    let tokens = &request.tokens;
+    let counts = [
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write_5m,
+        tokens.cache_write_1h,
+    ];
+    let counts = counts
+        .map(|count| count.unwrap_or(0).to_string())
+        .join("\t");
+    let thinking = tokens.thinking.map_or("-".to_owned(), |n| n.to_string());
+    Ok(format!(
+        "R\t{key}\t{}\t{}\t{counts}\t{thinking}\t{}\t{session}",
+        request.at.0,
+        model(request),
+        u8::from(request.finished),
+    ))
+}
+
+fn write(rows: &[String], days: &Days, mut out: impl Write) -> Result<(), Box<dyn Error>> {
     writeln!(out, "#pacer-parity 1\n#raw {:016} files=0", 0)?;
     for row in rows {
         writeln!(out, "{row}")?;
