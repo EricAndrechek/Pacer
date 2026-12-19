@@ -28,9 +28,12 @@ pub enum Changed {
     Projects,
     Settings,
     Gaps,
+    /// No answer, but the file that the widgets are drawn from.
+    Widgets,
 }
 
 impl Changed {
+    /// All that answers can be different about.
     pub const ALL: [Self; 7] = [
         Self::Usage,
         Self::Sessions,

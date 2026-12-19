@@ -5,7 +5,9 @@ use pacer_api::{
     seconds_between, usd,
 };
 use pacer_domain::{AccountId, ProjectId, SessionId, UtcMs};
-use pacer_engine::{KnownAccounts, SessionNow, last_session, models_of, session_now, sessions_now};
+use pacer_engine::{
+    KnownAccounts, KnownProjects, SessionNow, last_session, models_of, session_now, sessions_now,
+};
 use pacer_ports::StoreResult;
 
 use super::{Answers, Whose};
@@ -23,6 +25,15 @@ pub(super) struct Place {
     pub repository: Option<String>,
 }
 
+/// What a project is called.
+pub(super) fn name(projects: &KnownProjects, id: &str) -> Option<String> {
+    // The app calls a project by its folder, and has no better names.
+    let folder = projects.folder(id);
+    let last = folder.and_then(|folder| folder.rsplit(['/', '\\']).next());
+    let last = last.filter(|last| !last.is_empty()).map(str::to_owned);
+    last.or_else(|| projects.name(id))
+}
+
 impl Answers<'_> {
     pub(super) fn activity(&self, last: UtcMs) -> Activity {
         Activity::after(seconds_between(last, self.now))
@@ -35,12 +46,7 @@ impl Answers<'_> {
         let projects = self.keep.projects(self.store, Some(project))?;
         let id = projects.shown(project);
         let folder = projects.folder(&id).map(str::to_owned);
-        // The app calls a project by its folder, and has no better names.
-        let last = folder
-            .as_deref()
-            .and_then(|it| it.rsplit(['/', '\\']).next());
-        let last = last.filter(|last| !last.is_empty()).map(str::to_owned);
-        let name = last.or_else(|| projects.name(&id));
+        let name = name(&projects, &id);
         let address = projects.address(&id);
         Ok(Some(Place {
             name: name.unwrap_or_else(|| id.clone()),

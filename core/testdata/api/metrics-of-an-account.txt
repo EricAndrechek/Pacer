@@ -1,0 +1,94 @@
+# HELP pacer_rate_limit_used_ratio Current rate-limit utilization (0–1).
+# TYPE pacer_rate_limit_used_ratio gauge
+pacer_rate_limit_used_ratio{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="five_hour"} 0.02
+pacer_rate_limit_used_ratio{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="seven_day"} 0.055
+# HELP pacer_rate_limit_reset_seconds Seconds until the rate-limit window resets.
+# TYPE pacer_rate_limit_reset_seconds gauge
+pacer_rate_limit_reset_seconds{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="five_hour"} 10800
+pacer_rate_limit_reset_seconds{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="seven_day"} 396000
+# HELP pacer_rate_limit_will_hit 1 if projected to reach 100% before reset, else 0.
+# TYPE pacer_rate_limit_will_hit gauge
+pacer_rate_limit_will_hit{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="five_hour"} 0
+pacer_rate_limit_will_hit{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="seven_day"} 0
+# HELP pacer_rate_limit_sample_age_seconds Age of the reading behind used_ratio when this was built; usage has kept moving since.
+# TYPE pacer_rate_limit_sample_age_seconds gauge
+pacer_rate_limit_sample_age_seconds{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="five_hour"} 2400
+pacer_rate_limit_sample_age_seconds{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="seven_day"} 2400
+# HELP pacer_rate_limit_coverage_seconds How long this window has been read without a gap (two polls over 30 minutes apart), back to how far the burn reads (30 minutes on a session window, 16.8 h on a weekly one). Under 5 minutes there is no measured recent_burn yet: the account has just come back.
+# TYPE pacer_rate_limit_coverage_seconds gauge
+pacer_rate_limit_coverage_seconds{account="bbbbbbbb-2222-4222-8222-0000000000b2",window="seven_day"} 0
+# HELP pacer_cost_usd Claude Code spend in USD by period.
+# TYPE pacer_cost_usd gauge
+pacer_cost_usd{period="today"} 0.438833
+pacer_cost_usd{period="week"} 0.632861
+pacer_cost_usd{period="month"} 1.813931
+pacer_cost_usd{period="all_time"} 2.069731
+# HELP pacer_tokens Today's token counts by kind.
+# TYPE pacer_tokens gauge
+pacer_tokens{kind="input"} 128
+pacer_tokens{kind="output"} 4860
+pacer_tokens{kind="cache_read"} 771000
+# HELP pacer_overage_usd Current max-plan overage in USD.
+# TYPE pacer_overage_usd gauge
+pacer_overage_usd 0
+# HELP pacer_data_age_seconds Age of the most recent rate-limit sample, in seconds.
+# TYPE pacer_data_age_seconds gauge
+pacer_data_age_seconds 300
+# HELP pacer_forecast_fresh 1 if a fresh engine projection backs the forecast metrics, else 0.
+# TYPE pacer_forecast_fresh gauge
+pacer_forecast_fresh 0
+# HELP pacer_model_cost_usd Today's spend per model in USD.
+# TYPE pacer_model_cost_usd gauge
+pacer_model_cost_usd{model="claude-fable-5-1"} 0.10185
+pacer_model_cost_usd{model="claude-haiku-4-5-20251001"} 0.000415
+pacer_model_cost_usd{model="claude-opus-5-5"} 0.302224
+pacer_model_cost_usd{model="claude-sonnet-5-5"} 0.034344
+# HELP pacer_model_tokens Today's token counts per model by kind.
+# TYPE pacer_model_tokens gauge
+pacer_model_tokens{model="claude-fable-5-1",kind="input"} 60
+pacer_model_tokens{model="claude-fable-5-1",kind="output"} 450
+pacer_model_tokens{model="claude-fable-5-1",kind="cache_read"} 15000
+pacer_model_tokens{model="claude-haiku-4-5-20251001",kind="input"} 40
+pacer_model_tokens{model="claude-haiku-4-5-20251001",kind="output"} 10
+pacer_model_tokens{model="claude-haiku-4-5-20251001",kind="cache_read"} 2000
+pacer_model_tokens{model="claude-opus-5-5",kind="input"} 6
+pacer_model_tokens{model="claude-opus-5-5",kind="output"} 3400
+pacer_model_tokens{model="claude-opus-5-5",kind="cache_read"} 651000
+pacer_model_tokens{model="claude-sonnet-5-5",kind="input"} 22
+pacer_model_tokens{model="claude-sonnet-5-5",kind="output"} 1000
+pacer_model_tokens{model="claude-sonnet-5-5",kind="cache_read"} 103000
+# HELP pacer_account_cost_usd Today's spend per account in USD.
+# TYPE pacer_account_cost_usd gauge
+pacer_account_cost_usd{account="aaaaaaaa-1111-4111-8111-0000000000a1"} 0.404489
+pacer_account_cost_usd{account="bbbbbbbb-2222-4222-8222-0000000000b2"} 0.034344
+pacer_account_cost_usd{account="unattributed"} 0
+# HELP pacer_account_tokens Today's token counts per account by kind.
+# TYPE pacer_account_tokens gauge
+pacer_account_tokens{account="aaaaaaaa-1111-4111-8111-0000000000a1",kind="input"} 106
+pacer_account_tokens{account="aaaaaaaa-1111-4111-8111-0000000000a1",kind="output"} 3860
+pacer_account_tokens{account="aaaaaaaa-1111-4111-8111-0000000000a1",kind="cache_read"} 668000
+pacer_account_tokens{account="bbbbbbbb-2222-4222-8222-0000000000b2",kind="input"} 22
+pacer_account_tokens{account="bbbbbbbb-2222-4222-8222-0000000000b2",kind="output"} 1000
+pacer_account_tokens{account="bbbbbbbb-2222-4222-8222-0000000000b2",kind="cache_read"} 103000
+pacer_account_tokens{account="unattributed",kind="input"} 0
+pacer_account_tokens{account="unattributed",kind="output"} 0
+pacer_account_tokens{account="unattributed",kind="cache_read"} 0
+# HELP pacer_account_info Account identity; value is always 1. `active` marks the login whose rate limits pacer_rate_limit_* describe; `plan` is the subscription Anthropic reports for it.
+# TYPE pacer_account_info gauge
+pacer_account_info{account="aaaaaaaa-1111-4111-8111-0000000000a1",name="Account 00a1",plan="unknown",tier="unknown",active="true"} 1
+pacer_account_info{account="bbbbbbbb-2222-4222-8222-0000000000b2",name="Account 00b2",plan="unknown",tier="unknown",active="false"} 1
+pacer_account_info{account="unattributed",name="Unattributed",plan="unknown",tier="unknown",active="false"} 1
+# HELP pacer_account_active_sessions Sessions that produced a turn on this account in the last 5 minutes.
+# TYPE pacer_account_active_sessions gauge
+pacer_account_active_sessions{account="aaaaaaaa-1111-4111-8111-0000000000a1"} 1
+pacer_account_active_sessions{account="bbbbbbbb-2222-4222-8222-0000000000b2"} 0
+pacer_account_active_sessions{account="unattributed"} 0
+# HELP pacer_up Always 1 while the Pacer API is responding.
+# TYPE pacer_up gauge
+pacer_up 1
+# HELP pacer_api_data_age_seconds Seconds since the snapshot this answer was rendered from was built; climbs if the background refresh stalls.
+# TYPE pacer_api_data_age_seconds gauge
+pacer_api_data_age_seconds 0
+# HELP pacer_build_info Pacer build info; value is always 1.
+# TYPE pacer_build_info gauge
+pacer_build_info{version="0",build="0"} 1

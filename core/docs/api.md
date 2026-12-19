@@ -23,7 +23,7 @@ FILTER=APIVectorTests`.
 ## How
 
 - `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up) and nothing else. One request
-  for each connection, HTTP/1.1. Answers are JSON, fields in
+  for each connection, HTTP/1.1. Answers are JSON (but for `/healthz` and `/metrics`), fields in
   alphabetical order, moments in ISO 8601, UTC and whole seconds. [What screens are drawn
   from](#what-screens-are-drawn-from) is written while it is read: in one line, fields in the
   order of the tables, and without a length.
@@ -178,6 +178,26 @@ Server-sent events, one connection for as long as it is wanted.
 | `clients` | The app's. |
 | a comment, every 20 s | Served, so that both ends notice when the other is gone. |
 
+### `/metrics?account=`
+
+The same numbers for Prometheus, in its text format: the app's names, labels, units and words. All
+are levels (gauges), and one that is not known is not there. With an account, the limits are only
+that one's, for a client that knows its own; everything else is of all.
+
+| Metric | |
+| --- | --- |
+| `pacer_rate_limit_used_ratio`, `…_reset_seconds`, `…_sample_age_seconds` by `account` and `window` | Served, for every account. `window` is the `identity` above. No `account` where none is known. |
+| `pacer_rate_limit_recent_burn_percent_per_hour`, `…_short_burn_percent_per_hour`, `…_coverage_seconds` | Served, where `/v1/snapshot` has them. |
+| `pacer_rate_limit_projected_end_ratio`, `…_will_hit`, `…_hit_eta_seconds`, `…_burn_percent_per_hour`, `pacer_cost_projected_usd`, `pacer_pace_ratio` | Later. `pacer_forecast_fresh` is 0 until then. |
+| `pacer_rate_limit_live_…` (six) | The app's. |
+| `pacer_cost_usd` by `period` (`today`, `week`, `month`, `all_time`), `pacer_tokens` by `kind` (`input`, `output`, `cache_read`) | Served: `cost` and `tokens` of `/v1/snapshot`. |
+| `pacer_model_cost_usd`, `pacer_model_tokens` by `model` | Served, of today. |
+| `pacer_account_cost_usd`, `pacer_account_tokens`, `pacer_account_active_sessions` by `account` | Served, of today, where there are several. |
+| `pacer_account_info` with `name`, `plan`, `tier`, `active` | Served, where there are several. `name` is never an address: these numbers are sent to servers of others as a rule. |
+| `pacer_account_client_active`, `pacer_api_data_age_seconds` | The app's. Nothing here is made ahead, so it has no age. |
+| `pacer_overage_usd`, `pacer_data_age_seconds`, `pacer_forecast_fresh`, `pacer_ingest_lag_seconds` | Served: `overageUSD` and `dataSource` of `/v1/snapshot`. |
+| `pacer_up`, `pacer_build_info` | Served. The second has the `version`, and no `build`, which is the app's. |
+
 ## What screens are drawn from
 
 Not in the app's API: what its windows read from its own store, and any other program that shows
@@ -296,6 +316,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
+| `widgets` | No answer, but [the file that the widgets are drawn from](widget-file.md): it was written again. Only where the daemon keeps one, and then always in the first event |
 
 An event says no more than that, so that whoever shows one thing asks for one thing. While an agent
 works there is one every five seconds or so. **The clock changes answers too, and nothing here tells of
@@ -378,5 +399,4 @@ As they are listed: by their `order`, then by name.
 
 ### Not here
 
-`/metrics` and `/v1/predictions/history` (404). The second is about forecasts; the first says what
-`/v1/accounts` and `/v1/usage/models` do, for Prometheus.
+`/v1/predictions/history` (404): it is about forecasts.

@@ -62,6 +62,8 @@ struct APIVectorTests {
         case .rejected(let message): return message
         }
         switch url.path {
+        case "/metrics":
+            return PacerOfflineAPI.metrics(snapshot: snapshot, query: query, now: now, version: "0", build: "0").body
         case "/v1/snapshot":
             return try #require(snapshot.payload(account: account, at: now)).encodedJSON()
         case "/v1/accounts":

@@ -13,6 +13,7 @@ mod accounts;
 mod asked;
 mod history;
 mod json;
+mod metrics;
 mod moment;
 mod sessions;
 mod set_up;
@@ -20,6 +21,7 @@ mod snapshot;
 mod stream;
 mod understood;
 mod usage;
+mod widgets;
 mod window;
 
 pub use about::{About, FRESH, SOCKET, Telemetry, source_name};
@@ -29,6 +31,7 @@ pub use asked::{
 };
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
+pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};
 pub use sessions::{Activity, Session, SessionRow, Sessions};
 pub use set_up::{
@@ -39,6 +42,10 @@ pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayToken
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{DailyUsage, DayRow, ModelRow, ModelUsage};
+pub use widgets::{
+    WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject, WidgetSession,
+    WidgetWindow, Widgets,
+};
 pub use window::{WindowName, WindowNames};
 
 /// Bumped by a change that would break a reader. A new field is none.
