@@ -1,0 +1,184 @@
+//! How much of the limits is used, and whose they are, as Claude Code shows it
+//! while it works. Two programs watch it and tell what they saw in its own words:
+//! the plugin, after each answer, and the statusline step, at each redraw. Both leave
+//! files in the inbox (`core/docs/inbox.md`), and [`Inbox`] takes them in.
+//!
+//! What every reading here has in common:
+//!
+//! - **It is old by one answer.** Claude Code shows what the server said with the
+//!   last answer, from before that answer was counted, and can show a point less
+//!   than the usage page: `low_by`.
+//! - **It is as fine as it was shown**, a hundredth: `step`.
+//! - **It is never from the future.** A clock that was wrong when it was taken must
+//!   not make it outlive the readings after it.
+//!
+//! Only the plugin hears which account answered. A statusline's readings carry their
+//! session, and find the account by it if the plugin, or anything else, ever named it.
+//!
+//! **Transcripts name accounts too, and are not used for this.** `session-owner` and
+//! `bridge-session` lines say who was signed in to claude.ai when the session, or its
+//! remote control, began. The first is not written with a setup token, and both often name
+//! another account than the one that answers, as people switch under a running session.
+
+mod inbox;
+mod plugin;
+mod repeats;
+mod statusline;
+mod windows;
+
+use pacer_domain::{AccountLink, Extras, Fact, LimitReading, SourceId, UtcMs, WriterId};
+use pacer_ports::Pass;
+
+pub use inbox::Inbox;
+use repeats::Repeats;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Plugin,
+    Statusline,
+}
+
+impl Origin {
+    fn source(self) -> SourceId {
+        SourceId::new(match self {
+            Self::Plugin => "plugin",
+            Self::Statusline => "statusline",
+        })
+    }
+}
+
+/// What came out of messages.
+#[derive(Default)]
+struct Said {
+    facts: Vec<Fact>,
+    pass: Pass,
+}
+
+/// A message that could not be read. Nothing of it was used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Unreadable;
+
+/// Reads messages of both kinds. There is one for all of them, as what one said need not
+/// be stored again from another.
+struct Decoder {
+    writer: WriterId,
+    seen: Repeats,
+    redraws: statusline::Redraws,
+    scopes: plugin::Scopes,
+}
+
+impl Decoder {
+    /// `writer` is the store's id, which every fact from this machine carries.
+    fn new(writer: WriterId) -> Self {
+        Self {
+            writer,
+            seen: Repeats::default(),
+            redraws: statusline::Redraws::default(),
+            scopes: plugin::Scopes::default(),
+        }
+    }
+
+    /// Whether the message could be read. Either way `said` is told.
+    fn read(&mut self, from: Origin, message: &[u8], received: UtcMs, said: &mut Said) -> bool {
+        let read = match from {
+            Origin::Plugin => plugin::read(
+                message,
+                received,
+                &self.writer,
+                &mut self.scopes,
+                &mut said.pass,
+            ),
+            Origin::Statusline => {
+                statusline::read(message, received, &self.writer, &mut self.redraws)
+            }
+        };
+        let Ok((link, readings)) = read else {
+            said.pass.skipped += 1;
+            return false;
+        };
+        if let Some(link) = link.filter(|link| self.seen.is_new_link(link)) {
+            self.keep(link.into(), said);
+        }
+        for reading in readings {
+            for reading in self.seen.take(reading) {
+                self.keep(reading.into(), said);
+            }
+        }
+        true
+    }
+
+    /// The last reading of each limit that was held back as a repeat.
+    fn rest(&mut self, said: &mut Said) {
+        for reading in self.seen.rest() {
+            self.keep(reading.into(), said);
+        }
+    }
+
+    fn keep(&self, fact: Fact, said: &mut Said) {
+        match fact.check() {
+            Ok(()) => said.facts.push(fact),
+            Err(_) => said.pass.skipped += 1,
+        }
+    }
+}
+
+type Told = (Option<AccountLink>, Vec<LimitReading>);
+
+/// The first JSON value of a message. Two writers of one file can leave the end of a
+/// longer message after a shorter one.
+fn first<'de, T: serde::Deserialize<'de>>(message: &'de [u8]) -> Result<T, Unreadable> {
+    let mut values = serde_json::Deserializer::from_slice(message).into_iter::<T>();
+    values.next().and_then(Result::ok).ok_or(Unreadable)
+}
+
+/// What both sources know the same way about a reading.
+struct Seen<'a> {
+    writer: &'a WriterId,
+    from: Origin,
+    at: UtcMs,
+}
+
+impl Seen<'_> {
+    fn reading(&self, window: windows::Window, share: Option<f64>) -> LimitReading {
+        LimitReading {
+            provider: crate::provider(),
+            writer: self.writer.clone(),
+            other_writers: vec![],
+            at: self.at,
+            source: self.from.source(),
+            account: None,
+            session: None,
+            login: None,
+            window: window.id,
+            label: window.label,
+            kind: window.kind,
+            length_ms: window.length_ms,
+            scope: window.scope,
+            scope_of: window.scope_of,
+            amount: pacer_domain::Amount {
+                fraction: share,
+                ..Default::default()
+            },
+            step: Some(0.01),
+            low_by: Some(0.01),
+            starts: None,
+            resets: None,
+            at_end: vec![],
+            refusing: None,
+            extras: Extras::default(),
+        }
+    }
+}
+
+/// A share of a limit. Over 1 is possible; below 0 or no number is nonsense.
+fn share(number: f64) -> Option<f64> {
+    (number.is_finite() && number >= 0.0).then_some(number)
+}
+
+fn seconds(since_1970: u64) -> Option<UtcMs> {
+    let at = i64::try_from(since_1970).ok()?.checked_mul(1000)?;
+    (at > 0).then_some(UtcMs(at))
+}
+
+#[cfg(test)]
+mod tests;

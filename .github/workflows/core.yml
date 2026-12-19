@@ -54,3 +54,7 @@ jobs:
 
       - name: pacer-domain for WebAssembly
         run: cargo build -p pacer-domain --target wasm32-unknown-unknown --locked
+
+      # With the runner's own node: the plugin has no packages.
+      - name: Claude Code plugins
+        run: node --test plugins/tests/*.test.mjs

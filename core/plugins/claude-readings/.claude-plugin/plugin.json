@@ -1,0 +1,8 @@
+{
+  "name": "pacer-readings",
+  "version": "0.1.0",
+  "description": "Tells Pacer, on this machine, how much of your limits is used. Claude never sees it.",
+  "author": { "name": "Pacer" },
+  "homepage": "https://pacer.andrechek.com",
+  "license": "MIT"
+}

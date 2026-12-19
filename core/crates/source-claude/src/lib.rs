@@ -5,10 +5,12 @@
 //! message id: it is the record, and whatever is pushed sooner is completed by it
 //! (`pacer_domain::settle`).
 
+mod readings;
 mod transcript;
 
 use pacer_domain::ProviderId;
 
+pub use readings::Inbox;
 pub use transcript::{Places, Transcripts};
 
 /// Claude Code, in every fact these sources write.

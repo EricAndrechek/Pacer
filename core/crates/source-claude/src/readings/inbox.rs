@@ -1,0 +1,252 @@
+//! The folder where the plugin and the statusline step leave what they saw.
+//! `core/docs/inbox.md` is the whole agreement with them.
+
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
+
+use pacer_domain::{SourceId, UtcMs, WriterId};
+use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
+
+use super::{Decoder, Origin, Said};
+
+/// Younger than this, a file that cannot be read may be in the middle of being written,
+/// and a statusline's stays where it is: the step looks there for what it last said, and
+/// without it would write at every redraw.
+const YOUNG_MS: i64 = 60_000;
+
+/// Many times the longest message, so that nothing strange fills the memory.
+const LONGEST: u64 = 1024 * 1024;
+
+/// Files that a Pacer began to read and could not store, before no more are taken.
+const MOST_TAKEN: usize = 2_000;
+
+/// Counts what this process took, for names that no two files have.
+static TAKEN: AtomicU64 = AtomicU64::new(0);
+
+const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
+
+/// A process makes one and keeps it: it remembers what it stored, and stores no limit
+/// again that did not move.
+pub struct Inbox {
+    folder: PathBuf,
+    clock: Arc<dyn Clock>,
+    writer: WriterId,
+    /// None until something was stored.
+    decoder: Mutex<Option<Decoder>>,
+}
+
+struct Waiting {
+    path: PathBuf,
+    from: Origin,
+    written: UtcMs,
+}
+
+impl Waiting {
+    fn is_young(&self, now: UtcMs) -> bool {
+        (0..YOUNG_MS).contains(&(now.0 - self.written.0))
+    }
+
+    /// Whether it is read where it is, for now.
+    fn stays(&self, now: UtcMs) -> bool {
+        self.from == Origin::Statusline && self.is_young(now)
+    }
+}
+
+impl Inbox {
+    /// What waits in `folder`, which is `inbox` in Pacer's data folder. `writer` is the
+    /// store's id, which every fact from this machine carries.
+    pub fn new(folder: PathBuf, writer: WriterId, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            folder,
+            clock,
+            writer,
+            decoder: Mutex::new(None),
+        }
+    }
+
+    /// Makes the folder, for its owner only. Its being there is what tells the plugin and
+    /// the statusline step that there is a Pacer to write for, so only setup does this.
+    pub fn make(&self) -> Result<(), SourceError> {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let made = builder.create(self.taken());
+        made.map_err(failed("making the inbox"))
+    }
+
+    /// Where a file goes that a Pacer has begun to read. What is found here was begun by
+    /// one that did not finish, or is at it now: reading it again changes nothing.
+    fn taken(&self) -> PathBuf {
+        self.folder.join("taken")
+    }
+
+    /// Makes what waits ours, so that a writer who uses a name again starts a new file.
+    fn take(&self, now: UtcMs) -> Result<(), SourceError> {
+        // Nothing has been stored for a long time. What comes now waits under its own
+        // name, where it is written over, or this folder would grow without end.
+        if list(&self.taken()).is_ok_and(|taken| taken.len() >= MOST_TAKEN) {
+            return Ok(());
+        }
+        let mut made = false;
+        for waiting in list(&self.folder).map_err(failed("reading the inbox"))? {
+            if waiting.stays(now) {
+                continue;
+            }
+            if !made {
+                self.make()?;
+                made = true;
+            }
+            // A name of its own: the same one may still be here from last time, even from
+            // this very millisecond.
+            let name = waiting.path.file_name().unwrap_or_default();
+            let mut own = std::ffi::OsString::from(name);
+            let nth = TAKEN.fetch_add(1, Ordering::Relaxed);
+            own.push(format!(".{}.{}.{nth}", now.0, std::process::id()));
+            match fs::rename(&waiting.path, self.taken().join(own)) {
+                // Another Pacer was quicker.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                moved => moved.map_err(failed("taking from the inbox"))?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl UsageSource for Inbox {
+    fn id(&self) -> SourceId {
+        SourceId::new("inbox")
+    }
+
+    fn wake(&self) -> Wake {
+        if self.folder.is_dir() {
+            Wake::Changes(vec![self.folder.clone()])
+        } else {
+            Wake::Every(LOOK_AGAIN)
+        }
+    }
+
+    /// No checkpoints: what was read is gone. `changed` is no help either, as there is
+    /// never more here than a glance takes in.
+    fn catch_up(
+        &self,
+        _changed: Option<&[PathBuf]>,
+        _from: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        if !self.folder.is_dir() {
+            return Err(SourceError::Unavailable("no inbox"));
+        }
+        let now = self.clock.now();
+        self.take(now)?;
+        let mut files = match list(&self.taken()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => vec![],
+            taken => taken.map_err(failed("reading the inbox"))?,
+        };
+        let mut staying = list(&self.folder).map_err(failed("reading the inbox"))?;
+        staying.retain(|file| file.stays(now));
+        files.extend(staying);
+        files.sort_by(|a, b| (a.written, &a.path).cmp(&(b.written, &b.path)));
+
+        let mut known = self.decoder.lock().unwrap_or_else(PoisonError::into_inner);
+        // Forgotten until these facts are stored, so that whatever goes wrong before, the
+        // next pass tells them again.
+        let before = known.take();
+        // The first pass may be the only one: a command takes in what waits, answers and
+        // ends. It says all it knows. Later ones keep the last repeat of a limit to
+        // themselves until the limit moves.
+        let is_first = before.is_none();
+        let mut decoder = before.unwrap_or_else(|| Decoder::new(self.writer.clone()));
+        let (mut said, mut done) = (Said::default(), Vec::new());
+        for file in &files {
+            let message = match read(&file.path) {
+                // Another Pacer was quicker.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                // Someone else's, after a `sudo claude`: it must not stay for ever.
+                read => read.unwrap_or_default(),
+            };
+            let skipped = said.pass.skipped;
+            let is_read = decoder.read(file.from, &message, file.written.min(now), &mut said);
+            if !is_read && file.is_young(now) {
+                said.pass.skipped = skipped;
+            } else if !file.stays(now) {
+                done.push(&file.path);
+            }
+        }
+        if is_first {
+            decoder.rest(&mut said);
+        }
+        if !said.facts.is_empty() {
+            out(Batch {
+                facts: said.facts,
+                ..Batch::default()
+            })?;
+        }
+        *known = Some(decoder);
+        // Only now: until the facts are stored the files are the only copy.
+        for path in done {
+            let _ = fs::remove_file(path);
+        }
+        Ok(said.pass)
+    }
+}
+
+/// The messages in a folder. Names from sources this version does not know stay where
+/// they are, for one that does.
+fn list(folder: &Path) -> io::Result<Vec<Waiting>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let from = if name.starts_with("plugin-") {
+            Origin::Plugin
+        } else if name.starts_with("statusline-") {
+            Origin::Statusline
+        } else {
+            continue;
+        };
+        // Gone since it was listed: another Pacer was quicker.
+        let Ok(about) = entry.metadata() else {
+            continue;
+        };
+        if about.is_file() {
+            found.push(Waiting {
+                path: entry.path(),
+                from,
+                written: written(&about),
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// To the second: in the part below, the step keeps a note of its own.
+fn written(about: &fs::Metadata) -> UtcMs {
+    let since = about
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let seconds = since.and_then(|since| i64::try_from(since.as_secs()).ok());
+    UtcMs(seconds.unwrap_or_default().saturating_mul(1000))
+}
+
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let mut message = Vec::new();
+    File::open(path)?.take(LONGEST).read_to_end(&mut message)?;
+    Ok(message)
+}
+
+fn failed(what: &'static str) -> impl Fn(io::Error) -> SourceError {
+    move |error| SourceError::Failed {
+        what,
+        code: error.raw_os_error(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

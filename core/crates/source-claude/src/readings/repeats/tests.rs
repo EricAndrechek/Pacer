@@ -1,0 +1,123 @@
+use pacer_domain::{
+    Amount, Extras, LimitScope, ProviderId, SourceId, WindowId, WindowKind, WriterId,
+};
+
+use super::*;
+
+const MINUTE: i64 = 60_000;
+const HOURS_5: i64 = 5 * 60 * MINUTE;
+
+fn reading(at: i64, percent: u32, resets: Option<i64>) -> LimitReading {
+    LimitReading {
+        provider: ProviderId::new("claude-code"),
+        writer: WriterId::new("w1"),
+        other_writers: vec![],
+        at: UtcMs(at),
+        source: SourceId::new("plugin"),
+        account: Some(AccountId::in_realm("anthropic", "acme")),
+        session: None,
+        login: None,
+        window: WindowId::new("five_hour"),
+        label: None,
+        kind: WindowKind::Rolling,
+        length_ms: Some(HOURS_5),
+        scope: LimitScope::Account,
+        scope_of: None,
+        amount: Amount::share(f64::from(percent) / 100.0),
+        step: None,
+        low_by: None,
+        starts: None,
+        resets: resets.map(UtcMs),
+        at_end: vec![],
+        refusing: Some(false),
+        extras: Extras::default(),
+    }
+}
+
+/// The minutes and levels that are stored, for readings taken in this order.
+fn stored(readings: impl IntoIterator<Item = LimitReading>) -> Vec<(i64, f64)> {
+    let mut repeats = Repeats::default();
+    let mut stored = Vec::new();
+    for reading in readings {
+        stored.extend(repeats.take(reading));
+    }
+    stored
+        .iter()
+        .map(|r| (r.at.0 / MINUTE, r.amount.used_fraction().unwrap() * 100.0))
+        .collect()
+}
+
+#[test]
+fn a_level_is_stored_when_it_moves_with_the_last_of_the_one_before() {
+    let levels = [41, 41, 41, 42, 42, 42, 43];
+    let taken = (0..)
+        .zip(levels)
+        .map(|(minute, level)| reading(minute * MINUTE, level, None));
+    let moves = [(0, 41.0), (2, 41.0), (3, 42.0), (5, 42.0), (6, 43.0)];
+    assert_eq!(stored(taken), moves);
+}
+
+#[test]
+fn a_level_that_stays_is_stored_now_and_then() {
+    let taken = (0..20).map(|half| reading(half * MINUTE / 2, 41, None));
+    assert_eq!(stored(taken), [(0, 41.0), (5, 41.0)]);
+}
+
+/// Its times differ in every answer. One cycle is one cycle all the same, and the next
+/// is another even at the same level.
+#[test]
+fn the_last_reading_before_a_reset_is_kept() {
+    let reset = 300 * MINUTE;
+    let taken = [
+        reading(296 * MINUTE, 99, Some(reset + 417)),
+        reading(298 * MINUTE, 99, Some(reset - 1_000)),
+        reading(299 * MINUTE, 99, Some(reset + 2)),
+        reading(301 * MINUTE, 99, Some(reset + HOURS_5)),
+    ];
+    assert_eq!(stored(taken), [(296, 99.0), (299, 99.0), (301, 99.0)]);
+}
+
+#[test]
+fn a_refusal_at_the_same_level_is_news() {
+    let refused = LimitReading {
+        refusing: Some(true),
+        ..reading(MINUTE, 100, None)
+    };
+    let taken = [reading(0, 100, None), refused];
+    assert_eq!(stored(taken).len(), 2);
+}
+
+#[test]
+fn an_answer_that_was_overtaken_does_not_become_the_latest() {
+    let taken = [
+        reading(2 * MINUTE, 43, None),
+        reading(MINUTE, 42, None),
+        reading(MINUTE, 43, None),
+        reading(3 * MINUTE, 43, None),
+        reading(4 * MINUTE, 44, None),
+    ];
+    assert_eq!(stored(taken), [(2, 43.0), (1, 42.0), (3, 43.0), (4, 44.0)]);
+}
+
+#[test]
+fn what_was_held_is_there_for_who_asks_once() {
+    let mut repeats = Repeats::default();
+    repeats.take(reading(0, 41, None));
+    assert_eq!(repeats.take(reading(2 * MINUTE, 41, None)), []);
+    let rest = repeats.rest();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0].at, UtcMs(2 * MINUTE));
+    assert_eq!(repeats.rest(), []);
+}
+
+#[test]
+fn what_is_remembered_does_not_grow() {
+    let mut repeats = Repeats::default();
+    for hour in 0..10_000 {
+        let mut one = reading(hour * 60 * MINUTE, 41, None);
+        one.account = None;
+        one.session = Some(SessionId::new(format!("s{hour}")));
+        repeats.take(one);
+    }
+    assert!(repeats.limits.len() <= MANY + 1);
+}

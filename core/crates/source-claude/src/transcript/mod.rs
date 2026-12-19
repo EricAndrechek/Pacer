@@ -11,12 +11,12 @@ mod batches;
 mod checkpoint;
 mod files;
 mod lines;
-mod loose;
+pub(crate) mod loose;
 mod places;
 mod reader;
 mod refusals;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod time;
 mod wire;
 
