@@ -55,8 +55,7 @@ impl Folder {
     fn asking(&self) -> (Asking, Places) {
         let places = Places {
             home: self.0.clone(),
-            config_dir: None,
-            xdg_config_home: None,
+            ..Places::default()
         };
         let kept = self.0.join("asked.json");
         let asking = Asking::new(places.clone(), None, WriterId::new("w"), kept);

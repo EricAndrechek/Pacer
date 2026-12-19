@@ -116,6 +116,9 @@ fn here<'f>(
             continue;
         };
         let id = projects.shown_as(&id);
+        if id.is_of_agents() {
+            continue;
+        }
         let seen = looks.iter().rev().find(|look| look.repository.is_some());
         let repository = seen.and_then(|look| look.repository.as_ref());
         let place = match repository {

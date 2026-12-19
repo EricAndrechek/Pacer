@@ -4,12 +4,16 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use memchr::memmem::Finder;
-use pacer_domain::{Extras, Fact, SessionEvent, SessionEventKind, SessionId, UtcMs, WriterId};
+use pacer_domain::{
+    AccountId, AccountLink, Evidence, Extras, Fact, SessionEvent, SessionEventKind, SessionId,
+    UtcMs, WriterId,
+};
 use pacer_ports::{Pass, Why};
 use serde::de::IgnoredAny;
 
 use super::answers::{self, Around, Missing};
-use super::checkpoint::{GivenBy, Name, SoFar};
+use super::checkpoint::{GivenBy, Name, OfDesktop, SoFar};
+use super::desktop::{ENTRYPOINTS, Records};
 use super::files::Part;
 use super::wire::{Line, Refusal, Retry};
 use super::{ClientVersion, cost_state, refusals};
@@ -48,9 +52,25 @@ const END: usize = 2 * 1024;
 /// A line from longer after the last change of its file has a wrong date.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// What says whose a session of Claude Desktop's is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Owners<'a> {
+    /// Of all that is in the transcript, where its place says that.
+    pub place: Option<&'a AccountId>,
+    pub records: Option<&'a Records>,
+}
+
+impl<'a> Owners<'a> {
+    fn of(self, session: &str) -> Option<&'a AccountId> {
+        let recorded = || self.records?.account(session);
+        self.place.or_else(recorded)
+    }
+}
+
 pub struct Reader<'a> {
     writer: &'a WriterId,
     part: &'a Part,
+    owners: Owners<'a>,
     /// When the file was last changed.
     written: UtcMs,
     pub so_far: SoFar,
@@ -60,10 +80,17 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(writer: &'a WriterId, part: &'a Part, written: UtcMs, so_far: SoFar) -> Self {
+    pub fn new(
+        writer: &'a WriterId,
+        part: &'a Part,
+        owners: Owners<'a>,
+        written: UtcMs,
+        so_far: SoFar,
+    ) -> Self {
         Self {
             writer,
             part,
+            owners,
             written,
             so_far,
             facts: Vec::new(),
@@ -153,6 +180,7 @@ impl<'a> Reader<'a> {
 
     fn read(&mut self, line: &Line, raw: &[u8]) {
         self.first(line);
+        self.of_desktop(line);
         match line.kind.get() {
             Some("assistant") => self.answer(line, raw),
             Some("system") if line.subtype.get() == Some("api_error") => {
@@ -208,6 +236,10 @@ impl<'a> Reader<'a> {
         if *self.part != Part::Session {
             return;
         }
+        // Asked once for every session, as older lines of Desktop's do not say that they are.
+        if let Some(account) = self.owners.of(session) {
+            self.belongs(session, Some(account.clone()), at);
+        }
         let mut extras = Extras::default();
         if let Some(entrypoint) = line.entrypoint.get() {
             extras.set(&provider(), "entrypoint", entrypoint.into());
@@ -221,6 +253,65 @@ impl<'a> Reader<'a> {
         if let Some(name) = &self.so_far.name {
             let name = name.name.clone();
             self.name_event(session, Some(name));
+        }
+    }
+
+    /// A line of Claude Desktop's is not of whoever is logged in to Claude Code, who is
+    /// another account as often as not. So where nothing says whose it is, that is said.
+    fn of_desktop(&mut self, line: &Line) {
+        let by = line.entrypoint.get();
+        let is_its = self.owners.place.is_some() || by.is_some_and(|by| ENTRYPOINTS.contains(&by));
+        let (true, Some(at), Some(session)) = (is_its, line.at(), line.session()) else {
+            return;
+        };
+        // Desktop makes a copy of a session in the same account, and may forget the first.
+        let copy = || self.owners.of(line.session_id.get()?);
+        let account = self.owners.of(session).or_else(copy).cloned();
+        self.belongs(session, account, at);
+    }
+
+    /// The store is told once, at the first line.
+    fn belongs(&mut self, session: &str, account: Option<AccountId>, at: UtcMs) {
+        let last = self.so_far.desktop.as_ref();
+        if last.is_some_and(|last| last.session == session) {
+            return;
+        }
+        self.so_far.desktop = Some(OfDesktop {
+            session: session.to_owned(),
+            nobody_since: account.is_none().then_some(at),
+        });
+        self.keep(Ok(vec![self.link(session, account, at)]));
+    }
+
+    /// Desktop writes its record later than a session's first lines. What was said of these
+    /// is then said again with the name, which takes the place of none.
+    pub fn name_late(&mut self) {
+        let Some(last) = &self.so_far.desktop else {
+            return;
+        };
+        let (Some(at), Some(account)) = (last.nobody_since, self.owners.of(&last.session)) else {
+            return;
+        };
+        let link = self.link(&last.session, Some(account.clone()), at);
+        self.so_far.desktop = Some(OfDesktop {
+            session: last.session.clone(),
+            nobody_since: None,
+        });
+        self.keep(Ok(vec![link]));
+    }
+
+    fn link(&self, session: &str, account: Option<AccountId>, at: UtcMs) -> AccountLink {
+        AccountLink {
+            provider: provider(),
+            writer: self.writer.clone(),
+            at,
+            account,
+            session: Some(SessionId::new(session)),
+            login: None,
+            evidence: Evidence::SessionRecord,
+            plan: None,
+            name: None,
+            extras: Extras::default(),
         }
     }
 

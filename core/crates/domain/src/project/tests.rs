@@ -597,6 +597,67 @@ fn the_projects_of_one_folder() {
 }
 
 #[test]
+fn what_agents_of_claude_desktop_work_in_is_one_project() {
+    const AGENTS: &str = "folder:w1:Claude Desktop (agent)";
+    let kept =
+        "/Users/sam/Library/Application Support/Claude/local-agent-mode-sessions/u/o/local_1";
+    let outputs = format!("{kept}/outputs");
+    let there = |folder: &str| vec![see(1, folder)];
+    let gone = |folder: &str| vec![see(1, folder).gone()];
+    for (what, folder, seen, project) in [
+        ("in its machine", "/sessions/quiet-otter", vec![], AGENTS),
+        (
+            "which is not on this computer",
+            "/sessions/quiet-otter/mnt/outputs",
+            gone("/sessions/quiet-otter/mnt/outputs"),
+            AGENTS,
+        ),
+        (
+            "a folder of somebody's own by that name",
+            "/sessions/app",
+            there("/sessions/app"),
+            "folder:w1:/sessions/app",
+        ),
+        (
+            "what is gone of a repository of their own",
+            "/sessions/app/.worktrees/x",
+            vec![
+                see(1, "/sessions/app/.worktrees/x")
+                    .of("/sessions/app", ACME, &["c1"])
+                    .gone(),
+            ],
+            A,
+        ),
+        ("where Desktop keeps it", &outputs, there(&outputs), AGENTS),
+        ("gone since", &outputs, gone(&outputs), AGENTS),
+        (
+            "only like it",
+            "/w/sessions/x",
+            vec![],
+            "folder:w1:/w/sessions/x",
+        ),
+    ] {
+        let looks: Vec<_> = seen.iter().map(See::look).collect();
+        let looks: Vec<_> = looks.iter().collect();
+        let projects = projects_of(&WriterId::new("w1"), folder, &looks);
+        assert_eq!(projects, [(UtcMs(i64::MIN), id(project))], "{what}");
+        // Looks at it make no other project of it.
+        let all = Projects::new(&looks, &[id(project)], &[]);
+        assert_eq!(all.all().len(), 1, "{what}");
+    }
+    // What one of them cloned has a project of its own elsewhere, and stays that.
+    let clone = see(1, &outputs).repo(ACME, &["c1"]).look();
+    let app = see(1, "/w/app").repo(ACME, &["c1"]).look();
+    let projects = Projects::new(&[&clone, &app], &[id(AGENTS), id(A)], &[]);
+    assert_eq!(projects.all().len(), 2);
+    assert!(projects.suggestions().is_empty());
+    let held = [id(AGENTS), id("folder:w1:/w/app")];
+    let projects = Projects::new(&[], &held, &[]);
+    let names = projects.display_names(str::to_owned);
+    assert_eq!(names[&held[0]], "Claude Desktop (agent)");
+}
+
+#[test]
 fn the_persons_word_wins_and_can_be_taken_back() {
     let renamed = [
         see(1, "/w/app").repo(ACME, &["c1"]),

@@ -42,9 +42,21 @@ pub struct SoFar {
     /// When the last event about the name says it happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_at: Option<UtcMs>,
+    /// The session of Claude Desktop's that the last such line was of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<OfDesktop>,
     /// What the store was told is missing, of all that was read.
     #[serde(default, skip_serializing_if = "Gaps::is_empty")]
     pub gaps: Gaps,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OfDesktop {
+    pub session: String,
+    /// The store was told that from then on it is not known whose it is. That can be found
+    /// out later. `None` when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nobody_since: Option<UtcMs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

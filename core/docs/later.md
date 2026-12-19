@@ -48,6 +48,20 @@ from the facts, so it can change at any time and correct what came before.
 - `sessions`, `mode`, `feedback` and `plugin` are the Mac app's commands only. `PACER_PACING`
   and the files of `pacer mode` are obeyed.
 
+## Claude Desktop
+
+- **Where it is looked for** (`transcript/desktop.rs`): what it keeps by a name that begins with
+  `Claude`, in the one folder where programs on a Mac keep things. One that was started with
+  another folder (`--user-data-dir`) or with a `CLAUDE_CONFIG_DIR` of its own is not found. The Mac
+  app knows those from the programs that run and from its settings.
+- **On Linux and Windows** nobody has seen yet where it keeps its sessions, so it is not looked
+  for. `Places::apps` is all that it takes.
+- **A record that comes late.** A session that Desktop runs is nobody's until its record says
+  which it is. That is asked again with the next line of its transcript, else when the daemon looks
+  at everything, half an hour later at most. One whose lines do not say that Desktop ran it (an
+  older version's, or begun in a terminal) is asked after only when it is first read, and then
+  again at the first line that does.
+
 ## Telemetry
 
 - **Requests that no transcript has are of no known project.** `usage --by project` shows them

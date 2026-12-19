@@ -66,6 +66,23 @@ fn a_session_is_not_on_its_account_when_the_windows_end_at_another_time() {
     assert_eq!(levels.len(), 4);
 }
 
+/// Claude Desktop's: who signs in to Claude Code since then changes nothing.
+#[test]
+fn a_session_with_a_login_of_its_own_does_not_follow_the_machine() {
+    let of = |evidence| {
+        let world = World::new([
+            moved(90, "acme", None, Evidence::LoginFile),
+            moved(60, "acme", Some("s1"), evidence),
+            moved(30, "globex", None, Evidence::Switcher),
+        ]);
+        let session = world.session("s1");
+        (session.account.unwrap(), session.since)
+    };
+    let switched = Some(UtcMs(NOON - 30 * MINUTE));
+    assert_eq!(of(Evidence::Response), ("globex".to_owned(), switched));
+    assert_eq!(of(Evidence::SessionRecord), ("acme".to_owned(), None));
+}
+
 /// The server writes the same moment a little differently each time.
 #[test]
 fn a_moment_that_jitters_is_the_same() {
