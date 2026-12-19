@@ -39,8 +39,11 @@ A folder whose path is too long for the daemon's socket in it (over a hundred le
 same way, before anything is written.
 `PACER_DATA_DIR` has to be a whole path: from every command, a relative one is refused, as it would be
 another folder wherever the program is run (the statusline step and the plugins ignore it). As root
-with the home folder of somebody else, nothing that writes is run: root's files in it would not be the
-person's to change. A settings file that is a pipe, a device or a folder is "not a file", and is not
+with a home folder that is somebody else's (by `sudo`, or in a container that has it from outside), every
+command that writes says no: root's files in it would not be the person's to change, and a folder of
+root's would keep their own Pacer out. The exceptions are a `PACER_DATA_DIR` that was given, and a data
+folder there that is root's already. `pacer setup` has none, as it also writes Claude Code's settings.
+A settings file that is a pipe, a device or a folder is "not a file", and is not
 read.
 
 ## Claude Code's settings

@@ -64,41 +64,33 @@ pub fn locations() -> Result<Locations, Failure> {
     Ok(places)
 }
 
-/// Every command that can write: what root writes in somebody's home, because the person
-/// came by `sudo`, they could not change or delete. A container's root that works in a home
-/// folder mounted from outside is no such case, and goes on.
+/// Every command that can write: what root writes in somebody's home they could not change
+/// or delete, and a folder of root's there keeps their own Pacer out from then on. However
+/// root came there: a container that has a home folder from outside does the same to it.
+/// Where root has a folder already there is nothing to break, and whoever names one means it.
 /// The gate asks before it writes its own state, which is in that home too.
 pub fn root_in_the_home_of_another(places: &Locations) -> Result<(), Failure> {
-    let Ok(found) = fs::metadata(&places.home) else {
-        return Ok(());
-    };
-    if !came_by_sudo(
-        |name| std::env::var_os(name).is_some(),
-        parent_name().as_deref(),
-    ) {
+    let owner = |path: &Path| fs::metadata(path).ok().map(|found| found.uid());
+    let is_named = variable("PACER_DATA_DIR").is_some_and(|folder| !folder.is_empty());
+    let may = is_named || may_write(owner(&places.home), owner(&places.data), user());
+    if may {
         return Ok(());
     }
-    not_root_in_a_home_of_another(&places.home, found.uid(), user())
+    Err(Failure::no_answer(format!(
+        "Pacer runs as root here, and what root writes in {} its owner could not change. Run it \
+         without sudo, or set PACER_DATA_DIR to a folder of root's.",
+        places.home.display()
+    )))
 }
 
-/// Whether root was asked for by somebody else: `sudo`, `doas`, `pkexec` or the like say so
-/// in the environment, and `su` and `run0` only by being the parent.
-fn came_by_sudo(is_set: impl Fn(&str) -> bool, parent: Option<&str>) -> bool {
-    let said = ["SUDO_UID", "DOAS_USER", "PKEXEC_UID"]
-        .into_iter()
-        .any(is_set);
-    said || parent.is_some_and(|name| ["sudo", "doas", "pkexec", "su", "run0"].contains(&name))
+/// `home` and `data` are who owns them, if they are there.
+fn may_write(home: Option<u32>, data: Option<u32>, user: u32) -> bool {
+    let is_others = home.is_some_and(|owner| owner != 0);
+    user != 0 || !is_others || data == Some(0)
 }
 
-/// The name of the program that started this one, where /proc says it.
-fn parent_name() -> Option<String> {
-    let parent = std::os::unix::process::parent_id();
-    let name = fs::read_to_string(format!("/proc/{parent}/comm")).ok()?;
-    Some(name.trim().to_owned())
-}
-
-/// With `sudo` the home folder can stay the person's, and what root writes there they
-/// could not change or delete.
+/// What setup writes is in the home folder wherever Pacer's own folder is, so it is
+/// stricter.
 pub fn not_root_in_a_home_of_another(home: &Path, owner: u32, user: u32) -> Result<(), Failure> {
     if owner != user && user == 0 {
         return Err(Failure::no_answer(format!(
@@ -363,17 +355,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn root_is_only_stopped_where_somebody_came_by_sudo() {
-        assert!(came_by_sudo(|name| name == "SUDO_UID", None));
-        assert!(came_by_sudo(|name| name == "DOAS_USER", None));
-        assert!(came_by_sudo(|_| false, Some("sudo")));
-        // A container, with a home folder from outside that belongs to another number.
-        assert!(!came_by_sudo(|_| false, Some("bash")));
-        assert!(!came_by_sudo(|_| false, None));
+    fn root_makes_nothing_in_the_home_of_somebody_else() {
+        let (root, sam) = (Some(0), Some(1000));
+        assert!(!may_write(sam, None, 0));
+        assert!(!may_write(sam, sam, 0));
+        assert!(may_write(sam, root, 0));
+        assert!(may_write(root, None, 0));
+        assert!(may_write(None, None, 0));
+        // Anybody but root can only write where they may.
+        assert!(may_write(sam, sam, 1000));
+        assert!(may_write(root, None, 1000));
     }
 
     #[test]
-    fn root_does_not_write_in_the_home_of_somebody_else() {
+    fn setup_is_not_for_root_in_the_home_of_somebody_else() {
         let home = Path::new("/home/sam");
         let refused = not_root_in_a_home_of_another(home, 1000, 0).unwrap_err();
         assert_eq!(
