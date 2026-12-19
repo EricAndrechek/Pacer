@@ -49,7 +49,7 @@ first() {
   says 'enable-linger'
   grep -q 'updates' /tmp/out && fail 'it promises updates to a program that was put there by hand'
   diff -r /before /person || fail 'it changed something'
-  person sh -c 'mkdir ~/.local/share/pacer && echo ~/.local/bin/pacer >~/.local/share/pacer/installed-by-script'
+  person sh -c 'mkdir -m 700 ~/.local/share/pacer && echo ~/.local/bin/pacer >~/.local/share/pacer/installed-by-script'
   person $pacer setup >/tmp/out 2>&1 || :
   says 'Automatic updates are on. The daemon looks every 6 hours.'
   rm -r /person/.local/share/pacer

@@ -259,7 +259,7 @@ sleep 2
   not_ok 'counted again' "$before, $after, $(of_store changes), by $(of_store counted_by)"
 answers 0.1.0 && [ "$(says 'it ended')" = 0 ] &&
   [ "$(says 'Nothing new is stored at the moment: this Pacer is older than the one that keeps the history here, so update it.')" = 1 ] &&
-  [ "$(says '')" = 2 ] && ok 'the old daemon stays and says so once' || not_ok 'old daemon' "$(cat "$HOME/log")"
+  [ "$(says '')" = 3 ] && ok 'the old daemon stays and says so once' || not_ok 'old daemon' "$(cat "$HOME/log")"
 write 1
 expect 'and so does a command' 'so it is missing here: this Pacer is older than the one that keeps the history here, so update it.' \
   sh -c "'$old' usage all | tr '\n' ' '"
