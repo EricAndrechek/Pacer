@@ -160,6 +160,44 @@ fn setup_refuses_a_folder_that_can_be_swapped_from_above() {
 }
 
 #[test]
+fn a_home_that_others_may_write_in_is_named_with_the_command_that_closes_it() {
+    let home = Home::new();
+    let own = home.path("");
+    let before = mode(&own);
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o777)).unwrap();
+    let setup = |home: &Home| {
+        let mut run = command(home, "setup --yes --no-service");
+        run.env("PACER_DATA_DIR", home.path("pacer"))
+            .output()
+            .unwrap()
+    };
+    let output = setup(&home);
+    assert_eq!(output.status.code(), Some(2));
+    let refused = said(&output);
+    assert!(refused.contains("Others can change ~, and"), "{refused}");
+    assert!(refused.contains("Type `chmod go-w ~`, or"), "{refused}");
+
+    // Doctor too, though there is no folder of Pacer's yet.
+    let mut run = command(&home, "doctor");
+    let doctor = run
+        .env("PACER_DATA_DIR", home.path("pacer"))
+        .output()
+        .unwrap();
+    assert_eq!(doctor.status.code(), Some(1));
+    assert!(
+        shown(&doctor).contains("> chmod go-w ~\n"),
+        "{}",
+        shown(&doctor)
+    );
+
+    // And that is all it takes.
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = setup(&home);
+    assert!(output.status.success(), "{}", said_of(&output));
+    fs::set_permissions(&own, fs::Permissions::from_mode(before)).unwrap();
+}
+
+#[test]
 fn a_folder_of_somebody_else_is_refused_by_setup_and_doctor_without_a_chmod() {
     let home = Home::new();
     // Whatever is not the person's own and is there: not for a program run by root.

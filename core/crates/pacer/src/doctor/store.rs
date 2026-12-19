@@ -20,17 +20,18 @@ pub const ABOUT: &str = "store";
 /// The store, if there is one that can be read, with everything taken in that can be.
 pub fn look(here: &Here, checks: &mut Vec<Check>) -> Option<Pacer> {
     let data = here.short(&here.data);
+    // Also of one that is not there yet, which setup would refuse to make.
+    if let Some(doubt) = folder_doubt(here) {
+        let mut check = Check::todo(ABOUT, doubt.instead());
+        check.run.extend(doubt.run);
+        checks.push(check);
+    }
     if !here.data.is_dir() {
         checks.push(Check::note(
             ABOUT,
             "There is none yet: `pacer usage` makes it.",
         ));
         return None;
-    }
-    if let Some(doubt) = folder_doubt(here) {
-        let mut check = Check::todo(ABOUT, doubt.instead());
-        check.run.extend(doubt.run);
-        checks.push(check);
     }
     let found = fs::metadata(&here.data);
     // A folder that others may write in, or that is another's, is said above.

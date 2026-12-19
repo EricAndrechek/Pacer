@@ -2,10 +2,13 @@
 //! Claude Code is then told to run (the plugins), so whoever else could change it would
 //! have their code run as the person. And whether the daemon can answer there.
 
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::SocketAddr;
+use std::path::Path;
 
 use pacer_api::SOCKET;
-use pacer_platform_native::files::{Unsafe, unsafe_for_own};
+use pacer_platform_native::files::{Unsafe, unsafe_for_own, user};
 
 use super::Here;
 use crate::Failure;
@@ -83,9 +86,14 @@ fn is_unsafe(here: &Here) -> Option<Doubt> {
                 "Others can change {}, and so take {data} away and put their own there.",
                 here.short(&above)
             ),
-            run: None,
+            // Often the home folder itself, as some virtual machines are made.
+            run: is_own(&above).then(|| format!("chmod go-w {}", here.short(&above))),
         },
     })
+}
+
+fn is_own(folder: &Path) -> bool {
+    fs::metadata(folder).is_ok_and(|found| found.uid() == user())
 }
 
 /// Refuses a folder that will not do, before anything is put in it.
