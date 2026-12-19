@@ -18,8 +18,9 @@ name: Core release
 #
 # The secrets CORE_UPDATE_ED25519_KEY and CORE_UPDATE_MLDSA65_KEY belong to the
 # ENVIRONMENT `core-release`, never to the repository. The environment must exist before
-# they are set, allow the branch main alone and ask the owner for approval: that is what
-# keeps them from a changed copy of this file on another branch. The `if` below only
+# they are set and allow the branch main alone: that is what keeps them from a changed copy
+# of this file on another branch. Nobody is asked for an approval and no step needs the
+# owner's Mac, as with the Mac app's releases (his decision, 2026-12-19). The `if` below only
 # saves a run. Pull requests never start this workflow.
 #
 # The pieces run on any machine with Docker: core/install/build.sh builds, and

@@ -432,13 +432,19 @@ From tests on macOS 15.7, 26.6, 27.0 and 27.3
   keychain API would prompt with the executable's name. Anthropic has said it
   is tightening this item, so a failed read means "unavailable", never a
   retry loop.
-- **Setup screen** on first launch, one pass, each row live, with a direct
-  link wherever macOS needs System Settings:
-  - the background agent;
-  - notifications;
-  - the `pacer` command (one password prompt, only where `/usr/local/bin`
-    belongs to root);
-  - the Claude Code hookup, with its diff.
+- **Setup screen** on first launch [decided 2026-12-19], as in
+  [the picture](setup-screen.png):
+  1. Switches to choose with. Nothing happens yet. On from the start: the
+     background agent, limits (the Claude Code hookup, with its diff behind
+     "Show what changes"), notifications, and the `pacer` command (one password
+     prompt, only where `/usr/local/bin` belongs to root). Off: agents waiting at
+     a limit. Below them, what Pacer sends home, with a link to change it.
+  2. One "Set Up" does all of it in one go, and each row shows how far it is.
+     macOS asks its own questions here. The history is being read from this
+     moment on.
+  3. "Almost done": the switches are back and say how each went. Only what
+     needs the person has a button, which goes straight to the place in System
+     Settings. "Open Pacer" does not wait for the history.
 - **Login:** the daemon collects from login on. "Open at Login" becomes only
   whether the menu bar app opens too.
 
