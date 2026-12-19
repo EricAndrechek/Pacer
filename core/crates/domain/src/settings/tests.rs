@@ -17,7 +17,7 @@ fn examples() -> Vec<(SettingName, SettingChange, &'static str)> {
 #[test]
 fn the_page_shows_settings_as_they_are_stored() {
     let examples = examples();
-    assert_eq!(examples.len(), 14);
+    assert_eq!(examples.len(), 15);
     for (name, change, line) in examples {
         let value = change.value.unwrap();
         let value = name
@@ -40,7 +40,7 @@ fn names() -> Vec<SettingName> {
 fn the_page_has_every_name() {
     let page = include_str!("../../../../docs/settings.md");
     let words: std::collections::BTreeSet<_> = names().iter().map(SettingName::word).collect();
-    assert_eq!(words.len(), 17);
+    assert_eq!(words.len(), 18);
     for word in words {
         let is_there = [format!("`{word}`"), format!("`{word}/")];
         assert!(is_there.iter().any(|it| page.contains(it)), "{word}");
@@ -234,6 +234,16 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
             json!("soon"),
             "the value is not a moment in milliseconds since 1970",
         ),
+        (
+            &SettingName::ApiPort,
+            json!({ "port": 0 }),
+            "port is not a number from 1 to 65535",
+        ),
+        (
+            &SettingName::ApiPort,
+            json!({ "address": "127.0.0.1:7223" }),
+            "address is not an address or a name alone, such as 127.0.0.1",
+        ),
     ] {
         let refused = name.settle(&value).unwrap_err();
         assert_eq!(refused.to_string(), why, "{value}");
@@ -341,4 +351,47 @@ fn what_cannot_be_used_counts_as_not_said_and_turns_nothing_on() {
         assert_eq!(switch.holding(Some(&json!(true))), Some(json!(true)));
     }
     assert_eq!(SettingName::UpdateAutomatic.holding(None), None);
+}
+
+#[test]
+fn the_port_of_the_api_is_off_and_for_this_computer_where_nothing_was_said() {
+    let name = SettingName::ApiPort;
+    let usual = json!({ "address": "127.0.0.1", "on": false, "port": 7223 });
+    assert_eq!(name.holding(None), Some(usual.clone()));
+    // What a newer Pacer means by that nobody here knows, so nobody listens.
+    assert_eq!(name.holding(Some(&json!({ "port": [1, 2] }))), Some(usual));
+    assert_eq!(
+        name.settle(&json!({})).unwrap(),
+        json!({ "address": "127.0.0.1", "on": true, "port": 7223 })
+    );
+}
+
+/// Whatever somebody calls their computer is theirs to say.
+#[test]
+fn an_address_is_whatever_can_be_one() {
+    let at = |address: &str| ApiPort::read(&json!({ "address": address }));
+    for (address, is_here, url) in [
+        ("127.0.0.1", true, "http://127.0.0.1:7223"),
+        (" localhost ", true, "http://localhost:7223"),
+        ("::1", true, "http://[::1]:7223"),
+        ("0.0.0.0", false, "http://0.0.0.0:7223"),
+        ("::", false, "http://[::]:7223"),
+        ("100.64.0.7", false, "http://100.64.0.7:7223"),
+        ("mac.acme.example", false, "http://mac.acme.example:7223"),
+        ("fe80::1%en0", false, "http://[fe80::1%en0]:7223"),
+    ] {
+        let port = at(address).unwrap();
+        assert_eq!(port.is_for_this_computer(), is_here, "{address}");
+        assert_eq!(port.url(), url);
+    }
+    for wrong in [
+        "http://localhost",
+        "localhost:1",
+        "[::1]",
+        "a b",
+        "a\u{1}",
+        "u@h",
+    ] {
+        assert!(at(wrong).is_err(), "{wrong}");
+    }
 }
