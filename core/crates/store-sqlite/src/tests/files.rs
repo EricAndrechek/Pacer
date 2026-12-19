@@ -5,10 +5,10 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Barrier;
 
-use pacer_domain::UtcMs;
+use pacer_domain::{SourceId, UtcMs};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{
-    Batch, Cursor, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole,
+    Batch, Checkpoint, Cursor, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole,
 };
 use rusqlite::Connection;
 
@@ -321,6 +321,18 @@ fn a_store_from_before_gaps_were_kept_goes_on() {
     };
     let facts = || store.records_after(Cursor::default(), usize::MAX).unwrap();
     let (made_now, before) = (columns(), facts());
+    let checkpoint = |source: &str| Checkpoint {
+        source: SourceId::new(source),
+        item: "a".into(),
+        state: Some(vec![1]),
+    };
+    let batch = Batch {
+        checkpoints: vec![checkpoint("transcript"), checkpoint("other")],
+        ..Batch::default()
+    };
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger.apply(batch, &RULES).unwrap();
+    drop(ledger);
     db.execute_batch("DROP TABLE gap; PRAGMA user_version = 2;")
         .unwrap();
     assert!(store.gaps().is_err());
@@ -330,6 +342,10 @@ fn a_store_from_before_gaps_were_kept_goes_on() {
     assert_eq!(store.gaps().unwrap().value, []);
     assert_eq!(facts(), before);
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    // What was read is read again, as only that can tell what was not understood in it.
+    let left = |source| ledger.checkpoints(&SourceId::new(source), None).unwrap();
+    assert_eq!(left("transcript"), []);
+    assert!(left("other").contains(&checkpoint("other")));
     ledger
         .apply(Dice::seeded(3, 600).batch(10), &RULES)
         .unwrap();

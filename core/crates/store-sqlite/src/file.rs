@@ -38,9 +38,14 @@ pub const STEPS: &[Step] = &[Step {
     run: from_2,
 }];
 
-/// A place for what is in no total. What there is of it is found when a source next looks:
-/// it reads again what it had only counted before.
+/// A place for what is in no total. Version 2 had no more than how many lines that were, so
+/// the transcripts are read once more from their start. Their facts are there already and
+/// stay as they are; a transcript that is gone by now can say nothing.
 fn from_2(db: &Connection) -> Result<()> {
+    db.execute(
+        "DELETE FROM checkpoint WHERE source = ?1",
+        [pacer_domain::TRANSCRIPT],
+    )?;
     db.execute_batch(
         "CREATE TABLE gap ( \
              source TEXT NOT NULL, item TEXT NOT NULL, slot INTEGER NOT NULL, \

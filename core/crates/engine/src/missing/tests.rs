@@ -131,7 +131,8 @@ fn work(machine: &mut Machine, from: i64, count: i64) {
         request(&format!("r{at}"), at, "model-a", "/w/acme")
     });
     let requests: Vec<_> = requests.collect();
-    machine.agent_did(&[&requests]);
+    let source = machine.source(&format!("log of {count}"), &[&requests]);
+    machine.agents[0].sources = vec![source];
     machine.catch_up();
 }
 
