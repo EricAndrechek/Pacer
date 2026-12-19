@@ -61,9 +61,17 @@ expect 'installs' "Pacer 0.1.0 is installed at $pacer" script 1.feed
 is 'is there' 0.1.0
 [ "$(find "$HOME" -type f | sort | tr '\n' ' ')" = "$pacer $note " ] &&
   ok 'two files and nothing else' || not_ok 'two files' "$(find "$HOME" -type f)"
+mode_of_data=$(ls -ldn "$HOME/.local/share/pacer" | cut -c1-10)
+[ "$mode_of_data" = drwx------ ] && ok 'its folder is for this person alone' ||
+  not_ok 'folder mode' "$mode_of_data"
 expect 'again: nothing to do' 'there is nothing newer' script 1.feed
+# As an older script left it.
+chmod 755 "$HOME/.local/share/pacer"
 expect 'again later: updates' '0.2.0 is installed' script 2.feed
 is 'is there' 0.2.0
+mode_of_data=$(ls -ldn "$HOME/.local/share/pacer" | cut -c1-10)
+[ "$mode_of_data" = drwx------ ] && ok 'a wider folder is narrowed' ||
+  not_ok 'folder mode, again' "$mode_of_data"
 expect 'never an older one' 'Pacer 0.2.0 is installed already' script 1.feed
 expect 'a pulled one is passed over' 'Pacer 0.2.0 is installed already' script pulled.feed
 expect 'through a pipe' 'nothing newer' sh -c "PACER_FEED=$site/2.feed sh < /w/install.sh"

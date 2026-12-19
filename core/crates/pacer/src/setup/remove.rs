@@ -206,7 +206,7 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     for folder in &plan.listed {
         // Where the settings still name us, it would change them.
         let ours = |text: String| text.contains(settings::MARKETPLACE);
-        let is_named = fs::read_to_string(folder.join("settings.json")).is_ok_and(ours);
+        let is_named = ours(super::claude::read_if_file(&folder.join("settings.json")));
         if is_named || !listed::take_out(here, folder) {
             done.listed.push(folder.clone());
         }

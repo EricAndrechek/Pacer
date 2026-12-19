@@ -248,6 +248,73 @@ fn nearest(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|folder| folder.is_dir())
 }
 
+/// Why a folder is no place for what only its owner should be able to change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsafe {
+    /// Another user owns it.
+    OtherOwner,
+    /// Its group or everybody may write in it.
+    OthersMayWrite,
+    /// A folder above it lets somebody else take it away and put another in its place.
+    SwapAbove(PathBuf),
+}
+
+/// What is wrong with `folder` as a home for files that other programs are told to run. `None`
+/// when all is well.
+pub fn unsafe_for_own(folder: &Path) -> Option<Unsafe> {
+    // A folder that is not there yet is made by whoever asks, for them alone: what matters is
+    // the one it is made in.
+    let existing = folder.ancestors().find(|folder| folder.exists())?;
+    let found = fs::metadata(existing).ok().filter(fs::Metadata::is_dir)?;
+    let is_made = existing != folder;
+    if !is_made {
+        if found.uid() != user() {
+            return Some(Unsafe::OtherOwner);
+        }
+        if found.mode() & 0o022 != 0 {
+            return Some(Unsafe::OthersMayWrite);
+        }
+    }
+    let real = fs::canonicalize(existing).ok()?;
+    let mut below = (!is_made).then(|| real.clone());
+    let skipped = usize::from(!is_made);
+    for above in real.ancestors().skip(skipped) {
+        let Ok(found) = fs::metadata(above) else {
+            continue;
+        };
+        // Its owner can always replace what is in it, root's own is no worry.
+        let owner_swaps = found.uid() != user() && found.uid() != 0;
+        // A group of one's own is no other.
+        let in_group = found.mode() & 0o020 != 0 && found.gid() != group();
+        let may_write = found.mode() & 0o002 != 0 || in_group;
+        // In a folder with the sticky bit, like /tmp, only what is one's own is safe.
+        let is_sticky = found.mode() & 0o1000 != 0;
+        let is_mine = below
+            .as_ref()
+            .is_none_or(|below| fs::metadata(below).is_ok_and(|found| found.uid() == user()));
+        if owner_swaps || may_write && !(is_sticky && is_mine) {
+            return Some(Unsafe::SwapAbove(above.to_owned()));
+        }
+        below = Some(above.to_owned());
+    }
+    None
+}
+
+/// Narrows a folder of the person's own that others may look into.
+pub fn keep_to_owner(folder: &Path) -> io::Result<()> {
+    let found = fs::metadata(folder)?;
+    if found.uid() == user() && found.mode() & 0o077 != 0 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The group this process runs as.
+fn group() -> u32 {
+    // SAFETY: takes nothing, and cannot fail.
+    unsafe { libc::getegid() }
+}
+
 /// The user this process runs as.
 pub fn user() -> u32 {
     // SAFETY: takes nothing, and cannot fail.
@@ -405,5 +472,65 @@ mod tests {
         assert_eq!(mode(&path), 0o700);
         assert_eq!(folder.names(), ["program"]);
         assert!(put(&folder.0.join("no/program"), b"", 0o700).is_err());
+    }
+
+    fn made(folder: &Path, name: &str, mode: u32) -> PathBuf {
+        let path = folder.join(name);
+        fs::create_dir_all(&path).expect("a folder");
+        fs::set_permissions(&path, Permissions::from_mode(mode)).expect("a mode");
+        path
+    }
+
+    #[test]
+    fn a_folder_is_for_its_owner_when_nobody_else_can_change_it_or_swap_it() {
+        let folder = Folder::new();
+        assert_eq!(unsafe_for_own(&folder.0.join("nowhere")), None);
+        assert_eq!(unsafe_for_own(&made(&folder.0, "own", 0o700)), None);
+        // Others looking in is for the person to narrow, not a danger.
+        assert_eq!(unsafe_for_own(&made(&folder.0, "looked", 0o755)), None);
+        let wide = made(&folder.0, "wide", 0o777);
+        assert_eq!(unsafe_for_own(&wide), Some(Unsafe::OthersMayWrite));
+        let group = made(&folder.0, "group", 0o770);
+        assert_eq!(unsafe_for_own(&group), Some(Unsafe::OthersMayWrite));
+
+        // Inside a folder that others change, it can be taken away and another put there.
+        let open = made(&folder.0, "open", 0o777);
+        let inside = made(&open, "pacer", 0o700);
+        assert_eq!(
+            unsafe_for_own(&inside),
+            Some(Unsafe::SwapAbove(open.clone()))
+        );
+        // One that is not there yet would be made in it.
+        let next = open.join("next");
+        assert_eq!(unsafe_for_own(&next), Some(Unsafe::SwapAbove(open.clone())));
+        // Not with the sticky bit, which lets everybody take away their own only: /tmp.
+        fs::set_permissions(&open, Permissions::from_mode(0o1777)).expect("a mode");
+        assert_eq!(unsafe_for_own(&inside), None);
+        assert_eq!(unsafe_for_own(&next), None);
+        // And what is below a link is below where it leads.
+        let link = folder.0.join("link");
+        symlink(&inside, &link).expect("a link");
+        assert_eq!(unsafe_for_own(&link), None);
+        fs::set_permissions(&open, Permissions::from_mode(0o777)).expect("a mode");
+        assert_eq!(unsafe_for_own(&link), Some(Unsafe::SwapAbove(open.clone())));
+        fs::set_permissions(&open, Permissions::from_mode(0o700)).expect("a mode");
+
+        if user() != 0 {
+            assert_eq!(unsafe_for_own(Path::new("/usr")), Some(Unsafe::OtherOwner));
+        }
+    }
+
+    #[test]
+    fn a_folder_of_ones_own_is_narrowed_and_no_other() {
+        let folder = Folder::new();
+        let looked = made(&folder.0, "looked", 0o755);
+        keep_to_owner(&looked).expect("narrowed");
+        assert_eq!(mode(&looked), 0o700);
+        if user() != 0 {
+            let before = mode(Path::new("/usr"));
+            keep_to_owner(Path::new("/usr")).expect("left");
+            assert_eq!(mode(Path::new("/usr")), before);
+        }
+        assert!(keep_to_owner(&folder.0.join("nowhere")).is_err());
     }
 }

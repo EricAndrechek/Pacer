@@ -173,6 +173,43 @@ for command in \
   cmp /tmp/before /tmp/after || fail "without the step: $command"
 done
 
+echo "  places that are not the person's own"
+echo "$settings" | new_home /person
+# From wherever it is run, a folder would be another in each repository.
+exits 1 person env PACER_DATA_DIR=.pacer /pacer usage
+says 'PACER_DATA_DIR is not a whole path'
+# Root, with the home of somebody else: whatever would write says no, in the words of setup.
+for command in usage doctor daemon 'update --automatic on' 'setup --yes'; do
+  # shellcheck disable=SC2086 # words
+  exits 2 env HOME=/person /pacer $command
+  says 'Run this without sudo: what root writes in /person its owner could not change.'
+done
+exits 0 env HOME=/person /pacer gate
+says 'Run this without sudo'
+[ -z "$(find /person -user 0 -not -path /person/.claude/settings.json)" ] ||
+  { find /person -user 0; fail 'root made something in the home of somebody else'; }
+# A folder that others look into is narrowed; one that they may write in is refused.
+mkdir -p /person/.local/share/pacer
+chmod 755 /person/.local/share/pacer
+chown -R 1234:1234 /person
+exits 0 person /pacer setup --yes
+[ "$(ls -ld /person/.local/share/pacer | cut -c1-10)" = drwx------ ] || fail 'the folder was not narrowed'
+chmod 777 /person/.local/share/pacer
+exits 2 person /pacer setup --yes
+says 'chmod 700'
+exits 1 person /pacer doctor
+says 'Others on this computer may write in'
+says 'chmod 700'
+chmod 700 /person/.local/share/pacer
+exits 0 person /pacer setup --remove --yes
+# A pipe where the settings should be is not waited for.
+echo "$settings" | new_home /person
+rm /person/.claude/settings.json
+mkfifo /person/.claude/settings.json
+chown 1234:1234 /person/.claude/settings.json
+exits 2 person timeout 20 /pacer setup --yes
+says 'it is not a file'
+
 echo '  the install script takes all of it away'
 echo "$settings" | new_home /person
 cp -a /person /before2

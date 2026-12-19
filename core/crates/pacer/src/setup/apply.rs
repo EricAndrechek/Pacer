@@ -7,7 +7,7 @@ use std::time::Duration;
 use pacer_daemon::Intake;
 use pacer_domain::UtcMs;
 use pacer_platform_native::SystemClock;
-use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
+use pacer_platform_native::files::{Kept, OwnPlace, keep_to_owner, make_folder};
 use pacer_platform_native::systemd::{self, Systemd};
 use pacer_ports::Clock;
 use pacer_source_claude::settings::{self, Change, Plugin};
@@ -45,6 +45,9 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
             data.display()
         ))
     };
+    // A folder that an install script made for everybody to look into. Not found is no
+    // trouble: the next step makes it.
+    let _ = keep_to_owner(data);
     let _only = only_one(data).map_err(cannot)?.ok_or_else(|| {
         Failure::no_answer("Another `pacer setup` is at work. Nothing was changed.")
     })?;

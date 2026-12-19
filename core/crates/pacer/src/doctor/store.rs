@@ -1,18 +1,18 @@
 //! Pacer's folder, the store in it, and whether something new can be stored.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use pacer_engine::{State, Work};
 use pacer_platform_native::SystemWatcher;
-use pacer_platform_native::files::may_write;
+use pacer_platform_native::files::{may_write, user};
 use pacer_ports::{Pass, SourceError, Watcher, WriterRole};
 
 use super::Check;
 use crate::open::Pacer;
-use crate::setup::Here;
+use crate::setup::{Here, folder_doubt};
 use crate::usage::left_out;
 
 const ABOUT: &str = "store";
@@ -27,8 +27,16 @@ pub fn look(here: &Here, checks: &mut Vec<Check>) -> Option<Pacer> {
         ));
         return None;
     }
-    let mode = fs::metadata(&here.data).map(|found| found.permissions().mode());
-    if mode.is_ok_and(|mode| mode & 0o077 != 0) {
+    if let Some(doubt) = folder_doubt(here) {
+        let mut check = Check::todo(ABOUT, doubt.instead());
+        check.run.extend(doubt.run);
+        checks.push(check);
+    }
+    let found = fs::metadata(&here.data);
+    // A folder that others may write in, or that is another's, is said above.
+    let is_own = found.as_ref().is_ok_and(|found| found.uid() == user());
+    let mode = found.map(|found| found.permissions().mode());
+    if is_own && mode.is_ok_and(|mode| mode & 0o077 != 0 && mode & 0o022 == 0) {
         checks.push(
             Check::todo(
                 ABOUT,

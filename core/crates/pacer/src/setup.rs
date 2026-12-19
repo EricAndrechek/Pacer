@@ -11,6 +11,7 @@ mod apply;
 pub mod carried;
 mod claude;
 mod fence;
+mod folder;
 mod listed;
 mod mark;
 mod options;
@@ -26,7 +27,7 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use std::os::unix::fs::MetadataExt;
@@ -43,6 +44,7 @@ use crate::open::{INBOX, Pacer, VERSION};
 use crate::{Failure, print};
 
 pub use claude::{Claude, Settings};
+pub use folder::doubt as folder_doubt;
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
 pub use requests::{Other, address};
@@ -64,6 +66,7 @@ pub struct Here {
     pub places: Locations,
     /// Pacer's folder.
     pub data: PathBuf,
+    outside: AtomicBool,
 }
 
 impl Here {
@@ -71,6 +74,7 @@ impl Here {
         let places = crate::open::locations()?;
         Ok(Self {
             data: places.data.clone(),
+            outside: AtomicBool::new(false),
             places,
         })
     }
@@ -79,12 +83,21 @@ impl Here {
         self.data.join(INBOX)
     }
 
-    /// As people write it.
+    /// As people write it: below the home folder as `~/…`. Elsewhere the whole path, which
+    /// is what somebody who is to act on it needs ([`printed_outside_home`]).
     pub fn short(&self, path: &Path) -> String {
         match path.strip_prefix(&self.places.home) {
             Ok(inside) => format!("~/{}", inside.display()),
-            Err(_) => path.display().to_string(),
+            Err(_) => {
+                self.outside.store(true, Ordering::Relaxed);
+                path.display().to_string()
+            }
         }
+    }
+
+    /// Whether a path outside the home folder was written out in full.
+    pub fn printed_outside_home(&self) -> bool {
+        self.outside.load(Ordering::Relaxed)
     }
 
     /// Not where the plugin looks without being told.
@@ -148,6 +161,10 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let here = Here::find()?;
     is_own_home(&here)?;
     fence::check(&here.places.home)?;
+    // Taking back is never refused: what was put there has to come out.
+    if !options.remove {
+        folder::check(&here)?;
+    }
     let record = Record::read(&here.data).map_err(|error| {
         Failure::no_answer(format!("{} cannot be read: {error}.", here.data.display()))
     })?;
@@ -295,11 +312,7 @@ fn is_own_home(here: &Here) -> Result<(), Failure> {
     let home = &here.places.home;
     let owner = fs::metadata(home).map(|found| found.uid());
     match owner {
-        Ok(owner) if owner != user() && user() == 0 => Err(Failure::no_answer(format!(
-            "Run this without sudo: what root writes in {} its owner could not change.",
-            home.display()
-        ))),
-        Ok(_) => Ok(()),
+        Ok(owner) => crate::open::not_root_in_a_home_of_another(home, owner, user()),
         Err(error) => Err(Failure::no_answer(format!(
             "Your home folder {} cannot be used: {error}.",
             home.display()

@@ -161,7 +161,11 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         let json = serde_json::to_string_pretty(&report);
         json.map_err(|_| Failure::no_answer("The answer could not be written as JSON."))? + "\n"
     } else {
-        text(&report)
+        let mut text = text(&report);
+        if here.printed_outside_home() {
+            text.push_str(OUTSIDE_HOME);
+        }
+        text
     };
     print(&text)?;
     Ok(match report.result {
@@ -170,6 +174,11 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         State::Unknown => 2,
     })
 }
+
+/// Whoever has to act on a path needs all of it; whoever pastes this somewhere may not want
+/// to share it.
+const OUTSIDE_HOME: &str = "Paths outside your home folder are written in full, so that you can act on them: \
+read them before you paste this into an issue.\n";
 
 const WIDTH: usize = 80;
 /// Before the text of a check.

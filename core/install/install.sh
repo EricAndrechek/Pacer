@@ -95,7 +95,11 @@ install_pacer() {
   if [ -e "$program" ] || [ -L "$program" ]; then
     is_ours || fail "$program was not put there by this script. Remove it first."
   fi
-  mkdir -p "$bin" "$data"
+  mkdir -p "$bin"
+  # What Pacer keeps in it is for this person alone. One that an older script made with the
+  # usual mode is narrowed; another user's is left to its owner.
+  mkdir -p -m 700 "$data" || fail "cannot make $data"
+  [ ! -O "$data" ] || chmod 700 "$data" || fail "cannot change $data"
   rm -rf "$bin"/.pacer-install-??????  # of a run that was killed
   work=$(mktemp -d "$bin/.pacer-install-XXXXXX") || fail "cannot write in $bin"
   # The program is made in there, beside its place, so that the last step is one

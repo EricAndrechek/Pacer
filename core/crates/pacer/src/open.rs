@@ -1,6 +1,8 @@
 //! The one place that says which store, which agents and which system Pacer runs
 //! with.
 
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +10,9 @@ use std::time::Duration;
 use pacer_api::{About, source_name};
 use pacer_domain::{SettingChange, SettingScope, UtcMs};
 use pacer_engine::{Engine, Freshness, News, Rules, State, Work};
+use pacer_platform_native::files::user;
 use pacer_platform_native::git::GitFolders;
-use pacer_platform_native::{Locations, SystemClock, ThisHost};
+use pacer_platform_native::{Locations, SystemClock, ThisHost, Unclear};
 use pacer_ports::{
     Batch, Clock, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Views, Wake,
     WriterRole,
@@ -35,8 +38,34 @@ const TRIES: u32 = 100;
 const BETWEEN: Duration = Duration::from_millis(100);
 
 pub fn locations() -> Result<Locations, Failure> {
-    Locations::find().ok_or_else(|| {
-        Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")
+    let places = find_places()?;
+    // Every command that can write: root's files in somebody's home stay theirs to deal with.
+    if let Ok(found) = fs::metadata(&places.home) {
+        not_root_in_a_home_of_another(&places.home, found.uid(), user())?;
+    }
+    Ok(places)
+}
+
+/// With `sudo` the home folder can stay the person's, and what root writes there they
+/// could not change or delete.
+pub fn not_root_in_a_home_of_another(home: &Path, owner: u32, user: u32) -> Result<(), Failure> {
+    if owner != user && user == 0 {
+        return Err(Failure::no_answer(format!(
+            "Run this without sudo: what root writes in {} its owner could not change.",
+            home.display()
+        )));
+    }
+    Ok(())
+}
+
+fn find_places() -> Result<Locations, Failure> {
+    Locations::find().map_err(|unclear| match unclear {
+        Unclear::NoHome => {
+            Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")
+        }
+        Unclear::RelativeDataDir => Failure::misused(
+            "PACER_DATA_DIR is not a whole path. Set it to one that starts with /, or unset it.",
+        ),
     })
 }
 
@@ -242,4 +271,23 @@ pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
              or in another folder that PACER_DATA_DIR names."
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_does_not_write_in_the_home_of_somebody_else() {
+        let home = Path::new("/home/sam");
+        let refused = not_root_in_a_home_of_another(home, 1000, 0).unwrap_err();
+        assert_eq!(
+            refused.message(),
+            "Run this without sudo: what root writes in /home/sam its owner could not change."
+        );
+        assert_eq!(refused.code, 2);
+        // Root's own, and anybody in their own.
+        assert!(not_root_in_a_home_of_another(Path::new("/root"), 0, 0).is_ok());
+        assert!(not_root_in_a_home_of_another(home, 1000, 1000).is_ok());
+    }
 }
