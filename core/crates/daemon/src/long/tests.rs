@@ -180,7 +180,7 @@ fn an_answer_is_one_line_and_says_what_it_is_of() {
 fn rows_are_of_whatever_is_asked_for() {
     let world = history();
     let of = |query, fields: &[&str]| world.rows(query, fields);
-    // Days are those of this computer, where it is five hours earlier.
+    // Days are those of this computer, where it is earlier than in UTC.
     assert_eq!(
         of("grain=day", &["date", "requests", "sessions"]),
         json!([["2026-03-06", 1, 1], ["2026-03-07", 2, 2]])

@@ -247,28 +247,28 @@ Every reading there is, as it came and not one for each bucket. Of the last 24 h
 `from`, up to now without `to`; both as above, to the second. `account` is the one that is logged in
 without it. `window` takes the `identity` of one, and several add up.
 
-`?from=2026-12-18T09:00:00Z&window=seven_day`:
+`?from=2026-12-18T09:00:00Z&window=week`:
 
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
   "account": "0a1b2c3d-0000-4000-8000-000000000000", "from": "2026-12-18T09:00:00Z",
   "readings": [
-    { "window": "seven_day", "at": "2026-12-18T09:00:41Z", "usedPercent": 41,
+    { "window": "week", "at": "2026-12-18T09:00:41Z", "usedPercent": 41,
       "resetsAt": "2026-12-21T17:00:00Z", "source": "plugin" } ],
   "windows": [
-    { "identity": "seven_day", "label": "7-day", "group": "weekly", "lengthSeconds": 604800 } ] }
+    { "identity": "week", "label": "Week", "group": "weekly", "lengthSeconds": 604800 } ] }
 ```
 
 | Field | |
 | --- | --- |
 | `readings[]` | The oldest first, of all windows. One that says no number is left out. |
 | `window`, `at`, `usedPercent`, `resetsAt` | `resetsAt` is as the server said it, which differs by some seconds from one reading to the next of the same window. |
-| `source` | Who told: `plugin`, `statusline`, `oauth`. |
+| `source` | Who told: `plugin`, `plugin-usage`, `statusline`, `usage-endpoint` or `claude-swap`. There can be new ones. |
 | `undated` | `true` when nobody said of when it is, as with some of a statusline's: it was heard at `at` and can be an older one. Absent otherwise. |
 | `windows[]` with `identity`, `label`, `group`, `lengthSeconds` | Those that were read in that time, with the names that `/v1/snapshot` has for them. |
 
 What comes next can be asked for with the last `at` as `from`: the readings of that second come
-once more. Several sessions tell of one limit, at different times, and what one says can be older
+once more, and one that was told late, with an earlier time, does not come. Several sessions tell of one limit, at different times, and what one says can be older
 than what another just said. The level to believe is the snapshot's.
 
 ### `/v1/changes?since=<revision>`

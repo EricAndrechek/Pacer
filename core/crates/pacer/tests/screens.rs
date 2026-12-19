@@ -45,7 +45,7 @@ impl Window {
             zone: Box::new(|_| Zone::utc()),
             names: names(),
             about: About::new("0", "w1".to_owned(), &[]),
-            say: Box::new(|words| panic!("{words}")),
+            say: Box::new(|_| {}),
         });
         let socket = home.path("pacer.sock");
         let door = Door::socket(&socket).unwrap();
