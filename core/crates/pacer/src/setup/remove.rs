@@ -275,7 +275,10 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
 
 fn stop(unit: &Unit) -> Result<(), String> {
     let systemd = Systemd::find();
-    if let Systemd::Here(user) = &systemd {
+    // One of another file is not ours to end, and of ours it then knows nothing.
+    if let Systemd::Here(user) = &systemd
+        && user.knows(NAME, &unit.path)?
+    {
         user.disable(NAME)?;
     }
     unit.remove()?;

@@ -84,7 +84,17 @@ impl User {
     }
 
     fn tell(&self, words: &[&str]) -> Result<(), String> {
-        said(self.ask(words))
+        said(self.ask(words)).map(drop)
+    }
+
+    /// Whether what it knows by this name is this file. It looks in the folders of the person
+    /// as it started, and a shell can say that home or the settings are elsewhere.
+    pub fn knows(&self, name: &str, file: &Path) -> Result<bool, String> {
+        let shown = said(self.ask(&["show", "--property=FragmentPath", "--value", name]))?;
+        let known = Path::new(shown.out.trim());
+        // Through a link, as where somebody keeps their settings in a repository.
+        let is_same = || Some(known.canonicalize().ok()? == file.canonicalize().ok()?);
+        Ok(known == file || is_same().unwrap_or(false))
     }
 
     /// Reads the files again, starts the service now and at every login.
@@ -160,7 +170,7 @@ pub fn set_linger(on: bool) -> Result<(), String> {
     // ask for a password in the middle of it.
     let id = user().to_string();
     let words = ["--no-ask-password", word, &id].map(OsStr::new);
-    said(run("loginctl".as_ref(), &words, &[], LIMIT))
+    said(run("loginctl".as_ref(), &words, &[], LIMIT)).map(drop)
 }
 
 /// Somebody logs in at a screen of this machine, so services start and end with that.
@@ -175,10 +185,10 @@ pub fn has_screen() -> bool {
 }
 
 /// What a command says about it when it could not.
-fn said(ended: io::Result<Ended>) -> Result<(), String> {
+fn said(ended: io::Result<Ended>) -> Result<Ended, String> {
     let ended = ended.map_err(|error| error.to_string())?;
     if ended.is_good() {
-        return Ok(());
+        return Ok(ended);
     }
     let first = ended.err.lines().next().unwrap_or("it gave no reason");
     Err(first.trim().trim_end_matches('.').to_owned())

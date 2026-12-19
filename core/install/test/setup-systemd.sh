@@ -151,6 +151,20 @@ first() {
   user restart pacer
   wait_for doctor_is_content
 
+  echo '  in a home that systemd does not look in: no other service is ended with it'
+  before=$(user show pacer --property MainPID --value)
+  second() { person env HOME=/person/second $pacer setup "$@" >/tmp/out 2>&1; }
+  person mkdir -m 755 /person/second /person/second/.claude
+  second --yes --no-service || fail 'setup in a second home'
+  person mkdir -p -m 755 /person/second/.config/systemd/user
+  person cp /person/.config/systemd/user/pacer.service /person/second/.config/systemd/user
+  second --remove --yes || fail 'remove in a second home'
+  says 'Everything is as it was'
+  [ ! -e /person/second/.config/systemd/user/pacer.service ] || fail 'the file is left'
+  [ "$(user show pacer --property MainPID --value)" = "$before" ] || fail 'it ended the service of the first home'
+  [ "$(user is-enabled pacer)" = enabled ] || fail 'it disabled the service of the first home'
+  rm -r /person/second
+
   echo '  moved to another place: setup renews the service'
   install -d -o 1234 -g 1234 /person/bin
   mv $pacer /person/bin/pacer
