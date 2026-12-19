@@ -27,17 +27,46 @@ const LONGEST: u64 = 1024 * 1024;
 
 /// Runs `program` with `words`, with nothing to read, and `environment` beside what
 /// this process has. An error of kind `TimedOut` if it has to be killed after `limit`.
-#[allow(clippy::disallowed_methods)] // this crate is where processes start
 pub fn run(
     program: &OsStr,
     words: &[&OsStr],
     environment: &[(&str, &OsStr)],
     limit: Duration,
 ) -> io::Result<Ended> {
+    with_input(program, words, environment, Stdio::null(), limit)
+}
+
+/// The same for a program that looks at its input as Claude Code gives it to a
+/// statusline: through a socket, with everything in it from the start.
+#[cfg(unix)]
+pub fn run_with(
+    program: &OsStr,
+    words: &[&OsStr],
+    input: &[u8],
+    limit: Duration,
+) -> io::Result<Ended> {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let (mut ours, theirs) = UnixStream::pair()?;
+    ours.write_all(input)?;
+    drop(ours);
+    with_input(program, words, &[], OwnedFd::from(theirs).into(), limit)
+}
+
+#[allow(clippy::disallowed_methods)] // this crate is where processes start
+fn with_input(
+    program: &OsStr,
+    words: &[&OsStr],
+    environment: &[(&str, &OsStr)],
+    input: Stdio,
+    limit: Duration,
+) -> io::Result<Ended> {
     let mut child = Command::new(program)
         .args(words)
         .envs(environment.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -101,6 +130,14 @@ mod tests {
         assert_eq!(much.out.len(), 200_000);
         let gone = run("/nonexistent".as_ref(), &[], &[], long);
         assert_eq!(gone.expect_err("none").kind(), ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_it_is_given_comes_through_a_socket() {
+        let words = ["-c".as_ref(), "test -S /dev/fd/0 && cat".as_ref()];
+        let ended = run_with("/bin/sh".as_ref(), &words, b"{}", Duration::from_secs(20));
+        assert_eq!(ended.expect("ran").out, "{}");
     }
 
     #[test]

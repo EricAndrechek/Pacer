@@ -1,0 +1,209 @@
+//! `pacer setup --remove`: everything back as it was, but for the history.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use pacer_platform_native::files::{Kept, OwnPlace};
+use pacer_platform_native::systemd::{self, Systemd};
+use pacer_source_claude::Places;
+use pacer_source_claude::settings::{self, Change};
+
+use super::claude::change;
+use super::record::{Record, only_one};
+use super::service::{Found, NAME, Unit, own_path};
+use super::{Here, carried, moment};
+use crate::Failure;
+
+/// One settings file with something of Pacer's in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub path: PathBuf,
+    pub back: Back,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Back {
+    To {
+        place: OwnPlace,
+        change: Change,
+    },
+    /// There was none before setup.
+    Delete {
+        place: OwnPlace,
+        folder: bool,
+    },
+    ByHand(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub settings: Vec<Settings>,
+    pub unit: Option<Unit>,
+    pub lingering: bool,
+    /// Pacer's own files are there.
+    pub copies: bool,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.settings.is_empty() && self.unit.is_none() && !self.lingering && !self.copies
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Done {
+    pub settings: Vec<(PathBuf, Kept)>,
+    pub service: Option<String>,
+    pub linger: Option<String>,
+}
+
+impl Done {
+    pub fn is_all(&self) -> bool {
+        self.settings.is_empty() && self.service.is_none() && self.linger.is_none()
+    }
+}
+
+pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
+    let nothing = Record::default();
+    let record_or_none = record.unwrap_or(&nothing);
+    // Where they are now, and where they were when setup ran in another shell.
+    let mut paths: Vec<(PathBuf, OwnPlace)> = vec![];
+    let mut by_hand = vec![];
+    let now = places.settings().into_iter();
+    let now = now.map(|folder| folder.join("settings.json"));
+    let then = record_or_none.settings.iter().map(|file| file.path.clone());
+    for path in now.chain(then) {
+        match OwnPlace::of(&path) {
+            Ok(place) if paths.iter().any(|(_, known)| known.path == place.path) => {}
+            Ok(place) => paths.push((path, place)),
+            // Nothing can be said to be ours in what cannot be read.
+            Err(Kept::DeadLink | Kept::NoFile) => {}
+            Err(kept) => by_hand.push(Settings {
+                path,
+                back: Back::ByHand(kept.to_string()),
+            }),
+        }
+    }
+    let files = paths.into_iter();
+    let mut settings: Vec<_> = files
+        .filter_map(|(path, place)| {
+            let back = back(place, record_or_none)?;
+            Some(Settings { path, back })
+        })
+        .collect();
+    settings.append(&mut by_hand);
+    let unit = own_path()
+        .ok()
+        .and_then(|program| Unit::new(&here.places, &program).ok());
+    Plan {
+        settings,
+        unit: unit.filter(|unit| matches!(unit.find(), Found::Same | Found::Old)),
+        lingering: record_or_none.lingering && systemd::lingers(),
+        copies: record.is_some()
+            || carried::marketplace(&here.data).is_dir()
+            || here.inbox().is_dir(),
+    }
+}
+
+/// `None` when nothing of Pacer's is in it.
+fn back(place: OwnPlace, record: &Record) -> Option<Back> {
+    let text = std::str::from_utf8(place.text.as_deref()?).ok()?;
+    let file = record.settings.iter().find(|file| file.path == place.path);
+    let made = file.map(|file| &file.changes[..]).unwrap_or_default();
+    let change = match settings::take_out(text, made) {
+        Ok(change) if change.splices.is_empty() => return None,
+        Ok(change) => change,
+        // Only if it was ours, or this would be said of every file with a comment.
+        Err(_) if !text.contains(settings::MARKETPLACE) && !text.contains("pacer-statusline") => {
+            return None;
+        }
+        Err(error) => return Some(Back::ByHand(error.to_string())),
+    };
+    if let Err(kept) = place.can_change() {
+        return Some(Back::ByHand(kept.to_string()));
+    }
+    let is_blank = matches!(
+        change.text.split_whitespace().collect::<String>().as_str(),
+        "" | "{}"
+    );
+    Some(match file {
+        Some(file) if file.made_file && is_blank => Back::Delete {
+            folder: file.made_folder,
+            place,
+        },
+        _ => Back::To { place, change },
+    })
+}
+
+pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
+    let data = &here.data;
+    let cannot = |error: std::io::Error| {
+        Failure::no_answer(format!(
+            "Pacer's own files in {} cannot be removed: {error}.",
+            data.display()
+        ))
+    };
+    let _only = only_one(data).map_err(cannot)?.ok_or_else(|| {
+        Failure::no_answer("Another `pacer setup` is at work. Nothing was changed.")
+    })?;
+    moment("locked");
+    let mut done = Done::default();
+    for settings in &plan.settings {
+        let changed = match &settings.back {
+            Back::To { place, change: new } => change(place, Some(&new.text)),
+            Back::Delete { place, folder } => change(place, None).map(|()| {
+                if let (true, Some(above)) = (folder, place.path.parent()) {
+                    // Claude Code has its own things in it, if it was used since.
+                    let _ = fs::remove_dir(above);
+                }
+            }),
+            Back::ByHand(_) => Ok(()),
+        };
+        if let Err(kept) = changed {
+            done.settings.push((settings.path.clone(), kept));
+        }
+        moment("settings");
+    }
+    if let Some(unit) = &plan.unit {
+        done.service = stop(unit).err();
+        moment("service");
+    }
+    if plan.lingering {
+        done.linger = systemd::set_linger(false).err();
+        moment("linger");
+    }
+    if done.is_all() {
+        // The readings that wait are history too.
+        here.take_in_inbox();
+        carried::remove(data).map_err(cannot)?;
+        moment("copies");
+        match fs::remove_dir_all(here.inbox()) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
+            _ => {}
+        }
+        // Last: until here, a second try knows what there is to undo.
+        Record::remove(data).map_err(cannot)?;
+    }
+    Ok(done)
+}
+
+fn stop(unit: &Unit) -> Result<(), String> {
+    let systemd = Systemd::find();
+    if let Systemd::Here(user) = &systemd {
+        user.disable(NAME)?;
+    }
+    unit.remove()?;
+    if let Systemd::Here(user) = &systemd {
+        user.reload()?;
+    }
+    Ok(())
+}
+
+/// Whether Pacer's folder has anything left that a person would miss.
+pub fn has_history(data: &Path) -> bool {
+    let files = fs::read_dir(data).into_iter().flatten().flatten();
+    files
+        .map(|file| file.file_name())
+        .any(|name| name != "setup.lock")
+}

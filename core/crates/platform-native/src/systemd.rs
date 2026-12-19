@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
 
-use crate::files::user;
 use crate::commands::{Ended, run};
+use crate::files::user;
 
 /// Enough for a start or a stop on a machine that is busy. systemd ends a service that
 /// does not stop on its own well within it.
@@ -82,14 +82,8 @@ impl User {
         run("systemctl".as_ref(), &words, &runtime, LIMIT)
     }
 
-    /// Does something, and what systemd says about it if it cannot.
     fn tell(&self, words: &[&str]) -> Result<(), String> {
-        let ended = self.ask(words).map_err(|error| error.to_string())?;
-        if ended.is_good() {
-            return Ok(());
-        }
-        let first = ended.err.lines().next().unwrap_or("systemctl failed");
-        Err(first.trim().to_owned())
+        said(self.ask(words))
     }
 
     /// Reads the files again, starts the service now and at every login.
@@ -117,43 +111,49 @@ impl User {
                      NeedDaemonReload";
         Ok(service(&self.ask(&["show", asked, name])?.out))
     }
+}
 
-    /// Whether this person's services run while they are not logged in.
-    pub fn lingers(&self) -> bool {
-        let id = user().to_string();
-        let words = ["show-user", &id, "--property=Linger", "--value"].map(OsStr::new);
-        let asked = run("loginctl".as_ref(), &words, &[], LIMIT);
-        asked.is_ok_and(|ended| ended.out.trim() == "yes")
-    }
+/// Whether this person's services run while they are not logged in. Not so for one that
+/// systemd knows nothing of.
+pub fn lingers() -> bool {
+    let id = user().to_string();
+    let words = ["show-user", &id, "--property=Linger", "--value"].map(OsStr::new);
+    let asked = run("loginctl".as_ref(), &words, &[], LIMIT);
+    asked.is_ok_and(|ended| ended.out.trim() == "yes")
+}
 
-    pub fn set_linger(&self, on: bool) -> Result<(), String> {
-        let word = if on {
-            "enable-linger"
-        } else {
-            "disable-linger"
-        };
-        // Never ask for a password in the middle of it.
-        let words = ["--no-ask-password", word].map(OsStr::new);
-        let ended = run("loginctl".as_ref(), &words, &[], LIMIT);
-        let ended = ended.map_err(|error| error.to_string())?;
-        if ended.is_good() {
-            return Ok(());
-        }
-        let first = ended.err.lines().next().unwrap_or("loginctl failed");
-        Err(first.trim().to_owned())
-    }
+/// Turns that on or off. Where nobody is logged in, turning it on starts systemd's part
+/// for this person.
+pub fn set_linger(on: bool) -> Result<(), String> {
+    let word = if on {
+        "enable-linger"
+    } else {
+        "disable-linger"
+    };
+    // Never ask for a password in the middle of it.
+    let words = ["--no-ask-password", word].map(OsStr::new);
+    said(run("loginctl".as_ref(), &words, &[], LIMIT))
+}
 
-    /// Somebody logs in at a screen of this machine, so services start and end with
-    /// that. Everywhere else they would end with the last terminal.
-    pub fn has_screen(&self) -> bool {
-        let words = ["is-active", "--quiet", "display-manager.service"].map(OsStr::new);
-        let manager = run("systemctl".as_ref(), &words, &[], LIMIT);
-        manager.is_ok_and(|ended| ended.is_good())
-            || ["WAYLAND_DISPLAY", "DISPLAY"]
-                .iter()
-                // `ssh -X` sets one too.
-                .any(|name| env::var_os(name).is_some() && env::var_os("SSH_CONNECTION").is_none())
+/// Somebody logs in at a screen of this machine, so services start and end with that.
+/// Everywhere else they would end with the last terminal.
+pub fn has_screen() -> bool {
+    let words = ["is-active", "--quiet", "display-manager.service"].map(OsStr::new);
+    let manager = run("systemctl".as_ref(), &words, &[], LIMIT);
+    // `ssh -X` sets one too.
+    let is_remote = env::var_os("SSH_CONNECTION").is_some();
+    let named = ["WAYLAND_DISPLAY", "DISPLAY"].map(|name| env::var_os(name).is_some());
+    manager.is_ok_and(|ended| ended.is_good()) || named.contains(&true) && !is_remote
+}
+
+/// What a command says about it when it could not.
+fn said(ended: io::Result<Ended>) -> Result<(), String> {
+    let ended = ended.map_err(|error| error.to_string())?;
+    if ended.is_good() {
+        return Ok(());
     }
+    let first = ended.err.lines().next().unwrap_or("it gave no reason");
+    Err(first.trim().trim_end_matches('.').to_owned())
 }
 
 fn service(shown: &str) -> Service {

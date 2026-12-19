@@ -219,6 +219,36 @@ fn what_is_not_understood_is_refused() {
 }
 
 #[test]
+fn what_is_shown_is_what_is_added() {
+    for text in of_people() {
+        for wanted in [readings(), all()] {
+            let text = if text.trim().is_empty() { "{}" } else { &text };
+            let there = in_place(text).expect("JSON");
+            let entries = wanted.entries(&there);
+            let shown = value(&format!("{{{}}}", entries.join(",")));
+            let mut whole = value(text);
+            for (key, new) in shown.as_object().expect("an object") {
+                match whole.get_mut(key).and_then(Value::as_object_mut) {
+                    Some(there) => there.extend(new.as_object().expect("an object").clone()),
+                    None => whole[key] = new.clone(),
+                }
+            }
+            if let (true, Some(step)) = (there.has_own_line, &wanted.step) {
+                let command = whole[STATUSLINE][COMMAND].as_str().unwrap_or_default();
+                whole[STATUSLINE][COMMAND] = (step.before(command) + command).into();
+            }
+            let change = add(text, &wanted).expect("JSON");
+            assert_eq!(value(&change.text), whole, "{text}");
+            assert!(
+                wanted
+                    .entries(&in_place(&change.text).expect("JSON"))
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
 fn what_is_in_place_is_seen() {
     let text = r#"{
         "env": { "PACER_DATA_DIR": "/data/pacer" },

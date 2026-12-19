@@ -1,0 +1,111 @@
+//! What was asked of `pacer setup`.
+
+use std::ffi::OsString;
+
+use lexopt::prelude::{Long, Short};
+
+use crate::Failure;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // each is one word of the command
+pub struct Options {
+    pub yes: bool,
+    pub remove: bool,
+    pub agents: bool,
+    /// `None` leaves it to what Pacer sees.
+    pub statusline: Option<bool>,
+    pub no_service: bool,
+    pub no_linger: bool,
+}
+
+pub const HELP: &str = "\
+pacer setup [options]: connects Pacer to Claude Code, and keeps it up to date in
+the background where the system can do that. It shows what it would change and
+asks once. Running it again changes nothing that is right already.
+
+  --yes              changes it without asking, for scripts that set up computers
+  --remove           puts everything back as it was. Your history stays.
+
+  --agents           also turns on the plugin that pauses Claude's work before a
+                     limit and goes on when there is room again
+  --statusline       also reads the limits from what Claude Code gives to the
+                     statusline, in front of yours and without changing it. Setup
+                     offers this by itself where the plugin cannot work.
+  --no-statusline    does not offer it
+  --no-service       adds no background service. Every command then takes in what
+                     is new before it answers.
+  --no-linger        does not ask systemd to run the service while you are logged
+                     out
+
+It changes ~/.claude/settings.json, or the one in CLAUDE_CONFIG_DIR, and the
+service is ~/.config/systemd/user/pacer.service. Everything else is in Pacer's
+own folder, ~/.local/share/pacer.
+
+Exit code 0: done, or nothing to do. 1: the command makes no sense. 2: something
+was not done, and the text says what.
+";
+
+/// `None` for someone who only wants to know.
+pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
+    let mut words = lexopt::Parser::from_args(words);
+    let mut options = Options::default();
+    while let Some(word) = words.next().map_err(misused)? {
+        match word {
+            Short('h') | Long("help") => return Ok(None),
+            Short('y') | Long("yes") => options.yes = true,
+            Long("remove") => options.remove = true,
+            Long("agents") => options.agents = true,
+            Long("statusline") => options.statusline = Some(true),
+            Long("no-statusline") => options.statusline = Some(false),
+            Long("no-service") => options.no_service = true,
+            Long("no-linger") => options.no_linger = true,
+            other => return Err(misused(other.unexpected())),
+        }
+    }
+    let only_remove = Options {
+        yes: options.yes,
+        remove: true,
+        ..Options::default()
+    };
+    if options.remove && options != only_remove {
+        return Err(Failure::misused(
+            "--remove takes everything back, so no other option but --yes goes with it.",
+        ));
+    }
+    Ok(Some(options))
+}
+
+fn misused(error: lexopt::Error) -> Failure {
+    Failure::misused(format!("{error}. `pacer setup --help` says what there is."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(line: &str) -> Result<Option<Options>, Failure> {
+        read(line.split_whitespace().map(OsString::from).collect())
+    }
+
+    #[test]
+    fn options_are_read() {
+        assert_eq!(options(""), Ok(Some(Options::default())));
+        assert_eq!(options("--yes --help"), Ok(None));
+        let all = options("--yes --agents --no-statusline --no-service --no-linger");
+        assert_eq!(
+            all,
+            Ok(Some(Options {
+                yes: true,
+                remove: false,
+                agents: true,
+                statusline: Some(false),
+                no_service: true,
+                no_linger: true,
+            }))
+        );
+        for line in ["--frob", "now", "--yes=no", "--remove --agents"] {
+            assert_eq!(options(line).expect_err(line).code, 1, "{line}");
+        }
+        assert!(HELP.lines().all(|line| line.chars().count() <= 80));
+    }
+}

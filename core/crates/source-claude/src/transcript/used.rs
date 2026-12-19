@@ -1,16 +1,18 @@
-//! Which Claude Code was used last. Its version decides whether it can have plugins, and
-//! what is installed need not be what runs: an editor brings its own.
+//! The last uses of Claude Code, without reading all of them. The version decides whether
+//! it can have plugins, and what is installed need not be what runs: an editor brings its
+//! own.
 
+use std::cmp::Reverse;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::str::FromStr;
 
 use pacer_domain::UtcMs;
 use serde::Deserialize;
 
-use super::files::{Transcript, find};
+use super::files::{Part, find};
 use super::{Places, time};
 
 /// Enough for the last answer, unless something very long came after it.
@@ -52,24 +54,31 @@ impl fmt::Display for ClientVersion {
     }
 }
 
-/// The last answer in the transcripts.
+/// A session that had an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Used {
+    /// Of the last answer.
     pub client: ClientVersion,
     pub at: UtcMs,
+    /// When the session was begun. One that was open before a plugin was turned on does
+    /// not have it.
+    pub began: UtcMs,
 }
 
 impl Places {
-    pub fn last_used(&self) -> Option<Used> {
+    /// The last few sessions, the one used last first.
+    pub fn last_used(&self) -> Vec<Used> {
         let transcripts = find(&self.projects(), None);
-        let newest = transcripts.iter().take(FILES);
-        let found = newest.filter_map(|Transcript { path, .. }| last_answer(path));
-        found.max_by_key(|used| used.at)
+        let sessions = transcripts.iter().filter(|it| it.part == Part::Session);
+        let newest = sessions.take(FILES);
+        let mut found: Vec<_> = newest.filter_map(|it| used(&it.path)).collect();
+        found.sort_by_key(|used| Reverse(used.at));
+        found
     }
 }
 
 #[derive(Deserialize)]
-struct Line<'a> {
+struct Answer<'a> {
     r#type: &'a str,
     version: &'a str,
     timestamp: &'a str,
@@ -77,15 +86,33 @@ struct Line<'a> {
     _request: &'a str,
 }
 
-fn last_answer(path: &Path) -> Option<Used> {
+#[derive(Deserialize)]
+struct Dated<'a> {
+    timestamp: &'a str,
+}
+
+fn used(path: &Path) -> Option<Used> {
     let end = end_of(path).ok()?;
     let end = String::from_utf8_lossy(&end);
-    end.lines().rev().find_map(|line| {
-        let line: Line = serde_json::from_str(line).ok()?;
+    let (client, at) = end.lines().rev().find_map(|line| {
+        let line: Answer = serde_json::from_str(line).ok()?;
         let is_answer = line.r#type == "assistant";
         let client = line.version.parse().ok().filter(|_| is_answer)?;
-        let at = time::parse(line.timestamp)?;
-        Some(Used { client, at })
+        Some((client, time::parse(line.timestamp)?))
+    })?;
+    Some(Used {
+        client,
+        at,
+        began: began(path).unwrap_or(at),
+    })
+}
+
+/// The first lines have no date: they are about the session.
+fn began(path: &Path) -> Option<UtcMs> {
+    let start = BufReader::new(File::open(path).ok()?.take(END));
+    start.lines().map_while(Result::ok).find_map(|line| {
+        let line: Dated = serde_json::from_str(&line).ok()?;
+        time::parse(line.timestamp)
     })
 }
 
@@ -116,24 +143,34 @@ mod tests {
     }
 
     #[test]
-    fn the_last_answer_says_which_one_is_in_use() {
+    fn the_last_answers_say_which_one_is_in_use() {
         let home = Folder::new();
         let places = Places {
             home: home.path().to_owned(),
             ..Places::default()
         };
-        assert_eq!(places.last_used(), None);
+        assert_eq!(places.last_used(), []);
         let line = |kind: &str, version: &str, minute: u32| {
             format!(
                 r#"{{"type":"{kind}","version":"{version}","requestId":"r","timestamp":"2026-12-01T10:{minute:02}:00.000Z"}}"#
             )
         };
         let old = [line("assistant", "2.1.280", 5), line("user", "2.1.999", 9)];
-        home.file(".claude/projects/acme/s1.jsonl", &old.join("\n"));
-        let new = [line("assistant", "2.1.353", 7), "{\"type\":\"assis".into()];
-        home.file(".claude/projects/acme/s2.jsonl", &new.join("\n"));
-        let used = places.last_used().expect("an answer");
-        assert_eq!(used.client.to_string(), "2.1.353");
-        assert_eq!(used.at, UtcMs(1_796_119_620_000));
+        home.file(".claude/projects/acme/s1.jsonl", old.join("\n"));
+        let new = [
+            "{\"type\":\"mode\"}".into(),
+            line("user", "2.1.353", 6),
+            line("assistant", "2.1.353", 7),
+            "{\"type\":\"assis".into(),
+        ];
+        home.file(".claude/projects/acme/s2.jsonl", new.join("\n"));
+        // Begun by a session that may have been open for long.
+        let sub = line("assistant", "2.1.354", 8);
+        home.file(".claude/projects/acme/s1/subagents/agent-a.jsonl", sub);
+        let used = places.last_used();
+        let clients: Vec<_> = used.iter().map(|it| it.client.to_string()).collect();
+        assert_eq!(clients, ["2.1.353", "2.1.280"]);
+        assert_eq!(used[0].at, UtcMs(1_796_119_620_000));
+        assert_eq!(used[0].began, UtcMs(1_796_119_560_000));
     }
 }

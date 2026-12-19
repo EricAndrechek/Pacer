@@ -66,6 +66,40 @@ pub struct Wanted {
     pub step: Option<Step>,
 }
 
+impl Wanted {
+    /// What [`add`] puts into settings that have `there`, for a person to read: an entry
+    /// to a line, in JSON. What goes in front of their own statusline is not in it.
+    pub fn entries(&self, there: &InPlace) -> Vec<String> {
+        let text = |text: &str| serde_json::Value::from(text).to_string();
+        let mut entries = vec![];
+        if !self.plugins.is_empty() && there.folder.as_ref() != Some(&self.folder) {
+            entries.push(format!(
+                "\"{MARKETPLACES}\": {{ \"{MARKETPLACE}\": {{ \"source\": \
+                 {{ \"source\": \"directory\", \"path\": {} }} }} }}",
+                text(&self.folder)
+            ));
+        }
+        let new = self.plugins.iter();
+        let new = new.filter(|plugin| !there.plugins.contains(plugin));
+        let new: Vec<_> = new
+            .map(|plugin| format!("{}: true", text(&plugin.key())))
+            .collect();
+        if !new.is_empty() {
+            entries.push(format!("\"{PLUGINS}\": {{ {} }}", new.join(", ")));
+        }
+        if let Some(step) = &self.step
+            && !there.has_own_line
+            && there.step.as_ref() != Some(step)
+        {
+            entries.push(format!(
+                "\"{STATUSLINE}\": {{ \"type\": \"{COMMAND}\", \"{COMMAND}\": {} }}",
+                text(&step.before(""))
+            ));
+        }
+        entries
+    }
+}
+
 /// The settings as they will be, and what makes them so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
