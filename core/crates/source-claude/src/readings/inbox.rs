@@ -216,6 +216,7 @@ impl UsageSource for Inbox {
         if !said.facts.is_empty() {
             out(Batch {
                 facts: said.facts,
+                only_copy: true,
                 ..Batch::default()
             })?;
         }

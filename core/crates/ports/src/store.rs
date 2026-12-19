@@ -171,6 +171,10 @@ pub struct Batch {
     pub facts: Vec<Fact>,
     pub settings: Vec<SettingChange>,
     pub checkpoints: Vec<Checkpoint>,
+    /// Nothing else has it once it is stored, so storing it waits until not even a power
+    /// cut can take it back. That takes the disk some milliseconds. What can be read again
+    /// does not need it: the checkpoints are lost together with the facts.
+    pub only_copy: bool,
 }
 
 /// How far a source has read one thing, such as a file. Only the source knows

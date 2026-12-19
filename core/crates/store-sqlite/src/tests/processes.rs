@@ -188,8 +188,8 @@ fn one_request(n: u64) -> Batch {
     let request = request_named(UtcMs(n as i64 * 1_000), format!("r{n}"));
     Batch {
         facts: vec![request.into()],
-        settings: vec![],
         checkpoints: history(n).checkpoints,
+        ..Batch::default()
     }
 }
 

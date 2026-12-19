@@ -191,9 +191,21 @@ pub fn write(path: &Path) -> Result<Connection> {
     // batches, with the checkpoints that say they were read, so they are read again.
     // For that the log must be on the disk before the store changes. A Mac only
     // promises that order when asked for a full sync, which the log needs rarely.
-    db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = 1;")?;
+    db.execute_batch("PRAGMA checkpoint_fullfsync = 1")?;
+    wait_for_disk(&db, false)?;
     expect(&db, false)?;
     Ok(db)
+}
+
+/// Whether the log is on the disk whenever something was stored, with all that was stored
+/// before. A Mac has it there only after a full sync, and others do no other.
+pub fn wait_for_disk(db: &Connection, wait: bool) -> Result<()> {
+    db.execute_batch(if wait {
+        "PRAGMA synchronous = FULL; PRAGMA fullfsync = 1;"
+    } else {
+        "PRAGMA synchronous = NORMAL; PRAGMA fullfsync = 0;"
+    })?;
+    Ok(())
 }
 
 /// Sets a writer up for a lot of work, or for little, when it gives the memory back.

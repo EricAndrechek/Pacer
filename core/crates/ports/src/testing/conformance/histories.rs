@@ -34,7 +34,7 @@ fn histories() -> impl Strategy<Value = (Batch, Vec<Batch>)> {
             let whole = Batch {
                 facts: facts.clone(),
                 settings: settings.clone(),
-                checkpoints: vec![],
+                ..Batch::default()
             };
             (
                 Just(whole),

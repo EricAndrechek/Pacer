@@ -239,8 +239,8 @@ impl<'a> Gathered<'a> {
         self.places.clear();
         out(Batch {
             facts: std::mem::take(&mut self.facts),
-            settings: Vec::new(),
             checkpoints: std::mem::take(&mut self.checkpoints),
+            ..Batch::default()
         })
     }
 

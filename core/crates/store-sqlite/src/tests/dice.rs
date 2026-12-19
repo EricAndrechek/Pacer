@@ -406,6 +406,7 @@ impl Dice {
             facts: (0..facts).map(|_| self.fact()).collect(),
             settings: settings.into_iter().collect(),
             checkpoints: checkpoints.into_iter().collect(),
+            only_copy: false,
         }
     }
 

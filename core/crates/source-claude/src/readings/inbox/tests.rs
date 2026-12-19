@@ -42,6 +42,8 @@ fn written_ago(folder: &Folder, file: &str, seconds: i64) {
 fn pass(inbox: &Inbox) -> (Vec<Fact>, Pass) {
     let mut facts = Vec::new();
     let pass = inbox.catch_up(None, &[], &mut |batch| {
+        // Its files are deleted after this.
+        assert!(batch.only_copy);
         facts.extend(batch.facts);
         Ok(())
     });

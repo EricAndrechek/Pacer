@@ -51,7 +51,8 @@ stored. The daemon runs it at the start, when the folder changes, and every few 
    that uses the name again starts a new file. A statusline's file younger than a minute stays,
    for the next redraw to look at.
 2. Read all of `taken/`, also what an earlier Pacer did not finish, and the files that stayed.
-3. Store it. Then delete what is in `taken/`.
+3. Store it, and wait until the disk has it, as from then on the store has the only copy
+   (`Batch::only_copy`). Then delete what is in `taken/`.
 
 Ended at any moment, the next one does it again, and a fact stored twice is one fact. A file that
 cannot be read is left for a minute, as its writer may be in the middle of it, then counted as
