@@ -20,6 +20,15 @@ impl World {
         self.touch_keychain();
     }
 
+    fn hides(&self, error: Option<PlatformError>) {
+        self.keychain.as_ref().unwrap().hides(error);
+        self.touch_keychain();
+    }
+
+    fn state(&self) -> LoginState {
+        self.seen(true)[0].state
+    }
+
     fn kept(&self) -> std::path::PathBuf {
         self.home.path().join("data/asked.json")
     }
@@ -119,17 +128,17 @@ fn a_file_counts_where_the_keychain_has_no_item() {
 
 #[test]
 fn after_a_no_it_is_left_alone() {
-    let failed = |code| PlatformError::Failed {
-        what: "waiting for the keychain",
-        code,
-    };
-    for error in [PlatformError::Denied, failed(None), failed(Some(5))] {
+    for is_found in [true, false] {
         let mut world = with(TOKEN);
         world.put(".claude/.credentials.json", &login(SECOND, ""));
-        world.refuses(Some(error.clone()));
+        match is_found {
+            true => world.refuses(Some(PlatformError::Denied)),
+            false => world.hides(Some(PlatformError::Denied)),
+        }
         assert!(world.run(HOUR).is_empty());
         // Whatever happens, until the daemon starts again.
         world.refuses(None);
+        world.hides(None);
         world.sign_in(SECOND, "");
         assert!(world.run(HOUR).is_empty());
         world.may_look = false;
@@ -137,16 +146,125 @@ fn after_a_no_it_is_left_alone() {
         world.sign_out();
         world.sign_in(TOKEN, "");
         world.may_look = true;
-        assert_eq!(world.seen(true)[0].state, LoginState::Not(NoLogin::Refused));
+        world.run(HOUR);
+        assert_eq!(world.state(), LoginState::Not(NoLogin::Refused));
         world.says.retain(|said| said.contains("keychain"));
         assert_eq!(world.says.len(), 1, "{:?}", world.says);
-        assert!(world.says[0].contains(&format!("({error})")));
-        assert_eq!(world.keychain_asked(), ["find", "read"], "{error}");
+        assert!(world.says[0].contains("(not permitted)"));
+        let asked = world.keychain_asked();
+        assert_eq!(asked, ["find", "read"][..1 + usize::from(is_found)]);
         // Nor by a command.
         assert_eq!(world.began(world.now()), None);
         assert!(world.keychain_asked().is_empty());
         world.restart();
         assert_eq!(world.run(MINUTE), [(0, TOKEN.to_owned())]);
+    }
+}
+
+/// A computer with no time for it, or a dialog that nobody answers.
+#[test]
+fn one_that_is_slow_is_read_once_more_after_a_while() {
+    let failed = PlatformError::Failed {
+        what: "asking the keychain",
+        code: Some(5),
+    };
+    let slow = [NoLogin::Slow, NoLogin::StillSlow];
+    for (error, why) in [
+        (PlatformError::TooSlow, slow),
+        (failed, [NoLogin::Failed; 2]),
+    ] {
+        let mut world = with(TOKEN);
+        world.put(".claude/.credentials.json", &login(SECOND, ""));
+        world.refuses(Some(error.clone()));
+        assert!(world.run(9 * MINUTE).is_empty());
+        // Something else in it changed.
+        world.touch_keychain();
+        assert!(world.run(30 * SECOND_MS).is_empty());
+        assert_eq!(world.keychain_asked(), ["find", "read", "find"]);
+        assert_eq!(world.state(), LoginState::Not(why[0]));
+        assert_eq!(world.began(world.now()), None);
+        assert!(world.keychain_asked().is_empty());
+
+        // Fine again, in time for the second time.
+        world.refuses(None);
+        assert_eq!(world.run(MINUTE), [(30, TOKEN.to_owned())]);
+        assert_eq!(world.keychain_asked(), ["find", "find", "read"]);
+        assert_eq!(world.state(), LoginState::Usable);
+        assert_eq!(world.says.len(), 1, "{:?}", world.says);
+
+        // Slow for ever, with the next one, whatever else happens.
+        world.refuses(Some(error));
+        world.sign_in(SECOND, "");
+        for _ in 0..10 {
+            assert!(world.run(HOUR).is_empty());
+            world.touch_keychain();
+        }
+        world.may_look = false;
+        world.run(MINUTE);
+        world.may_look = true;
+        world.run(HOUR);
+        let mut asked = world.keychain_asked();
+        asked.retain(|what| *what == "read");
+        assert_eq!(asked.len(), 2);
+        assert_eq!(world.state(), LoginState::Not(why[1]));
+        world
+            .says
+            .retain(|said| said.contains("item in the keychain"));
+        let expected = if why[0] == why[1] { 1 } else { 2 };
+        assert_eq!(world.says.len(), expected, "{:?}", world.says);
+
+        // Claude Code renews it, and that is another one.
+        world.refuses(None);
+        world.sign_in(TOKEN, "");
+        assert_eq!(world.run(MINUTE), [(0, TOKEN.to_owned())]);
+        assert_eq!(world.state(), LoginState::Usable);
+    }
+}
+
+/// That brings up nothing, so it is asked until there is an answer.
+#[test]
+fn its_date_is_asked_for_until_it_comes() {
+    let failed = PlatformError::Failed {
+        what: "asking the keychain",
+        code: None,
+    };
+    let locked = PlatformError::Unavailable("it is locked");
+    for (error, why) in [
+        (PlatformError::TooSlow, NoLogin::Slow),
+        (failed, NoLogin::Failed),
+        (locked, NoLogin::Locked),
+    ] {
+        let mut world = with(TOKEN);
+        world.clock.set(UtcMs(NOW + 3 * SECOND_MS));
+        world.run(HOUR);
+        world.keychain_asked();
+        // Once, and then nothing in it changes any more.
+        world.hides(Some(error.clone()));
+        world.round();
+        world.keychain.as_ref().unwrap().hides(None);
+        assert_eq!(world.state(), LoginState::Not(why));
+        assert!(world.run(MINUTE).is_empty());
+        assert_eq!(world.keychain_asked(), ["find"]);
+        assert_eq!(world.state(), LoginState::Not(why));
+        // It is the one that is known, and is not read for that.
+        world.run(HOUR);
+        assert_eq!(world.keychain_asked(), ["find"]);
+        assert_eq!(world.state(), LoginState::Usable);
+        assert_eq!(world.says.len(), 1, "{:?}", world.says);
+
+        // For ever: once a minute, also if the file changes all the time.
+        world.hides(Some(error));
+        for _ in 0..60 {
+            world.touch_keychain();
+            assert!(world.run(MINUTE).is_empty());
+        }
+        assert_eq!(world.keychain_asked(), ["find"; 60]);
+        assert_eq!(world.says.len(), 1, "{:?}", world.says);
+        world.hides(None);
+        assert!(!world.run(10 * MINUTE).is_empty());
+        // Whoever worked all the time is known for all of it.
+        let told = links(&world.facts, world.now());
+        assert_eq!(told.last().unwrap().1, "anthropic/acme", "{told:?}");
     }
 }
 

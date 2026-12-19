@@ -15,6 +15,8 @@ pub enum PlatformError {
     Unavailable(&'static str),
     /// The person or the system said no.
     Denied,
+    /// It had its time and was ended. Nobody said anything.
+    TooSlow,
     /// Anything else. `what` was being done, and the code the system or a library
     /// gave for it.
     Failed {
@@ -28,6 +30,7 @@ impl fmt::Display for PlatformError {
         match self {
             Self::Unavailable(why) => write!(f, "unavailable: {why}"),
             Self::Denied => f.write_str("not permitted"),
+            Self::TooSlow => f.write_str("it took too long"),
             Self::Failed { what, code } => failed(f, what, *code),
         }
     }
@@ -108,7 +111,8 @@ pub struct KeychainItem {
 /// Where the system keeps what programs must not leave in a file, as on a Mac. Only read.
 ///
 /// A keychain can ask the person at the screen before it gives something away. So whoever
-/// was refused once must not come again by itself.
+/// was refused once must not come again by itself, and whoever got no answer not for ever: a
+/// dialog that nobody saw looks like a computer that is busy.
 pub trait Keychain: Send + Sync {
     /// The file that changes when an item does, and at other times too. To look at it costs
     /// nothing, so it can be done often.
@@ -119,8 +123,8 @@ pub trait Keychain: Send + Sync {
     fn find(&self, service: &str) -> Result<Option<KeychainItem>, PlatformError>;
 
     /// What is in it. `None` if it is gone. [`PlatformError::Unavailable`] while the keychain
-    /// is locked and nobody can be asked to open it, which can be another time. Every other
-    /// error is a no.
+    /// is locked and nobody can be asked to open it, which can be another time. Only
+    /// [`PlatformError::Denied`] is a no.
     fn read(&self, item: &KeychainItem) -> Result<Option<Secret>, PlatformError>;
 }
 

@@ -145,11 +145,7 @@ fn one_that_waits_for_a_person_is_ended() {
     let mut stand = Stand::new("echo $$ > \"$here/pid\"; exec sleep 60");
     stand.keychain.limit = Duration::from_millis(300);
     let began = Instant::now();
-    let waited = PlatformError::Failed {
-        what: WAITING,
-        code: None,
-    };
-    assert_eq!(stand.read(), Err(waited));
+    assert_eq!(stand.read(), Err(PlatformError::TooSlow));
     assert!(began.elapsed() < Duration::from_secs(20));
     let pid = fs::read_to_string(stand.folder.join("pid")).unwrap();
     let is_there = Command::new("/bin/kill").args(["-0", pid.trim()]).output();

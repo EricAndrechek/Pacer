@@ -80,12 +80,17 @@ with more than once in about five minutes. On another system nothing is said of 
   (`mdat`), and only if that is another too for what is in it (`-w`). The date is that of the login.
   It has no parts of a second, so an item that was read in the very second in which it was written is
   read once more.
-- **Not again after a no.** If somebody refuses, if it fails, or if it takes longer than five
-  seconds, which is how a dialog looks from here, it is left alone until the daemon starts again.
-  Said once in the log. One that is locked without anybody to ask (status 36) is tried again when
-  the file changes. The login file does not stand in for it then: it can be an old one of somebody
-  else's. Claude Code may have another login meanwhile, so from then on the work is nobody's, until
-  the keychain answers.
+- **Not again after a no** (status 51 or 128), until the daemon starts again.
+- **Again when it was too slow,** as on a computer that has no time for it. But a dialog that nobody
+  answers looks the same from here. To ask for the date brings up none, so that is done again every
+  minute until there is one. What is in the item is read once more after ten minutes, and if that
+  gives nothing either, not before the item has another date. So one login brings up two dialogs at
+  most. It is the same with every failure that is no answer.
+- One that is locked without anybody to ask (status 36) is tried again when the file changes.
+- **Until the keychain answers** nobody is asked for limits with that login. Each reason is once in
+  the log, and `pacer online` and `pacer doctor` have the last one. The login file does not stand in
+  for the item: it can be an old one of somebody else's. Claude Code may have another login meanwhile,
+  so the work is nobody's, until it turns out to be the same.
 - **Only the daemon reads it.** What it found is in `limits-asked.json` without the token, and
   `pacer online` and `pacer doctor` go by that. The gate asks for the item's date, and only where the
   daemon was given the login, so no command can bring up a dialog.

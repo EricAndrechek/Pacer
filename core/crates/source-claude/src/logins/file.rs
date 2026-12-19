@@ -85,8 +85,25 @@ pub enum NoLogin {
     Unreadable,
     /// In a keychain that is locked, and nobody can be asked to open it.
     Locked,
-    /// The keychain did not give it, or not in time. It is not asked again.
+    /// Somebody said no to the keychain's question. It is not asked again.
     Refused,
+    /// The keychain took too long, as it does where the computer is busy or a dialog waits
+    /// for somebody. It is asked again soon.
+    Slow,
+    /// It did so again, and is asked when there is another login in it.
+    StillSlow,
+    /// It said something else. It is asked again as if it was slow.
+    Failed,
+}
+
+impl NoLogin {
+    /// Whether there can be a login that the keychain does not tell of.
+    pub fn is_closed(self) -> bool {
+        matches!(
+            self,
+            Self::Locked | Self::Refused | Self::Slow | Self::StillSlow | Self::Failed
+        )
+    }
 }
 
 /// The whole file. No `Debug`, as it has the token.

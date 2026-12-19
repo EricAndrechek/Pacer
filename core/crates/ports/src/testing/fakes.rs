@@ -181,6 +181,7 @@ pub struct MemoryKeychain {
     file: PathBuf,
     item: Mutex<Option<(KeychainItem, String)>>,
     refuses: Mutex<Option<PlatformError>>,
+    hides: Mutex<Option<PlatformError>>,
     asked: Mutex<Vec<&'static str>>,
 }
 
@@ -191,6 +192,7 @@ impl MemoryKeychain {
             file,
             item: Mutex::default(),
             refuses: Mutex::default(),
+            hides: Mutex::default(),
             asked: Mutex::default(),
         }
     }
@@ -212,6 +214,11 @@ impl MemoryKeychain {
         *lock(&self.refuses) = error;
     }
 
+    /// What comes of looking for it from now on, if not what it is called.
+    pub fn hides(&self, error: Option<PlatformError>) {
+        *lock(&self.hides) = error;
+    }
+
     /// `find` or `read`, for each time since this was called last.
     pub fn asked(&self) -> Vec<&'static str> {
         std::mem::take(&mut lock(&self.asked))
@@ -225,6 +232,9 @@ impl Keychain for MemoryKeychain {
 
     fn find(&self, service: &str) -> Result<Option<KeychainItem>, PlatformError> {
         lock(&self.asked).push("find");
+        if let Some(error) = lock(&self.hides).clone() {
+            return Err(error);
+        }
         let item = lock(&self.item);
         let item = item.as_ref().map(|(item, _)| item.clone());
         Ok(item.filter(|item| item.service == service))

@@ -229,7 +229,8 @@ fn prices_that_come_while_the_daemon_runs_count() {
 }
 
 /// Stands in for `security`: writes down how it was called, and has one item of Claude
-/// Code's, with the login that [`sign_in`] puts into a file.
+/// Code's, with the login that [`sign_in`] puts into a file. With a file `is-slow` there it
+/// does not give it, as when a dialog waits for somebody.
 fn keychain(home: &Home) -> std::path::PathBuf {
     sign_in(home, r#""user:inference","user:profile""#);
     fs::rename(home.path(".claude/.credentials.json"), home.path("item")).unwrap();
@@ -241,7 +242,9 @@ fn keychain(home: &Home) -> std::path::PathBuf {
 cd '{}' || exit 1
 echo "$*" >> keychain-asked
 case "$*" in
-  "find-generic-password -s Claude Code-credentials -a sam -w") cat item ;;
+  "find-generic-password -s Claude Code-credentials -a sam -w")
+    [ -e is-slow ] && exec sleep 60
+    cat item ;;
   "find-generic-password -s Claude Code-credentials -a sam")
     echo '    "mdat"<timedate>=0x00  "20260301120000Z\000"' ;;
   *) exit 44 ;;
@@ -256,27 +259,44 @@ esac
     program
 }
 
+/// What a command says that has this keychain.
+fn says(home: &Home, program: &Path, words: &str) -> String {
+    let mut command = home.command(words);
+    command.env("PACER_TEST_KEYCHAIN", program);
+    let output = command.output().unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// What doctor does of it, out of all that it says.
+fn doctor_says(report: &str) -> String {
+    let checks: serde_json::Value = serde_json::from_str(report).unwrap();
+    let mut checks = checks["checks"].as_array().unwrap().iter();
+    let check = checks.find(|check| check["about"] == "keychain").unwrap();
+    check["text"].as_str().unwrap().to_owned()
+}
+
+/// Each start of the program, and whether it was for what is in the item.
+fn starts(home: &Home) -> Vec<bool> {
+    let asked = fs::read_to_string(home.path("keychain-asked")).unwrap_or_default();
+    asked.lines().map(|line| line.ends_with(" -w")).collect()
+}
+
+fn daemon_with(home: &Home, program: &Path, proxy: &str) -> Daemon {
+    let mut command = home.command("daemon");
+    command.env("ALL_PROXY", proxy);
+    command.env("PACER_TEST_KEYCHAIN", program);
+    Daemon::started(command, home, "").0
+}
+
 #[test]
 fn a_login_in_a_keychain_is_read_once_and_only_when_somebody_wants_that() {
     let home = Home::new();
     let program = keychain(&home);
-    let text = |words: &str| {
-        let mut command = home.command(words);
-        command.env("PACER_TEST_KEYCHAIN", &program);
-        let output = command.output().unwrap();
-        assert!(output.stderr.is_empty(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let asked = || {
-        let asked = fs::read_to_string(home.path("keychain-asked")).unwrap_or_default();
-        let lines = asked.lines().map(|line| line.ends_with(" -w"));
-        lines.collect::<Vec<_>>()
-    };
+    let text = |words: &str| says(&home, &program, words);
+    let asked = || starts(&home);
     let (address, guests) = proxy();
-    let mut command = home.command("daemon");
-    command.env("ALL_PROXY", &address);
-    command.env("PACER_TEST_KEYCHAIN", &program);
-    let mut daemon = Daemon::started(command, &home, "").0;
+    let mut daemon = daemon_with(&home, &program, &address);
     assert!(guests.recv_timeout(Duration::from_secs(7)).is_err());
     assert!(text("online").contains("\nKeychain: off, because the Mac app"));
     assert!(asked().is_empty());
@@ -296,10 +316,7 @@ fn a_login_in_a_keychain_is_read_once_and_only_when_somebody_wants_that() {
         "{said}"
     );
     let report = text("doctor --json");
-    let checks: serde_json::Value = serde_json::from_str(&report).unwrap();
-    let mut checks = checks["checks"].as_array().unwrap().iter();
-    let check = checks.find(|check| check["about"] == "keychain").unwrap();
-    assert_eq!(check["text"], format!("On. {has_one}."));
+    assert_eq!(doctor_says(&report), format!("On. {has_one}."));
     // More than one look of the daemon's, with nothing new in the keychain.
     thread::sleep(Duration::from_secs(6));
     assert_eq!(asked(), [false, true]);
@@ -312,6 +329,40 @@ fn a_login_in_a_keychain_is_read_once_and_only_when_somebody_wants_that() {
     for (name, bytes) in files(&home.data()) {
         assert!(is_clean(&bytes), "{name}");
     }
+}
+
+#[test]
+fn a_keychain_that_gives_no_answer_is_not_asked_all_the_time() {
+    let home = Home::new();
+    let program = keychain(&home);
+    fs::write(home.path("is-slow"), "").unwrap();
+    says(&home, &program, "online keychain on");
+    let (address, guests) = proxy();
+    let mut daemon = daemon_with(&home, &program, &address);
+    let sentence = "Claude Code's item in the keychain took too long to read. Pacer tries again in \
+                    some minutes.";
+    common::wait_for("the end of it", || {
+        says(&home, &program, "online").contains(&format!("\n  {sentence}\n"))
+    });
+    let report = says(&home, &program, "doctor --json");
+    assert_eq!(doctor_says(&report), format!("On. {sentence}"));
+    // More than one look, and Claude Code does something else with it.
+    home.add("Library/Keychains/login.keychain-db", &["more".to_owned()]);
+    assert!(guests.recv_timeout(Duration::from_secs(12)).is_err());
+    assert_eq!(starts(&home), [false, true, false]);
+    daemon.process.kill().unwrap();
+    daemon.process.wait().unwrap();
+    let log = daemon.log();
+    assert_eq!(log.matches("took too long").count(), 1, "{log}");
+
+    // The computer has time again.
+    fs::remove_file(home.path("is-slow")).unwrap();
+    let mut daemon = daemon_with(&home, &program, &address);
+    let first = guests.recv_timeout(SOON).unwrap();
+    assert_eq!(first, "CONNECT api.anthropic.com:443 HTTP/1.1");
+    assert_eq!(starts(&home), [false, true, false, false, true]);
+    daemon.process.kill().unwrap();
+    daemon.process.wait().unwrap();
 }
 
 /// This is a home folder that was made up, on a computer whose keychain can have a login.

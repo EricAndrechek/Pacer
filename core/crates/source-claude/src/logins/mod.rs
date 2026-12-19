@@ -88,6 +88,12 @@ impl LoginState {
                 NoLogin::Refused => {
                     "was not given to Pacer, which asks for it once each time that the daemon starts"
                 }
+                NoLogin::Slow => "took too long to read. Pacer tries again in some minutes",
+                NoLogin::StillSlow => {
+                    "took too long to read, also the second time. Pacer tries again when Claude \
+                     Code renews it, or when the daemon starts again"
+                }
+                NoLogin::Failed => "could not be read. Pacer tries again later",
             },
         }
     }
@@ -167,7 +173,7 @@ pub fn signed_in_at(
     if let Some(keychain) = keychain {
         let service = keychain::service(places)?;
         let known = kept.keychain.as_ref().filter(|it| it.is_of(&service))?;
-        if matches!(known.no_login, Some(NoLogin::Locked | NoLogin::Refused)) {
+        if known.no_login.is_some_and(NoLogin::is_closed) {
             return None;
         }
         if let Some(item) = keychain.find(&service).ok()? {

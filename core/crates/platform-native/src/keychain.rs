@@ -6,7 +6,7 @@
 //! they always allowed, and about ours each time that it looks (the Mac app's
 //! `KeychainOAuth.swift` has the whole story). `security` is one of Apple's and reads it
 //! without a word. Only a locked keychain can still make it ask: then it is ended after a
-//! while, and whoever called must not try that again.
+//! while. So is one that is slow for another reason, and nobody can tell the two apart.
 
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs;
@@ -28,7 +28,6 @@ const FILE: &str = "Library/Keychains/login.keychain-db";
 const LIMIT: Duration = Duration::from_secs(5);
 
 const ASKING: &str = "asking the keychain";
-const WAITING: &str = "waiting for the keychain";
 
 /// Why there is no keychain to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +102,7 @@ impl LoginKeychain {
         let words: Vec<&OsStr> = words.into_iter().map(OsStr::new).collect();
         let ended = commands::run(self.program.as_os_str(), &words, &[], self.limit);
         let ended = ended.map_err(|error| match error.kind() {
-            ErrorKind::TimedOut => failed(WAITING, None),
+            ErrorKind::TimedOut => PlatformError::TooSlow,
             _ => failed(ASKING, error.raw_os_error()),
         })?;
         // The last byte of the system's own number for it (`SecBase.h`).

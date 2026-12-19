@@ -2,7 +2,7 @@
 //! not, is allowed to look or is not, and hears from the server or does not.
 
 use pacer_domain::{AccountId, AccountLinks, Zone};
-use pacer_ports::Views as _;
+use pacer_ports::{PlatformError, Views as _};
 
 use super::*;
 
@@ -32,7 +32,7 @@ struct Kind {
     /// People use one for the first two accounts, and sign in by hand only while somebody
     /// looks: what its log does not have it does not know of.
     has_switcher: bool,
-    /// The login is in a keychain, which is locked now and then, or not to be read.
+    /// The login is in a keychain, which is locked or slow now and then, or not to be read.
     has_keychain: bool,
     /// What the clock can be ahead by.
     jumps: &'static [i64],
@@ -223,11 +223,18 @@ impl Days {
                 self.set_clock();
             }
             11 if self.kind.has_keychain => {
-                let locked = pacer_ports::PlatformError::Unavailable("it is locked");
-                let is_locked = self.dice.throw(2) == 0;
-                self.says(format!("locked: {is_locked}"));
+                let locked = PlatformError::Unavailable("it is locked");
+                let slow = PlatformError::TooSlow;
+                let (read, find) = match self.dice.throw(6) {
+                    0 => (Some(locked), None),
+                    1 => (Some(slow), None),
+                    2 => (None, Some(slow)),
+                    _ => (None, None),
+                };
+                self.says(format!("reading: {read:?}, finding: {find:?}"));
                 let keychain = self.world.keychain.as_ref().unwrap();
-                keychain.refuses(is_locked.then_some(locked));
+                keychain.refuses(read);
+                keychain.hides(find);
                 self.world.touch_keychain();
             }
             _ => {}
@@ -291,6 +298,7 @@ fn days(kind: Kind) -> f64 {
         days.world.may_look = true;
         if let Some(keychain) = &days.world.keychain {
             keychain.refuses(None);
+            keychain.hides(None);
             days.world.touch_keychain();
         }
         days.set_clock();
