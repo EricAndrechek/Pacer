@@ -102,7 +102,10 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     }
 
     if let Err(error) = take_telemetry(&pacer.data, &pacer.agents, &hub) {
-        let failure = cannot("Telemetry is not taken in, as a thread cannot be started", &error);
+        let failure = cannot(
+            "Telemetry is not taken in, as a thread cannot be started",
+            &error,
+        );
         say(&failure.message);
     }
 

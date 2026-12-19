@@ -33,9 +33,9 @@ impl PushSource for Words {
             what: "reading words",
             code: None,
         })?;
-        let facts = words.iter().map(|id| {
-            request(&WriterId::new("w"), id, received.0, None).into()
-        });
+        let facts = words
+            .iter()
+            .map(|id| request(&WriterId::new("w"), id, received.0, None).into());
         Ok((facts.collect(), Pass::default()))
     }
 }
@@ -147,11 +147,23 @@ fn without_the_token_nothing_is_read_and_nothing_told() {
         ("GET /", "", 401),
         ("POST /v1/nope", "", 401),
         // A web page, also one that knows it.
-        ("POST /v1/logs", "Authorization: Bearer acme\r\nHost: evil.example\r\n", 403),
-        ("POST /v1/logs", "Authorization: Bearer acme\r\nOrigin: https://evil.example\r\n", 403),
+        (
+            "POST /v1/logs",
+            "Authorization: Bearer acme\r\nHost: evil.example\r\n",
+            403,
+        ),
+        (
+            "POST /v1/logs",
+            "Authorization: Bearer acme\r\nOrigin: https://evil.example\r\n",
+            403,
+        ),
     ] {
         let headers = format!("{headers}{json}");
-        assert_eq!(world.send(request, &headers, br#"["r1"]"#), says, "{request} {headers}");
+        assert_eq!(
+            world.send(request, &headers, br#"["r1"]"#),
+            says,
+            "{request} {headers}"
+        );
     }
     assert_eq!(world.refused(), 7);
     assert_eq!(world.read(), 0);
@@ -255,7 +267,13 @@ fn a_token_is_made_once_and_for_nobody_else_to_read() {
         let mode = fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
-    for broken in ["", "{", "{}", r#"{"port":0,"token":"a"}"#, r#"{"port":1,"token":""}"#] {
+    for broken in [
+        "",
+        "{",
+        "{}",
+        r#"{"port":0,"token":"a"}"#,
+        r#"{"port":1,"token":""}"#,
+    ] {
         fs::write(&file, broken).unwrap();
         let error = Intake::read(&folder).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{broken}");

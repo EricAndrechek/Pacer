@@ -11,7 +11,9 @@ mod windows;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::gate::{Window, same_login};
-use pacer_domain::{AccountId, ProjectId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId};
+use pacer_domain::{
+    AccountId, ProjectId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId,
+};
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
 pub use owners::Owners;

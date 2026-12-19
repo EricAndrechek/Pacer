@@ -1,8 +1,8 @@
 //! An event as a fact.
 
 use pacer_domain::{
-    Extras, Fact, ModelId, ProviderError, Request, RequestId, SessionId, Tokens,
-    TurnId, UtcMs, WriterId,
+    Extras, Fact, ModelId, ProviderError, Request, RequestId, SessionId, Tokens, TurnId, UtcMs,
+    WriterId,
 };
 use pacer_ports::Pass;
 

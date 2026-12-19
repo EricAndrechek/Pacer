@@ -93,7 +93,10 @@ const TIME: &str = "2026-03-05T18:00:01.020";
 fn count(home: &Home) -> (u64, u64) {
     let total = home.json("usage all")["total"].clone();
     let cost = total["cost_usd"].as_f64().unwrap_or_default();
-    (total["requests"].as_u64().unwrap(), (cost * 1e6).round() as u64)
+    (
+        total["requests"].as_u64().unwrap(),
+        (cost * 1e6).round() as u64,
+    )
 }
 
 #[test]
@@ -126,9 +129,7 @@ fn a_request_counts_once_whoever_tells_of_it_first() {
     let by_project = || {
         let rows = home.json("usage all --by project")["rows"].clone();
         let rows = rows.as_array().unwrap().iter();
-        let mut rows: Vec<_> = rows
-            .map(|row| row["requests"].as_u64().unwrap())
-            .collect();
+        let mut rows: Vec<_> = rows.map(|row| row["requests"].as_u64().unwrap()).collect();
         rows.sort_unstable();
         rows
     };
