@@ -101,7 +101,7 @@ writers of both (a setting does not):
 | request | the finished one, else the higher `reader`, else the larger `out`, else the earliest |
 | limit | the latest, then the higher share |
 | total | the latest, then the higher `reader`, then the larger `out` |
-| account | the one with an `account`, then the better evidence: person, response, login_file, switcher, reset_time |
+| account | the one with an `account`, then the better evidence: person, response, session_record, login_file, switcher, reset_time |
 | setting | the latest, then the larger `writer` |
 | any, still tied | write each one's fields, without `v`, `t`, `key` and the writers, as JSON sorted by name: the one that sorts first as bytes (setting: last) |
 

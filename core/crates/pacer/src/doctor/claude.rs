@@ -12,6 +12,7 @@ use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::Check;
+use crate::open::places;
 use crate::setup::{Claude, Here, Settings, carried, elsewhere, on_path, own_path};
 
 const ABOUT: &str = "claude";
@@ -19,6 +20,18 @@ const PLUGIN: &str = "plugin";
 const LINE: &str = "statusline";
 
 const SETUP: &str = "pacer setup";
+
+fn desktop(agents: usize) -> String {
+    let many = match agents {
+        0 => String::new(),
+        1 => ", one of them an agent's".to_owned(),
+        agents => format!(", {agents} of them its agents'"),
+    };
+    format!(
+        "Claude Desktop is here too. Its sessions are counted{many}, for the account that it was \
+         signed in to."
+    )
+}
 
 pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
     let step = claude.has_step();
@@ -44,6 +57,9 @@ pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
     }
     if let (Some(used), None) = (claude.used.first(), claude.is_old()) {
         checks.push(Check::ok(ABOUT, format!("{} was used last.", used.client)));
+    }
+    if let Some(agents) = places(&here.places).sessions_of_desktop() {
+        checks.push(Check::ok(ABOUT, desktop(agents)));
     }
     for settings in &claude.settings {
         checks.push(entries(here, claude, settings));
