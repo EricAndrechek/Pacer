@@ -64,6 +64,8 @@ answered() {
   tries=20
   until grep -q "$1" /how/log || [ $tries = 0 ]; do tries=$((tries - 1)) && sleep 1; done
   grep -q "$1" /how/log || not_ok "$1" "$(cat /how/log /tmp/log)"
+  # One that came at the very moment of a look counts from the next on, which was just now.
+  sleep 1
 }
 
 echo 'a login that the server refuses, and then another'
