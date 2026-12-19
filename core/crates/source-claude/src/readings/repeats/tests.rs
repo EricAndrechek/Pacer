@@ -103,6 +103,45 @@ fn an_answer_that_was_overtaken_does_not_become_the_latest() {
     assert_eq!(stored(taken), [(2, 43.0), (1, 42.0), (3, 43.0), (4, 44.0)]);
 }
 
+/// A clock that was ahead told the first two. What comes after it was set back is new,
+/// and told as new.
+#[test]
+fn a_clock_that_was_set_back_holds_nothing_back() {
+    let taken = [
+        reading(900 * MINUTE, 41, None),
+        reading(901 * MINUTE, 41, None),
+        reading(100 * MINUTE, 41, None),
+        reading(101 * MINUTE, 41, None),
+        reading(102 * MINUTE, 42, None),
+    ];
+    assert_eq!(
+        stored(taken),
+        [(900, 41.0), (100, 41.0), (101, 41.0), (102, 42.0)]
+    );
+    // Nor is the statusline silent until the day comes that the clock named.
+    let mut repeats = Repeats::default();
+    let session = Some(SessionId::new("s1"));
+    repeats.is_new_link(&AccountLink {
+        provider: ProviderId::new("claude-code"),
+        writer: WriterId::new("w1"),
+        at: UtcMs(900 * MINUTE),
+        account: AccountId::in_realm("anthropic", "acme"),
+        session: session.clone(),
+        login: None,
+        evidence: pacer_domain::Evidence::Response,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    });
+    let drawn = |at: i64| LimitReading {
+        account: None,
+        session: session.clone(),
+        ..reading(at * MINUTE, 41, None)
+    };
+    assert_eq!(repeats.take(drawn(902)), []);
+    assert_eq!(repeats.take(drawn(100)).len(), 1);
+}
+
 #[test]
 fn what_was_held_is_there_for_who_asks_once() {
     let mut repeats = Repeats::default();

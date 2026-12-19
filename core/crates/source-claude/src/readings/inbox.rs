@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use pacer_domain::{Fact, SourceId, UtcMs, WriterId};
 use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
 
-use super::{Decoder, Origin, Said, Unused, plugin};
+use super::{Decoder, Origin, Received, Said, Unused, plugin};
 
 /// Younger than this, a file that cannot be read may be in the middle of being written,
 /// and a statusline's stays where it is: the step looks there for what it last said, and
@@ -52,6 +52,11 @@ impl Waiting {
     /// A little after `now`, too: it may have been written since the clock was asked.
     fn is_young(&self, now: UtcMs) -> bool {
         (-YOUNG_MS..YOUNG_MS).contains(&(now.0 - self.written.0))
+    }
+
+    /// Whether the clock was ahead when it was written.
+    fn is_ahead(&self, now: UtcMs) -> bool {
+        self.written.0 >= now.0 + YOUNG_MS
     }
 
     /// Whether it is read where it is, for now.
@@ -100,12 +105,11 @@ impl Inbox {
                 }
             }
         }
-        messages.sort_by(|(a, _), (b, _)| (a.written, &a.path).cmp(&(b.written, &b.path)));
         let mut decoder = Decoder::new(self.writer.clone());
         let mut said = Said::default();
-        for (file, message) in messages {
+        for ((file, message), received) in in_order(messages, |(file, _)| file, now) {
             // Whoever takes them says what could not be read.
-            let _ = decoder.read(file.from, &message, file.written.min(now), &mut said);
+            let _ = decoder.read(file.from, &message, received, &mut said);
         }
         decoder.rest(&mut said);
         Ok(said.facts)
@@ -221,7 +225,7 @@ impl UsageSource for Inbox {
         let mut staying = list(&self.folder).map_err(failed("reading the inbox"))?;
         staying.retain(|file| file.stays(now));
         files.extend(staying);
-        files.sort_by(|a, b| (a.written, &a.path).cmp(&(b.written, &b.path)));
+        let files = in_order(files, |file| file, now);
 
         let mut known = self.decoder.lock().unwrap_or_else(PoisonError::into_inner);
         // Forgotten until these facts are stored, so that whatever goes wrong before, the
@@ -234,7 +238,7 @@ impl UsageSource for Inbox {
         let mut decoder = before.unwrap_or_else(|| Decoder::new(self.writer.clone()));
         let mut said = Said::default();
         let (mut done, mut newer) = (Vec::new(), Vec::new());
-        for file in &files {
+        for (file, received) in &files {
             let message = match read(&file.path) {
                 // Another Pacer was quicker.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -242,7 +246,7 @@ impl UsageSource for Inbox {
                 read => read.unwrap_or_default(),
             };
             let skipped = said.pass.skipped;
-            match decoder.read(file.from, &message, file.written.min(now), &mut said) {
+            match decoder.read(file.from, &message, *received, &mut said) {
                 Err(Unused::Newer) => newer.push(&*file.path),
                 Err(Unused::Unreadable) if file.is_young(now) => said.pass.skipped = skipped,
                 _ if file.stays(now) => {}
@@ -309,6 +313,33 @@ fn list(folder: &Path) -> io::Result<Vec<Waiting>> {
         }
     }
     Ok(found)
+}
+
+/// `messages` in the order they were written, and when each came. Those of a clock that was
+/// ahead are first: whatever the others say is known better.
+fn in_order<T>(
+    mut messages: Vec<T>,
+    file: impl Fn(&T) -> &Waiting,
+    now: UtcMs,
+) -> Vec<(T, Received)> {
+    messages.sort_by(|a, b| {
+        let key = |it: &T| (!file(it).is_ahead(now), file(it).written);
+        let order = key(a).cmp(&key(b));
+        order.then_with(|| file(a).path.cmp(&file(b).path))
+    });
+    let right = messages.iter().map(&file).find(|file| !file.is_ahead(now));
+    // An answer is a little older than the file that tells of it.
+    let before = right.map_or(now, |right| UtcMs(right.written.0 - YOUNG_MS));
+    let received = |message: &T| Received {
+        at: file(message).written.min(now),
+        ahead: file(message).is_ahead(now).then_some(before),
+    };
+    let messages = messages.into_iter();
+    let all = messages.map(|message| {
+        let received = received(&message);
+        (message, received)
+    });
+    all.collect()
 }
 
 /// To the second: in the part below, the step keeps a note of its own.

@@ -10,6 +10,10 @@ use pacer_domain::{AccountId, AccountLink, FactKey, LimitReading, SessionId, Utc
 /// Meanwhile it moved by less than one step, so nothing is wrong by more.
 const STILL_THERE_MS: i64 = 5 * 60_000;
 
+/// An answer does not arrive so late. What is older came after the clock was set back, and
+/// what was read before is of no time that can be compared.
+const SET_BACK_MS: i64 = 10 * 60_000;
+
 /// What to remember of what is not heard of any more: longer than any pause in a day's
 /// work. Looked at only when there is more than a day's work leaves.
 const FORGET_AFTER_MS: i64 = 24 * 3_600_000;
@@ -38,6 +42,9 @@ impl Repeats {
         if self.is_told_by_plugin(&reading) {
             return vec![];
         }
+        if let Some((_, session, _)) = reading.unheard_session() {
+            self.accounts.remove(&session); // so that its next answer says whose it is
+        }
         self.forget(reading.at);
         let series = reading.series();
         let Some(last) = self.limits.get_mut(&series) else {
@@ -46,6 +53,11 @@ impl Repeats {
             return vec![reading];
         };
         let newest = last.held.as_ref().map_or(last.kept.at, |held| held.at);
+        if reading.at.0 < newest.0 - SET_BACK_MS {
+            let kept = reading.clone();
+            *last = Last { kept, held: None };
+            return vec![reading];
+        }
         if says_the_same(&last.kept, &reading) {
             if reading.at <= newest {
                 return vec![];
@@ -89,12 +101,15 @@ impl Repeats {
     }
 
     /// The statusline shows the session's limits again, coarser and without the
-    /// account, just after the plugin reported them.
+    /// account, just after the plugin reported them. Not so what the plugin sends when it
+    /// hears no answers: that is of an account it cannot name.
     fn is_told_by_plugin(&self, reading: &LimitReading) -> bool {
         reading.account.is_none()
+            && !reading.unheard
             && reading.session.as_ref().is_some_and(|session| {
                 let told = self.accounts.get(session);
-                told.is_some_and(|(at, _)| reading.at.0 - at.0 < STILL_THERE_MS)
+                let just_after = -SET_BACK_MS..STILL_THERE_MS;
+                told.is_some_and(|(at, _)| just_after.contains(&(reading.at.0 - at.0)))
             })
     }
 

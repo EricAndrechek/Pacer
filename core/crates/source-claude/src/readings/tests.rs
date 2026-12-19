@@ -35,7 +35,8 @@ impl Readings {
         self.read(Origin::Statusline, message, received)
     }
 
-    fn read(&self, from: Origin, message: &[u8], received: UtcMs) -> (Vec<Fact>, Pass) {
+    fn read(&self, from: Origin, message: &[u8], at: UtcMs) -> (Vec<Fact>, Pass) {
+        let received = Received { at, ahead: None };
         let mut said = Said::default();
         let read = self.0.borrow_mut().read(from, message, received, &mut said);
         assert!(read.is_ok() || said.facts.is_empty());
@@ -294,6 +295,24 @@ fn a_reading_is_never_from_the_future() {
     assert!(facts.iter().all(|fact| fact.at() == UtcMs(TAKEN)));
 }
 
+/// Of the same login or of another, its next answer says it.
+#[test]
+fn a_session_that_was_not_heard_is_linked_again() {
+    let source = readings();
+    assert_eq!(
+        links(&source.plugin(PLUGIN.as_bytes(), RECEIVED).0).len(),
+        1
+    );
+    let (unheard, _) = source.read(Origin::Usage, USAGE.as_bytes(), RECEIVED);
+    assert_eq!(limits(&unheard).len(), 2, "also right after an answer");
+    assert!(limits(&unheard).iter().all(|reading| reading.unheard));
+    let drawn = statusline(|input| input["cost"]["total_api_duration_ms"] = json!(1_000));
+    assert_eq!(source.statusline(&drawn, RECEIVED).0.len(), 2);
+    let again = plugin(|message| message["at"] = json!(TAKEN + 60_000));
+    let (facts, _) = source.plugin(&again, UtcMs(TAKEN + 60_000));
+    assert_eq!(links(&facts).len(), 1);
+}
+
 #[test]
 fn a_session_that_changes_account_is_linked_again_and_only_then() {
     let source = readings();
@@ -359,6 +378,27 @@ fn what_every_plugin_may_know_is_of_no_account() {
         assert_eq!(limit.amount, heard.amount);
         assert_eq!((limit.step, limit.low_by), (heard.step, heard.low_by));
     }
+}
+
+/// Claude Code says when the prompt cache ends, not when it answered. One that has no
+/// prompt cache may have been answered yesterday.
+#[test]
+fn a_session_first_met_with_no_prompt_cache_has_no_date() {
+    let undated = |input: &[u8], source: &Readings| -> Vec<_> {
+        let (facts, _) = source.statusline(input, RECEIVED);
+        limits(&facts).iter().map(|it| it.undated).collect()
+    };
+    let source = readings();
+    assert_eq!(undated(STATUSLINE.as_bytes(), &source), [false, false]);
+    let without = |waited: u64| {
+        statusline(|input| {
+            input["session_id"] = json!("another");
+            input["cost"]["total_api_duration_ms"] = json!(waited);
+            input.as_object_mut().unwrap().remove("prompt_cache");
+        })
+    };
+    assert_eq!(undated(&without(982), &source), [true, true]);
+    assert_eq!(undated(&without(1_500), &source), [false, false]);
 }
 
 /// An idle session drawn for an hour must not say the account is where it was.

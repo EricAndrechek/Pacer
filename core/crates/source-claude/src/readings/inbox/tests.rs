@@ -88,6 +88,42 @@ fn what_waits_is_read_once_in_the_order_it_was_written() {
     assert_eq!(pass(&inbox).0, []);
 }
 
+/// Its clock was two days ahead, and is right again. Nobody knows when it was told, only
+/// that it was before now. Whose a session is, everything else knows better.
+#[test]
+fn what_a_clock_that_was_ahead_wrote_has_no_date() {
+    let folder = Folder::new();
+    let at = now();
+    let ahead = at.0 + 2 * 86_400_000;
+    let acme = message(at.0 - 125_000, 41);
+    let globex = message(ahead, 99).replace("11111111-", "22222222-");
+    folder.file("inbox/plugin-7-a-b.json", &acme);
+    folder.file("inbox/plugin-8-a-b.json", &globex);
+    written_ago(&folder, "inbox/plugin-7-a-b.json", 120);
+    written_ago(&folder, "inbox/plugin-8-a-b.json", -2 * 86_400);
+    let inbox = inbox(&folder, at);
+    let waiting = inbox.waiting().unwrap();
+    let (facts, _) = pass(&inbox);
+    assert_eq!(waiting, facts);
+    let dates = |percent: f64| -> Vec<_> {
+        let of = limits(&facts).into_iter();
+        let of = of.filter(|it| it.amount.used_fraction() == Some(percent));
+        of.map(|it| (it.at, it.undated)).collect()
+    };
+    assert_eq!(dates(0.99), [(at, true)]);
+    assert_eq!(dates(0.41), [(UtcMs(at.0 - 125_000), false)]);
+    let mut links: Vec<_> = facts
+        .iter()
+        .filter(|it| matches!(it, Fact::Account(_)))
+        .collect();
+    links.sort_by_key(|link| link.at());
+    let Fact::Account(last) = links.pop().unwrap() else {
+        unreachable!()
+    };
+    assert!(last.account.as_str().contains("11111111-"), "{links:?}");
+    assert_eq!(links.len(), 1);
+}
+
 #[test]
 fn only_its_owner_may_look_inside() {
     use std::os::unix::fs::PermissionsExt;
