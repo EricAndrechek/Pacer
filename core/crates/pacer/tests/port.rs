@@ -97,7 +97,7 @@ fn it_opens_moves_and_closes_while_the_daemon_runs() {
     let open = set(&running, &json!({ "port": first }));
     assert!(start.elapsed() < Duration::from_secs(2));
     let at = |port: u16| format!("http://127.0.0.1:{port}");
-    assert_eq!(open["port"]["at"], at(first));
+    assert_eq!(open["port"]["at"], at(first), "{open}");
     assert_eq!(running.json("/")["port"]["at"], at(first));
     for path in ["/v1/usage/daily?days=3650", "/v1/usage/models", "/healthz"] {
         let (status, body) = get(first, path, "");

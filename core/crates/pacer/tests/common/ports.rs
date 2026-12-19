@@ -1,12 +1,21 @@
 //! Asking at a port of this computer, as other programs do.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-/// One that nobody has at this moment.
+/// One that nobody has, and that the system gives to nobody: of those it gives to whoever
+/// connects somewhere, another test can have this very one a moment later.
+///
+/// It is not tried by listening there: a Mac has no way to make a socket that a program
+/// started by another test at that moment does not get too, and that one would keep the port.
 pub fn free() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let next = || NEXT.fetch_add(1, Ordering::Relaxed);
+    let tried = std::iter::repeat_with(|| (process::id() * 16 + next()) % 12_000 + 20_000);
+    let mut ports = tried.map(|port| u16::try_from(port).unwrap());
+    ports.find(|port| is_closed(*port)).unwrap()
 }
 
 /// The status and the body.
