@@ -1,0 +1,123 @@
+//! Most readings say what the last one said: every session of an account repeats it
+//! after each answer, and every redraw of a statusline. Stored as they come they would
+//! outnumber the requests.
+
+use std::collections::BTreeMap;
+
+use pacer_domain::{AccountId, AccountLink, FactKey, LimitReading, SessionId, UtcMs, same_cycle};
+
+/// A limit that does not move is still written this often, to show it was watched.
+/// Meanwhile it moved by less than one step, so nothing is wrong by more.
+const STILL_THERE_MS: i64 = 5 * 60_000;
+
+/// What to remember of what is not heard of any more: longer than any pause in a day's
+/// work. Looked at only when there is more than a day's work leaves.
+const FORGET_AFTER_MS: i64 = 24 * 3_600_000;
+const MANY: usize = 2_000;
+
+/// What a window without a length is taken for when two resets are compared.
+const UNKNOWN_LENGTH_MS: i64 = 3_600_000;
+
+/// Passes on each reading that says something new. The last of those that did not is
+/// held, and passed on when the limit moves or resets: what it showed until the end
+/// matters, both for how fast it was used and for how far it got.
+#[derive(Default)]
+pub struct Repeats {
+    limits: BTreeMap<FactKey, Last>,
+    accounts: BTreeMap<SessionId, (UtcMs, AccountId)>,
+}
+
+struct Last {
+    kept: LimitReading,
+    held: Option<LimitReading>,
+}
+
+impl Repeats {
+    /// What to store now that `reading` was taken, oldest first.
+    pub fn take(&mut self, reading: LimitReading) -> Vec<LimitReading> {
+        if self.is_told_by_plugin(&reading) {
+            return vec![];
+        }
+        self.forget(reading.at);
+        let series = reading.series();
+        let Some(last) = self.limits.get_mut(&series) else {
+            let kept = reading.clone();
+            self.limits.insert(series, Last { kept, held: None });
+            return vec![reading];
+        };
+        let newest = last.held.as_ref().map_or(last.kept.at, |held| held.at);
+        if says_the_same(&last.kept, &reading) {
+            if reading.at <= newest {
+                return vec![];
+            }
+            if reading.at.0 - last.kept.at.0 < STILL_THERE_MS {
+                last.held = Some(reading);
+                return vec![];
+            }
+            last.held = None;
+        } else if reading.at < newest {
+            // Two answers overtook each other. It happened, and is not the latest.
+            return vec![reading];
+        }
+        let held = last.held.take();
+        last.kept = reading.clone();
+        held.into_iter().chain([reading]).collect()
+    }
+
+    /// Everything held, for someone who asks and will not be here for what comes next.
+    pub fn rest(&mut self) -> Vec<LimitReading> {
+        let mut rest = Vec::new();
+        for last in self.limits.values_mut() {
+            if let Some(held) = last.held.take() {
+                last.kept = held.clone();
+                rest.push(held);
+            }
+        }
+        rest
+    }
+
+    /// Whether the session's account is another than at its last answer.
+    pub fn is_new_link(&mut self, link: &AccountLink) -> bool {
+        let Some(session) = &link.session else {
+            return true;
+        };
+        let now = (link.at, link.account.clone());
+        match self.accounts.insert(session.clone(), now) {
+            Some((_, before)) => before != link.account,
+            None => true,
+        }
+    }
+
+    /// The statusline shows the session's limits again, coarser and without the
+    /// account, just after the plugin reported them.
+    fn is_told_by_plugin(&self, reading: &LimitReading) -> bool {
+        reading.account.is_none()
+            && reading.session.as_ref().is_some_and(|session| {
+                let told = self.accounts.get(session);
+                told.is_some_and(|(at, _)| reading.at.0 - at.0 < STILL_THERE_MS)
+            })
+    }
+
+    fn forget(&mut self, now: UtcMs) {
+        let recent = |at: UtcMs| now.0 - at.0 < FORGET_AFTER_MS;
+        if self.limits.len() > MANY {
+            self.limits.retain(|_, last| recent(last.kept.at));
+        }
+        if self.accounts.len() > MANY {
+            self.accounts.retain(|_, (at, _)| recent(*at));
+        }
+    }
+}
+
+fn says_the_same(a: &LimitReading, b: &LimitReading) -> bool {
+    let length = a.length_ms.unwrap_or(UNKNOWN_LENGTH_MS);
+    let cycle = match (a.resets, b.resets) {
+        (Some(a), b @ Some(_)) => same_cycle(b, a, length),
+        (None, None) => true,
+        _ => false,
+    };
+    cycle && a.amount == b.amount && a.refusing == b.refusing && a.at_end == b.at_end
+}
+
+#[cfg(test)]
+mod tests;

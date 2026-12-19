@@ -1,0 +1,400 @@
+use std::cell::RefCell;
+
+use pacer_domain::{AccountId, AtEnd, Evidence, LimitScope, SessionId, WindowKind};
+use serde_json::{Value, json};
+
+use super::*;
+
+/// What the plugin of this repo sends (its own test compares with the same file) and
+/// what Claude Code 2.1.353 gave a statusline.
+pub const PLUGIN: &str = include_str!("tests/plugin-message.json");
+pub const STATUSLINE: &str = include_str!("tests/statusline-input.json");
+
+/// When the plugin took its message, and a moment later.
+const TAKEN: i64 = 1_797_637_081_785;
+const RECEIVED: UtcMs = UtcMs(TAKEN + 40);
+
+const DAY_MS: i64 = 24 * 3_600_000;
+
+/// Reads messages one by one, as they come.
+struct Readings(RefCell<Decoder>);
+
+fn readings() -> Readings {
+    Readings(RefCell::new(Decoder::new(WriterId::new("w1"))))
+}
+
+impl Readings {
+    fn plugin(&self, message: &[u8], received: UtcMs) -> (Vec<Fact>, Pass) {
+        self.read(Origin::Plugin, message, received)
+    }
+
+    fn statusline(&self, message: &[u8], received: UtcMs) -> (Vec<Fact>, Pass) {
+        self.read(Origin::Statusline, message, received)
+    }
+
+    fn read(&self, from: Origin, message: &[u8], received: UtcMs) -> (Vec<Fact>, Pass) {
+        let mut said = Said::default();
+        let is_read = self.0.borrow_mut().read(from, message, received, &mut said);
+        assert!(is_read || said.facts.is_empty());
+        (said.facts, said.pass)
+    }
+}
+
+pub fn limits(facts: &[Fact]) -> Vec<&LimitReading> {
+    let limits = facts.iter().filter_map(|fact| match fact {
+        Fact::Limit(reading) => Some(reading),
+        _ => None,
+    });
+    limits.collect()
+}
+
+fn links(facts: &[Fact]) -> Vec<&AccountLink> {
+    let links = facts.iter().filter_map(|fact| match fact {
+        Fact::Account(link) => Some(link),
+        _ => None,
+    });
+    links.collect()
+}
+
+/// The message of the fixture, changed.
+fn plugin(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut message: Value = serde_json::from_str(PLUGIN).unwrap();
+    change(&mut message);
+    message.to_string().into_bytes()
+}
+
+fn statusline(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut input: Value = serde_json::from_str(STATUSLINE).unwrap();
+    change(&mut input);
+    input.to_string().into_bytes()
+}
+
+fn by_window<'a>(limits: &[&'a LimitReading], window: &str) -> &'a LimitReading {
+    let mut found = limits.iter().filter(|r| r.window.as_str() == window);
+    found.next().unwrap()
+}
+
+#[test]
+fn an_answer_says_whose_limits_they_are_and_how_much_of_each_is_used() {
+    let (facts, pass) = readings().plugin(PLUGIN.as_bytes(), RECEIVED);
+    assert_eq!(pass, Pass::default());
+
+    let [link] = links(&facts)[..] else { panic!() };
+    let account = AccountId::in_realm("anthropic", "11111111-2222-3333-4444-555555555555");
+    assert_eq!(link.account, account);
+    assert_eq!(link.evidence, Evidence::Response);
+    let session = SessionId::new("5e8a1257-e36c-4ec0-a01c-58cccce46016");
+    assert_eq!(link.session.as_ref(), Some(&session));
+
+    let limits = limits(&facts);
+    assert_eq!(limits.len(), 4);
+    for limit in &limits {
+        assert_eq!(limit.at, UtcMs(TAKEN));
+        assert_eq!(limit.source.as_str(), "plugin");
+        assert_eq!(limit.account.as_ref(), Some(&account));
+        assert_eq!(limit.session.as_ref(), Some(&session));
+        assert_eq!((limit.step, limit.low_by), (Some(0.01), Some(0.01)));
+        assert_eq!(limit.at_end, [AtEnd::Blocked]);
+    }
+    let hours = by_window(&limits, "five_hour");
+    assert_eq!(hours.amount.used_fraction(), Some(0.41));
+    assert_eq!(hours.resets, Some(UtcMs(1_797_640_200_000)));
+    assert_eq!(hours.kind, WindowKind::Rolling);
+    assert_eq!(hours.length_ms, Some(5 * 3_600_000));
+    assert_eq!(hours.scope, LimitScope::Account);
+    assert_eq!(hours.refusing, Some(false));
+    assert!(hours.extras.is_empty());
+
+    let week = by_window(&limits, "seven_day");
+    assert_eq!(week.length_ms, Some(7 * DAY_MS));
+    let extra = |name| week.extras.get(&crate::provider(), name);
+    assert_eq!(extra("status"), Some(&json!("allowed_warning")));
+    assert_eq!(extra("surpassed_threshold"), Some(&json!("0.75")));
+
+    let scoped: Vec<_> = limits
+        .iter()
+        .filter(|limit| limit.scope == LimitScope::Model)
+        .map(|limit| {
+            let used = limit.amount.used_fraction();
+            (
+                limit.scope_of.as_deref(),
+                limit.label.as_deref(),
+                used,
+                limit.refusing,
+            )
+        })
+        .collect();
+    let claimed = (
+        Some("0123456789ab"),
+        Some("claude-haiku-5-5"),
+        Some(0.03),
+        Some(false),
+    );
+    let other = (Some("ba9876543210"), None, Some(1.0), Some(true));
+    assert_eq!(scoped, [claimed, other]);
+}
+
+/// Two requests of two models: the second names the limit that the first only numbered.
+#[test]
+fn a_numbered_limit_gets_the_name_of_the_model_seen_to_use_it() {
+    let source = readings();
+    source.plugin(PLUGIN.as_bytes(), RECEIVED);
+    let other = plugin(|message| {
+        message["model"] = json!("claude-opus-5-5");
+        message["limits"]["unified-usage-scopes"] = json!(
+            r#"{"claimed":{"usage_scope":"ba9876543210","utilization":0.9},"others":{"0123456789ab":{"utilization":0.04}}}"#
+        );
+    });
+    let (facts, _) = source.plugin(&other, RECEIVED);
+    let labels: Vec<_> = limits(&facts)
+        .iter()
+        .filter(|limit| limit.scope == LimitScope::Model)
+        .map(|limit| {
+            (
+                limit.scope_of.clone().unwrap(),
+                limit.label.clone().unwrap(),
+            )
+        })
+        .collect();
+    let named = [
+        ("ba9876543210".to_owned(), "claude-opus-5-5".to_owned()),
+        ("0123456789ab".to_owned(), "claude-haiku-5-5".to_owned()),
+    ];
+    assert_eq!(labels, named);
+}
+
+#[test]
+fn a_refusal_says_which_limit_refuses() {
+    let refused = plugin(|message| {
+        message["status"] = json!(429);
+        let limits = &mut message["limits"];
+        limits["unified-status"] = json!("rejected");
+        limits["unified-5h-status"] = json!("rejected");
+        limits["unified-5h-utilization"] = json!("1.0");
+    });
+    let (facts, _) = readings().plugin(&refused, RECEIVED);
+    let facts = limits(&facts);
+    assert_eq!(by_window(&facts, "five_hour").refusing, Some(true));
+    assert_eq!(by_window(&facts, "seven_day").refusing, Some(false));
+
+    // Used up, and paid for beyond the plan: requests still go through.
+    let paying = plugin(|message| {
+        let limits = &mut message["limits"];
+        limits["unified-overage-status"] = json!("allowed");
+        limits["unified-5h-status"] = json!("rejected");
+        limits["unified-5h-utilization"] = json!("1.0");
+    });
+    let (facts, _) = readings().plugin(&paying, RECEIVED);
+    for limit in limits(&facts) {
+        assert_eq!(limit.refusing, Some(false), "{:?}", limit.window);
+        assert_eq!(limit.at_end, [AtEnd::Budget, AtEnd::Blocked]);
+    }
+
+    // Nothing but the refusal: no number is made up for it.
+    let bare = plugin(|message| {
+        message["status"] = json!(429);
+        message["limits"] =
+            json!({"unified-5h-status": "rejected", "unified-7d-status": "allowed"});
+    });
+    let (facts, pass) = readings().plugin(&bare, RECEIVED);
+    let [limit] = limits(&facts)[..] else {
+        panic!()
+    };
+    assert_eq!(
+        (limit.amount.used_fraction(), limit.refusing),
+        (None, Some(true))
+    );
+    assert_eq!(pass.drift.len(), 2);
+}
+
+#[test]
+fn what_is_new_is_kept_or_named_and_costs_nothing_else() {
+    let new = plugin(|message| {
+        let limits = &mut message["limits"];
+        limits["unified-30d-utilization"] = json!("0.5");
+        limits["unified-7d_saga-utilization"] = json!("0.6");
+        limits["unified-mood"] = json!("bright");
+        limits["unified-overage-utilization"] = json!("0.99");
+        limits["unified-grace-5h-utilization"] = json!("0.99");
+        limits["unified-5h-utilization"] = json!("lots");
+        limits["unified-usage-scopes"] = json!("{broken");
+        // An API key's, for each minute.
+        limits["requests-remaining"] = json!("3999");
+    });
+    let (facts, pass) = readings().plugin(&new, RECEIVED);
+    let windows: Vec<_> = limits(&facts)
+        .iter()
+        .map(|l| l.window.to_string())
+        .collect();
+    assert_eq!(windows, ["30d", "seven_day", "seven_day_saga"]);
+    let names = [
+        "limits.5h-utilization",
+        "limits.mood",
+        "limits.usage-scopes",
+    ];
+    assert_eq!(pass.drift.iter().collect::<Vec<_>>(), names);
+    assert_eq!(pass.skipped, 0);
+}
+
+#[test]
+fn a_reading_is_never_from_the_future() {
+    let ahead = plugin(|message| message["at"] = json!(TAKEN + 3 * DAY_MS));
+    let (facts, _) = readings().plugin(&ahead, RECEIVED);
+    assert!(facts.iter().all(|fact| fact.at() == RECEIVED));
+    // One that waited in the inbox keeps its time.
+    let later = UtcMs(TAKEN + DAY_MS);
+    let (facts, _) = readings().plugin(PLUGIN.as_bytes(), later);
+    assert!(facts.iter().all(|fact| fact.at() == UtcMs(TAKEN)));
+}
+
+#[test]
+fn a_session_that_changes_account_is_linked_again_and_only_then() {
+    let source = readings();
+    let mut seen = Vec::new();
+    for (minute, account) in ["acme", "acme", "globex", "globex", "acme"]
+        .iter()
+        .enumerate()
+    {
+        let at = TAKEN + i64::try_from(minute).unwrap() * 60_000;
+        let message = plugin(|message| {
+            message["at"] = json!(at);
+            message["account"] = json!(account);
+        });
+        let (facts, _) = source.plugin(&message, UtcMs(at));
+        for limit in limits(&facts) {
+            let expected = AccountId::in_realm("anthropic", account);
+            assert_eq!(limit.account, Some(expected));
+        }
+        seen.extend(
+            links(&facts)
+                .iter()
+                .map(|link| (minute, link.account.to_string())),
+        );
+    }
+    let expected = [(0, "acme"), (2, "globex"), (4, "acme")];
+    let expected = expected.map(|(minute, account)| (minute, format!("anthropic/{account}")));
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn a_statusline_tells_the_account_windows_of_its_session() {
+    let received = UtcMs(1_797_636_600_000);
+    let (facts, pass) = readings().statusline(STATUSLINE.as_bytes(), received);
+    assert_eq!(pass, Pass::default());
+    let limits = limits(&facts);
+    assert_eq!((facts.len(), limits.len()), (2, 2));
+    let hours = by_window(&limits, "five_hour");
+    assert_eq!(hours.amount.used_fraction(), Some(0.41));
+    assert_eq!(hours.resets, Some(UtcMs(1_797_640_200_000)));
+    assert_eq!(hours.account, None);
+    assert!(hours.session.is_some());
+    // An hour before the prompt cache ends is when the answer came.
+    assert_eq!(hours.at, UtcMs((1_797_640_134 - 3_600) * 1000));
+}
+
+/// An idle session drawn for an hour must not say the account is where it was.
+#[test]
+fn drawing_again_is_no_new_reading() {
+    let source = readings();
+    let start = 1_797_636_600_000;
+    let at_minute = |minute: i64| UtcMs(start + minute * 60_000);
+    let drawn = |waited: u64, percent: u64| {
+        statusline(|input| {
+            input["cost"]["total_api_duration_ms"] = json!(waited);
+            input["rate_limits"]["five_hour"]["used_percentage"] = json!(percent);
+        })
+    };
+    let (first, _) = source.statusline(&drawn(982, 41), at_minute(0));
+    assert_eq!(first.len(), 2);
+    for minute in 1..60 {
+        let again = source.statusline(&drawn(982, 41), at_minute(minute));
+        assert_eq!(again.0, []);
+    }
+    // A subagent was answered. The prompt cache is the main conversation's and has not
+    // moved, but the limits are from now.
+    let (next, _) = source.statusline(&drawn(1_500, 43), at_minute(60));
+    assert_eq!(limits(&next).last().unwrap().at, at_minute(60));
+    let used: Vec<_> = limits(&next)
+        .iter()
+        .map(|l| l.amount.used_fraction())
+        .collect();
+    assert_eq!(used, [Some(0.43), Some(0.77)]);
+}
+
+#[test]
+fn nothing_to_say_is_no_fault_and_what_cannot_be_read_is_counted() {
+    let readings = readings();
+    let first_draw = statusline(|input| {
+        input.as_object_mut().unwrap().remove("rate_limits");
+    });
+    let quiet = readings.statusline(&first_draw, RECEIVED);
+    assert_eq!(quiet, (vec![], Pass::default()));
+
+    let cut = &STATUSLINE.as_bytes()[..STATUSLINE.len() - 40];
+    for (from, message) in [
+        (Origin::Statusline, cut),
+        (Origin::Statusline, b"".as_slice()),
+        (Origin::Plugin, b"[1,2]".as_slice()),
+        (Origin::Plugin, br#"{"v":2,"limits":{}}"#.as_slice()),
+        (Origin::Plugin, b"\xff\xfe".as_slice()),
+    ] {
+        let (facts, pass) = readings.read(from, message, RECEIVED);
+        assert_eq!((facts.len(), pass.skipped), (0, 1));
+    }
+    // Two writers of one file, the second with less to say.
+    let twice = [PLUGIN.as_bytes(), br#"0.5"}}}"#].concat();
+    let (facts, pass) = readings.plugin(&twice, RECEIVED);
+    assert_eq!((facts.len(), pass.skipped), (5, 0));
+}
+
+/// Every field given every kind of value: some readings may go, nothing else may happen.
+#[test]
+fn no_value_of_any_field_is_trusted() {
+    for fixture in [PLUGIN, STATUSLINE] {
+        let message: Value = serde_json::from_str(fixture).unwrap();
+        let mut places = Vec::new();
+        collect(&message, String::new(), &mut places);
+        for place in places {
+            for value in [
+                json!(null),
+                json!(-1),
+                json!(1e300),
+                json!("x"),
+                json!([1]),
+                json!({"a":1}),
+            ] {
+                let mut message = message.clone();
+                *message.pointer_mut(&place).unwrap() = value;
+                let message = message.to_string();
+                for from in [Origin::Plugin, Origin::Statusline] {
+                    let (facts, _) = readings().read(from, message.as_bytes(), RECEIVED);
+                    assert!(facts.iter().all(|fact| fact.check().is_ok()), "{place}");
+                }
+            }
+        }
+    }
+}
+
+fn collect(value: &Value, at: String, places: &mut Vec<String>) {
+    if let Value::Object(fields) = value {
+        for (name, value) in fields {
+            let at = format!("{at}/{name}");
+            collect(value, at.clone(), places);
+            places.push(at);
+        }
+    }
+}
+
+#[test]
+fn the_statusline_adds_nothing_to_what_the_plugin_just_told() {
+    let readings = readings();
+    let drawn = |minutes: i64, waited: u64| {
+        let input = statusline(|input| input["cost"]["total_api_duration_ms"] = json!(waited));
+        let at = UtcMs(TAKEN + minutes * 60_000);
+        readings.statusline(&input, at).0.len()
+    };
+    readings.plugin(PLUGIN.as_bytes(), RECEIVED);
+    assert_eq!(drawn(1, 1_000), 0);
+    // The plugin stopped: an account whose organization turns it off, say.
+    assert_eq!(drawn(6, 2_000), 2);
+}
