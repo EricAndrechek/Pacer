@@ -19,6 +19,7 @@ pacer-engine = { path = "crates/engine" }
 pacer-online = { path = "crates/online" }
 pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
+pacer-reports = { path = "crates/reports" }
 pacer-source-claude = { path = "crates/source-claude" }
 pacer-store-sqlite = { path = "crates/store-sqlite" }
 pacer-update = { path = "crates/update" }

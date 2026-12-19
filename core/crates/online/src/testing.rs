@@ -2,12 +2,13 @@
 
 #![allow(clippy::unwrap_used)] // a test that cannot have one has failed
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use rustls::NamedGroup;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use ureq::tls::{Certificate, RootCerts};
@@ -38,9 +39,13 @@ type Answer = dyn Fn(&str) -> Reply + Send + Sync;
 /// An HTTPS server with a certificate that only [`Server::client`] trusts.
 pub struct Server {
     pub url: String,
+    /// For another program, which reads it from a file (`SSL_CERT_FILE`).
+    pub certificate: String,
     roots: RootCerts,
     /// Every request's head, as it came.
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// And what was brought with each.
+    pub bodies: Arc<Mutex<Vec<Vec<u8>>>>,
     /// How the key of each connection was agreed on.
     pub groups: Arc<Mutex<Vec<Option<NamedGroup>>>>,
 }
@@ -64,16 +69,20 @@ impl Server {
                 "https://localhost:{}",
                 listener.local_addr().unwrap().port()
             ),
+            certificate: pem(made.cert.der()),
             roots: RootCerts::Specific(Arc::new(roots)),
             requests: Arc::default(),
+            bodies: Arc::default(),
             groups: Arc::default(),
         };
         let (requests, groups) = (server.requests.clone(), server.groups.clone());
+        let bodies = server.bodies.clone();
         let (config, answer): (_, Arc<Answer>) = (Arc::new(config), Arc::new(answer));
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let config = Arc::clone(&config);
                 let (answer, requests, groups) = (answer.clone(), requests.clone(), groups.clone());
+                let bodies = bodies.clone();
                 thread::spawn(move || {
                     let connection = rustls::ServerConnection::new(config).unwrap();
                     let mut stream = BufReader::new(rustls::StreamOwned::new(connection, stream));
@@ -83,6 +92,7 @@ impl Server {
                     let group = stream.get_ref().conn.negotiated_key_exchange_group();
                     groups.lock().unwrap().push(group.map(|group| group.name()));
                     let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                    bodies.lock().unwrap().push(read_body(&mut stream, &head));
                     requests.lock().unwrap().push(head);
                     // The other side may hang up whenever it likes.
                     let _ = send(stream.get_mut(), answer(&path));
@@ -109,6 +119,11 @@ impl Server {
     }
 }
 
+fn pem(certificate: &[u8]) -> String {
+    let text = BASE64_STANDARD.encode(certificate);
+    format!("-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----\n")
+}
+
 type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
 
 /// As servers do, unasked, while the other side may be about to ask for the next thing.
@@ -125,6 +140,16 @@ fn read_head(stream: &mut BufReader<Tls>) -> Option<String> {
         }
     }
     Some(head)
+}
+
+/// As long as it says it is, or what there is of it.
+fn read_body(stream: &mut BufReader<Tls>, head: &str) -> Vec<u8> {
+    let head = head.to_ascii_lowercase();
+    let length = head.split("content-length:").nth(1).unwrap_or("0");
+    let length = length.lines().next().unwrap_or_default().trim().parse();
+    let mut body = vec![];
+    let _ = stream.take(length.unwrap_or(0)).read_to_end(&mut body);
+    body
 }
 
 #[allow(clippy::disallowed_methods)] // a slow server is slow

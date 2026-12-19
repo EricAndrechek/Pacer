@@ -9,9 +9,10 @@ publish.workspace = true
 
 [features]
 # An HTTPS server on this computer, for the tests of whoever asks one.
-testing = ["dep:rcgen", "dep:rustls"]
+testing = ["dep:base64", "dep:rcgen", "dep:rustls"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
 pacer-ports.workspace = true
 rcgen = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
@@ -19,6 +20,7 @@ rustls-native-certs.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 
