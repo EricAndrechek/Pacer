@@ -533,6 +533,13 @@ fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
         let crash = &makers.crashes()[0];
         assert_eq!(crash["tags"]["command"], "daemon", "{place}");
         assert_eq!(crash["tags"]["thread"], thread, "{place}");
+        // Through the standard library, which is around every thread, to where it went wrong.
+        let frames = &crash["exception"]["values"][0]["stacktrace"]["frames"];
+        let innermost = frames.as_array().and_then(|frames| frames.last()).unwrap();
+        assert_eq!(
+            innermost["function"], "pacer::reports::trial_panic",
+            "{place}"
+        );
         thread::sleep(Duration::from_millis(200));
         assert_eq!(makers.crashes().len(), 1, "{place}");
     }
