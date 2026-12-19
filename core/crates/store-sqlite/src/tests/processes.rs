@@ -30,13 +30,13 @@ const NEW: FlatRules = FlatRules {
     by_remote: false,
 };
 
-struct Process {
+pub struct Process {
     child: Child,
     says: Lines<BufReader<ChildStdout>>,
 }
 
 impl Process {
-    fn command(role: &str, folder: &Path) -> Command {
+    pub fn command(role: &str, folder: &Path) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         let alone = ["--exact", "--ignored", "--nocapture"];
         command
@@ -125,13 +125,18 @@ fn child() {
                 println!("\nstored {n}");
             }
         }
+        "fill and idle" => super::real::fill_and_idle(&store),
+        "watch and idle" => super::real::watch_and_idle(&store),
+        "ask and idle" => super::real::ask_and_idle(&store),
         other => panic!("{other}?"),
     }
 }
 
-/// What a source reads at its place `n`, and that it was read.
+/// What a source reads at its place `n`, and that it was read. Now and then it is a
+/// lot, which a writer stores with other settings.
 fn history(n: u64) -> Batch {
-    let mut batch = Dice::seeded(n, 600).batch(8);
+    let facts = if n % 8 == 5 { 600 } else { 8 };
+    let mut batch = Dice::seeded(n, facts * 75).batch(facts);
     batch.checkpoints = vec![Checkpoint {
         source: SourceId::new("history"),
         item: "all".into(),
@@ -183,8 +188,8 @@ fn one_request(n: u64) -> Batch {
     let request = request_named(UtcMs(n as i64 * 1_000), format!("r{n}"));
     Batch {
         facts: vec![request.into()],
-        settings: vec![],
         checkpoints: history(n).checkpoints,
+        ..Batch::default()
     }
 }
 
@@ -309,8 +314,9 @@ fn a_killed_rederive_goes_on() {
         rederive.kill(); // in the middle of the next one
         // The old rules go on answering, and taking what is new.
         agree(&store, &memory, &mut Dice::seeded(round, 800));
+        // Few facts, so few of the new costs are dropped again.
         for mut ledger in both() {
-            ledger.apply(history(60 + round), &OLD).unwrap();
+            ledger.apply(history(62 + round), &OLD).unwrap();
         }
     }
     // What was done before each kill is not done again.
@@ -324,7 +330,8 @@ fn a_killed_rederive_goes_on() {
         let other = Folder::new();
         let other = SqliteStore::open(other.path()).unwrap();
         let mut ledger = other.writer(WriterRole::Command).unwrap();
-        for batch in (0..3).map(requests).chain((0..63).map(history)) {
+        let known = (0..60).chain(62..65);
+        for batch in (0..3).map(requests).chain(known.map(history)) {
             ledger.apply(batch, &OLD).unwrap();
         }
         let mut steps = 1;
@@ -349,16 +356,22 @@ fn readers_see_whole_batches_while_one_writes() {
     let store = SqliteStore::open(folder.path()).unwrap();
     let mut writer = Process::start("write requests", folder.path());
     writer.hear("stored");
-    let (mut seen, end) = (Vec::new(), Instant::now() + Duration::from_millis(700));
-    while Instant::now() < end {
+    // Until it stored some, however long that takes on a busy machine.
+    let (mut seen, end) = (
+        Vec::<Revision>::new(),
+        Instant::now() + Duration::from_secs(60),
+    );
+    while seen.len() < 6 {
+        assert!(Instant::now() < end, "nothing was written meanwhile");
         let all = store.usage(&Dice::new(vec![]).usage_query()).unwrap();
         // Each request is one change, and a batch has a hundred.
         assert_eq!(all.value[0].usage.requests, all.as_of.0);
         assert_eq!(all.as_of.0 % 100, 0);
-        seen.push(all.as_of);
+        let last = seen.last().copied().unwrap_or_default();
+        assert!(all.as_of >= last);
+        if all.as_of > last {
+            seen.push(all.as_of);
+        }
     }
     writer.kill();
-    assert!(seen.is_sorted());
-    seen.dedup();
-    assert!(seen.len() > 5, "nothing was written meanwhile");
 }

@@ -1,13 +1,23 @@
-//! One request to a model, and which copy of it counts.
+//! One request to a model, and which copy of it is kept.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fact::{FactKey, Invalid, Kind, amount, in_order, named, share_writers, spelled};
+use crate::fact::{FactKey, Invalid, Kind, amount, in_order, named, spelled};
 use crate::{
-    Extras, LoginId, ModelId, ProviderId, SessionId, Tokens, TurnId, Unit, UtcMs, WriterId,
+    Extras, LoginId, ModelId, ProviderId, SessionId, SourceId, Tokens, TurnId, Unit, UtcMs,
+    WriterId,
 };
+
+mod settle;
+
+pub use settle::settle;
+
+/// The source that reads what an agent itself wrote down about its work, whatever the
+/// agent. Its copy of a request is the one to complete, see [`settle`].
+pub const TRANSCRIPT: &str = "transcript";
 
 /// One call to a model. Holds only what cannot change: no cost of ours, no
 /// project, no account and no local date, which are all worked out later.
@@ -18,11 +28,19 @@ pub struct Request {
     /// The other stores that have it, sorted, when it was merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_writers: Vec<WriterId>,
+    /// Who read it: the source, and the version of what reads that source. Each
+    /// source's copy is a fact of its own. A newer reader corrects an older one.
+    pub source: SourceId,
+    pub reader: u32,
     pub at: UtcMs,
     #[serde(flatten)]
     pub id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// Where else it was written down: a session that goes on from another begins with
+    /// a copy of it. Sorted, and without `session`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_sessions: Vec<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,6 +49,9 @@ pub struct Request {
     /// source does not carry one, which makes the project provisional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The folders that other copies name, sorted, and without `folder`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_folders: Vec<String>,
     /// Which of the machine's logins made it, when the source can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginId>,
@@ -68,7 +89,7 @@ pub struct ReportedCost {
 ///
 /// Every source must name a request the same way, or it counts twice. Only the
 /// transcript sets the message: what another source takes for its id may not be
-/// the same one. Telemetry that names no request is dropped and not given a local
+/// the same one. Telemetry that names no request is dropped and not given another
 /// id, because the transcript has that request too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId {
@@ -82,10 +103,10 @@ pub struct RequestId {
     /// Set on every model call but the last when one response took several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part: Option<u32>,
-    /// In place of `request`: an id this machine made, the same each time it
-    /// reads the same record.
+    /// In place of `request`, when the provider gave none: whatever tells the request
+    /// from every other on each machine that reads the same record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    local: Option<String>,
+    known_as: Option<String>,
 }
 
 impl RequestId {
@@ -94,18 +115,18 @@ impl RequestId {
             request: Some(request.into()),
             message,
             part: None,
-            local: None,
+            known_as: None,
         }
     }
 
-    /// For a request the provider gave no id. It cannot be recognised on another
-    /// machine, so it is counted here and never sent elsewhere.
-    pub fn local(id: impl Into<String>) -> Self {
+    /// For a request the provider gave no id. `id` is made of nothing but what was
+    /// read, so that another machine with the same record makes the same.
+    pub fn known_as(id: impl Into<String>) -> Self {
         Self {
             request: None,
             message: None,
             part: None,
-            local: Some(id.into()),
+            known_as: Some(id.into()),
         }
     }
 
@@ -115,12 +136,13 @@ impl RequestId {
         self
     }
 
-    pub fn is_local(&self) -> bool {
-        self.request.is_none()
-    }
-
     pub fn request(&self) -> Option<&str> {
         self.request.as_deref()
+    }
+
+    /// What it is known as without one.
+    pub fn stand_in(&self) -> Option<&str> {
+        self.known_as.as_deref()
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -130,27 +152,21 @@ impl RequestId {
 
 impl Kind for Request {
     fn key(&self) -> FactKey {
-        let provider = self.provider.as_str();
+        let (provider, source) = (self.provider.as_str(), self.source.as_str());
         let RequestId {
             request,
             message,
             part,
-            local,
+            known_as,
         } = &self.id;
-        let Some(request) = request else {
-            return FactKey::join(&[
-                "request-local",
-                provider,
-                self.writer.as_str(),
-                local.as_deref().unwrap_or_default(),
-            ]);
-        };
-        let message = message.as_deref().unwrap_or_default();
+        // No provider's id is empty, so nothing else has such a key.
+        let request = request.as_deref().unwrap_or_default();
+        let name = message.as_ref().or(known_as.as_ref());
+        let name = name.map_or("", String::as_str);
+        let key = FactKey::join(&["request", provider, source, request, name]);
         match part {
-            Some(part) => {
-                FactKey::join(&["request", provider, request, message, &part.to_string()])
-            }
-            None => FactKey::join(&["request", provider, request, message]),
+            Some(part) => key.with((*part).into()),
+            None => key,
         }
     }
 
@@ -158,21 +174,49 @@ impl Kind for Request {
         Some((&mut self.writer, &mut self.other_writers))
     }
 
+    fn pool(&mut self, other: &mut Self) {
+        pool(
+            (&self.session, &mut self.other_sessions),
+            (&other.session, &mut other.other_sessions),
+        );
+        pool(
+            (&self.folder, &mut self.other_folders),
+            (&other.folder, &mut other.other_folders),
+        );
+    }
+
+    fn take_out_own(&mut self) {
+        let Self {
+            session, folder, ..
+        } = self;
+        self.other_sessions
+            .retain(|one| session.as_ref() != Some(one));
+        self.other_folders
+            .retain(|one| folder.as_ref() != Some(one));
+    }
+
     fn check(&self) -> Result<(), Invalid> {
         in_order(&self.writer, &self.other_writers)?;
+        others(
+            "other_sessions",
+            self.session.as_ref(),
+            &self.other_sessions,
+        )?;
+        others("other_folders", self.folder.as_ref(), &self.other_folders)?;
+        named("source", self.source.as_str())?;
         let RequestId {
             request,
             message,
             part: _,
-            local,
+            known_as,
         } = &self.id;
-        match (request, local) {
+        match (request, known_as) {
             (Some(request), None) => named("request", request)?,
-            (None, Some(local)) => named("local", local)?,
+            (None, Some(id)) if message.is_none() => named("known_as", id)?,
             _ => {
                 return Err(Invalid {
                     field: "request",
-                    problem: "needs either the provider's id or a local one",
+                    problem: "needs either the provider's id or what it is known as",
                 });
             }
         }
@@ -187,10 +231,14 @@ impl Kind for Request {
     }
 
     /// A streamed answer is written down several times while it grows, and a
-    /// resumed session writes old ones again. The finished copy is kept, else
-    /// the larger output (a later snapshot always is), else the earliest.
+    /// resumed session writes old ones again. The finished copy is kept, else what
+    /// the newer reader made of it, which may well be less than an older one counted,
+    /// else the larger output (a later snapshot always is), else the earliest.
     fn beats(&self, other: &Self) -> bool {
-        let rank = |copy: &Self| (copy.finished, copy.tokens.output, Reverse(copy.at));
+        let rank = |copy: &Self| {
+            let output = copy.tokens.output;
+            (copy.finished, copy.reader, output, Reverse(copy.at))
+        };
         rank(self)
             .cmp(&rank(other))
             .then_with(|| spelled(other).cmp(&spelled(self)))
@@ -205,300 +253,49 @@ impl Request {
         std::iter::once(&self.writer).chain(&self.other_writers)
     }
 
-    /// The same for every copy of one request, with or without a message id:
-    /// what [`settle`] must be given together.
+    /// The same for every copy of one request, whoever read it and with or without a
+    /// message id: what [`settle`] must be given together.
     pub fn group(&self) -> FactKey {
-        match self.id.request() {
-            Some(request) => FactKey::join(&["request", self.provider.as_str(), request]),
-            None => Kind::key(self),
-        }
+        let RequestId {
+            request, known_as, ..
+        } = &self.id;
+        let request = request.as_deref().unwrap_or_default();
+        let stand_in = known_as.as_deref().unwrap_or_default();
+        FactKey::join(&["request", self.provider.as_str(), request, stand_in])
     }
 
-    /// Takes what only `pushed` knows. Its numbers are used only while this copy
-    /// is unfinished: the transcript is the record, a push is only sooner.
-    fn absorb(&mut self, mut pushed: Self) {
-        share_writers(self, &mut pushed);
-        if !self.finished && pushed.beats(self) {
-            pushed.id = self.id.clone();
-            std::mem::swap(self, &mut pushed);
-        }
-        let Self {
-            session,
-            turn,
-            model,
-            folder,
-            login,
-            client,
-            speed,
-            region,
-            cost,
-            tokens,
-            extras,
-            ..
-        } = pushed;
-        fill(&mut self.session, session);
-        fill(&mut self.turn, turn);
-        fill(&mut self.model, model);
-        fill(&mut self.folder, folder);
-        fill(&mut self.login, login);
-        fill(&mut self.client, client);
-        fill(&mut self.speed, speed);
-        fill(&mut self.region, region);
-        fill(&mut self.cost, cost);
-        // Not the other kinds: filling one in could count the same tokens twice.
-        fill(&mut self.tokens.thinking, tokens.thinking);
-        self.extras.fill(&extras);
+    /// Whether the two are copies of one fact, whatever they say.
+    pub fn is_same_fact(&self, other: &Self) -> bool {
+        self.id == other.id && self.source == other.source && self.provider == other.provider
     }
 }
 
-fn fill<T>(known: &mut Option<T>, other: Option<T>) {
-    if known.is_none() {
-        *known = other;
+/// Gives both copies what either has seen, its own included, so that it has no say in
+/// which is kept.
+fn pool<T: Ord + Clone>(
+    (mine, others): (&Option<T>, &mut Vec<T>),
+    (theirs, their_others): (&Option<T>, &mut Vec<T>),
+) {
+    if mine == theirs && others.is_empty() && their_others.is_empty() {
+        return;
     }
+    let mut all: BTreeSet<T> = others.drain(..).chain(their_others.drain(..)).collect();
+    all.extend(mine.iter().chain(theirs).cloned());
+    others.extend(all);
+    their_others.clone_from(others);
 }
 
-/// The requests to count, given every stored copy of one [`Request::group`].
-///
-/// A source that does not know the message id (telemetry) and one that does (the
-/// transcript) store the same request under two keys. Counting both would double
-/// it, so the one without a message id only stands in until the other arrives,
-/// and then adds what the other does not know. Both stay stored, which is what
-/// makes the result independent of the order they came in.
-///
-/// Of several messages, the one without an id belongs to one, and which is unknown.
-/// It goes to the first finished one, the same everywhere: an unfinished message
-/// would take its numbers, which are then counted beside the finished one's.
-pub fn settle(mut copies: Vec<Request>) -> Vec<Request> {
-    copies.sort_by_cached_key(Kind::key);
-    let unnamed =
-        |copy: &Request| !copy.id.is_local() && copy.id.message.is_none() && copy.id.part.is_none();
-    let Some(position) = copies.iter().position(unnamed) else {
-        return copies;
-    };
-    if copies.len() == 1 {
-        return copies;
+/// Checks that they are as a merge leaves them.
+fn others<T: Ord>(field: &'static str, own: Option<&T>, others: &[T]) -> Result<(), Invalid> {
+    if others.is_sorted_by(|a, b| a < b) && !others.iter().any(|one| Some(one) == own) {
+        Ok(())
+    } else {
+        Err(Invalid {
+            field,
+            problem: "is not sorted, or repeats its own",
+        })
     }
-    let pushed = copies.remove(position);
-    let whole = |copy: &Request| copy.id.part.is_none();
-    let home = copies
-        .iter()
-        .position(|copy| whole(copy) && copy.finished)
-        .or_else(|| copies.iter().position(whole))
-        .unwrap_or(0);
-    copies[home].absorb(pushed);
-    copies
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use proptest::prelude::*;
-
-    use super::*;
-    use crate::Fact;
-
-    fn request(message: Option<&str>, at: i64, finished: bool, output: u64) -> Request {
-        Request {
-            provider: ProviderId::new("claude-code"),
-            writer: WriterId::new("w1"),
-            other_writers: vec![],
-            at: UtcMs(at),
-            id: RequestId::new("req_1", message.map(String::from)),
-            session: Some(SessionId::new("s1")),
-            turn: None,
-            model: Some(ModelId::new("model-a")),
-            folder: None,
-            login: None,
-            client: None,
-            finished,
-            tokens: Tokens {
-                input: Some(3),
-                output: Some(output),
-                ..Tokens::default()
-            },
-            speed: None,
-            region: None,
-            cost: None,
-            extras: Extras::default(),
-        }
-    }
-
-    fn kept(copies: &[Request]) -> Request {
-        let merged = copies.iter().cloned().map(Fact::from).reduce(Fact::merge);
-        let Some(Fact::Request(kept)) = merged else {
-            panic!("a request stays a request")
-        };
-        kept
-    }
-
-    #[test]
-    fn a_stream_keeps_its_finished_copy() {
-        // The shape Claude Code writes: output 1, 1, then 289 with a stop reason.
-        let stream = [
-            request(Some("m"), 10, false, 1),
-            request(Some("m"), 12, false, 1),
-            request(Some("m"), 13, true, 289),
-        ];
-        assert_eq!(kept(&stream), stream[2]);
-        // Finished beats a larger output, and the larger output beats the earlier.
-        assert_eq!(
-            kept(&[request(Some("m"), 1, false, 900), stream[2].clone()]),
-            stream[2]
-        );
-        assert_eq!(
-            kept(&[
-                request(Some("m"), 1, false, 1),
-                request(Some("m"), 2, false, 5)
-            ])
-            .tokens
-            .output,
-            Some(5)
-        );
-    }
-
-    #[test]
-    fn a_replay_keeps_the_earliest_copy() {
-        let first = request(Some("m"), 10, true, 289);
-        let replay = Request {
-            session: Some(SessionId::new("s0")),
-            ..request(Some("m"), 20, true, 289)
-        };
-        assert_eq!(kept(&[replay, first.clone()]), first);
-    }
-
-    #[test]
-    fn telemetry_stands_in_until_the_transcript_arrives() {
-        let mut pushed = request(None, 10, true, 289);
-        pushed.cost = Some(ReportedCost {
-            amount: 0.25,
-            unit: Unit::usd(),
-            extras: Extras::default(),
-        });
-        assert_eq!(settle(vec![pushed.clone()]), vec![pushed.clone()]);
-
-        let mut written = request(Some("m"), 11, true, 289);
-        written.folder = Some("/w/acme".into());
-        written.writer = WriterId::new("w2");
-        let settled = settle(vec![pushed.clone(), written.clone()]);
-        assert_eq!(settled.len(), 1);
-        assert_eq!(settled[0].at, written.at);
-        assert_eq!(settled[0].folder, written.folder);
-        assert_eq!(settled[0].cost, pushed.cost);
-        // Whichever machine knows the account or the folder is asked.
-        assert!(settled[0].writers().map(WriterId::as_str).eq(["w1", "w2"]));
-
-        // A transcript whose last line never came: the push has the real output,
-        // the transcript still has the folder.
-        let cut = Request {
-            finished: false,
-            tokens: Tokens {
-                output: Some(1),
-                ..Tokens::default()
-            },
-            ..written
-        };
-        let settled = settle(vec![cut.clone(), pushed]);
-        assert_eq!(
-            (settled[0].tokens.output, settled[0].finished),
-            (Some(289), true)
-        );
-        assert_eq!((&settled[0].folder, &settled[0].id), (&cut.folder, &cut.id));
-    }
-
-    #[test]
-    fn two_messages_of_one_request_both_count() {
-        let copies = vec![
-            request(Some("m2"), 2, true, 5),
-            request(None, 1, true, 4),
-            request(Some("m1"), 1, true, 4),
-        ];
-        let outputs: Vec<_> = settle(copies)
-            .iter()
-            .map(|copy| copy.tokens.output)
-            .collect();
-        assert_eq!(outputs, [Some(4), Some(5)]);
-    }
-
-    #[test]
-    fn a_push_goes_to_the_message_that_was_finished() {
-        let copies = vec![
-            request(Some("m1"), 1, false, 1),
-            request(None, 2, true, 289),
-            request(Some("m2"), 2, true, 289),
-        ];
-        let outputs: Vec<_> = settle(copies)
-            .iter()
-            .map(|copy| copy.tokens.output)
-            .collect();
-        assert_eq!(outputs, [Some(1), Some(289)]);
-    }
-
-    #[test]
-    fn a_request_without_an_id_is_this_machines_alone() {
-        let local = |writer| Request {
-            id: RequestId::local("line-9"),
-            writer: WriterId::new(writer),
-            ..request(None, 1, true, 1)
-        };
-        assert!(local("w1").id.is_local());
-        assert_ne!(local("w1").key(), local("w2").key());
-        assert!(Fact::from(local("w1")).check().is_ok());
-        let nameless = Request {
-            id: RequestId::new("", None),
-            ..request(None, 1, true, 1)
-        };
-        assert!(Fact::from(nameless).check().is_err());
-    }
-
-    fn any_copy() -> impl Strategy<Value = Request> {
-        let folder = prop::option::of(prop::sample::select(vec!["/w/acme", "/w/globex"]));
-        let message = prop::option::of(prop::sample::select(vec!["m1", "m2"]));
-        let writer = prop::sample::select(vec!["w1", "w2", "w3"]);
-        (
-            message,
-            0i64..4,
-            any::<bool>(),
-            0u64..3,
-            folder,
-            0u8..3,
-            writer,
-        )
-            .prop_map(
-                |(message, at, finished, output, folder, session, writer)| Request {
-                    writer: WriterId::new(writer),
-                    folder: folder.map(String::from),
-                    session: Some(SessionId::new(format!("s{session}"))),
-                    ..request(message, at, finished, output)
-                },
-            )
-    }
-
-    proptest! {
-        /// Whatever the order, and however the copies are grouped on the way
-        /// (two machines merging what each already merged), one copy is kept.
-        #[test]
-        fn which_copy_wins_does_not_depend_on_order(
-            copies in prop::collection::vec(any_copy(), 1..8),
-            shuffled in any::<prop::sample::Index>(),
-            split in any::<prop::sample::Index>(),
-        ) {
-            let copies: Vec<_> = copies.into_iter().map(|c| Request { id: RequestId::new("r", None), ..c }).collect();
-            let expected = kept(&copies);
-            let mut turned = copies.clone();
-            turned.rotate_left(shuffled.index(copies.len()));
-            prop_assert_eq!(&kept(&turned), &expected);
-            turned.reverse();
-            turned.extend(copies.clone());
-            prop_assert_eq!(&kept(&turned), &expected);
-            let (a, b) = turned.split_at(split.index(turned.len() - 1) + 1);
-            prop_assert_eq!(&kept(&[kept(b), kept(a)]), &expected);
-            // One of the copies, with the writers of all.
-            let writers: BTreeSet<_> = copies.iter().map(|copy| &copy.writer).collect();
-            prop_assert_eq!(expected.writers().collect::<Vec<_>>(), Vec::from_iter(writers));
-            prop_assert!(Fact::from(expected.clone()).check().is_ok());
-            let content = |copy: &Request| Request { writer: WriterId::new(""), other_writers: vec![], ..copy.clone() };
-            prop_assert!(copies.iter().any(|copy| content(copy) == content(&expected)));
-        }
-    }
-}
+mod tests;

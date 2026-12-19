@@ -131,6 +131,31 @@ fn a_folder_it_may_not_write_to_is_still_read() {
     assert_eq!(said.lines().count(), 1, "{said}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_transcript_it_may_not_open_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    for file in ["acme/s1.jsonl", "acme/s2.jsonl"] {
+        let line = line("2026-03-01T12:00:00.000", file, OPUS, "/work/acme");
+        home.transcript(file, &[line]);
+    }
+    let closed = home.path(".claude/projects/acme/s2.jsonl");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&closed).is_ok() {
+        return; // root may read anything
+    }
+    let json = home.json("usage all");
+    assert_eq!(json["total"]["requests"], 1);
+    assert_eq!(json["notes"][0]["code"], "not_opened");
+    assert_eq!(json["up_to_date"], false);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+    let json = home.json("usage all");
+    assert_eq!(json["total"]["requests"], 2);
+    assert_eq!(json["notes"], Value::Array(vec![]));
+}
+
 #[test]
 fn a_store_that_is_none_is_left_alone() {
     let home = Home::new();
@@ -156,4 +181,33 @@ fn a_broken_saved_price_list_is_said_and_not_used() {
     assert_eq!(json["total"]["cost_usd"], 0.003675);
     assert_eq!(json["notes"][0]["code"], "prices");
     assert_eq!(json["up_to_date"], true);
+}
+
+#[test]
+fn what_a_newer_claude_code_says_is_not_passed_over_in_silence() {
+    let home = Home::new();
+    let known = line("2026-03-01T12:00:00.000", "1", OPUS, "/work/acme");
+    let new = known.replace(r#""usage":{"#, r#""usage":{"audio_input_tokens":777,"#);
+    home.transcript("acme/s1.jsonl", &[new]);
+    // Said again by a command that reads nothing new.
+    for _ in 0..2 {
+        let json = home.json("usage all");
+        assert_eq!(json["total"]["input_tokens"], 10);
+        assert_eq!(json["notes"][0]["code"], "uncounted");
+        let text = json["notes"][0]["text"].as_str().unwrap();
+        assert!(text.contains("usage.audio_input_tokens"), "{text}");
+        assert_eq!(json["up_to_date"], true);
+    }
+
+    // A field in another form: the request is there, and what it says is unknown.
+    let odd = known.replace(r#""output_tokens":20"#, r#""output_tokens":{"text":20}"#);
+    home.transcript("acme/s1.jsonl", &[odd.replace("-1\"", "-2\"")]);
+    let json = home.json("usage all");
+    assert_eq!(json["total"]["requests"], 2);
+    assert_eq!(json["total"]["output_tokens"], 20);
+
+    home.transcript("acme/s1.jsonl", &["{\"type\":\"assistant\",".to_owned()]);
+    let json = home.json("usage all");
+    assert_eq!(json["notes"][0]["code"], "not_understood");
+    assert_eq!(json["up_to_date"], false);
 }

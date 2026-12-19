@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use pacer_domain::{
     Extras, FolderObservation, FolderState, ModelId, ProviderId, Remote, RemoteAddress, Repository,
-    Request, RequestId, SessionId, SourceId, Tokens, UtcMs, WriterId,
+    Request, RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WriterId,
 };
 use pacer_ports::testing::{FlatRules, ListSource, ManualClock, MemoryStore};
-use pacer_ports::{Batch, Clock, Folders, Provider, Store, UsageSource};
+use pacer_ports::{Batch, Clock, Folders, Provider, Store, UsageSource, WriterRole};
 
-use crate::{Engine, Freshness, Work};
+use crate::{Engine, Freshness, NEVER, Work};
 
 /// Noon UTC on 18 December 2026.
 pub const NOON: i64 = 1_797_595_200_000;
@@ -27,12 +27,16 @@ pub fn request(id: &str, at: i64, model: &str, folder: &str) -> Request {
         // Replaced by the store's own in `Machine::agent_with`.
         writer: WriterId::new("w"),
         other_writers: vec![],
+        source: SourceId::new(TRANSCRIPT),
+        reader: 1,
         at: UtcMs(at),
         id: RequestId::new(id, Some(format!("m-{id}"))),
         session: Some(SessionId::new("s1")),
+        other_sessions: vec![],
         turn: None,
         model: Some(ModelId::new(model)),
         folder: Some(folder.into()),
+        other_folders: vec![],
         login: None,
         client: None,
         finished: true,
@@ -53,6 +57,8 @@ pub fn request(id: &str, at: i64, model: &str, folder: &str) -> Request {
 #[derive(Default)]
 pub struct Disk {
     pub there: Mutex<BTreeMap<String, Option<String>>>,
+    /// When the repository in a folder was made there, if that can be told.
+    pub made: Mutex<BTreeMap<String, UtcMs>>,
     /// Its disk is not connected.
     pub unreachable: Mutex<Option<String>>,
     pub looks: Mutex<Vec<String>>,
@@ -93,6 +99,7 @@ impl Folders for Disk {
         let repository = there.clone().flatten().map(|origin| Repository {
             main: folder.into(),
             top: folder.into(),
+            made: self.made.lock().unwrap().get(folder).copied(),
             remotes: vec![Remote {
                 name: "origin".into(),
                 address: RemoteAddress::parse(&origin),
@@ -168,19 +175,17 @@ impl Machine {
     }
 
     pub fn engine(&self) -> Engine<'_> {
-        Engine {
-            store: &self.store,
-            rules: &self.rules,
-            clock: self.clock.as_ref(),
-            folders: &self.disk,
-        }
+        Engine::new(&self.store, &self.rules, self.clock.as_ref(), &self.disk)
     }
 
     pub fn work(&self) -> Work<'_> {
         Work {
             agents: &self.agents,
+            writer: WriterRole::Command,
+            changed: None,
             patience: Duration::from_secs(2),
             looking: Duration::from_secs(60),
+            stopping: &NEVER,
         }
     }
 

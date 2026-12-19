@@ -1,0 +1,81 @@
+{
+  "about": [
+    "An invented history. The Mac app's code answered from it (PacerCore/Tests/PacerCoreTests/APIVectorTests.swift), and the core has to answer the same.",
+    "Every request is made between 14:00 and 20:00 UTC, so that a day is the same day wherever the tests run."
+  ],
+  "now": "2026-10-15T20:00:00Z",
+  "accounts": [
+    {
+      "id": "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "name": "Account 00a1",
+      "active": true,
+      "loggedInSince": "2026-10-02T15:00:00Z",
+      "firstSeen": "2026-10-02T15:00:00Z",
+      "lastSeen": "2026-10-15T19:58:00Z"
+    },
+    {
+      "id": "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "name": "Account 00b2",
+      "active": false,
+      "firstSeen": "2026-10-09T15:00:00Z",
+      "lastSeen": "2026-10-15T19:20:00Z"
+    }
+  ],
+  "requests": [
+    { "at": "2026-09-28T16:00:00Z", "session": "s-first", "folder": "/work/acme/site", "model": "claude-opus-5-5", "input": 1200, "output": 3400, "cacheRead": 90000, "cacheWrite5m": 1000, "cacheWrite1h": 20000 },
+    { "at": "2026-10-01T17:30:00Z", "session": "s-first", "folder": "/work/acme/site", "model": "claude-haiku-4-5-20251001", "input": 300, "output": 150, "cacheRead": 0, "cacheWrite5m": 0, "cacheWrite1h": 0 },
+    { "at": "2026-10-05T15:10:00Z", "session": "s-monday", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-opus-5-5", "input": 5, "output": 12000, "cacheRead": 1500000, "cacheWrite5m": 0, "cacheWrite1h": 80000 },
+    { "at": "2026-10-09T15:00:00Z", "session": "s-friday", "account": "bbbbbbbb-2222-4222-8222-0000000000b2", "folder": "/work/globex/api", "model": "claude-sonnet-5-5", "input": 800, "output": 2000, "cacheRead": 64000, "cacheWrite5m": 4000, "cacheWrite1h": 0 },
+    { "at": "2026-10-13T18:45:00Z", "session": "s-tuesday", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-model-without-a-price", "input": 100, "output": 200, "cacheRead": 300, "cacheWrite5m": 0, "cacheWrite1h": 0 },
+    { "at": "2026-10-14T14:20:00Z", "session": "s-tuesday", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-opus-5-5", "input": 7, "output": 900, "cacheRead": 210000, "cacheWrite5m": 0, "cacheWrite1h": 12000 },
+    { "at": "2026-10-15T14:05:00Z", "session": "s-busy", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-haiku-4-5-20251001", "input": 40, "output": 10, "cacheRead": 2000, "cacheWrite5m": 100, "cacheWrite1h": 0 },
+    { "at": "2026-10-15T19:10:00Z", "session": "s-other", "account": "bbbbbbbb-2222-4222-8222-0000000000b2", "folder": "/work/globex/api", "model": "claude-sonnet-5-5", "input": 20, "output": 700, "cacheRead": 50000, "cacheWrite5m": 0, "cacheWrite1h": 3000 },
+    { "at": "2026-10-15T19:20:00Z", "session": "s-other", "account": "bbbbbbbb-2222-4222-8222-0000000000b2", "folder": "/work/globex/api", "model": "claude-sonnet-5-5", "input": 2, "output": 300, "cacheRead": 53000, "cacheWrite5m": 0, "cacheWrite1h": 500 },
+    { "at": "2026-10-15T19:47:00Z", "session": "s-busy", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-opus-5-5", "input": 3, "output": 2100, "cacheRead": 320000, "cacheWrite5m": 0, "cacheWrite1h": 9000 },
+    { "at": "2026-10-15T19:52:00Z", "session": "s-busy", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-fable-5-1", "input": 60, "output": 450, "cacheRead": 15000, "cacheWrite5m": 6000, "cacheWrite1h": 0 },
+    { "at": "2026-10-15T19:58:00Z", "session": "s-busy", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "folder": "/work/acme/site", "model": "claude-opus-5-5", "input": 3, "output": 1300, "cacheRead": 331000, "cacheWrite5m": 0, "cacheWrite1h": 4000 }
+  ],
+  "readings": [
+    { "at": "2026-10-14T21:00:00Z", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "windows": [
+      { "window": "five_hour", "percent": 12, "resets": "2026-10-15T01:00:00.120Z" },
+      { "window": "seven_day", "percent": 40, "resets": "2026-10-19T15:00:00.480Z" } ] },
+    { "at": "2026-10-15T15:50:00Z", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "windows": [
+      { "window": "five_hour", "percent": 88, "resets": "2026-10-15T16:00:00.250Z" },
+      { "window": "seven_day", "percent": 41, "resets": "2026-10-19T15:00:00.010Z" },
+      { "window": "weekly_scoped", "model": "Fable", "percent": 9, "resets": "2026-10-19T15:00:00.010Z" } ] },
+    { "at": "2026-10-15T15:55:00Z", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "windows": [
+      { "window": "five_hour", "percent": 91, "resets": "2026-10-15T16:00:00.730Z" },
+      { "window": "seven_day", "percent": 41, "resets": "2026-10-19T15:00:00.730Z" },
+      { "window": "weekly_scoped", "model": "Fable", "percent": 9, "resets": "2026-10-19T15:00:00.730Z" } ] },
+    { "at": "2026-10-15T16:10:00Z", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "windows": [
+      { "window": "five_hour", "percent": 0 },
+      { "window": "seven_day", "percent": 41, "resets": "2026-10-19T15:00:00.220Z" },
+      { "window": "weekly_scoped", "model": "Fable", "percent": 9, "resets": "2026-10-19T15:00:00.220Z" } ] },
+    { "at": "2026-10-15T19:20:00Z", "account": "bbbbbbbb-2222-4222-8222-0000000000b2", "windows": [
+      { "window": "five_hour", "percent": 2, "resets": "2026-10-15T23:00:00Z" },
+      { "window": "seven_day", "percent": 5.5, "resets": "2026-10-20T10:00:00Z" } ] },
+    { "at": "2026-10-15T19:40:00Z", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "windows": [
+      { "window": "five_hour", "percent": 29, "resets": "2026-10-15T21:00:00.900Z" },
+      { "window": "seven_day", "percent": 43, "resets": "2026-10-19T15:00:00.900Z" },
+      { "window": "weekly_scoped", "model": "Fable", "percent": 14, "resets": "2026-10-19T15:00:00.900Z" } ] },
+    { "at": "2026-10-15T19:55:00Z", "account": "aaaaaaaa-1111-4111-8111-0000000000a1", "windows": [
+      { "window": "five_hour", "percent": 37, "resets": "2026-10-15T21:00:00Z" },
+      { "window": "seven_day", "percent": 44, "resets": "2026-10-19T15:00:00Z" },
+      { "window": "weekly_scoped", "model": "Fable", "percent": 16, "resets": "2026-10-19T15:00:00Z" } ] }
+  ],
+  "questions": {
+    "snapshot.json": "/v1/snapshot",
+    "snapshot-of-an-account.json": "/v1/snapshot?account=bbbb",
+    "accounts.json": "/v1/accounts",
+    "session.json": "/v1/session?id=s-busy",
+    "sessions.json": "/v1/sessions",
+    "sessions-of-a-week.json": "/v1/sessions?within=604800",
+    "sessions-of-an-account.json": "/v1/sessions?within=604800&account=bbbbbbbb-2222-4222-8222-0000000000b2",
+    "usage-daily.json": "/v1/usage/daily",
+    "usage-daily-3.json": "/v1/usage/daily?days=3",
+    "usage-daily-of-nobody.json": "/v1/usage/daily?account=unattributed",
+    "usage-models.json": "/v1/usage/models",
+    "limits-history.json": "/v1/limits/history",
+    "limits-history-hourly.json": "/v1/limits/history?hours=2&bucket=1h"
+  }
+}

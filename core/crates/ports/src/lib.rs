@@ -30,8 +30,8 @@ pub mod testing;
 
 pub use folder::Folders;
 pub use platform::{
-    Clock, CredentialReader, CredentialRef, Notice, Notifier, OnChange, Permission, PlatformError,
-    Secret, WatchGuard, Watcher,
+    Clock, CredentialReader, CredentialRef, Host, Notice, Notifier, OnChange, Permission,
+    PlatformError, Secret, WatchGuard, Watcher,
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, UsageSource, Wake};
 pub use store::{

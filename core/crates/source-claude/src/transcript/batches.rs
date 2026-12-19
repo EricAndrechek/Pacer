@@ -14,6 +14,7 @@ use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop};
 use super::checkpoint::{Saved, SoFar, Stamp};
 use super::files::Transcript;
 use super::lines::{Found, Lines};
+use super::places::is_there;
 use super::reader::Reader;
 use super::source;
 
@@ -42,18 +43,30 @@ pub fn read(
         .iter()
         .filter_map(|known| Some((known.item.as_str(), known.state.as_deref()?)))
         .collect();
-    let news: Vec<_> = files
-        .iter()
-        .filter_map(|file| News::of(file, &known))
-        .collect();
+    let mut pass = Pass::default();
+    let mut news = Vec::new();
+    for file in files {
+        match News::of(file, &known) {
+            Look::Done(saved) => pass += saved.so_far.pass(),
+            Look::News(one) => news.push(one),
+        }
+    }
     if readers == 1 || news.len() < WORTH_SHARING {
         let mut gathered = Gathered::new(writer);
         for news in &news {
             gathered.read(news, out)?;
         }
-        return gathered.finish(out);
+        pass += gathered.finish(out)?;
+    } else {
+        pass += share(&news, readers, writer, out)?;
     }
-    share(&news, readers, writer, out)
+    Ok(pass)
+}
+
+enum Look<'a> {
+    /// Nothing was written since it was read.
+    Done(Saved),
+    News(News<'a>),
 }
 
 /// A file with something to read, and where reading it stopped.
@@ -64,20 +77,17 @@ struct News<'a> {
 }
 
 impl<'a> News<'a> {
-    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Option<Self> {
+    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Look<'a> {
         // A name that is no text is at worst shared by two files, and each then
         // finds that the other's place is not its own.
         let item = file.path.to_string_lossy().into_owned();
         let saved = known
             .get(item.as_str())
             .and_then(|state| Saved::read(state));
-        if saved
-            .as_ref()
-            .is_some_and(|saved| saved.stamp == file.stamp)
-        {
-            return None;
+        match saved {
+            Some(saved) if saved.stamp == file.stamp => Look::Done(saved),
+            saved => Look::News(Self { file, item, saved }),
         }
-        Some(Self { file, item, saved })
     }
 }
 
@@ -105,7 +115,7 @@ fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<P
         let mut pass = Pass::default();
         for thread in threads {
             match thread.join() {
-                Ok(Ok(some)) => add(&mut pass, some),
+                Ok(Ok(some)) => pass += some,
                 Ok(Err(_)) => stopped = true,
                 Err(_) => {
                     return Err(SourceError::Failed {
@@ -137,11 +147,6 @@ fn read_some(
     gathered.finish(&mut out)
 }
 
-fn add(pass: &mut Pass, more: Pass) {
-    pass.skipped += more.skipped;
-    pass.drift.extend(more.drift);
-}
-
 /// What one reader has read and not handed over yet.
 struct Gathered<'a> {
     writer: &'a WriterId,
@@ -164,11 +169,16 @@ impl<'a> Gathered<'a> {
         }
     }
 
-    /// Reads one file to its end. One that cannot be read is left for the next
-    /// time, and does not keep the others from being read.
+    /// Reads one file to its end. One that cannot be read is counted and left for the
+    /// next time, and does not keep the others from being read.
     fn read(&mut self, news: &News, out: Out) -> Result<(), Stop> {
-        let Ok(Some((mut lines, so_far))) = open(news) else {
-            return Ok(());
+        let (mut lines, so_far) = match open(news) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                self.pass.unread += u64::from(is_there(&error));
+                return Ok(());
+            }
         };
         let mut reader = Reader::new(self.writer, &news.file.part, so_far);
         loop {
@@ -180,11 +190,14 @@ impl<'a> Gathered<'a> {
                     (true, Stamp::default())
                 }
                 Ok(Some(Found::TooLong)) => {
-                    reader.pass.skipped += 1;
+                    reader.so_far.skipped += 1;
                     (true, Stamp::default())
                 }
                 Ok(None) => (false, news.file.stamp),
-                Err(_) => (false, Stamp::default()),
+                Err(_) => {
+                    self.pass.unread += 1;
+                    (false, Stamp::default())
+                }
             };
             for fact in reader.facts.drain(..) {
                 self.take(fact);
@@ -205,7 +218,7 @@ impl<'a> Gathered<'a> {
                 break;
             }
         }
-        add(&mut self.pass, reader.pass);
+        self.pass += reader.pass();
         Ok(())
     }
 
@@ -226,8 +239,8 @@ impl<'a> Gathered<'a> {
         self.places.clear();
         out(Batch {
             facts: std::mem::take(&mut self.facts),
-            settings: Vec::new(),
             checkpoints: std::mem::take(&mut self.checkpoints),
+            ..Batch::default()
         })
     }
 
@@ -259,12 +272,17 @@ mod tests {
     use std::fs;
 
     use super::super::files::find;
+    use super::super::places::Root;
     use super::super::testing::Folder;
     use super::*;
 
     /// What a read of these files says: how many facts, and which files it is done
     /// with.
-    fn read_all(files: &[Transcript], from: &[Checkpoint], readers: usize) -> (usize, Vec<String>) {
+    fn read_all(
+        files: &[Transcript],
+        from: &[Checkpoint],
+        readers: usize,
+    ) -> (usize, Vec<String>, u64) {
         let (mut facts, mut items) = (0, Vec::new());
         let writer = WriterId::new("w1");
         let pass = read(files, from, &writer, readers, &mut |batch| {
@@ -272,9 +290,8 @@ mod tests {
             items.extend(batch.checkpoints.into_iter().map(|done| done.item));
             Ok(())
         });
-        assert_eq!(pass.unwrap(), Pass::default());
         items.sort();
-        (facts, items)
+        (facts, items, pass.unwrap().unread)
     }
 
     #[test]
@@ -288,14 +305,15 @@ mod tests {
         for id in 0..20 {
             folder.file(&format!("acme/s/subagents/{id}.jsonl"), line(id));
         }
-        let mut files = find(&[folder.path().to_owned()], None);
+        let roots = [Root::of_projects(folder.path().to_owned())];
+        let mut files = find(&roots, None).transcripts;
         fs::remove_file(&files[3].path).unwrap();
         // A folder where the file was: it can be opened and not be read.
         fs::remove_file(&files[7].path).unwrap();
         fs::create_dir(&files[7].path).unwrap();
         for readers in [1, 4] {
-            let (facts, items) = read_all(&files, &[], readers);
-            assert_eq!(facts, 18);
+            let (facts, items, unread) = read_all(&files, &[], readers);
+            assert_eq!((facts, unread), (18, 1));
             assert!(!items.contains(&files[3].path.display().to_string()));
         }
 

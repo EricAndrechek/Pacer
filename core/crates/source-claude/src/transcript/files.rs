@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, Metadata};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use super::checkpoint::Stamp;
+use super::places::{Root, is_there};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
@@ -28,12 +30,20 @@ pub enum Part {
     Unknown,
 }
 
+/// What a look at the folders came upon.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub transcripts: Vec<Transcript>,
+    /// How many files and folders are there and could not be looked at.
+    pub unread: u64,
+}
+
 impl Part {
-    fn of(inside: &Path) -> Self {
-        let names: Vec<_> = inside
-            .components()
-            .map(|name| name.as_os_str().to_str().unwrap_or_default())
-            .collect();
+    fn of(root: &Root, inside: &Path) -> Self {
+        let project = root.is_project.then_some("a project");
+        let inside = inside.components();
+        let inside = inside.map(|name| name.as_os_str().to_str().unwrap_or_default());
+        let names: Vec<_> = project.into_iter().chain(inside).collect();
         match names[..] {
             [_, _] => Self::Session,
             [_, _, "subagents", _] => Self::Subagent,
@@ -45,33 +55,49 @@ impl Part {
     }
 }
 
-impl Transcript {
-    /// The one at `path`, which is inside `root`. `None` when it is no transcript
-    /// or is not there any more. `real` when no link leads to it: finding that out
-    /// takes longer than everything else here together.
-    fn at(root: &Path, path: PathBuf, real: bool) -> Option<Self> {
-        let inside = path.strip_prefix(root).ok()?;
-        if path.extension()? != "jsonl" || hidden(inside) {
-            return None;
+impl Found {
+    /// The one at `path`, which is inside `root`, unless it is no transcript or is not
+    /// there any more. `real` when no link leads to it: finding that out takes longer
+    /// than everything else here together.
+    fn add(&mut self, root: &Root, path: PathBuf, real: bool) {
+        match transcript(root, path, real) {
+            Ok(found) => self.transcripts.extend(found),
+            Err(error) => self.missed(&error),
         }
-        // Follows a link, as a transcript kept elsewhere is still one.
-        let found = fs::metadata(&path).ok().filter(Metadata::is_file)?;
-        if real {
-            return Some(Self {
-                part: Part::of(inside),
-                stamp: Stamp::of(&found),
-                path,
-            });
-        }
-        let inside = inside.to_owned();
-        let path = fs::canonicalize(path).ok()?;
-        Some(Self {
-            // The same part whether it is come upon by its link or by itself.
-            part: Part::of(path.strip_prefix(root).unwrap_or(&inside)),
+    }
+
+    fn missed(&mut self, error: &io::Error) {
+        self.unread += u64::from(is_there(error));
+    }
+}
+
+fn transcript(root: &Root, path: PathBuf, real: bool) -> io::Result<Option<Transcript>> {
+    let Ok(inside) = path.strip_prefix(&root.folder) else {
+        return Ok(None);
+    };
+    if path.extension().is_none_or(|end| end != "jsonl") || hidden(inside) {
+        return Ok(None);
+    }
+    // Follows a link, as a transcript kept elsewhere is still one.
+    let found = fs::metadata(&path)?;
+    if !found.is_file() {
+        return Ok(None);
+    }
+    if real {
+        return Ok(Some(Transcript {
+            part: Part::of(root, inside),
             stamp: Stamp::of(&found),
             path,
-        })
+        }));
     }
+    let inside = inside.to_owned();
+    let path = fs::canonicalize(path)?;
+    Ok(Some(Transcript {
+        // The same part whether it is come upon by its link or by itself.
+        part: Part::of(root, path.strip_prefix(&root.folder).unwrap_or(&inside)),
+        stamp: Stamp::of(&found),
+        path,
+    }))
 }
 
 impl Stamp {
@@ -96,61 +122,69 @@ fn hidden(inside: &Path) -> bool {
 /// Every transcript below `roots`, or only those at and below the paths that
 /// `changed`. Each once, the one that changed last first: whoever waits for a
 /// first read of years of work sees today before anything else.
-pub fn find(roots: &[PathBuf], changed: Option<&[PathBuf]>) -> Vec<Transcript> {
-    let mut found = Vec::new();
+pub fn find(roots: &[Root], changed: Option<&[PathBuf]>) -> Found {
+    let mut found = Found::default();
     match changed {
-        None => roots.iter().for_each(|root| walk(root, root, &mut found)),
+        None => {
+            for root in roots {
+                walk(root, &root.folder, &mut found);
+            }
+        }
         Some(changed) => {
             // A folder is often reported along with what is in it.
             for path in changed.iter().collect::<BTreeSet<_>>() {
                 for root in roots {
-                    if root.starts_with(path) {
-                        walk(root, root, &mut found);
-                    } else if path.starts_with(root) {
+                    if root.folder.starts_with(path) {
+                        walk(root, &root.folder, &mut found);
+                    } else if path.starts_with(&root.folder) {
                         look_at(root, path, &mut found);
                     }
                 }
             }
         }
     }
-    found.sort_by(|a, b| {
+    let transcripts = &mut found.transcripts;
+    transcripts.sort_by(|a, b| {
         let newest = b.stamp.modified.cmp(&a.stamp.modified);
         newest.then_with(|| (&a.path, &a.part).cmp(&(&b.path, &b.part)))
     });
     // As text: a path is compared name by name, which is slow for thousands.
     let mut seen = HashSet::new();
-    found.retain(|transcript| seen.insert(transcript.path.as_os_str().to_owned()));
+    transcripts.retain(|transcript| seen.insert(transcript.path.as_os_str().to_owned()));
     found
 }
 
-fn look_at(root: &Path, path: &Path, found: &mut Vec<Transcript>) {
+fn look_at(root: &Root, path: &Path, found: &mut Found) {
     if fs::symlink_metadata(path).is_ok_and(|path| path.is_dir()) {
         // A link on the way can lead out of the root.
-        let path = fs::canonicalize(path).ok();
-        if let Some(path) = path.filter(|path| path.starts_with(root)) {
-            walk(root, &path, found);
+        match fs::canonicalize(path) {
+            Ok(path) if path.starts_with(&root.folder) => walk(root, &path, found),
+            Ok(_) => {}
+            Err(error) => found.missed(&error),
         }
     } else {
-        found.extend(Transcript::at(root, path.to_owned(), false));
+        found.add(root, path.to_owned(), false);
     }
 }
 
-/// A folder that cannot be read is passed over: the others still can. A link to a
-/// folder is not followed, because it can lead anywhere, its own parent included.
-/// So `folder`, a real path at first, stays one.
-fn walk(root: &Path, folder: &Path, found: &mut Vec<Transcript>) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
+/// What cannot be read is counted and passed over: the rest still can. A link to a
+/// folder is not followed, because it can lead anywhere, its own parent included. Where
+/// one stands for a whole project is a root of its own (places.rs). So `folder`, a real
+/// path at first, stays one.
+fn walk(root: &Root, folder: &Path, found: &mut Found) {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => return found.missed(&error),
     };
-    for entry in entries.flatten() {
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {
+    for entry in entries {
+        match entry.and_then(|entry| Ok((entry.file_type()?, entry))) {
+            Ok((kind, entry)) if kind.is_dir() => {
                 if !entry.file_name().as_encoded_bytes().starts_with(b".") {
                     walk(root, &entry.path(), found);
                 }
             }
-            Ok(kind) => found.extend(Transcript::at(root, entry.path(), !kind.is_symlink())),
-            Err(_) => {}
+            Ok((kind, entry)) => found.add(root, entry.path(), !kind.is_symlink()),
+            Err(error) => found.missed(&error),
         }
     }
 }
@@ -174,7 +208,16 @@ mod tests {
             ("s1.jsonl", Part::Unknown),
             ("acme/s1/other/agent-a1.jsonl", Part::Unknown),
         ] {
-            assert_eq!(Part::of(Path::new(path)), part, "{path}");
+            let root = Root::of_projects("/projects".into());
+            assert_eq!(Part::of(&root, Path::new(path)), part, "{path}");
+            // The same in a project that is kept elsewhere.
+            if let Some(inside) = path.strip_prefix("acme/") {
+                let project = Root {
+                    is_project: true,
+                    ..root
+                };
+                assert_eq!(Part::of(&project, Path::new(inside)), part, "{inside}");
+            }
         }
     }
 
@@ -193,14 +236,14 @@ mod tests {
             folder.file(file, "");
         }
         folder.folder("globex/folder.jsonl");
-        let roots = [folder.path().to_owned()];
+        let roots = [Root::of_projects(folder.path().to_owned())];
         let names = |changed: Option<&[&str]>| {
             let changed: Option<Vec<_>> =
                 changed.map(|paths| paths.iter().map(|path| folder.path().join(path)).collect());
             let found = find(&roots, changed.as_deref());
-            let inside = found
-                .iter()
-                .map(|t| t.path.strip_prefix(&roots[0]).unwrap());
+            assert_eq!(found.unread, 0);
+            let found = found.transcripts.iter();
+            let inside = found.map(|t| t.path.strip_prefix(folder.path()).unwrap());
             let mut names: Vec<_> = inside.map(|path| path.display().to_string()).collect();
             names.sort();
             names
@@ -227,21 +270,23 @@ mod tests {
         );
         assert_eq!(names(Some(&[".."])), [""; 0]);
         let above = folder.path().parent().unwrap().to_owned();
-        assert_eq!(find(&roots, Some(&[above])).len(), 3);
+        assert_eq!(find(&roots, Some(&[above])).transcripts.len(), 3);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_transcript_is_read_once_and_a_linked_folder_not_followed() {
+    fn a_linked_transcript_is_read_once() {
         let folder = Folder::new();
         folder.file("root/acme/s1.jsonl", "");
         folder.file("outside/s2.jsonl", "");
         folder.folder("root/globex");
         folder.link("root/acme/s1.jsonl", "root/globex/s1.jsonl");
         folder.link("outside/s2.jsonl", "root/globex/s2.jsonl");
+        folder.link("gone.jsonl", "root/globex/gone.jsonl");
         folder.link("root", "root/globex/loop");
-        let found = find(&[folder.path().join("root")], None);
-        let mut paths: Vec<_> = found.iter().map(|t| t.path.clone()).collect();
+        let root = Root::of_projects(folder.path().join("root"));
+        let found = find(&[root], None);
+        let mut paths: Vec<_> = found.transcripts.iter().map(|t| t.path.clone()).collect();
         paths.sort();
         assert_eq!(
             paths,
@@ -250,5 +295,6 @@ mod tests {
                 folder.path().join("root/acme/s1.jsonl")
             ]
         );
+        assert_eq!(found.unread, 0);
     }
 }

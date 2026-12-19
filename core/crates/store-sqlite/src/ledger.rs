@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage};
 use pacer_ports::{
@@ -16,11 +15,19 @@ use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
 use crate::lock::WriterLock;
 use crate::records::{self, Kept};
-use crate::{subject, works};
+use crate::{file, subject};
+
+/// From so many facts and checkpoints on, a batch is part of a lot of work: the first
+/// fill, or what weeks brought. What agents do while Pacer watches comes by the few.
+const MANY: usize = 500;
 
 pub struct SqliteLedger {
     db: Connection,
     memory: Memory,
+    /// Whether it is set up for a lot of work.
+    much: bool,
+    /// Whether each transaction waits until it is on the disk.
+    to_disk: bool,
     /// Let go of last, when the connection is closed.
     _lock: WriterLock,
 }
@@ -30,8 +37,33 @@ impl SqliteLedger {
         Self {
             db,
             memory: Memory::default(),
+            much: false,
+            to_disk: false,
             _lock: lock,
         }
+    }
+
+    /// Whoever holds the writer for days must not keep what a fill needed.
+    fn expect(&mut self, much: bool) -> StoreResult<()> {
+        if self.much != much {
+            file::expect(&self.db, much).map_err(|error| error.during("preparing to store"))?;
+            if !much {
+                file::empty_log(&self.db);
+            }
+            self.memory = Memory::default();
+            self.much = much;
+        }
+        Ok(())
+    }
+
+    /// Asked of every batch, as it also says when the others need not wait any more.
+    fn wait_for_disk(&mut self, wait: bool) -> StoreResult<()> {
+        if self.to_disk != wait {
+            let set = file::wait_for_disk(&self.db, wait);
+            set.map_err(|error| error.during("preparing to store"))?;
+            self.to_disk = wait;
+        }
+        Ok(())
     }
 
     fn transaction<T>(
@@ -67,13 +99,12 @@ impl SqliteLedger {
 }
 
 impl Drop for SqliteLedger {
-    /// Puts what is still in the log into the store, so that a copy of that one file
-    /// has everything. Waits for nobody: what a reader still needs stays in the log.
+    /// Leaves a short log, which the next one to open the store reads in a millisecond:
+    /// a command that stored one line would wait ten for the disk.
     fn drop(&mut self) {
-        let _ = self.db.busy_timeout(Duration::ZERO);
-        let _ = self
-            .db
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        if self.much {
+            file::empty_log(&self.db);
+        }
     }
 }
 
@@ -81,13 +112,24 @@ impl Ledger for SqliteLedger {
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
         batch.facts.iter().try_for_each(Fact::check)?;
         batch.settings.iter().try_for_each(SettingChange::check)?;
+        self.expect(batch.facts.len() + batch.checkpoints.len() >= MANY)?;
+        self.wait_for_disk(batch.only_copy)?;
         self.transaction("storing a batch", derive, |writing| writing.apply(batch))
     }
 
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
-        self.transaction("working out the totals again", derive, |writing| {
-            writing.rederive(requests)
-        })
+        let what = "working out the totals again";
+        let follows = self.transaction(what, derive, |writing| {
+            let follows = writing.follows()?;
+            if !follows {
+                writing.take_over()?;
+            }
+            Ok(follows)
+        })?;
+        if !follows {
+            self.expect(true)?;
+        }
+        self.transaction(what, derive, |writing| writing.rederive(requests))
     }
 
     fn checkpoints(
@@ -198,7 +240,7 @@ impl Writing<'_> {
             self.memory.owners.forget();
         }
         for folder in folders {
-            works::find_projects(self.db, &mut self.memory.texts, self.derive, Some(&folder))?;
+            self.find_projects(Some(&folder))?;
         }
         for fact in others {
             let of = Topic::of(&fact);
@@ -225,6 +267,7 @@ impl Writing<'_> {
             self.checkpoint(checkpoint)?;
         }
         self.memory.sums.write(self.db)?;
+        self.memory.places.write(self.db)?;
         self.memory.works.write(self.db)?;
         if self.n != before {
             let sql = "UPDATE meta SET changes = ?1, projects = coalesce(projects, ?2)";
@@ -301,5 +344,41 @@ impl Writing<'_> {
             }
         };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_ports::WriterRole;
+    use pacer_ports::testing::FlatRules;
+
+    use super::*;
+    use crate::SqliteStore;
+    use crate::testing::Folder;
+
+    /// SQLite then waits for the disk when a transaction ends; that it keeps its word is
+    /// tested by its makers. Transcripts come in thousands of batches and must not wait.
+    #[test]
+    fn only_what_nothing_else_has_waits_for_the_disk() {
+        let folder = Folder::new();
+        drop(SqliteStore::open(folder.path()).unwrap());
+        let db = file::write(&file::path(folder.path())).unwrap();
+        let lock = WriterLock::take(folder.path(), WriterRole::Command).unwrap();
+        let mut ledger = SqliteLedger::new(db, lock);
+        // NORMAL is 1 and FULL is 2. The other is a Mac's.
+        let waits = |ledger: &SqliteLedger| -> (i64, bool) {
+            let ask = "SELECT * FROM pragma_synchronous, pragma_fullfsync";
+            let row = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+            ledger.db.query_row(ask, [], row).unwrap()
+        };
+        assert_eq!(waits(&ledger), (1, false));
+        for only_copy in [true, true, false, true, false] {
+            let batch = Batch {
+                only_copy,
+                ..Batch::default()
+            };
+            ledger.apply(batch, &FlatRules::default()).unwrap();
+            assert_eq!(waits(&ledger), (1 + i64::from(only_copy), only_copy));
+        }
     }
 }

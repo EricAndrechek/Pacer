@@ -14,7 +14,7 @@ const HOME: &str = "crates/source-claude";
 
 /// What today's app said, word for word. The crates that read it must not know
 /// the names any more than the others.
-const RECORDINGS: &str = "testdata/gate";
+const RECORDINGS: [&str; 2] = ["testdata/gate", "testdata/api"];
 
 pub fn check(root: &Path) -> io::Result<Vec<String>> {
     let mut problems = Vec::new();
@@ -30,7 +30,7 @@ fn look_in(root: &Path, folder: &Path, problems: &mut Vec<String>) -> io::Result
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        if ["target", HOME, RECORDINGS].contains(&name.as_str()) {
+        if ["target", HOME].contains(&name.as_str()) || RECORDINGS.contains(&name.as_str()) {
             continue;
         }
         if has_word(&name) {

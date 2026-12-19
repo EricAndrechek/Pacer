@@ -107,6 +107,12 @@ pub(crate) trait Kind: Serialize + PartialEq {
         None
     }
 
+    /// Gives both copies what is kept of every copy, whichever one wins.
+    fn pool(&mut self, _other: &mut Self) {}
+
+    /// Leaves, of what was pooled, what the copy does not say itself.
+    fn take_out_own(&mut self) {}
+
     /// Whether this copy is kept over `other`, which has the same key and, by then,
     /// the same writers. A total order that looks only at the two copies, so the
     /// answer never depends on which arrived first. Unless a kind has a better
@@ -152,7 +158,10 @@ pub(crate) fn keep<K: Kind>(mut mine: K, mut theirs: K) -> K {
     // First, so that who wrote a copy has no say in which one is kept: merging
     // changes that, and the answer would depend on what was merged before.
     share_writers(&mut mine, &mut theirs);
-    if theirs.beats(&mine) { theirs } else { mine }
+    mine.pool(&mut theirs);
+    let mut kept = if theirs.beats(&mine) { theirs } else { mine };
+    kept.take_out_own();
+    kept
 }
 
 /// Checks that the writers are as [`share_writers`] leaves them, or two machines

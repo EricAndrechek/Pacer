@@ -1,8 +1,8 @@
 //! Where Claude Code keeps its transcripts.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 /// What decides where they are. Passed in, so that nothing here depends on who is
 /// running it.
@@ -13,6 +13,75 @@ pub struct Places {
     pub config_dir: Option<OsString>,
     /// `XDG_CONFIG_HOME`.
     pub xdg_config_home: Option<OsString>,
+}
+
+/// A folder with transcripts in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Root {
+    pub folder: PathBuf,
+    /// Whether it is one project's, and not one with a folder for each.
+    pub is_project: bool,
+}
+
+impl Root {
+    pub fn of_projects(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            is_project: false,
+        }
+    }
+}
+
+/// The projects that are kept elsewhere, with a link in their place in `projects`.
+/// Where a link leads is read once, whatever leads to it, and not when it is part of
+/// what is read anyway or has that in it: so there is no way round in a circle, and
+/// nobody's whole home folder is searched.
+pub fn linked(projects: &[PathBuf]) -> (Vec<Root>, u64) {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut unread = 0;
+    let entries = projects
+        .iter()
+        .flat_map(fs::read_dir)
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."));
+    for entry in entries {
+        match fs::canonicalize(entry.path()) {
+            Ok(target) if target.is_dir() => {
+                if !projects.iter().any(|projects| overlap(projects, &target)) {
+                    found.push(target);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => unread += u64::from(is_there(&error)),
+        }
+    }
+    // One before what is in it.
+    found.sort();
+    let mut roots: Vec<Root> = Vec::new();
+    for folder in found {
+        if !roots.iter().any(|root| folder.starts_with(&root.folder)) {
+            roots.push(Root {
+                folder,
+                is_project: true,
+            });
+        }
+    }
+    (roots, unread)
+}
+
+fn overlap(one: &Path, two: &Path) -> bool {
+    one.starts_with(two) || two.starts_with(one)
+}
+
+/// Whether something that could not be read is there all the same. Between one look at a
+/// folder and the next, files come and go.
+pub fn is_there(error: &io::Error) -> bool {
+    !matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 impl Places {

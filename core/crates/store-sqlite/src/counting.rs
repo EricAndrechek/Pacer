@@ -14,7 +14,8 @@ use rusqlite::{Connection, params};
 use crate::error::{Result, UNREADABLE};
 use crate::limits::Readings;
 use crate::owners::{self, Owners};
-use crate::requests::{self, Stored, same_key};
+use crate::places::Places;
+use crate::requests::{self, Stored};
 use crate::said::Lists;
 use crate::sums::{Key, Sums, slot_of};
 use crate::texts::{self, Texts};
@@ -28,6 +29,19 @@ use crate::works::Works;
 /// everything again ([`Writing::count_everything`]).
 pub const COUNTING: i64 = 1;
 
+/// This version of Pacer, as a number that the next one's is above.
+pub const PACER: i64 = part(env!("CARGO_PKG_VERSION_MAJOR")) * 1_000_000
+    + part(env!("CARGO_PKG_VERSION_MINOR")) * 1_000
+    + part(env!("CARGO_PKG_VERSION_PATCH"));
+
+#[allow(clippy::panic)] // while it is compiled, not while it runs
+const fn part(text: &str) -> i64 {
+    match i64::from_str_radix(text, 10) {
+        Ok(number) if number < 1_000 => number,
+        _ => panic!("a version is three numbers below 1000"),
+    }
+}
+
 /// What a writer remembers from one batch to the next. All of it is also in the store,
 /// so it is thrown away when a batch is, which may have put something in it.
 #[derive(Default)]
@@ -39,6 +53,7 @@ pub struct Memory {
     pub readings: Readings,
     pub sums: Sums,
     pub works: Works,
+    pub places: Places,
     pub owners: Owners,
     pub totals: Totals,
 }
@@ -63,7 +78,9 @@ impl Writing<'_> {
     /// that changed anything.
     pub fn request(&mut self, new: Request) -> Result<bool> {
         let mut copies = self.memory.reader.copies(self.db, &new)?;
-        let found = copies.iter().position(|copy| same_key(&copy.request, &new));
+        let found = copies
+            .iter()
+            .position(|copy| copy.request.is_same_fact(&new));
         let Some(position) = found else {
             self.done.added += 1;
             self.take_away(&copies)?;
@@ -97,7 +114,13 @@ impl Writing<'_> {
 
     /// That one more stored request says what this one does, or with -1 one less.
     fn say(&mut self, request: &Request, more: i64) -> Result<()> {
-        let Memory { texts, works, .. } = &mut *self.memory;
+        let Memory {
+            texts,
+            works,
+            places,
+            ..
+        } = &mut *self.memory;
+        places.say(self.db, texts, self.derive, request, more)?;
         works.say(self.db, texts, self.derive, request, more)
     }
 
@@ -107,7 +130,7 @@ impl Writing<'_> {
             return Ok(());
         }
         for one in settle(copies.iter().map(|copy| copy.request.clone()).collect()) {
-            let home = copies.iter().find(|copy| copy.request.id == one.id);
+            let home = copies.iter().find(|copy| copy.request.is_same_fact(&one));
             let used = home.and_then(|home| home.used).ok_or(UNREADABLE)?;
             self.take(used, &one)?;
         }
@@ -139,7 +162,7 @@ impl Writing<'_> {
         } else {
             let settled = settle(copies.iter().map(|copy| copy.request.clone()).collect());
             for copy in &mut copies {
-                let counted = settled.iter().find(|one| one.id == copy.request.id);
+                let counted = settled.iter().find(|one| one.is_same_fact(&copy.request));
                 copy.used = counted.map(|one| self.add(one)).transpose()?;
                 let completed = counted.filter(|one| **one != copy.request);
                 copy.settled = completed.map(|one| one.at.0);
@@ -171,12 +194,14 @@ impl Writing<'_> {
             texts,
             sums,
             works,
+            places,
             totals,
             ..
         } = &mut *self.memory;
+        let place = places.of(self.db, texts, self.derive, request)?;
         let key = Key {
             slot: slot_of(request.at),
-            work: works.of_request(self.db, texts, self.derive, request)?,
+            work: works.of_request(self.db, texts, self.derive, request, place)?,
             account: texts.id_or_none(self.db, account.map(AccountId::as_str))?,
         };
         let used = sums.row(self.db, key)?;
@@ -204,15 +229,51 @@ impl Writing<'_> {
             let account = read_account(self.db, account)?;
             for stored in self.memory.reader.counted_in(self.db, used, 0, i64::MAX)? {
                 let owner = self.memory.owners.of_request(self.db, &stored.request)?;
-                if owner == account {
-                    continue;
+                if owner != account {
+                    self.move_request(used, &stored, owner.as_ref())?;
                 }
-                self.take(used, &stored.request)?;
-                let moved = self.add_for(&stored.request, owner.as_ref())?;
-                let sql = "UPDATE request SET used = ?2 WHERE n = ?1";
-                self.db.prepare_cached(sql)?.execute([stored.n, moved])?;
             }
             self.make_room()?;
+        }
+        Ok(())
+    }
+
+    /// From the row of `usage` it was counted in to the one where it belongs.
+    fn move_request(
+        &mut self,
+        used: i64,
+        stored: &Stored,
+        account: Option<&AccountId>,
+    ) -> Result<()> {
+        self.take(used, &stored.request)?;
+        let moved = self.add_for(&stored.request, account)?;
+        let sql = "UPDATE request SET used = ?2 WHERE n = ?1";
+        self.db.prepare_cached(sql)?.execute([stored.n, moved])?;
+        Ok(())
+    }
+
+    /// Gives a folder, or with `None` every folder, the projects it has now. Where they
+    /// begin at other times than before, the requests made there move.
+    pub fn find_projects(&mut self, folder: Option<&str>) -> Result<()> {
+        let Memory { texts, places, .. } = &mut *self.memory;
+        let moved = places.find_projects(self.db, texts, self.derive, folder)?;
+        if moved.is_empty() {
+            return Ok(());
+        }
+        self.memory.sums.write(self.db)?;
+        for place in &moved {
+            let sql =
+                "SELECT usage.id FROM work JOIN usage ON usage.work = work.id WHERE place = ?1";
+            let mut select = self.db.prepare_cached(sql)?;
+            let sums = select.query_map([place], |row| row.get(0))?;
+            for used in sums.collect::<rusqlite::Result<Vec<i64>>>()? {
+                let account = self.memory.sums.key(self.db, used)?.account;
+                let account = read_account(self.db, account)?;
+                for stored in self.memory.reader.counted_in(self.db, used, 0, i64::MAX)? {
+                    self.move_request(used, &stored, account.as_ref())?;
+                }
+                self.make_room()?;
+            }
         }
         Ok(())
     }
@@ -364,6 +425,7 @@ impl Writing<'_> {
         self.memory.totals.doubt_all(self.db)?;
         self.settle_totals()?;
         self.memory.sums.write(self.db)?;
+        self.memory.places.write(self.db)?;
         self.memory.works.write(self.db)
     }
 }

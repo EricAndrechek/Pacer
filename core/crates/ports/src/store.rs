@@ -1,14 +1,13 @@
 //! The store: facts in, answers out.
 //!
 //! **Who writes, and for how long.** One [`Ledger`] exists at a time among every
-//! process that opens the same store. A daemon holds it for as long as it runs.
-//! With no daemon, a command takes it, catches up, and lets go:
+//! process that opens the same store. Whoever wants to catch up takes it, does so, and
+//! lets go, a daemon each time there is something new:
 //!
 //! ```text
-//! match store.writer(WriterRole::Command) {
-//!     Ok(ledger)                    => catch up, then drop it
-//!     Err(Busy(WriterRole::Command)) => another command is catching up: wait, then read
-//!     Err(Busy(WriterRole::Daemon))  => the daemon keeps it fresh: read
+//! match store.writer(role) {
+//!     Ok(ledger)      => catch up, then drop it
+//!     Err(Busy(role)) => someone is taking in the same: wait, for a while
 //! }
 //! answer from the store
 //! ```
@@ -25,8 +24,8 @@ use std::path::PathBuf;
 use pacer_domain::{
     AccountId, AccountLink, Day, Fact, FolderObservation, Invalid, LimitId, LimitReading,
     MachineObservation, ModelId, Month, NanoUsd, ProjectId, ProviderError, ProviderId, Record,
-    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, Usage, UtcMs,
-    WriterId, Zone,
+    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, StoreFile, Usage,
+    UtcMs, WriterId, Zone,
 };
 
 use crate::failed;
@@ -39,6 +38,12 @@ pub enum StoreError {
     Busy(WriterRole),
     /// Written by a newer Pacer. Nothing here may guess at its contents.
     NewerSchema { found: u32, supported: u32 },
+    /// Written by a Pacer from before the first release. What its facts are missing
+    /// cannot be made up, so no later one brings such a store up to date.
+    TrialSchema { found: u32 },
+    /// The totals follow the rules of a newer Pacer, and this one has others. It would
+    /// count everything again by its own, the newer one again by its own, and so on.
+    CountedByNewer,
     /// The totals follow other prices or project rules than the ones given. Apply
     /// under those, or run [`Ledger::rederive`] with these until it is done.
     RulesChanged,
@@ -67,6 +72,15 @@ impl fmt::Display for StoreError {
                     "the store was written by a newer Pacer (schema {found}, this one reads {supported})"
                 )
             }
+            Self::TrialSchema { found } => {
+                write!(
+                    f,
+                    "the store is of a trial version of Pacer (schema {found})"
+                )
+            }
+            Self::CountedByNewer => f.write_str(
+                "this Pacer is older than the one that keeps the history here, so update it",
+            ),
             Self::RulesChanged => f.write_str("the store's totals need working out again"),
             Self::Invalid(invalid) => write!(f, "refused a fact: {invalid}"),
             Self::Corrupt(what) => write!(f, "the store is damaged: {what}"),
@@ -83,13 +97,12 @@ impl From<Invalid> for StoreError {
     }
 }
 
-/// Who holds the ledger, which tells whoever finds it taken whether waiting
-/// makes sense.
+/// Who holds the ledger, for whoever finds it taken. Either lets go as soon as it has
+/// caught up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriterRole {
-    /// Holds it until it exits.
+    /// Takes it again and again. Only the first time is long, with a long history.
     Daemon,
-    /// Lets go as soon as it has caught up.
     Command,
 }
 
@@ -99,6 +112,10 @@ pub trait Store: Views {
     /// The random id made with this store, which every fact from its machine
     /// carries as `writer`.
     fn id(&self) -> &WriterId;
+
+    /// What tells the file it is in from a copy, as both have the same id. `None` for one
+    /// that is in no file.
+    fn file(&self) -> Option<StoreFile>;
 
     /// The right to write, or [`StoreError::Busy`] at once when it is taken. It
     /// ends when the ledger is dropped, and must also end when its process dies
@@ -132,6 +149,9 @@ pub trait Ledger: Send {
     ///
     /// Progress is kept in the store and goes on after a restart. Called with yet
     /// other rules, it starts again for those.
+    ///
+    /// [`StoreError::CountedByNewer`] when other rules are those of a newer Pacer: of two
+    /// versions at one store the older gives way, and stores nothing from then on.
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive>;
 
     /// Where `source` stopped reading: everywhere, or with `changed` only at those
@@ -155,6 +175,10 @@ pub struct Batch {
     pub facts: Vec<Fact>,
     pub settings: Vec<SettingChange>,
     pub checkpoints: Vec<Checkpoint>,
+    /// Nothing else has it once it is stored, so storing it waits until not even a power
+    /// cut can take it back. That takes the disk some milliseconds. What can be read again
+    /// does not need it: the checkpoints are lost together with the facts.
+    pub only_copy: bool,
 }
 
 /// How far a source has read one thing, such as a file. Only the source knows
@@ -178,7 +202,7 @@ pub trait Deriver {
     /// Different whenever any cost this gives for requests of `model` is.
     fn cost_version(&self, provider: &ProviderId, model: &ModelId) -> u64;
 
-    /// Different whenever [`Deriver::project`] answers differently.
+    /// Different whenever [`Deriver::projects`] answers differently.
     fn project_version(&self) -> u64;
 
     /// What the request cost at the price in effect when it was made. `None`
@@ -186,15 +210,22 @@ pub trait Deriver {
     /// zero.
     fn cost(&self, request: &Request) -> Option<NanoUsd>;
 
-    /// The project a folder is in. `looks` is everything observed about that
-    /// folder on that machine, oldest first, and may be empty. Projects that
-    /// turn out to be one, by a rename or the user's word, are folded together
+    /// The projects a folder was in, each with the time from which on it was. The
+    /// first time is the beginning of time, and they are in order, so a request has
+    /// the last one that had begun when it was made. `looks` is everything observed
+    /// about that folder on that machine, oldest first, and may be empty. Projects
+    /// that turn out to be one, by a rename or the user's word, are folded together
     /// over the answers and not here, so a merge can be undone.
     ///
     /// For a request that several machines have, `writer` is the first of
     /// [`Request::writers`] that found the folder there, else the first of all: a
     /// history copied to a new machine names folders that are gone on it.
-    fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId;
+    fn projects(
+        &self,
+        writer: &WriterId,
+        folder: &str,
+        looks: &[&FolderObservation],
+    ) -> Vec<(UtcMs, ProjectId)>;
 }
 
 /// Counts the changes to a store. Two equal revisions answer alike.

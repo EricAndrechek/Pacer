@@ -146,7 +146,7 @@ mod tests {
     use crate::limit::tests::reading;
     use crate::{ProviderId, WindowKind};
 
-    const REQUEST: &str = r#"{"v":1,"t":"request","key":"request/claude-code/req_1/msg_1","provider":"claude-code","writer":"w1","at":1766000000000,"request":"req_1","message":"msg_1","session":"s1","model":"model-a","folder":"/w/acme","client":"2.1.352","done":true,"in":3,"out":289,"cache_read":1200,"cache_5m":0,"cache_1h":40,"cost":{"amount":0.000042,"unit":"usd"},"claude-code.ttft_ms":812,"from_the_future":{"a":[1,2.5,null]}}"#;
+    const REQUEST: &str = r#"{"v":1,"t":"request","key":"request/claude-code/transcript/req_1/msg_1","provider":"claude-code","writer":"w1","source":"transcript","reader":2,"at":1766000000000,"request":"req_1","message":"msg_1","session":"s1","model":"model-a","folder":"/w/acme","client":"2.1.352","done":true,"in":3,"out":289,"cache_read":1200,"cache_5m":0,"cache_1h":40,"cost":{"amount":0.000042,"unit":"usd"},"claude-code.ttft_ms":812,"from_the_future":{"a":[1,2.5,null]}}"#;
 
     #[test]
     fn a_line_comes_back_byte_for_byte() {
@@ -171,7 +171,7 @@ mod tests {
         // The batch's own first and last line have no key.
         let record = |line: &&str| line.starts_with('{') && line.contains("\"key\":");
         let examples: Vec<_> = specification.lines().filter(record).collect();
-        assert_eq!(examples.len(), 11);
+        assert_eq!(examples.len(), 13);
         for line in examples {
             let record = read_record(line).unwrap_or_else(|error| panic!("{error}: {line}"));
             if !matches!(record, Record::Unknown(_)) {
@@ -195,7 +195,7 @@ mod tests {
     fn what_a_newer_pacer_adds_anywhere_comes_back() {
         for line in [
             r#"{"v":1,"t":"folder","key":"folder/w1/%2Fw%2Facme/5","provider":"claude-code","writer":"w1","at":5,"folder":"/w/acme","state":"repository","repo":{"main":"/w/acme","top":"/w/acme","remotes":[{"name":"origin","address":"git.example/acme/app","fetched":7}],"shallow":true}}"#,
-            r#"{"v":1,"t":"total","key":"total/claude-code/writer/w1/s1////","provider":"claude-code","writer":"w1","at":5,"session":"s1","cost":{"amount":2.0,"unit":"usd","of_plan":0.5}}"#,
+            r#"{"v":1,"t":"total","key":"total/claude-code/agent/writer/w1/s1////","provider":"claude-code","writer":"w1","source":"agent","reader":1,"at":5,"session":"s1","cost":{"amount":2.0,"unit":"usd","of_plan":0.5}}"#,
             r#"{"v":1,"t":"setting","key":"setting/alerts/project/git.example%2Facme","name":"alerts","scope":"project","scope_of":"git.example/acme","value":true,"at":5,"writer":"w1"}"#,
         ] {
             let record = read_record(line).unwrap_or_else(|error| panic!("{error}: {line}"));

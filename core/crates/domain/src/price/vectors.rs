@@ -23,7 +23,8 @@ fn vectors(text: &str) -> Vec<Value> {
 /// A request with these fields, and what every request has and no price looks at.
 pub(super) fn request(vector: &Value) -> Request {
     let mut fields = json!({
-        "provider": "claude-code", "writer": "w1", "request": "req_1", "done": true,
+        "provider": "claude-code", "writer": "w1", "source": "transcript", "reader": 1,
+        "request": "req_1", "done": true,
     });
     let all = fields.as_object_mut().unwrap();
     all.extend(vector.as_object().unwrap().clone());

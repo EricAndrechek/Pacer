@@ -4,9 +4,14 @@
 
 mod clock;
 pub mod git;
+mod host;
 mod locations;
+pub mod signals;
+mod watch;
 mod zone;
 
 pub use clock::SystemClock;
+pub use host::ThisHost;
 pub use locations::Locations;
+pub use watch::SystemWatcher;
 pub use zone::local_zone;

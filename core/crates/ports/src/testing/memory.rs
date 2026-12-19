@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, LimitId,
     LimitReading, MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record,
-    Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Usage, UtcMs,
-    WriterId, settle, settle_limits,
+    Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, StoreFile, Usage,
+    UtcMs, WriterId, settle, settle_limits,
 };
 
 use super::lock;
@@ -68,6 +68,10 @@ struct Counted {
 impl Store for MemoryStore {
     fn id(&self) -> &WriterId {
         &self.id
+    }
+
+    fn file(&self) -> Option<StoreFile> {
+        None
     }
 
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {
@@ -298,14 +302,16 @@ impl State {
                 at: request.at,
                 provider: request.provider.clone(),
                 account: account.clone(),
-                project: request.folder.as_deref().map(|folder| {
+                project: request.folder.as_deref().and_then(|folder| {
                     let of = |writer| looks.get(&(writer, folder)).map_or(&[][..], Vec::as_slice);
                     let found = |look: &&FolderObservation| look.state != FolderState::Gone;
                     let writer = request
                         .writers()
                         .find(|writer| of(writer).iter().any(found))
                         .unwrap_or(&request.writer);
-                    derive.project(writer, folder, of(writer))
+                    let mut projects = derive.projects(writer, folder, of(writer));
+                    projects.retain(|(from, _)| *from <= request.at);
+                    projects.pop().map(|(_, project)| project)
                 }),
                 model: request.model.clone(),
                 session: request.session.clone(),
@@ -314,9 +320,10 @@ impl State {
             .collect();
         for fact in self.all() {
             let Fact::Total(total) = fact else { continue };
-            if requests
-                .iter()
-                .any(|(request, account)| total.covers(request, account.as_ref()))
+            if !total.counted
+                || requests
+                    .iter()
+                    .any(|(request, account)| total.covers(request, account.as_ref()))
             {
                 continue;
             }

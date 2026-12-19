@@ -1,16 +1,17 @@
 //! A transcript's lines to facts, one at a time and in order.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use memchr::memmem::Finder;
 use pacer_domain::{Extras, Fact, SessionEvent, SessionEventKind, SessionId, UtcMs, WriterId};
 use pacer_ports::Pass;
 
-use super::answers::{self, Around, Unusable};
+use super::answers::{self, Around, Missing};
 use super::checkpoint::{GivenBy, Name, SoFar};
 use super::files::Part;
-use super::refusals;
-use super::wire::{KNOWN_USAGE, Line, Refusal, Retry, UsageNames};
+use super::wire::{Line, Refusal, Retry};
+use super::{cost_state, refusals};
 use crate::provider;
 
 /// Most of a transcript is prompts, tool output and Claude Code's own notes. These
@@ -23,6 +24,7 @@ struct Words {
     title: Finder<'static>,
     agent_name: Finder<'static>,
     api_error: Finder<'static>,
+    cost_state: Finder<'static>,
 }
 
 static WORDS: LazyLock<Words> = LazyLock::new(|| Words {
@@ -31,9 +33,10 @@ static WORDS: LazyLock<Words> = LazyLock::new(|| Words {
     title: Finder::new(r#"-title""#),
     agent_name: Finder::new(r#""agent-name""#),
     api_error: Finder::new(r#""api_error""#),
+    cost_state: Finder::new(r#""cost-state""#),
 });
 
-/// Names and retries are short lines, so a long one need not be searched for them.
+/// Names, retries and totals are short lines, so a long one need not be searched for them.
 const SHORT: usize = 16 * 1024;
 
 pub struct Reader<'a> {
@@ -41,7 +44,7 @@ pub struct Reader<'a> {
     part: &'a Part,
     pub so_far: SoFar,
     pub facts: Vec<Fact>,
-    pub pass: Pass,
+    drift: BTreeSet<String>,
     names_checked: bool,
 }
 
@@ -52,8 +55,16 @@ impl<'a> Reader<'a> {
             part,
             so_far,
             facts: Vec::new(),
-            pass: Pass::default(),
+            drift: BTreeSet::new(),
             names_checked: false,
+        }
+    }
+
+    /// What to say about the whole transcript.
+    pub fn pass(self) -> Pass {
+        Pass {
+            drift: self.drift,
+            ..self.so_far.pass()
         }
     }
 
@@ -66,7 +77,7 @@ impl<'a> Reader<'a> {
             return;
         }
         if !(raw.starts_with(b"{") && raw.ends_with(b"}")) {
-            self.pass.skipped += 1;
+            self.so_far.skipped += 1;
             return;
         }
         if !self.matters(raw) {
@@ -74,7 +85,7 @@ impl<'a> Reader<'a> {
         }
         match serde_json::from_slice(raw) {
             Ok(line) => self.read(&line, raw),
-            Err(_) => self.pass.skipped += 1,
+            Err(_) => self.so_far.skipped += 1,
         }
     }
 
@@ -85,7 +96,10 @@ impl<'a> Reader<'a> {
             || has(&WORDS.answer)
             || self.changes_turn(raw)
             || raw.len() < SHORT
-                && (has(&WORDS.title) || has(&WORDS.agent_name) || has(&WORDS.api_error))
+                && (has(&WORDS.title)
+                    || has(&WORDS.agent_name)
+                    || has(&WORDS.api_error)
+                    || has(&WORDS.cost_state))
     }
 
     /// Every result of a tool repeats the prompt it belongs to, so most say only
@@ -113,6 +127,13 @@ impl<'a> Reader<'a> {
                     self.keep(error.map(|error| vec![error]));
                 }
             }
+            Some("cost-state") => match cost_state::totals(raw, self.so_far.at, self.writer) {
+                Ok(totals) => self.keep(Ok(totals)),
+                // No request is missing for it, so nobody need be told.
+                Err(Missing(name)) => {
+                    self.drift.insert(format!("missing cost-state {name}"));
+                }
+            },
             Some("custom-title") => self.named(line, GivenBy::Person, line.custom_title.get()),
             Some("agent-name") => self.named(line, GivenBy::Agent, line.agent_name.get()),
             Some("ai-title") => self.named(line, GivenBy::Model, line.ai_title.get()),
@@ -172,13 +193,18 @@ impl<'a> Reader<'a> {
             part: self.part,
             turn: self.so_far.turn.as_deref(),
         };
-        let requests = answers::requests(line, raw, &around);
-        let finished = matches!(&requests, Ok(requests) if requests.iter().any(|r| r.finished));
+        let answer = answers::answer(line, raw, &around);
+        let mut finished = false;
+        let requests = answer.map(|answer| {
+            finished = answer.requests.iter().any(|request| request.finished);
+            self.so_far.add_uncounted(answer.uncounted);
+            answer.requests
+        });
         self.keep(requests);
         // One line of each transcript at each read shows a new field soon enough.
         if finished && !self.names_checked {
             self.names_checked = true;
-            self.check_names(line, raw);
+            self.check_names(line);
         }
     }
 
@@ -251,37 +277,34 @@ impl<'a> Reader<'a> {
 
     /// A store refuses a whole batch for one fact that cannot be, such as one from
     /// before 1970, so one goes no further than here.
-    fn keep<F: Into<Fact>>(&mut self, facts: Result<Vec<F>, Unusable>) {
+    fn keep<F: Into<Fact>>(&mut self, facts: Result<Vec<F>, Missing>) {
         match facts {
             Ok(facts) => {
                 for fact in facts.into_iter().map(Into::into) {
                     if Fact::check(&fact).is_ok() {
                         self.facts.push(fact);
                     } else {
-                        self.pass.skipped += 1;
+                        self.so_far.skipped += 1;
                     }
                 }
             }
-            Err(unusable) => {
-                self.pass.skipped += 1;
-                let drift = match unusable {
-                    Unusable::Missing(name) => format!("missing {name}"),
-                    Unusable::Changed(name) => format!("changed {name}"),
-                };
-                self.pass.drift.insert(drift);
+            Err(Missing(name)) => {
+                self.so_far.skipped += 1;
+                self.drift.insert(format!("missing {name}"));
             }
         }
     }
 
-    fn check_names(&mut self, line: &Line, raw: &[u8]) {
-        let message = line.message.0.as_ref();
-        let usage = message.and_then(|message| message.usage.0.as_ref());
+    fn check_names(&mut self, line: &Line) {
+        let message = line.message.0.get();
+        let usage = message.and_then(|message| message.usage.0.get());
         let expected = [
             ("sessionId", line.session_id.is_given()),
             ("requestId", line.request_id.is_given()),
             ("cwd", line.cwd.is_given()),
             ("version", line.version.is_given()),
             ("message.id", message.is_some_and(|m| m.id.is_given())),
+            ("message.model", message.is_some_and(|m| m.model.is_given())),
             (
                 "usage.input_tokens",
                 usage.is_some_and(|usage| usage.input_tokens.get().is_some()),
@@ -293,28 +316,7 @@ impl<'a> Reader<'a> {
         ];
         let missing = expected.iter().filter(|(_, there)| !there);
         let missing = missing.map(|(name, _)| format!("missing {name}"));
-        self.pass.drift.extend(missing);
-
-        let names = serde_json::from_slice::<UsageNames>(raw).ok();
-        let names = names.and_then(|line| line.message.0).unwrap_or_default();
-        for name in names.usage.0 {
-            if !KNOWN_USAGE.contains(&name.as_str()) {
-                self.pass
-                    .drift
-                    .insert(format!("new usage.{}", plain(&name)));
-            }
-        }
-    }
-}
-
-/// A name as it may leave the machine. Claude Code chooses them, but one made of
-/// anything but a few plain words could hold somebody's data.
-fn plain(name: &str) -> &str {
-    let letters = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-    if name.len() <= 80 && name.chars().all(letters) {
-        name
-    } else {
-        "(not a plain name)"
+        self.drift.extend(missing);
     }
 }
 

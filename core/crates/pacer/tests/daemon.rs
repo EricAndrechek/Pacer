@@ -1,0 +1,282 @@
+//! `pacer daemon`, as a process of its own.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::disallowed_methods)]
+
+mod common;
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{Daemon, Home, OPUS, line, many, wait_for};
+use pacer_source_claude::API_WINDOWS;
+use serde_json::{Value, json};
+
+const FIRST: &str = "2026-03-01T12:00:00.000";
+const SECOND: &str = "2026-03-01T12:00:05.000";
+
+fn cost(daemon: &Daemon) -> f64 {
+    daemon.json("/v1/snapshot")["cost"]["allTimeUSD"]
+        .as_f64()
+        .unwrap()
+}
+
+#[test]
+fn a_new_line_is_stored_and_told_at_once() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &[line(FIRST, "1", OPUS, "/work/acme")]);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    assert!((cost(&daemon) - 0.003_675).abs() < 1e-9);
+
+    let mut stream = UnixStream::connect(&daemon.socket).unwrap();
+    stream
+        .write_all(b"GET /v1/stream HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let mut told = BufReader::new(stream).lines().map(Result::unwrap);
+    let head: Vec<_> = told.by_ref().take_while(|line| !line.is_empty()).collect();
+    assert!(head.contains(&"Content-Type: text/event-stream".to_owned()));
+    let mut next = || -> Value {
+        let event: Vec<_> = told.by_ref().take_while(|line| !line.is_empty()).collect();
+        assert_eq!(event[0], "event: snapshot");
+        let data = event[1..]
+            .iter()
+            .map(|line| line.strip_prefix("data: ").unwrap());
+        serde_json::from_str(&data.collect::<String>()).unwrap()
+    };
+    assert_eq!(next()["cost"]["allTimeUSD"], 0.003_675);
+
+    // To a file there was, then to one in a folder that there was not.
+    let start = Instant::now();
+    home.transcript("acme/s1.jsonl", &[line(SECOND, "2", OPUS, "/work/acme")]);
+    assert_eq!(next()["cost"]["allTimeUSD"], 0.007_35);
+    home.transcript(
+        "globex/s2.jsonl",
+        &[line(SECOND, "3", OPUS, "/work/globex")],
+    );
+    assert_eq!(next()["cost"]["allTimeUSD"], 0.011_025);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_reading_left_in_the_inbox_is_taken_in() {
+    let home = Home::new();
+    let inbox = home.data().join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    home.transcript("acme/s1.jsonl", &[]);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    assert_eq!(daemon.json("/v1/snapshot")["limits"], json!({"scoped": []}));
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap();
+    let reading = json!({
+        "v": 1,
+        "at": now.as_millis() as u64,
+        "session": "s1",
+        "client": "2.1.330",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "model": OPUS,
+        "status": 200,
+        "limits": {
+            "unified-5h-utilization": "0.25",
+            "unified-5h-reset": (now.as_secs() + 3600).to_string(),
+            "unified-5h-status": "allowed",
+        },
+    });
+    let name = format!("plugin-s1-{}.json", now.as_millis());
+    fs::write(inbox.join(name), reading.to_string()).unwrap();
+    let field = API_WINDOWS[0].field;
+    wait_for("the reading", || {
+        daemon.json("/v1/snapshot")["limits"][field]["usedPercent"] == 25
+    });
+    wait_for("an empty inbox", || {
+        let left = fs::read_dir(&inbox).unwrap().flatten();
+        left.filter(|it| it.path().is_file()).count() == 0
+    });
+}
+
+#[test]
+fn a_command_answers_the_same_with_a_daemon_and_without() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..50));
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let questions = [
+        "usage all --json --by day,project",
+        "usage all",
+        "usage --by model",
+    ];
+    let with = questions.map(|question| home.text(question));
+    drop(daemon);
+    assert_eq!(with, questions.map(|question| home.text(question)));
+    assert!(with[0].contains("\"requests\": 50") || with[0].contains("\"requests\":50"));
+}
+
+#[test]
+fn a_command_that_reads_another_folder_looks_for_itself() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..5));
+    home.add("other/projects/acme/s2.jsonl", &many(5..7));
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let mut command = home.command("usage all --json");
+    command.env("CLAUDE_CONFIG_DIR", home.path("other"));
+    let text = common::answer(&command.output().unwrap());
+    let json: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["total"]["requests"], 7);
+}
+
+#[test]
+fn there_is_one_for_a_folder_and_a_killed_one_is_no_obstacle() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..10));
+    let mut first = Daemon::start(&home);
+    let second = home.run("daemon");
+    assert_eq!(second.status.code(), Some(2));
+    let said = String::from_utf8(second.stderr).unwrap();
+    assert!(said.contains("A daemon runs already for "), "{said}");
+    first.get("/healthz");
+
+    first.process.kill().unwrap();
+    first.process.wait().unwrap();
+    assert!(first.socket.exists());
+    assert_eq!(home.requests(), 10);
+    let next = Daemon::start(&home);
+    assert_eq!(next.get("/healthz"), "ok\n");
+}
+
+#[test]
+fn it_is_for_its_owner_alone() {
+    let home = Home::new();
+    let daemon = Daemon::start(&home);
+    let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(daemon.socket.clone()), 0o600);
+    assert_eq!(mode(home.data()), 0o700);
+}
+
+#[test]
+fn it_ends_within_a_second_whatever_it_is_doing() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..20_000));
+    for wait in [0, 50, 200, 1_000] {
+        let mut daemon = Daemon::start(&home);
+        thread::sleep(Duration::from_millis(wait));
+        // Someone who listens does not keep it.
+        let mut stream = UnixStream::connect(&daemon.socket).unwrap();
+        stream
+            .write_all(b"GET /v1/stream HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let start = Instant::now();
+        daemon.signal("-TERM");
+        let ended = daemon.process.wait().unwrap();
+        let took = start.elapsed();
+        assert!(
+            took < Duration::from_millis(1_500),
+            "{wait} ms in: {took:?}"
+        );
+        assert_eq!(ended.code(), Some(0));
+        assert!(!daemon.socket.exists());
+        assert_eq!(daemon.log(), "");
+    }
+    assert_eq!(home.requests(), 20_000);
+}
+
+#[test]
+fn killed_at_any_moment_it_goes_on_where_it_was() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..10_000));
+    for wait in [5, 30, 80, 150, 300, 500] {
+        let mut daemon = Daemon::start(&home);
+        home.transcript("acme/s2.jsonl", &many(10_000..10_000 + wait));
+        thread::sleep(Duration::from_millis(wait.into()));
+        daemon.process.kill().unwrap();
+        daemon.process.wait().unwrap();
+    }
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let question = "usage all --json --by day,model";
+    let with_daemon = home.text(question);
+    drop(daemon);
+
+    let fresh = Home::new();
+    fresh.transcript("acme/s1.jsonl", &many(0..10_500));
+    assert_eq!(with_daemon, fresh.text(question));
+}
+
+#[test]
+fn half_huge_slow_and_many_requests_do_not_hurt_it() {
+    let home = Home::new();
+    let daemon = Daemon::start(&home);
+    let connect = || UnixStream::connect(&daemon.socket).unwrap();
+    let status = |answer: &str| answer.split(' ').nth(1).map(str::to_owned);
+
+    // Half of one, and nobody there any more.
+    connect().write_all(b"GET /v1/snap").unwrap();
+    assert_eq!(status(&daemon.ask("nonsense\r\n\r\n")).unwrap(), "400");
+    assert_eq!(
+        status(&daemon.ask("POST / HTTP/1.1\r\n\r\n")).unwrap(),
+        "405"
+    );
+    assert_eq!(
+        status(&daemon.ask("GET /nope HTTP/1.1\r\n\r\n")).unwrap(),
+        "404"
+    );
+    let mut huge = connect();
+    // It stops reading at some point, and need not have taken it all.
+    let _ = huge.write_all(format!("GET / HTTP/1.1\r\nx: {}", "y".repeat(80_000)).as_bytes());
+    let mut answer = String::new();
+    let _ = huge.read_to_string(&mut answer);
+    assert_eq!(status(&answer).unwrap(), "431");
+
+    // More than it lets in, none of which says a whole sentence.
+    let mut silent: Vec<_> = (0..100).map(|_| connect()).collect();
+    for line in &mut silent {
+        let _ = line.write_all(b"GET /");
+    }
+    let start = Instant::now();
+    wait_for("an answer", || {
+        daemon
+            .ask("GET /healthz HTTP/1.1\r\n\r\n")
+            .ends_with("ok\n")
+    });
+    assert!(start.elapsed() < Duration::from_secs(15));
+    let mut answer = String::new();
+    let _ = silent[0].read_to_string(&mut answer);
+    assert_eq!(status(&answer).unwrap(), "408");
+}
+
+#[test]
+fn a_port_is_there_when_asked_for_and_not_for_web_pages() {
+    let home = Home::new();
+    fs::write(home.path("token"), "acme-token\n").unwrap();
+    let file = home.path("token");
+    let options = format!("--port 0 --token-file {}", file.display());
+    let (_daemon, port) = Daemon::with(&home, &options);
+    let ask = |path: &str, headers: &str| {
+        let mut line = TcpStream::connect(("127.0.0.1", port.unwrap())).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\n{headers}\r\n");
+        line.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        line.read_to_string(&mut answer).unwrap();
+        answer.split(' ').nth(1).unwrap().to_owned()
+    };
+    let token = "Host: localhost:1\r\nAuthorization: Bearer acme-token\r\n";
+    assert_eq!(ask("/healthz", "Host: 127.0.0.1\r\n"), "200");
+    assert_eq!(ask("/v1/snapshot", "Host: 127.0.0.1\r\n"), "401");
+    assert_eq!(
+        ask("/v1/snapshot", "Authorization: Bearer other\r\n"),
+        "401"
+    );
+    assert_eq!(ask("/v1/snapshot", token), "200");
+    for foreign in ["Host: evil.example\r\n", "Origin: https://evil.example\r\n"] {
+        let headers = format!("Authorization: Bearer acme-token\r\n{foreign}");
+        assert_eq!(ask("/v1/snapshot", &headers), "403", "{foreign}");
+        assert_eq!(ask("/healthz", foreign), "403", "{foreign}");
+    }
+}

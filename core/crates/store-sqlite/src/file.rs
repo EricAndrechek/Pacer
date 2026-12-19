@@ -12,11 +12,14 @@ use crate::error::{Error, Result, UNREADABLE, io};
 use crate::lock::{self, WriterLock, private};
 
 const FILE: &str = "store.sqlite";
+/// How long to wait for SQLite's own locks, which it takes for a moment when a log is
+/// begun or put away. The right to write is a lock of ours.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// A store that is being made.
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// Brings a store from version `from` to the one after it. Runs in the transaction
 /// of all the steps that are needed, so a store has one version or the other.
@@ -28,7 +31,8 @@ pub struct Step {
     pub run: fn(&Connection) -> Result<()>,
 }
 
-/// None yet: nobody has a store older than version 1.
+/// None yet. Version 1 was never released, and its requests do not say who read them,
+/// so there is no step from it.
 pub const STEPS: &[Step] = &[];
 
 pub fn path(folder: &Path) -> PathBuf {
@@ -92,8 +96,8 @@ fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
     db.execute_batch(include_str!("schema.sql"))?;
     // SQLite's own source of randomness is the system's.
     db.execute(
-        "INSERT INTO meta VALUES (lower(hex(randomblob(16))), 0, ?1, NULL)",
-        [crate::counting::COUNTING],
+        "INSERT INTO meta VALUES (lower(hex(randomblob(16))), 0, ?1, NULL, ?2)",
+        [crate::counting::COUNTING, crate::counting::PACER],
     )?;
     db.pragma_update(None, "application_id", APPLICATION)?;
     db.pragma_update(None, "user_version", SCHEMA)?;
@@ -185,19 +189,53 @@ pub fn write(path: &Path) -> Result<Connection> {
     let db = open(path.as_os_str(), flags)?;
     // NORMAL: a crash of this program loses nothing. A power cut can lose the last
     // batches, with the checkpoints that say they were read, so they are read again.
-    // The log of a large batch is not kept at its size.
-    db.execute_batch(
-        "PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; \
-         PRAGMA journal_size_limit = 16000000;",
-    )?;
+    // For that the log must be on the disk before the store changes. A Mac only
+    // promises that order when asked for a full sync, which the log needs rarely.
+    db.execute_batch("PRAGMA checkpoint_fullfsync = 1")?;
+    wait_for_disk(&db, false)?;
+    expect(&db, false)?;
     Ok(db)
+}
+
+/// Whether the log is on the disk whenever something was stored, with all that was stored
+/// before. A Mac has it there only after a full sync, and others do no other.
+pub fn wait_for_disk(db: &Connection, wait: bool) -> Result<()> {
+    db.execute_batch(if wait {
+        "PRAGMA synchronous = FULL; PRAGMA fullfsync = 1;"
+    } else {
+        "PRAGMA synchronous = NORMAL; PRAGMA fullfsync = 0;"
+    })?;
+    Ok(())
+}
+
+/// Sets a writer up for a lot of work, or for little, when it gives the memory back.
+///
+/// SQLite moves what is in its log into the store every so many pages of 4 kB, and
+/// waits for the disk then. In a fill the same pages change again and again, so doing
+/// that rarely halves what is written. Nothing is at risk meanwhile: a batch in the
+/// log is stored, and whoever opens the store next finds it there.
+pub fn expect(db: &Connection, much: bool) -> Result<()> {
+    db.execute_batch(if much {
+        "PRAGMA cache_size = -16000; PRAGMA wal_autocheckpoint = 16000; \
+         PRAGMA journal_size_limit = -1;"
+    } else {
+        "PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000; \
+         PRAGMA journal_size_limit = 8000000; PRAGMA shrink_memory;"
+    })?;
+    Ok(())
+}
+
+/// Puts all that is in the log into the store. Waits for nobody: what a reader still
+/// needs stays in the log until SQLite does this again.
+pub fn empty_log(db: &Connection) {
+    let _ = db.busy_timeout(Duration::ZERO);
+    let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let _ = db.busy_timeout(PATIENCE);
 }
 
 fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {
     let db = Connection::open_with_flags(Path::new(path), flags)?;
-    // Not for the writer's right to write, which is a lock of ours. SQLite takes
-    // short ones of its own when a log is begun or put away.
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(PATIENCE)?;
     db.set_prepared_statement_cache_capacity(64);
     // Opening reads nothing, so a file that cannot be read would show only later.
     db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
@@ -222,9 +260,8 @@ pub fn version(db: &Connection) -> Result<u32> {
 
 /// Refuses any version but this one's.
 pub fn check_version(db: &Connection) -> Result<()> {
-    match version(db)? {
+    match usable(db, STEPS)? {
         SCHEMA => Ok(()),
-        found if found > SCHEMA => Err(newer(found)),
         // Whoever writes next brings it up to date.
         found => Err(StoreError::Failed {
             what: "reading a store of an older Pacer, which only a writer can update,",
@@ -234,9 +271,16 @@ pub fn check_version(db: &Connection) -> Result<()> {
     }
 }
 
-fn newer(found: u32) -> Error {
-    let supported = SCHEMA;
-    StoreError::NewerSchema { found, supported }.into()
+/// The version of a store that can be read, if need be after a writer took `steps`.
+pub fn usable(db: &Connection, steps: &[Step]) -> Result<u32> {
+    let (found, supported) = (version(db)?, SCHEMA);
+    if found > SCHEMA {
+        return Err(StoreError::NewerSchema { found, supported }.into());
+    }
+    if found < steps.first().map_or(SCHEMA, |step| step.from) {
+        return Err(StoreError::TrialSchema { found }.into());
+    }
+    Ok(found)
 }
 
 /// Reads every page and looks for damage.
@@ -252,12 +296,9 @@ pub fn check(db: &Connection) -> Result<()> {
 /// Takes the steps a store needs to be of version [`SCHEMA`]: all of them or none.
 pub fn bring_up_to_date(db: &Connection, steps: &[Step]) -> Result<()> {
     // Stays true until the transaction below: only whoever has the lock changes it.
-    let found = version(db)?;
+    let found = usable(db, steps)?;
     if found == SCHEMA {
         return Ok(());
-    }
-    if found > SCHEMA {
-        return Err(newer(found));
     }
     // Once in the life of a version, and the last chance to say so before it is all
     // written anew.

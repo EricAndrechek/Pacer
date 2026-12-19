@@ -2,8 +2,8 @@
 //! folder. Nothing here is ever stored: a better rule, a repository that was
 //! renamed or a merge taken back changes the answers and no fact.
 //!
-//! Two steps. [`project_of`] names the project of one folder from looks at that
-//! folder alone, and a store counts by that name. [`Projects`] then finds the
+//! Two steps. [`projects_of`] names the projects of one folder from looks at that
+//! folder alone, and a store counts by those names. [`Projects`] then finds the
 //! names that are one project and folds them together, over the answers.
 //!
 //! A name is `git:<host>/<path>`, the same on every machine, or
@@ -23,22 +23,66 @@ use crate::{FolderObservation, FolderState, ProjectId, UtcMs, WriterId};
 pub use choice::ProjectChoice;
 use groups::Groups;
 
-/// Raised with every change to what [`project_of`] answers, so that a store
+/// Raised with every change to what [`projects_of`] answers, so that a store
 /// knows its totals by project are out of date.
-pub const PROJECT_RULES: u64 = 1;
+pub const PROJECT_RULES: u64 = 2;
 
-/// The project of one folder, from looks at that folder, in any order. With no
-/// look at all its path has to do.
-pub fn project_of(writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
+/// The projects of one folder, from looks at that folder in any order, each with the
+/// time from which on the folder was that. The first one goes back to the beginning of
+/// time, so there is always one, and with no look at all the folder's path has to do.
+///
+/// A folder has one project for as long as one repository is in it, whatever becomes of
+/// its address: a repository that is renamed takes its history along. Another repository
+/// put in the same place begins its own.
+pub fn projects_of(
+    writer: &WriterId,
+    folder: &str,
+    looks: &[&FolderObservation],
+) -> Vec<(UtcMs, ProjectId)> {
     // What stands around it since it is gone says less than what it was.
     let looks = in_time(looks);
     let seen: Vec<_> = looks.iter().copied().filter(|it| was_there(it)).collect();
-    if seen.is_empty() {
-        repository_at(&looks)
-            .unwrap_or_else(|| name::in_folder(writer, name::outside_worktrees(folder)))
+    let (looks, path) = if seen.is_empty() {
+        (looks, name::outside_worktrees(folder))
     } else {
-        repository_at(&seen).unwrap_or_else(|| name::in_folder(writer, folder))
+        (seen, folder)
+    };
+    let mut projects: Vec<(UtcMs, ProjectId)> = Vec::new();
+    for (from, looks) in stays(&looks) {
+        let project = repository_at(looks).unwrap_or_else(|| name::in_folder(writer, path));
+        if projects.last().is_some_and(|(at, _)| *at == from) {
+            projects.pop(); // two looks at one moment: the second is the later
+        }
+        if projects.last().is_none_or(|(_, last)| *last != project) {
+            projects.push((from, project));
+        }
     }
+    projects
+}
+
+/// The looks, the oldest first, cut where another repository was found, and when each
+/// part began. Looks that found no repository belong to what was there before: whoever
+/// begins one with `git init` does not begin another project.
+fn stays<'l, 'a>(looks: &'l [&'a FolderObservation]) -> Vec<(UtcMs, &'l [&'a FolderObservation])> {
+    let (mut stays, mut from, mut begin) = (Vec::new(), UtcMs(i64::MIN), 0);
+    let mut last: Option<&FolderObservation> = None;
+    for (index, look) in looks.iter().enumerate() {
+        if look.repository.is_none() {
+            continue;
+        }
+        if last.is_some_and(|last| is_another(last, look)) {
+            stays.push((from, &looks[begin..index]));
+            // Looks come after the work that led to them, so what was done since it was
+            // made is its own. One that was moved here is older than it was here.
+            let before = looks[index - 1].at;
+            let since = |made: &UtcMs| before < *made && *made <= look.at;
+            from = made(look).filter(since).unwrap_or(look.at);
+            begin = index;
+        }
+        last = Some(look);
+    }
+    stays.push((from, &looks[begin..]));
+    stays
 }
 
 /// The projects as they are shown: names that are one project folded together,
@@ -245,7 +289,7 @@ fn checkouts<'a>(looks: &[&'a FolderObservation]) -> Vec<Checkout<'a>> {
 /// What is known about a checkout's address changing from one to another.
 struct Move {
     at: UtcMs,
-    /// Both looks found the same first commit.
+    /// It was one repository all along, or both looks found the same first commit.
     proven: bool,
     /// The old address stayed, as another remote.
     kept: bool,
@@ -269,10 +313,13 @@ fn moves(checkouts: &[Checkout]) -> Moves {
         for pair in spells(looks).windows(2) {
             let [before, after] = pair else { continue };
             let known = !before.commits.is_empty() && !after.commits.is_empty();
-            let proven = !before.commits.is_disjoint(&after.commits);
-            if known && !proven {
+            let share = !before.commits.is_disjoint(&after.commits);
+            let one = is_one(before.last, after.first);
+            let is_another = if share { one == Some(false) } else { known };
+            if is_another && one != Some(true) {
                 continue; // another repository, put in the same place
             }
+            let proven = one == Some(true) || share;
             let remotes = after.first.repository.iter().flat_map(|it| &it.remotes);
             let mut remotes =
                 remotes.filter_map(|it| name::at_address(&after.first.writer, &it.address));
@@ -298,6 +345,7 @@ fn moves(checkouts: &[Checkout]) -> Moves {
 struct Spell<'a> {
     address: ProjectId,
     first: &'a FolderObservation,
+    last: &'a FolderObservation,
     /// Of every look in that time: a worktree can be on a branch that began
     /// with a commit of its own.
     commits: BTreeSet<&'a str>,
@@ -306,17 +354,19 @@ struct Spell<'a> {
 fn spells<'a>(looks: &Checkout<'a>) -> Vec<Spell<'a>> {
     let mut spells: Vec<Spell> = Vec::new();
     for look in looks.iter().copied() {
-        let Some(address) = address_at(look).filter(name::is_address) else {
+        let Some(address) = address_at(look).filter(ProjectId::is_address) else {
             continue;
         };
         if spells.last().is_none_or(|last| last.address != address) {
             spells.push(Spell {
                 address,
                 first: look,
+                last: look,
                 commits: BTreeSet::new(),
             });
         }
         if let Some(last) = spells.last_mut() {
+            last.last = look;
             last.commits
                 .extend(first_commits(look).iter().map(String::as_str));
         }
@@ -367,13 +417,25 @@ fn fold_places(checkouts: &[Checkout], groups: &mut Groups) {
         let Some(project) = repository_at(looks) else {
             continue;
         };
+        // One that had no address goes by its path, and keeps that name when another
+        // one is put in its place.
+        let last = looks.last().copied();
+        let replaced =
+            |look: &&&FolderObservation| last.is_some_and(|last| is_one(look, last) == Some(false));
+        let kept: BTreeSet<_> = looks
+            .iter()
+            .filter(replaced)
+            .map(|it| name_at(it))
+            .collect();
         for look in looks {
             let checkout = look.repository.iter().flat_map(|it| [&it.main, &it.top]);
             for path in checkout.chain(was_there(look).then_some(&look.folder)) {
+                let name = name::in_folder(&look.writer, path);
+                if kept.contains(&name) {
+                    continue;
+                }
                 let here = (look.at, project.clone());
-                let place = places
-                    .entry(name::in_folder(&look.writer, path))
-                    .or_insert_with(|| here.clone());
+                let place = places.entry(name).or_insert_with(|| here.clone());
                 // What was there last, if two repositories took turns.
                 *place = here.max(place.clone());
             }
@@ -444,7 +506,7 @@ fn described(
         *seen.entry(shown).or_insert(true) &= look.temporary;
         if let (Some(project), Some(remote)) = (all.get_mut(shown), main_remote(look))
             && name == *shown
-            && name::is_address(shown)
+            && shown.is_address()
         {
             // In time order, so the latest spelling stays.
             project.place = remote.address.to_string();
@@ -515,11 +577,21 @@ fn share_a_start(a: &FolderObservation, b: &FolderObservation) -> bool {
     first_commits(a).iter().any(|it| theirs.contains(it))
 }
 
-/// Certainly two repositories: the first commits of both are known, and none is
-/// the same.
+fn made(look: &FolderObservation) -> Option<UtcMs> {
+    look.repository.as_ref()?.made
+}
+
+/// Whether two looks at one place found the same repository, if they can tell: one that
+/// was cloned again is not the same.
+fn is_one(a: &FolderObservation, b: &FolderObservation) -> Option<bool> {
+    Some(made(a)? == made(b)?)
+}
+
+/// Certainly two repositories. Where it is not known when they were made: the first
+/// commits of both are known, and none is the same.
 fn is_another(a: &FolderObservation, b: &FolderObservation) -> bool {
     let known = !first_commits(a).is_empty() && !first_commits(b).is_empty();
-    known && !share_a_start(a, b)
+    is_one(a, b).map_or_else(|| known && !share_a_start(a, b), |one| !one)
 }
 
 /// Oldest first, the same order whatever order they came in.

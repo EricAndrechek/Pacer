@@ -2,14 +2,17 @@
 //! with.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
+use pacer_api::{About, source_name};
 use pacer_domain::price::PriceFileError;
-use pacer_engine::{Engine, Freshness, Rules, Work, price_list};
+use pacer_engine::{Engine, Freshness, News, Rules, State, Work, price_list};
 use pacer_platform_native::git::GitFolders;
-use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Provider, Store, StoreError};
-use pacer_source_claude::{Places, Transcripts};
+use pacer_platform_native::{Locations, SystemClock, ThisHost};
+use pacer_ports::{Clock, Provider, Store, StoreError, UsageSource, Wake};
+use pacer_source_claude::{Inbox, Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 
 use crate::Failure;
@@ -18,59 +21,133 @@ use crate::progress::Shown;
 /// A newer price list than the one this build carries, if one was saved.
 const PRICES: &str = "prices.json";
 
+/// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
+const INBOX: &str = "inbox";
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// While a daemon reads a long history for the first time, a command that wants all of
+/// it would wait for minutes. It says that some is missing instead.
+const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
+
 pub struct Pacer {
-    pub store: SqliteStore,
+    /// Where everything of Pacer's is.
+    pub data: PathBuf,
+    pub store: Arc<SqliteStore>,
     pub agents: Vec<Provider>,
+    /// Where what Claude Code shows of the limits is left for Pacer. One of the sources
+    /// above, unless there is no such folder yet and nobody waits for it.
+    pub inbox: Arc<Inbox>,
     rules: Rules,
+    clock: Arc<dyn Clock>,
     folders: GitFolders,
+    host: ThisHost,
     /// The saved price list could not be used.
     pub prices_broken: Option<PriceFileError>,
 }
 
+/// What Pacer runs for, and so what it reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Usage,
+    /// Never transcripts: whoever asks about limits asks often, and while work waits.
+    Limits,
+    /// All of it, and what comes later.
+    Daemon,
+}
+
 impl Pacer {
-    /// With the agents and their transcripts, for a question about usage. One about
-    /// limits will need other sources, and no transcripts.
     pub fn for_usage() -> Result<Self, Failure> {
+        Self::open(For::Usage, Arc::new(SystemClock))
+    }
+
+    pub fn for_limits(clock: Arc<dyn Clock>) -> Result<Self, Failure> {
+        Self::open(For::Limits, clock)
+    }
+
+    pub fn for_daemon() -> Result<Self, Failure> {
+        Self::open(For::Daemon, Arc::new(SystemClock))
+    }
+
+    fn open(what: For, clock: Arc<dyn Clock>) -> Result<Self, Failure> {
         let here = Locations::find().ok_or_else(|| {
             Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")
         })?;
         let store =
             SqliteStore::open(&here.data).map_err(|error| cannot_open(&error, &here.data))?;
-        let places = Places {
-            config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
-            xdg_config_home: Some(here.config.into()),
-            home: here.home,
-        };
+        let folder = here.data.join(INBOX);
+        // Setup makes it. Until then usage is no less complete without.
+        let has_inbox = what != For::Usage || folder.is_dir();
+        let inbox = Arc::new(Inbox::new(folder, store.id().clone(), clock.clone()));
+        let mut sources: Vec<Arc<dyn UsageSource>> = vec![];
+        // First, or a daemon would know no limit until it has read a long history.
+        if has_inbox {
+            sources.push(inbox.clone());
+        }
+        if what != For::Limits {
+            let places = Places {
+                config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+                xdg_config_home: Some(here.config.into()),
+                home: here.home,
+            };
+            sources.push(Arc::new(Transcripts::new(places, store.id().clone())));
+        }
         let claude = Provider {
             id: pacer_source_claude::provider(),
             name: "Claude Code".to_owned(),
-            sources: vec![std::sync::Arc::new(Transcripts::new(
-                places,
-                store.id().clone(),
-            ))],
+            sources,
             pushed: vec![],
         };
         let saved = fs::read_to_string(here.data.join(PRICES)).ok();
         let (prices, prices_broken) = price_list(saved.as_deref());
         Ok(Self {
-            store,
+            data: here.data,
+            store: Arc::new(store),
             agents: vec![claude],
+            inbox,
             rules: Rules::new(&prices),
+            clock,
             folders: GitFolders::default(),
+            host: ThisHost::new(VERSION),
             prices_broken,
         })
     }
 
-    /// Takes in what is new, and shows on a terminal what it is waiting for.
+    pub fn engine(&self) -> Engine<'_> {
+        Engine::new(
+            self.store.as_ref(),
+            &self.rules,
+            self.clock.as_ref(),
+            &self.folders,
+        )
+        .on(&self.host)
+    }
+
+    /// The daemon that takes in what is new, if one answers.
+    pub fn daemon(&self) -> Option<About> {
+        pacer_client::daemon(&self.data, VERSION, self.store.id().as_str())
+    }
+
+    /// Takes in what is new, and shows on a terminal what it is waiting for. With a
+    /// daemon that does this all the time there is nothing to do.
     pub fn catch_up(&self, work: &Work) -> Freshness {
-        let engine = Engine {
-            store: &self.store,
-            rules: &self.rules,
-            clock: &SystemClock,
-            folders: &self.folders,
-        };
-        let mut shown = Shown::new(&SystemClock);
-        engine.catch_up(work, &mut |progress| shown.update(progress))
+        let daemon = self.daemon();
+        let mut patience = work.patience;
+        if let Some(daemon) = daemon {
+            if is_up_to_date(&daemon, work.agents) {
+                return Freshness {
+                    state: State::CaughtUp,
+                    sources: vec![],
+                    folders_left: daemon.folders_left,
+                    news: News::default(),
+                };
+            }
+            patience = patience.min(PATIENCE_WITH_DAEMON);
+        }
+        let mut shown = Shown::new(self.clock.as_ref());
+        let work = Work { patience, ..*work };
+        self.engine()
+            .catch_up(&work, &mut |progress| shown.update(progress))
     }
 
     /// What people call an agent.
@@ -80,12 +157,27 @@ impl Pacer {
     }
 }
 
+fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {
+    let mut sources = agents.iter().flat_map(|agent| {
+        let sources = agent.sources.iter();
+        sources.map(|source| match source.wake() {
+            Wake::Changes(folders) => Some(source_name(&agent.id, &source.id(), &folders)),
+            Wake::Every(_) => None,
+        })
+    });
+    sources.all(|source| source.is_some_and(|source| daemon.up_to_date.contains(&source)))
+}
+
 /// In words for whoever typed the command, with what they can do about it.
 fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
     let folder = folder.display();
     Failure::no_answer(match error {
         StoreError::NewerSchema { .. } => format!(
             "The store in {folder} was written by a newer Pacer. Update this one to read it."
+        ),
+        StoreError::TrialSchema { .. } => format!(
+            "The store in {folder} is from a trial version of Pacer, which this one cannot read. \
+             Move it away, and Pacer reads your history again."
         ),
         StoreError::Corrupt(what) => {
             format!("The store in {folder} cannot be used: {what}. Nothing was changed.")

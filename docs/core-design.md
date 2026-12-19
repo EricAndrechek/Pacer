@@ -54,7 +54,7 @@ client of it and optional.
 | Piece | What it is | Ships |
 | --- | --- | --- |
 | `pacer` | one Rust binary: the daemon (`pacer daemon`) and the command line | everywhere |
-| Claude Code plugins | one hands limits to the daemon, one pauses and wakes agents; each optional | where Claude Code runs |
+| Claude Code plugins | one passes the limits on to Pacer, one pauses and wakes agents; each optional | where Claude Code runs |
 | statusline step | a tiny `#![no_std]` binary, for when the plugin is not used | where Claude Code runs |
 | Pacer.app | SwiftUI menu bar and dashboard, widgets: clients of the core | macOS |
 | desktop UI | tray and window, toolkit to be chosen | Linux, Windows (stage 5) |
@@ -121,20 +121,26 @@ receiver even if the user has turned prompt logging on.
 Facts are what was observed. They are written once, keyed by an id that is
 unique everywhere, and never edited.
 
-- **Request:** key = request id, plus the message id when known. The same
-  request carries the same id in OpenTelemetry and in the transcript (checked:
-  3 of 3 matched), so both sources land on one row. On a real 1.66 M-row
-  store, five request ids carried two messages, hence the message id in the
-  key; 131 rows had no request id. Those stay local and never sync.
+- **Request:** key = the source that read it, request id, plus the message id
+  when known. The same request carries the same id in OpenTelemetry and in the
+  transcript (checked: 3 of 3 matched), so what both sources stored is counted
+  as one request. Their copies stay apart in the store: which of them to believe
+  is a rule that can still change. On a real 1.66 M-row store, five request ids
+  carried two messages, hence the message id in the key. 131 rows had no request
+  id: those go by the message's id, which is the same on every machine that has
+  the transcript, so they travel like any other.
 - **Limit reading:** key = account, window, scope (which model), source and minute, because a
   reading has no id of its own.
 - **Session event:** start, name change, end, folder.
 - **API error / limit hit.**
 
-When two copies of one request disagree (the transcript writes a streamed
-message several times), the existing precedence decides: the finished copy,
-else the larger output, else the earliest. That rule gives the same answer in
-any order, so merging facts from two machines can never conflict.
+When two copies of one request from one source disagree (the transcript writes a
+streamed message several times), the existing precedence decides: the finished
+copy, else the one a newer version of the reader made, else the larger output,
+else the earliest. That rule gives the same answer in any order, so merging facts
+from two machines can never conflict. Every request says which version read it,
+so a mistake in reading is corrected by reading the transcripts again, as long as
+they are there.
 
 A fact holds only fields that cannot change: UTC time, token counts by tier,
 model, raw folder, session id, Claude Code version, machine id. Two more
@@ -170,6 +176,10 @@ repository.
   port, host aliases resolved. Any password or token is removed before anything
   is written. Two logins to one server are one project,
   except for an ssh path inside a home folder, which is another place for each.
+- **A folder can hold one repository after another.** What was done there belongs
+  to the one that was there at the time. Git's own folder says when it was made:
+  a rename never changes that, and a new clone always does. So a folder is looked
+  at again each day and whenever a session that is new works in it.
 - **A renamed repository** joins its old history automatically when the same
   checkout's address changed (the address is read again while the folder
   exists; today's app reads it once). When it could also be a fork or a copied
@@ -187,8 +197,13 @@ repository.
 A random id made with each store, never a hardware id, plus a name the user can
 change. Kept: name, OS and major version, architecture, kind (Mac, Linux, WSL,
 container), Pacer version, time-zone changes. Not kept: serial numbers,
-hardware ids, network addresses, usernames. A copied or migrated store notices
-it has moved and takes a new id that points to the old one. Boxes rebuilt daily
+hardware ids, network addresses, usernames. A store that finds itself in another
+file or on a machine that looks different says so, with what it looked like
+before and since, and keeps its id: a container whose data is kept looks like
+another machine at every start. What is another file is told by when the store's
+own was made and its number in the file system, never by the hardware. Two copies
+of one store that are both used write under one id; which of them wrote what
+shows by when each began. Boxes rebuilt daily
 are grouped by a name given at setup. The id is not part of a request's key,
 and is unrelated to the telemetry id.
 
@@ -234,9 +249,10 @@ are 132 KB; hourly, 551 KB.
   updates reach a deployed template.
 - *Another service:* the hub sits behind a small interface (send a batch, read
   totals, follow changes). Everything sent is append-only with a unique id and
-  settings are "latest wins", so any service that ingests, drops repeats by id
-  and streams can stand in. Only finished requests are sent, so a service that
-  keeps the first copy is right too. On a copy of a real archive, DuckDB gave
+  settings are "latest wins", so any service that ingests, keeps of each id the
+  better copy and streams can stand in. Nothing is left out, unfinished requests
+  neither (a fifth of a real history never shows its end), so one that keeps the
+  first copy of an id has to be given every batch to count from. On a copy of a real archive, DuckDB gave
   daily totals over 1.66 M requests in about 10 ms and took 1,000 more in about
   6 ms, so behind such a service, with one process owning the file, it needs no
   separate totals table.
@@ -349,7 +365,10 @@ No third-party extension system is planned.
 
 - **A Unix socket** in the data directory (owner-only permissions): HTTP with
   today's `/v1` routes, so agents, the `pacer` skill and scripts keep working.
-  The plugin posts its readings to the same socket.
+  Limit readings do not come this way. The plugin and the statusline step leave
+  them as files in the inbox ([`core/docs/inbox.md`](../core/docs/inbox.md)),
+  which the daemon watches: one way in, the same with and without a daemon, and
+  nothing inside Claude Code ever waits for Pacer.
 - The optional network API keeps its rules: the user chooses whether it is on
   and whether it needs a token.
 - The CLI talks to the daemon; with no daemon it catches up and answers from
@@ -370,9 +389,12 @@ Shipped from the marketplace entry Pacer already has, each with its own switch:
 
 ## Statusline step
 
-The design and its measurements are in the research doc: Pacer's binary is the
-statusline when there is none, a few lines in a native one, or a step in front
-that passes the bytes on and becomes the user's own command.
+A step in front of the user's own command, in the same shell line; alone when
+there is none. It looks at the input without taking it and leaves a copy in the
+inbox when the limits moved, else once a minute. The user's command then reads
+the input from where Claude Code put it, whatever became of the step. A native
+statusline can leave the same file itself. The research doc has the bar it must
+meet.
 
 ## macOS
 
@@ -413,9 +435,8 @@ From tests on macOS 15.7, 26.6, 27.0 and 27.3
 
 - **Everything works on demand; the daemon only keeps it fresher.** The engine
   can open the store, catch up, answer and exit. With no daemon (a Docker
-  container, usually without systemd) the plugin appends each reading to an
-  inbox file, and every `pacer` command first takes in the inbox and the new
-  transcript lines, under a lock. Pausing works the same, and the agent plugin
+  container, usually without systemd) every `pacer` command first takes in the
+  inbox and the new transcript lines. Pausing works the same, and the agent plugin
   does its own waking. Only what needs a running process is lost:
   OpenTelemetry (transcripts cover it), notifications, automatic updates and
   polling other accounts. History lives as long as the container unless the
@@ -500,8 +521,6 @@ files), toast notifications.
 
 - The daemon beside today's Open-at-Login item, and after a real Sparkle update.
 - How a widget reads from the daemon.
-- The oldest Claude Code version that loads the plugin, and what it sees at a
-  limit. Whether the agent plugin can hold a `claude -p` run.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.

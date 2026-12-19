@@ -1,4 +1,4 @@
-use pacer_domain::{BatchHeader, Fact, Record, UtcMs, WriterId, read_batch, write_batch};
+use pacer_domain::{BatchHeader, Record, UtcMs, WriterId, read_batch, write_batch};
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use proptest::test_runner::{Config, TestRunner};
@@ -34,7 +34,7 @@ fn histories() -> impl Strategy<Value = (Batch, Vec<Batch>)> {
             let whole = Batch {
                 facts: facts.clone(),
                 settings: settings.clone(),
-                checkpoints: vec![],
+                ..Batch::default()
             };
             (
                 Just(whole),
@@ -130,26 +130,17 @@ pub fn changed_rules_are_worked_out_again(open: Open) {
     });
 }
 
-/// Sync, without a network: each store exports what it has, the other takes it.
+/// Sync, without a network: each store exports all it has, what is not finished
+/// included, and the other takes it.
 pub fn two_machines_merge_either_way(open: Open) {
     run((histories(), any::<Index>()), |((_, batches), split)| {
-        let shared = |batch: &Batch| {
-            let facts = batch
-                .facts
-                .iter()
-                .filter(|fact| !matches!(fact, Fact::Request(r) if r.id.is_local() || !r.finished));
-            Batch {
-                facts: facts.cloned().collect(),
-                ..batch.clone()
-            }
-        };
         let (mine, theirs) = batches.split_at(split.index(batches.len() + 1));
         let (a, b) = (open(), open());
         mine.iter()
-            .for_each(|batch| drop(apply(&*a, shared(batch))));
+            .for_each(|batch| drop(apply(&*a, batch.clone())));
         theirs
             .iter()
-            .for_each(|batch| drop(apply(&*b, shared(batch))));
+            .for_each(|batch| drop(apply(&*b, batch.clone())));
         let (from_a, from_b) = (export(&*a), export(&*b));
         for _ in 0..2 {
             import(&*a, &from_b);

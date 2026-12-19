@@ -1,0 +1,392 @@
+//! `pacer gate` and the commands around it: stop in time, and go on when there is
+//! room. `core/docs/gate.md` has the rules, whose ids stand in comments here, and
+//! `pacer_domain::gate` the arithmetic.
+//!
+//! The words, the streams and the exit codes are those of the Mac app's `pacer`.
+//! Agents, hooks and scripts read them, and the recorded cases hold every line.
+
+mod file;
+mod known;
+mod options;
+mod others;
+mod pacing;
+mod report;
+mod rotation;
+mod say;
+mod settings;
+mod sight;
+mod status;
+mod terminal;
+mod wait;
+mod words;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use pacer_domain::gate::{Outlook, Stop, go_end, go_life, outlook, pause};
+use pacer_domain::{UtcMs, Zone};
+
+use file::{Locked, StateFile, Trip, Verdict, session_tag};
+use known::{Io, Known, Trouble};
+use options::{NotRead, Options};
+use pacing::Pacing;
+use say::{Prospect, Told};
+use settings::Settings;
+use sight::Sight;
+use words::{Clock, human, number};
+
+pub use options::Task;
+pub use terminal::run;
+
+/// The environment, as it was when the program started.
+#[derive(Debug, Clone, Default)]
+struct Env(BTreeMap<String, String>);
+
+impl Env {
+    /// One that is set to nothing is not set.
+    fn get(&self, name: &str) -> Option<&str> {
+        let value = self.0.get(name).map(String::as_str);
+        value.filter(|value| !value.is_empty())
+    }
+}
+
+impl FromIterator<(String, String)> for Env {
+    fn from_iter<T: IntoIterator<Item = (String, String)>>(all: T) -> Self {
+        Self(all.into_iter().collect())
+    }
+}
+
+/// Where sessions leave verdicts for each other, the Mac app's too.
+fn pace_folder(env: &Env) -> PathBuf {
+    let home = env.get("HOME").unwrap_or("/");
+    PathBuf::from(home).join(".claude/pace")
+}
+
+/// The end of a command, with its exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Exit(u8);
+
+const GO: Exit = Exit(0);
+const MISUSED: Exit = Exit(1);
+const NO_PACER: Exit = Exit(2);
+const UNKNOWN: Exit = Exit(3);
+const NOT_SET_UP: Exit = Exit(4);
+const PAUSE: Exit = Exit(10);
+const TOO_FAR: Exit = Exit(20);
+
+/// One run of one command.
+struct Gate<'a> {
+    env: &'a Env,
+    io: &'a mut dyn Io,
+    known: &'a mut dyn Known,
+    zone: &'a Zone,
+    asked: Options,
+    settings: Settings,
+    pacing: Pacing,
+    file: StateFile,
+    /// This process holds the lock beside the file already.
+    has_lock: bool,
+    /// Someone is looking at the screen, so it asks again only for what is there in a
+    /// moment.
+    hurried: bool,
+    /// What goes to stdout is for nobody: a `status` is gating again.
+    muted: bool,
+}
+
+/// Answers `task`, whose words are still in `words`.
+fn answer(
+    task: Task,
+    words: &mut lexopt::Parser,
+    env: &Env,
+    io: &mut dyn Io,
+    known: &mut dyn Known,
+    zone: &Zone,
+) -> Exit {
+    let read = Options::read(words, env).and_then(|asked| {
+        let pacing = Pacing::resolve(asked.pacing.as_deref(), env).map_err(NotRead::Wrong)?;
+        Ok((asked, pacing))
+    });
+    let (asked, (pacing, warnings)) = match read {
+        Ok(read) => read,
+        Err(NotRead::Help) => {
+            io.out(options::HELP);
+            return GO;
+        }
+        Err(NotRead::Wrong(what)) => {
+            io.err(&format!("pace: {what}\n"));
+            return MISUSED;
+        }
+    };
+    // On stderr, so that a verdict on stdout reads as it always does.
+    for warning in warnings {
+        io.err(&format!("pace: {warning}.\n"));
+    }
+    let mut gate = Gate {
+        env,
+        io,
+        known,
+        zone,
+        settings: Settings::of(&asked),
+        pacing,
+        file: state_file(&asked, env),
+        asked,
+        has_lock: false,
+        hurried: false,
+        muted: false,
+    };
+    // Those that read the limits know whose they are first. `status` reads a file.
+    if task != Task::Status {
+        gate.settings.default_model(&gate.asked, gate.env);
+        gate.find_model();
+    }
+    let done = match task {
+        Task::Gate => gate.gate(),
+        Task::Status => gate.status(),
+        Task::Wait => gate.wait(),
+        Task::Safecap => gate.safecap(),
+        Task::Report => gate.report(),
+        Task::Accounts => gate.accounts(),
+        Task::Json => gate.json(),
+    };
+    done.unwrap_or_else(|exit| exit)
+}
+
+/// Each session has its own, so that the pause of one is not another's (S1).
+fn state_file(asked: &Options, env: &Env) -> StateFile {
+    let folder = pace_folder(env);
+    let named = asked.state.clone();
+    let named = named.or_else(|| env.get("PACE_STATE").map(PathBuf::from));
+    let named = named.or_else(|| {
+        let run = env.get("PACE_RUN")?;
+        Some(folder.join(format!("state-{run}.json")))
+    });
+    if let Some(path) = named {
+        return StateFile {
+            path,
+            of_session: false,
+        };
+    }
+    let tag = session_tag(env.get("CLAUDE_CODE_SESSION_ID"));
+    StateFile {
+        of_session: tag.is_some(),
+        path: folder.join(match tag {
+            Some(tag) => format!("state-session-{tag}.json"),
+            None => "state.json".to_owned(),
+        }),
+    }
+}
+
+impl Gate<'_> {
+    fn gate(&mut self) -> Result<Exit, Exit> {
+        if self.file.of_session {
+            self.file.prune_sessions(self.io.now());
+        }
+        let sight = match self.read() {
+            Ok(sight) => sight,
+            Err(trouble) => {
+                self.record_unknown(None, &format!("not gating ({})", trouble.name()));
+                self.tell(&trouble);
+                if trouble.name() == "off" {
+                    self.out("pace: no Pacer — proceeding ungated.");
+                }
+                return Err(exit_of(&trouble));
+            }
+        };
+        self.check_window(&sight, true)?;
+        let sight = self.catch_up_with_login(sight);
+        let Some(stop) = pause(&sight.binding, self.settings.bar()) else {
+            // The forecast that `--eta` asks for is stage 4 of `docs/core-design.md`. A
+            // pause stands without it, and a go would have been another one.
+            if self.settings.eta > 0 {
+                self.err("pace: --eta is off: this Pacer has no forecast yet. Gated without it.");
+            }
+            let until = self.record_go(&sight, None);
+            let line = self.told(&sight).go(until);
+            self.out(&line);
+            return Ok(GO);
+        };
+        let prospect = self.say_pause(&sight, &stop);
+        if self.pacing == Pacing::Informed
+            && let Some(line) = self.told(&sight).others(prospect, true)
+        {
+            self.out(&line);
+        }
+        Ok(PAUSE)
+    }
+
+    /// Records a pause and tells it. Returns what a switch of login would do for it.
+    fn say_pause(&mut self, sight: &Sight, stop: &Stop) -> Prospect {
+        let (outlook, room) = outlook(&sight.look(None), stop.resets_in, self.asked.max_wait);
+        let prospect = Prospect { outlook, room };
+        let reason = self.told(sight).reason(stop);
+        let note = format!("{reason}; resets in {}", human(stop.resets_in));
+        self.record_pause(sight, stop, stop.resets_in, outlook, &note);
+        let line = self.told(sight).pause(stop, prospect);
+        self.out(&line);
+        prospect
+    }
+
+    fn find_model(&mut self) {
+        if self.settings.model == "auto" {
+            let session = self.find_session();
+            self.settings.find_model(&session.models);
+        }
+    }
+
+    fn told<'b>(&'b self, sight: &'b Sight) -> Told<'b> {
+        Told {
+            settings: &self.settings,
+            sight,
+            pacing: self.pacing,
+            in_session: self.env.get("CLAUDE_CODE_SESSION_ID").is_some(),
+            clock: self.clock(),
+            max_wait: self.asked.max_wait,
+            max_age: self.asked.max_age,
+        }
+    }
+
+    fn clock(&self) -> Clock<'_> {
+        Clock {
+            zone: self.zone,
+            now: self.io.now(),
+        }
+    }
+
+    // What goes into the file.
+
+    /// Returns until when it holds. `note` is why there is room, when that is worth
+    /// more than the levels.
+    fn record_go(&mut self, sight: &Sight, note: Option<String>) -> Option<UtcMs> {
+        let end = go_end(&sight.binding, self.settings.bar());
+        let mut life = go_life(end.as_ref(), self.asked.max_age);
+        if sight.ahead.is_some() {
+            // Until the limits follow the login.
+            life = life.min(60.0);
+        }
+        let until = UtcMs(self.io.now().0 + (life * 1000.0) as i64);
+        let note = note.unwrap_or_else(|| self.told(sight).levels());
+        let mut verdict = self.verdict("go", Some(sight), &note);
+        verdict.go_until = Some(until);
+        self.write(&verdict);
+        Some(until)
+    }
+
+    fn record_pause(
+        &mut self,
+        sight: &Sight,
+        stop: &Stop,
+        left: Option<i64>,
+        outlook: Outlook,
+        note: &str,
+    ) {
+        let mut verdict = self.verdict("paused", Some(sight), note);
+        verdict.trip = Some(Trip {
+            label: stop.label.clone(),
+            id: stop.id.clone(),
+            account: stop.account.clone(),
+            used: number(stop.percent),
+            limit: number(stop.limit),
+        });
+        verdict.resets_in = left;
+        verdict.switch = file::outlook_word(outlook);
+        self.write(&verdict);
+    }
+
+    /// `sight` is the last there was, if any.
+    fn record_unknown(&mut self, sight: Option<&Sight>, note: &str) {
+        let verdict = self.verdict("unknown", sight, note);
+        self.write(&verdict);
+    }
+
+    fn verdict(&mut self, status: &'static str, sight: Option<&Sight>, note: &str) -> Verdict {
+        let now = self.io.now();
+        let login = self.known.default_login(now);
+        let session = match sight {
+            Some(sight) => sight.session.clone(),
+            None => self.find_session(),
+        };
+        let asides = match sight {
+            Some(sight) => {
+                let told = self.told(sight);
+                [told.model_note(), told.doubt_note(), told.ahead_note()].concat()
+            }
+            None => say::aside(&self.settings.model_note),
+        };
+        let settings = &self.settings;
+        Verdict {
+            status,
+            model: settings.model.clone(),
+            auto_model: settings.auto,
+            cap: settings.cap.text().map(str::to_owned),
+            margin: settings.margin,
+            eta: settings.eta,
+            window: settings.window.clone(),
+            headroom: settings.headroom.fixed(),
+            trip: None,
+            resets_in: None,
+            go_until: None,
+            accounts: sight.map_or(String::new(), |sight| sight.accounts().join(",")),
+            account_flag: settings.account.clone(),
+            login: login.map_or(String::new(), |login| login.account),
+            follows_login: self.follows_login(&session),
+            switch: "",
+            note: format!("{note}{asides}"),
+        }
+    }
+
+    /// Others may be writing, each for a moment, or gating again for a few seconds. A
+    /// verdict that is late is better than none, so after a second it goes in without
+    /// the lock.
+    fn write(&mut self, verdict: &Verdict) {
+        const TRIES: usize = 50;
+        let mut lock = self.file.lock();
+        if !self.has_lock {
+            for _ in 0..TRIES {
+                if lock.acquire() != Locked::Anothers {
+                    break;
+                }
+                self.io.sleep(0.02);
+            }
+        }
+        if !self.file.write(verdict, self.io.now()) {
+            let path = self.file.path.display();
+            let line = format!(
+                "pace: {path} could not be written, so `pacer status` will not see this verdict."
+            );
+            self.err(&line);
+        }
+    }
+
+    // What goes to the terminal.
+
+    fn out(&mut self, line: &str) {
+        if !self.muted {
+            self.io.out(&format!("{line}\n"));
+        }
+    }
+
+    fn err(&mut self, line: &str) {
+        self.io.err(&format!("{line}\n"));
+    }
+
+    /// Why there is no answer. Someone has to set something right, or work goes on
+    /// without a gate.
+    fn tell(&mut self, trouble: &Trouble) {
+        if trouble.is_for_the_user() {
+            self.err(&trouble.words);
+        } else {
+            self.out(&trouble.words);
+        }
+    }
+}
+
+fn exit_of(trouble: &Trouble) -> Exit {
+    if trouble.is_for_the_user() {
+        NOT_SET_UP
+    } else {
+        NO_PACER
+    }
+}
+
+#[cfg(test)]
+mod tests;

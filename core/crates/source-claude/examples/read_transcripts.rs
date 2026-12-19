@@ -86,6 +86,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("read in                {took:.1?}");
     println!("transcripts            {}", checkpoints.len());
     println!("lines skipped          {}", pass.skipped);
+    println!("not opened             {}", pass.unread);
     println!("batches                {batches}");
     println!("facts handed over      {handed_over}");
     println!("facts                  {}", facts.len());
@@ -120,9 +121,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{kind:<22} {count}");
     }
     let finished = requests.iter().filter(|request| request.finished).count();
-    let local = requests.iter().filter(|r| r.id.is_local()).count();
+    let no_id = |request: &&Request| request.id.request().is_none();
+    let no_id = requests.iter().filter(no_id).count();
     println!("finished               {finished}");
-    println!("without an id          {local}");
+    println!("without an id          {no_id}");
     let mut sum = [0; 6];
     for request in &requests {
         add(&mut sum, request);
@@ -137,6 +139,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
     for (name, count) in names.iter().zip(sum) {
         println!("{name:<22} {count}");
+    }
+    for name in &pass.uncounted {
+        println!("not counted: {name}");
     }
     for drift in &pass.drift {
         println!("drift: {drift}");

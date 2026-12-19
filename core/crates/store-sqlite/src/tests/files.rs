@@ -7,12 +7,13 @@ use std::sync::Barrier;
 
 use pacer_domain::UtcMs;
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Revision, Store, StoreError, Views, WriterRole};
+use pacer_ports::{Batch, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole};
 use rusqlite::Connection;
 
 use super::agreement::agree;
 use super::dice::Dice;
 use crate::SqliteStore;
+use crate::counting::PACER;
 use crate::error::Result;
 use crate::file::{self, SCHEMA, Step};
 use crate::testing::Folder;
@@ -40,6 +41,15 @@ fn filled(folder: &Folder) -> (SqliteStore, MemoryStore) {
 
 fn connect(folder: &Folder) -> Connection {
     file::write(&file::path(folder.path())).unwrap()
+}
+
+/// Puts everything into the one file, as SQLite does now and then.
+fn empty_the_log(folder: &Folder) {
+    let left = "PRAGMA wal_checkpoint(TRUNCATE)";
+    let busy: i64 = connect(folder)
+        .query_row(left, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 0);
 }
 
 /// Found with eight commands started at once on a new folder: one in a hundred read
@@ -136,6 +146,7 @@ fn a_folder_that_cannot_be_written_can_be_read() {
     copy(&closed, &without_shared);
     drop((ledger, right));
     drop(store);
+    empty_the_log(&closed);
     for end in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(closed.path().join(format!("store.sqlite{end}")));
     }
@@ -189,6 +200,7 @@ fn damage_is_reported_and_nothing_is_deleted() {
     let damage = |at: u64, with: &[u8]| {
         let folder = Folder::new();
         drop(filled(&folder));
+        empty_the_log(&folder);
         let path = file::path(folder.path());
         let mut file = OpenOptions::new().write(true).open(&path).unwrap();
         file.seek(SeekFrom::Start(at)).unwrap();
@@ -236,9 +248,24 @@ fn a_newer_store_is_refused_and_says_so() {
     drop(store.writer(WriterRole::Daemon).unwrap());
 }
 
-/// An invented version 0, which kept the time of a setting in seconds.
+/// The first trial versions made stores whose facts lack what can no longer be known.
 #[test]
-fn only_a_writer_brings_an_older_store_up_to_date() {
+fn a_store_of_a_trial_version_is_refused_and_left_as_it_is() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let db = connect(&folder);
+    db.pragma_update(None, "user_version", 1).unwrap();
+    let trial = Some(StoreError::TrialSchema { found: 1 });
+    assert_eq!(store.revision().err(), trial);
+    assert_eq!(store.writer(WriterRole::Daemon).err(), trial);
+    assert_eq!(SqliteStore::open(folder.path()).err(), trial);
+    assert_eq!(file::version(&db).unwrap(), 1);
+}
+
+/// An invented older version, which kept the time of a setting in seconds.
+#[test]
+fn a_writer_brings_an_older_store_up_to_date() {
+    const OLDER: u32 = SCHEMA - 1;
     fn to_milliseconds(db: &Connection) -> Result<()> {
         db.execute_batch("UPDATE record SET at = at * 1000 WHERE kind = 'setting'")?;
         Ok(())
@@ -253,33 +280,102 @@ fn only_a_writer_brings_an_older_store_up_to_date() {
     let older = connect(&folder);
     let to_seconds = "UPDATE record SET at = at / 1000 WHERE kind = 'setting'";
     older.execute_batch(to_seconds).unwrap();
-    older.pragma_update(None, "user_version", 0).unwrap();
-
-    let refused = store.revision().err().unwrap();
-    assert!(refused.to_string().contains("older Pacer"), "{refused}");
-    assert_eq!(SqliteStore::open(folder.path()).unwrap().id(), store.id());
+    older.pragma_update(None, "user_version", OLDER).unwrap();
 
     // A step that fails leaves the store as it was, and so does a missing one.
     for steps in [
         &[Step {
-            from: 0,
+            from: OLDER,
             run: fail_half_way,
         }][..],
         &[],
     ] {
         assert!(file::bring_up_to_date(&older, steps).is_err());
-        assert_eq!(file::version(&older).unwrap(), 0);
+        assert_eq!(file::version(&older).unwrap(), OLDER);
     }
     file::bring_up_to_date(
         &older,
         &[Step {
-            from: 0,
+            from: OLDER,
             run: to_milliseconds,
         }],
     )
     .unwrap();
     assert_eq!(file::version(&older).unwrap(), SCHEMA);
     agree(&store, &memory, &mut Dice::seeded(1, 800));
+}
+
+/// A daemon that still runs after an update, and a command of the new version.
+#[test]
+fn an_older_pacer_leaves_the_totals_of_a_newer_one_alone() {
+    let folder = Folder::new();
+    let (store, memory) = filled(&folder);
+    let counted_by = |by: i64| {
+        let db = connect(&folder);
+        db.execute("UPDATE meta SET counted_by = ?1", [by]).unwrap();
+    };
+    let dearer = FlatRules {
+        nano_per_token: 5,
+        ..RULES
+    };
+    let batch = |seed| Dice::seeded(seed, 600).batch(10);
+    let refused = |rules| {
+        let before = store.revision();
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        assert_eq!(
+            ledger.rederive(rules, 1_000),
+            Err(StoreError::CountedByNewer)
+        );
+        assert_eq!(
+            ledger.apply(batch(50), rules),
+            Err(StoreError::RulesChanged)
+        );
+        assert_eq!(store.revision(), before);
+    };
+    counted_by(PACER + 1);
+    refused(&dearer);
+    agree_while_held(&store, &memory); // it still answers
+
+    // With the same rules it does not matter who writes.
+    for mut ledger in [
+        store.writer(WriterRole::Daemon).unwrap(),
+        memory.writer(WriterRole::Daemon).unwrap(),
+    ] {
+        assert_eq!(ledger.rederive(&RULES, 1_000), Ok(Rederive::Done));
+        ledger.apply(batch(50), &RULES).unwrap();
+    }
+
+    // Nor does the way of counting go back.
+    let db = connect(&folder);
+    db.execute("UPDATE meta SET counting = counting + 1", [])
+        .unwrap();
+    refused(&RULES);
+
+    // The newer one, or the next, counts by its own rules. That is remembered from the first
+    // step on, as an older one that came before the last would undo it.
+    let remembered = || {
+        let sql = "SELECT counted_by FROM meta";
+        let now: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(now, PACER);
+    };
+    for by in [PACER, PACER - 1] {
+        counted_by(by);
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        ledger.rederive(&dearer, 1).unwrap();
+        drop(ledger);
+        remembered();
+        for mut ledger in [
+            store.writer(WriterRole::Daemon).unwrap(),
+            memory.writer(WriterRole::Daemon).unwrap(),
+        ] {
+            while ledger.rederive(&dearer, 1_000).unwrap() == Rederive::More {}
+        }
+        remembered();
+        let all = Dice::new(vec![]).usage_query();
+        let (found, right) = (store.usage(&all).unwrap(), memory.usage(&all).unwrap());
+        assert_eq!(found.value, right.value);
+        db.execute("UPDATE meta SET counting = 0", []).unwrap();
+    }
 }
 
 /// What a disk that is full does in the middle of a batch.
@@ -302,7 +398,7 @@ fn a_full_disk_stores_nothing_of_a_batch() {
     };
     let before = store.revision().unwrap();
     for _ in 0..2 {
-        let refused = pacer_ports::Ledger::apply(&mut ledger, many(0), &RULES).unwrap_err();
+        let refused = ledger.apply(many(0), &RULES).unwrap_err();
         assert_eq!(
             refused,
             StoreError::Failed {
@@ -313,13 +409,70 @@ fn a_full_disk_stores_nothing_of_a_batch() {
         assert_eq!(store.revision().unwrap(), before);
     }
     agree_while_held(&store, &memory);
-    // It goes on when there is room, with nothing half done in what it remembers.
+    // It goes on when there is room.
     drop(ledger);
     let mut ledger = store.writer(WriterRole::Command).unwrap();
     let mut right = memory.writer(WriterRole::Command).unwrap();
     assert_eq!(ledger.apply(many(0), &RULES), right.apply(many(0), &RULES));
     drop((ledger, right));
     agree(&store, &memory, &mut Dice::seeded(2, 800));
+}
+
+/// What a fill leaves. The last batch is a small one, as it is when files are read to
+/// their end.
+#[test]
+fn a_fill_leaves_no_long_log() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let log = folder.path().join("store.sqlite-wal");
+    let size = || log.metadata().map_or(0, |log| log.len());
+    let some = |n: i64, size: i64| Batch {
+        facts: (0..size)
+            .map(|i| super::dice::request_named(UtcMs(i), format!("{n}-{i}")).into())
+            .collect(),
+        ..Batch::default()
+    };
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    for n in 0..40 {
+        ledger.apply(some(n, 600), &RULES).unwrap();
+    }
+    assert!(size() > 4_000_000, "{}", size()); // or this tests nothing
+    ledger.apply(some(40, 1), &RULES).unwrap();
+    assert!(size() < 200_000, "{}", size());
+    ledger.apply(some(41, 600), &RULES).unwrap();
+    drop(ledger);
+    assert_eq!(size(), 0);
+}
+
+/// A writer remembers the numbers of what it stored. Those of a batch that was taken
+/// back mean nothing, or soon something else.
+#[test]
+fn a_batch_that_failed_is_forgotten() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let memory = MemoryStore::default();
+    let lock = crate::lock::WriterLock::take(folder.path(), WriterRole::Command).unwrap();
+    let db = connect(&folder);
+    db.execute_batch(
+        "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.request WHEN new.at = 13 \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .unwrap();
+    let mut ledger = crate::ledger::SqliteLedger::new(db, lock);
+    let mut right = memory.writer(WriterRole::Command).unwrap();
+    for seed in 0..6 {
+        let batch = Dice::seeded(seed, 1_000).batch(12);
+        let mut refused = Dice::seeded(seed + 1, 1_000).batch(12);
+        let last = super::dice::request_named(UtcMs(13), "refused".to_owned());
+        refused.facts.push(last.into());
+        assert!(ledger.apply(refused, &RULES).is_err());
+        assert_eq!(
+            ledger.apply(batch.clone(), &RULES),
+            right.apply(batch, &RULES)
+        );
+    }
+    drop((ledger, right));
+    agree(&store, &memory, &mut Dice::seeded(3, 800));
 }
 
 fn agree_while_held(store: &SqliteStore, memory: &MemoryStore) {

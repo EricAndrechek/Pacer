@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::AddAssign;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,9 +70,30 @@ pub enum Wake {
 /// shows instead of quietly losing data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pass {
+    /// Lines or messages that could not be read. A newer Pacer may be able to, for as long
+    /// as they are there, so a source that reads the same again counts them at every look.
     pub skipped: u64,
+    /// Files and folders that are there and could not be opened or read to their end.
+    /// Tried again at every look.
+    pub unread: u64,
+    /// Messages in a form that only a newer Pacer knows. Kept for it for a while, and said
+    /// as long as they are there.
+    pub newer: u64,
+    /// Names of numbers about what was used that this version does not count, and of those
+    /// it counts and could not read. Said at every look as well.
+    pub uncounted: BTreeSet<String>,
     /// Names of fields that are new or missing. Names only, never a value.
     pub drift: BTreeSet<String>,
+}
+
+impl AddAssign for Pass {
+    fn add_assign(&mut self, more: Self) {
+        self.skipped += more.skipped;
+        self.unread += more.unread;
+        self.newer += more.newer;
+        self.uncounted.extend(more.uncounted);
+        self.drift.extend(more.drift);
+    }
 }
 
 /// The engine wants no more: it is shutting down, or could not store the batch.

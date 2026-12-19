@@ -50,6 +50,11 @@ pub struct Repository {
     /// The folder below `top`; empty at the top.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subpath: String,
+    /// When this repository was made on this machine, by `git init` or `git clone`. The
+    /// same in all its worktrees and whatever its address becomes, and another one for
+    /// another repository put in its place, or the same one cloned again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<UtcMs>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remotes: Vec<Remote>,
     /// Commits without a parent: evidence that two repositories are one.

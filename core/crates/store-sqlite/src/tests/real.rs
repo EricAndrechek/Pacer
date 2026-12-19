@@ -23,10 +23,11 @@ use pacer_domain::{
 };
 use pacer_ports::testing::FlatRules;
 use pacer_ports::{
-    Batch, Checkpoint, Cursor, Deriver, Dim, Filter, Grain, Ledger, Rederive, SessionQuery, Store,
-    UsageQuery, UsageRow, Views, WriterRole,
+    Batch, Bucket, Checkpoint, Cursor, Deriver, Dim, Filter, Grain, Ledger, Rederive, SessionQuery,
+    Store, UsageQuery, UsageRow, Views, WriterRole,
 };
 
+use super::processes::Process;
 use crate::SqliteStore;
 use crate::testing::Folder;
 
@@ -35,6 +36,10 @@ const RULES: FlatRules = FlatRules {
     nano_per_token: 3,
     nano_per_token_b: 3,
     by_remote: true,
+};
+const DEARER: FlatRules = FlatRules {
+    nano_per_token: 5,
+    ..RULES
 };
 
 fn ms(time: Duration) -> f64 {
@@ -100,6 +105,116 @@ fn size_mb(folder: &Path) -> f64 {
 fn batch(facts: impl Iterator<Item = Fact>) -> Batch {
     Batch {
         facts: facts.collect(),
+        ..Batch::default()
+    }
+}
+
+/// The records as a source would hand them over.
+fn batches() -> impl Iterator<Item = Batch> {
+    let Some(records) = std::env::var_os("PACER_STORE_RECORDS") else {
+        panic!("PACER_STORE_RECORDS must name a file of records");
+    };
+    let mut facts = BufReader::new(File::open(records).unwrap())
+        .lines()
+        .filter_map(|line| match read_record(&line.unwrap()) {
+            Ok(Record::Fact(fact)) => Some(fact),
+            _ => None,
+        });
+    std::iter::repeat_with(move || batch(facts.by_ref().take(BATCH)))
+        .take_while(|batch| !batch.facts.is_empty())
+}
+
+/// A process of its own that holds the store for days, the first fill included.
+pub fn fill_and_idle(store: &SqliteStore) {
+    let at = |when: &str| println!("    a daemon {when}: {:.1} MB", resident_mb());
+    at("that opened the store");
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let (mut most, mut last) = (0.0_f64, None);
+    for (n, batch) in batches().enumerate() {
+        last = batch.facts.last().cloned();
+        ledger.apply(batch, &RULES).unwrap();
+        if n % 20 == 0 {
+            most = most.max(resident_mb());
+        }
+    }
+    println!("    a daemon while it fills it: at most {most:.1} MB");
+    let Some(Fact::Request(last)) = last else {
+        return;
+    };
+    for n in 0..500 {
+        ledger.apply(fresh(&last, n, 3), &RULES).unwrap();
+    }
+    at("after 500 live batches");
+    finish(&mut *ledger, &DEARER, 5_000);
+    at("after new prices");
+    for n in 500..510 {
+        ledger.apply(fresh(&last, n, 3), &DEARER).unwrap();
+    }
+    at("after 10 more live batches");
+    questions_once(store, last.at);
+    at("that was asked things");
+}
+
+/// A process of its own that holds a store that is there.
+pub fn watch_and_idle(store: &SqliteStore) {
+    let at = |when: &str| println!("    a daemon {when}: {:.1} MB", resident_mb());
+    at("that opened the store");
+    let page = store.records_after(Cursor::default(), 1_000).unwrap().0;
+    let request = page.into_iter().find_map(|record| match record {
+        Record::Fact(Fact::Request(request)) => Some(request),
+        _ => None,
+    });
+    let like = request.unwrap();
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    assert_eq!(ledger.rederive(&DEARER, 1_000), Ok(Rederive::Done));
+    for n in 0..2_000 {
+        ledger.apply(fresh(&like, n, 5), &DEARER).unwrap();
+    }
+    at("after 2,000 live batches");
+    questions_once(store, like.at);
+    at("that was asked things");
+}
+
+/// A process of its own that only asks, as a server would.
+pub fn ask_and_idle(store: &SqliteStore) {
+    let at = |when: &str| println!("    a reader {when}: {:.1} MB", resident_mb());
+    at("that opened the store");
+    let busy = ask(store, None, Grain::Slot, vec![]);
+    let Some(Bucket::Slot(now)) = busy.last().map(|row| row.bucket) else {
+        return;
+    };
+    questions_once(store, now.start());
+    at("that was asked things");
+}
+
+fn questions_once(store: &SqliteStore, now: UtcMs) {
+    let month = Some(SlotSpan {
+        from: Slot(now.slot().0 - 30 * 96),
+        to: Slot(now.slot().0 + 1),
+    });
+    for dim in [Dim::Model, Dim::Project, Dim::Session] {
+        ask(store, month, Grain::Day, vec![dim]);
+    }
+    store.latest_limits(None, UtcMs(i64::MAX)).unwrap();
+}
+
+/// What a source hands over while an agent works: some new requests and how far it
+/// has read.
+fn fresh(like: &Request, n: usize, size: usize) -> Batch {
+    Batch {
+        facts: (0..size)
+            .map(|i| {
+                let mut request = like.clone();
+                request.at = UtcMs(like.at.0 + (n * 1_000 + i) as i64);
+                request.id = RequestId::new(format!("req_fresh_{size}_{n}_{i}"), None);
+                request.into()
+            })
+            .collect(),
+        checkpoints: vec![Checkpoint {
+            source: SourceId::new("transcript"),
+            item: format!("/home/acme/.claude/projects/-home-acme-work-0/session-{size:036}.jsonl"),
+            state: Some(vec![n as u8; 400]),
+        }],
         ..Batch::default()
     }
 }
@@ -196,29 +311,15 @@ fn ask(store: &SqliteStore, span: Option<SlotSpan>, grain: Grain, by: Vec<Dim>) 
 #[test]
 #[ignore = "needs a file of real records"]
 fn real_history() {
-    let Some(records) = std::env::var_os("PACER_STORE_RECORDS") else {
-        panic!("PACER_STORE_RECORDS must name a file of records");
-    };
     let folder = Folder::new();
     let store = SqliteStore::open(folder.path()).unwrap();
-    println!("resident at the start: {:.1} MB", resident_mb());
-
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
     let (mut took, mut worked, mut worst) = (0.0, 0.0, Duration::ZERO);
     let (mut facts, mut last) = (0, None::<Request>);
-    let mut lines = BufReader::new(File::open(records).unwrap()).lines();
+    let mut batches = batches();
     loop {
         // Some at a time, so that reading them is not measured.
-        let mut read = lines
-            .by_ref()
-            .filter_map(|line| match read_record(&line.unwrap()) {
-                Ok(Record::Fact(fact)) => Some(fact),
-                _ => None,
-            });
-        let some: Vec<Batch> = (0..25)
-            .map(|_| batch(read.by_ref().take(BATCH)))
-            .take_while(|batch| !batch.facts.is_empty())
-            .collect();
+        let some: Vec<Batch> = batches.by_ref().take(25).collect();
         if some.is_empty() {
             break;
         }
@@ -259,41 +360,56 @@ fn real_history() {
     let store = SqliteStore::open(folder.path()).unwrap();
     timed("open and ask for a day", 50, |_| {
         let store = SqliteStore::open(folder.path()).unwrap();
-        let today = last.at.slot().0;
-        let day = SlotSpan {
-            from: Slot(today - 95),
-            to: Slot(today + 1),
-        };
-        ask(&store, Some(day), Grain::Whole, vec![Dim::Model]).len()
+        ask(&store, day(last.at), Grain::Whole, vec![Dim::Model]).len()
     });
     questions(&store, last.at);
+    let empty = Folder::new();
+    for (role, folder) in [
+        ("ask and idle", &folder),
+        ("fill and idle", &empty),
+        ("watch and idle", &empty),
+    ] {
+        let done = Process::command(role, folder.path()).status().unwrap();
+        assert!(done.success());
+    }
+    timed("a command with one new request", 50, |n| {
+        let store = SqliteStore::open(folder.path()).unwrap();
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        assert_eq!(ledger.rederive(&RULES, 1_000), Ok(Rederive::Done));
+        ledger.apply(fresh(&last, n, 4), &RULES).unwrap();
+    });
 
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
-    let fresh = |n: usize, size: usize| Batch {
-        facts: (0..size)
-            .map(|i| {
-                let mut request = last.clone();
-                request.at = UtcMs(last.at.0 + (n * 1_000 + i) as i64);
-                request.id = RequestId::new(format!("req_fresh_{size}_{n}_{i}"), None);
-                request.into()
-            })
-            .collect(),
-        checkpoints: vec![Checkpoint {
-            source: SourceId::new("transcript"),
-            item: format!("/home/acme/.claude/projects/-home-acme-work-0/session-{size:036}.jsonl"),
-            state: Some(vec![n as u8; 400]),
-        }],
-        ..Batch::default()
-    };
-    ledger.apply(fresh(0, 2), &RULES).unwrap();
+    ledger.apply(fresh(&last, 0, 2), &RULES).unwrap();
+    drop(ledger);
+    drop(store);
+    timed("a command with nothing new", 50, |_| {
+        let store = SqliteStore::open(folder.path()).unwrap();
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        ledger.rederive(&RULES, 1_000).unwrap()
+    });
+    timed("open and ask, with a log left", 50, |_| {
+        let store = SqliteStore::open(folder.path()).unwrap();
+        ask(&store, day(last.at), Grain::Whole, vec![Dim::Model]).len()
+    });
+    println!("size with that log: {:.1} MB", size_mb(folder.path()));
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
     timed("a live batch of 1", 500, |n| {
-        ledger.apply(fresh(n, 1), &RULES).unwrap()
+        ledger.apply(fresh(&last, n, 1), &RULES).unwrap()
+    });
+    timed("a live batch of 1 that nothing else has", 50, |n| {
+        let only = Batch {
+            only_copy: true,
+            ..fresh(&last, 1_000 + n, 1)
+        };
+        ledger.apply(only, &RULES).unwrap()
     });
     timed("a live batch of 10", 500, |n| {
-        ledger.apply(fresh(n, 10), &RULES).unwrap()
+        ledger.apply(fresh(&last, n, 10), &RULES).unwrap()
     });
     timed("the same again", 100, |n| {
-        ledger.apply(fresh(n, 10), &RULES).unwrap()
+        ledger.apply(fresh(&last, n, 10), &RULES).unwrap()
     });
     timed("checkpoints of one file", 100, |_| {
         let path = "/home/acme/.claude/projects/-home-acme-work-0/session-1.jsonl".into();
@@ -327,15 +443,11 @@ fn real_history() {
     once("its account is learned", || {
         ledger.apply(batch([link].into_iter()), &RULES).unwrap()
     });
-    let dearer = FlatRules {
-        nano_per_token: 5,
-        ..RULES
-    };
-    let (steps, worst) = once("new prices", || finish(&mut *ledger, &dearer, 5_000));
+    let (steps, worst) = once("new prices", || finish(&mut *ledger, &DEARER, 5_000));
     println!("    in {steps} steps, at most {:.0} ms", ms(worst));
     let moved = FlatRules {
         by_remote: false,
-        ..dearer
+        ..DEARER
     };
     once("new project rules", || finish(&mut *ledger, &moved, 5_000));
     let kept = by_everything(&store);
@@ -364,6 +476,14 @@ fn real_history() {
     });
     println!("    {exported} of them");
     once("quick_check", || store.check().unwrap());
+}
+
+fn day(now: UtcMs) -> Option<SlotSpan> {
+    let Slot(now) = now.slot();
+    Some(SlotSpan {
+        from: Slot(now - 95),
+        to: Slot(now + 1),
+    })
 }
 
 fn questions(store: &SqliteStore, now: UtcMs) {

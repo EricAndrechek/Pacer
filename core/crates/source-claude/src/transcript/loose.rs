@@ -185,13 +185,35 @@ impl<'de> Deserialize<'de> for Flag {
     }
 }
 
-/// An object, or nothing when the field holds anything else.
+/// What a field holds, when only one kind of value makes sense in it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Object<T>(pub Option<T>);
+pub enum Loose<T> {
+    /// Absent or null.
+    NotGiven,
+    Given(T),
+    /// There, and something else.
+    Odd,
+}
+
+impl<T> Loose<T> {
+    pub fn get(&self) -> Option<&T> {
+        match self {
+            Self::Given(value) => Some(value),
+            Self::NotGiven | Self::Odd => None,
+        }
+    }
+
+    pub fn is_odd(&self) -> bool {
+        matches!(self, Self::Odd)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Object<T>(pub Loose<T>);
 
 impl<T> Default for Object<T> {
     fn default() -> Self {
-        Self(None)
+        Self(Loose::NotGiven)
     }
 }
 
@@ -202,22 +224,23 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
             type Value = Object<T>;
             expecting!("an object");
             fn visit_map<A: MapAccess<'de>>(self, object: A) -> Result<Self::Value, A::Error> {
-                T::deserialize(MapAccessDeserializer::new(object)).map(|value| Object(Some(value)))
+                let value = T::deserialize(MapAccessDeserializer::new(object));
+                value.map(|value| Object(Loose::Given(value)))
             }
-            instead!(Object(None); null flag number text list);
+            instead!(Object(Loose::NotGiven); null);
+            instead!(Object(Loose::Odd); flag number text list);
         }
         from.deserialize_any(Wanted(PhantomData))
     }
 }
 
-/// A list of objects. `None` when the field holds anything else; in it, one for
-/// each element that is no object.
+/// A list of objects, with one that is odd for each element that is no object.
 #[derive(Debug, Clone, PartialEq)]
-pub struct List<T>(pub Option<Vec<Object<T>>>);
+pub struct List<T>(pub Loose<Vec<Object<T>>>);
 
 impl<T> Default for List<T> {
     fn default() -> Self {
-        Self(None)
+        Self(Loose::NotGiven)
     }
 }
 
@@ -232,43 +255,12 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for List<T> {
                 while let Some(object) = list.next_element()? {
                     objects.push(object);
                 }
-                Ok(List(Some(objects)))
+                Ok(List(Loose::Given(objects)))
             }
-            instead!(List(None); null flag number text object);
+            instead!(List(Loose::NotGiven); null);
+            instead!(List(Loose::Odd); flag number text object);
         }
         from.deserialize_any(Wanted(PhantomData))
-    }
-}
-
-/// The names in an object, and in the objects and lists of objects inside it, as
-/// `outer.inner`. Never a value.
-#[derive(Debug, Default, PartialEq)]
-pub struct Names(pub Vec<String>);
-
-impl<'de> Deserialize<'de> for Names {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        struct Wanted;
-        impl<'de> Visitor<'de> for Wanted {
-            type Value = Names;
-            expecting!("anything");
-            fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Names, A::Error> {
-                let mut names = Vec::new();
-                while let Some((name, Names(inner))) = object.next_entry::<Cow<str>, Names>()? {
-                    names.extend(inner.iter().map(|inner| format!("{name}.{inner}")));
-                    names.push(name.into_owned());
-                }
-                Ok(Names(names))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Names, A::Error> {
-                let mut names = Vec::new();
-                while let Some(Names(inner)) = list.next_element()? {
-                    names.extend(inner);
-                }
-                Ok(Names(names))
-            }
-            instead!(Names::default(); null flag number text);
-        }
-        from.deserialize_any(Wanted)
     }
 }
 
@@ -328,15 +320,18 @@ mod tests {
             assert_eq!(read.amount, Amount(amount));
             assert_eq!(read.flag.is_set(), value == "true");
             assert_eq!(
-                read.object.0.map(|inner| inner.n),
+                read.object.0.get().map(|inner| inner.n),
                 value.starts_with('{').then_some(Count::Given(4))
             );
-            let list = read.list.0.map(|list| {
-                let counts = list.iter().map(|one| one.0.as_ref().map(|inner| inner.n));
+            let list = read.list.0.get().map(|list| {
+                let counts = list.iter().map(|one| one.0.get().map(|inner| inner.n));
                 counts.collect::<Vec<_>>()
             });
             let expected = vec![None, Some(Count::Given(2)), None];
             assert_eq!(list, value.starts_with('[').then_some(expected));
+            let odd = (read.object.0.is_odd(), read.list.0.is_odd());
+            let is = |kind: char| value == "null" || value.starts_with(kind);
+            assert_eq!(odd, (!is('{'), !is('[')));
         }
     }
 
@@ -347,13 +342,5 @@ mod tests {
         assert_eq!(count("3.0"), Count::Given(3));
         assert_eq!(count("1.5"), Count::Odd);
         assert_eq!(count("1e300"), Count::Odd);
-    }
-
-    #[test]
-    fn names_are_listed_without_values() {
-        let Names(mut names) =
-            serde_json::from_str(r#"{"a":1,"b":{"c":"secret","d":[{"e":[]},"secret"]}}"#).unwrap();
-        names.sort();
-        assert_eq!(names, ["a", "b", "b.c", "b.d", "b.d.e"]);
     }
 }

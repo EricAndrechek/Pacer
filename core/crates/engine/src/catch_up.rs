@@ -1,13 +1,18 @@
 //! Taking in what is new.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pacer_domain::{Fact, ProviderId, SourceId, UtcMs};
+use pacer_domain::{Fact, ProviderId, SessionEventKind, SessionId, SourceId, UtcMs};
 use pacer_ports::{
-    Clock, Deriver, Folders, Ledger, Pass, Provider, Rederive, SourceError, Stop, Store,
-    StoreError, StoreResult, WriterRole,
+    ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Provider, Rederive, Revision,
+    SourceError, Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
 };
+
+use crate::folders::Looked;
+use crate::machine::AskedHost;
 
 /// How often to ask again for a ledger that another command holds.
 const ASK_AGAIN: Duration = Duration::from_millis(50);
@@ -16,12 +21,48 @@ const ASK_AGAIN: Duration = Duration::from_millis(50);
 /// read between two steps, and a command that is killed loses one.
 const COUNT_ANEW: usize = 50_000;
 
-/// What the work is done with.
+/// For work that nobody ends early.
+pub static NEVER: AtomicBool = AtomicBool::new(false);
+
+/// What the work is done with. Whoever goes on working keeps one: it remembers which
+/// folders it has looked at.
 pub struct Engine<'a> {
     pub store: &'a dyn Store,
     pub rules: &'a dyn Deriver,
     pub clock: &'a dyn Clock,
     pub folders: &'a dyn Folders,
+    /// What this machine is like, if anybody can say.
+    pub host: Option<&'a dyn Host>,
+    pub(crate) looked: Looked,
+    pub(crate) asked_host: AskedHost,
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(
+        store: &'a dyn Store,
+        rules: &'a dyn Deriver,
+        clock: &'a dyn Clock,
+        folders: &'a dyn Folders,
+    ) -> Self {
+        Self {
+            store,
+            rules,
+            clock,
+            folders,
+            host: None,
+            looked: Looked::default(),
+            asked_host: AskedHost::default(),
+        }
+    }
+
+    /// Also writes down what the machine is like, when that changes.
+    #[must_use]
+    pub fn on(self, host: &'a dyn Host) -> Self {
+        Self {
+            host: Some(host),
+            ..self
+        }
+    }
 }
 
 /// How much of it a question is worth.
@@ -29,18 +70,31 @@ pub struct Work<'a> {
     /// The agents to read, each with only the sources the question needs: whoever
     /// asks about limits does not wait for transcripts.
     pub agents: &'a [Provider],
-    /// How long to wait for another command that is catching up. It does the same
+    /// Who writes: with a daemon at it, a command answers from what there is.
+    pub writer: WriterRole,
+    /// What a watcher reported. Each source is given what is in the folders it
+    /// watches, and left out when nothing is. `None` is everything.
+    pub changed: Option<&'a [PathBuf]>,
+    /// How long to wait for another process that is catching up. It does the same
     /// work, so waiting is the shorter way, up to a point.
     pub patience: Duration,
     /// How long to look at folders. What is not done by then is left for the next
     /// time, and [`Freshness::folders_left`] says how much.
     pub looking: Duration,
+    /// Set to end at the next chance, with what was stored until then.
+    pub stopping: &'a AtomicBool,
+}
+
+impl Work<'_> {
+    fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Relaxed)
+    }
 }
 
 /// For whoever waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
-    /// For another command.
+    /// For another process that takes in the same.
     Waiting,
     /// The prices or the project rules changed since the totals were made.
     CountingAnew,
@@ -59,18 +113,44 @@ pub struct Freshness {
     /// Folders nobody has looked at yet. Until then their projects go by their
     /// paths.
     pub folders_left: usize,
+    pub news: News,
+}
+
+/// What the store has now that it did not have before, for whoever keeps answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct News {
+    /// The store before and after. When it was another one before than after the last
+    /// news, some other process wrote to it, and nothing here tells what.
+    pub from: Revision,
+    pub to: Revision,
+    /// What answers may be different about. Empty when nothing was new.
+    pub topics: BTreeSet<Topic>,
+    /// The earliest use that was added or is counted anew.
+    pub oldest: Option<UtcMs>,
+    /// How many folders were looked at: projects may have other names now.
+    pub looked: usize,
+}
+
+impl News {
+    pub(crate) fn add(&mut self, changes: &ChangeSet, oldest: Option<UtcMs>) {
+        self.topics.extend(&changes.topics);
+        self.oldest = self.oldest.into_iter().chain(oldest).min();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// All that could be read was taken in.
     CaughtUp,
-    /// A daemon holds the store and keeps it fresh.
+    /// A daemon was still at it when the patience ran out, as with a long history that
+    /// it reads for the first time.
     Daemon,
-    /// Another command was still at it when the patience ran out.
+    /// Another command was.
     OtherCommand,
     /// The store took nothing, or not all of it.
     NotStored(StoreError),
+    /// [`Work::stopping`] was set.
+    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +160,35 @@ pub struct SourceReport {
     pub outcome: Result<Pass, SourceError>,
 }
 
-/// The folders that requests of this pass ran in, and the newest of them in each.
-pub(crate) type Named = BTreeMap<String, UtcMs>;
+/// The folders that facts of this pass name.
+#[derive(Default)]
+pub(crate) struct Named {
+    pub folders: BTreeMap<String, InUse>,
+    begun: HashSet<SessionId>,
+}
+
+pub(crate) struct InUse {
+    /// When the newest request there was, or the session began.
+    pub newest: UtcMs,
+    /// By a session that began in this pass. Since the last look the folder can have
+    /// been cleared and used for something else.
+    pub anew: bool,
+}
+
+impl Named {
+    fn add(&mut self, folder: &str, at: UtcMs, anew: bool) {
+        match self.folders.get_mut(folder) {
+            Some(known) => {
+                known.newest = known.newest.max(at);
+                known.anew |= anew;
+            }
+            None => {
+                let known = InUse { newest: at, anew };
+                self.folders.insert(folder.to_owned(), known);
+            }
+        }
+    }
+}
 
 impl Engine<'_> {
     /// Takes in what is new, unless somebody else does. Never an error: whatever
@@ -92,10 +199,15 @@ impl Engine<'_> {
             state: State::CaughtUp,
             sources: Vec::new(),
             folders_left: 0,
+            news: News::default(),
         };
-        let done = self
-            .take_ledger(work.patience, progress)
-            .and_then(|mut ledger| self.take_in(ledger.as_mut(), work, progress, &mut fresh));
+        let done = self.take_ledger(work, progress).and_then(|mut ledger| {
+            // Nobody else writes from here on.
+            fresh.news.from = self.store.revision()?;
+            let done = self.take_in(ledger.as_mut(), work, progress, &mut fresh);
+            fresh.news.to = self.store.revision()?;
+            done
+        });
         if let Err(error) = done {
             fresh.state = match error {
                 StoreError::Busy(WriterRole::Daemon) => State::Daemon,
@@ -108,14 +220,14 @@ impl Engine<'_> {
 
     fn take_ledger(
         &self,
-        patience: Duration,
+        work: &Work,
         progress: &mut dyn FnMut(Progress),
     ) -> StoreResult<Box<dyn Ledger + '_>> {
         // Counted and not timed, so that a clock set back cannot make it longer.
-        let mut left = patience.as_millis() / ASK_AGAIN.as_millis();
+        let mut left = work.patience.as_millis() / ASK_AGAIN.as_millis();
         loop {
-            match self.store.writer(WriterRole::Command) {
-                Err(StoreError::Busy(WriterRole::Command)) if left > 0 => {
+            match self.store.writer(work.writer) {
+                Err(StoreError::Busy(_)) if left > 0 && !work.is_stopping() => {
                     progress(Progress::Waiting);
                     self.clock.sleep(ASK_AGAIN);
                     left -= 1;
@@ -134,21 +246,44 @@ impl Engine<'_> {
     ) -> StoreResult<()> {
         // First, because a store takes nothing while its totals follow other rules.
         while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
+            // All of them may be about other money and other projects now.
+            fresh.news.topics.extend([Topic::Usage, Topic::Sessions]);
+            fresh.news.oldest = Some(UtcMs(i64::MIN));
+            if work.is_stopping() {
+                fresh.state = State::Stopped;
+                return Ok(());
+            }
             progress(Progress::CountingAnew);
         }
-        let mut named = Named::new();
+        self.note_machine(ledger, &mut fresh.news)?;
+        let mut named = Named::default();
         let mut requests = 0;
         let mut stored = Ok(());
         for agent in work.agents {
             for source in &agent.sources {
-                let from = ledger.checkpoints(&source.id(), None)?;
-                let outcome = source.catch_up(None, &from, &mut |batch| {
-                    requests += note(&batch.facts, &mut named);
+                let changed = work.changed.map(|changed| inside(source.as_ref(), changed));
+                let changed = changed.as_deref();
+                if changed.is_some_and(<[PathBuf]>::is_empty) {
+                    continue;
+                }
+                let from = ledger.checkpoints(&source.id(), changed)?;
+                let outcome = source.catch_up(changed, &from, &mut |batch| {
+                    if work.is_stopping() {
+                        return Err(Stop);
+                    }
+                    let noted = note(&batch.facts, &mut named);
+                    requests += noted.requests;
                     progress(Progress::Reading { requests });
-                    ledger.apply(batch, self.rules).map(drop).map_err(|error| {
-                        stored = Err(error);
-                        Stop
-                    })
+                    match ledger.apply(batch, self.rules) {
+                        Ok(changes) => {
+                            fresh.news.add(&changes, noted.oldest);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            stored = Err(error);
+                            Err(Stop)
+                        }
+                    }
                 });
                 fresh.sources.push(SourceReport {
                     provider: agent.id.clone(),
@@ -158,31 +293,69 @@ impl Engine<'_> {
             }
         }
         stored?;
+        if work.is_stopping() {
+            fresh.state = State::Stopped;
+            return Ok(());
+        }
         if let Some(agent) = work.agents.first() {
-            fresh.folders_left =
-                self.look_at_folders(ledger, &agent.id, &named, work.looking, progress)?;
+            fresh.folders_left = self.look_at_folders(
+                ledger,
+                &agent.id,
+                named,
+                work.looking,
+                progress,
+                &mut fresh.news,
+            )?;
         }
         Ok(())
     }
 }
 
-/// Counts the requests among `facts` and remembers where they ran.
-fn note(facts: &[Fact], named: &mut Named) -> usize {
-    let mut requests = 0;
+/// Those of `changed` that `source` watches, or that a folder it watches is in.
+fn inside(source: &dyn UsageSource, changed: &[PathBuf]) -> Vec<PathBuf> {
+    let Wake::Changes(roots) = source.wake() else {
+        return Vec::new();
+    };
+    let is_its = |path: &&PathBuf| {
+        let mut roots = roots.iter();
+        roots.any(|root| path.starts_with(root) || root.starts_with(path))
+    };
+    changed.iter().filter(is_its).cloned().collect()
+}
+
+#[derive(Default)]
+struct Noted {
+    requests: usize,
+    /// When the first use among them was.
+    oldest: Option<UtcMs>,
+}
+
+/// Counts the requests among `facts` and remembers where they ran, and where sessions
+/// began: that is known before a session's first request is.
+fn note(facts: &[Fact], named: &mut Named) -> Noted {
+    let mut noted = Noted::default();
     for fact in facts {
+        if matches!(fact, Fact::Request(_) | Fact::Total(_)) {
+            noted.oldest = noted.oldest.into_iter().chain([fact.at()]).min();
+        }
         if let Fact::Request(request) = fact {
-            requests += 1;
+            noted.requests += 1;
             if let Some(folder) = &request.folder {
-                match named.get_mut(folder) {
-                    Some(newest) => *newest = request.at.max(*newest),
-                    None => {
-                        named.insert(folder.clone(), request.at);
-                    }
-                }
+                let session = request.session.as_ref();
+                let anew = session.is_some_and(|session| named.begun.contains(session));
+                named.add(folder, request.at, anew);
+            }
+        }
+        if let Fact::Session(event) = fact
+            && event.event == SessionEventKind::Started
+        {
+            named.begun.insert(event.session.clone());
+            if let Some(folder) = &event.folder {
+                named.add(folder, event.at, true);
             }
         }
     }
-    requests
+    noted
 }
 
 #[cfg(test)]

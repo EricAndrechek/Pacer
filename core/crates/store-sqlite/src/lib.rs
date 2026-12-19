@@ -4,16 +4,17 @@
 //! - `pack`, `texts`, `said`: what makes it small. Every text once, ids as bytes, and
 //!   what a fact says that others say too as one number.
 //! - `requests`, `limits`, `records`: facts as rows, and back, field for field.
-//! - `counting`, `totals`, `sums`, `works`, `owners`: what facts add up to, changed by
+//! - `counting`, `totals`, `sums`, `works`, `places`, `owners`: what facts add up to, changed by
 //!   the difference with every fact. `rederive`: the same by new prices.
 //! - `ledger`, `answers`: what `pacer_ports` asks for.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use pacer_domain::{
-    AccountId, AccountLink, LimitId, LimitReading, MachineObservation, ProviderError, Record,
-    SettingChange, SettingScope, UtcMs, WriterId,
+    AccountId, AccountLink, Extras, LimitId, LimitReading, MachineObservation, ProviderError,
+    Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId,
 };
 use pacer_ports::{
     Answer, Cursor, FolderLooks, Ledger, Revision, SessionQuery, SessionSummary, Store,
@@ -31,6 +32,7 @@ mod lock;
 mod number;
 mod owners;
 mod pack;
+mod places;
 mod records;
 mod rederive;
 mod requests;
@@ -71,9 +73,7 @@ impl SqliteStore {
         // An older store opens too: a writer can bring it up to date.
         let id = store.read("opening the store", |db| {
             file::check_mark(db)?;
-            if file::version(db)? > file::SCHEMA {
-                file::check_version(db)?;
-            }
+            file::usable(db, file::STEPS)?;
             Ok(db.query_row("SELECT id FROM meta", [], |row| row.get::<_, String>(0))?)
         })?;
         Ok(Self {
@@ -138,6 +138,22 @@ impl Store for SqliteStore {
         &self.id
     }
 
+    fn file(&self) -> Option<StoreFile> {
+        let about = file::path(&self.folder).metadata().ok()?;
+        let made = about.created().ok();
+        let made = made.and_then(|made| made.duration_since(UNIX_EPOCH).ok());
+        let made = made.and_then(|since| i64::try_from(since.as_millis()).ok());
+        #[cfg(unix)]
+        let inode = Some(std::os::unix::fs::MetadataExt::ino(&about));
+        #[cfg(not(unix))]
+        let inode = None;
+        Some(StoreFile {
+            made: made.map(UtcMs),
+            inode,
+            extras: Extras::default(),
+        })
+    }
+
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {
         let lock = lock::WriterLock::take(&self.folder, role)?;
         let open = || -> Result<Connection> {
@@ -186,7 +202,7 @@ impl Views for SqliteStore {
     }
 
     fn folders(&self) -> StoreResult<Answer<Vec<FolderLooks>>> {
-        self.answer("reading folders", works::folders)
+        self.answer("reading folders", places::folders)
     }
 
     fn machines(&self) -> StoreResult<Answer<Vec<MachineObservation>>> {

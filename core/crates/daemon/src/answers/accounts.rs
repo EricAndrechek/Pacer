@@ -1,0 +1,143 @@
+//! Whose use this is.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pacer_api::{
+    Account, AccountLimits, Accounts, Activity, Moment, SCHEMA_VERSION, UNATTRIBUTED, public_id,
+};
+use pacer_domain::{AccountId, UtcMs};
+use pacer_engine::limits::{LimitNow, limits_now};
+use pacer_engine::sessions_now;
+use pacer_ports::StoreResult;
+
+use super::{Answers, Whose};
+
+/// Any fewer letters name too many.
+const SHORTEST: usize = 4;
+const HOUR_MS: i64 = 60 * 60 * 1000;
+const MOST_SESSIONS: usize = 10_000;
+
+impl Answers<'_> {
+    /// The account an `?account=` means: its id, or a beginning that only it has. The
+    /// error is what to say to whoever asked.
+    pub fn whose(&self, word: &str) -> StoreResult<Result<Whose, String>> {
+        let word = word.trim();
+        if word == UNATTRIBUTED {
+            return Ok(Ok(Whose::Nobody));
+        }
+        let accounts = self.keep.accounts(self.store, self.now)?;
+        let known: Vec<_> = accounts.heard.keys().collect();
+        let whole = known.iter().find(|id| public_id(id) == word);
+        let mut begin = known.iter().filter(|id| public_id(id).starts_with(word));
+        let is_long = word.chars().count() >= SHORTEST;
+        let only = match (begin.next(), begin.next()) {
+            (Some(only), None) if is_long => Some(only),
+            _ => None,
+        };
+        if let Some(id) = whole.or(only) {
+            return Ok(Ok(Whose::Account((**id).clone())));
+        }
+        let mut known: Vec<_> = known.into_iter().map(public_id).collect();
+        known.push(UNATTRIBUTED);
+        let known = known.join(", ");
+        Ok(Err(format!("Unknown account \"{word}\". Known: {known}\n")))
+    }
+
+    /// `/v1/accounts`.
+    pub fn accounts(&self) -> StoreResult<Accounts> {
+        let known = self.keep.accounts(self.store, self.now)?;
+        let current = known.current();
+        let mut usage: BTreeMap<_, _> = self.by_account()?.into_iter().collect();
+        let mut sessions = BTreeMap::new();
+        // Used at the same time, which takes a login of its own for each: whoever only
+        // switches takes the running sessions along.
+        let mut used_now = BTreeSet::new();
+        let since = UtcMs(self.now.0 - HOUR_MS);
+        for session in sessions_now(self.store, since, MOST_SESSIONS)? {
+            let is_active = self.activity(session.last) == Activity::Active;
+            if let Some(account) = self.current_of(&session, &known) {
+                if is_active {
+                    used_now.insert(account.clone());
+                }
+                let (active, recent) = sessions.entry(account).or_insert((0, 0));
+                *active += usize::from(is_active);
+                *recent += 1;
+            }
+        }
+        let limits = limits_now(self.store, self.now)?;
+        let mut accounts = Vec::new();
+        for (id, heard) in &known.heard {
+            let used = usage.remove(&Some(id.to_string()));
+            let (active_sessions, recent_sessions) = sessions.remove(id).unwrap_or_default();
+            let name = fallback_name(id);
+            accounts.push(Account {
+                id: public_id(id).to_owned(),
+                label: name.clone(),
+                display_name: name,
+                is_active: current.is_some_and(|current| current.account == *id),
+                unattributed: false,
+                first_seen_at: Some(Moment(heard.first)),
+                last_seen_at: Some(Moment(heard.last)),
+                usage: used,
+                limits: Some(self.account_limits(id, &limits)),
+                config_roots: vec![],
+                active_sessions,
+                recent_sessions,
+                clients: [],
+            });
+        }
+        accounts.sort_by(|a, b| (!a.is_active, &a.id).cmp(&(!b.is_active, &b.id)));
+        if let Some(used) = usage.remove(&None) {
+            accounts.push(nobody(used));
+        }
+        Ok(Accounts {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            active_account_id: current.map(|current| public_id(&current.account).to_owned()),
+            parallelism: match (known.heard.len(), used_now.len()) {
+                (..=1, _) => "single",
+                (_, ..=1) => "sequential",
+                _ => "concurrent",
+            },
+            accounts,
+        })
+    }
+
+    fn account_limits(&self, account: &AccountId, all: &[LimitNow]) -> AccountLimits {
+        let mut limits = AccountLimits::default();
+        let is_its = |limit: &&LimitNow| limit.reading.account.as_ref() == Some(account);
+        for LimitNow { reading, window } in all.iter().filter(is_its) {
+            if let Some(own) = self.names.own(reading) {
+                limits.set(own, window.percent, reading.resets.map(Moment));
+            }
+            limits.polled_at = limits.polled_at.max(Some(Moment(reading.at)));
+        }
+        limits
+    }
+}
+
+/// As the app calls an account that nobody has named.
+fn fallback_name(id: &AccountId) -> String {
+    let id = public_id(id);
+    let last: Vec<_> = id.chars().rev().take(4).collect();
+    let last: String = last.into_iter().rev().collect();
+    format!("Account {last}")
+}
+
+fn nobody(usage: pacer_api::AccountUsage) -> Account {
+    Account {
+        id: UNATTRIBUTED.to_owned(),
+        label: "Unattributed".to_owned(),
+        display_name: "Unattributed".to_owned(),
+        is_active: false,
+        unattributed: true,
+        first_seen_at: None,
+        last_seen_at: None,
+        usage: Some(usage),
+        limits: None,
+        config_roots: vec![],
+        active_sessions: 0,
+        recent_sessions: 0,
+        clients: [],
+    }
+}
