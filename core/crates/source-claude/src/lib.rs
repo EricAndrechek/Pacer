@@ -14,7 +14,7 @@ mod transcript;
 use pacer_domain::ProviderId;
 
 pub use logins::{
-    Around, Asking, Last, LoginSeen, LoginState, NoLogin, Outcome, Round, logins, signed_in_at,
+    Around, Asking, Last, LoginSeen, LoginState, NoLogin, Outcome, Round, logins, mac, signed_in_at,
 };
 pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};
 pub use telemetry::Telemetry;

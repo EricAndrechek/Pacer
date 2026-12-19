@@ -18,6 +18,7 @@ mod asking;
 mod file;
 mod files;
 mod kept;
+pub mod mac;
 mod plan;
 mod schedule;
 mod seen;
