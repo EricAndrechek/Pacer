@@ -223,3 +223,30 @@ fn the_file_is_there_when_asked_for_and_changes_when_something_in_it_does() {
     let names = fs::read_dir(home.path("group")).unwrap();
     assert_eq!(names.count(), 1);
 }
+
+/// Nothing new was used, but the widgets would go on showing two.
+#[test]
+fn two_projects_that_somebody_joins_are_one_in_it() {
+    let home = Home::new();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let ago = Moment(UtcMs(now.as_millis() as i64 - 60_000)).to_string();
+    let ago = ago.trim_end_matches('Z');
+    home.transcript("acme/s1.jsonl", &[line(ago, "1", OPUS, "/work/acme")]);
+    home.transcript("old/s2.jsonl", &[line(ago, "2", OPUS, "/work/old-acme")]);
+    fs::create_dir(home.path("group")).unwrap();
+    let file = home.path("group/widgets.json");
+    let projects = || -> Vec<String> {
+        let file: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let all = file["projects"].as_array().unwrap().iter();
+        all.map(|it| it["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let daemon = start(&home, &file);
+    let mut told = Told::by(&daemon);
+    told.of_widgets();
+    wait_for("both projects", || projects() == ["acme", "old-acme"]);
+
+    let joined = home.command("projects join old-acme /work/acme").output();
+    assert!(joined.unwrap().status.success());
+    wait_for("one of them", || projects() == ["acme"]);
+}

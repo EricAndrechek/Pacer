@@ -22,10 +22,11 @@ FILTER=APIVectorTests`.
 
 ## How
 
-- `GET` and nothing else, one request for each connection, HTTP/1.1. Answers are JSON (but for
-  `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
-  seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is read:
-  in one line, fields in the order of the tables, and without a length.
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up) and nothing else. One request
+  for each connection, HTTP/1.1. Answers are JSON (but for `/healthz` and `/metrics`), fields in
+  alphabetical order, moments in ISO 8601, UTC and whole seconds. [What screens are drawn
+  from](#what-screens-are-drawn-from) is written while it is read: in one line, fields in the
+  order of the tables, and without a length.
 - **A field that is not there means "not known".** It is never sent as `null` or as 0 instead.
   Skip fields you do not know; new ones can appear.
 - `?account=` takes an id, the first four or more characters of one, or `unattributed`.
@@ -35,11 +36,12 @@ FILTER=APIVectorTests`.
 | Status | When |
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
-| 400 | No such account (the text lists those there are), a session without an id, or no HTTP. |
-| 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere. |
-| 404 | No such path, or no such session. |
-| 405, 408, 431 | Not a `GET`; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
-| 503 | The store cannot be read at the moment, or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
+| 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
+| 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere, or is about what people set up and the port asks for no token. |
+| 404 | No such path, no such session, or no setting has that name. |
+| 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
+| 411, 413 | The value of a setting has no length, or is over 1 MB. |
+| 503 | The store cannot be read or written at the moment (then nothing was changed), or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
 
 ## Routes
 
@@ -311,8 +313,8 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
 | `limits` | `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot` |
 | `accounts` | `/v1/accounts`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
-| `projects` | What has names of projects in it: they can be called something else, or be one |
-| `settings` | What people set up. No answer has it yet |
+| `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
+| `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
 | `widgets` | No answer, but [the file that the widgets are drawn from](widget-file.md): it was written again. Only where the daemon keeps one, and then always in the first event |
 
@@ -320,6 +322,80 @@ An event says no more than that, so that whoever shows one thing asks for one th
 works there is one every five seconds or so. **The clock changes answers too, and nothing here tells of
 it:** that a day ended, a window reset, or how long ago something was. Topics that you do not know
 are for a newer Pacer's answers: skip them.
+
+## What people set up
+
+Joined projects, colours, budgets, collections, alerts and switches. [What people set
+up](settings.md) has every name and value there is, and what each means; here is how a program
+reads and changes them. None of it is in the app's API.
+
+**These routes answer at the socket, and at a port only if that asks for a token** (403 otherwise):
+they say where things are on this computer, and change what Pacer does.
+
+### `/v1/settings` and `/v1/settings/<name>/<about>/…`
+
+`GET` the first for all of them, and the second for one. `PUT` a value to the second to set it, and
+`DELETE` it to take back what was said. A change is one request and one setting. **200 means that
+it is stored**, is in every answer from then on, and was told to everybody at `/v1/changes`; after
+anything else nothing was changed. While a long history is read for the first time, the daemon
+lets go of that for a change.
+
+Each part of what a setting is about is one part of the path, with what is special in a URL
+written as `%2F`:
+
+```sh
+curl --unix-socket … -X PUT -d '{"day_usd": 20}' \
+  http://localhost/v1/settings/project.budget/git%3Agithub.com%2Facme%2Fapp
+```
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48214,
+  "name": "project.budget", "about": ["git:github.com/acme/app"], "here": false,
+  "value": { "day_usd": 20, "on": true }, "saidAt": "2026-12-18T15:04:05Z" }
+```
+
+| Field | |
+| --- | --- |
+| `name`, `about` | Which one it is. `about` is absent where there is one for everything. |
+| `here` | `true` for one that is of this computer alone. |
+| `value` | What holds, with the fields that [settings.md](settings.md) has. Absent where nothing was said and no rule is the same for everybody. |
+| `saidAt` | When somebody said it. Absent where nobody did, and `value` is then what holds without. |
+| `problem` | Why what was said cannot be used, as when a newer Pacer wrote it. `value` is then what holds without. |
+
+`settings[]` of the first has everything that was said, and those of which there is one
+(`alert.day_cost`, `online.limits` and so on) also where nothing was. What holds of a limit that
+nobody said anything of, one has to ask for: `/v1/settings/alert.limit/claude-code/<identity>`.
+
+- **A value is replaced whole.** To change one field, send back the value as it came with that one
+  changed. So a field that you do not know stays.
+- **Accounts** are called here as everywhere in this API, in `account` of a rule and in the second
+  part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
+  `anthropic/…`, and that is understood as well.
+- A name that a newer Pacer has and this one does not is left out.
+
+### `/v1/projects`
+
+Every project, also one that nothing was used in for long, with what was set for it. What was used
+in them is `/v1/usage?by=project`.
+
+| Field | |
+| --- | --- |
+| `projects[]` with `id`, `name`, `path`, `repository` | As in `/v1/usage`. By `id`. |
+| `also` | Other ids that count for it: other addresses and folders of it, and what somebody joined with it. Absent without any. |
+| `hex` | Its colour, if somebody chose one. |
+| `budget` with `on`, `dayUSD`, `weekUSD`, `usedTodayUSD`, `usedInWeekUSD` | There once one was set. A week is today and the six days before it. It is used up when as much as it was used. |
+| `pairs[]` with `project`, `other`, `one`, `saidAt` | What people said of two: with `one`, `project` is part of `other`; without, they stay two. `DELETE` the setting `project.pair/<project>/<other>` to take it back. |
+| `suggestions[]` with `project`, `other`, `why` | Two that may be one, which only a person can say. `why` is a sentence for them. Setting the pair, either way, ends it. |
+
+### `/v1/collections`
+
+As they are listed: by their `order`, then by name.
+
+| Field | |
+| --- | --- |
+| `id`, `name`, `hex`, `order`, `projects`, `inside`, `except` | As they were set (`collection/<id>`). |
+| `folders` | Those of this computer (`collection.folders/<id>`). |
+| `holds` | The id of every project in it, all of the above taken together. `/v1/usage?project=…&project=…` with them is what was used in the collection. |
 
 ### Not here
 

@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use pacer_api::{AccountChange, Changed, FRESH, KEEPALIVE, Moment, frame, public_id, short_frame};
+use pacer_api::{
+    AccountChange, Changed, FRESH, KEEPALIVE, Moment, SETTING, frame, public_id, short_frame,
+};
 use pacer_ports::Revision;
 
 use crate::door::Door;
@@ -14,10 +16,14 @@ use crate::hall::Hall;
 use crate::http::{self, Line};
 use crate::hub::{Hub, Times};
 use crate::long;
-use crate::routes::{FROM_THE_STORE, Reply, pairs};
+use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
+use crate::settings::{self, METHODS};
 
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
+
+const ONLY_PRIVATE: &str = "What people set up is told at the socket pacer.sock, or at a port that \
+    asks for a token (pacer daemon --token-file)\n";
 
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -147,7 +153,7 @@ impl Drop for Share {
 }
 
 fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
-    let request = match http::read_within(line, hub.clock(), door.wait()) {
+    let mut request = match http::read_within(line, hub.clock(), door.wait()) {
         Ok(request) => request,
         Err(refused) => {
             return refused
@@ -157,13 +163,16 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
     };
     // Each gets an answer now, and so many at once are enough to work on.
     line.settle();
-    let (path, query) = request
-        .target
-        .split_once('?')
-        .unwrap_or((&request.target, ""));
-    let reply = if request.method != "GET" {
+    let target = request.target.clone();
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let is_setting = path.starts_with(SETTING);
+    let is_change = is_setting && matches!(request.method.as_str(), "PUT" | "DELETE");
+    let reply = if request.method != "GET" && !is_change {
         Reply {
-            headers: &[("Allow", "GET")],
+            headers: match is_setting {
+                true => &[("Allow", METHODS)],
+                false => &[("Allow", "GET")],
+            },
             ..Reply::text(405, "Method Not Allowed\n")
         }
     } else if let Some(refused) = door.refuse(&request) {
@@ -177,6 +186,10 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
         })
     } else if let Some(refused) = door.unauthorized(&request) {
         refused
+    } else if is_private(path) && !door.is_private() {
+        Reply::text(403, ONLY_PRIVATE)
+    } else if is_setting {
+        settings::answer(line, hub, &mut request, path)
     } else if path == STREAM {
         return stream(line, hub);
     } else if path == CHANGES {
@@ -184,10 +197,13 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
     } else if long::PATHS.contains(&path) {
         return long::answer(line, hub, path, query);
     } else if FROM_THE_STORE.contains(&path) {
-        hub.reply(&request.target)
+        hub.reply(&target)
     } else {
         Reply::text(404, "Not Found\n")
     };
+    if reply.status >= 400 {
+        http::hear_out(line, hub.clock(), &request);
+    }
     http::write(line, &reply)
 }
 

@@ -4,11 +4,15 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, SourceId, UtcMs};
-use pacer_ports::{Clock, Missed, PlatformError};
+use pacer_engine::News;
+use pacer_ports::{Clock, Missed, PlatformError, StoreResult};
+use serde_json::Value;
 
 /// More paths than this are looked at as the folders that were watched.
 const MOST: usize = 10_000;
@@ -24,6 +28,15 @@ struct Inner {
     heard: Mutex<Heard>,
     rung: Condvar,
     stopping: AtomicBool,
+    /// It is over, or somebody waits for something that only takes a moment.
+    pausing: AtomicBool,
+}
+
+/// What somebody wants to have set, and where they wait for what became of it.
+pub struct Wanted {
+    pub name: SettingName,
+    pub value: Option<Value>,
+    pub answer: SyncSender<StoreResult<News>>,
 }
 
 #[derive(Default)]
@@ -46,6 +59,8 @@ pub struct Heard {
     stored: u64,
     /// Somebody waits for what was heard.
     hurry: bool,
+    /// Not among what is taken in: it comes before.
+    wanted: Vec<Wanted>,
 }
 
 impl Heard {
@@ -66,12 +81,22 @@ impl Bell {
             heard: Mutex::default(),
             rung: Condvar::new(),
             stopping: AtomicBool::new(false),
+            pausing: AtomicBool::new(false),
         }))
     }
 
-    /// For whoever asks often, such as a source between two batches.
     pub fn stopping(&self) -> &AtomicBool {
         &self.0.stopping
+    }
+
+    /// For whoever takes in and asks often, such as a source between two batches: a long
+    /// history goes on later from where it was.
+    pub fn pausing(&self) -> &AtomicBool {
+        &self.0.pausing
+    }
+
+    pub fn is_pausing(&self) -> bool {
+        self.0.pausing.load(Ordering::Relaxed)
     }
 
     pub fn is_stopping(&self) -> bool {
@@ -81,10 +106,35 @@ impl Bell {
     /// Ends [`crate::follow`] as soon as it can.
     pub fn stop(&self) {
         // Under the lock, or whoever is about to wait would miss it.
-        let heard = self.0.heard.lock();
+        let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
         self.0.stopping.store(true, Ordering::Relaxed);
+        self.0.pausing.store(true, Ordering::Relaxed);
+        heard.wanted.clear(); // which tells whoever waits
         self.0.rung.notify_all();
         drop(heard);
+    }
+
+    /// Has something set. What became of it comes here, or nothing when it is over.
+    pub fn want(&self, name: SettingName, value: Option<Value>) -> Receiver<StoreResult<News>> {
+        let (answer, told) = sync_channel(1);
+        let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.is_stopping() {
+            heard.wanted.push(Wanted {
+                name,
+                value,
+                answer,
+            });
+            self.0.pausing.store(true, Ordering::Relaxed);
+            self.0.rung.notify_all();
+        }
+        told
+    }
+
+    /// All that somebody wants to have set, the first one first.
+    pub fn take_wanted(&self) -> Vec<Wanted> {
+        let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        self.0.pausing.store(self.is_stopping(), Ordering::Relaxed);
+        std::mem::take(&mut heard.wanted)
     }
 
     /// `source` is whose roots the paths are under.
@@ -148,7 +198,7 @@ impl Bell {
     /// Waits until something is heard, for at most `most`.
     pub fn wait(&self, most: Duration) {
         let heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        let nothing = |heard: &mut Heard| heard.is_empty() && !self.is_stopping();
+        let nothing = |heard: &mut Heard| heard.is_empty() && !self.is_pausing();
         let _ = self.0.rung.wait_timeout_while(heard, most, nothing);
     }
 
@@ -162,7 +212,7 @@ impl Bell {
     /// The same for more to come with what was heard, unless somebody is waiting for that.
     pub fn gather(&self, time: Duration) {
         let heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        let going_on = |heard: &mut Heard| !heard.hurry && !self.is_stopping();
+        let going_on = |heard: &mut Heard| !heard.hurry && !self.is_pausing();
         let _ = self.0.rung.wait_timeout_while(heard, time, going_on);
     }
 
@@ -190,6 +240,7 @@ impl Bell {
             since: heard.since,
             taken: heard.taken + 1,
             stored: heard.stored,
+            wanted: std::mem::take(&mut heard.wanted),
             ..Heard::default()
         };
         std::mem::replace(&mut heard, left)

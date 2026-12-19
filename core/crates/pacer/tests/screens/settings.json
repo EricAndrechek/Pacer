@@ -1,0 +1,180 @@
+{
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "revision": 1,
+  "schemaVersion": 1,
+  "settings": [
+    {
+      "here": false,
+      "name": "alert.day_cost",
+      "value": {
+        "on": false,
+        "usd": 50
+      }
+    },
+    {
+      "here": false,
+      "name": "alert.reset",
+      "value": {
+        "on": false
+      }
+    },
+    {
+      "here": false,
+      "name": "alert.early_reset",
+      "value": {
+        "on": true
+      }
+    },
+    {
+      "here": false,
+      "name": "alert.day_summary",
+      "problem": "hour is not a whole number",
+      "saidAt": "2026-10-15T20:00:00Z",
+      "value": {
+        "hour": 21,
+        "on": false
+      }
+    },
+    {
+      "here": true,
+      "name": "alerts.on",
+      "saidAt": "2026-10-15T19:59:59Z",
+      "value": true
+    },
+    {
+      "here": true,
+      "name": "online.limits",
+      "value": true
+    },
+    {
+      "here": true,
+      "name": "online.prices",
+      "value": true
+    },
+    {
+      "here": true,
+      "name": "online.keychain",
+      "value": false
+    },
+    {
+      "here": true,
+      "name": "update.automatic"
+    },
+    {
+      "about": [
+        "claude-code",
+        "seven_day"
+      ],
+      "here": false,
+      "name": "alert.limit",
+      "saidAt": "2026-10-15T19:59:57Z",
+      "value": {
+        "at": [
+          75,
+          90
+        ],
+        "on": true
+      }
+    },
+    {
+      "about": [
+        "r1"
+      ],
+      "here": false,
+      "name": "alert.rule",
+      "saidAt": "2026-10-15T19:59:58Z",
+      "value": {
+        "above": 300,
+        "account": "bbbbbbbb-2222-4222-8222-0000000000b2",
+        "metric": "week_cost",
+        "name": "Busy week",
+        "on": true
+      }
+    },
+    {
+      "about": [
+        "c1"
+      ],
+      "here": false,
+      "name": "collection",
+      "saidAt": "2026-10-15T19:59:54Z",
+      "value": {
+        "except": [
+          "folder:w1:/work/acme/site"
+        ],
+        "hex": "#eb5757",
+        "inside": [
+          "c2"
+        ],
+        "name": "Work",
+        "order": 1
+      }
+    },
+    {
+      "about": [
+        "c2"
+      ],
+      "here": false,
+      "name": "collection",
+      "saidAt": "2026-10-15T19:59:55Z",
+      "value": {
+        "name": "Acme",
+        "order": 2,
+        "projects": [
+          "folder:w1:/work/acme/site"
+        ]
+      }
+    },
+    {
+      "about": [
+        "c1"
+      ],
+      "here": true,
+      "name": "collection.folders",
+      "saidAt": "2026-10-15T19:59:56Z",
+      "value": {
+        "folders": [
+          "/work/*/api"
+        ]
+      }
+    },
+    {
+      "about": [
+        "folder:w1:/work/acme/site"
+      ],
+      "here": false,
+      "name": "project.budget",
+      "saidAt": "2026-10-15T19:59:52Z",
+      "value": {
+        "day_usd": 1.5,
+        "on": true,
+        "week_usd": 10
+      }
+    },
+    {
+      "about": [
+        "folder:w1:/work/acme/site"
+      ],
+      "here": false,
+      "name": "project.color",
+      "saidAt": "2026-10-15T19:59:51Z",
+      "value": {
+        "hex": "#2f80ed"
+      }
+    },
+    {
+      "about": [
+        "folder:w1:/work/acme/site",
+        "folder:w1:/work/globex/api"
+      ],
+      "here": false,
+      "name": "project.pair",
+      "saidAt": "2026-10-15T19:59:53Z",
+      "value": {
+        "one": false,
+        "other": "folder:w1:/work/acme/site",
+        "project": "folder:w1:/work/globex/api"
+      }
+    }
+  ]
+}

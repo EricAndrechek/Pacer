@@ -162,7 +162,8 @@ pub fn typed(path: &Path, home: &Path) -> String {
     }
 }
 
-fn quoted(text: &str) -> String {
+/// As a shell reads it.
+pub fn quoted(text: &str) -> String {
     let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "/._-+@%:".contains(letter);
     if text.chars().all(is_plain) {
         text.to_owned()

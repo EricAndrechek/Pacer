@@ -55,7 +55,8 @@ impl Keep {
         if news.topics.contains(&Topic::Accounts) || news.topics.contains(&Topic::Limits) {
             kept.accounts = None;
         }
-        if news.looked > 0 || news.topics.contains(&Topic::Machines) {
+        let names = [Topic::Machines, Topic::Settings];
+        if news.looked > 0 || names.iter().any(|topic| news.topics.contains(topic)) {
             kept.projects = None;
         }
         if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {

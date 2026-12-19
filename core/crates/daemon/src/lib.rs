@@ -29,6 +29,7 @@ mod long;
 mod renew;
 mod routes;
 mod server;
+mod settings;
 #[cfg(test)]
 mod testing;
 mod widgets;
@@ -40,6 +41,6 @@ pub use hub::{Hub, Parts};
 pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use renew::{Renew, renew};
-pub use routes::{Reply, reply};
+pub use routes::{Reply, decoded, reply};
 pub use server::{GUEST, Server, endpoints};
 pub use widgets::{Put, keep_widgets};

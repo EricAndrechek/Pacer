@@ -7,6 +7,7 @@ mod limits;
 mod metrics;
 pub(crate) mod question;
 mod sessions;
+mod set_up;
 mod understood;
 mod usage;
 mod widgets;

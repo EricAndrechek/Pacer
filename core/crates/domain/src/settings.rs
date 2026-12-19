@@ -1,0 +1,34 @@
+//! What people set up, as `core/docs/settings.md` has it: the names that settings have, and
+//! the values. A value is read here and nowhere else, so that nobody stores one that the next
+//! reader cannot use.
+
+mod alerts;
+mod collections;
+pub(crate) mod fields;
+mod name;
+mod projects;
+
+pub use alerts::{
+    AlertRule, DayCostAlert, DaySummary, EARLY_RESET_IS_ON, LimitAlert, Metric, Switched,
+};
+pub use collections::{Collection, CollectionFolders, is_in};
+pub use name::{ONE_OF_EACH, SettingName};
+pub use projects::{ProjectBudget, ProjectColor};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::Invalid;
+
+/// The value of one kind of setting.
+pub trait SettingValue: Sized + Serialize {
+    /// Says which field is wrong. Fields that nobody here knows are none of them.
+    fn read(value: &Value) -> Result<Self, Invalid>;
+
+    fn value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests;
