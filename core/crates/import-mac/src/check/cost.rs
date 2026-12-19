@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use pacer_domain::Zone;
-use pacer_ports::Store;
+use pacer_ports::{Dim, Store};
 
-use super::requests::{Group, counted};
+use super::days::{Group, counted};
 use crate::error::Result;
 use crate::old::{DAYS, OldStore, filled, int, real};
 
@@ -31,9 +31,9 @@ pub fn check(old: &OldStore, store: &dyn Store, zone: &Zone) -> Result<Cost> {
     if !old.has(&DAYS) {
         return Ok(cost);
     }
-    let here: BTreeMap<Group<String>, _> = counted(store, zone.clone())?
+    let here: BTreeMap<Group<String>, _> = counted(store, zone.clone(), vec![Dim::Model])?
         .into_iter()
-        .map(|((day, model), of)| ((day.to_string(), model), of))
+        .map(|((day, by), of)| ((day.to_string(), by), of))
         .collect();
     let names = [
         "ZDATE",
@@ -51,7 +51,7 @@ pub fn check(old: &OldStore, store: &dyn Store, zone: &Zone) -> Result<Cost> {
         for (count, column) in tokens.iter_mut().zip(3..) {
             *count = int(row, column)?.unwrap_or(0);
         }
-        let group = (filled(row, 0)?.unwrap_or_default(), filled(row, 1)?);
+        let group = (filled(row, 0)?.unwrap_or_default(), vec![filled(row, 1)?]);
         // Without the number of requests, which the app's totals do not have.
         let here = here
             .get(&group)

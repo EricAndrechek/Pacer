@@ -20,6 +20,28 @@ pub struct Known {
     sessions: HashSet<SessionId>,
 }
 
+/// What a transcript has said of what a request used.
+#[derive(Clone, Copy, Hash)]
+enum Said {
+    /// All of it.
+    End,
+    /// So much output until then. It can still learn of more.
+    SoFar(u64),
+    /// Nothing but zeros, be it finished or not: a session that was forked begins with such
+    /// copies of what was said before. That is no news of one that the app has tokens for.
+    Nothing,
+}
+
+impl Said {
+    fn by(request: &Request) -> Self {
+        match request.tokens.output {
+            _ if request.tokens.is_only_zeros() => Self::Nothing,
+            _ if request.finished => Self::End,
+            output => Self::SoFar(output.unwrap_or(0)),
+        }
+    }
+}
+
 impl Known {
     pub fn read(store: &dyn Store) -> Result<Self> {
         let mut known = Self::default();
@@ -35,9 +57,7 @@ impl Known {
         if request.source.as_str() != TRANSCRIPT {
             return;
         }
-        // One that is not finished can still learn of more output.
-        let output = (!request.finished).then_some(request.tokens.output.unwrap_or(0));
-        self.requests.insert(number(request, output));
+        self.requests.insert(hash(request, Said::by(request)));
         for session in request.session.iter().chain(&request.other_sessions) {
             if !self.sessions.contains(session) {
                 self.sessions.insert(session.clone());
@@ -47,9 +67,11 @@ impl Known {
 
     /// Whether a transcript has said all that `request` says of what was used.
     pub fn has(&self, request: &Request) -> bool {
-        let output = Some(request.tokens.output.unwrap_or(0));
-        let has = |output| self.requests.contains(&number(request, output));
-        has(None) || has(output)
+        // Nothing from the old store is finished.
+        let all = [Said::End, Said::by(request)];
+        all.map(|said| hash(request, said))
+            .iter()
+            .any(|it| self.requests.contains(it))
     }
 
     pub fn has_session(&self, session: &SessionId) -> bool {
@@ -57,12 +79,15 @@ impl Known {
     }
 }
 
-/// What tells a request from every other, whoever read it. With `output` only for a copy
-/// that is not finished.
-pub fn number(request: &Request, output: Option<u64>) -> u64 {
+/// What tells a request from every other, whoever read it.
+pub fn number(request: &Request) -> u64 {
+    hash(request, ())
+}
+
+fn hash(request: &Request, also: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     name(request).hash(&mut hasher);
-    output.hash(&mut hasher);
+    also.hash(&mut hasher);
     hasher.finish()
 }
 

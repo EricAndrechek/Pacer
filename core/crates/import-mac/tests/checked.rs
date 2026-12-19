@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use pacer_domain::{Fact, RequestId};
+use pacer_domain::{AccountId, AccountLink, Fact, RequestId, SessionId};
 use pacer_import_mac::{Check, Held, Whose, Why};
 use pacer_ports::testing::MemoryStore;
 
@@ -168,6 +168,82 @@ fn it_fails_when_a_link_or_a_folder_is_missing() {
     });
     assert_eq!(check.folders.missing, 1);
     assert!(!check.holds());
+}
+
+/// A transcript's copy with nothing but zeros stood for the row that the app had read, and the
+/// row was left out as known.
+#[test]
+fn it_fails_when_a_row_counts_for_nothing() {
+    let mac = Mac::new();
+    mac.take_in();
+    let zeros = r#"{"type":"assistant","timestamp":"2026-03-05T12:02:00.500Z","sessionId":"s-fork","requestId":"req_03","message":{"id":"msg_03","model":"claude-opus-4-5-20251101","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}}"#;
+    mac.transcript("s-fork", &[format!("{zeros}\n")]);
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+    let check = with(&mac, |fact| {
+        let is_row = matches!(&fact, Fact::Request(it) if it.source.as_str() == "mac-store");
+        (!(is_row && is(&fact, "msg_03"))).then_some(fact)
+    });
+    assert_eq!((check.requests.missing, check.requests.less), (0, 1));
+    assert!(!check.holds());
+}
+
+/// Also while its account, its plan and all sums are right: what is wrong is what the session
+/// does next.
+#[test]
+fn it_fails_when_a_session_was_linked_that_followed_the_login() {
+    let mac = imported();
+    let link = |of: &'static str, account: Option<&'static str>| {
+        let linked = |fact: &Fact| match fact {
+            Fact::Account(link) if link.session.as_ref()?.as_str() == "s-profile" => {
+                Some(link.clone())
+            }
+            _ => None,
+        };
+        let one = mac.facts().iter().find_map(linked).unwrap();
+        let mut facts = mac.facts();
+        facts.push(Fact::from(AccountLink {
+            session: Some(SessionId::new(of)),
+            account: account.map(|it| AccountId::in_realm("anthropic", it)),
+            ..one
+        }));
+        let mut other = Mac::without_transcripts();
+        other.store = MemoryStore::with_id(pacer_ports::Store::id(&mac.store).clone());
+        other.keep(facts);
+        other.check()
+    };
+    // As everybody's, at all times or at one.
+    for (of, account) in [("s-gone", Some("acme")), ("s-mixed", Some("globex"))] {
+        let check = link(of, account);
+        assert_eq!((check.links.missing, check.links.wrong), (0, 1), "{of}");
+        assert!(!check.holds());
+    }
+    // To nobody, as the app did not know whose it was.
+    assert_eq!(link("s-gap", None).links.wrong, 1);
+    // The one that is there already.
+    let check = link("s-profile", Some("globex"));
+    assert!(check.holds(), "{check:#?}");
+}
+
+/// The app goes on after an import, and a login can come to be a session's own one.
+#[test]
+fn a_link_of_an_earlier_run_is_borne_out_by_what_its_session_did_first() {
+    let mac = imported();
+    mac.change(
+        "UPDATE ZACCOUNTACTIVATION SET ZENDEDAT = 794690000 WHERE Z_PK = 4;
+         INSERT INTO ZACCOUNTACTIVATION (Z_PK, ZSTARTEDAT, ZACCOUNTID, ZSOURCE)
+           VALUES (9, 794690000, 'globex', 'observed');",
+    );
+    mac.change(
+        "INSERT INTO ZTOKENSAMPLE (Z_PK, ZDEDUPKEY, ZSAMPLEDAT, ZSESSIONID, ZMODEL, ZACCOUNTID, \
+         ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS, \
+         ZCACHECREATION1HTOKENS) VALUES (30, 'msg_30:req_30', 794700000, 's-profile', \
+         'model-a', 'globex', 1, 2, 0, 0, 0)",
+    );
+    let taken = mac.take_in();
+    assert_eq!(taken.links.added, 1);
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
 }
 
 #[test]

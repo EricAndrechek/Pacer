@@ -35,10 +35,11 @@ INSERT INTO ZTOKENSAMPLE (Z_PK, Z_ENT, Z_OPT, ZDEDUPKEY, ZSAMPLEDAT, ZDATE, ZLOC
   (12, 24, 1, 'msg_13:req_13', 794491260, '2026-03-06', 12, 's-gone', 'claude-opus-4-5-20251101', '/work/acme/app', '/work/acme/app', 'acme', -5, 25, 0, 0, 0, NULL, '2.1.60', NULL, NULL, NULL),
   -- While nobody was logged in, as far as the app knew.
   (13, 24, 1, 'msg_20:req_20', 794586600, '2026-03-07', 14, 's-gap', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', NULL, 1, 100, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
-  -- A session on another login than the rest, one that changed its login, and one of an agent
-  -- of Claude Desktop's, in a folder of its virtual machine.
-  (14, 24, 1, 'msg_21:req_21', 794590200, '2026-03-07', 15, 's-profile', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 2, 200, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
-  (15, 24, 1, 'msg_22:req_22', 794590260, '2026-03-07', 15, 's-profile', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 3, 300, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
+  -- A session on another login than the rest, long after the last change of it; one that
+  -- changed its login, and one of an agent of Claude Desktop's, in a folder of its virtual
+  -- machine.
+  (14, 24, 1, 'msg_21:req_21', 794595600, '2026-03-07', 17, 's-profile', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 2, 200, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
+  (15, 24, 1, 'msg_22:req_22', 794595660, '2026-03-07', 17, 's-profile', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 3, 300, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
   (16, 24, 1, 'msg_23:req_23', 794590320, '2026-03-07', 15, 's-mixed', 'claude-opus-4-5-20251101', '/private/tmp/try', '/private/tmp/try', 'acme', 4, 400, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
   (17, 24, 1, 'msg_24:req_24', 794590380, '2026-03-07', 15, 's-mixed', 'claude-opus-4-5-20251101', '/private/tmp/try', '/private/tmp/try', 'globex', 5, 500, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
   (18, 24, 1, 'msg_25:req_25', 794590440, '2026-03-07', 15, 's-agent', 'claude-opus-4-5-20251101', '/sessions/brave-otter', 'Claude Desktop (agent)', 'acme', 6, 600, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL);

@@ -225,7 +225,7 @@ fn a_session_on_another_login_has_a_link_of_its_own() {
         profile.account.as_ref().unwrap().as_str(),
         "anthropic/globex"
     );
-    assert_eq!(profile.at, minutes_after_noon(210));
+    assert_eq!(profile.at, minutes_after_noon(300));
     assert_eq!(profile.evidence.as_str(), "imported");
 
     // An agent of Claude Desktop's is on a login of its own, also where that is the same
@@ -233,6 +233,76 @@ fn a_session_on_another_login_has_a_link_of_its_own() {
     assert_eq!(agent.session.as_ref().unwrap().as_str(), "s-agent");
     assert_eq!(agent.account.as_ref().unwrap().as_str(), "anthropic/acme");
     assert_eq!(agent.evidence, Evidence::SessionRecord);
+}
+
+/// What the sessions of `rows` are linked to: a session, a minute after noon, and whose the app
+/// said that the request was. Globex was logged in from noon for two hours, then nobody for
+/// one, and then Acme.
+fn linked(rows: &[(&str, i64, &str)]) -> Vec<(String, String)> {
+    let mac = Mac::without_transcripts();
+    mac.change("DELETE FROM ZTOKENSAMPLE");
+    for (row, (session, minute, whose)) in (1..).zip(rows) {
+        let at = 794_577_600 + minute * 60;
+        mac.change(&format!(
+            "INSERT INTO ZTOKENSAMPLE (Z_PK, ZDEDUPKEY, ZSAMPLEDAT, ZSESSIONID, ZMODEL, \
+             ZACCOUNTID, ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS, \
+             ZCACHECREATION1HTOKENS) VALUES ({row}, 'msg_{row}:req_{row}', {at}, '{session}', \
+             'model-a', {whose}, 1, 2, 0, 0, 0)"
+        ));
+    }
+    mac.take_in();
+    let links = links(&mac).into_iter().filter_map(|link| {
+        let account = link
+            .account
+            .map_or("nobody".to_owned(), |it| it.to_string());
+        Some((link.session?.to_string(), account))
+    });
+    links.collect()
+}
+
+/// A link is for good, and one for a session counts for all that it ever does.
+#[test]
+fn a_session_gets_a_link_only_when_every_request_says_so_and_one_for_sure() {
+    let (acme, globex) = ("'acme'", "'globex'");
+    let of_globex = [("s1".to_owned(), "anthropic/globex".to_owned())];
+    // Long after Acme signed in.
+    assert_eq!(
+        linked(&[("s1", 241, globex), ("s1", 245, globex)]),
+        of_globex
+    );
+    // One that began soon after it, and went on.
+    assert_eq!(
+        linked(&[("s1", 181, globex), ("s1", 241, globex)]),
+        of_globex
+    );
+    // One request was as everybody's, so the session follows the login like everybody.
+    assert_eq!(linked(&[("s1", 100, globex), ("s1", 245, globex)]), []);
+    assert_eq!(linked(&[("s1", 200, acme), ("s1", 245, globex)]), []);
+    // Soon after the login has changed, a session can still be on the one before.
+    assert_eq!(linked(&[("s1", 181, globex), ("s1", 238, globex)]), []);
+    assert_eq!(linked(&[("s1", 125, globex), ("s1", 190, globex)]), []);
+    // Two accounts, and neither is the login's.
+    assert_eq!(linked(&[("s1", 70, acme), ("s1", 245, globex)]), []);
+}
+
+/// That the app did not know whose a request was says nothing of who was logged in.
+#[test]
+fn nobody_is_linked_to_nobody_but_an_agent() {
+    for nobody in ["NULL", "''", "'default'"] {
+        assert_eq!(linked(&[("s1", 245, nobody), ("s1", 250, nobody)]), []);
+        let mac = Mac::new();
+        mac.change(&format!(
+            "UPDATE ZTOKENSAMPLE SET ZACCOUNTID = {nobody} \
+             WHERE ZSESSIONID IN ('s-agent', 's-profile')"
+        ));
+        mac.take_in();
+        let sessions: Vec<_> = links(&mac)
+            .into_iter()
+            .filter_map(|it| Some((it.session?, it.account)))
+            .collect();
+        // Its login is one of its own, so it was not everybody's.
+        assert_eq!(sessions, [(SessionId::new("s-agent"), None)], "{nobody}");
+    }
 }
 
 /// The app had two ways to know of another login. Where no profile had this one, it was the

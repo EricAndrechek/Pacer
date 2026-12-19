@@ -145,6 +145,72 @@ fn a_transcript_counts_before_the_old_store() {
     }
 }
 
+/// A session that was forked begins with copies of what was said before, and some of those say
+/// that they are finished and that nothing was used. The app had read the answer itself.
+#[test]
+fn a_copy_of_zeros_in_a_transcript_does_not_stand_for_the_app_s_row() {
+    let zeros = |finished| {
+        let mut zeros = read(TRANSCRIPT, Some("msg_1"), "req_1", 0, finished);
+        if let Fact::Request(request) = &mut zeros {
+            request.tokens.input = Some(0);
+        }
+        zeros
+    };
+    for finished in [true, false] {
+        for is_before in [true, false] {
+            let case = format!("{finished} {is_before}");
+            let mac = Mac::without_transcripts();
+            rows(&mac, &[("msg_1:req_1", 900)]);
+            if is_before {
+                mac.keep(vec![zeros(finished)]);
+            }
+            let taken = mac.take_in();
+            assert_eq!((taken.known, taken.requests.added), (0, 1), "{case}");
+            mac.keep(vec![zeros(finished)]);
+            assert_eq!(counted(&mac), (1, 900), "{case}");
+            let check = mac.check();
+            assert!(check.holds(), "{case}: {check:#?}");
+            assert_eq!(check.requests.same(), 1, "{case}");
+        }
+        // Where the app had nothing but zeros either, the transcript has said it.
+        let mac = Mac::without_transcripts();
+        rows(&mac, &[("msg_1:req_1", 0)]);
+        mac.change("UPDATE ZTOKENSAMPLE SET ZINPUTTOKENS = 0");
+        mac.keep(vec![zeros(finished)]);
+        let taken = mac.take_in();
+        assert_eq!((taken.known, taken.requests.added), (1, 0));
+        assert!(mac.check().holds());
+    }
+}
+
+/// Of the old store nothing is ever finished, so a push would find every message of a request
+/// open. It knows of no messages, and has all of the request or less.
+#[test]
+fn telemetry_counts_for_a_whole_request_or_not_at_all() {
+    let messages = [("msg_1:req_1", 100), ("msg_2:req_1", 200)];
+    // What it says was written, and what counts of both together.
+    for (output, counts) in [
+        (7, (2, 300)),
+        (200, (2, 300)),
+        (300, (2, 300)),
+        (350, (2, 350)),
+    ] {
+        let telemetry = read("telemetry", None, "req_1", output, true);
+        for is_before in [true, false] {
+            let mac = Mac::without_transcripts();
+            rows(&mac, &messages);
+            if is_before {
+                mac.keep(vec![telemetry.clone()]);
+            }
+            mac.take_in();
+            mac.keep(vec![telemetry.clone()]);
+            assert_eq!(counted(&mac), counts, "{output} {is_before}");
+            let check = mac.check();
+            assert!(check.holds(), "{output} {is_before}: {check:#?}");
+        }
+    }
+}
+
 #[test]
 fn two_messages_of_one_request_stay_two() {
     let messages = [("msg_1:req_1", 100), ("msg_2:req_1", 200)];

@@ -3,8 +3,11 @@
 //! would agree with itself.
 
 mod cost;
+mod days;
 mod readings;
 mod requests;
+mod sessions;
+mod several;
 mod whose;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +20,7 @@ use crate::folders::folders;
 use crate::logins::Links;
 use crate::old::OldStore;
 
+use days::Days;
 use readings::Readings;
 
 pub use cost::Cost;
@@ -65,13 +69,14 @@ impl Check {
 
 /// `zone` is the one whose days the app counted in. `store` must have its totals by `rules`.
 pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver, zone: &Zone) -> Result<Check> {
+    let before = Days::here(store)?;
     let here = store.account_links()?.value;
     let links = links(old, store, &here)?;
     let owners = AccountLinks::new(here);
     let (whose, projects) = whose::check(old, store, rules, &owners)?;
     let mut readings = Readings::read(old, &owners, store.id())?;
     Ok(Check {
-        requests: requests::check(old, store, &mut readings)?,
+        requests: requests::check(old, store, &owners, &before, &mut readings)?,
         readings: readings.held(),
         limits: readings.limits(),
         unnamed: readings.unnamed,
@@ -85,13 +90,17 @@ pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver, zone: &Zone
 
 fn links(old: &OldStore, store: &dyn Store, here: &[AccountLink]) -> Result<Held> {
     let there = Links::read(old, store.id())?;
+    let unfounded = sessions::unfounded(old, here, &there.sessions, store.id())?;
     let key = |link: &AccountLink| (link.session.clone(), link.login.clone(), link.at);
     let here: BTreeMap<_, _> = here
         .iter()
         .filter(|link| link.writer == *store.id())
         .map(|link| (key(link), &link.account))
         .collect();
-    let mut held = Held::default();
+    let mut held = Held {
+        wrong: unfounded,
+        ..Held::default()
+    };
     for link in there.login.iter().chain(&there.sessions) {
         held.there += 1;
         match here.get(&key(link)) {

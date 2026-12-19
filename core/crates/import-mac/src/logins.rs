@@ -150,7 +150,8 @@ impl Spans {
             let in_profiles = self.in_profiles.as_ref();
             in_profiles.is_some_and(|all| !all.contains(account))
         };
-        if whose.is_of_an_agent || whose.account.as_ref().is_some_and(has_none) {
+        let account = whose.account.as_ref().map(|(name, _)| name);
+        if whose.is_of_an_agent || account.is_some_and(has_none) {
             Evidence::SessionRecord
         } else {
             Evidence::from(IMPORTED.to_owned())
@@ -240,16 +241,47 @@ fn login(spans: &[Span], accounts: &Accounts, writer: &WriterId) -> Vec<AccountL
     links
 }
 
+/// How long the login has to have been somebody else's before a request proves that its session
+/// was not on it. Claude Code goes on with the login it had for a while after another one
+/// signed in, and the app learned of that up to some minutes late: in a real file, sessions
+/// that did follow the login disagreed with it for up to a quarter of an hour after a change.
+/// Of those that never agreed with it, each had a request more than an hour after one.
+const FOR_SURE_MS: i64 = 60 * 60 * 1000;
+
 /// What the rows of one session say of whose it was.
 struct Whose {
     first: UtcMs,
-    account: Option<String>,
-    /// They name more than one.
+    account: Option<(String, AccountId)>,
+    /// They name more than one, or one and nobody.
     differs: bool,
-    /// Some of them were made while the login was somebody else's.
-    is_elsewhere: bool,
+    /// Some of them were made by whoever was logged in.
+    follows: bool,
+    /// Some of them were made long after somebody else had signed in.
+    is_sure: bool,
     /// Claude Desktop's agents sign in by themselves, also where that is the same account.
     is_of_an_agent: bool,
+}
+
+impl Whose {
+    /// A link is for good, and stands for all that its session does. So one request that looks
+    /// as if it was somebody else's is not enough, and that the app did not know whose they
+    /// were says nothing of the login.
+    fn was_elsewhere(&self) -> bool {
+        self.account.is_some() && !self.follows && self.is_sure
+    }
+}
+
+/// Since when it has been the same account, for each link of the login.
+fn signed_in(login: &[AccountLink]) -> Vec<UtcMs> {
+    let mut since: Vec<UtcMs> = Vec::with_capacity(login.len());
+    for (index, link) in login.iter().enumerate() {
+        let before = index.checked_sub(1).map(|before| &login[before]);
+        since.push(match (before, since.last()) {
+            (Some(before), Some(since)) if before.account == link.account => *since,
+            _ => link.at,
+        });
+    }
+    since
 }
 
 fn sessions(
@@ -259,6 +291,7 @@ fn sessions(
     accounts: &Accounts,
     writer: &WriterId,
 ) -> Result<Vec<AccountLink>> {
+    let since = signed_in(login);
     let mut sessions: BTreeMap<String, Whose> = BTreeMap::new();
     // The same few names for every row.
     let mut ids: HashMap<String, Option<AccountId>> = HashMap::new();
@@ -271,47 +304,45 @@ fn sessions(
         let (Some(session), Some(at)) = (filled(row, 0)?, time(row, 1)?) else {
             return Ok(true);
         };
-        let account = filled(row, 2)?;
-        let id = match &account {
-            Some(name) => match ids.get(name) {
-                Some(id) => id.as_ref(),
-                None => ids
-                    .entry(name.clone())
-                    .or_insert_with(|| mac::account(name))
-                    .as_ref(),
-            },
-            None => None,
-        };
-        let before = login.partition_point(|link| link.at <= at).checked_sub(1);
-        let is_of_an_agent = filled(row, 3)?.is_some_and(|project| mac::is_of_an_agent(&project));
-        let is_elsewhere = before.and_then(|last| login[last].account.as_ref()) != id;
-        match sessions.get_mut(&session) {
-            Some(whose) => {
-                whose.first = whose.first.min(at);
-                whose.differs |= whose.account != account;
-                whose.is_elsewhere |= is_elsewhere;
-                whose.is_of_an_agent |= is_of_an_agent;
-            }
+        let name = filled(row, 2)?;
+        let id = name.as_ref().and_then(|name| match ids.get(name) {
+            Some(id) => id.clone(),
             None => {
-                let whose = Whose {
-                    first: at,
-                    account,
-                    differs: false,
-                    is_elsewhere,
-                    is_of_an_agent,
-                };
-                sessions.insert(session, whose);
+                let id = mac::account(name);
+                ids.insert(name.clone(), id.clone());
+                id
             }
-        }
+        });
+        let before = login.partition_point(|link| link.at <= at).checked_sub(1);
+        let follows = before.and_then(|last| login[last].account.as_ref()) == id.as_ref();
+        // From before any login that the app knew of, there is none that it could follow.
+        let is_sure = !follows && before.is_none_or(|last| at.0 - since[last].0 >= FOR_SURE_MS);
+        let is_of_an_agent = filled(row, 3)?.is_some_and(|project| mac::is_of_an_agent(&project));
+        let account = name.zip(id);
+        let whose = sessions.entry(session).or_insert_with(|| Whose {
+            first: at,
+            account: account.clone(),
+            differs: false,
+            follows: false,
+            is_sure: false,
+            is_of_an_agent: false,
+        });
+        whose.first = whose.first.min(at);
+        let ids = [&whose.account, &account].map(|it| it.as_ref().map(|(_, id)| id));
+        whose.differs |= ids[0] != ids[1];
+        whose.follows |= follows;
+        whose.is_sure |= is_sure;
+        whose.is_of_an_agent |= is_of_an_agent;
         Ok(true)
     })?;
     let links = sessions
         .into_iter()
-        .filter(|(_, whose)| (whose.is_elsewhere || whose.is_of_an_agent) && !whose.differs);
+        .filter(|(_, whose)| (whose.was_elsewhere() || whose.is_of_an_agent) && !whose.differs);
     let links = links.map(|(session, whose)| {
         let evidence = spans.evidence(&whose);
         let at = whose.first.max(UtcMs(0));
-        let link = accounts.link(whose.account.as_deref(), at, evidence, writer);
+        let account = whose.account.as_ref().map(|(name, _)| name.as_str());
+        let link = accounts.link(account, at, evidence, writer);
         AccountLink {
             session: Some(SessionId::new(session)),
             ..link
