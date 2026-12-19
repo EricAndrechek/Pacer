@@ -44,6 +44,15 @@ public struct Snapshot: Decodable, Sendable, Equatable {
         public let ingestLagSeconds: Int?
         public let allUnderstood: Bool?
         public let notUnderstood: [NotUnderstood]?
+        /// Why the provider's server says nothing newer. Nil when nothing is in the way.
+        public let trouble: Trouble?
+    }
+
+    public struct Trouble: Decodable, Sendable, Equatable {
+        /// `off`, `no-login`, `login-ended`, `signed-out`, `refused`, `too-often`, `no-network` or
+        /// `not-understood`. There can be new ones.
+        public let why: String
+        public let nextTryAt: Date?
     }
 
     public struct Limits: Decodable, Sendable, Equatable {
@@ -60,6 +69,11 @@ public struct Snapshot: Decodable, Sendable, Equatable {
         public let identity: String
         public let label: String
         public let group: String
+        public let lengthSeconds: Int?
+        /// Whether it is the one of all of them that binds now. Nil where only a session told.
+        public let isActive: Bool?
+        /// The server's own word for how full it is, as `normal` or `warning`.
+        public let severity: String?
         public let usedPercent: Double
         public let resetsAt: Date?
         public let sampledAt: Date

@@ -27,6 +27,8 @@ enum LiveRenderMode {
         case sidebar
         /// The window to send feedback, in each state.
         case feedback
+        /// The first tab, whole.
+        case dashboard
     }
 
     private struct Picture {
@@ -122,6 +124,8 @@ enum LiveRenderMode {
                     EngineLine()
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
+        case .dashboard:
+            Picture(name: "", width: 1200, view: AnyView(DashboardView()))
         case .sidebar, .feedback:
             nil
         }
@@ -131,6 +135,9 @@ enum LiveRenderMode {
     private static func states(of page: Page) -> [Picture] {
         switch page {
         case .label, .menu, .frame: []
+        case .dashboard:
+            [Picture(name: "light", width: 1200, scheme: .light, view: AnyView(DashboardView())),
+             Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
         case .sidebar: sidebars
         case .feedback: feedbackWindows
         }

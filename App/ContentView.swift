@@ -90,7 +90,9 @@ struct ContentView: View {
     @ViewBuilder
     private var tab: some View {
         switch open {
-        case .dashboard, .history, .projects, .models, .settings:
+        case .dashboard:
+            DashboardView()
+        case .history, .projects, .models, .settings:
             Text("\(open.title) is not here yet.").foregroundStyle(.secondary)
         }
     }

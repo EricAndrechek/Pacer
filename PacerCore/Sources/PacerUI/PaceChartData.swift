@@ -40,6 +40,17 @@ public extension PaceChartView.Data {
             latestUsed: usedPct, resetsAt: resetsAt, duration: duration, now: now)
     }
 
+    /// The same line some time later, when nothing else was read: it goes on at its level up to
+    /// `now`, unless that is a gap away.
+    func reaching(_ now: Date) -> PaceChartView.Data {
+        let end = min(now, resetsAt)
+        guard let last = points.last, last.time < end else { return self }
+        let gap = ReadingCoverage.isGap(from: last.time, to: end)
+        return PaceChartView.Data(
+            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
+            points: points + [Point(time: end, value: usedPct, gapBefore: gap)], usedPct: usedPct)
+    }
+
     /// Clip to the cycle, sort ascending, and pin a tail at "now" so the line
     /// tracks to the current time even when the newest poll is a few minutes
     /// old. The tail is clamped to the reset: once `now > resetsAt` (cycle

@@ -138,7 +138,8 @@ public extension Snapshot.Limits {
                 // Who told it called it “Fable”, or by the id of the model that was asked.
                 displayName: isScoped ? pacerModelDisplayName(window.label) : MenuBarWindows.name(of: window.identity),
                 usedPercentage: window.usedPercent, sampledAt: window.sampledAt, resetsAt: window.resetsAt,
-                duration: MenuBarWindows.duration(group: window.group), group: window.group, isScoped: isScoped)
+                duration: window.lengthSeconds.map(TimeInterval.init) ?? MenuBarWindows.duration(group: window.group),
+                group: window.group, isScoped: isScoped)
         }
         // Every plan has a week, so one without it was not read yet. One with a week and no
         // session has no such limit, as Ultra.

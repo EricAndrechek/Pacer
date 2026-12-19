@@ -211,8 +211,8 @@ private struct HairLine: Shape {
 // MARK: - Pace-chart specialization
 
 /// Everything the share sheet needs to render and name a pace-chart
-/// image. Built by `PaceChartCard` from the same `@Query` data the live
-/// chart draws, so the share image is the live chart, blown up.
+/// image. Built by `PaceColumn` from what the live chart draws, so the share
+/// image is the live chart, blown up.
 struct PaceSharePayload {
     let title: String
     let data: PaceChartView.Data

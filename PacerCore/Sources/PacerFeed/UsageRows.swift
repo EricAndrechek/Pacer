@@ -29,15 +29,14 @@ public extension Usage {
     /// What people read where the daemon has no name for what something was used in or by.
     static let unknown = "(unknown)"
 
-    /// One for each model, of an answer `by: [.model]` without stretches of time.
+    /// One for each model, of an answer `by: [.model]`. Of all its stretches of time together.
     var modelRows: [ModelUsageRow] {
-        rows.map { row in
-            let model = row.model ?? Self.unknown
-            let used = row.breakdown
+        Dictionary(grouping: rows) { $0.model ?? Self.unknown }.sorted { $0.key < $1.key }.map { model, rows in
+            let used = rows.reduce(CostBreakdown.zero) { $0 + $1.breakdown }
             return PacerUsageRow(
                 id: model, label: pacerModelDisplayName(model), color: pacerModelColor(model),
-                tokens: used.tokens, costParts: used.cost, cost: row.costUSD ?? 0,
-                pricePendingModels: row.unpriced > 0 ? [model] : [])
+                tokens: used.tokens, costParts: used.cost, cost: rows.reduce(0) { $0 + ($1.costUSD ?? 0) },
+                pricePendingModels: rows.contains { $0.unpriced > 0 } ? [model] : [])
         }
     }
 
