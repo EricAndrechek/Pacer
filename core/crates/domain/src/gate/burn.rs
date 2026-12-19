@@ -60,24 +60,6 @@ pub fn burn(readings: &[Reading], now: UtcMs, length_ms: i64) -> Burn {
     }
 }
 
-/// Several sessions tell of one limit, each what the server said before it counted
-/// their own answer. So one can arrive with a point less than the one before it, and
-/// use does not fall within a cycle: such a reading says only that the limit was
-/// looked at. A larger fall is a fall (B4).
-pub fn raise_late_answers(readings: &mut [Reading], length_ms: i64, by_at_most: f64) {
-    let mut before: Option<Reading> = None;
-    for reading in readings {
-        if let Some(before) = before
-            && let (Some(_), Some(cycle)) = (reading.resets, before.resets)
-            && same_cycle(reading.resets, cycle, length_ms)
-            && before.percent - reading.percent <= by_at_most
-        {
-            reading.percent = reading.percent.max(before.percent);
-        }
-        before = Some(*reading);
-    }
-}
-
 fn since(readings: &[Reading], from: UtcMs) -> &[Reading] {
     &readings[readings.partition_point(|reading| reading.at < from)..]
 }

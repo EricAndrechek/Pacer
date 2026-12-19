@@ -70,37 +70,6 @@ fn cases() -> Option<PathBuf> {
 }
 
 #[test]
-fn an_answer_that_came_late_is_no_reset() {
-    let of = [
-        (1200, 40.0, Some(9000)),
-        (600, 44.0, Some(9000)),
-        (30, 48.0, Some(9000)),
-        (10, 47.0, Some(9000)),
-    ];
-    let mut late = readings(&of);
-    let cut = burn(&late, NOW, 5 * HOUR_MS);
-    assert_eq!(cut.half_hour, None);
-
-    raise_late_answers(&mut late, 5 * HOUR_MS, 2.0);
-    assert_eq!(late.last().unwrap().percent, 48.0);
-    let whole = burn(&late, NOW, 5 * HOUR_MS);
-    assert!(whole.half_hour.unwrap() > 20.0);
-}
-
-#[test]
-fn a_real_fall_and_another_cycle_are_left_alone() {
-    for (before, after) in [
-        ((600, 48.0, Some(9000)), (10, 45.0, Some(9000))),
-        ((600, 2.0, Some(-60)), (10, 0.0, Some(17_000))),
-        ((600, 2.0, None), (10, 0.0, None)),
-    ] {
-        let mut both = readings(&[before, after]);
-        raise_late_answers(&mut both, 5 * HOUR_MS, 2.0);
-        assert_eq!(both[1].percent, after.1);
-    }
-}
-
-#[test]
 fn the_next_reading_is_as_far_off_as_the_last_ones_were_apart() {
     let every = |step: usize| {
         let of: Vec<_> = (0..1800)

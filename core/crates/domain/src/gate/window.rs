@@ -20,7 +20,7 @@ pub struct Window {
     /// The provider said that it refuses requests over this limit, and nothing newer
     /// says that it stopped.
     pub refusing: bool,
-    /// Seconds until it resets, 0 when that is due.
+    /// Seconds until it resets. 0 or less when that is due, and the reading older.
     pub resets_in: Option<i64>,
     pub length_ms: i64,
     pub half_hour: Option<f64>,
