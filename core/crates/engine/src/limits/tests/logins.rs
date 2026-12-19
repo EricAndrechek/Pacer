@@ -349,6 +349,13 @@ fn a_login_that_is_not_known_is_not_the_one_that_was_there_before() {
     world.learn([moved(30, "", None, Evidence::LoginFile)]);
     assert_eq!(active(&world), [("acme".to_owned(), false)]);
     assert!(world.ask(|asked| Ok(asked.default_login())).is_none());
+    // Somebody asked the server about a login that lies there.
+    let asked = LimitReading {
+        session: None,
+        ..of("acme", day(20, 99.0, "s1"))
+    };
+    world.learn([asked.into()]);
+    assert_eq!(active(&world), [("acme".to_owned(), false)]);
     // A session says whose it is.
     world.learn([of("acme", day(10, 99.0, "s1")).into()]);
     assert_eq!(active(&world), [("acme".to_owned(), true)]);

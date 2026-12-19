@@ -203,8 +203,10 @@ impl Owners {
         last.account.is_none().then_some(last.at)
     }
 
-    pub(super) fn is_heard_since(&self, account: &str, since: UtcMs) -> bool {
-        let mut later = self.readings().rev().filter(|(it, _)| it.at >= since);
+    /// Whether a session was told its limits. Somebody else's can be asked for.
+    pub(super) fn is_used_since(&self, account: &str, since: UtcMs) -> bool {
+        let is_later = |it: &LimitReading| it.at >= since && it.session.is_some();
+        let mut later = self.readings().filter(|(it, _)| is_later(it));
         later.any(|(_, whose)| name_of(whose) == account)
     }
 

@@ -95,6 +95,7 @@ impl LimitReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AccountId, Evidence, LoginId, ProviderId, SessionId, WriterId};
 
     const HOUR: i64 = 3_600_000;
     const NOW: UtcMs = UtcMs(1_000 * HOUR);
@@ -128,6 +129,43 @@ mod tests {
         let many = later(&[("a", 1, None), ("b", 2, None), ("c", 3, None)]);
         let at: Vec<_> = put(many, Some(UtcMs(NOW.0 - 1))).into_iter().collect();
         assert!(at.iter().all(|(_, at)| *at <= 0), "{at:?}");
+    }
+
+    #[test]
+    fn nobody_is_known_after_a_login_that_was_put_back() {
+        let link = |at: i64, whose: Option<&str>, login: Option<&str>, session: Option<&str>| {
+            let account = whose.map(|whose| AccountId::in_realm("acme", whose));
+            AccountLink {
+                provider: ProviderId::new("agent"),
+                writer: WriterId::new("w"),
+                at: UtcMs(at),
+                account,
+                session: session.map(SessionId::new),
+                login: login.map(LoginId::new),
+                evidence: Evidence::Response,
+                plan: whose.map(|_| "Small".to_owned()),
+                name: None,
+                extras: Extras::default(),
+            }
+        };
+        let links = [
+            link(5, Some("one"), None, None),
+            link(6, Some("two"), None, None),
+            link(7, Some("two"), None, Some("s1")),
+            link(3, Some("one"), Some("work"), None),
+            // Nobody was known there before, either.
+            link(3, Some("one"), Some("other"), None),
+            link(4, None, Some("other"), None),
+        ];
+        let after = nobody_after(&links, UtcMs(9));
+        assert_eq!(
+            after,
+            [
+                link(10, None, None, None),
+                link(10, None, Some("work"), None)
+            ]
+        );
+        assert_eq!(nobody_after(&[], UtcMs(9)), []);
     }
 
     /// A session's 5 hours and its week are one word, from the same login.

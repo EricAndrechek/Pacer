@@ -109,7 +109,7 @@ endpoint. Here several sessions tell, at different times, so:
 
 | Field | |
 | --- | --- |
-| `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. |
+| `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. No `activeAccountId` while somebody is signed in of whom nobody knows who it is; what they use is in the `unattributed` one. |
 | `accounts[].id`, `isActive`, `unattributed`, `firstSeenAt`, `lastSeenAt` | Served. |
 | `accounts[].label`, `displayName` | Served as `Account ` and the end of the id; `label` is the organization's name where that is known. Names people gave in the app are the app's. |
 | `accounts[].usage` (all eight) | Served. |
@@ -167,7 +167,7 @@ Server-sent events, one connection for as long as it is wanted.
 | Event | |
 | --- | --- |
 | `snapshot` | Served: what `/v1/snapshot` says, at once and after each change. A new line of a transcript is told within a second. |
-| `account` with `activeAccountId`, `since` | Served: another account is logged in. |
+| `account` with `activeAccountId`, `since` | Served: another account is logged in. Not sent when nobody knows any more who is. |
 | `clients` | The app's. |
 | a comment, every 20 s | Served, so that both ends notice when the other is gone. |
 

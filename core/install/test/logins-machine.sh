@@ -83,8 +83,9 @@ request
 shares 'who comes next has the next' 2 1 0
 
 echo 'limits off, another login, and limits on'
-/pacer online limits off >/dev/null
 sleep 7 # it looks every five
+/pacer online limits off >/dev/null
+sleep 7
 request
 sign_in globex 3
 request
@@ -96,7 +97,7 @@ shares 'while nobody looks it is nobody' 5 1 0
 answered 'globex 200'
 sleep 2
 request
-shares 'and then it is the one who is there' 5 1 1
+shares 'and then it is the new one, from when the login came' 3 1 3
 /pacer accounts | tr '\n' ' ' | grep -q 'globex[^·]*· active login' && ok 'who is signed in' ||
   not_ok 'accounts' "$(/pacer accounts)"
 
@@ -108,7 +109,7 @@ start
 sleep 1
 request
 # The last look is written down every five minutes. What was done since then is nobody's.
-shares 'and from its last look on it is nobody' 7 2 0
+shares 'and from its last look on it is nobody' 5 2 2
 [ "$(grep -c 'anthropic.com' /how/log)" = 3 ] && ok 'each was asked about once' ||
   not_ok 'asked' "$(cat /how/log)"
 stop "$daemon"

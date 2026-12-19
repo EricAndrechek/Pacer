@@ -217,7 +217,8 @@ pub fn date(text: &str) -> Option<UtcMs> {
     const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
     let mut parts = text.split_once(", ")?.1.split(' ');
     let (day, month, year, clock) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    let month = MONTHS.find(month).filter(|_| month.len() == 3)? / 3 + 1;
+    let is_one = |at: &usize| month.len() == 3 && at.is_multiple_of(3);
+    let month = MONTHS.find(month).filter(is_one)? / 3 + 1;
     time::parse(&format!("{year}-{month:02}-{day}T{clock}Z"))
 }
 

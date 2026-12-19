@@ -53,7 +53,7 @@ when that was. It is written down when something changes, and every five minutes
 | the same token, or one with the same end, plan and scopes: renewed | the same one's, also for the time nobody looked |
 | any other login | nobody's from the last look until its file came, then its own. Its name goes there when it is heard, or never |
 | no login | nobody's from the last look on |
-| limits are off | nobody's from the last look on, until they are on again |
+| limits are off | nobody's from the last look on. When they are on again, as in the other lines |
 | claude-swap's log says when it was put there | as the log has it |
 
 A file's date counts where it can be right: after the last look and not after now. Else it is
