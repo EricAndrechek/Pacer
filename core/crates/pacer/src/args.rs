@@ -13,6 +13,9 @@ use crate::gate::Task;
 pub enum Command {
     Help(&'static str),
     Version,
+    /// With the words that it reads itself.
+    Setup(Vec<OsString>),
+    Doctor(Vec<OsString>),
     Usage(UsageArgs),
     /// One of the commands around `pacer gate`, which read the rest themselves.
     Gate(Task, Vec<OsString>),
@@ -79,6 +82,8 @@ impl By {
 const HELP: &str = "\
 pacer keeps track of what coding agents use.
 
+  pacer setup     connects Pacer to Claude Code, after showing what it changes
+  pacer doctor    whether everything works, and what to do if not
   pacer usage     tokens and cost, by day, month, model, project and more
   pacer gate      whether there is room to go on before a rate limit; stops work
                   in time
@@ -151,15 +156,13 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
         Some(Value(word)) => match word.to_str() {
             Some("usage") => usage(words),
             Some("daemon") => daemon(words),
-            Some("update") => {
-                let rest = words.raw_args().map_err(misused)?;
-                Ok(Command::Update(rest.collect()))
-            }
+            Some("update") => Ok(Command::Update(rest(words)?)),
+            Some("setup") => Ok(Command::Setup(rest(words)?)),
+            Some("doctor") => Ok(Command::Doctor(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {
-                let rest = words.raw_args().map_err(misused)?;
-                Ok(Command::Gate(task, rest.collect()))
+                Ok(Command::Gate(task, rest(words)?))
             }
             _ => Err(Failure::misused(format!(
                 "There is no command “{}”. `pacer --help` lists them.",
@@ -168,6 +171,10 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
         },
         Some(other) => Err(misused(other.unexpected())),
     }
+}
+
+fn rest(mut words: lexopt::Parser) -> Result<Vec<OsString>, Failure> {
+    Ok(words.raw_args().map_err(misused)?.collect())
 }
 
 fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {

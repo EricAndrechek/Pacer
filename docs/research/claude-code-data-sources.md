@@ -142,6 +142,10 @@ Claude Code. Measured on 2.1.352, with the module posting to a Unix socket
 - **Loads from one settings entry**: `env.CLAUDE_CODE_PLUGIN_DIRS` in
   `~/.claude/settings.json` (also from a marketplace, or a folder under
   `~/.claude/skills`). No question on screen; a user's own statusline still ran.
+  Not used: under managed settings with `disableSideloadFlags`, that variable
+  makes Claude Code end at its start with an error (2.1.321, 2.1.353). Setup
+  uses a marketplace that is a folder (`core/docs/setup.md`), which at worst
+  loads nothing.
 - **Cost:** startup 512 ms without, 507 to 517 ms with (12 runs each). Streaming
   unchanged: time per piece 28.4 ms without, 25.9 ms with (12 runs each).
 - **Failure:** with the receiver stopped or the plugin folder missing, output

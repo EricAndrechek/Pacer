@@ -6,7 +6,8 @@
 #
 # It puts one program at ~/.local/bin/pacer and a note that it did so in Pacer's
 # data folder, ~/.local/share/pacer. It changes nothing else: no shell startup
-# file, no service, no Claude Code settings. Running it again updates Pacer.
+# file, no service, no Claude Code settings. Running it again updates Pacer. What
+# `pacer setup` changes it shows first, and --uninstall has it taken back.
 #
 # What you trust: that this script and the list of versions really come from
 # pacer.andrechek.com, which HTTPS says. The program itself is stored elsewhere and
@@ -148,7 +149,7 @@ install_pacer() {
       next=$program
       ;;
   esac
-  [ -n "$before" ] || say "Next: $next usage"
+  [ -n "$before" ] || say "Next: $next setup"
 }
 
 uninstall_pacer() {
@@ -157,6 +158,12 @@ uninstall_pacer() {
     rm -f "$note" # of an installation that was killed
     say 'Pacer is not installed.'
     return
+  fi
+  # The program has to do this itself, while there is one.
+  setup=${PACER_DATA_DIR:-$data}/setup.json
+  if [ -f "$setup" ]; then
+    "$program" setup --remove --yes || :
+    [ ! -f "$setup" ] || fail "Pacer stays, or Claude Code and systemd would go on looking for it."
   fi
   rm -f "$program" "$note"
   say "Removed $program."

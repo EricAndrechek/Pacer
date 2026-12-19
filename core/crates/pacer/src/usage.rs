@@ -18,6 +18,8 @@ use crate::open::Pacer;
 use crate::span::{Span, span};
 use notes::Note;
 
+pub use notes::left_out;
+
 pub use table::grouped;
 
 /// Two commands at once are usually a script's. The second is done as soon as the

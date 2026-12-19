@@ -1,0 +1,538 @@
+//! `pacer setup` as a person has it: what it shows, what it changes, and that all of it
+//! comes back out, wherever it was interrupted. The service has tests of its own, in
+//! `core/install/test`, as it takes a system with systemd.
+
+// These tests start the program, and a helper that fails is a failed test.
+#![allow(clippy::disallowed_methods, clippy::unwrap_used)]
+#![cfg(unix)]
+
+mod common;
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+use common::{Daemon, Home, OPUS, line};
+
+const YES: &str = "setup --yes --no-service";
+const REMOVE: &str = "setup --remove --yes";
+
+/// Settings with everything a line of somebody's could trip over.
+const SETTINGS: &str = "{\r\n\t\"model\": \"opus\",\r\n\t\"enabledPlugins\": {\"acme@globex\": true},\r\n\t\"statusLine\": {\"type\": \"command\", \"command\": \"input=$(cat); echo \\\"$input\\\" | jq -r '.model.id'\"}\r\n}\r\n";
+
+/// `pacer`, which may change the settings of this home.
+fn command(home: &Home, line: &str) -> Command {
+    let mut command = home.command(line);
+    command.env("PACER_SETUP_ONLY_IN", home.path(""));
+    command
+}
+
+fn run(home: &Home, line: &str) -> Output {
+    command(home, line).output().unwrap()
+}
+
+fn text(home: &Home, line: &str) -> String {
+    common::answer(&run(home, line))
+}
+
+fn settings(home: &Home) -> PathBuf {
+    home.path(".claude/settings.json")
+}
+
+fn with_settings(text: &str) -> Home {
+    let home = Home::new();
+    fs::create_dir(home.path(".claude")).unwrap();
+    fs::write(settings(&home), text).unwrap();
+    home
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+/// Every file and link below a folder, with what is in it and its mode.
+fn all(folder: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+    let mut found = vec![];
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let mode = fs::symlink_metadata(&path).unwrap().permissions().mode();
+        if entry.file_type().unwrap().is_dir() {
+            found.push((path.clone(), mode, vec![]));
+            found.append(&mut all(&path));
+        } else if entry.file_type().unwrap().is_symlink() {
+            let to = fs::read_link(&path).unwrap();
+            found.push((path, mode, to.to_string_lossy().into_owned().into_bytes()));
+        } else {
+            found.push((path.clone(), mode, fs::read(&path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn without_a_terminal_it_only_shows() {
+    let home = with_settings(SETTINGS);
+    let before = all(&home.path(""));
+    let asked = run(&home, "setup --no-service");
+    let shown = String::from_utf8(asked.stdout).unwrap();
+    assert_eq!(asked.status.code(), Some(2));
+    assert!(shown.contains("~/.claude/settings.json"), "{shown}");
+    assert!(
+        shown.contains("+ \"enabledPlugins\": { \"pacer-readings@pacer-local\": true }"),
+        "{shown}"
+    );
+    assert!(shown.contains("`pacer setup --yes`"), "{shown}");
+    assert_eq!(all(&home.path("")), before);
+}
+
+#[test]
+fn twice_is_once_and_removing_puts_every_byte_back() {
+    let home = with_settings(SETTINGS);
+    fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o640)).unwrap();
+    let before = all(&home.path(""));
+
+    text(&home, YES);
+    let changed = read(&settings(&home));
+    let json: Value = serde_json::from_str(&changed).unwrap();
+    assert_eq!(json["enabledPlugins"]["acme@globex"], true);
+    assert_eq!(json["enabledPlugins"]["pacer-readings@pacer-local"], true);
+    let folder = &json["extraKnownMarketplaces"]["pacer-local"]["source"]["path"];
+    let folder = Path::new(folder.as_str().unwrap());
+    let market: Value =
+        serde_json::from_str(&read(&folder.join(".claude-plugin/marketplace.json"))).unwrap();
+    let plugin = folder.join(market["plugins"][0]["source"].as_str().unwrap());
+    assert!(plugin.join(".claude-plugin/plugin.json").is_file());
+
+    let after = all(&home.path(""));
+    let second = text(&home, YES);
+    assert!(second.contains("nothing had to be changed"), "{second}");
+    assert_eq!(all(&home.path("")), after);
+
+    let removed = text(&home, REMOVE);
+    assert!(removed.contains("Everything is as it was"), "{removed}");
+    assert_eq!(all(&home.path("")), before);
+    assert!(text(&home, REMOVE).contains("nothing to take back"));
+    assert_eq!(all(&home.path("")), before);
+}
+
+#[test]
+fn where_there_was_nothing_nothing_is_left() {
+    let home = Home::new();
+    text(&home, YES);
+    assert!(settings(&home).is_file());
+    text(&home, REMOVE);
+    assert_eq!(all(&home.path("")), []);
+}
+
+#[test]
+fn history_stays_and_so_does_what_claude_code_put_beside_the_settings() {
+    let home = Home::new();
+    text(&home, YES);
+    home.transcript(
+        "acme/one.jsonl",
+        &[line("2026-03-01T10:00:00", "1", OPUS, "/w")],
+    );
+    assert_eq!(home.requests(), 1);
+    let removed = text(&home, REMOVE);
+    assert!(
+        removed.contains("Your history stays in ~/data."),
+        "{removed}"
+    );
+    assert!(!settings(&home).exists());
+    assert_eq!(home.requests(), 1);
+}
+
+#[test]
+fn what_changed_since_stays_when_ours_goes() {
+    let home = with_settings("{\"model\":\"opus\"}");
+    text(&home, YES);
+    let mut json: Value = serde_json::from_str(&read(&settings(&home))).unwrap();
+    json["model"] = "haiku".into();
+    json["enabledPlugins"]["acme@globex"] = true.into();
+    // As Claude Code writes it: all of it anew.
+    fs::write(
+        settings(&home),
+        serde_json::to_string_pretty(&json).unwrap(),
+    )
+    .unwrap();
+    text(&home, REMOVE);
+    let left: Value = serde_json::from_str(&read(&settings(&home))).unwrap();
+    assert_eq!(
+        left,
+        serde_json::json!({ "model": "haiku", "enabledPlugins": { "acme@globex": true } })
+    );
+}
+
+/// Not even a line of it, and the person learns what to add.
+#[test]
+fn what_cannot_be_read_or_written_is_left_alone() {
+    let with_comment = "{\n  // mine\n  \"model\": \"opus\"\n}\n";
+    let broken = "{\"model\": ";
+    for text in [with_comment, broken] {
+        let home = with_settings(text);
+        let done = run(&home, YES);
+        let shown = String::from_utf8(done.stdout).unwrap();
+        assert_eq!(done.status.code(), Some(2), "{shown}");
+        assert!(shown.contains("stays as it is"), "{shown}");
+        assert!(
+            shown.contains("\"pacer-readings@pacer-local\": true"),
+            "{shown}"
+        );
+        assert_eq!(read(&settings(&home)), text);
+    }
+
+    // As NixOS has it: a link to a file that nobody may change.
+    let home = Home::new();
+    let store = home.path("store.json");
+    fs::write(&store, "{}").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::create_dir(home.path(".claude")).unwrap();
+    symlink(&store, settings(&home)).unwrap();
+    let done = run(&home, YES);
+    let shown = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(done.status.code(), Some(2), "{shown}");
+    assert!(shown.contains("read-only"), "{shown}");
+    assert_eq!(fs::read_link(settings(&home)).unwrap(), store);
+    assert_eq!(read(&store), "{}");
+    // And once the person did it, all is well.
+    let added = fs::read_dir(home.path("data/plugins")).is_ok();
+    assert!(added, "the files it names have to be there");
+}
+
+#[test]
+fn a_link_stays_one() {
+    let home = Home::new();
+    fs::create_dir(home.path(".claude")).unwrap();
+    fs::create_dir(home.path("dotfiles")).unwrap();
+    fs::write(home.path("dotfiles/claude.json"), SETTINGS).unwrap();
+    symlink("../dotfiles/claude.json", settings(&home)).unwrap();
+    let before = all(&home.path(""));
+    text(&home, YES);
+    assert!(fs::symlink_metadata(settings(&home)).unwrap().is_symlink());
+    assert!(read(&settings(&home)).contains("pacer-local"));
+    text(&home, REMOVE);
+    assert_eq!(all(&home.path("")), before);
+}
+
+/// The power fails at every point, in setup and in taking it back.
+#[test]
+fn ended_anywhere_every_file_is_whole_and_a_second_try_finishes() {
+    for moment in ["locked", "copies", "record", "settings"] {
+        let home = with_settings(SETTINGS);
+        let before = all(&home.path(".claude"));
+        let dies = |line: &str| {
+            let mut command = command(&home, line);
+            let ended = command.env("PACER_TEST_END_AT", moment).output().unwrap();
+            assert!(ended.status.code().is_none(), "{moment}: {line}");
+            let text = read(&settings(&home));
+            assert!(serde_json::from_str::<Value>(&text).is_ok(), "{moment}");
+        };
+        dies(YES);
+        // Taken back from there, and set up from there.
+        text(&home, REMOVE);
+        assert_eq!(all(&home.path(".claude")), before, "{moment}");
+        dies(YES);
+        text(&home, YES);
+        assert!(
+            text(&home, YES).contains("nothing had to be changed"),
+            "{moment}"
+        );
+        if moment != "record" {
+            dies(REMOVE);
+        }
+        text(&home, REMOVE);
+        assert_eq!(all(&home.path("")).len(), before.len() + 1, "{moment}");
+        assert_eq!(all(&home.path(".claude")), before, "{moment}");
+    }
+}
+
+/// Every command brings the files of the version before up to its own, and a running
+/// session still finds the ones it began with.
+#[test]
+fn after_an_update_the_files_follow() {
+    let home = Home::new();
+    text(&home, YES);
+    let plugins = home.path("data/plugins");
+    let old = plugins.join("pacer-readings-old");
+    let now: Vec<_> = fs::read_dir(&plugins)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().unwrap() != ".claude-plugin")
+        .collect();
+    // As an older version would have left it.
+    fs::rename(&now[0], &old).unwrap();
+    let market = plugins.join(".claude-plugin/marketplace.json");
+    let name = now[0].file_name().unwrap().to_str().unwrap();
+    fs::write(&market, read(&market).replace(name, "pacer-readings-old")).unwrap();
+    let record = home.path("data/setup.json");
+    let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
+    json["copies"] = serde_json::json!({ "version": "0.0.1", "mark": "old" });
+    fs::write(&record, json.to_string()).unwrap();
+
+    text(&home, "usage");
+    assert!(read(&market).contains(name));
+    assert!(now[0].join("hooks/hooks.json").is_file());
+    assert!(old.is_dir(), "a session that runs may still use it");
+    let shown = text(&home, YES);
+    assert!(shown.contains("nothing had to be changed"), "{shown}");
+}
+
+#[test]
+fn a_build_for_development_stays_below_its_folder() {
+    let home = with_settings(SETTINGS);
+    let before = all(&home.path(""));
+    let other = Home::new();
+    let mut without = home.command(YES);
+    let mut elsewhere = home.command(YES);
+    elsewhere.env("PACER_SETUP_ONLY_IN", other.path(""));
+    for command in [&mut without, &mut elsewhere] {
+        assert_eq!(command.output().unwrap().status.code(), Some(2));
+        assert_eq!(all(&home.path("")), before);
+    }
+}
+
+fn doctor(home: &Home) -> (i32, Value) {
+    let output = run(home, "doctor --json");
+    let json = serde_json::from_slice(&output.stdout).unwrap();
+    (output.status.code().unwrap(), json)
+}
+
+/// What it says about one thing, the worst first.
+fn about<'a>(report: &'a Value, about: &str) -> Vec<(&'a str, &'a str)> {
+    let checks = report["checks"].as_array().unwrap().iter();
+    let mut found: Vec<_> = checks
+        .filter(|check| check["about"] == about)
+        .map(|check| {
+            (
+                check["state"].as_str().unwrap(),
+                check["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    found.sort_by_key(|(state, _)| {
+        ["unknown", "todo", "note", "ok"]
+            .iter()
+            .position(|it| it == state)
+    });
+    found
+}
+
+#[test]
+fn doctor_finds_what_is_not_there_and_what_is() {
+    let home = with_settings(SETTINGS);
+    home.transcript(
+        "acme/one.jsonl",
+        &[line("2026-03-01T10:00:00", "1", OPUS, "/w")],
+    );
+    let before = all(&home.path(""));
+    let (code, report) = doctor(&home);
+    assert_eq!((code, &report["result"]), (1, &"todo".into()));
+    assert_eq!(about(&report, "plugin")[0].0, "todo");
+    assert_eq!(all(&home.path("")), before, "asking makes no store");
+
+    text(&home, YES);
+    text(&home, "usage");
+    let (code, report) = doctor(&home);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(
+        about(&report, "daemon")[0].0,
+        if cfg!(target_os = "linux") {
+            "note"
+        } else {
+            "ok"
+        }
+    );
+
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let (code, report) = doctor(&home);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(
+        about(&report, "daemon")[0].1.contains("up to now"),
+        "{report:#}"
+    );
+    fs::create_dir_all(home.path("other/projects")).unwrap();
+    let mut elsewhere = command(&home, "doctor --json");
+    elsewhere.env("CLAUDE_CONFIG_DIR", home.path("other"));
+    let report: Value = serde_json::from_slice(&elsewhere.output().unwrap().stdout).unwrap();
+    assert!(
+        about(&report, "daemon")[0].1.contains("CLAUDE_CONFIG_DIR"),
+        "{report:#}"
+    );
+    daemon.signal("-STOP");
+    let (code, report) = doctor(&home);
+    daemon.signal("-CONT");
+    assert_eq!(code, 1);
+    assert!(
+        about(&report, "daemon")[0].1.contains("does not answer"),
+        "{report:#}"
+    );
+    drop(daemon);
+
+    fs::remove_dir_all(home.path("data/plugins")).unwrap();
+    let (code, report) = doctor(&home);
+    assert_eq!(code, 1);
+    assert!(
+        about(&report, "plugin")[0].1.contains("missing"),
+        "{report:#}"
+    );
+    text(&home, YES);
+    assert_eq!(doctor(&home).0, 0);
+}
+
+/// Milliseconds since 1970.
+fn now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    now.as_millis().try_into().unwrap()
+}
+
+/// What the plugin leaves after an answer (`core/docs/inbox.md`).
+fn reading(home: &Home, at: i64) {
+    let message = serde_json::json!({
+        "v": 1, "at": at, "session": "s1", "client": "2.1.330",
+        "account": "0f0f0f0f-0000-4000-8000-00000000abcd", "status": 200,
+        "limits": {
+            "unified-5h-utilization": "0.25",
+            "unified-5h-reset": (at / 1000 + 3600).to_string(),
+        },
+    });
+    fs::write(
+        home.path("data/inbox/plugin-1-0f0f0f0f.json"),
+        message.to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn doctor_tells_who_reported_limits_and_gives_nobody_away() {
+    let home = Home::new();
+    text(&home, YES);
+    text(&home, "usage");
+    reading(&home, now() - 5 * 60_000);
+    let (code, report) = doctor(&home);
+    assert_eq!(code, 0, "{report:#}");
+    let said = about(&report, "limits")[0];
+    assert!(
+        said.1.starts_with("Account 0f0f0f0f: 5h 25%."),
+        "{report:#}"
+    );
+    assert!(said.1.contains("5 min ago"), "{report:#}");
+    assert_eq!(report["accounts"][0]["name"], "0f0f0f0f");
+    let all = report.to_string() + &text(&home, "doctor");
+    assert!(!all.contains("0f0f0f0f-"), "{all}");
+}
+
+/// The plugin says nothing whatever happens, so its silence has to be noticed, and then
+/// the statusline is the way.
+#[test]
+fn silence_after_setup_is_noticed() {
+    let home = Home::new();
+    text(&home, YES);
+    let record = home.path("data/setup.json");
+    let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
+    json["readingsSince"] = (now() - 24 * 3_600_000).into();
+    fs::write(&record, json.to_string()).unwrap();
+    let an_hour_ago = now() / 1000 - 3600;
+    let date = |format: &str| {
+        let of = ["-u", "-r", &an_hour_ago.to_string(), format].map(str::to_owned);
+        let gnu = ["-u", "-d", &format!("@{an_hour_ago}"), format].map(str::to_owned);
+        let words = if cfg!(target_os = "macos") { of } else { gnu };
+        let date = Command::new("date").args(words).output().unwrap();
+        String::from_utf8(date.stdout).unwrap().trim().to_owned()
+    };
+    let time = date("+%Y-%m-%dT%H:%M:%S");
+    home.transcript("acme/one.jsonl", &[line(&time, "1", OPUS, "/w")]);
+    text(&home, "usage");
+    let (code, report) = doctor(&home);
+    assert_eq!(code, 1, "{report:#}");
+    let said = about(&report, "limits")[0].1;
+    assert!(said.contains("nothing came of it"), "{report:#}");
+
+    reading(&home, now() - 60 * 60_000);
+    assert_eq!(doctor(&home).0, 0);
+}
+
+#[test]
+fn the_plugin_that_pauses_work_comes_and_goes_by_itself() {
+    let home = with_settings(SETTINGS);
+    let before = all(&home.path(""));
+    let first = text(&home, YES);
+    assert!(first.contains("`pacer setup --agents`"), "{first}");
+    let without = read(&settings(&home));
+    assert!(!without.contains("pacer-agents"));
+
+    text(&home, "setup --yes --no-service --agents");
+    let json: Value = serde_json::from_str(&read(&settings(&home))).unwrap();
+    assert_eq!(json["enabledPlugins"]["pacer-agents@pacer-local"], true);
+    // Setup without a word about it leaves it as it is.
+    assert!(text(&home, YES).contains("nothing had to be changed"));
+
+    text(&home, "setup --yes --no-service --no-agents");
+    let json: Value = serde_json::from_str(&read(&settings(&home))).unwrap();
+    assert_eq!(json["enabledPlugins"]["pacer-agents@pacer-local"], false);
+    assert_eq!(json["enabledPlugins"]["pacer-readings@pacer-local"], true);
+
+    text(&home, REMOVE);
+    assert_eq!(all(&home.path("")), before);
+}
+
+/// Claude Code as far as its lists go. It must not be the one of whoever runs the tests.
+const CLAUDE: &str = "#!/bin/sh
+echo \"$* in ${CLAUDE_CONFIG_DIR-the usual folder}\" >>\"$HOME/asked\"
+[ -e \"$HOME/broken\" ] && exit 1
+echo '{\"acme\":{}}' >\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_marketplaces.json\"
+";
+
+#[test]
+fn claude_code_takes_us_out_of_its_own_lists() {
+    for folder in [".claude", "other"] {
+        let home = Home::new();
+        let bin = home.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("claude"), CLAUDE).unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |line: &str| {
+            let mut command = command(&home, line);
+            command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            if folder != ".claude" {
+                command.env("CLAUDE_CONFIG_DIR", home.path(folder));
+            }
+            common::answer(&command.output().unwrap())
+        };
+        run(YES);
+        // As a first session leaves it.
+        let list = home.path(folder).join("plugins/known_marketplaces.json");
+        fs::create_dir_all(list.parent().unwrap()).unwrap();
+        fs::write(&list, "{\"pacer-local\":{},\"acme\":{}}").unwrap();
+
+        fs::write(home.path("broken"), "").unwrap();
+        let removed = run(REMOVE);
+        assert!(removed.contains("Claude Code still has Pacer"), "{removed}");
+        assert!(
+            removed.contains("  claude plugin marketplace remove pacer-local\n"),
+            "{removed}"
+        );
+        // Asked again, it is all that is left to do.
+        fs::remove_file(home.path("broken")).unwrap();
+        let removed = run(REMOVE);
+        assert!(removed.contains("Claude Code's own list"), "{removed}");
+        assert!(removed.contains("Everything is as it was"), "{removed}");
+        assert_eq!(read(&list), "{\"acme\":{}}\n");
+        assert!(run(REMOVE).contains("nothing to take back"));
+
+        let asked = read(&home.path("asked"));
+        let place = if folder == ".claude" {
+            "the usual folder".to_owned()
+        } else {
+            home.path(folder).display().to_string()
+        };
+        let line = format!("plugin marketplace remove pacer-local in {place}\n");
+        assert_eq!(asked, line.repeat(2));
+    }
+}

@@ -1,0 +1,118 @@
+# `pacer setup` and `pacer doctor`
+
+`crates/pacer/src/setup` and `crates/pacer/src/doctor`. `pacer setup --help` has the options; this
+says what is behind them.
+
+## What setup changes
+
+| What | Where | Taken back by `--remove` |
+| --- | --- | --- |
+| two entries that turn the plugin on | `settings.json` of each Claude Code folder | to the byte; what was changed since stays |
+| the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
+| the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
+| lingering, on a computer without a screen | systemd | if setup turned it on |
+| the plugins, the step, `inbox/`, `setup.json` | Pacer's own folder | yes; the store stays |
+| (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
+
+It shows all of it, and then asks once. `--yes` is the consent for scripts. Without a terminal and
+without `--yes` nothing is changed and the exit code is 2.
+
+**`setup/claude.rs`, `change` is the only place in Pacer that writes to Claude Code's settings,**
+and only what the person has just seen: a file that changed in between is not written. A build for
+development also refuses to change anything outside the folder that `PACER_SETUP_ONLY_IN` names, so
+nobody's own Claude Code runs a build that is being tried out. So does every build on a Mac, where
+the app does this.
+
+## Claude Code's settings
+
+The plugin is turned on as a plugin of a marketplace that is a folder:
+
+```json
+"extraKnownMarketplaces": { "pacer-local": { "source": { "source": "directory", "path": "…/pacer/plugins" } } },
+"enabledPlugins": { "pacer-readings@pacer-local": true }
+```
+
+Not with `env.CLAUDE_CODE_PLUGIN_DIRS`, though that is one entry: where an organization's settings
+have `disableSideloadFlags`, Claude Code then ends at its start with an error (2.1.321, 2.1.353).
+With a marketplace, no setting of an organization's that was tried does more than keep the plugin
+quiet.
+
+Seen with 2.1.321 and 2.1.353, in a container without a network:
+
+- The first `claude -p` and the first session have the plugin. Nothing is asked or printed.
+- No copy is made. Each start reads the folder that the marketplace's file names, so new files run
+  from the next start on, whatever their version. `claude plugin install` does make a copy, and the
+  folder is what runs all the same.
+- The start took 650 ms with the plugin and 607 ms without (2.1.353, median of 15). By the variable
+  it took 641 ms.
+- Claude Code notes the marketplace and the plugin in two lists of its own. Without the settings that
+  does nothing. `--remove` asks Claude Code to take it out, after the settings are back: that left
+  them byte for byte as they were. Without a `claude` to ask, setup says what stays.
+
+How a settings file is changed:
+
+- The text of the file is changed in place, so order, indents and line ends stay. Every change is in
+  `setup.json` as what was there and what is there now. `--remove` takes back exactly these, and where
+  the text around them is another one by now, it takes out the entries themselves.
+- A file with comments, or one that is not JSON, is left alone, and setup prints what to add. So is
+  one that is read-only or somebody else's. A link stays, and the file behind it is changed.
+- The step goes in front of the person's line and never around it: `[ -x STEP ] && STEP DATA; ` and
+  then their command as it was. It is offered where the plugin cannot work (an old Claude Code,
+  settings that forbid plugins) or was on in a session that had answers and told nothing. Someone who
+  says no is not asked again; `--statusline` is always possible.
+- The plugin for agents is another one, with a question of its own after the first is done. It is
+  asked once, and no is the default. `--agents` and `--no-agents` are for scripts; `--yes` alone
+  leaves the plugin as it is and says that there is one.
+
+## One file
+
+`build.rs` puts the plugins and the statusline step into the program. `install/build.sh` builds the
+step first; a plain `cargo build` has none, and setup says so. Each version of a plugin gets a folder
+with its own name, and the marketplace's file names the one to use and is written last. Sessions that
+run go on with the folder they began with; the one before the last is deleted.
+
+**After an update** `setup::refresh(data)` brings the copies to the version of the program, from
+`update::after_an_update`: when the daemon starts, after `pacer update` and the install script, and
+before `pacer usage` and the commands of the gate, as Homebrew tells nobody and a container has no
+daemon. It reads one small file when there is nothing to do. `setup.json` has a mark of each copy: if
+somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. Of two
+versions on one computer, the newer one's copies stay. The service's unit is not among them: what is
+in it comes from the shell setup runs in, so `pacer setup` renews it.
+
+## The service
+
+A unit of the person's own systemd. It gets the variables of the shell setup runs in that decide which
+files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
+the daemon would keep another history than the commands. `Restart=always`, because the daemon ends
+well when its program was replaced, and the next start is the new one. Its path is the one that stays:
+not a version's own folder at Homebrew. Whether that daemon will also update Pacer is said before the
+question, in the words of `pacer update --automatic`.
+
+Without systemd there is no service, and nothing is said about it: every command takes in what is new.
+systemd is asked for by its folder `/run/systemd/system` and the person's bus, so a WSL2 with it and
+one without it are told apart like any other.
+
+## `pacer doctor`
+
+Each line is `ok`, `--` (good to know), `!!` (something to do, with what to type) or `??` (could not be
+looked at). Exit code 0, 1 and 2 for the worst of them; a line with `--` is no fault.
+
+`--json`: `schemaVersion` 1, `version`, `system`, `kind` (`linux`, `wsl`, `container`, `mac`),
+`result`, `checks` (`about`, `state` as `ok`, `note`, `todo` or `unknown`, `text`, `run`) and
+`accounts` (`name`, `sources` with the time of each source's last reading, `heardAt`). `state` and
+`about` are for programs; the texts may change.
+
+People paste it into issues. So an account is the first eight letters of its id, as `pacer accounts`
+has it; paths are below `~`; and no name, address, token, project or session is in it. The levels and
+whose they are come from the engine's `limits`, as in every other command.
+
+It takes in what is new before it looks, as every command does, and tries the inbox and the step in
+a folder of its own. It repairs nothing.
+
+## Tests
+
+`crates/pacer/tests/setup.rs` ends setup at each of its steps (`PACER_TEST_END_AT`, in builds for
+development), among others. `install/test/setup.sh` runs the released program in Debian, Ubuntu,
+Fedora and Alpine: with systemd as the first process and without, after a restart, killed at any
+moment, on a full disk, for another person's folder and with settings that are a link into a
+read-only store.

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitReading, LimitScope, LoginId,
-    ProviderId, SessionId, UtcMs, WindowId, WriterId, settle_limits,
+    ProviderId, SessionId, SourceId, UtcMs, WindowId, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
@@ -138,6 +138,13 @@ impl Owners {
         }
         let teller = teller(reading);
         (!self.silent.contains(&teller)).then(|| self.found.get(&teller))
+    }
+
+    /// What each source told last of each limit: whose it is as everywhere else here, the
+    /// source and when.
+    pub fn told(&self) -> impl Iterator<Item = (Option<&AccountId>, &SourceId, UtcMs)> {
+        let readings = self.newest.iter();
+        readings.filter_map(|reading| Some((self.of(reading)?, &reading.source, reading.at)))
     }
 
     /// The login of a session's last answer, and when that was known.

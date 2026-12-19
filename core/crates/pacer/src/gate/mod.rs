@@ -37,6 +37,7 @@ use words::{Clock, human, number};
 
 pub use options::Task;
 pub use terminal::run;
+pub use words::short;
 
 /// The environment, as it was when the program started.
 #[derive(Debug, Clone, Default)]

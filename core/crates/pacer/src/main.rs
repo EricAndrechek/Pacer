@@ -8,9 +8,11 @@
 mod args;
 mod clock;
 mod daemon;
+mod doctor;
 mod gate;
 mod open;
 mod progress;
+mod setup;
 mod span;
 mod update;
 mod usage;
@@ -50,15 +52,7 @@ impl Failure {
 }
 
 fn main() -> ExitCode {
-    let done = args::read(lexopt::Parser::from_env()).and_then(|command| match command {
-        // These end in more ways than two, and say why themselves.
-        Command::Gate(task, words) => Ok(gate::run(task, words)),
-        Command::Help(text) => print(text),
-        Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
-        Command::Usage(asked) => print(&usage::run(&asked)?),
-        Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
-        Command::Update(words) => print(&update::run(words)?),
-    });
+    let done = args::read(lexopt::Parser::from_env()).and_then(run);
     match done {
         Ok(code) => ExitCode::from(code),
         Err(failure) => {
@@ -66,6 +60,23 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stderr(), "pacer: {}", failure.message);
             ExitCode::from(failure.code)
         }
+    }
+}
+
+fn run(command: Command) -> Result<u8, Failure> {
+    if let Command::Usage(_) | Command::Gate(..) = command {
+        update::after_an_update();
+    }
+    match command {
+        // These end in more ways than two, and say why themselves.
+        Command::Gate(task, words) => Ok(gate::run(task, words)),
+        Command::Setup(words) => setup::run(words),
+        Command::Doctor(words) => doctor::run(words),
+        Command::Help(text) => print(text),
+        Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
+        Command::Usage(asked) => print(&usage::run(&asked)?),
+        Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
+        Command::Update(words) => print(&update::run(words)?),
     }
 }
 

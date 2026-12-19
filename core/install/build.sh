@@ -45,6 +45,9 @@ docker run "$@" \
   -e OWNER="$(id -u):$(id -g)" \
   -w /src/core "$image" sh -euc '
     [ -n "$PACER_VERSION" ] || unset PACER_VERSION
+    # The program for the statusline is inside the other one, which setup takes it out of.
+    cargo build --profile statusline --locked --target "$TRIPLE" --package pacer-statusline
+    export PACER_STATUSLINE_STEP="/build/$TRIPLE/statusline/pacer-statusline"
     # shellcheck disable=SC2086 # several words
     cargo build --release --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
     # Where cargo put the one program it built.

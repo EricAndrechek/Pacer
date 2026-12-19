@@ -6,12 +6,13 @@
 //! (`pacer_domain::settle`).
 
 mod readings;
+pub mod settings;
 mod transcript;
 
 use pacer_domain::ProviderId;
 
 pub use readings::{API_WINDOWS, ApiWindow, Inbox};
-pub use transcript::{Places, Transcripts};
+pub use transcript::{ClientVersion, Places, Transcripts, Used};
 
 /// Claude Code, in every fact these sources write.
 pub fn provider() -> ProviderId {

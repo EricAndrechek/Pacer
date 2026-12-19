@@ -157,6 +157,39 @@ expect 'no feed' 'pacer: Pacer was not updated: downloading the update feed fail
 [ $? = 2 ] && ok 'with exit code 2' || not_ok 'exit code' 'not 2'
 counts 'and answers' "$pacer" 0.008175
 
+begin 'what setup wrote follows the program'
+uses() { sed -n 's|.*"source": "./\(pacer-readings-[^"]*\)".*|\1|p' "$data/plugins/.claude-plugin/marketplace.json"; }
+set_up() {
+  rm -rf "$HOME/.local"
+  live 1.feed
+  script 1.feed >/dev/null 2>&1
+  "$pacer" setup --yes >/dev/null
+  first=$(uses)
+  settings=$(cat "$HOME/.claude/settings.json")
+}
+set_up
+serve
+live 2.feed
+until_it 'the daemon took 0.2.0' answers 0.2.0
+second=$(uses)
+[ -n "$second" ] && [ "$second" != "$first" ] && grep -q 9.9.9 "$data/plugins/$second/.claude-plugin/plugin.json" &&
+  ok 'the plugin is the new one' || not_ok 'the new plugin' "$first, $second"
+[ -d "$data/plugins/$first" ] && ok 'sessions that run keep theirs' || not_ok 'the old plugin' 'is gone'
+[ "$(cat "$HOME/.claude/settings.json")" = "$settings" ] && ok 'the settings stay' || not_ok 'settings' 'changed'
+grep -qi 'setup\|plugin' "$HOME/log" && not_ok 'says' "$(cat "$HOME/log")" || ok 'and nothing is said of it'
+end
+set_up
+live 2.feed
+echo '// mine' >>"$data/plugins/$first/hooks/readings.js"
+expect 'updated by hand' 'Pacer was updated from 0.1.0 to 0.2.0.' "$pacer" update
+"$pacer" usage >/dev/null
+[ "$(uses)" = "$first" ] && grep -q mine "$data/plugins/$first/hooks/readings.js" &&
+  ok 'what somebody changed stays' || not_ok 'changed' "$(uses)"
+expect 'doctor sees it' 'Its files are missing, changed or of another version.' \
+  sh -c "'$pacer' doctor | tr -s '\n ' ' '"
+"$pacer" setup --yes >/dev/null
+[ "$(uses)" = "$second" ] && ok 'setup writes them again' || not_ok 'setup' "$(uses)"
+
 begin 'a release comes while a session is written and the daemon is killed'
 kills=0 round=0 halfway=0
 while [ $round -lt 12 ]; do

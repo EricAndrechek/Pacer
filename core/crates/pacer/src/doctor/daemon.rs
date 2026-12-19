@@ -1,0 +1,160 @@
+//! The daemon, which is good to have where a system can keep one running, and not needed.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use pacer_api::{About, SOCKET, source_name};
+use pacer_daemon::only_one;
+use pacer_platform_native::SystemWatcher;
+use pacer_platform_native::systemd::{self, Service, Systemd};
+use pacer_ports::{Store, Wake, Watcher};
+
+use super::Check;
+use crate::open::{Pacer, VERSION};
+use crate::setup::{Here, Record, SERVICE, is_in_windows};
+
+const ABOUT: &str = "daemon";
+const RESTART: &str = "systemctl --user restart pacer";
+const LOG: &str = "journalctl --user -u pacer -n 20";
+
+/// So often in one login is no accident.
+const MANY_RESTARTS: u32 = 5;
+
+pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks: &mut Vec<Check>) {
+    let systemd = Systemd::find();
+    let service = match &systemd {
+        Systemd::Here(user) => user.service(SERVICE).unwrap_or_default(),
+        _ => Service::default(),
+    };
+    let is_running = here.data.join("daemon.running").is_file()
+        && only_one(&here.data).is_ok_and(|only| only.is_none());
+    match pacer_client::any_daemon(&here.data) {
+        Some(about) => answering(here, pacer, &about, &service, checks),
+        None if is_running => checks.push(restart(
+            Check::todo(ABOUT, "It runs and does not answer."),
+            &service,
+        )),
+        None => checks.push(absent(record, &systemd, &service)),
+    }
+    if service.is_running && service.restarts >= MANY_RESTARTS {
+        let times = service.restarts;
+        checks.push(
+            Check::todo(
+                ABOUT,
+                format!("It ended {times} times and was started again."),
+            )
+            .run(LOG),
+        );
+    }
+    if service.is_loaded && !service.is_enabled {
+        checks.push(Check::todo(ABOUT, "It does not start by itself.").run("pacer setup"));
+    }
+    if service.is_running && !is_in_windows() && !systemd::has_screen() && !systemd::lingers() {
+        checks.push(Check::note(ABOUT, "It ends when you log out.").run("loginctl enable-linger"));
+    }
+}
+
+fn restart(check: Check, service: &Service) -> Check {
+    if service.is_loaded {
+        check.run(RESTART).run(LOG)
+    } else {
+        check
+    }
+}
+
+fn absent(record: Option<&Record>, systemd: &Systemd, service: &Service) -> Check {
+    let was_set_up = record.is_some_and(|record| record.service);
+    match systemd {
+        Systemd::None => Check::ok(
+            ABOUT,
+            "None, and none is needed: every command first takes in what is new.",
+        ),
+        Systemd::NotForThisUser if was_set_up => Check::note(
+            ABOUT,
+            "It starts when you log in: systemd has nothing running for you yet.",
+        ),
+        Systemd::Here(_) if service.is_loaded => {
+            let trouble = service.trouble.as_deref();
+            let trouble = trouble.map_or(String::new(), |why| format!(" ({why})"));
+            let text = format!("It is not running{trouble}. Commands work without it.");
+            restart(Check::todo(ABOUT, text), service)
+        }
+        Systemd::Here(_) if was_set_up => {
+            Check::todo(ABOUT, "Its service is gone. Commands work without it.").run("pacer setup")
+        }
+        _ => Check::note(
+            ABOUT,
+            "None: every command first takes in what is new. `pacer setup` adds one.",
+        ),
+    }
+}
+
+fn answering(
+    here: &Here,
+    pacer: Option<&Pacer>,
+    about: &About,
+    service: &Service,
+    checks: &mut Vec<Check>,
+) {
+    if about.version != VERSION {
+        let text = format!("It is of version {}, and this is {VERSION}.", about.version);
+        checks.push(restart(Check::todo(ABOUT, text), service));
+        return;
+    }
+    let mode = fs::metadata(here.data.join(SOCKET)).map(|found| found.permissions().mode());
+    if mode.is_ok_and(|mode| mode & 0o077 != 0) {
+        let text = "Others on this computer can ask it.";
+        checks.push(restart(Check::todo(ABOUT, text), service));
+    }
+    let Some(pacer) = pacer else {
+        checks.push(Check::ok(ABOUT, "It answers."));
+        return;
+    };
+    if about.store != pacer.store.id().to_string() {
+        let text = "It keeps another store than the one that is there now.";
+        checks.push(restart(Check::todo(ABOUT, text), service));
+        return;
+    }
+    checks.push(reads(pacer, about));
+}
+
+/// Whether it reads what this shell would read, and hears of what is new.
+fn reads(pacer: &Pacer, about: &About) -> Check {
+    for agent in &pacer.agents {
+        for source in &agent.sources {
+            let Wake::Changes(folders) = source.wake() else {
+                continue;
+            };
+            let name = source_name(&agent.id, &source.id(), &folders);
+            if about.up_to_date.contains(&name) {
+                continue;
+            }
+            let start = name.rsplit_once(' ').map_or("", |(start, _)| start);
+            if about.up_to_date.iter().any(|it| it.starts_with(start)) {
+                return Check::todo(
+                    ABOUT,
+                    "It reads other folders than this shell does: CLAUDE_CONFIG_DIR, \
+                     XDG_CONFIG_HOME or HOME is another one. Setup gives it those of the shell it \
+                     is run in.",
+                )
+                .run("pacer setup");
+            }
+            return match SystemWatcher.watch(&folders, Box::new(|_| {})) {
+                Ok(_) => Check::note(ABOUT, "It answers, and is still reading what there is."),
+                Err(error) if error.to_string().contains("max_user") => Check::todo(
+                    ABOUT,
+                    format!("It answers, and does not hear what is new at once: {error}."),
+                )
+                .run(
+                    "echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/60-pacer.conf",
+                )
+                .run("sudo sysctl --system"),
+                Err(error) => Check::note(
+                    ABOUT,
+                    format!("It answers, and looks for what is new every few minutes: {error}."),
+                ),
+            };
+        }
+    }
+    Check::ok(ABOUT, "It answers, and has read everything up to now.")
+}

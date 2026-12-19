@@ -1,0 +1,296 @@
+//! What there is to do. Looks at everything and changes nothing.
+
+use std::path::{Path, PathBuf};
+
+use pacer_domain::UtcMs;
+use pacer_platform_native::files::Kept;
+use pacer_platform_native::systemd::{self, Systemd};
+use pacer_source_claude::settings::Plugin;
+use pacer_source_claude::{ClientVersion, Places, Used};
+
+use super::claude::{Claude, Need, Obstacle, need};
+use super::options::Options;
+use super::record::{Copies, Record};
+use super::service::{Found, NAME, Unit, own_path};
+use super::{Here, carried};
+
+/// Why the statusline step is wanted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    Asked,
+    /// This Claude Code cannot have the plugin.
+    Old(ClientVersion),
+    /// Some settings keep plugins from working.
+    Forbidden(Obstacle),
+    /// The plugin is on, Claude Code answered, and no limits came.
+    Silent,
+}
+
+/// What is to be done about the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Service {
+    /// Not asked for, or there is no systemd for it, which is as good.
+    None,
+    Fine,
+    /// Its file is to be written and it is to be started.
+    Add(Unit),
+    /// The same, in the place of an older one of ours.
+    Renew(Unit),
+    /// Its file is right, and it does not run or would not start by itself.
+    Start(Unit),
+    /// Somebody else's file is there.
+    NotOurs(PathBuf),
+    ByHand(Unit, Kept),
+    Impossible(String),
+}
+
+impl Service {
+    fn is_to_do(&self) -> bool {
+        matches!(self, Self::Add(_) | Self::Renew(_) | Self::Start(_))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// Pacer's own files are missing, or of another version.
+    pub copies: bool,
+    /// As the person knows them.
+    pub settings: Vec<(PathBuf, Option<PathBuf>, Need)>,
+    pub step: Option<Why>,
+    /// It was asked for or would help, and this build does not have it.
+    pub step_missing: bool,
+    pub agents_missing: bool,
+    /// The plugin that pauses work is off, would work, and nobody said no to it.
+    pub can_offer_agents: bool,
+    /// The plugin was left out for this.
+    pub old_client: Option<ClientVersion>,
+    /// And there is no statusline step in its place.
+    pub tells_nothing: bool,
+    /// It is on, and does nothing while this is so.
+    pub obstacle: Option<Obstacle>,
+    /// Settings that make Claude Code look for Pacer somewhere else.
+    pub elsewhere: Vec<(PathBuf, String)>,
+    pub service: Service,
+    /// systemd runs, and has nothing running for this person yet.
+    pub not_logged_in: bool,
+    pub linger: bool,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        let is_change = |need: &Need| matches!(need, Need::Change { .. });
+        !(self.copies || self.linger || self.service.is_to_do())
+            && !self.settings.iter().any(|(_, _, need)| is_change(need))
+    }
+
+    /// Something that only the person can do.
+    pub fn leaves_work(&self) -> bool {
+        let by_hand = |need: &Need| matches!(need, Need::ByHand { .. });
+        self.settings.iter().any(|(_, _, need)| by_hand(need))
+            || matches!(
+                self.service,
+                Service::ByHand(..) | Service::NotOurs(_) | Service::Impossible(_)
+            )
+            || self.tells_nothing
+            || self.agents_missing
+            || self.step_missing && self.step == Some(Why::Asked)
+    }
+}
+
+/// `heard` is when the last reading came.
+pub fn make(
+    here: &Here,
+    options: Options,
+    claude: &Claude,
+    record: Option<&Record>,
+    now: UtcMs,
+    heard: impl FnOnce() -> Option<UtcMs>,
+) -> Plan {
+    let record_or_none = record.cloned().unwrap_or_default();
+    let old_client = claude.is_old();
+    let mut plugins = vec![];
+    if old_client.is_none() {
+        plugins.push(Plugin::Readings);
+    }
+    let agents = options.agents == Some(true);
+    let agents_missing = agents && carried::plugin(Plugin::Agents).is_none();
+    if agents && old_client.is_none() && !agents_missing {
+        plugins.push(Plugin::Agents);
+    }
+    let off = match options.agents {
+        Some(false) => &[Plugin::Agents][..],
+        _ => &[],
+    };
+    let mut step = why_step(options, claude, &record_or_none, now, heard);
+    let step_missing = step.is_some() && carried::STEP.is_none();
+    let settings = claude.settings.iter().map(|found| {
+        let step = step.is_some() && !step_missing;
+        let need = need(found, (&plugins, off), step, &here.data);
+        let behind = found.behind_link().map(Path::to_owned);
+        (found.path.clone(), behind, need)
+    });
+    let settings: Vec<_> = settings.collect();
+    let tells_nothing =
+        old_client.is_some() && !claude.has_step() && (step.is_none() || step_missing);
+    if claude.has_step() && step != Some(Why::Asked) {
+        step = None;
+    }
+    let systemd = Systemd::find();
+    let service = service(here, options, &systemd);
+    let has_service = service.is_to_do() || service == Service::Fine;
+    Plan {
+        copies: record_or_none.copies != Copies::of_this_program()
+            || !carried::is_written(&here.data)
+            || !here.inbox().is_dir(),
+        settings,
+        step,
+        step_missing,
+        agents_missing,
+        can_offer_agents: options.agents.is_none()
+            && !record_or_none.agents_declined
+            && old_client.is_none()
+            && claude.plugins_are_off().is_none()
+            && carried::plugin(Plugin::Agents).is_some()
+            && !claude.has_plugin(Plugin::Agents),
+        obstacle: claude.plugins_are_off().cloned(),
+        old_client,
+        tells_nothing,
+        elsewhere: elsewhere(here, claude),
+        not_logged_in: has_service && systemd == Systemd::NotForThisUser,
+        linger: has_service
+            && !options.no_linger
+            && !super::is_in_windows()
+            && !systemd::lingers()
+            && !systemd::has_screen(),
+        service,
+    }
+}
+
+fn why_step(
+    options: Options,
+    claude: &Claude,
+    record: &Record,
+    now: UtcMs,
+    heard: impl FnOnce() -> Option<UtcMs>,
+) -> Option<Why> {
+    match options.statusline {
+        Some(true) => return Some(Why::Asked),
+        Some(false) => return None,
+        None => {}
+    }
+    // Offered once, where it can work, and only for use that was seen.
+    if record.step_declined
+        || claude.has_step()
+        || claude.statusline_is_off().is_some()
+        || claude.used.is_empty()
+    {
+        return None;
+    }
+    if let Some(client) = claude.is_old() {
+        return Some(Why::Old(client));
+    }
+    if let Some(obstacle) = claude.plugins_are_off() {
+        return Some(Why::Forbidden(obstacle.clone()));
+    }
+    let since = UtcMs(record.readings_since?);
+    let is_on = claude.has_plugin(Plugin::Readings);
+    (is_on && is_silent(&claude.used, since, heard(), now)).then_some(Why::Silent)
+}
+
+/// Passing a reading on takes a moment, and one that says the same as the last is
+/// stored every five minutes only.
+const SOON_MS: i64 = 2 * 60_000;
+const AGAIN_MS: i64 = 10 * 60_000;
+
+/// Whether a session that began with the plugin on had answers, and nothing came of them.
+pub fn is_silent(used: &[Used], since: UtcMs, heard: Option<UtcMs>, now: UtcMs) -> bool {
+    let mut with_plugin = used.iter().filter(|it| it.began > since);
+    with_plugin.any(|it| {
+        it.at.0 + SOON_MS < now.0 && heard.is_none_or(|heard| heard.0 + AGAIN_MS < it.at.0)
+    })
+}
+
+/// Settings can set the variables that say where Pacer's data is, for Claude Code and
+/// so for the plugin.
+pub fn elsewhere(here: &Here, claude: &Claude) -> Vec<(PathBuf, String)> {
+    let mut found = vec![];
+    for settings in &claude.settings {
+        let Ok(there) = &settings.there else { continue };
+        let home = there.data_home.as_deref();
+        let data = match (there.data_dir.as_deref(), home) {
+            (Some(data), _) if !data.is_empty() => PathBuf::from(data),
+            (_, Some(home)) if !home.is_empty() => Path::new(home).join("pacer"),
+            _ => continue,
+        };
+        if data != here.data {
+            found.push((settings.path.clone(), data.display().to_string()));
+        }
+    }
+    found
+}
+
+fn service(here: &Here, options: Options, systemd: &Systemd) -> Service {
+    if options.no_service || *systemd == Systemd::None {
+        return Service::None;
+    }
+    let program = own_path().map_err(|error| error.to_string());
+    let unit = match program.and_then(|program| Unit::new(&here.places, &program)) {
+        Ok(unit) => unit,
+        Err(why) => return Service::Impossible(why),
+    };
+    let found = unit.find();
+    let can_change = unit.can_change();
+    match (found, can_change) {
+        (Found::Same, _) => {
+            let runs = match systemd {
+                Systemd::Here(user) => user.service(NAME).is_ok_and(|service| {
+                    service.is_running && service.is_enabled && !service.needs_reload
+                }),
+                _ => unit.is_linked(),
+            };
+            if runs {
+                Service::Fine
+            } else {
+                Service::Start(unit)
+            }
+        }
+        (Found::NotOurs, _) => Service::NotOurs(unit.path),
+        (Found::Unusable(kept), _) | (_, Err(kept)) => Service::ByHand(unit, kept),
+        (Found::Missing, Ok(())) => Service::Add(unit),
+        (Found::Old, Ok(())) => Service::Renew(unit),
+    }
+}
+
+/// Claude Code's folders, as every command of Pacer's has them.
+pub fn places(here: &Here) -> Places {
+    crate::open::places(&here.places)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn used(began: i64, at: i64) -> Used {
+        Used {
+            client: ClientVersion::FIRST_WITH_PLUGINS,
+            at: UtcMs(at * 60_000),
+            began: UtcMs(began * 60_000),
+        }
+    }
+
+    #[test]
+    fn silence_is_an_answer_with_the_plugin_on_and_nothing_heard() {
+        let minute = |minute: i64| UtcMs(minute * 60_000);
+        let silent = |used: &[Used], heard: Option<i64>| {
+            is_silent(used, minute(100), heard.map(minute), minute(200))
+        };
+        assert!(silent(&[used(110, 120)], None));
+        assert!(silent(&[used(110, 120)], Some(90)));
+        assert!(!silent(&[used(110, 120)], Some(115)));
+        // Began before the plugin was on, or is answering right now.
+        assert!(!silent(&[used(90, 150)], None));
+        assert!(!silent(&[used(110, 199)], None));
+        assert!(!silent(&[], None));
+        assert!(silent(&[used(90, 199), used(110, 120)], None));
+    }
+}

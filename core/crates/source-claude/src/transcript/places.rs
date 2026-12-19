@@ -85,22 +85,47 @@ pub fn is_there(error: &io::Error) -> bool {
 }
 
 impl Places {
-    /// The folders that hold a folder for each project, as they are now. Claude
-    /// Code moved from `~/.claude` to `~/.config/claude` and back, so both are
-    /// read when both are there. Each is named by its real path and is there once,
-    /// however many names lead to it.
-    pub(super) fn projects(&self) -> Vec<PathBuf> {
+    /// The folders that Claude Code keeps everything in, there or not. Claude Code moved
+    /// from `~/.claude` to `~/.config/claude` and back, so it can be both.
+    fn folders(&self) -> Vec<PathBuf> {
         let given = |value: &Option<OsString>| value.clone().filter(|value| !value.is_empty());
-        let folders = match given(&self.config_dir) {
+        match given(&self.config_dir) {
             Some(list) => listed(&list),
             None => {
                 let config = given(&self.xdg_config_home)
                     .map_or_else(|| self.home.join(".config"), PathBuf::from);
                 vec![config.join("claude"), self.home.join(".claude")]
             }
-        };
+        }
+    }
+
+    /// The folders with settings in them. The one that Claude Code makes is named also
+    /// when it is not there: Claude Code may only be installed after Pacer.
+    pub fn settings(&self) -> Vec<PathBuf> {
+        let usual = self.home.join(".claude");
+        let is_named = self.config_dir.as_ref().is_some_and(|it| !it.is_empty());
         let mut found: Vec<PathBuf> = Vec::new();
-        for folder in folders {
+        let mut real = Vec::new();
+        for folder in self.folders() {
+            let place = fs::canonicalize(&folder);
+            if !(is_named || folder == usual || folder.is_dir()) {
+                continue;
+            }
+            // One folder by two names is changed once.
+            let place = place.unwrap_or_else(|_| folder.clone());
+            if !real.contains(&place) {
+                real.push(place);
+                found.push(folder);
+            }
+        }
+        found
+    }
+
+    /// The folders that hold a folder for each project, as they are now. Each is named
+    /// by its real path and is there once, however many names lead to it.
+    pub(super) fn projects(&self) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        for folder in self.folders() {
             // Not a folder, or not there: a config folder without transcripts.
             let Ok(projects) = fs::canonicalize(folder.join("projects")) else {
                 continue;
@@ -157,6 +182,31 @@ mod tests {
             ..places(&home)
         };
         assert_eq!(moved.projects(), [elsewhere, old]);
+    }
+
+    #[test]
+    fn settings_are_where_claude_code_has_or_will_have_them() {
+        let home = Folder::new();
+        let usual = home.path().join(".claude");
+        assert_eq!(places(&home).settings(), std::slice::from_ref(&usual));
+        let other = home.folder(".config/claude");
+        assert_eq!(places(&home).settings(), [other, usual]);
+        let named = Places {
+            config_dir: Some("/nonexistent/one,/nonexistent/two,/nonexistent/one".into()),
+            ..places(&home)
+        };
+        let names = ["/nonexistent/one", "/nonexistent/two"].map(PathBuf::from);
+        assert_eq!(named.settings(), names);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_by_two_names_are_changed_once() {
+        let home = Folder::new();
+        home.folder(".claude");
+        home.folder(".config");
+        home.link(".claude", ".config/claude");
+        assert_eq!(places(&home).settings().len(), 1);
     }
 
     #[test]

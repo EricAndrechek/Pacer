@@ -23,6 +23,12 @@ impl Locations {
         Some(Self::with(home, |name| env::var_os(name)))
     }
 
+    /// Where the data is when no variable says otherwise. The plugin for Claude Code
+    /// looks there too.
+    pub fn default_data(home: &Path) -> PathBuf {
+        default_data(home)
+    }
+
     fn with(home: PathBuf, variable: impl Fn(&str) -> Option<OsString>) -> Self {
         // As the XDG standard has it, a relative path in its variables is ignored.
         let xdg = |name| {

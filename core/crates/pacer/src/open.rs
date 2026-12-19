@@ -27,7 +27,7 @@ use crate::progress::Shown;
 const PRICES: &str = "prices.json";
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
-const INBOX: &str = "inbox";
+pub const INBOX: &str = "inbox";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -98,12 +98,10 @@ impl Pacer {
             sources.push(inbox.clone());
         }
         if what != For::Limits {
-            let places = Places {
-                config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
-                xdg_config_home: Some(here.config.into()),
-                home: here.home,
-            };
-            sources.push(Arc::new(Transcripts::new(places, store.id().clone())));
+            sources.push(Arc::new(Transcripts::new(
+                places(&here),
+                store.id().clone(),
+            )));
         }
         let claude = Provider {
             id: pacer_source_claude::provider(),
@@ -124,6 +122,11 @@ impl Pacer {
             host: ThisHost::new(VERSION),
             prices_broken,
         })
+    }
+
+    /// For who must not make one by asking.
+    pub fn has_store(data: &Path) -> bool {
+        data.join("store.sqlite").is_file()
     }
 
     pub fn engine(&self) -> Engine<'_> {
@@ -198,6 +201,15 @@ impl Pacer {
     pub fn agent_name(&self, id: &str) -> Option<&str> {
         let agent = self.agents.iter().find(|agent| agent.id.as_str() == id);
         agent.map(|agent| agent.name.as_str())
+    }
+}
+
+/// Where Claude Code's files are.
+pub fn places(here: &Locations) -> Places {
+    Places {
+        config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+        xdg_config_home: Some(here.config.clone().into()),
+        home: here.home.clone(),
     }
 }
 

@@ -3,11 +3,16 @@
 //! process or asks for the time.
 
 mod clock;
+pub mod commands;
+#[cfg(unix)]
+pub mod files;
 pub mod git;
 mod host;
 mod locations;
 mod programs;
 pub mod signals;
+#[cfg(unix)]
+pub mod systemd;
 mod watch;
 mod zone;
 
