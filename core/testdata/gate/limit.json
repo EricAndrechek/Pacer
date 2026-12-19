@@ -1,0 +1,964 @@
+{
+  "about": "Where a window pauses, from its burn and the age of its reading.",
+  "vectors": [
+    {
+      "name": "no-burn-stops-at-98",
+      "proves": "With no burn measured the limit is a flat 98%.",
+      "rule": "L1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 97, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 98, "resets_in": 6000, "read_ago": 60}]}}],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         98"]}},
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 97% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "98",
+              "limit": "98",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "zero-burn-stops-at-99",
+      "proves": "A measured burn of nothing is not an unknown one: it stops at 99%.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 98, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 0}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 0}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         99"]}},
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 98% (safe limit 5h 99%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 99%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "99",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "twelve-an-hour-fresh-is-exactly-one-point",
+      "proves": "12%/h over one 5-minute poll is exactly one point: 99%.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 98, "resets_in": 6000, "read_ago": 0, "half_hour_burn": 12}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 0, "half_hour_burn": 12}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         99"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 98% (safe limit 5h 99%). Good until 09:05Z: 5h reaches its 99% limit in ~5m at 12%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:05:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= safe limit 99%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "99",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "forty-an-hour-at-150-s-is-five-points",
+      "proves": "40%/h over 150 s of age plus 300 s is exactly 5 points: 95%.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 94, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         95"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 94% (safe limit 5h 95%). Good until 09:01Z: 5h reaches its 95% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 95% >= safe limit 95%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "95",
+              "limit": "95",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "forty-an-hour-at-151-s-is-six-points",
+      "proves": "One second older, and the margin rounds up to 6 points.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 93, "resets_in": 6000, "read_ago": 151, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 94, "resets_in": 6000, "read_ago": 151, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         94"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 93% (safe limit 5h 94%). Good until 09:01Z: 5h reaches its 94% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 94% >= safe limit 94%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "94",
+              "limit": "94",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-of-unknown-age-counts-as-one-poll-old",
+      "proves": "Without an age the reading is taken to be 300 s old.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 94, "resets_in": 6000, "half_hour_burn": 30}]},
+      "changes": [{"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 95, "resets_in": 6000, "half_hour_burn": 30}]}}],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         95"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 94% (safe limit 5h 95%). Good until 09:02Z: 5h reaches its 95% limit in ~2m at 30%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:02:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 95% >= safe limit 95%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "95",
+              "limit": "95",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-hours-old-is-still-judged-and-says-how-old",
+      "proves": "Five hours without a reading, so no burn: the old 40% is judged against 98, and the GO says how old it is. It stays a GO.",
+      "rule": "L1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 1000, "read_ago": 18000}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). (the 5h reading is 5h 0m old)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-at-max-age-does-not-say-so",
+      "proves": "Exactly --max-age (900 s) old is not older: no note. One second more is.",
+      "rule": "L1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 900}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-reading-a-second-over-max-age-says-so",
+      "proves": "901 s old is older than --max-age.",
+      "rule": "L1",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 901}]},
+      "steps": [
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40% (safe limit 5h 98%). (the 5h reading is 15m old)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-surge-over-ten-minutes-pulls-the-limit-down",
+      "proves": "The faster rate counts: 134%/h over the last 10 minutes, not the half hour's 76.",
+      "rule": "L2",
+      "world": {
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 85,
+            "resets_in": 6000,
+            "read_ago": 60,
+            "half_hour_burn": 76,
+            "ten_minute_burn": 134
+          }
+        ]
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "readings": [
+              {
+                "account": "acme0001-main",
+                "window": "five_hour",
+                "used": 86,
+                "resets_in": 6000,
+                "read_ago": 60,
+                "half_hour_burn": 76,
+                "ten_minute_burn": 134
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         86"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 85% (safe limit 5h 86%). Good until 09:01Z: 5h reaches its 86% limit in ~0m at 134%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 86% >= safe limit 86%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "86",
+              "limit": "86",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-lull-over-ten-minutes-does-not-lift-the-limit",
+      "proves": "A slower last 10 minutes changes nothing.",
+      "rule": "L2",
+      "world": {
+        "readings": [
+          {
+            "account": "acme0001-main",
+            "window": "five_hour",
+            "used": 91,
+            "resets_in": 6000,
+            "read_ago": 60,
+            "half_hour_burn": 76,
+            "ten_minute_burn": 20
+          }
+        ]
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "readings": [
+              {
+                "account": "acme0001-main",
+                "window": "five_hour",
+                "used": 92,
+                "resets_in": 6000,
+                "read_ago": 60,
+                "half_hour_burn": 76,
+                "ten_minute_burn": 20
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         92"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 91% (safe limit 5h 92%). Good until 09:01Z: 5h reaches its 92% limit in ~0m at 76%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 92% >= safe limit 92%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "92",
+              "limit": "92",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ten-minutes-alone-are-a-burn",
+      "proves": "The 10-minute rate counts when there is no half-hour one.",
+      "rule": "L2",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 93, "resets_in": 6000, "read_ago": 60, "ten_minute_burn": 60}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 94, "resets_in": 6000, "read_ago": 60, "ten_minute_burn": 60}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         94"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 93% (safe limit 5h 94%). Good until 09:01Z: 5h reaches its 94% limit in ~1m at 60%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 94% >= safe limit 94%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "94",
+              "limit": "94",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-week-has-its-own-burn",
+      "proves": "Each window is judged at its own burn.",
+      "rule": "L3",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "seven_day", "used": 98, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+          {"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 120}
+        ]
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60, "half_hour_burn": 2},
+              {"account": "acme0001-main", "window": "five_hour", "used": 60, "resets_in": 6000, "read_ago": 60, "half_hour_burn": 120}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["7d         99", "5h         88"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 7d 98%, 5h 60% (safe limit 7d 99%, 5h 88%). Good until 09:14Z: 5h reaches its 88% limit in ~14m at 120%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:14:00Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 7d at 99% >= safe limit 99%, resets in 3d 16h (Sun 1:54 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "99",
+              "resets_in": "320000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-jump-between-two-polls-stops-at-the-floor",
+      "proves": "The limit from burn is never under 50: at 900%/h it is 50, not under zero, so an empty window is a GO.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 0, "resets_in": 6000, "read_ago": 120, "ten_minute_burn": 900}]},
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         50"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 0% (safe limit 5h 50%). Good until 09:03Z: 5h reaches its 50% limit in ~3m at 900%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:03:20Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-burn-just-above-the-floor",
+      "proves": "At 420%/h and 120 s the burn can add 49 points: the limit is 51, above the floor.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 0, "resets_in": 6000, "read_ago": 120, "ten_minute_burn": 420}]},
+      "steps": [{"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         51"]}}]
+    },
+    {
+      "name": "a-burn-just-under-the-floor",
+      "proves": "At 430%/h the burn can add 51 points, which would put the limit at 49: it is 50.",
+      "rule": "L3",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 0, "resets_in": 6000, "read_ago": 120, "ten_minute_burn": 430}]},
+      "steps": [{"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         50"]}}]
+    },
+    {
+      "name": "margin-stops-short-of-the-safe-limit",
+      "proves": "--margin moves the stop down with the burn.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 91, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 92, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap", "--margin", "3"], "expect": {"exit": 0, "out": ["5h         92"]}},
+        {
+          "args": ["gate", "--margin", "3"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 91% (safe limit 5h 95% − 3). Good until 09:01Z: 5h reaches its 92% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--margin", "3"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 92% >= safe limit 95% − 3, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "92",
+              "limit": "92",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap-alone-replaces-the-safe-limit",
+      "proves": "--cap alone can stop later than the safe limit would.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 98, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap", "--cap", "99"], "expect": {"exit": 0, "out": ["5h         99"]}},
+        {
+          "args": ["gate", "--cap", "99"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 98% (cap 99%). Good until 09:01Z: 5h reaches its 99% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--cap", "99"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 99% >= cap 99%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "99",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap-and-margin-take-the-lower-cap",
+      "proves": "With both, the cap wins when it is lower.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 79, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 80, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap", "--cap", "80", "--margin", "3"], "expect": {"exit": 0, "out": ["5h         80"]}},
+        {
+          "args": ["gate", "--cap", "80", "--margin", "3"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 79% (cap 80%, safe limit 5h 95% − 3). Good until 09:01Z: 5h reaches its 80% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--cap", "80", "--margin", "3"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 80% >= cap 80%, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "80",
+              "limit": "80",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap-and-margin-take-the-lower-margin",
+      "proves": "With both, the safe limit less the margin wins when it is lower.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 91, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 92, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap", "--cap", "99", "--margin", "3"], "expect": {"exit": 0, "out": ["5h         92"]}},
+        {
+          "args": ["gate", "--cap", "99", "--margin", "3"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 91% (cap 99%, safe limit 5h 95% − 3). Good until 09:01Z: 5h reaches its 92% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--cap", "99", "--margin", "3"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 92% >= safe limit 95% − 3, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "92",
+              "limit": "92",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "margin-from-the-environment",
+      "proves": "PACE_MARGIN is --margin, and the flag wins over it.",
+      "rule": "L4",
+      "env": {"PACE_MARGIN": "2"},
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 92, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]},
+      "changes": [
+        {
+          "at": 60,
+          "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 93, "resets_in": 6000, "read_ago": 150, "half_hour_burn": 40}]}
+        }
+      ],
+      "steps": [
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         93"]}},
+        {
+          "args": ["gate"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 92% (safe limit 5h 95% − 2). Good until 09:01Z: 5h reaches its 93% limit in ~1m at 40%/h."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:30Z"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 93% >= safe limit 95% − 2, resets in 1h 40m (Wed 10:41 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "93",
+              "limit": "93",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 60,
+          "args": ["safecap", "--margin", "4"],
+          "expect": {
+            "exit": 0,
+            "out": ["5h         91"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "93",
+              "limit": "93",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-on-the-cap-pauses",
+      "proves": "Percentages are compared after rounding to six places, so 57% is not under --cap 57; 58 and 100 are room.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 57, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "57"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 57% >= cap 57%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "57",
+              "limit": "57",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--cap", "56"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 57% >= cap 56%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "57",
+              "limit": "56",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--cap", "58"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 57% (cap 58%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "args": ["gate", "--cap", "100"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 57% (cap 100%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-reading-of-29-on-the-cap-pauses",
+      "proves": "The same for 29, another ratio that falls a hair short.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 29, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "29"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 29% >= cap 29%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "29",
+              "limit": "29",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-reading-of-58-on-the-cap-pauses",
+      "proves": "The same for 58.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 58, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "58"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 58% >= cap 58%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "58",
+              "limit": "58",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-cap-may-end-in-a-percent-sign",
+      "proves": "--cap 90% is --cap 90, and so is what status and a bare wait then read.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 91, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "90%"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 91% >= cap 90%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "91",
+              "limit": "90",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "90"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 91% >= cap 90%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "91",
+              "limit": "90",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "90%"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 91% >= cap 90%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "91",
+              "limit": "90",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--cap", "92.5%"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 91% (cap 92.5%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-cap-over-100-is-100",
+      "proves": "--cap 101 was a way to say no limit but the real one: 99% is room, 100% is not.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 100, "resets_in": 5940, "read_ago": 60}]}}],
+      "steps": [
+        {
+          "args": ["gate", "--cap", "101"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 99% (cap 100%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--cap", "250%"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 100% >= cap 100%, resets in 1h 39m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "100",
+              "limit": "100",
+              "resets_in": "5940",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-cap-that-is-not-a-percentage-is-refused",
+      "proves": "A --cap that is neither a number nor safe, or negative, or empty, is exit 1 and writes nothing, like a bad --margin; 0 and 100 are valid.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 3, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "high"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not 'high'"]}
+        },
+        {"args": ["gate", "--cap", ""], "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not ''"]}},
+        {"args": ["gate", "--cap", "%"], "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '%'"]}},
+        {
+          "args": ["gate", "--cap", "-5%"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '-5%'"]}
+        },
+        {
+          "args": ["gate", "--cap", "90%%"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '90%%'"]}
+        },
+        {
+          "args": ["gate", "--cap", "-1"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '-1'"]}
+        },
+        {
+          "args": ["gate", "--cap", "0"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 3% >= cap 0%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "five_hour", "used": "3", "limit": "0", "resets_in": "6000", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate", "--cap", "safe"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 3% (safe limit 5h 98%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    }
+  ]
+}
