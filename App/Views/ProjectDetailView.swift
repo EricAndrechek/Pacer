@@ -41,7 +41,9 @@ struct ProjectDetailView: View {
         // All that the cards show is read here: `PacerModalContent` runs its content later, in a
         // body of its own (AGENTS.md, "SwiftUI state and data flow").
         let shown = numbers.value
+        let unanswered = numbers.trouble
         let name = shown?.project?.name ?? name
+        let id = shown?.project?.id ?? id
         let others = (choices.value?.all ?? []).filter { $0.id != id }
         let shareSort = DetailModalCards.sort(stored: modelShareSortRaw, descending: modelShareSortDescending)
         let modelsSort = DetailModalCards.sort(stored: modelsSortRaw, descending: modelsSortDescending)
@@ -52,7 +54,7 @@ struct ProjectDetailView: View {
         PacerModalContent(
             title: name, subtitle: shown?.project?.path ?? shown?.project?.repository,
             minWidth: 640, idealWidth: 760, minHeight: 540, idealHeight: 720,
-            trailing: { controls(name, shown?.project, others) }
+            trailing: { controls(id, name, shown?.project, others) }
         ) {
             if let shown {
                 PacerSummaryCard(model: shown.summary) { ProjectStatusBadge(place: shown.project?.place) }
@@ -76,11 +78,11 @@ struct ProjectDetailView: View {
                 }
                 if let project = shown.project { ProjectBudgetCard(project: project) }
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+                FirstAnswer(trouble: unanswered)
             }
         }
         .reads($numbers, on: [.usage, .projects, .sessions, .settings],
-               for: ProjectNumbers.Question(id: id, account: UsageScope.shared.accountId, range: range)) {
+               for: ProjectNumbers.Question(id: self.id, account: UsageScope.shared.accountId, range: range)) {
             try await ProjectNumbers($0, $1)
         }
         // Of when each was used last, which need not follow every second of an agent at work.
@@ -97,7 +99,9 @@ struct ProjectDetailView: View {
     // MARK: In the bar
 
     @ViewBuilder
-    private func controls(_ name: String, _ project: Projects.Project?, _ others: [ProjectChoices.Choice]) -> some View {
+    private func controls(
+        _ id: String, _ name: String, _ project: Projects.Project?, _ others: [ProjectChoices.Choice]
+    ) -> some View {
         if let project {
             Menu {
                 if !others.isEmpty {

@@ -47,6 +47,10 @@ struct JoinProjectsSheet: View {
             }
             footer(target)
         }
+        // The one used last can be another one while somebody is checking the others.
+        .onChange(of: target, initial: true) {
+            if picked == nil { picked = target }
+        }
         .padding(20)
         .frame(minWidth: 560, idealWidth: 620, minHeight: 480, idealHeight: 620)
         .reads($choices, on: [.usage, .projects, .settings], for: 0, atMostEvery: .seconds(10)) { daemon, _ in

@@ -13,10 +13,12 @@ struct HistoryView: View {
     @State private var page = ProjectsPageState.shared
     @State private var history = Answer<History>()
     @State private var modalRoot: PacerModalDestination?
+    @State private var collectionsSheet: CollectionsSheet?
 
     var body: some View {
         // Read here and captured, not read inside the scaffold's stored closure (AGENTS.md).
         let range = self.range, filter = page.collectionFilter, history = self.history
+        let _ = collectionsSheet?.id
         PageScaffold(
             "History",
             subtitle: "Totals, activity, and your most expensive days.",
@@ -30,15 +32,19 @@ struct HistoryView: View {
             }
         ) {
             if let shown = history.value {
-                HistoryCards(history: shown, filter: filter, isOfAnother: history.isOfAnother) { day in
-                    Log.write("Navigation", "open day \(day)")
-                    modalRoot = .day(day)
-                }
+                HistoryCards(
+                    history: shown, filter: filter, isOfAnother: history.isOfAnother,
+                    openCollections: { collectionsSheet = .init(mode: $0) },
+                    openDay: { day in
+                        Log.write("Navigation", "open day \(day)")
+                        modalRoot = .day(day)
+                    })
             } else {
                 FirstAnswer(trouble: history.trouble)
             }
         }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
+        .collectionsSheet($collectionsSheet)
         .reads($history, on: [.usage, .accounts, .projects, .settings], for: History.Question(
             account: UsageScope.shared.accountId, range: range, collection: filter.isEmpty ? nil : filter)) {
             try await History($0, $1)
@@ -50,6 +56,7 @@ private struct HistoryCards: View {
     let history: History
     let filter: String
     let isOfAnother: Bool
+    let openCollections: (CollectionsSheet.Mode) -> Void
     let openDay: (String) -> Void
 
     var body: some View {
@@ -58,7 +65,7 @@ private struct HistoryCards: View {
         PacerCollectionFilterBar(
             chips: history.collections, selection: selected,
             onSelect: { ProjectsPageState.shared.collectionFilter = $0 },
-            onNew: {}, onManage: {})
+            onNew: { openCollections(.new) }, onManage: { openCollections(.manage) })
         Group {
             summary
             HeatmapCard(year: history.year, openDay: openDay)

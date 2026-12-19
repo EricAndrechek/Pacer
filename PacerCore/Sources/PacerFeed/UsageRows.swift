@@ -52,11 +52,18 @@ public extension Usage {
         }
     }
 
-    /// One for each folder an agent ran in, of an answer `by: [.folder]`. The id is its path.
-    var folderRows: [PathUsageRow] {
-        rows.map { row in
-            let folder = row.folder ?? Self.unknown
-            return row.asPath(id: folder, label: pacerShortPath(folder), place: row.folder, folder: row.folder)
+    /// One for each place in a project, of an answer `by: [.subfolder]`.
+    var subfolderRows: [PathUsageRow] {
+        let known = Dictionary((subfolders ?? []).map { ($0.id, $0) }) { first, _ in first }
+        return rows.map { row in
+            let id = row.subfolder ?? ""
+            let trees = known[id]?.worktrees ?? 0
+            let used = row.breakdown
+            return PacerUsageRow(
+                id: id, label: row.subfolder.map { $0.isEmpty ? "(root)" : $0 } ?? Self.unknown,
+                subtitle: trees == 0 ? nil : "+\(trees) worktree\(trees == 1 ? "" : "s")",
+                tokens: used.tokens, costParts: used.cost, cost: row.costUSD ?? 0,
+                extra: PacerPathExtra(sessions: row.sessions, path: known[id]?.path))
         }
     }
 
