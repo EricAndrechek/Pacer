@@ -13,9 +13,7 @@ mod transcript;
 use pacer_domain::ProviderId;
 
 pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};
-pub use telemetry::{
-    Telemetry, already_set as telemetry_already_set, settings as telemetry_settings,
-};
+pub use telemetry::Telemetry;
 pub use transcript::{ClientVersion, Places, Transcripts, Used};
 
 /// Claude Code, in every fact these sources write.

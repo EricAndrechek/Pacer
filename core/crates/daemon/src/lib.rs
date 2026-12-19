@@ -30,7 +30,7 @@ mod testing;
 pub use door::{Door, OnlyOne, only_one};
 pub use follow::{Follow, follow};
 pub use hub::{Hub, Parts};
-pub use intake::{Intake, take_telemetry};
+pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use renew::{GLANCE, Looked, Renew, renew};
 pub use routes::{Reply, reply};

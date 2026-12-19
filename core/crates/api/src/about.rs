@@ -39,8 +39,12 @@ pub struct Telemetry {
     /// A [`Moment`](crate::Moment): when something came that could be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_received_at: Option<String>,
-    /// Messages not taken since the daemon runs, as with a wrong token.
+    /// Messages refused since the daemon runs, as with a wrong token.
     pub refused: u64,
+    /// And those that were thrown away, as more came than could be stored. Their sender
+    /// was told that all is well: nobody's work has to wait for this.
+    #[serde(default)]
+    pub dropped: u64,
 }
 
 /// As in [`About::up_to_date`]: the source, and a number that stands for the folders it

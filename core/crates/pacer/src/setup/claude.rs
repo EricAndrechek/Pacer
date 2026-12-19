@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use pacer_platform_native::commands::run;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
-use pacer_source_claude::settings::{self, Change, InPlace, Plugin, Policy, Step, Wanted};
+use pacer_source_claude::settings::{self, Change, InPlace, Plugin, Policy, Sends, Step, Wanted};
 use pacer_source_claude::{ClientVersion, Used};
 
 use super::plan::places;
+use super::requests::{Apart, Other, Requests};
 use super::service::on_path;
 use super::{Here, carried, fence};
 use crate::Failure;
@@ -50,6 +51,8 @@ pub struct Obstacle {
 pub struct Claude {
     pub settings: Vec<Settings>,
     pub obstacles: Vec<Obstacle>,
+    /// An organization says where telemetry goes, or that there is none.
+    pub telemetry: Option<Other>,
     /// The sessions used last. None when Claude Code was never used here.
     pub used: Vec<Used>,
     /// The version that is installed, where that had to be asked.
@@ -89,9 +92,17 @@ impl Claude {
         let folders = places.settings();
         let ours = carried::marketplace(&here.data);
         let ours = ours.to_string_lossy();
-        let mut obstacles = vec![];
+        let (mut obstacles, mut telemetry) = (vec![], None);
         let mut look = |file: PathBuf, managed: bool| {
             let text = fs::read_to_string(&file).unwrap_or_default();
+            if managed && telemetry.is_none() {
+                let there = settings::in_place(&text).unwrap_or_default();
+                let other = there.sending.other;
+                telemetry = other.map(|name| Other {
+                    name,
+                    file: Some(file.clone()),
+                });
+            }
             let policy = settings::what_is_off(&text, managed, &ours);
             if policy.is_any() {
                 obstacles.push(Obstacle {
@@ -113,6 +124,7 @@ impl Claude {
         Self {
             settings: folders.iter().map(|it| Settings::read(it)).collect(),
             obstacles,
+            telemetry,
             used: places.last_used(),
             installed: None,
         }
@@ -152,6 +164,11 @@ impl Claude {
         self.settings.iter().filter_map(|it| it.there.as_ref().ok())
     }
 
+    /// Whether it is set up to tell Pacer of its requests.
+    pub fn tells(&self) -> bool {
+        self.found().any(|there| there.sending.to.is_some())
+    }
+
     pub fn has_step(&self) -> bool {
         self.found().any(|there| there.step.is_some())
     }
@@ -168,8 +185,10 @@ pub enum Need {
     Change {
         place: OwnPlace,
         change: Change,
-        /// What comes into it, as JSON, an entry to a line.
+        /// What comes into it, each entry as JSON.
         entries: Vec<String>,
+        /// The variables that go.
+        gone: Vec<&'static str>,
         /// What goes in front of the person's statusline.
         in_front: Option<String>,
     },
@@ -182,9 +201,27 @@ pub enum Need {
     },
 }
 
+/// Why this one's variables stay as they are, though others' may not.
+pub fn apart(found: &Settings, requests: &Requests, is_asked: bool) -> Option<Apart> {
+    let there = found.there.as_ref().ok()?;
+    if !matches!(requests, Requests::On(_)) || there.sending.to.is_some() {
+        return None;
+    }
+    if there.sending.is_somebody_elses() {
+        return there.sending.other.clone().map(Apart::Other);
+    }
+    (!is_asked && found.behind_link().is_some()).then_some(Apart::Link)
+}
+
 /// What is wanted of every settings file: what was asked for, and that what is there
 /// already fits this data folder.
-pub fn need(found: &Settings, (on, off): (&[Plugin], &[Plugin]), step: bool, data: &Path) -> Need {
+pub fn need(
+    found: &Settings,
+    (on, off): (&[Plugin], &[Plugin]),
+    step: bool,
+    sends: Sends<'_>,
+    data: &Path,
+) -> Need {
     let nothing = InPlace::default();
     let there = found.there.as_ref().unwrap_or(&nothing);
     let mut plugins = on.to_vec();
@@ -199,6 +236,7 @@ pub fn need(found: &Settings, (on, off): (&[Plugin], &[Plugin]), step: bool, dat
             program: shown(&carried::step(data)),
             data: shown(data),
         }),
+        sends,
     };
     let in_front = |there: &InPlace| {
         let step = wanted.step.as_ref()?;
@@ -206,7 +244,12 @@ pub fn need(found: &Settings, (on, off): (&[Plugin], &[Plugin]), step: bool, dat
         (there.step.as_ref() != Some(step)).then(|| step.before(own))
     };
     let by_hand = |why: String| {
-        let mut entries = wanted.clone();
+        // Without what Claude Code is to send: that has a token in it, which is for no
+        // screen. All else works without it.
+        let mut entries = Wanted {
+            sends: Sends::AsIs,
+            ..wanted.clone()
+        };
         let in_front = in_front(there);
         if in_front.is_some() {
             entries.step = None;
@@ -238,6 +281,7 @@ pub fn need(found: &Settings, (on, off): (&[Plugin], &[Plugin]), step: bool, dat
     Need::Change {
         place: place.clone(),
         entries: wanted.entries(there),
+        gone: wanted.taken_out(there),
         in_front: in_front(there),
         change,
     }
@@ -249,11 +293,16 @@ fn shown(path: &Path) -> String {
 }
 
 /// Puts the new text into the file, if it is still what it was, and makes its folder if
-/// there is none. The only place in Pacer that writes to Claude Code's settings.
-pub fn change(place: &OwnPlace, new: Option<&str>) -> Result<(), Kept> {
+/// there is none. It has `mode` afterwards. The only place in Pacer that writes to Claude
+/// Code's settings.
+pub fn change(place: &OwnPlace, new: Option<&str>, mode: u32) -> Result<(), Kept> {
     fence::check(&place.path).map_err(|_: Failure| Kept::ReadOnly)?;
     if let (Some(folder), Some(_)) = (place.path.parent(), new) {
         make_folder(folder)?;
     }
+    let place = OwnPlace {
+        mode,
+        ..place.clone()
+    };
     place.replace(new.map(str::as_bytes))
 }

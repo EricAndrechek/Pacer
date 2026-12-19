@@ -57,6 +57,8 @@ pub struct OwnPlace {
     pub path: PathBuf,
     /// `None` when there is no file yet.
     pub text: Option<Vec<u8>>,
+    /// Who may do what with it. A new one is for the person alone.
+    pub mode: u32,
 }
 
 impl OwnPlace {
@@ -68,7 +70,11 @@ impl OwnPlace {
                     (Some(Ok(folder)), Some(name)) => folder.join(name),
                     _ => path.to_owned(),
                 };
-                return Ok(Self { path, text: None });
+                return Ok(Self {
+                    path,
+                    text: None,
+                    mode: 0o600,
+                });
             }
             found => found?,
         };
@@ -78,11 +84,15 @@ impl OwnPlace {
             }
             path => path?,
         };
-        if !fs::metadata(&path)?.is_file() {
+        let found = fs::metadata(&path)?;
+        if !found.is_file() {
             return Err(Kept::NoFile);
         }
-        let text = Some(fs::read(&path)?);
-        Ok(Self { path, text })
+        Ok(Self {
+            text: Some(fs::read(&path)?),
+            mode: found.mode() & 0o7777,
+            path,
+        })
     }
 
     /// Whether [`replace`](Self::replace) has a chance, for saying so beforehand.
@@ -107,8 +117,8 @@ impl OwnPlace {
         }
     }
 
-    /// Puts `new` in its place in one step, with the mode and the group it had, if it is
-    /// still what was read. `None` deletes it.
+    /// Puts `new` in its place in one step, with the group it had and the mode that is
+    /// said here, if it is still what was read. `None` deletes it.
     pub fn replace(&self, new: Option<&[u8]>) -> Result<(), Kept> {
         self.can_change()?;
         let was = match fs::metadata(&self.path) {
@@ -153,12 +163,12 @@ impl OwnPlace {
             .create_new(true)
             .mode(0o600)
             .open(beside)?;
-        if let Some(was) = was {
-            if file.metadata()?.gid() != was.gid() {
-                fchown(&file, None, Some(was.gid())).map_err(|_| Kept::OtherOwner)?;
-            }
-            file.set_permissions(Permissions::from_mode(was.mode() & 0o7777))?;
+        if let Some(was) = was
+            && file.metadata()?.gid() != was.gid()
+        {
+            fchown(&file, None, Some(was.gid())).map_err(|_| Kept::OtherOwner)?;
         }
+        file.set_permissions(Permissions::from_mode(self.mode))?;
         file.write_all(new)?;
         // Or a power cut could leave the new name with nothing in it.
         file.sync_all()?;

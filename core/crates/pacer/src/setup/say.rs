@@ -7,11 +7,14 @@ use pacer_source_claude::settings::Plugin;
 
 use super::claude::{Need, Obstacle};
 use super::plan::{Plan, Service, Why};
-use super::remove::{self, Back};
+use super::requests::{Apart, Not, Other, Requests};
 use super::service::NAME;
-use super::{Here, apply, listed};
-use crate::open::Pacer;
+use super::{Here, apply};
 use crate::update::once_a_daemon_runs;
+
+mod removing;
+
+pub use removing::{NOT_SET_UP, remove, removed};
 
 /// What Pacer sends anywhere, for the person to know before they say yes. Nothing today.
 ///
@@ -54,16 +57,23 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
     text.part(["Pacer would do this:"]);
     for (path, behind, need) in &plan.settings {
         if let Need::Change {
-            entries, in_front, ..
+            place,
+            entries,
+            gone,
+            in_front,
+            ..
         } = need
         {
-            text.part(settings(
+            let mut lines = settings(
                 here,
                 plan,
                 (path, behind.as_deref()),
                 entries,
                 in_front.as_deref(),
-            ));
+            );
+            lines.extend(requests(plan, entries, gone, place.mode));
+            lines.push("    Everything else in the file stays as it is.".into());
+            text.part(lines);
         }
     }
     match &plan.service {
@@ -112,6 +122,11 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
     text
 }
 
+fn shown(entries: &[String]) -> impl Iterator<Item = String> {
+    let lines = entries.iter().flat_map(|entry| entry.lines());
+    lines.map(|line| format!("    + {line}"))
+}
+
 /// Whether these entries turn it on.
 fn turns_on(entries: &str, plugin: Plugin) -> bool {
     entries.contains(&format!("\"{}\": true", plugin.key()))
@@ -131,7 +146,7 @@ fn settings(
     if let Some(behind) = behind {
         lines.push(format!("  (a link to {}, which stays)", here.short(behind)));
     }
-    lines.extend(entries.iter().map(|entry| format!("    + {entry}")));
+    lines.extend(shown(entries));
     if entries.iter().any(|it| turns_on(it, Plugin::Readings)) {
         lines.push(
             "    A plugin that tells Pacer, on this computer, how much of your limits is".into(),
@@ -153,7 +168,32 @@ fn settings(
     if in_front.is_some() || entries.iter().any(|it| it.contains("pacer-statusline")) {
         lines.extend(why(here, plan.step.as_ref()));
     }
-    lines.push("    Everything else in the file stays as it is.".into());
+    lines
+}
+
+/// What goes into the file or comes out of it for Claude Code to tell of its requests.
+fn requests(plan: &Plan, entries: &[String], gone: &[&str], mode: u32) -> Vec<String> {
+    if !gone.is_empty() {
+        let mut lines: Vec<String> = gone.iter().map(|name| format!("    - {name}")).collect();
+        lines.push("    Claude Code does not tell Pacer of each request any more.".into());
+        return lines;
+    }
+    if !matches!(plan.requests, Requests::On(_))
+        || !entries.iter().any(|it| it.starts_with("\"env\""))
+    {
+        return vec![];
+    }
+    let mut lines = vec![
+        "    Claude Code tells the background service of each request: how long it took, and"
+            .into(),
+        "    those that no transcript has, as for titles and summaries. Pacer keeps nothing of"
+            .into(),
+        "    what is said in them. To leave it out: `pacer setup --no-background-requests`.".into(),
+    ];
+    if mode & 0o077 != 0 {
+        lines
+            .push("    As there is a token in it, only you can read the file from then on.".into());
+    }
     lines
 }
 
@@ -264,6 +304,10 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             "plugin does not find it.".into(),
         ]);
     }
+    let not_told = not_told(here, plan);
+    if !not_told.is_empty() {
+        text.part(not_told);
+    }
     if plan.step_missing {
         text.part([
             "The program for the statusline is not in this build of Pacer. It is in those from",
@@ -294,6 +338,44 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
     }
 }
 
+/// Why nothing is told of some requests, where somebody could wonder.
+fn not_told(here: &Here, plan: &Plan) -> Vec<String> {
+    let other = |name: &str, place: &str| {
+        vec![
+            format!("“{name}” is set in {place}, so Pacer leaves"),
+            "telemetry alone, and Claude Code does not tell it of each request.".into(),
+        ]
+    };
+    let mut lines = match &plan.requests {
+        Requests::Off(Some(Not::Other(Other { name, file }))) => {
+            let file = file.as_ref().map(|file| here.short(file));
+            other(name, file.as_deref().unwrap_or("this shell"))
+        }
+        Requests::Off(Some(Not::NoService)) => vec![
+            "Claude Code can tell of its requests only where Pacer's background service runs."
+                .into(),
+        ],
+        _ => vec![],
+    };
+    for (path, why) in &plan.apart {
+        let path = here.short(path);
+        lines.extend(match why {
+            Apart::Other(name) => other(name, &path),
+            Apart::Link => vec![
+                format!("{path} is a link, so the token of this computer that Claude"),
+                "Code would need to tell Pacer of each request is not put there.".into(),
+                "`pacer setup --background-requests` does it all the same.".into(),
+            ],
+        });
+    }
+    if let Some(why) = &plan.requests_trouble {
+        lines.push(format!(
+            "Claude Code cannot tell Pacer of each request: {why}."
+        ));
+    }
+    lines
+}
+
 /// For a command to copy. A shell in a container often has no `USER`.
 fn user_name() -> String {
     let named = std::env::var("USER").ok().filter(|name| !name.is_empty());
@@ -313,7 +395,7 @@ pub fn offer_agents(here: &Here, plan: &Plan) -> String {
         if let Need::Change { entries, .. } = need {
             let path = here.short(path);
             let mut lines = vec![format!("  In {path}, that is")];
-            lines.extend(entries.iter().map(|entry| format!("    + {entry}")));
+            lines.extend(shown(entries));
             text.part(lines);
         }
     }
@@ -388,111 +470,3 @@ pub fn fine(here: &Here, plan: &Plan) -> String {
     text.part(["`pacer doctor` says whether everything works."]);
     text.done()
 }
-
-pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
-    let mut text = Text::default();
-    text.part(["Pacer would take this back:"]);
-    for settings in &plan.settings {
-        let path = here.short(&settings.path);
-        match &settings.back {
-            Back::To { change, .. } => {
-                let is_step = change
-                    .splices
-                    .iter()
-                    .any(|it| it.old.contains("pacer-statusline"));
-                let mut lines = vec![format!("  Pacer's entries in {path}")];
-                if is_step {
-                    lines.push("    and what it put in front of your statusline".into());
-                }
-                lines.push("    Everything else in the file stays as it is.".into());
-                text.part(lines);
-            }
-            Back::Delete { .. } => {
-                text.part([format!("  {path}, which has nothing else in it")]);
-            }
-            Back::ByHand(_) => {}
-        }
-    }
-    for folder in &plan.listed {
-        text.part([format!(
-            "  Pacer in Claude Code's own list of plugins, in {}",
-            here.short(&folder.join("plugins"))
-        )]);
-    }
-    if let Some(unit) = &plan.unit {
-        text.part([format!(
-            "  The background service, {}",
-            here.short(&unit.path)
-        )]);
-    }
-    if plan.lingering {
-        text.part(["  That your services run while you are logged out (loginctl disable-linger)"]);
-    }
-    if plan.copies {
-        text.part([format!(
-            "  The plugins and the inbox in {}",
-            here.short(&here.data)
-        )]);
-    }
-    for settings in &plan.settings {
-        if let Back::ByHand(why) = &settings.back {
-            text.part([
-                format!("{} stays as it is: {why}.", here.short(&settings.path)),
-                "Take out everything there with “pacer-” in it. Until then it does nothing.".into(),
-            ]);
-        }
-    }
-    text
-}
-
-pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String {
-    let mut text = Text::default();
-    for (path, kept) in &done.settings {
-        text.part([format!("{} was not changed: {kept}.", here.short(path))]);
-    }
-    if let Some(why) = &done.service {
-        text.part([format!(
-            "The background service could not be removed: {why}."
-        )]);
-    }
-    if let Some(why) = &done.linger {
-        text.part([
-            format!("systemd still lets your services run while you are logged out: {why}."),
-            format!("To end that: sudo loginctl disable-linger {}", user_name()),
-        ]);
-    }
-    if !done.is_all() {
-        text.part(["`pacer setup --remove` tries again."]);
-        return text.done();
-    }
-    let left = plan
-        .settings
-        .iter()
-        .any(|it| matches!(it.back, Back::ByHand(_)));
-    text.part([if left {
-        "The rest is as it was before `pacer setup`."
-    } else {
-        "Everything is as it was before `pacer setup`."
-    }]);
-    for folder in &done.listed {
-        let folder = here.short(&folder.join("plugins"));
-        text.part([
-            format!("Claude Code still has Pacer in its own list, in {folder}."),
-            "It does nothing there. This takes it out:".into(),
-            format!("  {}", listed::COMMAND),
-        ]);
-    }
-    if Pacer::has_store(&here.data) {
-        text.part([format!("Your history stays in {}.", here.short(&here.data))]);
-    }
-    let notes = here.places.home.join(".claude/pace");
-    if notes.is_dir() {
-        text.part([format!(
-            "So do the notes of `pacer gate` about pauses, in {}.",
-            here.short(&notes)
-        )]);
-    }
-    text.done()
-}
-
-pub const NOT_SET_UP: &str = "Pacer is not set up here, so there is nothing to take back.\n";

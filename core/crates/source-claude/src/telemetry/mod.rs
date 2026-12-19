@@ -1,4 +1,5 @@
-//! What Claude Code says of each request by OpenTelemetry, if it is told to ([`settings`]).
+//! What Claude Code says of each request by OpenTelemetry, if it is told to
+//! ([`crate::settings::Sends`]).
 //!
 //! It adds to the transcripts and replaces nothing. Claude Code's own small requests, such
 //! as the one for a session's title, are in no transcript, and neither is anything of a
@@ -11,13 +12,10 @@
 //! while it reads. `docs/research/claude-code-data-sources.md` has what was measured.
 
 mod events;
-mod settings;
 mod wire;
 
 use pacer_domain::{Fact, SourceId, UtcMs, WriterId};
 use pacer_ports::{Pass, PushSource, SourceError};
-
-pub use settings::{already_set, settings};
 
 /// The version of this reader, which every request it makes carries. A message is read
 /// once and is gone, so another version corrects nothing that is stored.

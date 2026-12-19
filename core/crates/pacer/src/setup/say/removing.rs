@@ -1,0 +1,118 @@
+//! What `pacer setup --remove` says.
+
+use super::{Text, user_name};
+use crate::open::Pacer;
+use crate::setup::remove::{self, Back};
+use crate::setup::{Here, listed};
+
+pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
+    let mut text = Text::default();
+    text.part(["Pacer would take this back:"]);
+    for settings in &plan.settings {
+        let path = here.short(&settings.path);
+        match &settings.back {
+            Back::To { change, .. } => {
+                let is_step = change
+                    .splices
+                    .iter()
+                    .any(|it| it.old.contains("pacer-statusline"));
+                let mut lines = vec![format!("  Pacer's entries in {path}")];
+                if is_step {
+                    lines.push("    and what it put in front of your statusline".into());
+                }
+                lines.push("    Everything else in the file stays as it is.".into());
+                text.part(lines);
+            }
+            Back::Delete { .. } => {
+                text.part([format!("  {path}, which has nothing else in it")]);
+            }
+            Back::ByHand(_) => {}
+        }
+    }
+    for folder in &plan.listed {
+        text.part([format!(
+            "  Pacer in Claude Code's own list of plugins, in {}",
+            here.short(&folder.join("plugins"))
+        )]);
+    }
+    if let Some(unit) = &plan.unit {
+        text.part([format!(
+            "  The background service, {}",
+            here.short(&unit.path)
+        )]);
+    }
+    if plan.lingering {
+        text.part(["  That your services run while you are logged out (loginctl disable-linger)"]);
+    }
+    if plan.copies {
+        text.part([format!(
+            "  The plugins and the inbox in {}",
+            here.short(&here.data)
+        )]);
+    }
+    for settings in &plan.settings {
+        if let Back::ByHand(why) = &settings.back {
+            text.part([
+                format!("{} stays as it is: {why}.", here.short(&settings.path)),
+                "Take out everything there with “pacer-” in it. If OTEL_EXPORTER_OTLP_LOGS_HEADERS"
+                    .into(),
+                "has it, CLAUDE_CODE_ENABLE_TELEMETRY and what begins with OTEL_ are Pacer's too."
+                    .into(),
+                "Until then it does nothing.".into(),
+            ]);
+        }
+    }
+    text
+}
+
+pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String {
+    let mut text = Text::default();
+    for (path, kept) in &done.settings {
+        text.part([format!("{} was not changed: {kept}.", here.short(path))]);
+    }
+    if let Some(why) = &done.service {
+        text.part([format!(
+            "The background service could not be removed: {why}."
+        )]);
+    }
+    if let Some(why) = &done.linger {
+        text.part([
+            format!("systemd still lets your services run while you are logged out: {why}."),
+            format!("To end that: sudo loginctl disable-linger {}", user_name()),
+        ]);
+    }
+    if !done.is_all() {
+        text.part(["`pacer setup --remove` tries again."]);
+        return text.done();
+    }
+    let left = plan
+        .settings
+        .iter()
+        .any(|it| matches!(it.back, Back::ByHand(_)));
+    text.part([if left {
+        "The rest is as it was before `pacer setup`."
+    } else {
+        "Everything is as it was before `pacer setup`."
+    }]);
+    for folder in &done.listed {
+        let folder = here.short(&folder.join("plugins"));
+        text.part([
+            format!("Claude Code still has Pacer in its own list, in {folder}."),
+            "It does nothing there. This takes it out:".into(),
+            format!("  {}", listed::COMMAND),
+        ]);
+    }
+    if Pacer::has_store(&here.data) {
+        text.part([format!("Your history stays in {}.", here.short(&here.data))]);
+    }
+    let notes = here.places.home.join(".claude/pace");
+    if notes.is_dir() {
+        text.part([format!(
+            "So do the notes of `pacer gate` about pauses, in {}.",
+            here.short(&notes)
+        )]);
+    }
+    text.done()
+}
+
+pub const NOT_SET_UP: &str = "Pacer is not set up here, so there is nothing to take back.\n";

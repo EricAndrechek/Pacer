@@ -258,31 +258,3 @@ fn no_message_becomes_more_than_a_thousand_facts() {
     *records = vec![record; 5_000].into();
     assert_eq!(requests(&many.to_string()).len(), 1_024);
 }
-
-#[test]
-fn the_settings_are_for_logs_alone() {
-    let token = pacer_ports::Secret::new("acme".to_owned());
-    let settings = settings(7224, &token);
-    let value = |name: &str| {
-        settings
-            .iter()
-            .find(|(it, _)| *it == name)
-            .unwrap()
-            .1
-            .clone()
-    };
-    assert_eq!(
-        value("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
-        "http://127.0.0.1:7224/v1/logs"
-    );
-    assert_eq!(
-        value("OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
-        "Authorization=Bearer acme"
-    );
-    let names = settings.iter().map(|(name, _)| *name);
-    assert_eq!(
-        already_set(names.chain(["PATH", "ANTHROPIC_MODEL"])).len(),
-        9
-    );
-    assert_eq!(already_set(["PATH", "HOTEL_X"]), [""; 0]);
-}

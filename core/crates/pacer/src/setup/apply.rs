@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pacer_daemon::Intake;
 use pacer_domain::UtcMs;
 use pacer_platform_native::SystemClock;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
@@ -14,6 +15,7 @@ use pacer_source_claude::settings::{self, Change, Plugin};
 use super::claude::{Need, change};
 use super::plan::{Plan, Service};
 use super::record::{Record, only_one};
+use super::requests::Requests;
 use super::service::{NAME, Unit};
 use super::{Here, moment};
 use crate::Failure;
@@ -50,9 +52,11 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     let mut record = Record::read(data).map_err(cannot)?.unwrap_or_default();
     record.bring_copies(data).map_err(cannot)?;
     make_folder(&here.inbox().join("taken")).map_err(cannot)?;
+    record.requests_declined = plan.requests_declined;
+    let mut modes = vec![];
     for (_, _, need) in &plan.settings {
         if let Need::Change { place, change, .. } = need {
-            note(&mut record, place, change, now);
+            modes.push(note(&mut record, place, change, now));
         }
     }
     record.service |= matches!(
@@ -61,18 +65,27 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     );
     record.write(data).map_err(cannot)?;
     moment("record");
+    // Before Claude Code is told to send there.
+    if let (Requests::On(intake), true) = (&plan.requests, plan.intake) {
+        intake.write(data).map_err(cannot)?;
+        moment("intake");
+    }
 
     let mut done = Done::default();
-    for (path, _, need) in &plan.settings {
-        if let Need::Change {
-            place, change: new, ..
-        } = need
-        {
-            if let Err(kept) = change(place, Some(&new.text)) {
-                done.settings.push((path.clone(), kept));
-            }
-            moment("settings");
+    let changes = plan.settings.iter().filter_map(|(path, _, need)| {
+        let Need::Change { place, change, .. } = need else {
+            return None;
+        };
+        Some((path, place, change))
+    });
+    for ((path, place, new), mode) in changes.zip(modes) {
+        if let Err(kept) = change(place, Some(&new.text), mode) {
+            done.settings.push((path.clone(), kept));
         }
+        moment("settings");
+    }
+    if plan.intake && matches!(plan.requests, Requests::Off(_)) && done.settings.is_empty() {
+        Intake::remove(data).map_err(cannot)?;
     }
     // Before the service: where nobody is logged in, this is what starts systemd's part
     // for this person.
@@ -98,8 +111,8 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// What will be done to a settings file, before it is.
-fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) {
+/// What will be done to a settings file, before it is. Says the mode it is to have.
+fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) -> u32 {
     let text = String::from_utf8_lossy(place.text.as_deref().unwrap_or_default());
     let there = settings::in_place(&text).unwrap_or_default();
     let file = record.file(&place.path);
@@ -108,13 +121,16 @@ fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) {
         file.changes.clear();
         file.made_file = place.text.is_none();
         file.made_folder = !place.path.parent().is_some_and(Path::is_dir);
+        file.mode = None;
     }
     file.changes.extend(change.splices.iter().cloned());
     let new = settings::in_place(&change.text).unwrap_or_default();
+    let mode = file.mode_for(place, &new);
     let is_on = |plugins: &[Plugin]| plugins.contains(&Plugin::Readings);
     if is_on(&new.plugins) && !is_on(&there.plugins) {
         record.readings_since = Some(now.0);
     }
+    mode
 }
 
 fn start(unit: &Unit, done: &mut Done) {

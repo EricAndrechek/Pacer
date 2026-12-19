@@ -11,7 +11,6 @@ use std::path::Path;
 
 use common::{Daemon, Home, OPUS, line, wait_for};
 use pacer_daemon::Intake;
-use pacer_ports::Secret;
 use serde_json::json;
 
 mod common;
@@ -30,8 +29,7 @@ fn intake(home: &Home) -> Intake {
     fs::create_dir_all(home.data()).unwrap();
     let saved = json!({ "port": port, "token": "acme-token" }).to_string();
     fs::write(home.data().join("telemetry.json"), saved).unwrap();
-    // As setup would find it when it runs again.
-    let intake = Intake::make(&home.data(), Secret::new("other".to_owned())).unwrap();
+    let intake = Intake::read(&home.data()).unwrap().unwrap();
     assert_eq!(intake.port, port);
     intake
 }
@@ -197,7 +195,10 @@ fn it_begins_when_setup_says_so_and_goes_on_there_after_a_restart() {
     let to = intake(&home);
     wait_for("the door", || daemon.json("/")["telemetry"].is_object());
     let about = daemon.json("/")["telemetry"].clone();
-    assert_eq!(about, json!({ "port": to.port, "refused": 0 }));
+    assert_eq!(
+        about,
+        json!({ "port": to.port, "refused": 0, "dropped": 0 })
+    );
     post(&to, &told(AT, "a", "sdk"));
     let about = daemon.json("/")["telemetry"].clone();
     assert!(about["lastReceivedAt"].is_string(), "{about}");

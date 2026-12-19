@@ -11,16 +11,17 @@ fn step() -> Step {
     }
 }
 
-fn all() -> Wanted {
+fn all() -> Wanted<'static> {
     Wanted {
         plugins: Plugin::ALL.to_vec(),
         off: vec![],
         folder: FOLDER.into(),
         step: Some(step()),
+        sends: Sends::AsIs,
     }
 }
 
-fn readings() -> Wanted {
+fn readings() -> Wanted<'static> {
     Wanted {
         plugins: vec![Plugin::Readings],
         step: None,

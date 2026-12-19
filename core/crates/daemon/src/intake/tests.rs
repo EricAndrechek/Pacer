@@ -1,7 +1,7 @@
 //! What comes through the door, with an agent that says a word for each fact.
 
 use std::io::Read;
-use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use pacer_api::{About, WindowNames};
@@ -64,12 +64,8 @@ impl World {
         let door = Door::port(0, Some(Secret::new("acme".to_owned()))).unwrap();
         let port = door.number().unwrap();
         say_open(&hub, port);
-        let letters = Arc::new(Letters {
-            readers: vec![words.clone()],
-            room: Arc::default(),
-        });
-        let inside = Arc::clone(&hub);
-        thread::spawn(move || letters.stand_at(door, &inside));
+        let readers: Arc<[Arc<dyn PushSource>]> = Arc::new([words.clone()]);
+        let _close = Letters::new(&readers).receive(door, &hub).unwrap();
         Self {
             hub,
             words,
@@ -99,6 +95,10 @@ impl World {
 
     fn refused(&self) -> u64 {
         self.hub.about().telemetry.unwrap().refused
+    }
+
+    fn dropped(&self) -> u64 {
+        self.hub.about().telemetry.unwrap().dropped
     }
 
     fn read(&self) -> usize {
@@ -213,7 +213,7 @@ fn a_message_too_large_is_told_so_although_it_is_still_being_sent() {
 }
 
 #[test]
-fn what_is_being_read_at_once_has_an_end() {
+fn what_is_being_read_at_once_has_an_end_and_nobody_waits_for_it() {
     let world = World::new();
     let mut begun = vec![];
     for _ in 0..LARGEST_TOGETHER / LARGEST {
@@ -223,44 +223,77 @@ fn what_is_being_read_at_once_has_an_end() {
         begun.push(line);
     }
     // Whether all of them are in cannot be seen from here.
-    while world.post(br#"["r1"]"#) == 200 {
-        thread::yield_now();
+    while world.dropped() == 0 {
+        assert_eq!(world.post(br#"["r1"]"#), 200);
     }
     // They went away in the middle of it.
     drop(begun);
-    while world.post(br#"["r1"]"#) != 200 {
-        thread::yield_now();
+    let read = world.read();
+    while world.read() == read {
+        assert_eq!(world.post(br#"["r1"]"#), 200);
     }
 }
 
 #[test]
-fn a_flood_fills_the_queue_and_no_more() {
+fn a_flood_fills_the_queue_and_is_told_that_all_is_well() {
     let world = World::new();
     let many: Vec<_> = (0..1000).map(|n| format!("r{n}")).collect();
     let many = serde_json::to_vec(&many).unwrap();
-    let says: Vec<_> = (0..6).map(|_| world.post(&many)).collect();
-    assert_eq!(says, [200, 200, 200, 200, 503, 503]);
+    assert!((0..6).all(|_| world.post(&many) == 200));
+    assert_eq!((world.dropped(), world.refused()), (2, 0));
     let heard = world.hub.bell.take();
     assert!(heard.pushed.len() <= MOST_PUSHED);
     // Once they are on their way to the store there is room again.
     assert_eq!(world.post(&many), 200);
+    assert_eq!(world.dropped(), 2);
 }
 
 #[test]
-fn a_token_is_made_once_and_for_nobody_else_to_read() {
-    let folder = std::env::temp_dir().join(format!("pacer-intake-{}", std::process::id()));
-    fs::create_dir_all(&folder).unwrap();
-    let secret = |text: &str| Secret::new(text.to_owned());
-    assert!(Intake::read(&folder).unwrap().is_none());
+fn one_more_than_can_be_there_is_answered_at_once() {
+    let world = World::new();
+    let begun: Vec<_> = (0..MOST).map(|_| world.connect()).collect();
+    let mut answer = String::new();
+    // Without having said a word.
+    let _ = world.connect().read_to_string(&mut answer);
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert_eq!(world.dropped(), 1);
+    drop(begun);
+}
 
-    // Whoever has the first port keeps it.
-    let _taken = TcpListener::bind((Ipv4Addr::LOCALHOST, FIRST_PORT));
-    let made = Intake::make(&folder, secret("acme")).unwrap();
-    assert!((FIRST_PORT + 1..FIRST_PORT + PORTS).contains(&made.port));
-    let again = Intake::make(&folder, secret("other")).unwrap();
-    assert_eq!((again.port, again.token.expose()), (made.port, "acme"));
+struct Folder(PathBuf);
 
-    let file = folder.join(FILE);
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("pacer-intake-{}-{name}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn secret(text: &str) -> Secret {
+    Secret::new(text.to_owned())
+}
+
+#[test]
+fn an_intake_is_kept_for_nobody_else_to_read() {
+    let folder = Folder::new("kept");
+    assert!(Intake::read(&folder.0).unwrap().is_none());
+    let made = Intake::find(1, secret("acme")).unwrap();
+    made.write(&folder.0).unwrap();
+    assert!(
+        Intake::read(&folder.0)
+            .unwrap()
+            .is_some_and(|it| it == made)
+    );
+
+    let file = folder.0.join(FILE);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -275,10 +308,53 @@ fn a_token_is_made_once_and_for_nobody_else_to_read() {
         r#"{"port":1,"token":""}"#,
     ] {
         fs::write(&file, broken).unwrap();
-        let error = Intake::read(&folder).err().unwrap();
+        let error = Intake::read(&folder.0).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{broken}");
-        // What somebody has in it is not overwritten.
-        assert!(Intake::make(&folder, secret("acme")).is_err());
     }
-    fs::remove_dir_all(&folder).unwrap();
+    Intake::remove(&folder.0).unwrap();
+    Intake::remove(&folder.0).unwrap();
+    assert!(Intake::read(&folder.0).unwrap().is_none());
+}
+
+#[test]
+fn each_person_gets_a_port_that_is_free() {
+    let port = |user| Intake::find(user, secret("acme")).unwrap().port;
+    let all = FIRST_PORT..FIRST_PORT + PORTS;
+    // Other programs of this computer may have some.
+    let (one, other) = (port(1000), port(1001));
+    assert!(all.contains(&one) && all.contains(&other));
+    let _taken = TcpListener::bind((Ipv4Addr::LOCALHOST, one)).unwrap();
+    assert!(!is_free(one));
+    assert_ne!(port(1000), one);
+    assert!(all.contains(&port(u32::MAX)));
+}
+
+#[test]
+fn the_door_is_where_the_folder_says_and_closes_with_it() {
+    let folder = Folder::new("door");
+    let world = World::new();
+    let hub = &world.hub;
+    let port = || hub.about().telemetry.map(|telemetry| telemetry.port);
+    hub.telemetry(|telemetry| *telemetry = None);
+    take_telemetry(&folder.0, &[], hub).unwrap();
+    let reaches = |wanted: Option<u16>| {
+        let looks = (0..200).any(|_| {
+            hub.bell.pause(AGAIN);
+            port() == wanted
+        });
+        assert!(looks, "never {wanted:?}");
+    };
+    let free = |than| {
+        let mut all = (0..).map(|user| Intake::find(user, secret("acme")).unwrap());
+        all.find(|it| it.port != than).unwrap()
+    };
+    let one = free(0);
+    one.write(&folder.0).unwrap();
+    reaches(Some(one.port));
+    assert!(!is_free(one.port));
+    let other = free(one.port);
+    other.write(&folder.0).unwrap();
+    reaches(Some(other.port));
+    assert!(is_free(one.port));
+    hub.stop();
 }
