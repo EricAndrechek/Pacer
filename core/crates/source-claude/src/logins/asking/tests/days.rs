@@ -170,7 +170,9 @@ impl Days {
         let step = 1 + self.dice.throw(120_000);
         for _ in 0..=self.dice.throw(12) {
             for _ in 0..self.dice.throw(3) {
-                let at = self.now + self.dice.throw(step);
+                // Nobody signs in and works in one millisecond. Who did so in that of a look
+                // would be taken for the one before.
+                let at = self.now + 1 + self.dice.throw(step);
                 if let Some((who, _)) = self.who.filter(|_| self.ahead == 0) {
                     self.worked.push((UtcMs(at), who));
                 }
