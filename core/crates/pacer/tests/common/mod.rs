@@ -123,6 +123,16 @@ impl Drop for Home {
     }
 }
 
+/// Puts a copy of `program` at `at`, to be started there. `cp` does it, as this process must
+/// never have the copy open for writing: one that another test starts at that moment has all
+/// that is open here too, until it runs, and Linux starts no program that somebody may still
+/// be writing.
+pub fn put_program(program: &Path, at: &Path) {
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let copied = Command::new("cp").args([program, at]).status();
+    assert!(copied.unwrap().success());
+}
+
 pub fn answer(output: &Output) -> String {
     let (out, err) = (
         String::from_utf8_lossy(&output.stdout).into_owned(),

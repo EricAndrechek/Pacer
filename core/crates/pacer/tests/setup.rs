@@ -595,10 +595,10 @@ echo '{\"acme\":{}}' >\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_market
 fn claude_code_takes_us_out_of_its_own_lists() {
     for folder in [".claude", "other"] {
         let home = Home::new();
-        let bin = home.path("bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("claude"), CLAUDE).unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (bin, written) = (home.path("bin"), home.path("claude"));
+        fs::write(&written, CLAUDE).unwrap();
+        fs::set_permissions(&written, fs::Permissions::from_mode(0o755)).unwrap();
+        common::put_program(&written, &bin.join("claude"));
         let run = |line: &str| {
             let mut command = command(&home, line);
             command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
