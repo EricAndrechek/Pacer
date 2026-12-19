@@ -127,8 +127,10 @@ one without it are told apart like any other.
 ## Taking it back
 
 `pacer setup --remove` first looks into its own unit for the folders that setup was given, as the
-next shell need not know them. While a settings file cannot be changed, the service stays: without it
-Claude Code would tell of its requests whoever takes that port next.
+next shell need not know them. While a settings file that has something of Pacer's cannot be changed
+(it is read-only, or has a comment), all that it names stays and goes on working, and setup says what
+to take out: without the service Claude Code would tell of its requests whoever takes that port next.
+After that a second `--remove` takes the rest.
 
 `install.sh --uninstall` has the program do that, and takes the program away only if all of it came
 back; otherwise it stays and the script says what to run. It reads the data folder from the unit

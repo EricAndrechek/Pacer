@@ -183,8 +183,8 @@ uninstall() {
 
   echo '  another Pacer that the service runs keeps what it set up'
   put_there
-  install -D -o 1234 -g 1234 -m 755 /pacer /person/brew/Cellar/pacer/1/bin/pacer
-  person mkdir -p /person/brew/opt
+  person mkdir -p /person/brew/opt /person/brew/Cellar/pacer/1/bin
+  person cp /pacer /person/brew/Cellar/pacer/1/bin/pacer
   person ln -s ../Cellar/pacer/1 /person/brew/opt/pacer
   brew=/person/brew/opt/pacer/bin/pacer
   set_up $brew || fail 'setup of another program'

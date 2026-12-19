@@ -168,6 +168,28 @@ fn what_changed_since_stays_when_ours_goes() {
     );
 }
 
+/// What the settings still name has to be there, and the next try has to know of it.
+#[test]
+fn all_stays_while_the_settings_cannot_be_put_back() {
+    let home = with_settings("{}");
+    text(&home, YES);
+    let ours = read(&settings(&home));
+    fs::write(settings(&home), format!("// mine\n{ours}")).unwrap();
+    let before = all(&home.path(""));
+    let tried = run(&home, REMOVE);
+    let shown = String::from_utf8(tried.stdout).unwrap();
+    assert_eq!(tried.status.code(), Some(2), "{shown}");
+    assert!(shown.contains("Take out everything there with"), "{shown}");
+    assert!(shown.contains("All else stays and works until"), "{shown}");
+    assert!(!shown.contains("would take this back"), "{shown}");
+    assert_eq!(all(&home.path("")), before);
+
+    fs::write(settings(&home), "// mine\n{}").unwrap();
+    assert!(text(&home, REMOVE).contains("Everything is as it was"));
+    assert!(!home.path("data/setup.json").exists());
+    assert_eq!(read(&settings(&home)), "// mine\n{}");
+}
+
 /// Not even a line of it, and the person learns what to add.
 #[test]
 fn what_cannot_be_read_or_written_is_left_alone() {
@@ -622,6 +644,8 @@ fn a_shell_that_says_nothing_of_the_folder_changes_nothing_about_it() {
     let shown = command(&home, "setup --no-service")
         .env("PACER_DATA_DIR", "")
         .env("CLAUDE_CONFIG_DIR", "")
+        // A test's home on a Mac has a long name, and the usual folder below it a longer one.
+        .env("XDG_DATA_HOME", home.path(""))
         .output()
         .unwrap();
     let shown = String::from_utf8(shown.stdout).unwrap();

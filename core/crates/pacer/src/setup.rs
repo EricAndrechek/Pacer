@@ -290,11 +290,14 @@ fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Fail
         Answer::Nobody => {
             print(&say::NOBODY_TO_ASK.replace("setup --yes", "setup --remove --yes"))?;
             return Ok(2);
+    if plan.is_only_by_hand() {
+        return Ok(2);
+    }
         }
     }
     let done = remove::remove(here, &plan)?;
     print(&format!("\n{}", say::removed(here, &plan, &done)))?;
-    let by_hand = |it: &remove::Settings| matches!(it.back, remove::Back::ByHand(_));
+    let by_hand = |it: &remove::Settings| matches!(it.back, remove::Back::ByHand { .. });
     let is_all = done.is_all() && !plan.settings.iter().any(by_hand);
     Ok(u8::from(!is_all) * 2)
 }
