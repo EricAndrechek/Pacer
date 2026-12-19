@@ -8,6 +8,8 @@ import SwiftUI
 struct HeatmapCard: View {
     let year: Heatmap
     let openDay: (String) -> Void
+    /// The day under the pointer, for a render.
+    var hovered: String?
 
     @AppStorage("pacer.heatmap.metric", store: PacerSettings.store) private var metric = Heatmap.Metric.cost
 
@@ -23,7 +25,7 @@ struct HeatmapCard: View {
             .labelsHidden()
         }) {
             VStack(alignment: .leading, spacing: 8) {
-                HeatmapGrid(year: year, metric: metric, scale: scale, openDay: openDay)
+                HeatmapGrid(year: year, metric: metric, scale: scale, openDay: openDay, hovered: hovered)
                 footer(metric, scale)
             }
         }

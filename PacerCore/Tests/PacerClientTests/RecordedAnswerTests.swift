@@ -75,6 +75,7 @@ import Testing
         "usage-of-projects.json": UsageQuestion(by: [.project, .folder]),
         "usage-of-accounts-today.json": UsageQuestion(from: .day("2026-10-15"), by: [.account]),
         "usage-of-nothing.json": UsageQuestion(from: .day("2020-01-01"), to: .day("2020-01-31"), grain: .month, by: [.model]),
+        "usage-of-subfolders.json": UsageQuestion(by: [.subfolder, .project]),
     ]
 
     @Test func eachQuestionAboutUse() async throws {
