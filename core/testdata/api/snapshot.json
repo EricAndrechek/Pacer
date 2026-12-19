@@ -1,0 +1,78 @@
+{
+  "cost" : {
+    "allTimeUSD" : 2.069731,
+    "monthUSD" : 1.8139310000000002,
+    "todayUSD" : 0.438833,
+    "weekUSD" : 0.6328610000000001
+  },
+  "dataSource" : {
+    "ageSeconds" : 300,
+    "forecastFresh" : false,
+    "lastSampleAt" : "2026-10-15T19:55:00Z",
+    "source" : "oauth"
+  },
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "limits" : {
+    "fiveHour" : {
+      "group" : "session",
+      "identity" : "five_hour",
+      "label" : "5-hour",
+      "readingCoverageSeconds" : 900,
+      "recentBurnPercentPerHour" : 32,
+      "resetsAt" : "2026-10-15T21:00:00Z",
+      "resetsInSeconds" : 3600,
+      "sampleAgeSeconds" : 300,
+      "sampledAt" : "2026-10-15T19:55:00Z",
+      "usedPercent" : 37,
+      "willHitLimit" : false
+    },
+    "scoped" : [
+      {
+        "group" : "weekly",
+        "identity" : "weekly_scoped|Fable|",
+        "isActive" : false,
+        "label" : "Fable",
+        "readingCoverageSeconds" : 900,
+        "recentBurnPercentPerHour" : 8,
+        "resetsAt" : "2026-10-19T15:00:00Z",
+        "resetsInSeconds" : 327600,
+        "sampleAgeSeconds" : 300,
+        "sampledAt" : "2026-10-15T19:55:00Z",
+        "severity" : "normal",
+        "usedPercent" : 16,
+        "willHitLimit" : false
+      }
+    ],
+    "sevenDay" : {
+      "group" : "weekly",
+      "identity" : "seven_day",
+      "label" : "7-day",
+      "readingCoverageSeconds" : 900,
+      "recentBurnPercentPerHour" : 4,
+      "resetsAt" : "2026-10-19T15:00:00Z",
+      "resetsInSeconds" : 327600,
+      "sampleAgeSeconds" : 300,
+      "sampledAt" : "2026-10-15T19:55:00Z",
+      "usedPercent" : 44,
+      "willHitLimit" : false
+    }
+  },
+  "overageUSD" : 0,
+  "pace" : {
+
+  },
+  "schemaVersion" : 1,
+  "session" : {
+    "costUSD" : 0.404489,
+    "lastActiveAt" : "2026-10-15T19:58:00Z",
+    "project" : "site",
+    "projectPath" : "/work/acme/site",
+    "tokens" : 3966
+  },
+  "tokens" : {
+    "todayCacheRead" : 771000,
+    "todayInput" : 128,
+    "todayOutput" : 4860,
+    "todayTotal" : 4988
+  }
+}

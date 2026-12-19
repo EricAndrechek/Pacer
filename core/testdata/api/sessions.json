@@ -1,0 +1,26 @@
+{
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "schemaVersion" : 1,
+  "sessions" : [
+    {
+      "accountId" : "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "activity" : "active",
+      "currentAccountId" : "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "lastActiveAt" : "2026-10-15T19:58:00Z",
+      "model" : "claude-opus-5-5",
+      "project" : "site",
+      "projectPath" : "/work/acme/site",
+      "sessionId" : "s-busy"
+    },
+    {
+      "accountId" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "activity" : "recent",
+      "currentAccountId" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "lastActiveAt" : "2026-10-15T19:20:00Z",
+      "model" : "claude-sonnet-5-5",
+      "project" : "api",
+      "projectPath" : "/work/globex/api",
+      "sessionId" : "s-other"
+    }
+  ]
+}

@@ -12,6 +12,8 @@ publish = false
 # Every dependency of every crate is named here once, with the reason it exists.
 [workspace.dependencies]
 pacer-domain = { path = "crates/domain" }
+pacer-api = { path = "crates/api" }
+pacer-daemon = { path = "crates/daemon" }
 pacer-engine = { path = "crates/engine" }
 pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
@@ -56,6 +58,9 @@ pkcs8 = { version = "0.11.0", default-features = false, features = ["pem"] }
 # An HTTPS server for the updater's tests only, with certificates made on the spot.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# Finds the parts of an HTTP request, and nothing more: what hyper reads them with,
+# without hyper. No dependency of its own, and ureq brings it already.
+httparse = { version = "1.10.1", default-features = false, features = ["std"] }
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 

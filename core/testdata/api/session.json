@@ -1,0 +1,16 @@
+{
+  "accountId" : "aaaaaaaa-1111-4111-8111-0000000000a1",
+  "currentAccountId" : "aaaaaaaa-1111-4111-8111-0000000000a1",
+  "currentAccountSince" : "2026-10-02T15:00:00Z",
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "lastActiveAt" : "2026-10-15T19:58:00Z",
+  "model" : "claude-opus-5-5",
+  "models" : [
+    "claude-opus-5-5",
+    "claude-fable-5-1"
+  ],
+  "project" : "site",
+  "projectPath" : "/work/acme/site",
+  "schemaVersion" : 1,
+  "sessionId" : "s-busy"
+}

@@ -82,15 +82,18 @@ impl KnownAccounts {
         self.login.as_ref().or(self.last.as_ref())
     }
 
-    /// Whose the next request of `session` would be. A login after its last answer
-    /// takes it along; before that, its own answers know best.
+    /// Whose the next request of `session` would be. One on the ordinary login goes
+    /// along when that changes. One whose last answer was another account's has a login
+    /// of its own.
     pub fn current_of(&self, session: &SessionId) -> Option<Current> {
         let Some((at, account)) = self.sessions.get(session) else {
             return self.login.clone();
         };
-        let later = self.login.as_ref();
-        let later = later.filter(|login| login.since.is_some_and(|since| since > *at));
-        Some(later.cloned().unwrap_or_else(|| Current {
+        let follows = |login: &&Current| {
+            login.account == *account || login.since.is_some_and(|since| since > *at)
+        };
+        let login = self.login.as_ref().filter(follows);
+        Some(login.cloned().unwrap_or_else(|| Current {
             account: account.clone(),
             since: None,
         }))
@@ -170,11 +173,13 @@ mod tests {
             (2, "one", Some("early"), None),
             (3, "two", None, None),
             (4, "one", Some("late"), None),
+            (5, "two", Some("same"), None),
         ];
         let known = known(&links, 9);
         let of = |session| known.current_of(&SessionId::new(session));
         assert_eq!(of("early"), since("two", Some(3)));
         assert_eq!(of("late"), since("one", None));
+        assert_eq!(of("same"), since("two", Some(3)));
         assert_eq!(of("never heard of"), since("two", Some(3)));
     }
 }

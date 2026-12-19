@@ -56,6 +56,11 @@ impl KnownProjects {
         })
     }
 
+    /// The project that requests of project `id` are shown under.
+    pub fn shown(&self, id: &ProjectId) -> String {
+        self.projects.shown_as(id).to_string()
+    }
+
     /// Whether `id` was there when this was read.
     pub fn has(&self, id: &str) -> bool {
         self.names.contains_key(id)

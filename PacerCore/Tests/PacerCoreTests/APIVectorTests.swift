@@ -65,7 +65,11 @@ struct APIVectorTests {
         case "/v1/snapshot":
             return try #require(snapshot.payload(account: account, at: now)).encodedJSON()
         case "/v1/accounts":
+            // It also looks for login profiles in the home folder of whoever runs this.
+            let here = AccountParallelism.mode(context: context).rawValue
+            let nowhere = AccountParallelism.mode(context: context, homeDirectory: testdata).rawValue
             return try PacerAccountsBuilder.list(context: context, now: now, clients: .empty).encodedJSON()
+                .replacingOccurrences(of: "\"parallelism\" : \"\(here)\"", with: "\"parallelism\" : \"\(nowhere)\"")
         case "/v1/session":
             return PacerOfflineAPI.session(id: query["id"], snapshot: snapshot, now: now) { _ in nil }.body
         case "/v1/sessions":
