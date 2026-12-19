@@ -53,12 +53,15 @@ mod works;
 use crate::error::{Error, Result};
 use crate::file::Reader;
 
+pub use file::{SCHEMA, is_older};
+
 /// Connections kept for the next question. Each holds up to 2 MB of pages.
 const KEPT: usize = 2;
 
 pub struct SqliteStore {
     folder: PathBuf,
     id: WriterId,
+    was_older: bool,
     readers: Mutex<Vec<Reader>>,
 }
 
@@ -76,18 +79,27 @@ impl SqliteStore {
         let store = Self {
             folder: folder.to_owned(),
             id: WriterId::new(""),
+            was_older: false,
             readers: Mutex::default(),
         };
         // An older store opens too: a writer can bring it up to date.
-        let id = store.read("opening the store", |db| {
+        let (id, found) = store.read("opening the store", |db| {
             file::check_mark(db)?;
-            file::usable(db, file::STEPS)?;
-            Ok(db.query_row("SELECT id FROM meta", [], |row| row.get::<_, String>(0))?)
+            let found = file::usable(db, file::STEPS)?;
+            let id = db.query_row("SELECT id FROM meta", [], |row| row.get::<_, String>(0))?;
+            Ok((id, found))
         })?;
         Ok(Self {
             id: WriterId::new(id),
+            was_older: found < SCHEMA,
             ..store
         })
+    }
+
+    /// Whether it was of an older Pacer when it was opened. Nothing can be read before
+    /// somebody who may write has brought it up to date.
+    pub fn was_older(&self) -> bool {
+        self.was_older
     }
 
     /// Reads the whole file and looks for damage. Takes about a second for each few

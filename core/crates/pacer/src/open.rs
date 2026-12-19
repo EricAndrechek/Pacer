@@ -19,7 +19,7 @@ use pacer_ports::{
     WriterRole,
 };
 use pacer_source_claude::{Inbox, Places, Telemetry, Transcripts};
-use pacer_store_sqlite::SqliteStore;
+use pacer_store_sqlite::{SCHEMA, SqliteStore};
 use serde_json::Value;
 
 use crate::progress::Shown;
@@ -165,6 +165,13 @@ impl Pacer {
             reports::store_failed(&error);
             cannot_open(&error, &here.data)
         })?;
+        // Nobody but that daemon may write, so nobody can bring it up to date.
+        if store.was_older()
+            && what != For::Daemon
+            && let Some(kept) = kept_by_an_older_build(&here.data)
+        {
+            return Err(kept);
+        }
         let folder = here.data.join(INBOX);
         // Setup makes it. Until then usage is no less complete without.
         let has_inbox = what != For::Usage || folder.is_dir();
@@ -308,6 +315,11 @@ fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {
 
 /// In words for whoever typed the command, with what they can do about it.
 pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
+    if pacer_store_sqlite::is_older(error)
+        && let Some(kept) = kept_by_an_older_build(folder)
+    {
+        return kept;
+    }
     let folder = folder.display();
     Failure::no_answer(match error {
         StoreError::NewerSchema { .. } => format!(
@@ -329,6 +341,22 @@ pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
             "The store in {folder} cannot be opened: {error}. Pacer has to be able to write there, \
              or in another folder that PACER_DATA_DIR names."
         ),
+    })
+}
+
+/// For a store in an older form: a daemon that keeps it so. One that was replaced ends by
+/// itself, so this is of another file, and can be of the same version.
+fn kept_by_an_older_build(folder: &Path) -> Option<Failure> {
+    let daemon = pacer_client::any_daemon(folder)?;
+    (daemon.store_version != Some(SCHEMA)).then(|| {
+        Failure::no_answer(format!(
+            "The daemon that runs for {} is an older build of Pacer ({}) than this one ({VERSION}) \
+             and keeps the store in a form that this one cannot read. `pacer setup` starts the \
+             service with this program. If you started that daemon yourself, end it. The store is \
+             then brought up to date.",
+            folder.display(),
+            daemon.version,
+        ))
     })
 }
 

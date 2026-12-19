@@ -8,6 +8,7 @@ use pacer_daemon::only_one;
 use pacer_platform_native::SystemWatcher;
 use pacer_platform_native::systemd::{self, Service, Systemd};
 use pacer_ports::{Store, Wake, Watcher};
+use pacer_store_sqlite::SCHEMA;
 use pacer_update::Version;
 
 use super::{Check, State};
@@ -160,6 +161,18 @@ fn answering(
 ) {
     if about.version != VERSION {
         checks.push(other_version(&about.version, service));
+        return;
+    }
+    // As two trials have it, or a build of one's own.
+    if about.store_version.is_some_and(|theirs| theirs != SCHEMA) {
+        checks.push(
+            Check::todo(
+                ABOUT,
+                "It is another build of this version, and keeps the store in another form than \
+                 this program reads.",
+            )
+            .run("pacer setup"),
+        );
         return;
     }
     let mode = fs::metadata(here.data.join(SOCKET)).map(|found| found.permissions().mode());

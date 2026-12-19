@@ -333,13 +333,21 @@ pub fn version(db: &Connection) -> Result<u32> {
     Ok(version)
 }
 
+const OLDER: &str = "reading a store of an older Pacer, which only a writer can update,";
+
+/// Whether the store is of an older Pacer, and nobody who may write has brought it up to
+/// date yet.
+pub fn is_older(error: &StoreError) -> bool {
+    matches!(error, StoreError::Failed { what: OLDER, .. })
+}
+
 /// Refuses any version but this one's.
 pub fn check_version(db: &Connection) -> Result<()> {
     match usable(db, STEPS)? {
         SCHEMA => Ok(()),
         // Whoever writes next brings it up to date.
         found => Err(StoreError::Failed {
-            what: "reading a store of an older Pacer, which only a writer can update,",
+            what: OLDER,
             code: i32::try_from(found).ok(),
         }
         .into()),
