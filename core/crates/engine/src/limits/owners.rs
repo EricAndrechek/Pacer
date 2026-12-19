@@ -144,8 +144,11 @@ impl Owners {
         let last = self.said_by(session, false);
         let last = last.filter(|(reading, _)| link.is_none_or(|link| link.at < reading.at));
         let last = last.or_else(|| self.said_by(session, true).filter(|_| link.is_none()));
-        last.map(|(reading, whose)| (name_of(whose), reading.at))
-            .or_else(|| link.map(|link| (account_name(&link.account), link.at)))
+        match last {
+            // When there is nothing to learn from it, what was known before is of another login.
+            Some((reading, whose)) => Some((name_of(whose?), reading.at)),
+            None => link.map(|link| (account_name(&link.account), link.at)),
+        }
     }
 
     /// Another login than `account` that its last answer may have been of: it was shown
@@ -157,17 +160,20 @@ impl Owners {
         at: UtcMs,
     ) -> Option<String> {
         let (reading, whose) = self.said_by(session, true)?;
-        let other = name_of(whose);
+        let other = name_of(whose?);
         (reading.at > at && other != account).then_some(other)
     }
 
-    /// Nothing when there is nothing to learn from the last it said: what it said before
-    /// that can be of another login.
-    fn said_by(&self, session: &SessionId, undated: bool) -> Option<(&LimitReading, &Whose)> {
+    /// The last that it said, and whose that is.
+    fn said_by(
+        &self,
+        session: &SessionId,
+        undated: bool,
+    ) -> Option<(&LimitReading, Option<&Whose>)> {
         let its = |it: &LimitReading| it.session.as_ref() == Some(session);
         let mut told = self.told.iter().rev();
-        let (last, whose) = told.find(|(it, _)| its(it) && it.undated == undated)?;
-        Some((last, whose.as_ref()?))
+        let last = told.find(|(it, _)| its(it) && it.undated == undated)?;
+        Some((&last.0, last.1.as_ref()))
     }
 
     /// When its last answer was, as far as the limits tell.

@@ -286,6 +286,17 @@ fn a_session_whose_windows_are_over_is_not_on_the_login_before() {
     ]);
     assert_eq!(world.levels(), ["acme d 99", "acme w 10"]);
     assert_eq!(world.ask(|asked| asked.session("s1")), None);
+    // Nor does what has no date, and was shown before that.
+    let world = World::new([
+        of("acme", day(5, 99.0, "s2")).into(),
+        of("acme", week(5, 10.0, "s2")).into(),
+        link(5, "acme", Some("s2")),
+        undated(day(200, 10.0, "s1")).into(),
+        undated(week(200, 10.0, "s1")).into(),
+        over(day(60, 20.0, "s1")).into(),
+        over(week(60, 20.0, "s1")).into(),
+    ]);
+    assert_eq!(world.ask(|asked| asked.session("s1")), None);
 }
 
 /// Review, finding 5: a statusline that is drawn again after a restart.
