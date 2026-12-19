@@ -7,6 +7,7 @@
 pub mod apps;
 pub mod history;
 pub mod limits;
+pub mod ports;
 
 use std::ffi::OsString;
 use std::fs;

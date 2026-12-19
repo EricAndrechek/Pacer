@@ -19,9 +19,9 @@ FILTER=APIVectorTests`.
   `http://127.0.0.1:7223`, as the app's is, if nothing else was said. A change is followed at
   once: the old port closes, with every stream there, and the new one opens.
   - **The token** is the person's choice. With one, every request has to have the header
-    `Authorization: Bearer …`, but for `/` and `/healthz`, which tell nothing of use. `pacer
-    config token make` makes one, and `set` and `remove` do what they say. It is the file
-    `api-token` in Pacer's data folder, which only its owner can read, and in no setting, no
+    `Authorization: Bearer …`, but for `/` and `/healthz`, which say no more than how the daemon
+    is. `pacer config token make` makes one, and `set` and `remove` do what they say. It is the
+    file `api-token` in Pacer's data folder, which only its owner can read, and in no setting, no
     answer, no log and nothing that is copied elsewhere. It counts from the next request on,
     and within 20 s for a stream that was there already.
   - **Without a token, whoever can reach the address can read what you used, when, in which
@@ -37,12 +37,11 @@ FILTER=APIVectorTests`.
 
 ## How
 
-- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the
-  token](#v1api-token) and nothing else. One request
-  for each connection, HTTP/1.1. Answers are JSON (but for `/healthz` and `/metrics`), fields in
-  alphabetical order, moments in ISO 8601, UTC and whole seconds. [What screens are drawn
-  from](#what-screens-are-drawn-from) is written while it is read: in one line, fields in the
-  order of the tables, and without a length.
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
+  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+  `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
+  seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
+  read: in one line, fields in the order of the tables, and without a length.
 - **A field that is not there means "not known".** It is never sent as `null` or as 0 instead.
   Skip fields you do not know; new ones can appear.
 - `?account=` takes an id, the first four or more characters of one, or `unattributed`.
