@@ -95,7 +95,11 @@ struct APIVectorTests {
     /// Write the answer, or check that it is what writing would leave.
     private static func settle(_ file: String, _ answer: String) throws {
         let url = testdata.appendingPathComponent("api/\(file)")
-        let text = answer.hasSuffix("\n") ? answer : answer + "\n"
+        // Dollars are added up in whatever order a dictionary has, which changes their last digits.
+        let rounded = answer.replacing(/\d+\.\d{10,}/) { number in
+            Double(number.output).map { "\(($0 * 1e9).rounded() / 1e9)" } ?? String(number.output)
+        }
+        let text = rounded.hasSuffix("\n") ? rounded : rounded + "\n"
         if writing {
             try text.write(to: url, atomically: true, encoding: .utf8)
             return

@@ -1,9 +1,9 @@
 {
   "cost" : {
     "allTimeUSD" : 2.069731,
-    "monthUSD" : 1.8139310000000002,
+    "monthUSD" : 1.813931,
     "todayUSD" : 0.438833,
-    "weekUSD" : 0.6328610000000001
+    "weekUSD" : 0.632861
   },
   "dataSource" : {
     "ageSeconds" : 300,

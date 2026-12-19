@@ -1,10 +1,10 @@
 {
   "account" : "bbbbbbbb-2222-4222-8222-0000000000b2",
   "cost" : {
-    "allTimeUSD" : 0.07234399999999999,
-    "monthUSD" : 0.07234399999999999,
+    "allTimeUSD" : 0.072344,
+    "monthUSD" : 0.072344,
     "todayUSD" : 0.034344,
-    "weekUSD" : 0.07234399999999999
+    "weekUSD" : 0.072344
   },
   "dataSource" : {
     "ageSeconds" : 2400,
