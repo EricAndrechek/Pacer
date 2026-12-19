@@ -40,7 +40,7 @@ use crate::open::{INBOX, Pacer};
 use crate::{Failure, print};
 
 pub use claude::{Claude, Settings};
-pub use plan::{elsewhere, is_silent, places};
+pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
 pub use service::{NAME as SERVICE, on_path, own_path};
 

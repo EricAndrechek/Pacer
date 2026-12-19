@@ -469,6 +469,13 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     if Pacer::has_store(&here.data) {
         text.part([format!("Your history stays in {}.", here.short(&here.data))]);
     }
+    let notes = here.places.home.join(".claude/pace");
+    if notes.is_dir() {
+        text.part([format!(
+            "So do the notes of `pacer gate` about pauses, in {}.",
+            here.short(&notes)
+        )]);
+    }
     text.done()
 }
 
