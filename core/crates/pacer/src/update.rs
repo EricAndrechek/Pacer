@@ -12,6 +12,8 @@ mod automatic;
 #[cfg(feature = "self-update")]
 mod newer;
 
+pub use automatic::once_a_daemon_runs;
+
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -24,7 +26,7 @@ use pacer_ports::Store;
 use pacer_update::{Origin, Program, RECEIPT};
 
 use crate::args::misused;
-use crate::{Failure, open};
+use crate::{Failure, open, setup};
 
 /// When the daemon last looked.
 const LOOKED: &str = "update-looked";
@@ -74,9 +76,14 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
 /// may be none by whoever has installed it (`pacer update --finish`). So it runs more often
 /// than there are updates, and must cost nothing when there is nothing to do.
 ///
-/// This is where the files that `pacer setup` wrote from inside the old program are
-/// written again from inside this one.
-pub fn after_an_update() {}
+/// The files that `pacer setup` wrote from inside the old program are written again from
+/// inside this one. Some put a new version there and tell nobody (Homebrew, a person), and
+/// in a container no daemon starts: so the commands that people and agents type call it too.
+pub fn after_an_update() {
+    if let Ok(here) = open::locations() {
+        setup::refresh(&here.data);
+    }
+}
 
 /// This program, and the folders it goes by.
 pub struct Here {

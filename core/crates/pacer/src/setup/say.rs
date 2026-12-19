@@ -11,6 +11,7 @@ use super::remove::{self, Back};
 use super::service::NAME;
 use super::{Here, apply, listed};
 use crate::open::Pacer;
+use crate::update::once_a_daemon_runs;
 
 /// What Pacer sends anywhere, for the person to know before they say yes. Nothing today.
 ///
@@ -59,11 +60,16 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
         }
     }
     match &plan.service {
-        Service::Add(unit) => text.part([
-            &format!("  Add a background service, {}", here.short(&unit.path)),
-            "    It takes in what is new as you work. Commands like `pacer usage` do that too,",
-            "    so they are right without it, and quicker with it.",
-        ]),
+        Service::Add(unit) => {
+            let mut lines = vec![
+                format!("  Add a background service, {}", here.short(&unit.path)),
+                "    It takes in what is new as you work. Commands like `pacer usage` do that too,"
+                    .into(),
+                "    so they are right without it, and quicker with it.".into(),
+            ];
+            lines.extend(once_a_daemon_runs().map(|updates| format!("    {updates}")));
+            text.part(lines);
+        }
         Service::Renew(unit) => text.part([
             &format!("  Renew the background service, {}", here.short(&unit.path)),
             "    It was set up for another place or by another version.",

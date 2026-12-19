@@ -71,10 +71,13 @@ step first; a plain `cargo build` has none, and setup says so. Each version of a
 with its own name, and the marketplace's file names the one to use and is written last. Sessions that
 run go on with the folder they began with; the one before the last is deleted.
 
-**After an update** `setup::refresh(data)` brings the copies to the version of the program. `main`
-calls it for every command that is not setup or doctor, the daemon's start included, so it also
-happens where no daemon runs. It reads one small file when there is nothing to do. Of two versions on
-one computer, the newer one's copies stay.
+**After an update** `setup::refresh(data)` brings the copies to the version of the program, from
+`update::after_an_update`: when the daemon starts, after `pacer update` and the install script, and
+before `pacer usage` and the commands of the gate, as Homebrew tells nobody and a container has no
+daemon. It reads one small file when there is nothing to do. `setup.json` has a mark of each copy: if
+somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. Of two
+versions on one computer, the newer one's copies stay. The service's unit is not among them: what is
+in it comes from the shell setup runs in, so `pacer setup` renews it.
 
 ## The service
 
@@ -82,7 +85,8 @@ A unit of the person's own systemd. It gets the variables of the shell setup run
 files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
 the daemon would keep another history than the commands. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. Its path is the one that stays:
-not a version's own folder at Homebrew.
+not a version's own folder at Homebrew. Whether that daemon will also update Pacer is said before the
+question, in the words of `pacer update --automatic`.
 
 Without systemd there is no service, and nothing is said about it: every command takes in what is new.
 systemd is asked for by its folder `/run/systemd/system` and the person's bus, so a WSL2 with it and

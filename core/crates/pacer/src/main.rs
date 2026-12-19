@@ -64,11 +64,8 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<u8, Failure> {
-    // What setup wrote out of the version before this one.
-    if let (Command::Usage(_) | Command::Gate(..) | Command::Daemon(_), Ok(here)) =
-        (&command, open::locations())
-    {
-        setup::refresh(&here.data);
+    if let Command::Usage(_) | Command::Gate(..) = command {
+        update::after_an_update();
     }
     match command {
         // These end in more ways than two, and say why themselves.

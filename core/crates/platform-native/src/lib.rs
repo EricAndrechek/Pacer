@@ -3,7 +3,6 @@
 //! process or asks for the time.
 
 mod clock;
-#[cfg(unix)]
 pub mod commands;
 #[cfg(unix)]
 pub mod files;

@@ -41,7 +41,12 @@ first() {
   echo '  nobody logged in, and lingering is for root to allow: it is said'
   person $pacer setup >/tmp/out 2>&1 && fail 'without a terminal it did something'
   says 'enable-linger'
+  grep -q 'updates' /tmp/out && fail 'it promises updates to a program that was put there by hand'
   diff -r /before /person || fail 'it changed something'
+  person sh -c 'mkdir ~/.local/share/pacer && echo ~/.local/bin/pacer >~/.local/share/pacer/installed-by-script'
+  person $pacer setup >/tmp/out 2>&1 || :
+  says 'Automatic updates are on. The daemon looks every 6 hours.'
+  rm -r /person/.local/share/pacer
 
   echo '  after ssh: the service runs, and goes on when the session ends'
   logged_in $pacer setup --yes >/tmp/out 2>&1 || {
@@ -61,6 +66,13 @@ first() {
   before=$(user show pacer --property MainPID --value)
   user kill --signal=KILL pacer
   is_another() { now=$(user show pacer --property MainPID --value) && [ "$now" != 0 ] && [ "$now" != "$before" ]; }
+  wait_for is_another
+  wait_for doctor_is_content
+
+  echo '  another one is put in its place: the service starts that'
+  before=$(user show pacer --property MainPID --value)
+  install -o 1234 -g 1234 -m 755 /pacer /person/.local/bin/next
+  mv /person/.local/bin/next $pacer
   wait_for is_another
   wait_for doctor_is_content
 

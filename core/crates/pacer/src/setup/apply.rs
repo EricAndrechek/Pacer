@@ -13,9 +13,9 @@ use pacer_source_claude::settings::{self, Change, Plugin};
 
 use super::claude::{Need, change};
 use super::plan::{Plan, Service};
-use super::record::{Copies, Record, only_one};
+use super::record::{Record, only_one};
 use super::service::{NAME, Unit};
-use super::{Here, carried, moment};
+use super::{Here, moment};
 use crate::Failure;
 
 /// What did not work, for the person to read. Everything else was done.
@@ -48,10 +48,8 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     })?;
     moment("locked");
     let mut record = Record::read(data).map_err(cannot)?.unwrap_or_default();
-    carried::write(data).map_err(cannot)?;
-    moment("copies");
+    record.bring_copies(data).map_err(cannot)?;
     make_folder(&here.inbox().join("taken")).map_err(cannot)?;
-    record.copies = Copies::of_this_program();
     for (_, _, need) in &plan.settings {
         if let Need::Change { place, change, .. } = need {
             note(&mut record, place, change, now);

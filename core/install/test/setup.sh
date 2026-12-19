@@ -4,7 +4,12 @@
 #
 #   core/install/test/setup.sh PROGRAM [IMAGE…]
 #
-# PROGRAM is a `pacer` from build.sh for this machine. IMAGES are debian:13,
+# PROGRAM is a `pacer` for this machine, as it is released:
+#
+#   CORE_RELEASE_CARGO='--package pacer --bin pacer --features self-update' \
+#     core/install/build.sh linux-aarch64 FOLDER
+#
+# IMAGES are debian:13,
 # ubuntu:24.04, fedora:43 and alpine:3.23 unless named. The containers with systemd may
 # mount things inside their own namespaces, and nothing else more than usual.
 set -eu

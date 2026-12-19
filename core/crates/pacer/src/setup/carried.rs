@@ -6,6 +6,7 @@
 //! one to use, and changes in one step. The version before stays for who has just read that
 //! file.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
@@ -26,6 +27,11 @@ pub struct CarriedPlugin {
     files: &'static [(&'static str, &'static [u8])],
 }
 
+/// In the folder that Claude Code's settings name.
+const INDEX: &str = ".claude-plugin/marketplace.json";
+
+const STEP_FILE: &str = "bin/pacer-statusline";
+
 /// `None` when this build was made without it.
 pub fn plugin(plugin: Plugin) -> Option<&'static CarriedPlugin> {
     let folder = match plugin {
@@ -41,7 +47,7 @@ pub fn marketplace(data: &Path) -> PathBuf {
 }
 
 pub fn step(data: &Path) -> PathBuf {
-    data.join("bin/pacer-statusline")
+    data.join(STEP_FILE)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,23 +74,51 @@ impl CarriedPlugin {
     }
 }
 
+/// The plugins of this program, each with the name of its folder.
+fn plugins() -> impl Iterator<Item = (Plugin, &'static CarriedPlugin, String)> {
+    Plugin::ALL.into_iter().filter_map(|it| {
+        let carried = plugin(it)?;
+        Some((it, carried, carried.folder_name(it)))
+    })
+}
+
+/// The small file that says which folders are the ones to use.
+fn index() -> Vec<u8> {
+    let entries = plugins().map(|(plugin, _, folder)| Entry {
+        name: plugin.name().to_owned(),
+        source: format!("./{folder}"),
+    });
+    let index = Marketplace {
+        name: MARKETPLACE.to_owned(),
+        owner: Owner {
+            name: "Pacer".to_owned(),
+        },
+        plugins: entries.collect(),
+    };
+    serde_json::to_vec_pretty(&index).unwrap_or_default()
+}
+
+/// Every file that [`write`] makes, with its path below the data folder.
+pub fn files() -> Vec<(String, Cow<'static, [u8]>)> {
+    let mut all = vec![(format!("plugins/{INDEX}"), Cow::from(index()))];
+    for (_, carried, folder) in plugins() {
+        let files = carried.files.iter();
+        all.extend(
+            files.map(|(name, text)| (format!("plugins/{folder}/{name}"), Cow::from(*text))),
+        );
+    }
+    all.extend(STEP.map(|program| (STEP_FILE.to_owned(), Cow::from(program))));
+    all
+}
+
 /// Writes what is missing or different. `put` keeps every file whole for who reads it.
 pub fn write(data: &Path) -> io::Result<()> {
     let folder = marketplace(data);
-    let index = folder.join(".claude-plugin/marketplace.json");
-    let before = in_use(&index);
+    let at = folder.join(INDEX);
+    let before = in_use(&at);
     let mut now = BTreeSet::new();
-    let mut entries = vec![];
-    for plugin in Plugin::ALL {
-        let Some(carried) = self::plugin(plugin) else {
-            continue;
-        };
-        let name = carried.folder_name(plugin);
+    for (_, carried, name) in plugins() {
         write_plugin(&folder.join(&name), carried)?;
-        entries.push(Entry {
-            name: plugin.name().to_owned(),
-            source: format!("./{name}"),
-        });
         now.insert(name);
     }
     if let Some(program) = STEP {
@@ -94,16 +128,10 @@ pub fn write(data: &Path) -> io::Result<()> {
             put(&path, program, 0o700)?;
         }
     }
-    let text = serde_json::to_vec_pretty(&Marketplace {
-        name: MARKETPLACE.to_owned(),
-        owner: Owner {
-            name: "Pacer".to_owned(),
-        },
-        plugins: entries,
-    })?;
-    if !is_same(&index, &text) {
+    let text = index();
+    if !is_same(&at, &text) {
         make_folder(&folder.join(".claude-plugin"))?;
-        put(&index, &text, 0o600)?;
+        put(&at, &text, 0o600)?;
     }
     for found in fs::read_dir(&folder)?.flatten() {
         let name = found.file_name().to_string_lossy().into_owned();
@@ -153,19 +181,9 @@ fn write_plugin(folder: &Path, plugin: &CarriedPlugin) -> io::Result<()> {
 
 /// Whether everything is there as this program has it.
 pub fn is_written(data: &Path) -> bool {
-    let folder = marketplace(data);
-    let named = in_use(&folder.join(".claude-plugin/marketplace.json"));
-    let plugins = Plugin::ALL.into_iter().all(|plugin| {
-        let Some(carried) = self::plugin(plugin) else {
-            return true;
-        };
-        let name = carried.folder_name(plugin);
-        let at = folder.join(&name);
-        let mut files = carried.files.iter();
-        named.contains(&name) && files.all(|(name, text)| is_same(&at.join(name), text))
-    });
-    let path = step(data);
-    plugins && STEP.is_none_or(|program| is_same(&path, program) && is_program(&path))
+    let mut files = files().into_iter();
+    files.all(|(name, text)| is_same(&data.join(name), &text))
+        && (STEP.is_none() || is_program(&step(data)))
 }
 
 fn is_same(path: &Path, text: &[u8]) -> bool {

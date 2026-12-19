@@ -13,6 +13,11 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+#[path = "src/setup/mark.rs"]
+mod mark;
+
+use mark::Mark;
+
 fn main() {
     let here = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let plugins = here.join("../../plugins");
@@ -29,14 +34,13 @@ fn main() {
         let mut files = String::new();
         for path in files_in(&folder) {
             let name = path.strip_prefix(&folder).unwrap().to_str().unwrap();
-            mark.add(name.as_bytes());
-            mark.add(&fs::read(&path).unwrap());
+            mark = mark.add(name.as_bytes()).add(&fs::read(&path).unwrap());
             let path = path.canonicalize().unwrap();
             writeln!(files, "        ({name:?}, include_bytes!({path:?})),").unwrap();
         }
         let name = folder.file_name().unwrap().to_str().unwrap();
         let mark = mark.text();
-        all.add(mark.as_bytes());
+        all = all.add(mark.as_bytes());
         writeln!(
             out,
             "    CarriedPlugin {{ folder: {name:?}, mark: {mark:?}, files: &[\n{files}    ] }},"
@@ -50,7 +54,7 @@ fn main() {
         Some(path) => {
             let path = path.canonicalize().expect("PACER_STATUSLINE_STEP");
             println!("cargo::rerun-if-changed={}", path.display());
-            all.add(&fs::read(&path).unwrap());
+            all = all.add(&fs::read(&path).unwrap());
             writeln!(
                 out,
                 "pub const STEP: Option<&[u8]> = Some(include_bytes!({path:?}));"
@@ -90,24 +94,4 @@ fn sorted(folder: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
     paths.sort();
     paths
-}
-
-/// FNV-1a. It tells one version from the next and keeps nobody out, so it need not be
-/// more than these lines.
-struct Mark(u64);
-
-impl Mark {
-    fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-
-    fn add(&mut self, bytes: &[u8]) {
-        for byte in (bytes.len() as u64).to_le_bytes().iter().chain(bytes) {
-            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-
-    fn text(&self) -> String {
-        format!("{:016x}", self.0)
-    }
 }

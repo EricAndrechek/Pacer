@@ -204,12 +204,6 @@ impl Pacer {
     }
 }
 
-pub fn locations() -> Result<Locations, Failure> {
-    Locations::find().ok_or_else(|| {
-        Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")
-    })
-}
-
 /// Where Claude Code's files are.
 pub fn places(here: &Locations) -> Places {
     Places {

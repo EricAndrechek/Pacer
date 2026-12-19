@@ -36,13 +36,26 @@ pub fn from_now_on(here: &Here) -> Result<String, Failure> {
     Ok(old.unwrap_or_default() + &is_on(here)?)
 }
 
-pub fn is_on(here: &Here) -> Result<String, Failure> {
-    // Asking makes no store: the install script asks before there is one.
+/// For setup, before somebody says yes to a daemon: the sentence, if that one will update
+/// Pacer.
+pub fn once_a_daemon_runs() -> Option<String> {
+    let here = Here::find().ok()?;
+    let (origin, set) = (here.origin(), what_is_set(&here).ok()?);
+    let will = origin.may_update(Asked::ByItself, set);
+    will.then(|| says(origin, set, true))
+}
+
+/// Asking makes no store: the install script asks before there is one.
+fn what_is_set(here: &Here) -> Result<Option<bool>, Failure> {
     let set = match SqliteStore::is_in(&here.data) {
         true => SqliteStore::open(&here.data).and_then(|store| setting(&store)),
         false => Ok(None),
     };
-    let set = set.map_err(|error| cannot_open(&error, &here.data))?;
+    set.map_err(|error| cannot_open(&error, &here.data))
+}
+
+pub fn is_on(here: &Here) -> Result<String, Failure> {
+    let set = what_is_set(here)?;
     let runs = pacer_client::any_daemon(&here.data).is_some();
     Ok(says(here.origin(), set, runs))
 }
