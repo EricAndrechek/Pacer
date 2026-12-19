@@ -3,7 +3,7 @@
 # safely replace the bundle. Tries AppleScript quit first (so SwiftUI
 # termination handlers run cleanly), waits up to 60 s for the process to
 # exit, and only then falls back to SIGKILL. Also terminates the WidgetKit
-# extension and the crash relauncher (see below).
+# extension and an older Pacer's crash relauncher (see below).
 #
 # Stdout: "1" if the app was running and has been stopped; "0" if it
 # was not running. The install script captures this to decide whether
@@ -43,15 +43,8 @@ if pgrep -U "${ME}" -f "${WIDGET_PATH_REGEX}" >/dev/null 2>&1; then
     pkill -KILL -U "${ME}" -f "${WIDGET_PATH_REGEX}" 2>/dev/null || true
 fi
 
-# The crash relauncher (#412) goes first, before the app is asked to quit.
-# Pacer tells it "quit" as it starts to terminate, so a clean quit never
-# relaunches; but if the AppleScript quit below times out, the SIGKILL that
-# follows looks exactly like a crash, and the relauncher would start the old
-# app back up while the install is replacing the bundle. With it gone there
-# is nothing to race: the install's own `open -g` starts the new build, which
-# starts a new relauncher. Matched by exact process name, so only Pacer's.
-# Always runs, even when the app is not: a relauncher can be in its back-off
-# wait after a crash, about to relaunch.
+# A Pacer before 1.0 has a program that starts it again after a crash, and the SIGKILL below looks
+# like one. So that goes first. It runs also while that Pacer is down, waiting to start it.
 stopped_relauncher=0
 if pgrep -U "${ME}" -x PacerRelauncher >/dev/null 2>&1; then
     stopped_relauncher=1
@@ -65,9 +58,7 @@ if pgrep -U "${ME}" -x PacerRelauncher >/dev/null 2>&1; then
 fi
 
 if ! pgrep -U "${ME}" -f "${APP_PATH_REGEX}" >/dev/null 2>&1; then
-    # Not running, but a relauncher was waiting to bring it back after a
-    # crash. We just cancelled that relaunch, so say "was running": the
-    # install then reopens the new build instead of leaving Pacer closed.
+    # With a relauncher it was about to run again, so the install opens the new one.
     echo "${stopped_relauncher}"
     exit 0
 fi
@@ -85,13 +76,7 @@ osascript \
     -e 'end timeout' >/dev/null 2>&1 || true
 
 # Then wait for the process itself to exit, for up to 60 s, before forcing
-# it. A quit does real work: it stops the scan loop and the poller, lets
-# their last saves land, and flushes telemetry and the log. That work is
-# bounded (#446), but on a loaded Mac it takes well over the 2 s this used
-# to allow. Twice on 2026-11-25 the SIGKILL landed part-way through a
-# shutdown (the scan loop had exited at +7.3 s, the archive sync had just
-# run). Pacer also ends itself 5 s after it answers the quit
-# (`QuitExitGuard`, #475), so a healthy quit is gone well inside this.
+# it: on a loaded Mac a quit has taken longer than one thinks (#446).
 QUIT_WAIT_POLLS=120   # × 0.5 s = 60 s
 for (( poll = 1; poll <= QUIT_WAIT_POLLS; poll++ )); do
     if ! pgrep -U "${ME}" -f "${APP_PATH_REGEX}" >/dev/null 2>&1; then

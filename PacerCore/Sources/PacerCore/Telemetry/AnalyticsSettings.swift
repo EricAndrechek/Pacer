@@ -6,10 +6,8 @@ import Foundation
 /// **Why a watch list over the defaults, not a call in every view.** Settings
 /// and card controls all persist to `PacerPreferences.store` (`@AppStorage`),
 /// so one observer that diffs these keys catches every change, from every
-/// screen, without touching the views. Only listed keys are ever read, so
-/// secrets (`oauthTokenOverride`, `apiToken`), paths and hosts can never
-/// leave: they are simply not here. A value is sent only when it comes from a
-/// fixed set; numbers (thresholds, ports, hours) send the key alone.
+/// screen, without touching the views. Only listed keys are ever read. A value
+/// is sent only when it comes from a fixed set; others send the key alone.
 public enum AnalyticsSettings {
 
     public enum Values: Sendable, Equatable {
@@ -58,30 +56,10 @@ public enum AnalyticsSettings {
             s(K.menuBarIconDriver, "menu_bar_icon_driver", .window),
             s(K.menuBarRingWindows, "menu_bar_ring_windows", .none),
             s(K.menuBarChips, "menu_bar_chips", .chips),
-            s(K.notificationsEnabled, "notifications", .bool),
-            s(K.fiveHourThresholdsCSV, "notifications_five_hour_thresholds", .none),
-            s(K.sevenDayThresholdsCSV, "notifications_seven_day_thresholds", .none),
-            s(K.notifyOnDailyCost, "notifications_daily_cost", .bool),
-            s(K.dailyCostThresholdUSD, "notifications_daily_cost_threshold", .none),
-            s(K.notifyOnReset, "notifications_reset", .bool),
-            s(K.alertSource, "notifications_alert_source", .fixed(Set(RateLimitAlertSource.allCases.map(\.rawValue)))),
-            s(K.notifyGlobalReset, "notifications_global_reset", .bool),
-            s(K.notifyBurnRate, "notifications_burn_rate", .bool),
-            s(K.notifyBurnRateRearm, "notifications_burn_rate_rearm", .bool),
-            s(K.burnRateImminentMinutes, "notifications_burn_rate_minutes", .none),
-            s(K.notifyDailySummary, "notifications_daily_summary", .bool),
-            s(K.dailySummaryHour, "notifications_daily_summary_hour", .none),
-            s(K.costMode, "cost_mode", .fixed(["auto", "calculate", "display"])),
+            s(K.keepCounting, "keep_counting", .bool),
             s(K.timeRange, "time_range", .fixed(timeRanges)),
-            s(K.desktopCredentialsEnabled, "desktop_credentials", .bool),
-            s(K.switcherCredentialsEnabled, "switcher_credentials", .bool),
             s(K.telemetryCrashReports, "crash_reports", .bool),
             s(K.telemetryUsageData, "usage_data", .bool),
-            s(K.apiEnabled, "api_server", .bool),
-            s(K.apiPort, "api_port", .none),
-            // Not `desktopExtraDataDirectories`: its value is a list of folder
-            // paths. The Desktop card sends whether any are set from its own
-            // add and remove actions (`AnalyticsEvent.desktopExtraDataDirsChanged`).
             c("pacer.history.range", "history", "range", .fixed(timeRanges)),
             c("pacer.history.topDaysSort", "history_top_days", "sort", .identifier),
             c("pacer.heatmap.metric", "heatmap", "metric", .fixed(["cost", "tokens", "sessions"])),

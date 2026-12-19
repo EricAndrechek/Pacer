@@ -2,11 +2,9 @@ import SwiftUI
 import Charts
 import PacerCore
 
-/// The pace chart, rendered identically across the dashboard, the menu
-/// bar (eventually), and the widgets. Takes pre-resolved data — sample
-/// points already filtered to the current cycle, sorted ascending —
-/// so the consumer's data layer is irrelevant: the dashboard ships
-/// it from a `@Query`, the widget extension from a `TimelineProvider`.
+/// The pace chart, rendered identically across the dashboard and the widgets. Takes points already
+/// filtered to the current cycle and sorted (`PaceChartView.Data.cycle`), so where they come from
+/// is irrelevant.
 ///
 /// Visual recipe (matches the original `App/Views/PaceChartCard.swift`):
 ///   - Dashed `secondary` pace line: `(cycleStart, 0%) → (resetsAt, 100%)`.
@@ -23,39 +21,13 @@ import PacerCore
 /// (0/50/100%); `Style.compact` hides both for tight widget canvases.
 public struct PaceChartView: View {
 
-    /// `Sendable` so the dashboard can build it off the main actor
-    /// (`PaceSeriesPrep`) and hand it across.
+    /// `Sendable` so that it can be built off the main actor and handed across.
     public struct Data: Equatable, Sendable {
         public let cycleStart: Date
         public let resetsAt: Date
         public let durationSeconds: TimeInterval
         public let points: [Point]
         public let usedPct: Double
-        /// Optional forecast: the projected usage trajectory from "now" to the
-        /// reset, drawn as a faint dashed line so you can see where the curve
-        /// is heading vs. where it's been. `nil` (the default) draws nothing —
-        /// so widgets and the share card are unaffected unless they opt in.
-        public let projection: [Point]?
-        /// First instant the projection reaches 100% within the window, if
-        /// any — marked on the chart as the forecast limit-hit.
-        public let projectionCrossesFullAt: Date?
-        /// Whether that crossing is claimed (the red "limit in …"). A crossing
-        /// the claim withholds is drawn orange, like its "may hit limit in …"
-        /// chip: a red line under an orange chip said two things at once.
-        public let projectionClaimed: Bool
-        /// The live meter's value at now (#318), when it differs from the
-        /// last reading: drawn as a short dotted segment from that reading,
-        /// so the stretch past the last real data reads as an estimate.
-        /// `points` stays readings only. `nil` (the default) draws the line
-        /// as before, its tail held flat at the reading.
-        public let live: Point?
-        /// Where the meter fell to about zero mid-cycle (`LimitResetUse`,
-        /// #594): each the top of its fall, marked with a small ring. Empty
-        /// (the default) draws nothing, so the widgets and the share image
-        /// are as they were; the dashboard's chart layers them on
-        /// (`withResetUses`).
-        public let resetUses: [Point]
-
         public struct Point: Equatable, Identifiable, Sendable {
             public let time: Date
             public let value: Double
@@ -84,28 +56,14 @@ public struct PaceChartView: View {
             resetsAt: Date,
             durationSeconds: TimeInterval,
             points: [Point],
-            usedPct: Double,
-            projection: [Point]? = nil,
-            projectionCrossesFullAt: Date? = nil,
-            projectionClaimed: Bool = false,
-            live: Point? = nil,
-            resetUses: [Point] = []
+            usedPct: Double
         ) {
             self.cycleStart = cycleStart
             self.resetsAt = resetsAt
             self.durationSeconds = durationSeconds
             self.points = points
             self.usedPct = usedPct
-            self.projection = projection
-            self.projectionCrossesFullAt = projectionCrossesFullAt
-            self.projectionClaimed = projectionClaimed
-            self.live = live
-            self.resetUses = resetUses
         }
-
-        /// Where the line ends now: the live point when there is one, else
-        /// the last point. The forecast starts here.
-        public var tip: Point? { live ?? points.last }
     }
 
     public enum Style {
@@ -213,9 +171,7 @@ public struct PaceChartView: View {
         let plotted = plotRuns
         let pts = plotted.flatMap { $0 }
         let runs = bandRuns(from: plotted)
-        // The dot sits at the live value when there is one: that is the
-        // number the hero shows.
-        let tail = data.live ?? pts.last
+        let tail = pts.last
         // Colour the tail dot by the CURRENT point's band so it matches
         // the dashboard hero %, rather than the band the last run began in.
         let tailBand = tail.map { band(at: $0) } ?? .white
@@ -259,63 +215,6 @@ public struct PaceChartView: View {
                 }
             }
 
-            // The live meter's estimate past the last reading (#318): dotted,
-            // finer than the readings' line and the forecast's dashes, in the
-            // band the estimate lands in.
-            if let live = data.live, let last = pts.last, live.time > last.time {
-                ForEach([last, live]) { pt in
-                    LineMark(
-                        x: .value("time", pt.time),
-                        y: .value("pct", pt.value),
-                        series: .value("series", "live")
-                    )
-                    .foregroundStyle(tailBand.color)
-                    .lineStyle(StrokeStyle(lineWidth: style.lineWidth, lineCap: .round, dash: [0.5, 3.5]))
-                }
-            }
-
-            // Forecast trajectory: a faint dashed continuation from "now" to
-            // the reset. Drawn under the tail dot, distinct from the gray
-            // pace line, so it reads as "where this is heading" without
-            // pretending to be observed data. Tinted when it reaches the cap
-            // before the reset: red when that is the engine's claim, orange
-            // when the claim is withheld, matching the chip above it.
-            if let projection = data.projection, projection.count >= 2 {
-                let crossTint: Color? = data.projectionCrossesFullAt == nil ? nil
-                    : (data.projectionClaimed ? .red : .orange)
-                ForEach(projection) { pt in
-                    LineMark(
-                        x: .value("time", pt.time),
-                        y: .value("pct", pt.value),
-                        series: .value("series", "projection")
-                    )
-                    .foregroundStyle((crossTint ?? Color.primary).opacity(0.4))
-                    .lineStyle(StrokeStyle(lineWidth: style.lineWidth * 0.85, dash: [5, 4]))
-                    .interpolationMethod(.monotone)
-                }
-                if let crossAt = data.projectionCrossesFullAt {
-                    PointMark(x: .value("time", crossAt), y: .value("pct", 100.0))
-                        .foregroundStyle((crossTint ?? .red).opacity(0.6))
-                        .symbolSize(style.tailSymbolSize * 0.7)
-                        .symbol(.circle)
-                }
-            }
-
-            // Where the meter was reset mid-cycle (#594), by a limit reset
-            // or by Anthropic for everyone (neither the ring nor the chip
-            // says which; the chip reads "reset early" for any): a ring on the top of the fall, hollow so the line's
-            // corner shows through, in the text
-            // colour so it belongs to no pace band.
-            ForEach(data.resetUses) { use in
-                PointMark(x: .value("time", use.time), y: .value("pct", use.value))
-                    .symbol {
-                        Circle()
-                            .fill(PacerDesign.cardBackground)
-                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.85), lineWidth: 1.5))
-                            .frame(width: style.resetRingDiameter, height: style.resetRingDiameter)
-                    }
-            }
-
             if let tail {
                 PointMark(
                     x: .value("time", tail.time),
@@ -353,13 +252,6 @@ private extension PaceChartView.Style {
         switch self {
         case .detailed: return 44
         case .compact:  return 22
-        }
-    }
-    /// A little larger than the tail dot (about 7.5 pt across at 44).
-    var resetRingDiameter: CGFloat {
-        switch self {
-        case .detailed: return 8
-        case .compact:  return 6
         }
     }
 }

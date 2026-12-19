@@ -1,77 +1,51 @@
 import Foundation
 
-/// One rate-limit window as the menu bar surfaces it — the fixed 5-hour /
-/// 7-day blocks plus every scoped per-model window Anthropic reports for the
-/// active account (`limits[]`, e.g. a "Fable" weekly cap).
-///
-/// This is a plain value type (no SwiftData) on purpose: the menu bar's two
-/// dynamic behaviours — listing every current window in the dropdown, and
-/// letting the user pick which window's utilization drives the status-item
-/// icon — reduce to pure functions over this shape (`MenuBarWindows.ordered`
-/// and `MenuBarWindows.resolveDriver`). The App layer maps live
-/// `RateLimitSample` / `UsageLimitSample` rows into these items; the ordering
-/// and driver-selection logic stays unit-testable without rendering SwiftUI or
-/// standing up a store.
-public struct MenuBarWindowItem: Equatable, Sendable, Identifiable {
-    /// Window key: `"five_hour"` / `"seven_day"` for the fixed blocks, or a
-    /// scoped `limits[]` identity (`UsageLimit.identity`). Doubles as the
-    /// icon-driver preference value and the `Identifiable` id.
-    public let key: String
-    /// Human label — "5-hour", "7-day", or the scoped row's model/surface label.
-    public let displayName: String
-    /// Current utilization 0–100: the live meter's estimate (one decimal)
-    /// when there is one (`readout`), else the latest reading; `nil` when no
-    /// sample has landed yet (the genuine cold start — the row renders
-    /// "collecting…").
-    public let usedPercentage: Double?
-    /// The reading and live value behind `usedPercentage`, for its hover
-    /// text. Nil with no reading.
-    public let readout: LiveMeterReadout?
+/// The names that every plan's two windows have always had.
+public enum RateLimitWindowName {
+    public static let fiveHour = "five_hour"
+    public static let sevenDay = "seven_day"
+}
 
-    /// Whether `usedPercentage` is an estimate: written with its decimal
-    /// (`PacerMeterFormat`).
-    public var isEstimate: Bool { readout?.isEstimate ?? false }
-    /// Window rollover; `nil` when idle / the server anchored no cycle.
+/// One limit as the menu bar shows it. A plain value, so that the order of them, and which one
+/// paints the icon, are tested without a view or a daemon.
+public struct MenuBarWindowItem: Equatable, Sendable, Identifiable {
+    /// The daemon's `identity`: `five_hour`, `seven_day`, or of one model, as
+    /// `weekly_scoped|Fable|`. It is also what the settings of the icon hold.
+    public let key: String
+    /// "5-hour", "7-day", or the model's name.
+    public let displayName: String
+    /// 0 to 100 as it was last read; nil when it never was, and the row says so.
+    public let usedPercentage: Double?
+    public let sampledAt: Date?
+    /// Nil while nothing is used, when no window is running.
     public let resetsAt: Date?
-    /// Window length in seconds — feeds the dropdown row's pace/cycle math.
+    /// In seconds.
     public let duration: TimeInterval
-    /// Server bucketing hint (`session` / `weekly` / …); empty for fixed blocks.
+    /// `session` or `weekly`; empty for the two that every plan has.
     public let group: String
-    /// A scoped per-model / per-surface window (vs. a fixed account-wide block).
+    /// Of one model, not of the account.
     public let isScoped: Bool
-    /// Scoped windows only: the one currently *in effect* (binding) for the
-    /// account as of the latest poll. Always `false` for fixed windows.
-    public let isActive: Bool
 
     public var id: String { key }
 
     public init(
-        key: String,
-        displayName: String,
-        usedPercentage: Double?,
-        resetsAt: Date?,
-        duration: TimeInterval,
-        group: String,
-        isScoped: Bool,
-        isActive: Bool,
-        readout: LiveMeterReadout? = nil
+        key: String, displayName: String, usedPercentage: Double?, sampledAt: Date? = nil,
+        resetsAt: Date?, duration: TimeInterval, group: String, isScoped: Bool
     ) {
         self.key = key
         self.displayName = displayName
-        self.usedPercentage = readout?.percent ?? usedPercentage
-        self.readout = readout
+        self.usedPercentage = usedPercentage
+        self.sampledAt = sampledAt
         self.resetsAt = resetsAt
         self.duration = duration
         self.group = group
         self.isScoped = isScoped
-        self.isActive = isActive
     }
 
     /// Where this window sits in the sorted run — reusing the dashboard's
     /// glued-heroes ordering so the menu bar and the pace card agree. Fixed
     /// windows anchor `.fiveHour` / `.sevenDay`; scoped windows snap to a side
-    /// by their `group` hint (period fallback), so a scoped cap never lands
-    /// *between* the two heroes.
+    /// by their `group`, so a scoped cap never lands *between* the two heroes.
     public var orderingSide: PaceColumnLayout.Side {
         if !isScoped {
             switch key {
@@ -95,6 +69,25 @@ public enum MenuBarWindows {
     /// dashboard's pace card.
     public static let fiveHourDuration: TimeInterval = 5 * 3600
     public static let sevenDayDuration: TimeInterval = 7 * 86_400
+
+    /// How long a window of the daemon's `group` is. Both lengths there are; the daemon does not
+    /// say it itself.
+    public static func duration(group: String) -> TimeInterval {
+        group == "session" ? fiveHourDuration : sevenDayDuration
+    }
+
+    /// The two that every plan has, before anything was read of them.
+    public static let unread = [RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay].map { key in
+        MenuBarWindowItem(
+            key: key, displayName: name(of: key), usedPercentage: nil, resetsAt: nil,
+            duration: key == RateLimitWindowName.fiveHour ? fiveHourDuration : sevenDayDuration,
+            group: "", isScoped: false)
+    }
+
+    /// Of one of those two.
+    public static func name(of key: String) -> String {
+        key == RateLimitWindowName.fiveHour ? "5-hour" : "7-day"
+    }
 
     /// Legacy stored icon-driver value (empty string) that historically meant
     /// "auto / the window in effect", resolving to the 5-hour window. The driver
@@ -189,87 +182,97 @@ public enum MenuBarWindows {
         }
         return resolved
     }
+
+    // MARK: - The caption under an account's bars
+
+    /// "5-hour resets in 2 hr · weekly resets in 3 days": the windows at their limit, the one that
+    /// ends first before the others, then the most used of the rest, since that is the one that
+    /// stops its owner next. Two facts at most, and none said twice: the line is one row of a
+    /// narrow menu. A window that is idle or that nothing was used of says nothing.
+    public static func caption(_ items: [MenuBarWindowItem], now: Date) -> String {
+        let running = items.compactMap { item -> (name: String, used: Double, resetsAt: Date)? in
+            let row = item.fuelRow(now: now)
+            guard let used = row.filled, used > 0, let resetsAt = row.resetsAt else { return nil }
+            return (item.captionName, used, resetsAt)
+        }
+        let full = running.filter { $0.used >= 100 }.sorted { $0.resetsAt < $1.resetsAt }
+        let rest = running.filter { $0.used < 100 }
+            .sorted { $0.used != $1.used ? $0.used > $1.used : $0.resetsAt < $1.resetsAt }
+        var facts: [String] = []
+        var said: Set<String> = []
+        for window in full + rest.prefix(1) where facts.count < 2 {
+            let when = roughly(window.resetsAt.timeIntervalSince(now))
+            guard said.insert(when).inserted else { continue }
+            facts.append("\(window.name) resets in \(when)")
+        }
+        return facts.joined(separator: " · ")
+    }
+
+    /// "25 min", "28 hr", "4 days".
+    static func roughly(_ seconds: TimeInterval) -> String {
+        if seconds < 90 * 60 { return "\(max(5, Int((seconds / 300).rounded()) * 5)) min" }
+        if seconds < 48 * 3600 { return "\(Int((seconds / 3600).rounded())) hr" }
+        return "\(Int((seconds / 86400).rounded())) days"
+    }
 }
 
-// MARK: - The dropdown's fuel bars (#318)
+// MARK: - The dropdown's bars (#318)
 
-/// What one window's row in the menu-bar dropdown draws: a bar, a tick at
-/// even pace, and a value or "idle". Decided here, from the item and the
-/// instant the menu opened, so the rule is tested rather than buried in a
-/// view.
+/// What one window's row in the dropdown draws: a bar, a tick at even pace, and a value or
+/// "idle". Decided here, from the item and the instant the menu opened, so the rule is tested
+/// rather than buried in a view.
 public struct MenuBarFuelRow: Sendable, Equatable {
 
     public enum Value: Sendable, Equatable {
-        /// No reading yet: "—", never a confident 0%.
+        /// Never read: "—", not a confident 0%.
         case noReading
-        /// No window running (none started, or past its reset with nothing
-        /// read or estimated since): a muted "idle" and an empty bar.
+        /// No window is running (none was started, or the last one is past its reset and nothing
+        /// was read since): "idle" and an empty bar.
         case idle
-        /// The number: the live estimate (one decimal) or the reading.
-        case percent(Double, isEstimate: Bool)
+        case percent(Double)
     }
 
     public let value: Value
-    /// The bar's solid stretch: Anthropic's reading. Nil draws the empty track.
-    public let reading: Double?
-    /// The bar's lighter tail, to the estimate.
-    public let estimate: Double?
-    /// Where even pace would have the window by now, 0–1; nil when no cycle
-    /// is running.
+    /// Where even pace would have the window by now, 0–1; nil when none is running.
     public let pace: Double?
-    /// The running cycle's reset, for the caption; nil when none is running.
+    /// The running window's reset, for the caption.
     public let resetsAt: Date?
+
+    /// How far the bar goes; nil draws the empty track.
+    public var filled: Double? {
+        if case .percent(let percent) = value { percent } else { nil }
+    }
 }
 
 public extension MenuBarWindowItem {
     /// "5H", "7D", "FABLE": the row's label.
     var barLabel: String {
         switch key {
-        case RateLimitWindowName.fiveHour where !isScoped: return "5H"
-        case RateLimitWindowName.sevenDay where !isScoped: return "7D"
-        default: return displayName.uppercased()
+        case RateLimitWindowName.fiveHour: "5H"
+        case RateLimitWindowName.sevenDay: "7D"
+        default: displayName.uppercased()
         }
     }
 
     /// "5-hour", "weekly", "Fable": how the caption names it.
     var captionName: String {
         switch key {
-        case RateLimitWindowName.fiveHour where !isScoped: return "5-hour"
-        case RateLimitWindowName.sevenDay where !isScoped: return "weekly"
-        default: return displayName
+        case RateLimitWindowName.fiveHour: "5-hour"
+        case RateLimitWindowName.sevenDay: "weekly"
+        default: displayName
         }
     }
 
-    /// The row at `now`.
-    ///
-    /// - A running cycle: the bar (the reading, an estimate's tail past it),
-    ///   the pace tick, the number.
-    /// - Past its reset: the old cycle's reading is not this window's, so the
-    ///   row is idle, unless the live meter has restarted an estimate for the
-    ///   new one, which is drawn alone (its tail from 0), with no tick: the
-    ///   new cycle's clock is not known until it is read.
-    /// - No cycle at all: idle at 0%; above it (an estimate on a window the
-    ///   first turn has just opened) the number and its bar, no tick.
+    /// The row at `now`. Past its reset, what was read is of the window before.
     func fuelRow(now: Date) -> MenuBarFuelRow {
-        guard let shown = usedPercentage else {
-            return MenuBarFuelRow(value: .noReading, reading: nil, estimate: nil, pace: nil, resetsAt: nil)
+        guard let used = usedPercentage else {
+            return MenuBarFuelRow(value: .noReading, pace: nil, resetsAt: nil)
         }
-        let reading = readout?.reading.percent ?? shown
-        let estimate = isEstimate ? shown : nil
-        let number = MenuBarFuelRow.Value.percent(shown, isEstimate: isEstimate)
-        let idle = MenuBarFuelRow(value: .idle, reading: nil, estimate: nil, pace: nil, resetsAt: nil)
-        // The readout's reading is the newer of the row's and the live
-        // value's, so its reset is the current one.
-        guard let resetsAt = readout.map({ $0.reading.resetsAt }) ?? resetsAt else {
-            guard PacerMeterFormat.tenths(shown) > 0 else { return idle }
-            return MenuBarFuelRow(value: number, reading: reading, estimate: estimate, pace: nil, resetsAt: nil)
+        guard let resetsAt else {
+            return MenuBarFuelRow(value: used > 0 ? .percent(used) : .idle, pace: nil, resetsAt: nil)
         }
         let cycle = DisplayCycle.resolve(resetsAt: resetsAt, duration: duration, now: now)
-        guard !cycle.isAwaiting else {
-            guard isEstimate else { return idle }
-            return MenuBarFuelRow(value: number, reading: reading, estimate: estimate, pace: nil, resetsAt: nil)
-        }
-        return MenuBarFuelRow(value: number, reading: reading, estimate: estimate,
-                              pace: cycle.paceFraction, resetsAt: resetsAt)
+        guard !cycle.isAwaiting else { return MenuBarFuelRow(value: .idle, pace: nil, resetsAt: nil) }
+        return MenuBarFuelRow(value: .percent(used), pace: cycle.paceFraction, resetsAt: resetsAt)
     }
 }

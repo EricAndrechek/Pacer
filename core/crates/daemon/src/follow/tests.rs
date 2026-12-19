@@ -3,7 +3,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use pacer_api::{About, WindowNames};
+use pacer_api::{About, Changed, WindowNames};
+use pacer_domain::settings::SettingName;
 use pacer_domain::{
     Extras, Fact, FolderObservation, FolderState, ProviderId, SourceId, WriterId, Zone,
 };
@@ -29,6 +30,8 @@ struct Folder {
     closed: Mutex<u64>,
     /// How it was asked: for how many changes, or for everything.
     asked: Mutex<Vec<Option<usize>>>,
+    /// What happens, once, while it reads.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Folder {
@@ -69,6 +72,9 @@ impl UsageSource for Folder {
         out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
     ) -> Result<Pass, SourceError> {
         self.asked.lock().unwrap().push(changed.map(<[_]>::len));
+        if let Some(happens) = self.meanwhile.lock().unwrap().take() {
+            happens();
+        }
         out(Batch {
             facts: self.facts.lock().unwrap().clone(),
             ..Batch::default()
@@ -141,6 +147,7 @@ impl World {
             facts: Mutex::default(),
             closed: Mutex::default(),
             asked: Mutex::default(),
+            meanwhile: Mutex::default(),
         });
         folder.write("r1", NOW);
         let said = Arc::new(Mutex::new(Vec::new()));
@@ -474,6 +481,17 @@ fn what_an_agent_sends_is_stored_whatever_comes_between() {
     });
 }
 
+#[test]
+fn what_was_sent_right_before_the_end_is_stored() {
+    let world = World::new();
+    let mut sent = request(world.store.id(), "r1", NOW, None);
+    sent.source = SourceId::new("telemetry");
+    assert!(world.hub.bell.push(vec![sent.into()]));
+    world.hub.stop();
+    world.follow(|following| follow(following.with, &world.hub));
+    assert_eq!(world.output(), 5);
+}
+
 /// What was sent once and not understood is in the store like what a transcript has, and
 /// gets there like the rest of what is sent.
 #[test]
@@ -590,5 +608,75 @@ fn what_can_never_be_stored_is_in_nobodys_way() {
         let one = Fact::from(request(world.store.id(), "r3", NOW, None));
         let many = vec![one; MOST_PUSHED + 1];
         assert_eq!(world.hub.push(many).unwrap_err().len(), MOST_PUSHED + 1);
+    });
+}
+
+fn is_on(world: &World, name: &SettingName) -> bool {
+    let on = pacer_engine::holds(world.store.as_ref(), name).unwrap();
+    on == Some(true.into())
+}
+
+#[test]
+fn what_somebody_sets_is_in_every_answer_once_they_hear_of_it() {
+    let world = World::new();
+    let name = SettingName::AlertsOn;
+    world.follow(|following| {
+        following.look();
+        let revision = world.store.revision().unwrap();
+        let told = world.hub.bell.want(name.clone(), Some(true.into()));
+        assert!(told.try_recv().is_err());
+        following.set_what_is_wanted();
+        told.try_recv().unwrap().unwrap();
+        assert!(is_on(&world, &name) && !world.hub.bell.is_pausing());
+        let topics = world.hub.changes_since(Some(revision)).topics;
+        // Two projects may have been made one.
+        assert_eq!(topics, [Changed::Projects, Changed::Settings]);
+        // Nothing of it is waiting to be taken in.
+        assert_eq!(world.hub.bell.waiting_since(), None);
+
+        // Either it is done, or whoever asked hears that it is not.
+        let busy = world.store.writer(WriterRole::Command).unwrap();
+        let told = world.hub.bell.want(name.clone(), None);
+        following.set_what_is_wanted();
+        assert!(told.try_recv().unwrap().is_err());
+        drop(busy);
+        assert!(is_on(&world, &name));
+        let told = world.hub.bell.want(name.clone(), None);
+        world.hub.stop();
+        assert!(told.recv().is_err() && world.hub.bell.want(name, None).recv().is_err());
+    });
+}
+
+/// Years of work take minutes to read for the first time.
+#[test]
+fn whoever_sets_something_does_not_wait_for_a_long_history() {
+    let world = World::new();
+    let name = SettingName::AlertsOn;
+    let wants = |world: &World| {
+        let (hub, name) = (Arc::clone(&world.hub), name.clone());
+        let wants = move || drop(hub.bell.want(name, Some(true.into())));
+        *world.folder.meanwhile.lock().unwrap() = Some(Box::new(wants));
+    };
+    world.follow(|following| {
+        wants(&world);
+        following.look();
+        assert!(!world.is_up_to_date());
+        assert_eq!(world.output(), 0);
+        following.set_what_is_wanted();
+        assert!(is_on(&world, &name));
+        // And goes on at once.
+        following.look();
+        assert!(world.is_up_to_date());
+        assert_eq!(world.output(), 5);
+
+        wants(&world);
+        world.folder.write("r2", NOW);
+        world.change();
+        following.take_changes();
+        assert!(world.hub.bell.waiting_since().is_some());
+        following.set_what_is_wanted();
+        following.take_changes();
+        assert_eq!(world.output(), 10);
+        assert_eq!(world.hub.bell.waiting_since(), None);
     });
 }

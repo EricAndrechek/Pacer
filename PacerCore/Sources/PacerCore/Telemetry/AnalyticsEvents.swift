@@ -50,8 +50,6 @@ extension AnalyticsEvent {
         case day
         case project
         case session
-        /// The window forecast sheet: prediction details and the compare-models board.
-        case projection
         case aliasManager = "alias_manager"
         case aliasEditor = "alias_editor"
         case collectionsManager = "collections_manager"
@@ -181,14 +179,6 @@ extension AnalyticsEvent {
         return AnalyticsEvent(.settingChanged, properties: p)
     }
 
-    /// Extra Desktop data folders were added or removed: whether any are set
-    /// now, never which (they are paths). Sent by the Desktop card's own
-    /// actions, as `open_at_login` is by its toggle, because the settings
-    /// watch never reads a key that holds paths (`AnalyticsSettings.watched`).
-    public static func desktopExtraDataDirsChanged(configured: Bool) -> AnalyticsEvent {
-        settingChanged(key: "desktop_extra_data_dirs", value: configured ? "true" : "false")
-    }
-
     // MARK: - Menu bar
 
     public static func menubarOpened() -> AnalyticsEvent { AnalyticsEvent(.menubarOpened) }
@@ -225,73 +215,6 @@ extension AnalyticsEvent {
         ])
     }
 
-    /// One per endpoint and client family per day (the local API can be
-    /// polled every second, so requests are tallied, not sent one by one).
-    public static func apiRequest(endpoint: String, client: String, count: Int, day: Date) -> AnalyticsEvent {
-        AnalyticsEvent(.apiRequest, properties: [
-            "endpoint": .string(AnalyticsVocabulary.known(endpoint, in: AnalyticsVocabulary.apiEndpoints)),
-            "client": .string(AnalyticsVocabulary.known(client, in: AnalyticsVocabulary.apiClients)),
-            "count": .int(count),
-        ], timestamp: day)
-    }
-
-    public enum NotificationKind: String, Sendable, CaseIterable {
-        case threshold, reset, burnRate = "burn_rate", globalReset = "global_reset"
-        case dailyCost = "daily_cost", projectBudget = "project_budget", customRule = "custom_rule"
-        case dailySummary = "daily_summary", collectionPaused = "collection_paused", test
-    }
-
-    /// `window` is the window kind only (`five_hour`, `seven_day`, `scoped`),
-    /// never the account part of a scoped key.
-    public static func notificationShown(_ kind: NotificationKind, window: String?) -> AnalyticsEvent {
-        var p: Analytics.Properties = ["kind": .string(kind.rawValue)]
-        if let window { p["window"] = .string(AnalyticsVocabulary.windowKind(window)) }
-        return AnalyticsEvent(.notificationShown, properties: p)
-    }
-
-    public enum NotificationAction: String, Sendable, CaseIterable { case mute, open, click, dismiss }
-
-    public static func notificationAction(_ action: NotificationAction, window: String?) -> AnalyticsEvent {
-        var p: Analytics.Properties = ["action": .string(action.rawValue)]
-        if let window { p["window"] = .string(AnalyticsVocabulary.windowKind(window)) }
-        return AnalyticsEvent(.notificationAction, properties: p)
-    }
-
-    // MARK: - Forecast models
-
-    /// What happened to the compare sheet's speed-up (`ArenaSpeedUp`): the
-    /// user turned it on or off, or it ended on its own.
-    public enum SpeedUpAction: String, Sendable, CaseIterable {
-        case start, stop, caughtUp = "caught_up", timeUp = "time_up"
-    }
-
-    /// What the arena's budget was held to when the speed-up started
-    /// (`ArenaBudgetPolicy`): in use, on battery, or already the full core.
-    public enum SpeedUpFrom: String, Sendable, CaseIterable {
-        case inUse = "in_use", battery, lowPower = "low_power", thermal, full, lowMemory = "low_memory", busy, unknown
-    }
-
-    /// `from` and the most workers this Mac can run (`workers`, as a band:
-    /// `1`, `2-4`, `5-8`, `9+`) on a start; `heldSeconds`, sent as coarse
-    /// minutes, on every end.
-    public static func arenaSpeedUp(_ action: SpeedUpAction, from: SpeedUpFrom? = nil, workers: Int? = nil,
-                                    heldSeconds: TimeInterval? = nil) -> AnalyticsEvent {
-        var p: Analytics.Properties = ["action": .string(action.rawValue)]
-        if let from { p["from"] = .string(from.rawValue) }
-        if let workers { p["workers"] = .string(workerBand(workers)) }
-        if let heldSeconds { p["minutes"] = .int(coarseMinutes(heldSeconds)) }
-        return AnalyticsEvent(.arenaSpeedUp, properties: p)
-    }
-
-    static func workerBand(_ n: Int) -> String {
-        switch n {
-        case ...1: return "1"
-        case 2...4: return "2-4"
-        case 5...8: return "5-8"
-        default: return "9+"
-        }
-    }
-
     // MARK: - Coarse numbers
 
     /// Seconds, exact under a minute, then to 10 s under 10 minutes, then to
@@ -325,29 +248,6 @@ public enum AnalyticsVocabulary {
         "GetFiveHourResetIntent", "GetWillHitLimitIntent", "GetPaceStatusIntent",
         "GetPacerSnapshotIntent", "RefreshScanIntent",
     ]
-    public static let apiEndpoints: Set<String> = [
-        "/healthz", "/", "/v1/snapshot", "/v1/accounts", "/metrics", "/v1/stream", "/v1/session",
-        "/v1/usage/daily", "/v1/usage/models", "/v1/sessions", "/v1/limits/history",
-        "/v1/predictions/history",
-    ]
-    public static let apiClients: Set<String> = [
-        "curl", "wget", "python", "node", "go", "swift", "prometheus", "grafana", "browser",
-        "pacer", "other", "none",
-    ]
-
-    /// The client family behind a local API request, from its User-Agent.
-    /// Only the family word leaves the Mac; the header itself never does.
-    public static func clientFamily(userAgent: String?) -> String {
-        guard let ua = userAgent?.lowercased(), !ua.isEmpty else { return "none" }
-        let rules: [(String, String)] = [
-            ("prometheus", "prometheus"), ("grafana", "grafana"), ("curl", "curl"), ("wget", "wget"),
-            ("python", "python"), ("aiohttp", "python"), ("node", "node"), ("axios", "node"),
-            ("undici", "node"), ("go-http-client", "go"), ("pacer", "pacer"),
-            ("cfnetwork", "swift"), ("darwin", "swift"), ("mozilla", "browser"),
-        ]
-        return rules.first { ua.contains($0.0) }?.1 ?? "other"
-    }
-
     /// A window key as its kind: the fixed windows by name, any scoped
     /// (per-model or per-account) key as `scoped`.
     public static func windowKind(_ key: String) -> String {

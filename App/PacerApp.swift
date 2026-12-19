@@ -1,23 +1,13 @@
-import SwiftUI
-import SwiftData
 import PacerCore
+import PacerUI
+import SwiftUI
 
 @main
 struct PacerApp: App {
-    /// SwiftUI lifecycle adaptor. The delegate owns the SwiftData
-    /// container, the in-process background service (FSEvents scan
-    /// + OAuth poller), and the Dock-visibility logic. Scenes here
-    /// just project the container into their own environments.
     @NSApplicationDelegateAdaptor(PacerAppDelegate.self) private var appDelegate
 
-    /// The modes `PacerAppDelegate` runs as a second instance and closes every
-    /// window for (`suppressWindowsWhileDiagnosticRuns`), minus the README run,
-    /// which photographs the dashboard window.
-    private static var diagnosticRunWithoutWindow: Bool {
-        (ScreenshotMode.isActive && !ScreenshotMode.capturesRealWindow)
-            || ColdStartProbe.isActive || ArchiveBackfill.isActive
-            || ArchiveRoundTrip.isActive || AccountAssignMode.isActive
-    }
+    /// A diagnostic run shows no window, except the one for the README, which photographs it.
+    private static let hasNoWindow = LaunchMode.isDiagnosticRun && !ScreenshotMode.capturesRealWindow
 
     /// Sparkle 2.x updater. `init()` starts the on-launch check + 6h
     /// recurrence using the SUFeedURL declared in Info.plist. Owned
@@ -59,27 +49,16 @@ struct PacerApp: App {
         // A singleton Window means `openWindow(id:)` reuses the one
         // we already have.
         Window("Pacer", id: "main") {
-            // The dashboard once the store is open, a placeholder while the
-            // first launch after an update migrates it (#376). The container
-            // and the engines are applied inside, because this scene exists
-            // before they do.
-            DashboardRoot(loader: appDelegate.storeLoader)
+            ContentView()
                 // Hands the placement code this scene's real NSWindow, so
                 // it stops having to guess which window is the dashboard.
-                // Outside the switch, so the window is registered while the
-                // placeholder is up too.
                 .background(DashboardWindowRegistrar())
         }
-        // A diagnostic run (`make render-live`, the probes) is a second
-        // process of this bundle beside the owner's Pacer, and SwiftUI opens
-        // the primary scene's window at launch, at the autosaved frame:
-        // exactly over the owner's dashboard, until
-        // `suppressWindowsWhileDiagnosticRuns` closes it a moment later. That
-        // was a flash on the owner's screen on every render. Don't open it in
-        // the first place. The README run photographs this window, so it
-        // keeps it.
-        .defaultLaunchBehavior(Self.diagnosticRunWithoutWindow ? .suppressed : .automatic)
-        .restorationBehavior(Self.diagnosticRunWithoutWindow ? .disabled : .automatic)
+        // A diagnostic run is a second process beside the owner's Pacer, and SwiftUI opens this
+        // window at launch, exactly over the owner's. Closing it then is a flash on his screen at
+        // every render, so it is not opened.
+        .defaultLaunchBehavior(Self.hasNoWindow ? .suppressed : .automatic)
+        .restorationBehavior(Self.hasNoWindow ? .disabled : .automatic)
         // First-launch placement. These apply only when AppKit has no
         // autosaved frame to restore (genuinely first ever open or a
         // wiped UserDefaults). Once the user moves or resizes the
@@ -89,10 +68,6 @@ struct PacerApp: App {
         .defaultPosition(.center)
         .defaultSize(width: 1080, height: 720)
         .commands {
-            CommandGroup(after: .importExport) {
-                Divider()
-                ExportCommands(loader: appDelegate.storeLoader)
-            }
             // Replace the macOS-standard "Settings…" item that SwiftUI
             // would otherwise create (because there's no `Settings`
             // scene). Instead of opening a separate window, jump to
@@ -100,17 +75,12 @@ struct PacerApp: App {
             // everything in one place.
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
-                    // Queued as well as posted: with the window closed, the
-                    // post can land before the new window's `ContentView`
-                    // subscribes, and it opened on the last tab instead.
-                    // Whichever path handles it clears the queue.
-                    PacerAppDelegate.pendingDestination = .settings
+                    DashboardWindow.request.tab = .settings
                     openWindow(id: "main")
                     // `NSApp.activate(ignoringOtherApps:)` was neutered
                     // in macOS 14; the no-arg form is what works for
                     // user-initiated activations like a menu command.
                     NSApp.activate()
-                    NotificationCenter.default.post(name: .pacerOpenSettings, object: nil)
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
@@ -144,36 +114,23 @@ struct PacerApp: App {
             // ⌘1..⌘4 jump between sidebar destinations. Live in
             // `.commands` so they're part of the menu-bar responder
             // chain and reliably fire even when sidebar items don't
-            // have keyboard focus. Each posts a notification that
-            // ContentView observes to flip its `selection`.
+            // have keyboard focus.
             CommandGroup(after: .windowArrangement) {
                 Divider()
                 Button("Dashboard") {
-                    NotificationCenter.default.post(
-                        name: .pacerSelectDestination,
-                        object: ContentView.Destination.dashboard
-                    )
+                    DashboardWindow.request.tab = .dashboard
                 }
                 .keyboardShortcut("1", modifiers: .command)
                 Button("History") {
-                    NotificationCenter.default.post(
-                        name: .pacerSelectDestination,
-                        object: ContentView.Destination.history
-                    )
+                    DashboardWindow.request.tab = .history
                 }
                 .keyboardShortcut("2", modifiers: .command)
                 Button("Projects") {
-                    NotificationCenter.default.post(
-                        name: .pacerSelectDestination,
-                        object: ContentView.Destination.projects
-                    )
+                    DashboardWindow.request.tab = .projects
                 }
                 .keyboardShortcut("3", modifiers: .command)
                 Button("Models") {
-                    NotificationCenter.default.post(
-                        name: .pacerSelectDestination,
-                        object: ContentView.Destination.models
-                    )
+                    DashboardWindow.request.tab = .models
                 }
                 .keyboardShortcut("4", modifiers: .command)
                 // Settings intentionally has no numbered shortcut here —
@@ -181,17 +138,13 @@ struct PacerApp: App {
                 // remains the single source of truth, and the sidebar's
                 // pinned Settings row is the click target.
                 Button("Settings") {
-                    NotificationCenter.default.post(
-                        name: .pacerSelectDestination,
-                        object: ContentView.Destination.settings
-                    )
+                    DashboardWindow.request.tab = .settings
                 }
             }
             // Replace the default Help menu with one that points at
-            // useful local destinations. Apple-default "Pacer Help"
+            // something useful. Apple-default "Pacer Help"
             // tries to open a help book that doesn't exist, which
-            // shows an error sheet — surfacing logs / the data store
-            // is more useful for a tracking utility.
+            // shows an error sheet.
             CommandGroup(replacing: .help) {
                 Button(FeedbackCopy.menuItem) {
                     FeedbackWindow.shared.show(from: .helpMenu)
@@ -209,11 +162,6 @@ struct PacerApp: App {
                 }
                 #endif
                 Divider()
-                Button("Show Database in Finder") {
-                    if let url = try? PacerStore.storeURL() {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
-                }
                 Button("Open Logs Folder") {
                     let url = FileManager.default.homeDirectoryForCurrentUser
                         .appendingPathComponent("Library/Logs/Pacer")
@@ -221,10 +169,6 @@ struct PacerApp: App {
                 }
             }
         }
-        // Menu-bar status item is owned by `PacerAppDelegate` (custom
-        // NSStatusItem so we can support right-click context menu and
-        // a pulse animation, neither of which MenuBarExtra exposed).
-
         // Custom About window. A singleton `Window` (not WindowGroup)
         // so the "About Pacer" menu item reuses one window rather than
         // stacking panels. `.hiddenTitleBar` drops the chrome for a
@@ -238,33 +182,5 @@ struct PacerApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-    }
-}
-
-/// File → Export. A view rather than inline buttons so the store's state is
-/// read in a body that redraws when it changes, here and not in `PacerApp`'s:
-/// the items are disabled while the first launch after an update is still
-/// migrating the store (#376).
-private struct ExportCommands: View {
-    let loader: StoreLoader
-
-    var body: some View {
-        let container = loader.container
-        Button("Export Daily Totals…") {
-            guard let container else { return }
-            CSVExporter.dailyTotals(context: ModelContext(container))
-        }
-        .keyboardShortcut("e", modifiers: [.command, .shift])
-        .disabled(container == nil)
-        Button("Export Daily by Model…") {
-            guard let container else { return }
-            CSVExporter.dailyByModel(context: ModelContext(container))
-        }
-        .disabled(container == nil)
-        Button("Export Project Totals…") {
-            guard let container else { return }
-            CSVExporter.projectTotals(context: ModelContext(container))
-        }
-        .disabled(container == nil)
     }
 }

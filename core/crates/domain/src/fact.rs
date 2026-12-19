@@ -52,6 +52,12 @@ impl Extras {
     }
 }
 
+impl FromIterator<(String, Value)> for Extras {
+    fn from_iter<T: IntoIterator<Item = (String, Value)>>(fields: T) -> Self {
+        Self(fields.into_iter().collect())
+    }
+}
+
 /// Names one fact, the same on every machine that has it, and begins with the
 /// kind of fact it names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,6 +73,14 @@ impl FactKey {
             .map(|part| part.replace('%', "%25").replace('/', "%2F"))
             .collect();
         Self(escaped.join("/"))
+    }
+
+    /// What was joined.
+    pub(crate) fn parts(key: &str) -> Vec<String> {
+        let parts = key.split('/');
+        parts
+            .map(|part| part.replace("%2F", "/").replace("%25", "%"))
+            .collect()
     }
 
     /// This key with one more part, a number.

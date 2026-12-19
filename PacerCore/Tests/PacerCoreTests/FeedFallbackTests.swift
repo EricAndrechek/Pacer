@@ -1,113 +1,9 @@
 import Foundation
-import Synchronization
 import Testing
 @testable import PacerCore
-import PacerTestSandbox
 
-/// Answers by host, so one session can play "the site is down, GitHub is up".
-final class FeedStubProtocol: URLProtocol, @unchecked Sendable {
-    enum Reply: Sendable { case body(Data, Int), network(Int) }
-    nonisolated(unsafe) static var replies: [String: Reply] = [:]
-    nonisolated(unsafe) static var seen: [URLRequest] = []
-    static let lock = NSLock()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.lock.lock(); Self.seen.append(request); let reply = Self.replies[request.url?.host ?? ""]; Self.lock.unlock()
-        switch reply {
-        case .body(let data, let status):
-            let r = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-            client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        case .network(let code):
-            client?.urlProtocol(self, didFailWithError: NSError(domain: NSURLErrorDomain, code: code))
-        case nil:
-            client?.urlProtocol(self, didFailWithError: NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost))
-        }
-    }
-    override func stopLoading() {}
-
-    static func session() -> URLSession {
-        let c = URLSessionConfiguration.ephemeral
-        c.protocolClasses = [FeedStubProtocol.self]
-        return URLSession(configuration: c)
-    }
-}
-
-@Suite("Feed fallbacks", .serialized)
+@Suite("Feed fallbacks")
 struct FeedFallbackTests {
-    static let site = "pacer.andrechek.com"
-    static let raw = "raw.githubusercontent.com"
-
-    func fixture(asOf: String) -> Data {
-        Data(#"{"schema":1,"asOf":"\#(asOf)","records":[]}"#.utf8)
-    }
-
-    func run(site: FeedStubProtocol.Reply, raw: FeedStubProtocol.Reply, asOf: String = "2999-01-01")
-        async -> (ok: Bool, hosts: [String], requests: [URLRequest], problemReported: Bool) {
-        FeedStubProtocol.lock.withLock {
-            FeedStubProtocol.replies = [Self.site: site, Self.raw: raw]; FeedStubProtocol.seen = []
-        }
-        let holder = TestDefaults(prefix: "feedfallback")
-        let store = holder.defaults
-        holder.cleanup()
-        let cache = TestSandbox.root.appendingPathComponent("\(UUID()).json")
-        let ok = await CuratedPriceHistory.refresh(urlSession: FeedStubProtocol.session(), cacheURL: cache, store: store)
-        let seen = FeedStubProtocol.lock.withLock { FeedStubProtocol.seen }
-        let reported = store.object(forKey: FeedFallback.problemKey(.priceHistory)) is Date
-        holder.cleanup()
-        try? FileManager.default.removeItem(at: cache)
-        return (ok, seen.compactMap { $0.url?.host }, seen, reported)
-    }
-
-    // MARK: price history
-
-    @Test func primaryAnswersAndNothingElseIsAsked() async {
-        let r = await run(site: .body(fixture(asOf: "2999-01-01"), 200), raw: .network(-1))
-        #expect(r.ok)
-        #expect(r.hosts == [Self.site])
-        #expect(!r.problemReported)
-    }
-
-    @Test func notNewerIsNotAFailure() async {
-        let r = await run(site: .body(fixture(asOf: "2000-01-01"), 200), raw: .body(fixture(asOf: "2999-01-01"), 200))
-        #expect(!r.ok)
-        #expect(r.hosts == [Self.site])
-    }
-
-    @Test(arguments: [
-        FeedStubProtocol.Reply.network(NSURLErrorTimedOut),
-        .body(Data(), 503),
-        .body(Data("<html>captive</html>".utf8), 200),
-        .body(Data(#"{"schema":9,"asOf":"2999-01-01","records":[]}"#.utf8), 200),
-    ])
-    func eachFailureClassFallsBack(primary: FeedStubProtocol.Reply) async {
-        let r = await run(site: primary, raw: .body(fixture(asOf: "2999-01-01"), 200))
-        #expect(r.ok)
-        #expect(r.hosts == [Self.site, Self.raw])
-        #expect(r.problemReported)
-    }
-
-    @Test func fallbackIsValidatedToo() async {
-        let r = await run(site: .body(Data(), 500), raw: .body(Data("nope".utf8), 200))
-        #expect(!r.ok)
-        #expect(r.hosts == [Self.site, Self.raw])
-    }
-
-    @Test func pacerHeadersNeverReachTheFallbackHost() async {
-        FeedRequestHeaderProvider.priceHistory.setExtra { ["X-Pacer-Id": "install-123"] }
-        defer { FeedRequestHeaderProvider.priceHistory.setExtra { [:] } }
-        let r = await run(site: .body(Data(), 500), raw: .body(fixture(asOf: "2999-01-01"), 200))
-        let site = r.requests.first { $0.url?.host == Self.site }!
-        let raw = r.requests.first { $0.url?.host == Self.raw }!
-        #expect(site.value(forHTTPHeaderField: "X-Pacer-Check") == "scheduled")
-        #expect(site.value(forHTTPHeaderField: "X-Pacer-Id") == "install-123")
-        #expect((raw.allHTTPHeaderFields ?? [:]).keys.allSatisfy { !$0.lowercased().hasPrefix("x-pacer-") })
-        #expect(raw.url == FeedFallback.priceHistoryURL)
-    }
-
     // MARK: appcast URL choice
 
     @Test func appcastChooserWalksPrimaryFallbackPrimary() {
@@ -193,10 +89,8 @@ struct FeedFallbackTests {
         let count: (String) -> Void = { counts[$0, default: 0] += 1 }
         #expect(FeedFallback.report(feed: .appcast, failure: f, fallbackOK: true, now: t0, store: store, counter: count))
         #expect(!FeedFallback.report(feed: .appcast, failure: f, fallbackOK: true, now: t0 + 23 * 3600, store: store, counter: count))
-        #expect(FeedFallback.report(feed: .priceHistory, failure: f, fallbackOK: true, now: t0 + 3600, store: store, counter: count))
         #expect(FeedFallback.report(feed: .appcast, failure: f, fallbackOK: false, now: t0 + 24 * 3600, store: store, counter: count))
         #expect(counts["feed.fallback_used.appcast"] == 3)
-        #expect(counts["feed.fallback_used.price_history"] == 1)
     }
 
     @Test func offlineIsCountedNeverAProblem() {
@@ -206,18 +100,19 @@ struct FeedFallbackTests {
         var counts: [String: Int] = [:]
         for code in [NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed] {
             let f = FeedFallback.Failure(domain: NSURLErrorDomain, code: code)
-            #expect(!FeedFallback.report(feed: .priceHistory, failure: f, fallbackOK: false, store: store,
+            #expect(!FeedFallback.report(feed: .appcast, failure: f, fallbackOK: false, store: store,
                                          counter: { counts[$0, default: 0] += 1 }))
         }
-        #expect(counts == ["feed.offline.price_history": 2])
-        #expect(store.object(forKey: FeedFallback.problemKey(.priceHistory)) == nil)
+        #expect(counts == ["feed.offline.appcast": 2])
+        #expect(store.object(forKey: FeedFallback.problemKey(.appcast)) == nil)
     }
 
     @Test func attributesAreAllowListed() {
         let a = FeedFallback.problemAttributes(
-            feed: .priceHistory, failure: .init(domain: "http", code: 503, httpStatus: 503), fallbackOK: false)
+            feed: .appcast, failure: .init(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse, httpStatus: 503), fallbackOK: false)
         #expect(a == [
-            "feed": .string("price_history"), "error.domain": .string("http"), "error.code": .int(503),
+            "feed": .string("appcast"), "error.domain": .string(NSURLErrorDomain),
+            "error.code": .int(NSURLErrorBadServerResponse),
             "http.status": .int(503), "fallback": .string("failed"),
         ])
         let odd = FeedFallback.Failure(domain: "/Users/someone/secret", code: 1)

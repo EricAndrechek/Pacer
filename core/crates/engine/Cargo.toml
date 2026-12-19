@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 pacer-domain.workspace = true
 pacer-ports.workspace = true
+# The value of a setting.
+serde_json.workspace = true
 
 [dev-dependencies]
 pacer-ports = { workspace = true, features = ["testing"] }

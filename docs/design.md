@@ -1,7 +1,7 @@
 # Pacer v1 Design
 
-Canonical design for v1. Source of truth for architecture, schema, and
-scope. If implementation diverges from this doc, update the doc.
+The design that Pacer started with and had until 0.9, kept as the record of it. What it is now:
+[`core-design.md`](core-design.md) and [`mac-app-design.md`](mac-app-design.md).
 
 ## Top-line architecture
 

@@ -84,10 +84,10 @@ The steps `bin/ship.sh` automates, spelled out:
    "Release a new version"), and `ClaudePluginTests` fails until the two
    agree. Pacer pre-1.0 uses `0.<minor>.<patch>`
    semver-ish. A schema change bumps the minor; bug fixes / additive UX
-   bump the patch. Nothing resets the store: a changed schema is migrated in
-   place on the first launch, from whatever release the Mac had, so a release
-   that touches the schema or a one-time upgrade runs `make upgrade-matrix`
-   first ([Skipped releases](#skipped-releases-the-upgrade-matrix) below).
+   bump the patch. Nothing resets the store: the engine migrates it in place,
+   from whatever release the Mac had (`SCHEMA` in
+   `core/crates/store-sqlite/src/file.rs`; `bin/ship.sh` says when it differs
+   from the last release's).
    Write the notes and the `plugin.json` bump INTO the release candidate,
    before its install: `plugin.json` is app code, so a bump committed after
    the soak makes `bin/ship.sh soak` refuse `main` (it did on 0.9.15).
@@ -144,7 +144,7 @@ and the release that writes it also checks it is being served.
 | --- | --- | --- |
 | Source | `site/public/appcast.xml`, `site/public/price-history.json` on `main` | `appcast.xml`, `price-history.json` at the root of `gh-pages` |
 | Served at | `https://pacer.andrechek.com/appcast.xml` (static files of the Cloudflare site; their requests run the Worker, which counts them and returns the file untouched; past the Workers Free plan's daily request limit they answer 429 until 00:00 UTC, when 0.9.5+ reads `main` on raw.githubusercontent.com and 0.9.4 waits; `site/README.md`, "The Worker") | `https://ericandrechek.github.io/Pacer/appcast.xml` (GitHub Pages) |
-| Read by | Pacer 0.9.4 and later (`SUFeedURL`, `CuratedPriceHistory.remoteURL`) | Pacer 0.9.3 and earlier |
+| Read by | Pacer 0.9.4 and later (`SUFeedURL`; the prices, since the engine, `core/crates/pacer/src/prices.rs`) | Pacer 0.9.3 and earlier |
 | Written by | the release workflow, reviewed hand edits, and (the price history's `catalog` section only) the [price-catalog-sync workflow](#the-price-list) | a copy of the site copy, never edited on its own |
 
 ### Who gets updates
@@ -312,7 +312,7 @@ after the curated review; the list beats prices a Mac dated itself).
      the merge read them wrong (the next run then closes the bad record and
      opens the right one), or wait for the catalog to be fixed upstream.
   2. Re-price the bad window with a curated record in
-     `PacerCore/Sources/PacerCore/Resources/price-history.json` (and the site
+     `research/price-history/curated.json` (and the site
      copy, to reach Macs before the next release): a closed record for the
      window, or an open one whose `reviewedAt` is after the bad record's
      start. Either beats the list record there (`PriceLedger.precedence`).
@@ -441,112 +441,6 @@ mirror` after the edit on `main` has deployed), even when it is off: run that
 once with `PACER_LEGACY_PAGES_MIRROR=on` set in the shell, or the frozen mirror
 keeps offering what was pulled. Check its newest item is still a release from
 0.9.4 on afterwards.
-
-## Skipped releases: the upgrade matrix
-
-A Mac that is several releases behind does not step through them. Sparkle
-reads the whole appcast and offers the newest item it may install
-(`SUAppcastDriver.m` `bestItemFromAppcastItems`, 2.11.0): a Mac on 0.9.0 when
-0.9.5 ships downloads 0.9.5 and installs it, once. It takes the delta whose
-`sparkle:deltaFrom` is its own `CFBundleVersion` when the newest release has
-one (the last five releases do), and the full DMG otherwise or if the delta
-fails. The one exception is an update already downloaded and waiting: Sparkle
-resumes that one before it reads the feed again (`SPUUpdater.m:932-934`, the
-`resumableUpdate` branch), so that Mac installs it and then, on its next
-check, the newest. 0.8.3 to 0.9.5 install a waiting update at the next idle
-moment (`UpdateInstallScheduler`, within a day, three at most), so the gap is
-hours, not a second update cycle; 0.8.0–0.8.2 hold it until Pacer quits. After
-0.9.5 (#470) nothing is downloaded until the install moment, so nothing waits
-and goes stale: the Mac installs the newest once ("The update feed" above).
-
-So 0.9.0's store meets 0.9.5's code directly, and every migration has to
-compose across any gap:
-
-- **The SwiftData schema.** Core Data's lightweight migration infers one
-  mapping from the model the store recorded to the current one, in one hop;
-  there are no intermediate models. Additive changes (an optional attribute,
-  one with a default, a new `@Model` named to sort last, an `#Index`) compose.
-  A removed, renamed or retyped attribute, or a new mandatory one with no
-  default, needs a `VersionedSchema` + `SchemaMigrationPlan`
-  (`PacerStore.makeModelContainer`).
-- **One-time upgrades** are written as "stored differs from current: bring it
-  to current, then record current" (`ScanCoordinator`'s `current*Version`
-  gates, the archive's catalog-checked columns, the defaults flags), never as
-  "stored is the previous version". The work they do rebuilds to the current
-  rules, so a store several versions back runs each one once.
-
-`make upgrade-matrix` is the evidence, and the gate for any release that
-changes what opens, migrates, maintains or archives the store. The trigger is
-deliberately wide (a false "needed" costs ten minutes; a false "not needed"
-ships an untested migration): any change under `Models/` or `Persistence/`
-(`StoreIndexRepair`, `StoreMaintenance`, the dedup index…), to `PacerStore`,
-`Heartbeat`, `ScanCoordinator`, `AccountBackfill`/`AccountActivation`,
-`App/Archive/`, `StoreLoader` or `Vendor/duckdb-version.txt` (it decides
-whether old archives open); or, in any other app source, a code line that
-declares a `@Model` (`@MainActor @Model` included), the schema list, a
-`current*Version`, `addedColumns`, `layoutDefaultsVersions`, a `migrate`
-function or a migration plan, or calls what opens or maintains the store. A
-renamed or deleted file is judged by its old name and contents too, and
-untracked files count. `bin/upgrade-matrix.sh --needed [<base>]` (default:
-the latest release tag) answers it:
-
-| Exit | Means | Do |
-| --- | --- | --- |
-| 0 | it lists the files and why | run the matrix |
-| 1 | nothing touches the store | skip it |
-| 2 | it could not tell: no tag fetched, a shallow clone, a base that is not a commit | run the matrix |
-
-```sh
-bin/upgrade-matrix.sh --needed; [ $? -ne 1 ] && echo "run the matrix"
-mkdir -p /tmp/frozen/projects && cp -c -R ~/.claude/projects/<a few projects> /tmp/frozen/projects/
-make upgrade-matrix CLAUDE=/tmp/frozen          # the last five releases
-make upgrade-matrix CLAUDE=/tmp/frozen TAGS="v0.8.0 v0.9.2"
-make upgrade-matrix CLAUDE=/tmp/frozen STORE=<a copy of a real store>   # e.g. an old backup
-```
-
-For each release tag it builds, once, that release's own store: a detached
-worktree at the tag, its PacerCore and DuckDB importer with
-`UpgradeMatrixProbe`, one full scan of the frozen tree and its raw archive, a
-copy with a generic row in every table the scan left empty, and its model as
-text. Those are cached outside the repo (`CACHE=`, default
-`~/Library/Caches/pacer-upgrade-matrix`), keyed by the tag, the tree and the
-probe. Then, with this tree, through `bin/dev-ingest-harness.sh`:
-
-| Column | Passes when |
-| --- | --- |
-| schema vs HEAD | informational: attributes added; a removed, retyped or new mandatory attribute is a WARN |
-| opened, migrated | the seeded copy opens; a changed schema migrates (`needs-migration → current`), an unchanged one does not |
-| preserved | every old table and column is still there, with every row and value, and no entity is renumbered (#387); a failed query or an empty sample table fails |
-| kept | a first launch with NO transcripts leaves exactly the release's own `TOTALS`, and every sample row (`Z_PK` and dedup key) survives: nothing could be read back, so nothing lost hides |
-| totals | after this tree's first launch on the frozen tree, `TOTALS` equals a fresh ingest of it by this tree, and every old sample row still survives (a row re-read from the transcripts has a new `Z_PK`) |
-| values | the upgraded store against a reference (this tree's own store, made like the tags' and given the same first launch): every sample by dedup key and every daily, hourly, project and session rollup row by key, in every column (reals to 1e-9), and the `COST` lines. A `thinkingTokens` that is NULL where the reference has one is reported, not failed: releases before 0.8.3 did not read it and it is never backfilled (#362) |
-| verify-data | `bin/dev-verify-data.sh` passes on the upgraded store |
-| archive | this launch's own archive check: a higher check count than the release's, its `integrity check N: ok` line, and no `disabled after error` (the cached store already holds the release's `ok`) |
-| second launch | no migration, an incremental cycle that inserts nothing, no one-time work again, archive still enabled and in agreement, same totals |
-
-and the first launch's time and bytes written (and the migration's alone).
-`STORE=` adds a row for a real store copy, where "kept" means unchanged by
-the upgrade and an entity renumbering (a store from before 0.8.0, #387) is
-reported but is not a failure: it costs writes, not data.
-`PACER_MATRIX_SELF_TEST=rows`, `=column` or `=archive` proves the checks bite:
-on copies, it drops 100 samples and every file cursor (a migration that lost
-rows the transcripts still hold), gives 50 samples another model (a rewritten
-column TOTALS does not sum), or overwrites the archive's header (an archive
-this tree cannot open). Each must FAIL. A fixture with no transcripts, a tag
-that is not an existing `vX.Y.Z` tag, a tag whose store holds no samples or
-whose archive sync left no verdict are refused or fail before anything is
-compared.
-Every step is `swift build`/`swift test` under a sandbox profile that denies
-writes to the live App Group container, the app's preferences and all of
-`~/.claude`, and denies running `open`, `osascript` or the installed app;
-nothing is launched. One run holds a cache at a time, and a failed or
-interrupted run removes the worktree and build it was making. The first run spends two to four minutes per tag building its store
-(a debug build of that tag and one scan) plus one release build of this tree;
-after that, seven tags and a 1.1 GB store copy took about ten minutes.
-Results and per-step logs land in `OUT=` (default `$CACHE/results/<tree>`).
-A working tree with uncommitted changes is labelled `<HEAD>-dirty-<hash>` in
-the results, the summary and the kept builds, so a pass is never mistaken for
-the commit's.
 
 ## Delta updates
 
@@ -678,8 +572,8 @@ the real update path on a GitHub-hosted `macos-26` runner, with nobody clicking
 anything. The client is `UpdateE2E/`, a small app made of Pacer's own update code
 (`App/Update` compiled verbatim: `PacerUpdater`, `UpdateInstallScheduler`,
 `UpdateStatus`), PacerCore and Sparkle 2.11.0, under its own bundle id. Not Pacer
-itself: its build is DuckDB, the forecast networks and the widget, none of which
-the update path touches, and ad hoc it cannot hold its App Group.
+itself: its build is the engine and the widget, none of which the update path
+touches, and ad hoc it cannot hold its App Group.
 
 `bin/update-e2e.sh build <dir>` builds it three times (A, B, C: builds 1, 2, 3),
 signs them ad hoc inside-out as releases are signed, and zips and signs B and C

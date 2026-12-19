@@ -57,7 +57,7 @@ class Case(unittest.TestCase):
             write(main, f"{SRC}/Thing{i}.swift", f"struct Thing{i} {{}}\n")
             write(main, f"{TESTS}/Thing{i}Tests.swift",
                   f"import Testing\n@Suite struct Thing{i}Tests {{ @Test func works() {{ _ = Thing{i}() }} }}\n")
-        for n in ("JSONLScannerFixtureTests", "PriceLedgerTests", "EntityNumberingTests", "FeedLocationTests"):
+        for n in dc.SMOKE["PacerCoreTests"]:
             write(main, f"{TESTS}/{n}.swift", f"import Testing\n@Suite struct {n} {{ @Test func ok() {{}} }}\n")
         git(main, "add", "-A")
         git(main, "commit", "-q", "-m", "base")
@@ -88,7 +88,7 @@ class NewSuites(Case):
     def test_untracked_new_test_and_source(self) -> None:
         write(self.wt, f"{SRC}/Telemetry/LocaleFields.swift", self.LOCALE_SRC)
         write(self.wt, f"{TESTS}/LocaleFieldsTests.swift", self.LOCALE_TEST)
-        self.assertSelects(self.decide(), "LocaleFieldsTests", "PriceLedgerTests")
+        self.assertSelects(self.decide(), "LocaleFieldsTests", "FeedLocationTests")
 
     def test_committed_new_test_and_source(self) -> None:
         write(self.wt, f"{SRC}/Telemetry/LocaleFields.swift", self.LOCALE_SRC)

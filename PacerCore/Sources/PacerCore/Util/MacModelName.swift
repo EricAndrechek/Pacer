@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A readable name for a Mac's `hw.model` identifier ("Mac16,8" becomes
@@ -11,6 +12,15 @@ import Foundation
 /// variants), Mac16,5 and Mac16,6 (M4 Max MacBook Pro), Mac15,14 and Mac16,9
 /// (newer Mac Studio), Mac17,x other than Mac17,2. Add them when verified.
 public enum MacModelName {
+    /// This Mac's, as "Mac15,9".
+    public static let identifier: String = {
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return "unknown" }
+        var name = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &name, &size, nil, 0) == 0 else { return "unknown" }
+        return String(decoding: name.prefix { $0 != 0 }, as: UTF8.self)
+    }()
+
 
     public static func name(for identifier: String) -> String {
         table[identifier] ?? identifier

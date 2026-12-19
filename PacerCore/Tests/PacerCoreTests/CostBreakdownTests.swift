@@ -1,16 +1,8 @@
 import Foundation
-import SwiftData
 import SwiftUI
 import Testing
 @testable import PacerCore
 @testable import PacerUI
-
-private func makeContainer() throws -> ModelContainer {
-    try ModelContainer(
-        for: DailyAggregate.self, AccountDailyAggregate.self,
-        ProjectDailyAggregate.self, AccountProjectDailyAggregate.self,
-        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-}
 
 /// The cost breakdown (#225): which of the five priced parts made up a cost.
 /// What these pin is what the screens promise — the parts add up to the total
@@ -117,82 +109,22 @@ struct CostBreakdownTests {
         #expect(TokenBreakdown(outputTokens: 10).cacheHitRatio == nil)
     }
 
-    // MARK: Read from the rollups
+    // MARK: Summed
 
-    @Test("a day's parts, summed from either daily table, add up to the total it shows")
-    func dailyRollupsSumToShownTotal() throws {
-        let container = try makeContainer()
-        let ctx = container.mainContext
-        let models = ["claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-        var global: [DailyAggregate] = []
-        var scoped: [AccountDailyAggregate] = []
-        for (i, model) in models.enumerated() {
-            let c = CostComponents(
-                input: 0.013 * Double(i + 1), output: 1.7 / Double(i + 1),
-                cacheRead: 9.31 + Double(i), cacheWrite5m: 2.2 * Double(i),
-                cacheWrite1h: 1.05)
-            let g = DailyAggregate(
-                date: "2026-10-08", model: model,
-                inputTokens: 100, outputTokens: 2_000, cacheReadTokens: 90_000,
-                cacheCreation5mTokens: 4_000, cacheCreation1hTokens: 1_000)
-            g.costComponents = c
-            let s = AccountDailyAggregate(
-                accountId: "org-a", date: "2026-10-08", model: model,
-                inputTokens: 100, outputTokens: 2_000, cacheReadTokens: 90_000,
-                cacheCreation5mTokens: 4_000, cacheCreation1hTokens: 1_000,
-                totalCostUSD: 0)
-            s.costComponents = c
-            ctx.insert(g)
-            ctx.insert(s)
-            global.append(g)
-            scoped.append(s)
+    @Test("what several days or models cost, summed, has the parts of the total")
+    func rowsSumToTheShownTotal() {
+        let rows = (1...3).map { day in
+            CostBreakdown(
+                cost: CostComponents(input: 0.01, output: 0.7 * Double(day), cacheRead: 4.4,
+                                     cacheWrite5m: 1.25, cacheWrite1h: 0.5 * Double(day)),
+                tokens: TokenBreakdown(inputTokens: 10, outputTokens: 500, cacheReadTokens: 8_000,
+                                       cacheCreation5mTokens: 700, cacheCreation1hTokens: 300))
         }
-
-        for rows in [global.map(\.dailyRow), scoped.map(\.dailyRow)] {
-            let shownTotal = rows.reduce(0) { $0 + $1.totalCostUSD }
-            let b = CostBreakdown.sum(rows, \.costBreakdown)
-            #expect(abs(b.parts.map(\.usd).reduce(0, +) - shownTotal) < 1e-9)
-            #expect(abs(b.total - shownTotal) < 1e-9)
-            #expect(b.tokens.cacheReadTokens == 270_000)
-            #expect(b.cacheHitRatio == 270_000.0 / 285_300.0)
-        }
-        // The row carries the components it was read from, from either table.
-        #expect(global[1].dailyRow.cost == global[1].costComponents)
-        #expect(global[1].dailyRow.cost == scoped[1].dailyRow.cost)
-    }
-
-    @Test("a project's parts, summed from either project table, add up to the total it shows")
-    func projectRollupsSumToShownTotal() throws {
-        let container = try makeContainer()
-        let ctx = container.mainContext
-        var rows: [any ProjectDailyReadable] = []
-        for day in 1...3 {
-            let c = CostComponents(
-                input: 0.01, output: 0.7 * Double(day), cacheRead: 4.4,
-                cacheWrite5m: 1.25, cacheWrite1h: 0.5 * Double(day))
-            let g = ProjectDailyAggregate(
-                projectPath: "/work/acme", date: "2026-10-0\(day)",
-                inputTokens: 10, outputTokens: 500, cacheReadTokens: 8_000,
-                cacheCreation5mTokens: 700, cacheCreation1hTokens: 300)
-            g.costComponents = c
-            let s = AccountProjectDailyAggregate(
-                accountId: "org-a", projectPath: "/work/acme", date: "2026-10-0\(day)",
-                inputTokens: 10, outputTokens: 500, cacheReadTokens: 8_000,
-                cacheCreation5mTokens: 700, cacheCreation1hTokens: 300,
-                totalCostUSD: 0, sessionCount: 1, modelCount: 1,
-                lastActive: .distantPast, sessionIdsJSON: Data(),
-                modelBreakdownJSON: nil)
-            s.costComponents = c
-            ctx.insert(g)
-            ctx.insert(s)
-            rows.append(g)
-            rows.append(s)
-        }
-        let shownTotal = rows.reduce(0) { $0 + $1.totalCostUSD }
-        let b = CostBreakdown.sum(rows) { $0.costBreakdown }
-        #expect(abs(b.parts.map(\.usd).reduce(0, +) - shownTotal) < 1e-9)
-        #expect(b.tokens.cacheCreation1hTokens == 1_800)
-        #expect(b.cacheHitRatio == 8_000.0 / 9_010.0)
+        let sum = CostBreakdown.sum(rows) { $0 }
+        #expect(abs(sum.total - rows.reduce(0) { $0 + $1.total }) < 1e-9)
+        #expect(abs(sum.parts.map(\.usd).reduce(0, +) - sum.total) < 1e-9)
+        #expect(sum.tokens.cacheCreation1hTokens == 900)
+        #expect(sum.cacheHitRatio == 8_000.0 / 9_010.0)
     }
 
     // MARK: One palette

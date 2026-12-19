@@ -16,7 +16,7 @@ falls on or after it. `effectiveTo` is exclusive.
 
     uv run research/price-history/build_curated.py
 
-writes PacerCore/Sources/PacerCore/Resources/price-history.json.
+writes research/price-history/curated.json.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import sys
 
 AS_OF = "2026-11-11"
 PAGE = "https://platform.claude.com/docs/en/about-claude/pricing"
-OUT = pathlib.Path(__file__).resolve().parents[2] / "PacerCore/Sources/PacerCore/Resources/price-history.json"
+OUT = pathlib.Path(__file__).resolve().parents[2] / "research/price-history/curated.json"
 
 
 def rates(i, o, w5, w1h, r):

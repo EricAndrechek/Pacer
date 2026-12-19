@@ -14,13 +14,13 @@ struct MenuBarWindowsTests {
 
     private func fixed(_ key: String, _ name: String, pct: Double?, duration: TimeInterval) -> MenuBarWindowItem {
         MenuBarWindowItem(key: key, displayName: name, usedPercentage: pct, resetsAt: nil,
-                          duration: duration, group: "", isScoped: false, isActive: false)
+                          duration: duration, group: "", isScoped: false)
     }
 
     private func scoped(_ key: String, _ name: String, group: String, pct: Double,
-                        duration: TimeInterval, active: Bool = false) -> MenuBarWindowItem {
+                        duration: TimeInterval) -> MenuBarWindowItem {
         MenuBarWindowItem(key: key, displayName: name, usedPercentage: pct, resetsAt: nil,
-                          duration: duration, group: group, isScoped: true, isActive: active)
+                          duration: duration, group: group, isScoped: true)
     }
 
     private var fiveHour: MenuBarWindowItem {
@@ -33,7 +33,7 @@ struct MenuBarWindowsTests {
         scoped("weekly_scoped|Fable|", "Fable", group: "weekly", pct: 49, duration: MenuBarWindows.sevenDayDuration)
     }
     private var coworkSession: MenuBarWindowItem {
-        scoped("session_scoped|cowork|", "cowork", group: "session", pct: 22, duration: MenuBarWindows.fiveHourDuration, active: true)
+        scoped("session_scoped|cowork|", "cowork", group: "session", pct: 22, duration: MenuBarWindows.fiveHourDuration)
     }
 
     // MARK: - Driver resolution

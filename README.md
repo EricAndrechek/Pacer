@@ -253,7 +253,7 @@ Never your prompts, projects, files or accounts. Turn either off in
 
 ## For developers
 
-Pacer is SwiftUI + SwiftData + Charts, signed with Developer ID and notarized,
+Pacer is a Rust engine and a SwiftUI app that shows what it knows, signed with Developer ID and notarized,
 auto-updating via [Sparkle](https://sparkle-project.org). Contributions welcome —
 see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -261,19 +261,19 @@ see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 | Component | Role |
 | --- | --- |
-| `Pacer.app` | Main UI + menu-bar item. Data collection (FSEvents JSONL scan + OAuth poll) runs in-process inside this binary — there is no separate daemon. |
-| `PacerWidgets` | WidgetKit extension — reads the shared App Group store directly. |
-| `PacerCore` | Shared Swift package — parsers, models, scan coordinator, recomputers. |
+| `core/` | The engine, in Rust: reads what the agents write, asks for the limits, counts, and answers the app and the command line. In the app at `Contents/MacOS/pacerd`; macOS keeps it running (a login item of the app). It is also `pacer`, the command line. |
+| `Pacer.app` | The menu bar item and the window, in SwiftUI. A client of the engine's socket. |
+| `PacerWidgets` | The WidgetKit extension. |
+| `PacerCore` | The Swift package beneath the app: the client of the engine, what the screens draw, and the views they share. |
 | `Skills/` | The Claude Code plugin (#132), listed by the marketplace in `.claude-plugin/marketplace.json`: `pacer/` is the skill, `hooks/` loads its `pacing.md` into every session, `.claude-plugin/plugin.json` carries the version (the newest release's). The same `Skills/pacer` is copied into `Pacer.app/Contents/Resources` and, on request, into `~/.claude/skills/`; `ClaudeSkillInstaller` re-syncs that copy after an app update. |
-| `PacerRelauncher` | At `Pacer.app/Contents/Helpers/PacerRelauncher`: a small process each running Pacer starts, which relaunches Pacer if it crashes or is killed (never after a quit), and stops after three relaunches in 30 minutes. It collects nothing; its logic is the `PacerRelaunch` library in `PacerCore`. |
-| `PacerCLI.app` | The `pacer` command line, at `Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer`: an app-like bundle signed into the App Group, so it can read the store with the local API off. Its logic is the `PacerPace` library in `PacerCore`. |
 
 ### Building from source
 
 For everyday use, the [released DMG](https://github.com/EricAndrechek/Pacer/releases/latest)
 is what you want — this section is only for hacking on Pacer.
 
-**Requirements:** Xcode 26 or newer and `xcodegen` (`brew install xcodegen`).
+**Requirements:** Xcode 26 or newer, `xcodegen` (`brew install xcodegen`), and Rust from
+[rustup](https://rustup.rs) for the engine.
 CI and releases build on `macos-26` runners; this is developed against Xcode 27.
 
 The deployment target is macOS 15.0 whichever SDK you build against, so one
@@ -291,7 +291,7 @@ directly.
 
 ```sh
 make verify       # unsigned compile-only check (no Apple account needed)
-make test         # PacerCore unit + ground-truth tests
+make test         # the Swift package's tests (the engine's: core/README.md)
 make install      # signed + notarized build → /Applications/Pacer.app
 make screenshots APPROVED=1  # local preview of the README screenshots (CI renders the real ones — see docs/screenshots.md)
 make help         # everything else
@@ -303,9 +303,8 @@ install at it with `PACER_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAM
 See [CONTRIBUTING → "Building and running it yourself"](CONTRIBUTING.md#building-and-running-it-yourself)
 for the full story (and why an App Group ties signing to your Team ID).
 
-[`AGENTS.md`](AGENTS.md) is the deep architectural guide (performance invariants,
-the SwiftData schema, the recomputer pattern); [`docs/`](docs) covers the design,
-perf-tuning, [screenshot generation](docs/screenshots.md), and release process.
+[`AGENTS.md`](AGENTS.md) is the deep architectural guide (how a view gets its numbers,
+SwiftUI's state, performance); [`docs/`](docs) covers the design, perf-tuning, [screenshot generation](docs/screenshots.md), and release process.
 
 ### Releasing
 

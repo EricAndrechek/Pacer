@@ -55,7 +55,7 @@ public enum PaceColumnLayout {
         case "session": return .sessionScoped
         case "weekly":  return .weeklyScoped
         default:
-            if duration < WindowSpec.weeklyScaleThreshold { return .sessionScoped }
+            if duration < 24 * 3600 { return .sessionScoped }
             if duration <= sevenDayDuration { return .weeklyScoped }
             return .otherScoped
         }

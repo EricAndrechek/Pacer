@@ -4,16 +4,20 @@
 mod accounts;
 mod asked;
 mod limits;
+mod metrics;
 pub(crate) mod question;
 mod sessions;
+mod set_up;
 mod understood;
 mod usage;
+mod widgets;
 
 use pacer_api::{Snapshot, WindowNames, public_id};
 use pacer_domain::{AccountId, Day, UtcMs, Zone};
 use pacer_ports::{Store, StoreResult};
 
 use crate::keep::Keep;
+pub use widgets::{Filled, Past};
 
 /// What to answer from, at one moment.
 pub struct Answers<'a> {
@@ -24,6 +28,8 @@ pub struct Answers<'a> {
     pub now: UtcMs,
     /// For how many seconds a change has been waiting to be taken in, if anyone knows.
     pub lag: Option<i64>,
+    /// Of this Pacer.
+    pub version: &'a str,
 }
 
 /// Whose use to answer about.

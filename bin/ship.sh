@@ -21,7 +21,7 @@
 #   bin/ship.sh release <version>               # tag → watch Release run → verify
 #   bin/ship.sh verify <version>                # health-check a published release
 #   bin/ship.sh feeds                           # is the update feed live where a release will write it?
-#   bin/ship.sh self-test                       # the schema matcher and the feed checks, offline
+#   bin/ship.sh self-test                       # the feed checks, offline
 #
 # `release` and `wait-ci` are the long-running ones — run them backgrounded
 # (they print a structured summary at the end) so nothing has to poll them.
@@ -30,8 +30,8 @@ set -euo pipefail
 
 # The update feed. The site copy is the primary (site/public/ on main, written
 # by the release workflow through bin/publish-feeds.sh, deployed by Workers
-# Builds): Pacer 0.9.4 and later read it (SUFeedURL, CuratedPriceHistory.
-# remoteURL; `self-test` checks these match). The GitHub Pages copy is the
+# Builds): Pacer 0.9.4 and later read it (SUFeedURL,
+# core/crates/pacer/src/prices.rs; `self-test` checks these match). The GitHub Pages copy is the
 # legacy mirror 0.9.3 and earlier read, a byte-for-byte copy while
 # PACER_LEGACY_PAGES_MIRROR is on.
 SITE_APPCAST_URL="https://pacer.andrechek.com/appcast.xml"
@@ -70,35 +70,11 @@ next_version() {
   printf 'v%s.%s.%s' "$M" "$m" "$p"
 }
 
-# Heuristic: did anything that forces a SwiftData reset change since the last
-# tag? A @Model / schema-version edit is the tell. Only a *hint* — the caller
-# confirms the patch-vs-minor call.
+# Whether the store's version moved since the tag: then the first run of the release changes
+# every store, which a patch should not do unannounced. A hint: the caller decides.
 schema_touched() {
-  local base="$1" diff
-  # Diff into a variable first, and test the result with -n rather than
-  # `| grep -q`: under `set -o pipefail`, grep -q exiting at its first hit
-  # makes the writer die of SIGPIPE, and pipefail turns that 141 into the
-  # pipeline's status, a FALSE negative on a real match. That is how 0.9.0
-  # (three new @Models) was suggested as a patch.
-  # Tests declare throwaway @Model types (migration fixtures); they are not
-  # the app's schema, and they made 0.8.3 look like a schema change.
-  diff="$(git diff --unified=0 "${base}..HEAD" -- '*.swift' ':(exclude,glob)**/Tests/**' 2>/dev/null || true)"
-  [ -n "$(schema_change_lines <<<"$diff")" ]
-}
-
-# The lines of a unified diff (stdin) that look like a schema change: an
-# @Model type, a VersionedSchema, a SchemaMigrationPlan or a unique
-# @Attribute, added OR removed (removing a model renumbers the store too).
-# Judged on code only: comment lines are dropped, trailing comments cut and
-# string literals emptied, and @Model must be the whole attribute, because `@ModelActor` is a
-# concurrency attribute. Three doc comments mentioning `@ModelActor` made
-# 0.9.1, which changed no model, read as a minor bump (#415).
-schema_change_lines() {
-  grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' \
-    | sed -E 's/^[+-]//' \
-    | grep -vE '^[[:space:]]*(//|/\*|\*)' \
-    | sed -E 's/"([^"\\]|\\.)*"/""/g; s#[[:space:]]//.*$##' \
-    | grep -E '@Model([^A-Za-z0-9_]|$)|VersionedSchema|SchemaMigrationPlan|@Attribute\(\.unique' || true
+  local at="core/crates/store-sqlite/src/file.rs" line='^(pub(\([a-z]+\))? )?const SCHEMA'
+  [ "$(git show "$1:$at" 2>/dev/null | grep -E "$line" || true)" != "$(git show "HEAD:$at" | grep -E "$line" || true)" ]
 }
 
 # ---- the update feed -----------------------------------------------------
@@ -302,8 +278,8 @@ self_test_feed() {
   plist="$(plutil -extract SUFeedURL raw -o - App/Info.plist 2>/dev/null || true)"
   [ "$plist" = "$SITE_APPCAST_URL" ] && t_ok "App/Info.plist SUFeedURL is ${SITE_APPCAST_URL}" \
     || t_bad "App/Info.plist SUFeedURL is '${plist}', ship.sh checks ${SITE_APPCAST_URL}"
-  grep -q "URL(string: \"${SITE_PRICES_URL}\")" PacerCore/Sources/PacerCore/Pricing/CuratedPriceHistory.swift \
-    && t_ok "CuratedPriceHistory.remoteURL is ${SITE_PRICES_URL}" || t_bad "CuratedPriceHistory.remoteURL is not ${SITE_PRICES_URL}"
+  grep -qF "\"${SITE_PRICES_URL}\"" core/crates/pacer/src/prices.rs \
+    && t_ok "pacerd reads its prices at ${SITE_PRICES_URL}" || t_bad "pacerd does not read its prices at ${SITE_PRICES_URL}"
 
   # A release's item, with one delta, on the real feed.
   sig="sparkle:edSignature=\"$(printf 'Q%.0s' $(seq 1 86))==\""
@@ -353,9 +329,9 @@ d = json.load(open(sys.argv[1]))
 json.dump(dict(d, asOf="2000-01-01"), open(sys.argv[2] + "/old-prices.json", "w"))
 open(sys.argv[2] + "/broken-prices.json", "w").write('{"schema":')
 PY
-  expect pass "the published price history" check_prices site/public/price-history.json PacerCore/Sources/PacerCore/Resources/price-history.json
-  expect fail "a price history older than the release's" check_prices "$T/old-prices.json" PacerCore/Sources/PacerCore/Resources/price-history.json
-  expect fail "a price history the app would not decode" check_prices "$T/broken-prices.json" PacerCore/Sources/PacerCore/Resources/price-history.json
+  expect pass "the published price history" check_prices site/public/price-history.json research/price-history/curated.json
+  expect fail "a price history older than the release's" check_prices "$T/old-prices.json" research/price-history/curated.json
+  expect fail "a price history the app would not decode" check_prices "$T/broken-prices.json" research/price-history/curated.json
   # The mirror's price history: its curated part is what counts (#469).
   python3 -I - site/public/price-history.json "$T" <<'PY'
 import json, sys
@@ -394,34 +370,11 @@ PY
   return "$rc"
 }
 
-# `ship.sh self-test`: the schema matcher against fixtures with a known
-# answer, so a change to it cannot quietly stop it firing (or make it fire
-# on comments again), and the update-feed checks `verify` and `preflight`
-# run, against feeds built here (offline). Runs in CI next to `make lint-hangs`.
+# `ship.sh self-test`: the update-feed checks `verify` and `preflight` run, against feeds
+# built here (offline). Runs in CI next to `make lint-hangs`.
 cmd_self_test() {
-  local failed=0 line want got
+  local failed=0
   self_test_feed || failed=1
-  while IFS='|' read -r want line; do
-    [ -n "$line" ] || continue
-    if [ -n "$(schema_change_lines <<<"$line")" ]; then got=yes; else got=no; fi
-    if [ "$got" = "$want" ]; then ok "schema: ${want}  ${line}"
-    else bad "schema: expected ${want}, got ${got}: ${line}"; failed=1; fi
-  done <<'FIXTURES'
-yes|+@Model final class Z002Thing {
-yes|+    @Model public final class Z003Other {
-yes|-@Model final class OldThing {
-yes|+    @Attribute(.unique) var key: String
-yes|+enum SchemaV2: VersionedSchema {
-yes|+enum PacerMigrations: SchemaMigrationPlan {
-no|+    /// engine from the main actor (never await a `@ModelActor`
-no|+    // @Model in a line comment
-no|+     * @Model inside a block comment
-no|+@ModelActor actor UsageIntelligenceEngine {
-no|+    let host = ModelContainer(for: schema) // see the @Model list
-no|+    @Attribute(.externalStorage) var blob: Data
-no|+        log("schema: + \\(name) (a release adding a @Model)")
-no|+++ b/PacerCore/Sources/PacerCore/Models/Foo.swift
-FIXTURES
   [ "$failed" = 0 ] && ok "ship.sh self-test passed" || { bad "ship.sh self-test FAILED"; return 1; }
 }
 
@@ -451,8 +404,8 @@ cmd_preflight() {
   [ "$synced" = yes ] && ok "in sync with origin/main" || bad "behind/ahead of origin/main"
 
   if [ -z "$bump" ]; then
-    if schema_touched "$cur"; then bump=minor; warn "schema-ish change since ${cur} → suggesting a MINOR bump (the store migrates on first launch; run make upgrade-matrix)"
-    else bump=patch; ok "no schema change since ${cur} → suggesting a PATCH bump"; fi
+    if schema_touched "$cur"; then bump=minor; warn "the store's version moved since ${cur} → suggesting a MINOR bump (every store changes on the first run)"
+    else bump=patch; ok "the store's version is as in ${cur} → suggesting a PATCH bump"; fi
   fi
   next="$(next_version "$cur" "$bump")"
   echo
@@ -495,7 +448,7 @@ cmd_feeds() {
   if [ -s "${tmp}/main-price-history.json" ]; then
     local shift sc=0
     shift="$(python3 -I bin/price-catalog-sync.py review-shift \
-      --release PacerCore/Sources/PacerCore/Resources/price-history.json --site "${tmp}/main-price-history.json")" || sc=$?
+      --release research/price-history/curated.json --site "${tmp}/main-price-history.json")" || sc=$?
     case $sc in
       0) ok "no curated review date moves past a different price-list record" ;;
       3) while IFS= read -r line; do warn "curated review: ${line}"; done <<<"$shift"
@@ -820,7 +773,7 @@ cmd_verify() {
   # 4. The price history the site serves decodes, and is no older than the
   #    one this release bundles.
   if fetch_to "$SITE_PRICES_URL" "$tmp/site-prices.json"; then
-    git show "${tag}:PacerCore/Sources/PacerCore/Resources/price-history.json" > "$tmp/bundled-prices.json" 2>/dev/null || :
+    git show "${tag}:research/price-history/curated.json" > "$tmp/bundled-prices.json" 2>/dev/null || :
     check_prices "$tmp/site-prices.json" "$tmp/bundled-prices.json" || rc=1
   else
     bad "could not read ${SITE_PRICES_URL}"; rc=1
@@ -881,38 +834,25 @@ PY
     warn "skipped EdDSA crypto-verify (need uv + a signature/pubkey); asset+length checks still cover integrity"
   fi
 
-  # The `pacer` command line inside the shipped app (#194): present, signed by
-  # the team, and carrying the App Group it needs to read the store with the
-  # local API off. Mounted read-only and hidden from Finder; nothing on screen.
+  # The engine inside the shipped app, which is also the `pacer` command line: present and
+  # signed by the team. Mounted read-only and hidden from Finder; nothing on screen.
   if [ -n "$encurl" ]; then
-    local tmp mnt cli
+    local tmp mnt engine
     tmp="$(mktemp -d)"; mnt="${tmp}/mnt"
     if curl -fsSL -o "${tmp}/Pacer.dmg" "$encurl" \
        && hdiutil attach -nobrowse -readonly -quiet -mountpoint "$mnt" "${tmp}/Pacer.dmg"; then
-      cli="${mnt}/Pacer.app/Contents/Helpers/PacerCLI.app"
-      if [ ! -x "${cli}/Contents/MacOS/pacer" ]; then
-        bad "the app has no Contents/Helpers/PacerCLI.app"; rc=1
+      engine="${mnt}/Pacer.app/Contents/MacOS/pacerd"
+      if [ ! -x "$engine" ]; then
+        bad "the app has no Contents/MacOS/pacerd"; rc=1
       elif ! codesign --verify --strict \
-             -R='anchor apple generic and certificate leaf[subject.OU] = "YZXWMJ5VBY"' "$cli" 2>/dev/null; then
-        bad "Contents/Helpers/PacerCLI.app is not signed by the team"; rc=1
-      elif ! codesign -d --entitlements - "$cli" 2>/dev/null | grep -q 'YZXWMJ5VBY.com.ericandrechek.pacer'; then
-        bad "Contents/Helpers/PacerCLI.app lacks the App Group entitlement"; rc=1
+             -R='anchor apple generic and certificate leaf[subject.OU] = "YZXWMJ5VBY"' "$engine" 2>/dev/null; then
+        bad "Contents/MacOS/pacerd is not signed by the team"; rc=1
       else
-        ok "pacer command line present, team-signed, with the App Group"
-      fi
-      # The crash relauncher (#412): without it a crash leaves Pacer down.
-      local relauncher="${mnt}/Pacer.app/Contents/Helpers/PacerRelauncher"
-      if [ ! -x "$relauncher" ]; then
-        bad "the app has no Contents/Helpers/PacerRelauncher"; rc=1
-      elif ! codesign --verify --strict \
-             -R='anchor apple generic and certificate leaf[subject.OU] = "YZXWMJ5VBY"' "$relauncher" 2>/dev/null; then
-        bad "Contents/Helpers/PacerRelauncher is not signed by the team"; rc=1
-      else
-        ok "crash relauncher present and team-signed"
+        ok "pacerd present and team-signed"
       fi
       hdiutil detach -quiet "$mnt" || true
     else
-      warn "could not download or mount the DMG to check the pacer command line"
+      warn "could not download or mount the DMG to check pacerd"
     fi
     rm -rf "$tmp"
   fi

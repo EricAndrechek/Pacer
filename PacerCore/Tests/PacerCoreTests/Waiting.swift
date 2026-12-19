@@ -72,36 +72,3 @@ func eventually<Progress: Equatable & Sendable>(
         try? await Task.sleep(for: .milliseconds(10))
     }
 }
-
-/// Stops `coordinator`, then waits for its `runForever` task, both within
-/// `timeout`, and says whether they finished. Rethrows what `runForever`
-/// threw.
-///
-/// The two waits that hung CI (#328's startup order): a `stop()` that waited
-/// out the poller's ten-minute nap, and a `runForever` that never returned
-/// after a `stop()` during its startup. Through here, a regression of either
-/// fails the test that stopped instead of hanging the run. Five minutes, like
-/// `eventually`, against a hang that was ten.
-@ScanActor
-func stopAndAwait(
-    _ coordinator: ScanCoordinator,
-    running run: Task<Void, any Error>,
-    timeout: Duration = .seconds(300)
-) async throws -> Bool {
-    let finished = Finished()
-    let stopping = Task { @ScanActor in
-        await coordinator.stop()
-        _ = await run.result
-        finished.value = true
-    }
-    // Left behind if it never finishes, so the caller fails rather than hangs.
-    guard await eventually(timeout: timeout, { finished.value }) else { return false }
-    await stopping.value
-    try await run.value
-    return true
-}
-
-@ScanActor
-private final class Finished {
-    var value = false
-}

@@ -721,7 +721,7 @@ private struct FeedbackContext: Sendable {
             version: UpdateStatus.currentVersion,
             build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0",
             macOS: "\(os.majorVersion).\(os.minorVersion)",
-            model: DailyCheckIn.sysctlString("hw.model"),
+            model: MacModelName.identifier,
             locale: FeedbackSubmission.locale(Locale.current.identifier),
             installId: installId)
     }

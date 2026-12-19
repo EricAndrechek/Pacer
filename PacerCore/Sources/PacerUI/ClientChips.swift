@@ -1,9 +1,7 @@
 import SwiftUI
-import PacerCore
 
 /// One client active on an account (#245): a Desktop install, a pinned
-/// profile. A plain value so any screen can hold one; build it from an
-/// `AccountClients.Entry` with `init(_:)`.
+/// profile. A plain value so any screen can hold one.
 public struct PacerClientChip: Equatable, Hashable, Identifiable, Sendable {
     public let id: String
     public let label: String
@@ -13,26 +11,6 @@ public struct PacerClientChip: Equatable, Hashable, Identifiable, Sendable {
         self.id = id
         self.label = label
         self.help = help
-    }
-
-    public init(_ entry: AccountClients.Entry) {
-        self.id = entry.clientId
-        self.label = entry.label
-        switch entry.kind {
-        case .cli:
-            self.help = "Claude Code in the terminal is signed into this account."
-        case .desktop:
-            self.help = "\(entry.label) ran a session on this account in the last 30 minutes."
-        case .profile:
-            self.help = "This profile wrote a turn on this account in the last 30 minutes."
-        }
-    }
-
-    /// The chips a screen shows for an account: every active client except
-    /// the CLI, which each screen already marks its own way ("signed in",
-    /// "Active"), so it is not said twice.
-    public static func others(_ entries: [AccountClients.Entry]) -> [PacerClientChip] {
-        entries.filter { $0.kind != .cli }.map(PacerClientChip.init)
     }
 }
 

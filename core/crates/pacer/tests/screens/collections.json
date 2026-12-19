@@ -1,0 +1,40 @@
+{
+  "collections": [
+    {
+      "except": [
+        "folder:w1:/work/acme/site"
+      ],
+      "folders": [
+        "/work/*/api"
+      ],
+      "hex": "#eb5757",
+      "holds": [
+        "folder:w1:/work/globex/api"
+      ],
+      "id": "c1",
+      "inside": [
+        "c2"
+      ],
+      "name": "Work",
+      "order": 1,
+      "projects": []
+    },
+    {
+      "except": [],
+      "folders": [],
+      "holds": [
+        "folder:w1:/work/acme/site"
+      ],
+      "id": "c2",
+      "inside": [],
+      "name": "Acme",
+      "order": 2,
+      "projects": [
+        "folder:w1:/work/acme/site"
+      ]
+    }
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "revision": 1,
+  "schemaVersion": 1
+}

@@ -8,6 +8,7 @@
 
 mod accounts;
 mod catch_up;
+mod change;
 mod folders;
 pub mod limits;
 mod machine;
@@ -15,6 +16,7 @@ pub mod missing;
 mod projects;
 mod rules;
 mod sessions;
+mod set_up;
 #[cfg(test)]
 mod testing;
 pub mod usage;
@@ -24,3 +26,4 @@ pub use catch_up::{Engine, Freshness, NEVER, News, Progress, SourceReport, State
 pub use projects::KnownProjects;
 pub use rules::{Rules, price_list};
 pub use sessions::{SessionNow, last_session, models_of, session_now, sessions_in, sessions_now};
+pub use set_up::{BudgetUse, Held, SetUp, choices, holds, settings_here};

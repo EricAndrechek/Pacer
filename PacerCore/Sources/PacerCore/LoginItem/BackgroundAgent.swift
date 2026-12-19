@@ -127,6 +127,22 @@ public actor BackgroundAgent {
         return status()
     }
 
+    /// For an engine that does not answer. macOS starts an agent that ended by itself, so what is
+    /// left is one that hangs, or a registration gone wrong: both end with the registration.
+    @discardableResult
+    public func startAnew(inBackground: Bool) async -> Status {
+        await endChild()
+        // Not one that the person turned off in Login Items: that one runs nothing.
+        if registration() == .on {
+            do {
+                try await service.unregister()
+            } catch {
+                Log.write("BackgroundAgent", "macOS kept the registration: \(error)")
+            }
+        }
+        return await keepCounting(inBackground: inBackground)
+    }
+
     /// Ends what the app runs itself, and returns when it has ended. For the app's own end; the
     /// login agent goes on.
     public func endChild() async {

@@ -48,7 +48,7 @@ use crate::open::{INBOX, Pacer, VERSION};
 use crate::{Failure, print};
 
 pub use claude::{Claude, Settings};
-pub use differs::Differs;
+pub use differs::{Differs, quoted};
 pub use folder::doubt as folder_doubt;
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};

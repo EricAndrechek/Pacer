@@ -1,0 +1,152 @@
+import PacerClient
+import PacerCore
+import SwiftUI
+
+/// What a view holds of what it asked the daemon, filled by `.reads`.
+public struct Answer<Value: Equatable & Sendable>: Sendable {
+    /// The last answer. It stays while the next one is asked for, and when that one fails.
+    public internal(set) var value: Value?
+    /// `value` is to another question, as the account before, until the new answer is there.
+    public internal(set) var isOfAnother = false
+    /// Why there is nothing newer than `value`. Nil again with the next answer.
+    public internal(set) var trouble: PacerClientError?
+
+    public init() {}
+
+    /// With a value already, as for a preview or a test.
+    public init(_ value: Value) { self.value = value }
+}
+
+extension View {
+    /// Asks the daemon, and again whenever an answer about `topics` can be another one:
+    ///
+    ///     @State private var today = Answer<Today>()
+    ///
+    ///     var body: some View {
+    ///         TodayFigures(today.value)
+    ///             .reads($today, on: [.usage], for: scope.accountId) { daemon, account in
+    ///                 Today(try await daemon.snapshot(account: account))
+    ///             }
+    ///     }
+    ///
+    /// - `question` is all that the answer depends on, beside what the daemon knows. A change of
+    ///   it asks at once. `read` gets it handed in, so that it need not capture anything.
+    /// - `read` runs off the main thread. Let it return just what is drawn, worked out: an answer
+    ///   equal to the one before redraws nothing.
+    /// - The day is a part of every question, as no topic tells that one ended. A question about
+    ///   the last minutes takes `PacerViewClock.minute.now` into it.
+    /// - `least` is for what need not follow every change: while an agent works there is one each
+    ///   second.
+    ///
+    /// AGENTS.md, "How a view gets its numbers", has a whole card.
+    public func reads<Question: Equatable & Sendable, Value: Equatable & Sendable>(
+        _ answer: Binding<Answer<Value>>, on topics: Set<Topic>, for question: Question,
+        atMostEvery least: Duration = .seconds(1), feed: CoreFeed = .shared,
+        _ read: @escaping @Sendable (PacerClient, Question) async throws -> Value
+    ) -> some View {
+        modifier(Reads(answer: answer, topics: topics, question: question, least: least, feed: feed, read: read))
+    }
+}
+
+private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable>: ViewModifier {
+    @Binding var answer: Answer<Value>
+    let topics: Set<Topic>
+    let question: Question
+    let least: Duration
+    let feed: CoreFeed
+    let read: @Sendable (PacerClient, Question) async throws -> Value
+
+    /// What `answer` was last asked for.
+    @State private var asked: Question?
+
+    private struct Key: Equatable {
+        let question: Question
+        let topics: Set<Topic>
+        let day: String
+    }
+
+    func body(content: Content) -> some View {
+        content.task(id: Key(question: question, topics: topics, day: PacerToday.shared.key)) {
+            if answer.value != nil, asked != question { answer.isOfAnother = true }
+            asked = question
+            let reading = Reading(
+                feed: feed, topics: topics, question: question, read: read, pace: .init(least: least))
+            await reading.run { result in
+                switch result {
+                case .success(let value):
+                    if answer.value != value { answer.value = value }
+                    if answer.isOfAnother { answer.isOfAnother = false }
+                    if answer.trouble != nil { answer.trouble = nil }
+                case .failure(let trouble):
+                    if answer.trouble != trouble { answer.trouble = trouble }
+                }
+            }
+        }
+    }
+}
+
+/// One question, asked as often as its answer can change, until the task is cancelled.
+///
+/// Not a `.task(id:)` on a revision: the next change would cancel it, and while an agent works
+/// there is one every second, so that a question which takes longer would never be answered.
+struct Reading<Question: Sendable, Value: Sendable> {
+    let feed: CoreFeed
+    let topics: Set<Topic>
+    let question: Question
+    let read: @Sendable (PacerClient, Question) async throws -> Value
+    var pace = Pace()
+
+    /// How long a question waits before it is asked again.
+    struct Pace: Sendable {
+        var least: Duration = .seconds(1)
+        var most: Duration = .seconds(30)
+        var afterTrouble: Duration = .seconds(5)
+
+        /// So that one question keeps the daemon busy for a tenth of the time, and no more: one
+        /// over a whole history takes seconds.
+        func after(_ took: Duration) -> Duration { max(min(took * 9, most), least) }
+    }
+
+    @MainActor
+    func run(_ tell: (Result<Value, PacerClientError>) -> Void) async {
+        let (wakes, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        feed.tell(wake, of: topics)
+        for await _ in wakes {
+            let began = ContinuousClock.now
+            let result = await ask()
+            // Cancelled: the question is another one by now, or the view is gone.
+            guard !Task.isCancelled else { return }
+            tell(result)
+            if case .failure(let trouble) = result, trouble.canPass {
+                Task { [pace] in
+                    try? await Task.sleep(for: pace.afterTrouble)
+                    wake.yield()
+                }
+            }
+            try? await Task.sleep(for: pace.after(ContinuousClock.now - began))
+            await feed.untilSeen()
+        }
+    }
+
+    private func ask() async -> Result<Value, PacerClientError> {
+        // Detached, so that working out what is drawn is off the main thread too.
+        let asking = RenderReadiness.task("reading") { [read, question, client = feed.client] in
+            do {
+                return Result<Value, PacerClientError>.success(try await read(client, question))
+            } catch {
+                return .failure(error as? PacerClientError ?? .unreadable)
+            }
+        }
+        return await withTaskCancellationHandler { await asking.value } onCancel: { asking.cancel() }
+    }
+}
+
+private extension PacerClientError {
+    /// Whether the same question can have an answer a little later.
+    var canPass: Bool {
+        switch self {
+        case .away, .noAnswer, .busy, .brokenOff, .unexpected: true
+        case .refused, .notFound, .unreadable: false
+        }
+    }
+}

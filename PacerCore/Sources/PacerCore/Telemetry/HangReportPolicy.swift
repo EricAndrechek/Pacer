@@ -143,3 +143,14 @@ public enum HangMacState {
         return " · " + parts.joined(separator: " · ")
     }
 }
+
+/// Whether a debugger is attached to this process (`P_TRACED`).
+public enum DebuggerProbe {
+    public static var isAttached: Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0 else { return false }
+        return (info.kp_proc.p_flag & P_TRACED) != 0
+    }
+}

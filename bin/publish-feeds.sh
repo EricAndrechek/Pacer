@@ -7,7 +7,7 @@
 #   site    site/public/{appcast.xml,price-history.json} on main, served by the
 #           Cloudflare site as static files at https://pacer.andrechek.com/.
 #           The primary copy: Pacer 0.9.4 and later read it (SUFeedURL,
-#           CuratedPriceHistory.remoteURL). Workers Builds deploys it when main
+#           core/crates/pacer/src/prices.rs). Workers Builds deploys it when main
 #           changes under site/, after `pnpm build:ci` (whose feed check,
 #           site/scripts/check-feeds.mjs, refuses to deploy a broken copy).
 #   mirror  {appcast.xml,price-history.json} at the root of gh-pages, served at
@@ -52,7 +52,7 @@
 #   --work DIR     where the worktrees go (default: a new temp dir)
 #   --remote NAME  the remote to fetch from and push to (default: origin)
 #   --prices FILE  the price history to publish (default: this checkout's
-#                  PacerCore/Sources/PacerCore/Resources/price-history.json,
+#                  research/price-history/curated.json,
 #                  i.e. the tag's in a release run). The site's copy is kept
 #                  instead only when it is strictly newer (asOf) or FILE is
 #                  not a price history the app would decode. Either way the
@@ -158,7 +158,7 @@ import json, sys
 from datetime import datetime, timezone
 
 def load(path):
-    """(asOf, None) when the app would decode it (CuratedPriceHistory.File), else (None, why)."""
+    """(asOf, None) when Pacer would read it, else (None, why)."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -382,7 +382,7 @@ summary() {
 cmd_release() {
   parse_opts "$@"
   item_ids
-  PRICES="${PRICES:-${REPO}/PacerCore/Sources/PacerCore/Resources/price-history.json}"
+  PRICES="${PRICES:-${REPO}/research/price-history/curated.json}"
   [ -f "$PRICES" ] || die "no price history at ${PRICES}"
   local mirror; mirror="$(mirror_switch)"
   SITE_MSG="site: publish appcast and price history for ${ITEM_VERSION}"
@@ -515,7 +515,7 @@ cmd_self_test() {
   }
   git init -q --initial-branch=main "$seed"
   g archive HEAD -- bin/appcast-add-item.py bin/price-catalog-sync.py "${SITE_DIR}" site/scripts \
-    PacerCore/Sources/PacerCore/Resources/price-history.json | tar -x -C "$seed"
+    research/price-history/curated.json | tar -x -C "$seed"
   seed_push main
   git init -q --initial-branch=main "$seed"
   if g rev-parse -q --verify origin/gh-pages >/dev/null; then
@@ -573,7 +573,7 @@ cmd_self_test() {
   # held (#469; none means the release's file byte for byte).
   feed_on main "${SITE_DIR}/price-history.json" > "$T/published.json"
   g show "HEAD:${SITE_DIR}/price-history.json" > "$T/site-before.json"
-  if python3 -I - "$T/published.json" "$REPO/PacerCore/Sources/PacerCore/Resources/price-history.json" \
+  if python3 -I - "$T/published.json" "$REPO/research/price-history/curated.json" \
        "$T/site-before.json" <<'PY'
 import json, sys
 pub, rel, site = (json.load(open(p)) for p in sys.argv[1:4])
@@ -656,7 +656,7 @@ PY
 
   # 8. A newer site price history is kept; a broken release one is never published.
   local P="$T/prices"; mkdir -p "$P"
-  python3 -I - "$REPO/PacerCore/Sources/PacerCore/Resources/price-history.json" "$P" <<'PY'
+  python3 -I - "$REPO/research/price-history/curated.json" "$P" <<'PY'
 import json, sys
 src, out = sys.argv[1], sys.argv[2]
 d = json.load(open(src))
@@ -667,12 +667,12 @@ PY
     && ok "prices: an older release copy does not replace a newer site copy" || bad "prices: older release copy chosen"
   [ "$(choose_prices "$P/broken.json" "$REPO/${SITE_DIR}/price-history.json" 2>/dev/null)" = site ] \
     && ok "prices: a broken release copy is never published" || bad "prices: broken release copy chosen"
-  [ "$(choose_prices "$REPO/PacerCore/Sources/PacerCore/Resources/price-history.json" "$P/old.json" 2>/dev/null)" = release ] \
+  [ "$(choose_prices "$REPO/research/price-history/curated.json" "$P/old.json" 2>/dev/null)" = release ] \
     && ok "prices: the release copy replaces an older site copy" || bad "prices: release copy not chosen"
 
   # 8b. A release keeps the site's price list (#469), and with none there it
   # publishes the release's bytes unchanged.
-  local rel="$REPO/PacerCore/Sources/PacerCore/Resources/price-history.json"
+  local rel="$REPO/research/price-history/curated.json"
   python3 -I - "$rel" "$P" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

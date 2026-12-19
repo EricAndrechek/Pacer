@@ -7,6 +7,17 @@ model, migration and full PostHog event list are in "Two toggles" and
 where they say "Share usage data" about Sentry, read "Crash reports and
 performance".
 
+**On the Rust core (branch `mac/core`, 2026-12-19):** the app sends only what it
+sees itself: that it runs and quits, its hangs and crashes, updates, and what
+people open, choose and send. What the scan, the store, the archive, the
+poller, the forecasts, the local API, the alerts and the command line said went
+with them, and the daemon in the app has no address to send to. The daily
+check-in is out until the two have one sender (`docs/mac-app-design.md`, "The
+order of work", step 9), so nothing below that says `daily_checkin`,
+`checkin.*` or "drained by the check-in" is sent until then.
+The daemon fetches the price history, without any `X-Pacer-*` header: on this
+branch a Mac is counted by its request for the appcast alone ("Feed requests").
+
 ## Two toggles
 
 Settings → Privacy, card "Sharing with Pacer", both on by default, both read on
@@ -46,19 +57,7 @@ release is the version), all performance metrics and spans (stalls, click
 delay, slow scans, rebuilds, downloads, arena passes, CLI durations, widget
 timeline times, `energy.cpu_seconds`), forecast accuracy, and the health
 counters (`data.*`, `oauth.*`, `cred.*`, `telemetry.*`, `main_thread.*`,
-`api.snapshot_ms.*`, `ui.click.delay.*`, `accounts.*`, `crash_relaunch.*`).
-
-`oauth.lane_parked_403`: counter of lanes parked in place for 6 h after 3 HTTP 403s in a row on one token while another lane of the pool is healthy (#434), drained by the daily check-in. The healthy lane must be the same account's, except for a token refused from its first poll (so with no account), which any account's healthy lane can vouch for: for Anthropic's scope refusal at once, and for any other body that is not an edge page once every account in use (the signed-in login's, and any a client is active on) has a lane vouching, so the token cannot be an in-use account's refused on every lane; a 403 right after the 6 h parks again at once (#482). Healthy means not refused itself, with a good reading since the streak began: Pacer's own, or the account switcher's reading of the account, which vouches only for a token the switcher cannot be polling with (judged by the token: not the live keychain token or a parked login, whatever its lane's label), since it names no token (#482). That reading may be another Mac's (cswap adopts them), so a 403 only this Mac gets can park this Mac's Desktop and held lanes while cswap keeps the account's data flowing. No ids, bodies or tokens (the body is only classified locally). Non-usage counter, so a Sentry metric.
-
-`oauth.lane_park_declined.<reason>`: counter of polls that were a lane's 3rd or later 403 in a row but did not park it (#482), drained by the daily check-in. `reason` is one of three fixed words, and the `oauth.lane_park_declined.` family is only these three, so it adds up to the declines: `edge` (the body is an edge page, not Anthropic's JSON), `no_account` (a lane that has never had a good reading, so Pacer cannot say whose token it is, refused with a body that is not the scope refusal while some account in use has no lane vouching: the token may be that account's, which keeps its hourly retries; 0.9.18 and earlier counted every such lane here, whatever was in use), `no_sibling` (no healthy lane that could vouch). No ids, bodies or tokens. Non-usage counter, so a Sentry metric.
-
-`oauth.lane_park_no_sibling.<case>`: the same `no_sibling` declines, each also counted under one of five fixed words, over the lanes that could have vouched (the account's own, or every lane for one with no account yet) (#482). A prefix of its own, so summing `oauth.lane_park_declined.` does not count them twice; the `no_sibling` total keeps its series. `none` (there is no other lane), `unstamped` (no other lane, but the account switcher read the account since the streak began, with a token Pacer has no lane for), `refused` (every other one is in a 403 streak or parked), `switcher_ok` (one carries the switcher's good reading since the streak began, but it cannot vouch: the switcher may poll with the refused token, or that lane's own poll failed after the reading), `no_fresh_reading` (none has a standing good reading since the streak began: none at all, or only one its own failed poll came after). No ids, bodies or tokens. Non-usage counter, so a Sentry metric.
-
-`oauth.lane_backoff.<band>` / `oauth.lane_backoff.active_exempt`: counter of reschedules of a lane refused on its 3rd or later 403 in a row while every other lane of its account is refused too, or it is its account's only lane (the `oauth.lane_park_no_sibling.refused` and `none` cases, for a lane that has an account; 0.9.18 and earlier backed off only `refused`), drained by the daily check-in (#482). Such a lane of an account that is not active waits a quarter of its streak's age, between 1 h and 6 h, and is counted under the band its wait starts, one of four fixed words: `1h` (1 to 2 h), `2h` (2 to 4 h), `4h` (4 to 6 h) or `6h`. A lane of an active account keeps ordinary cooling (an hour at most) and is counted as `active_exempt` instead. Active means the signed-in login's account, or one a client is active on now (`AccountClients`, #245: Claude Code, a Claude Desktop install or a pinned profile within 30 minutes of its last activity), or any doubt about which account it is; an account that becomes active has its backoff lifted at once. The streak is in memory only, so a relaunch starts it over. The family adds up only to the `refused` and `none` declines of lanes with an account: `oauth.lane_park_no_sibling.refused` and `none` also count lanes with no account yet (refused, by any body but an edge page, while every lane is refused, or with no other lane at all), which never back off. No ids, bodies or tokens. Non-usage counter, so a Sentry metric.
-
-`oauth.poll_403.<body>.<source>`: counter of polls answered HTTP 403, drained by the daily check-in, beside `oauth.poll.403` (which they add up to) (#482). `body` is the body's local class, one of `scope` (Anthropic's scope refusal), `permission` (any other `permission_error`), `edge` (an HTML or text page) or `unknown`; `source` is where the token came from, one of `keychain`, `held`, `desktop`, `parked` or `override`. The body is classified on the Mac and never sent. No ids, bodies or tokens. Non-usage counter, so a Sentry metric.
-
-`accounts.login_change.explained` / `accounts.login_change.unexplained`: counters of default-login changes a switcher's own log does / does not account for, drained by the daily check-in. No ids. A healthy machine has near zero unexplained; several a day means the switcher-log parse broke (#382). Non-usage counters, so Sentry metrics.
+`api.snapshot_ms.*`, `ui.click.delay.*`, `accounts.*`).
 
 ## Linux
 
@@ -125,46 +124,6 @@ own price list, or `other`), and the same requests, tokens and cost.
 The check-in also runs when the Sentry release differs from `pacer.telemetry.checkin.lastRelease`, with `checkin.reason` = `day`/`version`. A `version` check-in omits `cli.*`, `widget.timeline_ms`, `widget_inventory` `refreshes.*` and `forecast.*`. Count Macs by unique users.
 `Telemetry.problem`: a fixed message, with string/bool attributes as tags and numbers as extra, and an optional fingerprint of our own enumerable parts that replaces Sentry's grouping (scrubbed in the sink and again in `beforeSend`); crash toggle and `.error` cap. The sink spends the `.error` budget itself and returns whether the event was taken (toggle on, budget left; false with no sink), so `beforeSend` does not spend it twice for those events. First use is "Store prepare failed": `error.domain`, `error.code`, `error.underlying_*`, `store.before`, extra `elapsed_ms`. Second is the data canary's "Session totals disagree with Claude Code" (see "Data canary" below). Third is "feed unreachable" (see "Feed fallbacks" below). Fourth is "Model has no price" (see "Unpriced models" below), the first with a fingerprint.
 
-## Unpriced models (after 0.9.4)
-A model Claude Code uses before any pricing source lists it costs $0 until one does (the silent-$0 class). The scan's ledger reconcile carries the models with usage and no price (`unpriced_models` meta) and, after the cycle's save, hands the state on when it changes (`UnpricedModels`).
-- **The issue:** `Telemetry.problem("Model has no price")`, once per model per Mac, with fingerprint `["unpriced-model", <model>]`, so every Mac's report of one model is one Sentry issue and a new model is a new issue (and the "new problem" email). Tags: `model`, the canonical Claude model id (`CanonicalModelID.model`: `claude-sonnet-5-6` for `claude-sonnet-5-6[1m]`, a date-pinned id or a Bedrock one, so the spellings of one model are one issue), and `source`, the lookup step that ran out: `catalog` (a Claude API id: no catalog, built-in or curated price for it or for the same model on a partner cloud's global endpoint) or `partner_only` (only Bedrock, Vertex, Foundry or regional ids, whose Claude API model has no price either).
-  - Only versioned Claude ids: `claude-`, lowercase words, then a version number (`claude-sonnet-5-6`, `claude-3-5-sonnet`). A model from another backend, or an alias without a version (`claude-sonnet-acme-prod`), can be a private deployment's name and is never a tag or a fingerprint.
-  - Only the user's own app (`LaunchMode.isNormalLaunch`). A model is marked reported (`pacer.telemetry.unpricedModelsReported` in the app's defaults, at most 100) only when the sink took its event; one refused (crash reports off, budget spent) is tried at a later publish or launch. At most 3 reports per launch; the rest go on later launches.
-  - Also counted, as before, in `data.unpriced_model` (Sentry metric) and `format.unknown_model` (`model` attribute, first sighting).
-- **The hourly checks:** while a reportable Claude model has no price and its first day of usage (the daily rollup's earliest day for it) is under 7 days ago, the pricing refresh runs hourly instead of daily (`PricingRefreshSchedule`, `UnpricedModels.wantsHourlyChecks`). From 0.9.6 that hourly refresh is the price list only (`PriceSources.pass`, #469): the catalogs are fetched directly at most daily, and only when the list falls short, so `pricing.refresh_ms` (the direct fetch) arrives at most once a day plus hourly retries of a failed one; the extra hourly requests are price-history fetches, counted by the site like any other (`since_last_check` `lt1h`). In 0.9.5 the hourly refresh fetched the catalogs too, so `pricing.refresh_ms` arrived up to 24 times a day for a week after a Claude model launched unpriced. Another backend's model, an alias, or a model unpriced for over a week leaves it daily. Nothing new is sent for it.
-
-## Data-path activity (since 0.9.17, #598)
-While it records or answers (a scan cycle, a usage poll, a local API request, an API snapshot build, a forecast refit), Pacer holds a `ProcessInfo` activity (`.userInitiatedAllowingIdleSystemSleep`) so App Nap behind a locked screen does not stop it; never for anything drawn, and never between pieces of work (`DataPathActivity`, `docs/perf-tuning.md`, "Starved while the screen is locked"). On by default; `defaults write com.ericandrechek.pacer dataPathActivity.disabled -bool YES` turns it off from the next launch. Three counter families, all non-usage (Sentry metrics, and `counter.*` in PostHog's `daily_checkin`), no ids, nothing about what the work was for:
-- `energy.data_path_held.<band>`: one per hour Pacer ran with it on, under the band of seconds the activity was held that hour: `lt10s`, `10_60s`, `1_5m`, `5_15m`, `gt15m`. This is its energy cost: read the day's bands beside `energy.cpu_seconds`, and against the same Macs before 0.9.17. The exact seconds, and how many times it was begun, are in the local hourly `[Memory]` line only.
-- `data_path.hold_expired.<work>`: a piece of work that held it for five minutes and was dropped from it; `work` is one of `scan`, `poll`, `api_request`, `api_snapshot`, `forecast_refit`. Should be zero: it means that work was stuck or very slow.
-- `data_path.held_but_napped`: a hold of 2 s or more that ended with the process still flagged App-Napped, so the activity did not lift the nap. Should be zero: it is how a macOS that stops honouring the option would show.
-
-## Crash relaunch (since 0.9.1, #412)
-`PacerRelauncher` brings Pacer back after it exits without quitting (AGENTS.md, "Relaunch after a crash"). Three health counters (not usage: Sentry metrics, and `counter.*` in PostHog's `daily_checkin`), no ids, no paths:
-- `crash_relaunch.relaunched`: launches the relauncher made.
-- `crash_relaunch.gave_up`: launches that reached the cap (three relaunches in 30 minutes), after which another unexpected exit leaves Pacer closed.
-- `crash_relaunch.unavailable`: normal launches that could not start the relauncher (missing from the build, or the spawn failed), so ran unprotected.
-
-The first two are kept in the app's defaults (`crashRelaunch.unreported.*`) until a check-in sends them (`CrashRelaunch.moveCountsToTelemetry`, just before `TelemetryCounters.drain`), not added to the in-memory tally at launch: in a crash loop no process lives to its check-in. The crash itself still arrives the usual way, from SentryCrash at the relaunched launch, which is now seconds after the crash rather than whenever someone reopens Pacer. A relaunch counts as a manual launch in `lifecycle.launches_manual` and as unclean in `lifecycle.unclean`, like any launch after a crash.
-
-## Data canary (since 0.9.2, #353)
-`DataCanary` checks recently finished Claude Code sessions against Pacer's rows, once ten minutes after launch and then once per local day, off the main actor. It looks at every session whose main transcript was written within the last 7 days, in any root the scan reads, and at each project's latest session in Claude Code's configs saved within the last 7 days; it judges one once its transcripts have been still for 15 minutes and Pacer has read every one to its end; each session once (sessions it reads and can't judge are recorded too, so they are not read again). A session that can still get counters (none yet, as while it is open, or turns after its last save) and whose requests all match is not recorded: it is judged on its requests again each run until its token check runs, so a session first read while idle is judged on tokens after its exit, and is counted once. Until #648 it looked only at the configs, which keep one session per project, saved when its process exits, with a resumed session dated from its first start: a Mac whose sessions ran for days judged none for weeks (of its config's 89 sessions, 65 saved more than 7 days before, 19 untimed entries from Claude Code 2.1.197 and older, 5 with no turns; 26 sessions had written transcripts that week). On a copy of that install the first run now judges 7 sessions (2 on tokens too), all matching, and leaves 5 for the next day's byte budget. Two checks.
-
-**Requests, the main one:** every request Claude Code logged (`api-request` lines) and answered with a usage line (`requestRef`) must have a Pacer row, in any session; one missing is a mismatch, at any session size, and whether or not Claude Code's counters cover exactly the session. Logged requests with no answer (1.8% on one install: failed, retried, interrupted) are Claude Code's and don't count, and nor do requests answered more than 7 days ago: a session resumed for weeks is judged on its recent ones, and its history is not reported again. Each transcript is read only up to the size Pacer's cursor was checked against, and a session whose transcripts changed while being read is left for a later run, so a resumed session's newest turns can't read as lost. On 329 real sessions: 386,248 answered requests, none missing.
-
-**Tokens, a backstop** (it is what sees output lost inside requests, as in the 09-23 defect, which kept every request): it compares Claude Code's own totals with Pacer's `SessionInfo`, only where those counters cover exactly the session and either side has at least 20k output tokens. The totals are the last `cost-state` line of the session's own transcript, which Claude Code 2.1.3xx writes at each clean exit for every session, placed at the transcript's newest line before it; else the config's (`.claude.json`: `lastTotal*Tokens`, `lastModelUsage`, `lastStartTime`, `lastDuration`). A resumed session's counters run from its first start, and its duration is its processes' run time, not the time since, so only the transcript dates their save. A session that went on after its last `cost-state` is not judged on tokens (`turns_after_save`), nor is one whose counters hold less than its transcripts' own answered requests in any kind, output, input, cache reads or cache writes (`counters_short`: a process killed before it saved them, then a resume, as in 6% of one Mac's process lives; judged, every kind would read as Pacer counting twice; each kind is tested, since a killed stretch can be under 2% of the output and 5-9% of the cache reads), nor one with no counters at all (`no_counters`). Their requests are still judged. Output is judged both ways (Claude Code's output on every model but Haiku, which runs its own untranscribed housekeeping, against all of Pacer's); input and cache only for Pacer holding more than Claude Code counted. Output above Pacer's is allowed 2%, plus 10k per compaction and 500 per "while you were away" recap in the counters' window (main-model calls whose usage reaches no transcript; each leaves a `compact_boundary` or `away_summary` line), plus 5k per web search the counters ran on a model other than Claude Code's small one, plus 10% for a session Claude Desktop wrote, whose own calls leave no line. Each WebSearch runs as an API request of its own that writes no usage line (only `toolUseResult.searchCount` on its result); Claude Code books every one on its small model (1,220 of 1,220 in one Mac's `cost-state` lines), which the check leaves out, and main-model output per search measured about zero (691 searches, #648). So on a default setup searches are allowed nothing; the 5k covers a small model that is not a Haiku, and counters that don't say which model ran their searches (then every search the transcripts report counts). Main-model output with no Pacer output at all is a mismatch at any size, unless those markers explain it. On 66 sessions written by 2.1.307+ none crosses that allowance (the flat 2% the canary started with crossed on 9: Sentry PACER-28, 1.02-1.1); all 42 sessions with 09-23-era turns above 1.13 do.
-
-A fork skips the token check (local-log skip reason `derived`, #509): a main transcript with a `derived-from` entry of `via` `fork` naming another session id inherits its parent's counters in Claude Code's saved totals, and often its start time, while Pacer files the copied turns under the parent (PACER-28, 1.1-1.25). Its requests are still judged. Skip reasons stay in the local log; no tag changes. Age is tested before missing timing, so an old entry counts `too_old`, not `no_timing`. The run's summary line says how many sessions were found by their transcripts, and each judged session's line where its counters came from (`counters transcript`, `config` or `none`).
-
-Transcripts are streamed, at most 2 GB per session (`too_large` above) and 1 GB per run (`over_budget`: the rest wait for the next day; 1 GB is about 20 s of one utility thread).
-
-Three health counters (not usage: Sentry metrics, and `counter.*` in PostHog's `daily_checkin`), no ids, no paths:
-- `data.canary.runs`: runs that read at least one Claude Code config or judged a session (a Mac with no readable config judges sessions found by their transcripts, and reports their mismatches, since 0.9.20).
-- `data.canary.checked`: sessions judged, each once however many runs judge its requests while it waits for counters.
-- `data.canary.mismatched`: judged sessions with a missing request or a token kind out of tolerance.
-
-On a mismatch, `Telemetry.problem("Session totals disagree with Claude Code")`, at most one per token kind and ratio band per run (crash toggle, `.error` cap), so one upstream defect is one Sentry issue. Tags only: `canary.kind` (`input`, `output`, `cache_read`, `cache_write`, `requests`); `canary.ratio_band`, Claude Code's number over Pacer's (for `requests`, answered over held; `<0.5`, `0.5-0.9`, `0.9-0.98`, `0.98-1.02`, `1.02-1.1`, `1.1-1.25`, `1.25-2`, `>2`; above 1 is Pacer under-counting; through 0.9.2 the top band was `>1.1`); `canary.cc_version`, the Claude Code version that wrote the session's latest turns (`other` unless plain dotted digits, `unknown` if none). Never a token count, an exact ratio, a path, a project or a session id. The local log (`[DataCanary]`) carries the exact ratios and the first eight characters of each session id.
-
 ## Install the newest release once (after 0.9.5, #470)
 A background check that finds an update no longer downloads it: the update is
 *available* until the install moment (`UpdateDeferral`, `UpdateSchedule`,
@@ -191,86 +150,6 @@ signals (not usage: Sentry metrics, and `counter.*` in PostHog's
 - `update.defer_fallback`: an update pending for 72 h was downloaded the way it was
   before #470 (the hold, then install-on-quit), because arming had not managed it.
   Near zero on a healthy fleet; a rise is a bug in arming.
-
-## Archive integrity (after 0.9.2, #433)
-The hourly archive check (`ArchiveSync`) counts `data.archive_integrity.ok` / `.mismatch`. On a mismatch it also counts, once per check, which way each gap goes and its order of magnitude (`ArchiveIntegrityGap`; `TelemetryBands.magnitude`, `e0` for 1-9, `e3` for 1,000-9,999), never a count:
-- `data.archive_integrity.rows.<over|under|equal>[.eN]`: the archive's turns against the store's (the hourly rollup's count), for whole days before today; `over` is the archive holding more.
-- `data.archive_integrity.output.<over|under|equal>[.eN]`: the same for output tokens.
-- `data.archive_integrity.input.<over|under|equal>[.eN]`, `.cache_read.…`, `.cc5m.…`, `.cc1h.…`: the same for input, cache-read and the two cache-creation tiers (5-minute, 1-hour), so a check that fails on rows and output equal names the field that differs (#433).
-- `data.archive_integrity.rollup_rows.<over|under|equal>[.eN]`: the rollup's count against the store's own samples for those days, so a rollup that disagrees with its samples, which the reconcile never reads, is told from an archive that is off. The count walks the (date, model) index over every row before today (O(rows): 0.24 s of CPU for 1.17M rows), on the scan actor, only on a failing check. While a scan cycle is part-way through, when a bulk rebuild has saved samples the rollups have not caught up with, it is not taken and the key is `data.archive_integrity.rollup_rows.mid_scan`.
-
-`data.archive_integrity.store_duplicates`: once per check that found the store holding a turn on more than one row (#487). Those rows are counted once, as the copy the duplicate repair keeps, before the comparison, so a check failing only on them counts `ok` and none of the keys above. The scan then re-runs the repair, at most once a day, counted in `data.duplicate_repair_run` (each run, including a new repair version's) and `data.duplicate_repair_removed` (rows removed).
-
-Until the per-field keys only `rows` and `output` were sent, so a mismatch only in input or cache tokens showed as `rows.equal` plus `output.equal`, as one Mac did on every check from 0.8.2 on. There is no rollup-against-samples key for tokens: it would sum every sample before today, where `rollup_rows` is an index count.
-
-## Archive restore (#526)
-Each launch checks the raw archive for turns the store lacks and puts them back (`ArchiveRestore`). Counted only when it does something or can't:
-- `data.archive_restore.run`: a launch whose check found days short and restored them.
-- `data.archive_restore.restored`: turns inserted from the archive, summed. Near zero on a Mac whose store was never lost; a whole history on one whose was.
-- `data.archive_restore.refused.<newer_schema|unknown_columns|in_use|unreadable>`: the archive was not read (a newer build's, open for writing in this process, or unreadable), or failed part-way (`unreadable`). The transcripts then feed the store alone.
-
-## Transcript reads
-Non-usage counters, so Sentry metrics, drained by the daily check-in.
-- `data.malformed_line`: a complete transcript line that does not decode. Since 2026-12-04 the scanner decodes only the lines that could be a turn (those holding `"assistant"`, a `\u006`/`\u007` escape or a NUL byte, `TurnLineFilter`), so it counts broken lines of that kind; a broken request log or tool result is no longer decoded, so no longer counted. A token field whose shape changed is on a turn line and still counts.
-- `data.cursor_reset`: a transcript shorter than its cursor, read again from the start.
-
-## Rollup integrity (#405)
-The daily integrity check reads every sample in the background and compares the rollups with them (#388). It now compares each closed day's daily, hourly and project row, and each session whose turns all fall on closed days, with its samples' totals as well as its presence, and rebuilds a row whose tokens, sample count or cost (to within float summation) disagree, or a closed row with no samples left.
-- `data.stale_rollups_rebuilt`: rows found stale and marked for a rebuild, summed over the four tables; counted once per check. A cost-mode change rebuilds every rollup at the next launch instead, deliberately, and is not counted here. Near zero on a healthy Mac: a quit between a cycle's batch save of turns and the save of their rollups (only cycles that insert 1,000 turns or more) is one way to raise it.
-
-## Project-day raw read (since 0.9.20, #653)
-A project-day rebuild reads its bucket straight from SQLite (`RawSampleReader.BucketReader`) and falls back to the SwiftData fetch, slower and never wrong, when that read gives up. Each recompute that falls back writes one local `[ProjectAggregate]` line with the reason and SQLite's result code, and counts (not usage: a Sentry metric, and `counter.*` in PostHog's `daily_checkin`), no ids, no paths:
-- `data.project_raw_read.fallback.<open|prepare|bind|step|decode>`: recomputes whose raw read gave up, by where: the store would not open read-only, a query would not prepare (a renamed table or column), a bind failed, SQLite stopped mid-read (busy past its one-second timeout, I/O, corruption), or a row the model could not have written. Should be near zero; `prepare` on many Macs means a schema change the reader was not told about.
-
-## Allowance detector (#227 phase 2, #332)
-A silent check, once a day per account, of whether what a point of each usage window buys has changed. Nothing is shown and nothing Pacer does changes: no UI, no alert, no forecast input (owner's decision, 2026-12-04). Log lines (`[Allowance]`, one per account × window or pair per day, no dollars) and these PostHog events only, under the **Usage data** toggle (`AllowanceTelemetry.send` reads it for the batch; the sink again per event), the per-name and all-names caps, and `AnalyticsPayload` cleaning. Code: `PacerCore/Allowance/`; research and method: `research/allowance/` (#227 phase 1).
-
-**When.** After the daily spend → meter fit, in the same background task (`AppBackgroundService.startSpendMeterFitTask`), off the main actor. `AllowanceDetectorWorker` keeps the last day it measured, so a relaunch the same day does nothing and a run after days away catches up on up to 7 days (each event carries its own `day`; the timestamp is that day's local noon). It never writes the store; its CUSUM state is a small JSON value in the app's private defaults (`pacer.allowance.detector`), not a `@Model`.
-
-**What it measures**, per account (accounts only as the check-in's `account_index` and `plan`):
-- **Meter drift** per window (`five_hour`, `seven_day`, each model cap as `weekly_<family>`): yesterday's rise over the rise the stored fit from 14 days earlier predicts for yesterday's spend (a model the fit has no rate for at its pooled rate, plus the fit's intercept per watched hour).
-- **Two-meter ratio**: weekly ÷ 5-hour over the hours both were watched, and each weekly model cap ÷ weekly over the hours that model did ≥90% of the spend; drift against the same two weeks the reference fit covers (needs 10 points on the smaller meter there).
-- **CUSUM** on the log of each (k = 0.5, h = 8 for a ratio, 16 for a meter, z clipped to ±3; baseline = the first 7 scored days, relearned after an alarm; a meter's relearning waits for a reference fit made wholly after its alarm). Held to `cusum_replay` in `research/allowance/scripts/analyze.py` by `AllowanceCusumTests`.
-- **Skipped days** (logged, nothing sent): under 3 points of rise (on the smaller meter for a ratio); over 20% of the day's spend on models the reference fit has no rate for; under 1 point predicted from local spend; no fit 14–28 days old.
-- **Early resets**: a meter falling by ≥2 points to ≤1% between readings under 2 h apart that name the same reset. Sent as an event; that window's day (and its pairs') stays out of the CUSUM.
-- **Cost rate** (#332): yesterday's effective $ per token (cost ÷ all tokens) against the account's own 14 days before. Only the relative change leaves, banded; never the rate and never a cost.
-
-**Bands.** Every inner band is closed at its outer edge and the outer bands are strict (+5% is `-5..5`, +35% is `20..35`).
-- `drift_band`: `<-35`, `-35..-20`, `-20..-10`, `-10..-5`, `-5..5`, `5..10`, `10..20`, `20..35`, `>35` (percent).
-- `volume_band`: `1-4`, `5-19`, `20-49`, `50+` points of rise (the smaller meter for a ratio).
-- `size_band`: an alarm's estimated change (the CUSUM run's mean, by magnitude): `0-5`, `5-10`, `10-20`, `20-35`, `>35` percent.
-- `from_band`: the meter before an early reset, in 10-point bands (`TelemetryBands.percentBand`).
-
-**Events** (all also carry `plan`, `account_index`, `day`):
-
-| Event | When | Properties |
-| --- | --- | --- |
-| `allowance_day` | a window's day that was not skipped (an early-reset or relearning day still sends it) | `window` (`five_hour`, `seven_day`, `weekly_<family>`), `drift_band`, `drift_pct`, `volume_band`, `top_model` (canonical versioned Claude id, else `other`), `mix` (`baselined`; `new_model` when ≥5% of the day's spend is on models the reference fit has no rate for) |
-| `allowance_ratio_day` | a pair's day that was not skipped and has a two-week reference | `pair` (`seven_day:five_hour`, `weekly_<family>:seven_day`), `drift_band`, `drift_pct`, `volume_band` |
-| `allowance_alarm` | a CUSUM alarm | `series` (`meter`, `ratio`), `window` or `pair`, `direction` (`less` / `more` per point: a rising series means each point buys less), `size_band`, `cause` (`new_model` when the day's mix was, for a ratio the weekly meter's; else `step`) |
-| `allowance_early_reset` | a zeroing inside one cycle | `window`, `from_band` |
-| `cost_rate_day` | a day with use on the account and in its 14 days before | `drift_band`, `drift_pct`, `top_model` |
-
-A day sends at most one `allowance_day` per account and window, one `allowance_ratio_day` per pair and one `cost_rate_day` per account; alarms and early resets are rare. On a catch-up after days away every day is measured (the detector's state stays right) but only the newest day (yesterday) sends its day events; an earlier day sends only its alarms and early resets, at most one alarm per account and window or pair, so a week away is not a burst past the cap. The per-name cap is 100 (debug 30). Fleet-wide, a real change shows as every account of one plan moving its `drift_band` on the same `day`.
-
-**Raw drift (#624).** Beside each `drift_band` the three events above carry `drift_pct`: the same relative change as a number in percent (`+12.5` is a 12.5% rise), unrounded. The bands stay, so queries on them keep working, and a band is always the one `drift_pct` falls in. The owner decided on 2026-12-11 that rates and costs may be sent under Usage data.
-
-### Plan rate (#624, part 1)
-`plan_rate_day`: each account's fitted live-meter rate, so a per-plan baseline can be computed from many Macs (published later, #624 part 2). Under the **Usage data** toggle, through the same door, caps and `AnalyticsPayload` cleaning as the allowance events. Sent by `AllowanceDetectorWorker`, once a day (its `lastDay` bookkeeping, so a relaunch the same day sends nothing and a catch-up sends only the newest day), per account and window that has a fit made that day by the daily spend → meter fit. Code: `PacerCore/Allowance/PlanRateTelemetry.swift`.
-
-| Property | Value |
-| --- | --- |
-| `plan`, `account_index`, `day` | as the allowance events (`day` is the last day the fit covers) |
-| `rate_limit_tier` | the raw tier string if it is `default_claude_<word>[_<n>x]` (`default_claude_max_20x`), else `other` |
-| `window` | `five_hour`, `seven_day` or `weekly_<family>` |
-| `pooled_rate` | meter percent per API-dollar, unrounded |
-| `r2`, `hours`, `active_hours` | the fit's quality and size |
-| `total_spend_usd`, `total_rise` | the fit span's spend and meter rise |
-| `unfitted_spend_share` | share of the spend on models too small to fit |
-| `method` | the fit method, e.g. `nnls-hourly-v1` |
-| `model_rates` | object: canonical Claude model id (else `other`) → rate, for the 5 models with the most spend |
-
-Never sent: an account id, email, organization or project name.
 
 ## PostHog
 
@@ -361,15 +240,8 @@ frame or forecast):
 | `menubar_context_action` | defined, not fired: the status item has no right-click menu today | `item` |
 | `widget_inventory` | daily check-in, `WidgetCenter.getCurrentConfigurations` | `widgets`: list of {`kind`, `family`, `primary_window` / `secondary_window` (window kind or `default`), `range`, `pinned_project` (bool)}; `count`; `refreshes.<Kind>` (yesterday's granted timelines, `WidgetRefreshLog`) |
 | `widget_tapped` | app opened by `pacer://widget?kind=&family=` (widgets carry `widgetURL`) | `kind`, `family` |
-| `cli_command` | daily check-in, from `CLIRunLog`, timestamp = when it ran | `subcommand` (one of `Pace.subcommands`, `mode` included, else `other`; `pacer mode`'s value is never recorded), `flags` (names only, `pacing`, `switch-grace`, `through-next-pause` (since 0.9.17, #612) and `until-pause` (after 0.9.18) included), `outcome` (`ok`, `failure`, `misconfigured`, `hung`, `other`), `exit_code` (other only), `duration_bucket`, `source` (`api`/`offline`/`none`), `sample_weight`; at most 100 a day, evenly thinned |
 | `shortcut_run` | each App Intent's `perform` | `intent` (struct name, allow-listed) |
-| `api_request` | daily, tallied per route and client | `endpoint` (allow-listed route), `client` (family from User-Agent: `curl`, `python`, `prometheus`, …; the header is never sent), `count` |
-| `notification_shown` | after a banner is posted | `kind` (`threshold`, `reset`, `burn_rate`, `global_reset`, `daily_cost`, `project_budget`, `custom_rule`, `daily_summary`, `test`), `window` (kind) |
-| `notification_action` | notification response | `action`: `mute`, `open`, `click`, `dismiss`; `window` |
-| `arena_speed_up` | compare sheet's Speed up (`ArenaSpeedUp`), and when a speed-up ends on its own | `action`: `start`, `stop`, `caught_up`, `time_up`; `from` (start only): `in_use`, `battery`, `low_power`, `thermal`, `low_memory`, `busy`, `full`, `unknown`; `workers` (start only, this Mac's most, as a band): `1`, `2-4`, `5-8`, `9+`; `minutes` (every end, coarse) |
 | `daily_checkin` | daily check-in | every field the Sentry `checkin.snapshot` carried until 2026-11 (settings, clients, accounts and plans, usage bands, lifecycle, environment, install, widgets, models present, `counter.*`) |
-| `allowance_day`, `allowance_ratio_day`, `allowance_alarm`, `allowance_early_reset`, `cost_rate_day` | once a day, after the spend → meter fit | bands and `drift_pct`; see "Allowance detector" above |
-| `plan_rate_day` | once a day per account and window with a fit | the fitted rate and its quality; see "Plan rate" above |
 
 **Locale and language (2026-12-04).** `daily_checkin` carries six `env.*`
 fields so the owner can decide whether translations and a display currency
@@ -661,28 +533,6 @@ limit, and the feed then answers 429 until 00:00 UTC (above; `site/README.md`,
 **Privacy page:** no new disclosure, the owner's decision (2026-11-25). It
 lists update checks and the price history among the connections Pacer makes;
 its line saying those carry no usage data was removed.
-
-## Memory and slow refits (#389)
-`memory.footprint_mb` gains `pressure`, `thermal`, `low_power`, `load_per_core` (lt1, 1_2, 2_4, 4_8, gt8), `compressor_gb`, `swap_gb`, `ram_gb`, `peak_mb`, `file_mb` (power-of-two bands).
-`memory.pressure_change`: count, at most once per level per 15 min; the first six attributes above with `ram_gb`, plus `from`, `footprint_mb`, `file_mb`.
-`engine.refit_ms` is awake time, not wall. It also carries those Mac attributes, plus `verdict` (asleep, starved, disk, busy, blocked), `cpu_share`, `core_wait_share` (10-point bands), `pagein_mb`, `read_mb`, `window`, `slow`.
-`engine.recompute` span durations are awake time; attributes add the same (no `window` or `slow`) plus `core_wait_ms`.
-`main_thread.stall_ms` gains `pressure`.
-Tallies: `memory.pressure.enter.{warning,critical}`, `memory.pressure.{warning,critical}_minutes`, `engine.refit.deferred_pressure`, `engine.refit.skipped_running`.
-Behaviour under pressure: at `.warning` the refit floor doubles and each refit asks the arena for the pick only; at `.critical` the floor is six times, live requests stop, record backfill waits and engines shed scoreboards. The grader follows the same levels (`ArenaMemoryHold`): `.warning` one worker at the everyday share, `.critical` no back-scoring.
-
-## Grader passes skipped and run (2026-12)
-The forecast grader's 15-minute pass reads an account only when something can have become gradable since its last read (`ArenaRecordScorer.quietCheck`). Two tallies, drained by the daily check-in as Sentry metrics (non-usage keys), one count per account per pass:
-- `arena.grader.skipped`: nothing read of the account's history: no limit rows written since its last read and no followed cycle's reset passed, or only the rows written since were read and showed no new cycle.
-- `arena.grader.ran.<reason>`: the account was read to grade. `reason` is one of six fixed words: `first` (the process's first pass), `inputs` (the grade inputs or the runnable models changed), `ceiling` (a day since its last full pass, the backstop), `rewrite` (older limit rows were folded back or adopted), `due` (a cycle another had followed reached its reset), `new_cycle` (the rows written since show a reset not seen before, or a change in the windows the latest poll reports, such as one that dropped out and came back).
-No ids, counts of rows or times. Read beside `forecast.error_pp` and its `model` attribute (the pick) per release to see that skipping changed nothing it should not.
-
-## Arena history generations (2026-12)
-Every six hours each account's arena history is read again in full (`ArenaHistoryCache`). It keeps its generation, and with it every learned model trained and calibration backtest made on it, only when the read matches it exactly and no other input moved; a day after a generation began it starts a new one whatever the read says. A move of the device's UTC offset starts a new one at the next use of the history, extensions included, not at the six-hourly read. All of this is history reuse, which ships switched off (`ArenaHistoryReuse`, on locally with `defaults write com.ericandrechek.pacer arena.historyReuse -bool YES`, `docs/perf-tuning.md`): off, every six-hourly read is a new generation counted as `disabled`, so the fleet's tallies show it is off. Tallies, drained by the daily check-in as Sentry metrics, one per six-hourly read and, with reuse on, one per offset move:
-- `arena.history.reused`: the generation carried on.
-- `arena.history.retrained.<reason>`: a new generation, so the models train again. `reason` is one of ten fixed words (`ArenaRebuildReason`): `late_data` (a reading or turn before the last build's end added, changed or removed), `catalog` (the same turns priced differently, or the price catalog, price ledger or cost mode changed), `windows` (a meter appeared or went away), `timezone` (the device's UTC offset moved: travel or a daylight-saving change), `version` (app build or a model's version), `params` (a model's settings or `EngineParams`), `plan` (the account's plan tier), `models` (the models whose weights are on this Mac), `ceiling` (a day old), `disabled` (history reuse is off for this read or was off for the generation it replaces: every read starts a new one, as before reuse).
-
-What to compare before and after a release that changes this: `forecast.error_pp` (median miss of the pick, per window kind and plan), `forecast.gap_to_best_pp`, the pick itself (the `model` attribute of those: the winner per window), `forecast.ranked_models` and `forecast.cycles`, `forecast.band_coverage` per level (it should not move when trained models and backtests are reused), all sent once a day and tagged with the release; and `engine.refit_ms` for refit counts.
 
 ## Decisions already made (Eric, 2026-10-21)
 

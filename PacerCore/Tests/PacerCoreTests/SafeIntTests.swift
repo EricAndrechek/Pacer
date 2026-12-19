@@ -35,8 +35,8 @@ struct SafeIntTests {
     }
 
     @Test func clickBucketSurvivesNonFiniteDelays() {
-        #expect(FormatDrift.clickBucket(delaySeconds: .nan) == "gt1000")
-        #expect(FormatDrift.clickBucket(delaySeconds: .infinity) == "gt1000")
-        #expect(FormatDrift.clickBucket(delaySeconds: 0.01) == "lt50")
+        #expect(TelemetryBands.clickDelay(seconds: .nan) == "gt1000")
+        #expect(TelemetryBands.clickDelay(seconds: .infinity) == "gt1000")
+        #expect(TelemetryBands.clickDelay(seconds: 0.01) == "lt50")
     }
 }

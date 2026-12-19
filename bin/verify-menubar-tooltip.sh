@@ -12,8 +12,8 @@
 #
 # What it does, in order, with no branches that depend on what it finds:
 #
-#   1. Starts a SECOND Pacer process over an in-memory fixture. The Pacer you
-#      are running is untouched — not quit, not relaunched, not read from.
+#   1. Starts a SECOND Pacer process, which asks the engine for its numbers. The
+#      Pacer you are running is untouched.
 #   2. That process adds its own status item, opens its own menu, and moves the
 #      cursor onto a row whose position it computed from its own view
 #      hierarchy. Nothing here guesses coordinates.
@@ -21,7 +21,7 @@
 #      menu, puts the cursor back where it was, and exits.
 #
 # It cannot loop, cannot prompt, and cannot leave anything behind: the status
-# item goes with the process, and the fixture was never on disk.
+# item goes with the process.
 #
 # What you are looking for in the PNG: a tooltip beside the highlighted row of
 # the Pacer menu. Present = `.help` now works inside NSMenu. Absent = it does

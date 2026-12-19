@@ -18,36 +18,31 @@ under a `catalog` section of dated records:
                     perMTok, derived?, fastMultiplier?, regionalMultiplier?,
                     source, tierAbovePromptTokens?}, … ] }
 
-The merge is a port of the app's, rule for rule, so the list says what an
-up-to-date Mac would have computed:
+The rules of the merge:
 
-  * `PricingTable.refresh` / `reconcile`: LiteLLM is the primary table, and
+  * LiteLLM is the primary table, and
     models.dev's and Catwalk's `anthropic` entries vote on the four cost
     fields (a strict majority wins, even against LiteLLM) or fill models
     LiteLLM lacks;
-  * `PricingTable.decode`: an entry with a non-number cost field, or no cost
+  * an entry with a non-number cost field, or no cost
     above zero, is dropped;
-  * `CanonicalModelID.parse` and `PricingCatalogIndex`: every spelling of a
+  * every spelling of a
     model reduces to (model, provider, region), and one catalog key per
     identity is chosen by a total order;
-  * `PriceLedger.catalogTemplates`: every `claude-*` identity on the Claude
+  * every `claude-*` identity on the Claude
     API, Bedrock, Vertex or Foundry, a base record plus one per prompt-size
     tier, unpublished cache-write rates derived (5m 1.25x, 1h 2x input);
-  * `PriceLedgerStore.sync` (the catalog half): a record is opened at the
+  * a record is opened at the
     job's observation time only when a rate vector changes (the open one is
     closed at that instant), and a vector's first record starts at its
     curated start date when the curated history has one.
 
-`PricingCatalogParityTests` (PacerCoreTests) runs this script's `templates`
-command and the app's own merge over the same inputs and requires the same
-records, so the two cannot drift apart unnoticed.
-
 What it never does: touch the curated `records`, the top-level `asOf` (the
 app reads it as every curated row's review date), or any record it wrote
 before beyond closing it. A model that leaves every catalog keeps its last
-record open, as on a Mac. Which record prices a request (curated beats
-catalog, except a catalog change after the curated review) stays the app's
-call, in `PriceLedger.precedence`; the file carries both, labelled.
+record open. Which record prices a request (curated beats
+catalog, except a catalog change after the curated review) is Pacer's
+call (core/crates/domain/src/price); the file carries both, labelled.
 
 Commands:
 
@@ -414,7 +409,7 @@ def reconcile(secondaries: list[tuple[str, dict | None]], raw: dict, covered: di
                         break
                 else:
                     tally.append([v, 1])
-            best = max(tally, key=lambda t: t[1])  # the first of equals, as Swift's max(by:)
+            best = max(tally, key=lambda t: t[1])  # the first of equals
             majority = best[1] * 2 > len(votes)
             primary_value = ns_number(primary.get(field)) if primary else None
             if len(tally) == 1 or majority:
@@ -536,7 +531,7 @@ def merge_catalogs(litellm_raw, models_dev_raw, catwalk_raw, guard: bool = True)
 # ----------------------------------------------------------- the file
 
 def parse_date(s: str) -> datetime:
-    """`CuratedPriceHistory.date`: YYYY-MM-DD (UTC midnight) or ISO 8601."""
+    """YYYY-MM-DD (UTC midnight) or ISO 8601."""
     if not isinstance(s, str):
         raise SyncError(f"not a date: {s!r}")
     try:
@@ -691,8 +686,8 @@ def record_id(prefix: str, model: str, provider: str, region: str, speed: str, t
 
 
 def check_file(doc: dict) -> None:
-    """What the app's decoder requires of the whole file (CuratedPriceHistory
-    .decode, the curated rows as 0.9.4 reads them too); raises SyncError."""
+    """What Pacer requires of the whole file (core/crates/domain/src/price/file.rs,
+    the curated rows as 0.9.4 reads them too); raises SyncError."""
     if not isinstance(doc, dict) or doc.get("schema") != 1:
         raise SyncError("not a schema-1 price history")
     parse_date(doc.get("asOf"))
@@ -807,8 +802,7 @@ def sync(doc: dict, templates: list[dict], now: datetime, accept_mass_change: bo
 
     `heartbeat` re-confirms the list now even when nothing changed and the
     last check is recent: a fresh `checkedAt` is what makes every Mac take
-    this copy over the one it cached (`CuratedPriceHistory.refresh` refuses
-    an older one), so a hand correction of the list reaches them at once."""
+    this copy over the one it cached (an older one is refused), so a hand correction of the list reaches them at once."""
     before = copy.deepcopy(doc)
     check_file(before)
     cat = doc.get("catalog") or {}

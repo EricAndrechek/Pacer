@@ -50,7 +50,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CURATED = ROOT / "PacerCore/Sources/PacerCore/Resources/price-history.json"
+CURATED = ROOT / "research/price-history/curated.json"
 
 # The same URLs the app reads (PricingTable / ModelsDevCatalog), so the job
 # sees what every install sees.

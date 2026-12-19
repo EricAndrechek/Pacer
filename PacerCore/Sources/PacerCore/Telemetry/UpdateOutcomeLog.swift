@@ -82,7 +82,7 @@ public enum UpdateOutcomeLog {
         if let delta { store.set(delta, forKey: deltaKey) } else { store.removeObject(forKey: deltaKey) }
         // A result without a version (no update, an error before an appcast
         // item) clears the old one so the pair never disagrees.
-        if let version, FormatDrift.isReportable(version) {
+        if let version, isVersion(version) {
             store.set(version, forKey: versionKey)
         } else {
             store.removeObject(forKey: versionKey)
@@ -152,5 +152,15 @@ public enum UpdateOutcomeLog {
         guard let result = store.string(forKey: resultKey) else { return nil }
         let delta = store.object(forKey: deltaKey) as? Bool
         return (result, store.string(forKey: versionKey), store.string(forKey: errorKey), delta)
+    }
+
+    /// Letters, digits and `. _ - : + /`, and short. Anything else is not a version and never leaves
+    /// the Mac.
+    static func isVersion(_ text: String) -> Bool {
+        guard !text.isEmpty, text.count <= 64, !text.contains(".."), !text.hasPrefix("/") else { return false }
+        return text.utf8.allSatisfy { byte in
+            let character = Character(UnicodeScalar(byte))
+            return byte < 128 && (character.isLetter || character.isNumber || "._-:+/".contains(character))
+        }
     }
 }

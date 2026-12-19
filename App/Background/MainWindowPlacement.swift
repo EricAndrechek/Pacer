@@ -235,7 +235,7 @@ enum MainWindowPlacement {
             " \(String(format: "%.1f", Date().timeIntervalSince($0))) s after the launch closed it"
         } ?? ""
         Task { @MainActor in
-            let origin = await DailyCheckIn.launchOrigin
+            let origin = await AppLaunch.origin
             Log.write("Placement", "the dashboard closed at launch is showing again\(after) — \(asked);"
                       + " launch: \(origin == .login ? "the login item" : "an open by hand")")
         }
@@ -592,7 +592,7 @@ enum MainWindowPlacement {
     static func reopenInBackground() {
         // Not while quitting (#475): opening our own bundle then can start a
         // second Pacer beside this one instead of reopening this one's window.
-        guard !TerminationGate.shared.isTerminating else {
+        guard !PacerAppDelegate.isQuitting else {
             Log.write("Placement", "not reopening the dashboard: quitting")
             return
         }
@@ -621,7 +621,7 @@ enum MainWindowPlacement {
     /// never activates. Used for an open a diagnostic run handed on; falls
     /// back to `reopenInBackground` if the event cannot be sent.
     static func reopenThroughOwnEvent() {
-        guard !TerminationGate.shared.isTerminating else {
+        guard !PacerAppDelegate.isQuitting else {
             Log.write("Placement", "not reopening the dashboard: quitting")
             return
         }

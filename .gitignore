@@ -84,22 +84,8 @@ updates/
 !.claude/skills/
 
 
-# Vendored DuckDB static XCFramework — built by
-# bin/build-duckdb-xcframework.sh, linked by the app for its raw-row archive
-# (docs/duckdb-archive.md). The artifact is ~78 MB and would land in git
-# history once per version bump, so it is never committed: CI rebuilds it and
-# caches it by version in .github/actions/prepare-build.
-#
-# `Vendor/` is ignored wholesale and the two artifacts are named again below,
-# because an earlier attempt narrowed this and `git add -A` immediately swept
-# in an 80 MB library that then needed a history rewrite to remove.
+# Pacer's engine, built from core/ (bin/build-pacerd.sh) and put into the app.
 Vendor/
-
-Vendor/DuckDB.xcframework/
-Vendor/DuckDB.xcframework.zip
-# Pretrained forecast networks (bin/fetch-forecast-weights.sh): the 28M file is
-# 111 MB, over GitHub's per-file limit, and pinned by hash, so never committed.
-Vendor/ForecastWeights/
 
 # Live-render diagnostic output (bin/dev-render-live.sh).
 #

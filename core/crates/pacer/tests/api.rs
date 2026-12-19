@@ -1,6 +1,5 @@
 //! The answers of the API are the app's: `testdata/api/history.json` in a store of the
-//! core, and beside each question what the app's own code answered from the same
-//! (`PacerCore/Tests/PacerCoreTests/APIVectorTests.swift`).
+//! core, and beside each question what the code of Pacer 0.9 answered from the same.
 
 #![allow(clippy::unwrap_used)]
 
@@ -20,8 +19,31 @@ const NOT_SERVED: [&str; 3] = ["isActive", "severity", "burnPercentPerHour"];
 /// What the core says and the app does not.
 const NEW_HERE: [&str; 1] = ["allUnderstood"];
 
+/// The metrics that tell of a forecast or of the app itself. The last one is served, but the
+/// app's has the number of its build too.
+const NOT_MEASURED: [&str; 4] = [
+    "pacer_rate_limit_will_hit",
+    "pacer_rate_limit_burn_percent_per_hour",
+    "pacer_api_data_age_seconds",
+    "pacer_build_info",
+];
+
+/// What a line of `/metrics` is about.
+fn metric(line: &str) -> &str {
+    let line = line
+        .trim_start_matches("# HELP ")
+        .trim_start_matches("# TYPE ");
+    line.split(['{', ' ']).next().unwrap()
+}
+
 /// The lines that say something, without those that the core does not serve of windows.
 fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
+    if question.starts_with("/metrics") {
+        let lines = answer.lines();
+        return lines
+            .filter(|line| !NOT_MEASURED.contains(&metric(line)))
+            .collect();
+    }
     let lines = answer.lines().map(|line| line.trim_end_matches(','));
     let has_windows = question.starts_with("/v1/snapshot");
     let is_served = |line: &&str| {
@@ -34,15 +56,19 @@ fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
     lines.filter(is_served).collect()
 }
 
+fn is_money(field: &str) -> bool {
+    field.contains("USD") || field.contains("_cost_usd")
+}
+
 /// The same text. Dollars may differ in what the app's way of adding them up rounds.
 fn is_same(ours: &str, apps: &str) -> bool {
     let number = |line: &str| -> Option<(String, f64)> {
-        let (field, value) = line.split_once(" : ")?;
+        let (field, value) = line.split_once(" : ").or_else(|| line.rsplit_once(' '))?;
         Some((field.to_owned(), value.parse().ok()?))
     };
     ours == apps
         || number(ours).zip(number(apps)).is_some_and(|(ours, apps)| {
-            ours.0 == apps.0 && ours.0.contains("USD") && (ours.1 - apps.1).abs() < 1e-9
+            ours.0 == apps.0 && is_money(&ours.0) && (ours.1 - apps.1).abs() < 1e-9
         })
 }
 
@@ -57,6 +83,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         names: &names,
         keep: &Keep::default(),
         lag: None,
+        version: "0",
         zone: &Zone::utc(),
         now: ms(&history.now),
     };

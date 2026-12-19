@@ -34,9 +34,8 @@
 # CI's builds stay exactly as they were. `make install` uses none of this: it is
 # the owner's own, wanted-now build.
 #
-# Even at utility QoS, several fresh-worktree compiles plus DuckDB imports of
-# multi-GB transcript copies saturate memory and disk: on 2026-12-05 two
-# overlapping steps starved the owner's running Pacer for 245 s. So heavy steps
+# Even at utility QoS, a few fresh-worktree compiles at once saturate memory and
+# disk: on 2026-12-05 two overlapping heavy steps starved the owner's running Pacer for 245 s. So heavy steps
 # also take one of PACER_HEAVY_SLOTS (default 2) slots, across every worktree
 # (bin/heavy-slot.py). PACER_HEAVY_SLOTS=0 means unlimited; PACER_FOREGROUND=1
 # and CI skip it, and a step nested in a holder (PACER_HEAVY_HELD) does too.

@@ -20,12 +20,12 @@ DEFAULT_TEAM_ID="YZXWMJ5VBY"
 TEAM_ID="${PACER_TEAM_ID:-$DEFAULT_TEAM_ID}"
 
 # The App Group in the entitlements carries the Team ID in front: macOS resolves the group's
-# folder only when that is the team of the certificate. PacerStore derives the same name from
+# folder only when that is the team of the certificate. `AppGroup` derives the same name from
 # the signed entitlement, so no source edits are needed for another team, only other copies of
 # these files. The tracked ones stay as they are.
 ENTITLEMENTS="$(mktemp -d)"
 trap 'rm -rf "$ENTITLEMENTS"' EXIT
-for file in App/Pacer.entitlements Widgets/PacerWidgets.entitlements CLI/pacer.entitlements Engine/pacerd.entitlements; do
+for file in App/Pacer.entitlements Widgets/PacerWidgets.entitlements Engine/pacerd.entitlements; do
   sed "s/${DEFAULT_TEAM_ID}\.com\.ericandrechek\.pacer/${TEAM_ID}.com.ericandrechek.pacer/g" \
     "$REPO_ROOT/$file" > "$ENTITLEMENTS/$(basename "$file")"
 done
@@ -68,24 +68,18 @@ while IFS= read -r framework; do
   [ "$(basename "$framework")" = "Sparkle.framework" ] || sign "$framework"
 done < <(find "$APP/Contents/Frameworks" -maxdepth 1 -name "*.framework" -type d)
 
-# PacerCore's resources, in the app, the widgets and the command line.
-CLI="$APP/Contents/Helpers/PacerCLI.app"
+# PacerCore's resources, in the app and the widgets.
 WIDGETS="$APP/Contents/PlugIns/PacerWidgets.appex"
-for contents in "$APP/Contents" "$WIDGETS/Contents" "$CLI/Contents"; do
+for contents in "$APP/Contents" "$WIDGETS/Contents"; do
   bundle="$contents/Resources/PacerCore_PacerCore.bundle"
   [ ! -e "$bundle" ] || sign "$bundle"
 done
 
-sign "$WIDGETS/Contents/MacOS/PacerWidgets" PacerWidgets.entitlements
-sign "$WIDGETS" PacerWidgets.entitlements
-
-# The `pacer` command line (#194), with the App Group so that it can read the store when the
-# local API is off. Required: without it the skill's shim would have nothing to run.
-sign "$CLI" pacer.entitlements
-
-# The crash relauncher (#412): no entitlements. Required: without it a crash leaves Pacer down
-# until it is opened again.
-sign "$APP/Contents/Helpers/PacerRelauncher"
+# Not in the app until the package that rewrites them (project.yml).
+if [ -d "$WIDGETS" ]; then
+  sign "$WIDGETS/Contents/MacOS/PacerWidgets" PacerWidgets.entitlements
+  sign "$WIDGETS" PacerWidgets.entitlements
+fi
 
 # The engine, by the app's own identifier: macOS then takes its notifications and its login item
 # for the app's, where by another one it refuses them (docs/research/macos-background-agent.md).
@@ -97,6 +91,4 @@ sign "$APP" Pacer.entitlements
 
 codesign --verify --deep --strict --verbose=2 "$APP"
 # By name too: --deep says nothing of one that is missing.
-for part in "$CLI" "$APP/Contents/Helpers/PacerRelauncher" "$APP/Contents/MacOS/pacerd"; do
-  codesign --verify --strict --verbose=2 "$part"
-done
+codesign --verify --strict --verbose=2 "$APP/Contents/MacOS/pacerd"

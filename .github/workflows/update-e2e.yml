@@ -70,13 +70,10 @@ jobs:
           xcodebuild -version
           sw_vers
 
-      # XcodeGen and the SPM cache only: the test app links neither DuckDB nor
-      # the forecast networks.
+      # XcodeGen and the SPM cache only: the test app has no engine.
       - uses: ./.github/actions/prepare-build
         with:
           generate-project: "false"
-          duckdb: "false"
-          forecast-weights: "false"
           pacerd: "false"
 
       # `inputs.scenarios` is empty on a pull request: the update path only.

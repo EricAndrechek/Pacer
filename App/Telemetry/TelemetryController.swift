@@ -105,22 +105,9 @@ final class TelemetryController {
         SentrySDK.flush(timeout: timeout)
     }
 
-    /// Scope tags every crash, hang and MetricKit report carries.
-    /// `arena.cpu_mode` follows the arena's governor (full core when plugged
-    /// in and idle, a fifth otherwise, `multi` under Speed up, `paused` at critical memory pressure), so a report says which was on when it was sent.
-    /// When each busy mode was on is kept too (`ArenaBusyModeLog`), for a CPU
-    /// report that arrives after it ended. PacerCore only calls the closure on
-    /// a change, off the main thread; here it is a tag write and, as a busy
-    /// mode starts or ends, a small defaults write.
+    /// On every crash, hang and MetricKit report.
     private func tagScope() {
         SentrySDK.configureScope { $0.setTag(value: Self.buildConfig, key: "build.config") }
-        let busyModes = ArenaBusyModeLog.shared
-        let tag: @Sendable (String) -> Void = { mode in
-            SentrySDK.configureScope { $0.setTag(value: mode, key: "arena.cpu_mode") }
-            busyModes.note(mode)
-        }
-        ArenaBudgetGovernor.onModeChange = tag
-        if let mode = ArenaBudgetGovernor.lastModeName { tag(mode) }
     }
 
     /// Every Sentry event links to the same Mac's PostHog person page
@@ -206,7 +193,6 @@ final class TelemetryController {
                let kind = TelemetryController.budgetKind(event), !TelemetryBudget.shared.take(kind) {
                 return nil
             }
-            TelemetryController.demoteGraderCPUReport(event)
             TelemetryController.scrub(event)
             return event
         }
@@ -250,22 +236,6 @@ final class TelemetryController {
         return TelemetryBudget.kind(eventType: event.type, mechanism: mechanism?.type,
                                     fatal: event.level == .fatal,
                                     handled: mechanism?.handled?.boolValue)
-    }
-
-    /// A CPU report the forecast grader plausibly caused (PACER-Z, PACER-C)
-    /// is recorded at `info` under one fingerprint, so it neither emails nor
-    /// reopens an issue each time. It still spends the MetricKit budget above.
-    /// The evidence is the arena's mode in the report's own minutes and the CPU
-    /// rate: frames carry no names here (`MetricKitCPUClassifier`).
-    nonisolated private static func demoteGraderCPUReport(_ event: Event) {
-        let exception = event.exceptions?.first
-        guard exception?.mechanism?.type == MetricKitCPUClassifier.mechanism else { return }
-        let decision = MetricKitCPUClassifier.decide(
-            mechanism: exception?.mechanism?.type, exceptionValue: exception?.value, timestamp: event.timestamp,
-            modes: ArenaBusyModeLog.shared.modes, cores: ProcessInfo.processInfo.activeProcessorCount)
-        guard decision == .demoteAsArena else { return }
-        event.level = .info
-        event.fingerprint = MetricKitCPUClassifier.fingerprint
     }
 
     nonisolated private static func scrub(_ event: Event) {
@@ -423,7 +393,7 @@ final class TelemetryController {
     }
 
     nonisolated static var cacheDirectory: String {
-        if let group = try? PacerStore.sharedContainerURL().appendingPathComponent("Sentry", isDirectory: true) {
+        if let group = AppGroup.folder?.appendingPathComponent("Sentry", isDirectory: true) {
             try? FileManager.default.createDirectory(at: group, withIntermediateDirectories: true)
             return group.path
         }

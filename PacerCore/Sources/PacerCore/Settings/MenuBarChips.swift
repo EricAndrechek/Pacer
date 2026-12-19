@@ -192,3 +192,22 @@ public enum MenuBarChipItem: Equatable, Hashable, Identifiable, Sendable {
         }
     }
 }
+
+/// How the icon chip shows a limit.
+public enum MenuBarIconStyle: String, CaseIterable, Identifiable, Sendable {
+    case gaugeNeedle  = "gauge_needle"
+    case ringFill     = "ring_fill"
+    case dot          = "dot"
+    case activityRings = "activity_rings"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .gaugeNeedle:    return "Gauge needle"
+        case .ringFill:       return "Ring fill"
+        case .dot:            return "Status dot"
+        case .activityRings:  return "Activity rings"
+        }
+    }
+}

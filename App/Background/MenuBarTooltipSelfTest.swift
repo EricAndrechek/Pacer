@@ -1,6 +1,4 @@
 import AppKit
-import SwiftUI
-import SwiftData
 import PacerCore
 
 /// The one check in this project that cannot be done off-screen, packaged so it
@@ -21,10 +19,8 @@ import PacerCore
 ///   hierarchy the menu actually built, so there are no coordinates to guess
 ///   and nothing to re-try. A script measuring from outside would be a
 ///   trial-and-error loop on someone's desktop.
-/// - **It is its own process, with its own data.** A separate status item over
-///   an in-memory fixture, so the running Pacer is untouched, the store is not
-///   contended, and the row values are known in advance — which is what makes
-///   the resulting PNG assertable rather than merely viewable.
+/// - **It is its own process, with its own status item,** so the running Pacer
+///   is untouched. Its numbers are those of the daemon at `PACER_SOCKET`.
 /// - **It puts the cursor back.** Position is captured before anything moves
 ///   and restored on every exit path, including failure.
 /// - **It ends.** Menu cancelled, status item removed, process exits non-zero
@@ -36,10 +32,6 @@ import PacerCore
 /// be triggered remotely or by accident.
 @MainActor
 enum MenuBarTooltipSelfTest {
-
-    static var isActive: Bool {
-        LaunchMode.isActive(.tooltipSelfTest)
-    }
 
     /// Where the PNG lands. `PACER_TOOLTIP_SELFTEST_DIR` or the working
     /// directory.
@@ -78,13 +70,12 @@ enum MenuBarTooltipSelfTest {
     /// That also makes the run deterministic: every step has an absolute
     /// deadline set up front, and the last one cancels tracking, which is what
     /// unblocks the code below and lets the process exit.
-    static func run(container: ModelContainer) async -> Never {
+    static func run() async -> Never {
         // Captured first, restored on every exit path.
         let cursorHome = NSEvent.mouseLocation
 
-        NSApp.setActivationPolicy(.accessory)
-
-        guard let item = makeStatusItem(container: container), let button = item.button else {
+        status.show()
+        guard let item = status.item, let button = item.button else {
             log("could not create the status item")
             restoreCursor(to: cursorHome)
             exit(2)
@@ -258,67 +249,18 @@ enum MenuBarTooltipSelfTest {
 
     // MARK: - Pieces
 
-    /// The same status item the real app builds, over the passed container.
-    private static func makeStatusItem(container: ModelContainer) -> NSStatusItem? {
-        let item = NSStatusBar.system.statusItem(withLength: 30)
-        guard let button = item.button else { return nil }
-
-        // Mirrors the real item's tooltip wiring too, so "the same status item
-        // the real app builds" stays true — the app sets the button's AppKit
-        // tooltip from the label rather than relying on SwiftUI `.help()`.
-        let applyToolTip: (String) -> Void = { [weak item] text in
-            item?.button?.toolTip = text
-        }
-        let host = NSHostingView(
-            rootView: AnyView(
-                MenuBarLabel(onTooltipChange: applyToolTip).modelContainer(container)
-            )
-        )
-        host.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(host)
-        NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: button.trailingAnchor),
-            host.topAnchor.constraint(equalTo: button.topAnchor),
-            host.bottomAnchor.constraint(equalTo: button.bottomAnchor)
-        ])
-
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let controller = NSHostingController(
-            rootView: AnyView(MenuStatusContent().modelContainer(container))
-        )
-        let fitting = controller.view.fittingSize
-        controller.view.frame = NSRect(
-            x: 0, y: 0,
-            width: max(280, fitting.width),
-            height: max(120, fitting.height))
-        let contentItem = NSMenuItem()
-        contentItem.view = controller.view
-        menu.addItem(contentItem)
-        item.menu = menu
-
-        selfTestContent = controller
-        selfTestLabel = host
-        return item
-    }
-
-    /// Retained for the same reason as `selfTestContent`.
-    private static var selfTestLabel: NSView?
-
-    /// Retained for the life of the run — an `NSHostingController` released
-    /// early takes its view (and the menu's content) with it.
-    private static var selfTestContent: NSHostingController<AnyView>?
+    /// The one that the app has in the menu bar.
+    private static let status = StatusItem(actions: .init(openPacer: {}, openSettings: {}))
 
     /// Screen rect of the row to hover.
     ///
     /// Found through the live view hierarchy rather than by arithmetic on the
     /// menu's frame: the content view is the one attached to the menu item, so
     /// its window and its own bounds give the answer the menu actually laid
-    /// out. Targets the lower portion, where `todayValueRow` puts the values
-    /// whose exact figures the tooltip exists to show.
+    /// out. Targets the lower portion, where today's cost is, whose exact
+    /// amount the tooltip exists to show.
     private static func hostedRowRect() -> CGRect? {
-        guard let view = selfTestContent?.view, let window = view.window else { return nil }
+        guard let view = status.dropdown?.view, let window = view.window else { return nil }
         let inWindow = view.convert(view.bounds, to: nil)
         let onScreen = window.convertToScreen(inWindow)
         guard onScreen.width > 1, onScreen.height > 1 else { return nil }

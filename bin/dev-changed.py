@@ -46,10 +46,13 @@ ROOT = Path(__file__).resolve().parent.parent
 TEST_ROOT = ROOT / "PacerCore" / "Tests"
 SOURCE_ROOT = ROOT / "PacerCore" / "Sources"
 
-# Fast, broad suites that come with every selection: the hand-computed ground
-# truth for tokens and what they cost, the price ledger, the schema numbering
-# and the update-feed location (AGENTS.md, "Ground truth").
-SMOKE = ["JSONLScannerFixtureTests", "PriceLedgerTests", "EntityNumberingTests", "FeedLocationTests"]
+# Fast, broad suites that come with every selection: what the app understands of the daemon's
+# answers, how a view asks, what may be sent, and where updates come from.
+SMOKE = {
+    "PacerClientTests": ["RecordedAnswerTests"],
+    "PacerFeedTests": ["ReadsTests", "MenuBarLineTests"],
+    "PacerCoreTests": ["TelemetryConsentTests", "FeedLocationTests"],
+}
 
 MAX_CHANGED = 40          # more changed Swift files than this: run everything
 MAX_FRACTION = 0.6        # a selection above this share of the suites: run everything
@@ -63,8 +66,8 @@ NOT_BUILD_PREFIXES = (
 NOT_BUILD_FILES = {".gitignore", ".worktreeinclude", "LICENSE", "README.md", "AGENTS.md", "CLAUDE.md"}
 # Scripts under bin/ that a build does run (the rest are tools around it).
 BUILD_SCRIPTS = {
-    "bin/build-env.sh", "bin/build-git-info.sh", "bin/dev-vendor.sh", "bin/dev-seed-packages.sh", "bin/dev-generate.sh", "Package.resolved",
-    "bin/fetch-forecast-weights.sh", "bin/build-duckdb-xcframework.sh", "bin/build-pacerd.sh",
+    "bin/build-env.sh", "bin/build-git-info.sh", "bin/dev-seed-packages.sh", "bin/dev-generate.sh", "Package.resolved",
+    "bin/build-pacerd.sh",
 }
 
 # Declarations at the top level only: a nested type is reached through its
@@ -245,9 +248,10 @@ def tests(files: list[str]) -> str:
         say(f"test-changed: {len(chosen & suites)} of {len(suites)} suites reached; running everything")
         return "ALL"
 
-    by_target.setdefault("PacerCoreTests", set()).update(SMOKE)
+    for target, names in SMOKE.items():
+        by_target.setdefault(target, set()).update(names)
     total = sum(len(v) for v in by_target.values())
-    say(f"test-changed: {total} suites and test functions ({len(SMOKE)} of them smoke) "
+    say(f"test-changed: {total} suites and test functions ({sum(map(len, SMOKE.values()))} of them smoke) "
         f"in {', '.join(sorted(by_target))}")
     # No `$` in the pattern: it passes through make. A suite's tests have ids
     # `<Target>.<Suite>/…`, a free function's `<Target>.<name>(…)`.

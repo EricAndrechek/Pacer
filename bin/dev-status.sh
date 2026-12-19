@@ -6,11 +6,10 @@ set -euo pipefail
 
 INSTALLED_APP="/Applications/Pacer.app"
 LOG_DIR="$HOME/Library/Logs/Pacer"
-STORE_DIR="$HOME/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer"
-LEGACY_STORE_DIR="$HOME/Library/Group Containers/group.com.ericandrechek.pacer"
+ENGINE_DIR="$HOME/Library/Application Support/pacer-core"
+ENGINE_LABEL="com.ericandrechek.pacer.engine"
 
-# Legacy daemon labels — only checked so we can warn if migration
-# from the old daemon-based architecture didn't complete cleanly.
+# Of the Swift daemon that Pacer had long ago.
 LEGACY_DEV_LABEL="com.ericandrechek.pacer.daemon.dev"
 LEGACY_SMAPP_LABEL="com.ericandrechek.pacer.daemon"
 
@@ -35,13 +34,26 @@ bold "App process"
 if pid=$(pgrep -f '/Pacer\.app/Contents/MacOS/Pacer$' 2>/dev/null) && [ -n "${pid}" ]; then
     ok "Pacer.app running (pid $(echo "${pid}" | tr '\n' ' '))"
 else
-    warn "Pacer.app not running — open it (or 'make open') to start collection"
+    warn "Pacer.app not running — open it (or 'make open')"
 fi
 
-# Migration: warn loudly if a legacy daemon registration is still
-# around. Old installs left these and they'd race the new in-process
-# collection. `make install` cleans them up automatically; this is
-# just a guard against partial states.
+# What counts, whether or not the app is open (docs/mac-app-design.md)
+echo
+bold "Engine"
+if launchctl print "gui/$(id -u)/${ENGINE_LABEL}" >/dev/null 2>&1; then
+    ok "macOS runs it (${ENGINE_LABEL})"
+else
+    warn "not registered with macOS: it runs while the app is open, or is another Pacer's"
+fi
+if version=$(curl -fsS --max-time 3 --unix-socket "${ENGINE_DIR}/pacer.sock" http://localhost/healthz 2>/dev/null); then
+    ok "answers: ${version}"
+else
+    fail "no answer at ${ENGINE_DIR}/pacer.sock"
+fi
+if [ -d "${ENGINE_DIR}" ]; then
+    ok "its data: $(du -sh "${ENGINE_DIR}" 2>/dev/null | cut -f1 | tr -d ' ') in ${ENGINE_DIR}"
+fi
+
 echo
 bold "Migration check (legacy daemon should NOT be present)"
 legacy_found=0
@@ -70,31 +82,6 @@ if [ -d "${LOG_DIR}" ]; then
     done
 else
     warn "${LOG_DIR} does not exist (app hasn't started)"
-fi
-
-# SwiftData store
-echo
-bold "SwiftData store"
-if [ -d "${STORE_DIR}" ]; then
-    ok "App Group container exists at ${STORE_DIR}"
-    if [ -f "${STORE_DIR}/pacer.sqlite" ]; then
-        size=$(wc -c <"${STORE_DIR}/pacer.sqlite" | tr -d ' ')
-        ok "pacer.sqlite (${size} bytes)"
-    else
-        warn "pacer.sqlite not yet created (open the app once)"
-    fi
-else
-    warn "App Group container missing — Pacer.app hasn't run yet"
-fi
-
-# Legacy container (pre-Sequoia rename, 2026-05-07). Migration runs
-# automatically on first launch with the new container; this is just
-# a heads-up if the old one is still around so the user can clean it.
-if [ -d "${LEGACY_STORE_DIR}" ]; then
-    if [ -f "${LEGACY_STORE_DIR}/pacer.sqlite" ]; then
-        warn "Legacy container still present at ${LEGACY_STORE_DIR}"
-        warn "  (Pacer migrated to TeamID-prefixed container; safe to remove old via 'make clean-data')"
-    fi
 fi
 
 # Recent log lines (most useful for AI debugging)

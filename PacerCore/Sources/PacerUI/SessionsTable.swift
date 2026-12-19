@@ -76,7 +76,7 @@ public struct PacerSessionsTable: View {
     static let projectIdealWidth: CGFloat = 88
     static let lastActiveIdealWidth: CGFloat = 84
 
-    /// - `rows`: from `rows(_:)`, cached by the screen.
+    /// - `rows`: of `row(…)`, kept by the screen.
     /// - `showProject`: the Project column, for a list that spans projects
     ///   (Day detail). Project detail's sessions are all one project.
     public init(
@@ -157,24 +157,23 @@ public struct PacerSessionsTable: View {
         }
     }
 
-    /// The rows for `sessions`. A screen builds these once per change of its
-    /// sessions and keeps them; the table sorts them itself.
-    public static func rows(_ sessions: [SessionRow]) -> [Row] {
-        sessions.map { session in
-            PacerUsageRow(
-                id: session.sessionId,
-                label: pacerModelDisplayName(session.topModel),
-                subtitle: String(session.sessionId.prefix(8)),
-                color: pacerModelColor(session.topModel),
-                tokens: session.tokens,
-                costParts: session.cost,
-                cost: session.cumulativeCostUSD,
-                extra: PacerSessionExtra(
-                    projectPath: session.projectPath,
-                    projectName: pacerShortPath(session.projectPath),
-                    firstSeenAt: session.firstSeenAt,
-                    lastSeenAt: session.lastSeenAt))
-        }
+    /// One session's row. A screen builds these once per change of its sessions and keeps them;
+    /// the table sorts them itself.
+    public static func row(
+        id: String, name: String? = nil, model: String, projectPath: String, projectName: String,
+        firstAt: Date, lastAt: Date, tokens: TokenBreakdown, cost: CostComponents, total: Double
+    ) -> Row {
+        PacerUsageRow(
+            id: id,
+            label: pacerModelDisplayName(model),
+            subtitle: name ?? String(id.prefix(8)),
+            color: pacerModelColor(model),
+            tokens: tokens,
+            costParts: cost,
+            cost: total,
+            extra: PacerSessionExtra(
+                projectPath: projectPath, projectName: projectName,
+                firstSeenAt: firstAt, lastSeenAt: lastAt))
     }
 
     /// A sort stored before the shared table. Its "id" and "model" columns

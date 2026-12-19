@@ -38,11 +38,11 @@ jobs:
       - name: Fetch the watcher and the curated history at this commit
         run: |
           base="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}"
-          mkdir -p research/price-history PacerCore/Sources/PacerCore/Resources
+          mkdir -p research/price-history
           curl -fsSL --retry 3 -o research/price-history/watch_catalog_prices.py \
             "$base/research/price-history/watch_catalog_prices.py"
-          curl -fsSL --retry 3 -o PacerCore/Sources/PacerCore/Resources/price-history.json \
-            "$base/PacerCore/Sources/PacerCore/Resources/price-history.json"
+          curl -fsSL --retry 3 -o research/price-history/curated.json \
+            "$base/research/price-history/curated.json"
 
       - name: Diff the catalogs against the curated price history
         env:

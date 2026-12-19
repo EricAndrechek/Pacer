@@ -64,7 +64,7 @@ public enum WidgetRefreshLog {
     /// The file in the App Group container, or nil when the container is
     /// not reachable (an unsigned test runner).
     public static func defaultURL() -> URL? {
-        try? PacerStore.sharedContainerURL().appendingPathComponent(fileName)
+        AppGroup.folder?.appendingPathComponent(fileName)
     }
 
     // MARK: - Lines

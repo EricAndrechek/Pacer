@@ -477,24 +477,6 @@ struct TopDaysTableAgreementTests {
         let columns: Set<UsageColumn> = Set(TopDaysSort.allCases.map(\.column))
         #expect(columns == Set(UsageColumn.allCases))
     }
-
-    @Test("a day's parts are the sum of its models' parts")
-    func dayParts() {
-        let rows: [DailyRow] = [
-            DailyRow(date: "2026-10-01", model: "m1", inputTokens: 1, outputTokens: 2,
-                     cacheReadTokens: 3, cacheCreation5mTokens: 4, cacheCreation1hTokens: 5,
-                     totalCostUSD: 15, cost: CostComponents(input: 1, output: 2, cacheRead: 3,
-                                                            cacheWrite5m: 4, cacheWrite1h: 5)),
-            DailyRow(date: "2026-10-01", model: "m2", inputTokens: 1, outputTokens: 1,
-                     cacheReadTokens: 1, cacheCreation5mTokens: 1, cacheCreation1hTokens: 1,
-                     totalCostUSD: 50, cost: CostComponents(input: 10, output: 20, cacheRead: 5,
-                                                            cacheWrite5m: 7, cacheWrite1h: 8)),
-        ]
-        let day: DayTotal? = DayRanking.totals(rows).first
-        let expected = CostComponents(input: 11, output: 22, cacheRead: 8, cacheWrite5m: 11, cacheWrite1h: 13)
-        #expect(day?.costParts == expected)
-        #expect(day?.cost == 65)
-    }
 }
 
 @Suite("Usage table height")
@@ -528,28 +510,27 @@ struct UsageTableHeightTests {
 @Suite("Sessions on the shared table")
 struct SessionsTableTests {
 
-    static let session = SessionRow(
-        sessionId: "3fa291c0-aaaa-4bbb-8ccc-123456789abc",
-        firstSeenAt: Date(timeIntervalSince1970: 1_790_000_000),
-        lastSeenAt: Date(timeIntervalSince1970: 1_790_011_520),
-        projectPath: "/tmp/acme-web", ccVersion: "2.1.4", cumulativeCostUSD: 12.5,
-        cumulativeInputTokens: 1, cumulativeOutputTokens: 20, cumulativeCacheReadTokens: 300,
-        cumulativeCacheCreation5mTokens: 4_000, cumulativeCacheCreation1hTokens: 50_000,
-        topModel: "claude-opus-4-7",
-        cost: CostComponents(input: 0.5, output: 3, cacheRead: 4, cacheWrite5m: 2, cacheWrite1h: 3))
-
     @Test("a session is its model over its short id, with its parts and its times")
-    func row() throws {
-        let row: PacerSessionsTable.Row = try #require(PacerSessionsTable.rows([Self.session]).first)
-        #expect(row.id == Self.session.sessionId)
-        #expect(row.label == pacerModelDisplayName("claude-opus-4-7"))
-        #expect(row.subtitle == "3fa291c0")
-        #expect(row.tokens == Self.session.tokens)
-        #expect(row.costParts == Self.session.cost)
-        #expect(row.cost == 12.5)
-        #expect(row.extra.projectName == pacerShortPath("/tmp/acme-web"))
-        #expect(row.extra.duration == 11_520)
-        #expect(pacerSessionDuration(row.extra.duration) == "3h 12m")
+    func row() {
+        let tokens = TokenBreakdown(inputTokens: 1, outputTokens: 20, cacheReadTokens: 300,
+                                    cacheCreation5mTokens: 4_000, cacheCreation1hTokens: 50_000)
+        let cost = CostComponents(input: 0.5, output: 3, cacheRead: 4, cacheWrite5m: 2, cacheWrite1h: 3)
+        func row(named name: String?) -> PacerSessionsTable.Row {
+            PacerSessionsTable.row(
+                id: "3fa291c0-aaaa-4bbb-8ccc-123456789abc", name: name, model: "claude-opus-4-7",
+                projectPath: "/tmp/acme-web", projectName: "acme-web",
+                firstAt: Date(timeIntervalSince1970: 1_790_000_000),
+                lastAt: Date(timeIntervalSince1970: 1_790_011_520), tokens: tokens, cost: cost, total: 12.5)
+        }
+        let unnamed = row(named: nil)
+        #expect(unnamed.label == pacerModelDisplayName("claude-opus-4-7"))
+        #expect(unnamed.subtitle == "3fa291c0")
+        #expect(unnamed.tokens == tokens)
+        #expect(unnamed.costParts == cost)
+        #expect(unnamed.cost == 12.5)
+        #expect(unnamed.extra.projectName == "acme-web")
+        #expect(pacerSessionDuration(unnamed.extra.duration) == "3h 12m")
+        #expect(row(named: "Fix the login").subtitle == "Fix the login")
     }
 
     @Test("a sort stored by the old sessions table carries over")

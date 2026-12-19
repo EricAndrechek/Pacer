@@ -156,9 +156,8 @@ and burns are rounded to six places. The other files run command lines:
   read the windows (`reads`), and the latest `verdict` on file.
 - `needs` names what the core lacks before stage 4 (`live`, `forecast`).
 
-After a change to the Swift rules, `PACER_GATE_VECTORS=write make test
-FILTER=GateVectorTests` writes every `expect` again. Without the variable the
-suite fails on any difference.
+Every `expect` is what Pacer 0.9's own code said. A rule that changes on purpose changes its
+vector by hand, with the reason below.
 
 ## Where the core differs
 

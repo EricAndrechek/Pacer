@@ -58,6 +58,18 @@ struct BackgroundAgentTests {
         await it.agent.endChild()
     }
 
+    @Test func anEngineThatHangsIsRegisteredAnew() async throws {
+        let it = try Setup(.enabled)
+        #expect(await it.agent.startAnew(inBackground: true).registration == .on)
+        #expect(it.service.calls == ["unregister", "register"])
+
+        let turnedOff = try Setup(.requiresApproval)
+        #expect(await turnedOff.agent.startAnew(inBackground: true).endsWithApp)
+        #expect(turnedOff.service.calls == [])
+        try await turnedOff.until { turnedOff.starts().count == 1 }
+        await turnedOff.agent.endChild()
+    }
+
     @Test func whenMacOSRefusesTheAppRunsItItself() async throws {
         let it = try Setup(.notFound)
         it.service.refuses = true
@@ -80,7 +92,8 @@ struct BackgroundAgentTests {
         let it = try Setup(.notFound, between: .milliseconds(300), script: "exit 0")
         let began = ContinuousClock.now
         await it.agent.keepCounting(inBackground: false)
-        try await it.until { it.starts().count == 3 }
+        // Not `==`: it goes on, and a busy Mac can look away while the third and the fourth come.
+        try await it.until { it.starts().count >= 3 }
         #expect(ContinuousClock.now - began >= .milliseconds(600))
         await it.agent.endChild()
         let count = it.starts().count

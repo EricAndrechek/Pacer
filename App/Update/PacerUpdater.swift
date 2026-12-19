@@ -203,7 +203,7 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
                 since: last,
                 id: FeedRequestIdentity.appHeaders())
             for (k, v) in FeedRequestHeaders.firstTodayHeader(
-                kind: .appcast, store: PacerPreferences.store, now: Date(),
+                store: PacerPreferences.store, now: Date(),
                 record: LaunchMode.isNormalLaunch) { headers[k] = v }
         }
         updater.httpHeaders = headers

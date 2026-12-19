@@ -12,7 +12,7 @@ struct UpdateInstallPolicyTests {
     private func menuBarOnly() -> P.Signals {
         P.Signals(sinceReady: 30, sinceUsed: 3 * 86400, userIdle: 2,
                   pacerActive: false, menuOpen: false, otherWindowOpen: false, editingText: false,
-                  dashboardOpen: false, storeOpening: false)
+                  dashboardOpen: false)
     }
 
     /// The dashboard kept open on a monitor while someone works in another app.
@@ -52,7 +52,7 @@ struct UpdateInstallPolicyTests {
         #expect(P.decide(s) == .install(.overdue))
     }
 
-    @Test("an open menu, a migrating store or edited text blocks even when held past the ceiling and away")
+    @Test("an open menu or edited text blocks even when held past the ceiling and away")
     func hardBlocks() {
         var base = dashboardOnAMonitor()
         base.sinceReady = 30 * 86400
@@ -61,16 +61,12 @@ struct UpdateInstallPolicyTests {
 
         var s = base; s.menuOpen = true
         #expect(P.decide(s) == .wait(.menuOpen))
-        s = base; s.storeOpening = true
-        #expect(P.decide(s) == .wait(.storeOpening))
         s = base; s.editingText = true
         #expect(P.decide(s) == .wait(.editingText))
 
         // And for the menu-bar-only case, which otherwise installs at once.
         var m = menuBarOnly(); m.menuOpen = true
         #expect(P.decide(m) == .wait(.menuOpen))
-        m = menuBarOnly(); m.storeOpening = true
-        #expect(P.decide(m) == .wait(.storeOpening))
     }
 
     @Test("Pacer in use or a second window blocks while someone is at the Mac, however long the hold")
@@ -248,12 +244,10 @@ struct UpdateInstallPolicyTests {
         #expect(P.decide(d) == .wait(.dashboardOpen))
     }
 
-    @Test("the hard blocks are checked in a fixed order, the store first")
+    @Test("the hard blocks are checked in a fixed order, the menu first")
     func blockOrder() {
         var s = menuBarOnly()
-        s.storeOpening = true; s.menuOpen = true; s.editingText = true; s.pacerActive = true; s.otherWindowOpen = true
-        #expect(P.decide(s) == .wait(.storeOpening))
-        s.storeOpening = false
+        s.menuOpen = true; s.editingText = true; s.pacerActive = true; s.otherWindowOpen = true
         #expect(P.decide(s) == .wait(.menuOpen))
         s.menuOpen = false
         #expect(P.decide(s) == .wait(.editingText))

@@ -1,8 +1,8 @@
 # Pacer dev workflow.
 #
-# Single-binary architecture: data collection runs inside the app
-# process (FSEvents + OAuth poller live in `App/Background/`). There
-# is no separate daemon binary anymore.
+# Pacer.app shows what its engine knows: `pacerd`, the Rust program from
+# core/, which is in the bundle and which macOS runs at login
+# (docs/mac-app-design.md).
 #
 # This Makefile is the single entry point for AI and humans alike.
 # All non-trivial logic lives in `bin/dev-*.sh` so each step is
@@ -30,7 +30,6 @@ INSTALLED_APP  := /Applications/Pacer.app
 LOG_DIR        := $(HOME)/Library/Logs/Pacer
 LOG_ERR        := $(LOG_DIR)/Pacer.err.log
 STORE_DIR      := $(HOME)/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer
-LEGACY_STORE   := $(HOME)/Library/Group Containers/group.com.ericandrechek.pacer
 
 # Heavy local targets run at utility QoS (`taskpolicy -c utility`: below the
 # owner's apps, on any core they leave free) and, while the Mac is busy, with
@@ -38,7 +37,7 @@ LEGACY_STORE   := $(HOME)/Library/Group Containers/group.com.ericandrechek.pacer
 # is the owner's own build and never uses these. See bin/build-env.sh.
 BG := $(shell bin/build-env.sh prefix)
 # A machine-wide cap on how many heavy steps run at once (PACER_HEAVY_SLOTS,
-# default 2): test, verify, test-ingest-parity, ingest-harness, upgrade-matrix.
+# default 2): test, verify, app.
 # Empty under CI, PACER_FOREGROUND=1, PACER_HEAVY_SLOTS=0, or inside a step that
 # already holds a slot. See bin/heavy-slot.py.
 HEAVY := $(shell bin/build-env.sh slot)
@@ -46,11 +45,8 @@ SLOT = $(if $(HEAVY),$(HEAVY) -l "$(notdir $(CURDIR)) $@" --)
 
 # Mark targets that don't produce a file as PHONY so make doesn't
 # get confused if a file with the same name appears.
-.PHONY: help build vendor fetch-weights prune verify verify-changed test test-changed test-make-summary test-dev-changed test-heavy-slots test-dev-slots app install uninstall reinstall \
-        logs logs-tail widget-log status open clean-data perf-snapshot screenshots verify-data \
-        verify-archive test-ingest-parity ingest-harness archive-metadata-gate upgrade-matrix lint-hangs \
-        assign-accounts reassign-account \
-        pricing-snapshot
+.PHONY: help build vendor prune verify verify-changed test test-changed test-make-summary test-dev-changed test-heavy-slots test-dev-slots app install uninstall reinstall \
+        logs logs-tail widget-log status open perf-snapshot screenshots lint-hangs
 
 # Default target — show help so a bare `make` doesn't do something
 # surprising.
@@ -67,13 +63,8 @@ help:  ## Show this help.
 # Build / test
 # ------------------------------------------------------------------
 
-vendor:  ## Make sure Vendor/DuckDB.xcframework and the bundled forecast weights are here (cloned, copied or fetched), and pacerd built from core/ for this Mac. Every build target runs it first.
-	@$(REPO_ROOT)/bin/dev-vendor.sh
-	@$(REPO_ROOT)/bin/fetch-forecast-weights.sh
+vendor:  ## Build pacerd from core/ for this Mac, into Vendor/pacerd. Every build target runs it first.
 	@$(BG) $(REPO_ROOT)/bin/build-pacerd.sh
-
-fetch-weights:  ## Fetch the forecast networks Pacer bundles (Timestral 5M + 28M) into Vendor/ForecastWeights, SHA-256 pinned. `make vendor` runs it.
-	@$(REPO_ROOT)/bin/fetch-forecast-weights.sh --verify
 
 prune:  ## Remove worktrees + branches already merged into main (squash merges included), older than a day. A built worktree is ~1–2 GB.
 	@wt step prune --foreground
@@ -102,35 +93,10 @@ verify-changed:  ## `make verify`, unless nothing the app build reads changed si
 # Convenience alias.
 build: verify  ## Alias for `verify`.
 
-verify-archive:  ## Prove the DuckDB archive can give back every field it was given (14 days, read-only). Quits Pacer for the lock, then restarts it.
-	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
-	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ARCHIVE_ROUNDTRIP=1 /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E 'roundtrip|^\[Pacer\]' || true
-	@open -g -a Pacer
-
-assign-accounts:  ## Assign historical usage to an account. SPEC='<accountId>|<fromISO|->|<throughISO|->[;…]' or SPEC=list. Quits Pacer for the store, then restarts it.
-	@osascript -e 'quit app "Pacer"' 2>/dev/null || true
-	@for i in $$(seq 1 30); do pgrep -x Pacer >/dev/null || break; sleep 1; done; sleep 2
-	@PACER_ACCOUNT_ASSIGN='$(SPEC)' /Applications/Pacer.app/Contents/MacOS/Pacer 2>&1 | grep -E "^(assign|accounts|unattributed|every|activation|  |\[Pacer\])" || true
-	@open -g -a Pacer
-
-reassign-account:  ## Move history between accounts. FROM=<ISO> TO=<ISO|now> WRONG=<accountId> RIGHT=<accountId>. The running app applies it on its next scan; no restart.
-	@test -n "$(FROM)" -a -n "$(TO)" -a -n "$(WRONG)" -a -n "$(RIGHT)" || { echo "usage: make reassign-account FROM=… TO=…|now WRONG=… RIGHT=…"; exit 2; }
-	@to='$(TO)'; [ "$$to" = now ] && to=$$(date -u +%Y-%m-%dT%H:%M:%SZ); \
-	tmp="$(STORE_DIR)/.account-reassign.json.tmp"; \
-	printf '{"from":"%s","to":"%s","wrongAccount":"%s","rightAccount":"%s"}\n' '$(FROM)' "$$to" '$(WRONG)' '$(RIGHT)' > "$$tmp" && \
-	mv "$$tmp" "$(STORE_DIR)/account-reassign.json" && \
-	echo "queued [$(FROM) … $$to) $(WRONG) → $(RIGHT); watch: grep reassign $(LOG_ERR)"
-
-verify-data:  ## Check every rollup against the raw samples in the REAL store. Read-only; exits non-zero on any inconsistency.
-	@$(REPO_ROOT)/bin/dev-verify-data.sh
-
-test:  ## Run the PacerCore unit + ground-truth tests, all of them. FILTER='<regex>' runs only the matching ones (swift test --filter).
+test:  ## Run the PacerCore tests, all of them. FILTER='<regex>' runs only the matching ones (swift test --filter).
 	@# PACER_ISOLATED_DEFAULTS keeps the suite off the machine's App Group
-	@# defaults. Tests publish fixture account ids through the same keys the
-	@# running app reads, and one leaked `orgA` scoped the live app (and the
-	@# screenshot renderer) to an account with no rows. PacerPreferences also
-	@# detects a test process on its own; this is the half that cannot drift.
+	@# defaults, which the running app reads. PacerPreferences also detects a
+	@# test process on its own; this is the half that cannot drift.
 	@# The recipe exits with `swift test`'s own status, saved before anything
 	@# is printed. Each test process leaves a per-process defaults
 	@# plist in ~/Library/Preferences (cfprefsd writes it back even after the
@@ -172,37 +138,14 @@ test-heavy-slots:  ## Self-test of the heavy-step slot lock (bin/heavy-slot.py):
 test-dev-slots:  ## Self-test of the warm builder slots (bin/dev-slot.sh) in a throwaway repo: distinct slots, held not reissued, release refuses unpushed work, stale-lock reclaim, clean keeps build products, stdout contract. Seconds, no build.
 	@python3 -I bin/dev-slot-test.py
 
-lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, @Query in always-mounted views, formatters in view bodies, stderr writes, store work in a hop to main), and the shapes Xcode 16's type checker times out on in CI (#580). A grep; seconds. See bin/lint-hang-patterns.sh, bin/lint-xcode16-shapes.py.
+lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash (sync XPC on main, formatters in view bodies, stderr writes), and the shapes Xcode 16's type checker times out on in CI (#580). A grep; seconds. See bin/lint-hang-patterns.sh, bin/lint-xcode16-shapes.py.
 	@bin/lint-hang-patterns.sh --self-test
 	@bin/lint-hang-patterns.sh
 	@python3 -I bin/lint-xcode16-shapes.py --self-test
 	@python3 -I bin/lint-xcode16-shapes.py
 
-test-ingest-parity: vendor  ## Both ingest paths (line parser, DuckDB importer) over one fixture tree must leave identical rows (#334). CI runs it.
-	@snap="$(CURDIR)/PacerCore/.build/leak-before.txt"; mkdir -p PacerCore/.build; bin/test-leak-guard.sh before "$$snap"; \
-		$(SLOT) $(BG) bin/dev-ingest-parity.sh --fixtures; status=$$?; \
-		rm -f "$$HOME"/Library/Preferences/pacer.testprocess.*.plist; \
-		bin/test-leak-guard.sh after "$$snap" || status=1; exit $$status
-
-archive-metadata-gate:  ## #275's differential gate: an independent Python pass over CLAUDE=<frozen claude dir> against ARCHIVE=<archive copy>'s metadata tables, per day (turn starts by origin, tool calls and result sizes by tool), within 0.5%. Needs the duckdb CLI. See bin/dev-archive-metadata-gate.py.
-	@python3 -I bin/dev-archive-metadata-gate.py "$(CLAUDE)" "$(ARCHIVE)"
-
-ingest-harness: vendor  ## Rule 8 for a branch, no app launch: ingest CLAUDE=<frozen claude dir> into STORE=<store copy> (or a new store), print TOTALS + per-phase time and bytes written. ARCHIVE=, RESTORE=1 (restore from ARCHIVE, #526), OUT=, CONFIG=debug optional. See bin/dev-ingest-harness.sh.
-	@PACER_INGEST_CLAUDE_DIR="$(CLAUDE)" PACER_INGEST_STORE="$(STORE)" PACER_INGEST_ARCHIVE="$(ARCHIVE)" \
-		PACER_INGEST_RESTORE="$(RESTORE)" \
-		PACER_INGEST_CONFIG="$(or $(CONFIG),release)" \
-		$(SLOT) $(BG) bin/dev-ingest-harness.sh "$(or $(OUT),$(TMPDIR)pacer-ingest-harness)"
-
-upgrade-matrix: vendor  ## Skipped releases: open each of the last LAST=5 releases' stores (or TAGS="v0.8.0 …") with this tree in one step; rows, totals, verify-data, archive and a quiet second launch must hold. CLAUDE=<frozen claude dir> required; STORE=<a real store copy> optional; stores cached in CACHE= (outside the repo). No app launch. See bin/upgrade-matrix.sh.
-	@PACER_MATRIX_CLAUDE_DIR="$(CLAUDE)" PACER_MATRIX_TAGS="$(TAGS)" PACER_MATRIX_LAST="$(LAST)" \
-		PACER_MATRIX_CACHE="$(CACHE)" PACER_MATRIX_OUT="$(OUT)" PACER_MATRIX_STORE="$(STORE)" \
-		$(SLOT) $(BG) bin/upgrade-matrix.sh
-
 verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — only run it with the machine owner's explicit go-ahead, for that run. See AGENTS.md "Never take over the machine".
 	@bin/verify-menubar-tooltip.sh
-
-pricing-snapshot:  ## Refresh the embedded pricing snapshot (LiteLLM main + models.dev anthropic gap-fill). Commit the resulting JSON.
-	@bin/update-pricing-snapshot.sh
 
 screenshots: verify  ## README screenshots: real window, synthetic data. CI → docs/screenshots; locally APPROVED=1 → screenshots/preview (captures the screen invisibly — see bin/dev-screenshots.sh).
 	@bin/dev-screenshots.sh $(if $(APPROVED),--owner-approved,)
@@ -231,7 +174,7 @@ resolve-packages:  ## After editing a package pin in project.yml: regenerate, re
 install: vendor  ## Build + sign + notarize + copy to /Applications. Cleans up legacy daemon registration. Quits and re-opens Pacer.app if it was running. Idempotent. CONFIGURATION=Release builds what users run.
 	@PACER_BUILD_CONFIGURATION="$(or $(CONFIGURATION),Debug)" $(REPO_ROOT)/bin/dev-install.sh
 
-uninstall:  ## Quit GUI + remove /Applications/Pacer.app + clean up legacy daemon plist. Preserves SwiftData and logs.
+uninstall:  ## Quit GUI + remove /Applications/Pacer.app + its engine's login agent. What Pacer stored and its logs stay.
 	@$(REPO_ROOT)/bin/dev-uninstall.sh
 
 # `reinstall` captures whether Pacer.app is currently running BEFORE
@@ -287,27 +230,8 @@ open:  ## Open Pacer.app from /Applications.
 	fi
 	@open "$(INSTALLED_APP)"
 
-perf-snapshot:  ## Capture CPU sample + top + log + sqlite stats for the running Pacer.app. No GUI interaction. Output: ~/Library/Logs/Pacer/perf-snapshots/<ts>/summary.txt
+perf-snapshot:  ## What the running Pacer and its engine cost: processor time, memory, where the app spends it. Only looks. Output: ~/Library/Logs/Pacer/perf-snapshots/<time>/summary.txt
 	@$(REPO_ROOT)/bin/dev-perf-snapshot.sh
-
-# ------------------------------------------------------------------
-# Destructive utilities (no shortcut alias; user must spell it out)
-# ------------------------------------------------------------------
-
-clean-data:  ## DESTRUCTIVE: also remove SwiftData store and logs. Prompts for confirmation.
-	@echo "About to remove:"
-	@echo "  $(STORE_DIR)/pacer.sqlite (and -wal/-shm)"
-	@echo "  $(LEGACY_STORE)/pacer.sqlite (and -wal/-shm)  [pre-Sequoia container]"
-	@echo "  $(LOG_DIR)/*"
-	@read -p "Continue? [y/N] " yn; \
-	if [ "$$yn" = "y" ] || [ "$$yn" = "Y" ]; then \
-		rm -f "$(STORE_DIR)/pacer.sqlite" "$(STORE_DIR)/pacer.sqlite-wal" "$(STORE_DIR)/pacer.sqlite-shm"; \
-		rm -f "$(LEGACY_STORE)/pacer.sqlite" "$(LEGACY_STORE)/pacer.sqlite-wal" "$(LEGACY_STORE)/pacer.sqlite-shm"; \
-		rm -f "$(LOG_DIR)"/*.log; \
-		echo "Wiped."; \
-	else \
-		echo "Cancelled."; \
-	fi
 
 .PHONY: record record-relaunch
 ## Record Pacer's window (only Pacer's pixels) through a scenario, lined up with
@@ -319,18 +243,13 @@ record-relaunch:
 	@SCENARIO=relaunch bin/dev-record.sh $(if $(APPROVED),--owner-approved,)
 
 .PHONY: render-live
-## Render the real cards against the real store to PNGs (see bin/dev-render-live.sh).
-## Every page by default, the menu bar's dropdown (`menu`) among them, with the
-## live meter's estimates as the app shows them.
-## Usage: make render-live            (all accounts + each account)
+## Draw the app's views with a daemon's real numbers to PNGs, without a window
+## (bin/dev-render-live.sh).
+## Usage: make render-live                (all accounts together, then each)
 ##        make render-live SCOPES=all
-##        make render-live PAGES=menu,pace
-##        make render-live UNPRICED=claude-opus-4-7   (draw that model as price pending)
-##        make render-live PAGES=history COLLECTION=auto   (History and Projects scoped to each collection;
-##                                         or COLLECTION=<name or id>[,…])
-##        make render-live PAGES=historySwitch COLLECTION=auto   (History caught mid-switch to each
-##                                         collection, its read held; logs a ✓/✗ verdict per image)
-##        make render-live PAGES=pace,resetMarks   (a used limit reset, #594: on the card where the
-##                                         readings hold one, and on made-up readings that do)
+##        make render-live PAGES=menu,label
+##        make render-live PAGES=menu HOLD=60   (what the page costs while it is open)
+##        make render-live APP=<a Pacer.app> PACER_SOCKET=<a daemon's socket>
+## bin/dev-invented.py starts a daemon with an invented history.
 render-live:
-	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_COLLECTION="$(COLLECTION)" PACER_RENDER_UNPRICED="$(UNPRICED)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
+	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_APP="$(APP)" PACER_RENDER_HOLD="$(HOLD)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"

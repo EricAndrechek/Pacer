@@ -12,6 +12,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
@@ -21,20 +22,27 @@ const LABEL: &str = "com.ericandrechek.pacer.core";
 const YES: &str = "setup --yes";
 const REMOVE: &str = "setup --remove --yes";
 
+/// Setup takes the first port that is free, and the service opens it a moment later. Two tests
+/// at a time could both find the same one free, and the one that comes too late moves to
+/// another when it is set up again.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// A home with a launchd of its own, in which no service outlives the test.
 struct Mac {
     home: Home,
     program: PathBuf,
+    /// Let go last, when the service has ended.
+    _alone: MutexGuard<'static, ()>,
 }
 
 impl Mac {
     fn new() -> Self {
-        let home = Home::new();
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/launchctl");
-        put_program(&fake, &home.path("bin/launchctl"));
+        // A test that failed has ended its service too.
+        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         Self {
-            home,
+            home: home_with_launchctl(),
             program: PACER.into(),
+            _alone: alone,
         }
     }
 
@@ -48,8 +56,7 @@ impl Mac {
 
     /// Nothing of whoever runs the tests is in it, with `first` in front.
     fn path(&self, first: &str) -> String {
-        let own = self.home.path("bin");
-        format!("{first}{}:/usr/bin:/bin:/usr/sbin:/sbin", own.display())
+        format!("{first}{}", path_of(&self.home))
     }
 
     fn run(&self, line: &str) -> (Option<i32>, String) {
@@ -134,6 +141,20 @@ impl Drop for Mac {
         self.launchctl("bootout", LABEL);
         wait_for("the end of the service", || self.shown().is_none());
     }
+}
+
+fn home_with_launchctl() -> Home {
+    let home = Home::new();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/launchctl");
+    put_program(&fake, &home.path("bin/launchctl"));
+    home
+}
+
+fn path_of(home: &Home) -> String {
+    format!(
+        "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+        home.path("bin").display()
+    )
 }
 
 fn said(output: &Output) -> (Option<i32>, String) {
@@ -396,13 +417,13 @@ fn where_pacer_is_another_program_it_stays_and_this_one_is_called_by_its_path() 
 /// that.
 #[test]
 fn a_build_for_development_leaves_the_launchd_of_its_person_alone() {
-    let (mac, real) = (Mac::new(), Mac::new());
+    let (mac, real) = (Mac::new(), home_with_launchctl());
     for line in [YES, "doctor", REMOVE] {
         let mut command = mac.command(line);
-        let (code, said) = said(&command.env("PATH", real.path("")).output().unwrap());
+        let (code, said) = said(&command.env("PATH", path_of(&real)).output().unwrap());
         assert_eq!(code, Some(0), "{line}: {said}");
         assert!(!said.contains("Add a background service"), "{said}");
         assert!(!mac.agents().exists());
     }
-    assert!(!real.home.path("bin/launchd").exists(), "nobody asked it");
+    assert!(!real.path("bin/launchd").exists(), "nobody asked it");
 }

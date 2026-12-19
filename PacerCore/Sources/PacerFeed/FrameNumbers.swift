@@ -1,0 +1,82 @@
+import Foundation
+import PacerClient
+import PacerCore
+import PacerUI
+
+// What the window says around its tabs: its title, the pill in its toolbar, and whose numbers
+// it shows.
+
+public extension ShownLimits {
+    /// "5h 23% • 7d 41%", which the Dock and ⌘-Tab show too. Empty until something was read.
+    func title(now: Date) -> String {
+        windows.filter { !$0.isScoped }.compactMap { window in
+            window.fuelRow(now: now).used.map { "\(window.shortName) \(pacerWholePercent($0))" }
+        }.joined(separator: " • ")
+    }
+}
+
+/// An account to choose from.
+public struct ScopeChoice: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let isSignedIn: Bool
+
+    public init(id: String, name: String, isSignedIn: Bool) {
+        self.id = id
+        self.name = name
+        self.isSignedIn = isSignedIn
+    }
+
+    public static func read(_ daemon: PacerClient) async throws -> [ScopeChoice] {
+        try await daemon.accounts().accounts.filter { !$0.unattributed }.map {
+            ScopeChoice(id: $0.id, name: $0.label, isSignedIn: $0.isActive)
+        }
+    }
+}
+
+/// When Pacer last heard of anything.
+public struct LastHeard: Equatable, Sendable {
+    /// From a session.
+    public var usedAt: Date?
+    /// From the limits.
+    public var readAt: Date?
+
+    public init(usedAt: Date?, readAt: Date?) {
+        self.usedAt = usedAt
+        self.readAt = readAt
+    }
+
+    /// `account` is nil for all of them together.
+    public init(_ daemon: PacerClient, account: String?) async throws {
+        let snapshot = try await daemon.snapshot(account: account)
+        self.init(usedAt: snapshot.session?.lastActiveAt, readAt: snapshot.dataSource.lastSampleAt)
+    }
+}
+
+/// The pill in the toolbar: "active" while an agent works, "live", or how old the numbers are.
+public struct FreshnessPill: Equatable, Sendable {
+    public let state: FreshnessPulse.Freshness
+    public let text: String
+    public let help: String
+
+    /// `heard` is nil until it was asked.
+    public init(_ heard: LastHeard?, now: Date) {
+        guard let heard else {
+            (state, text, help) = (.none, "—", "")
+            return
+        }
+        if let usedAt = heard.usedAt, LiveSessionActivity.from(lastSeen: usedAt, now: now) == .active {
+            (state, text) = (.live, "active")
+            help = "Claude Code active — last write \(usedAt.formatted(date: .omitted, time: .standard))"
+            return
+        }
+        guard let last = [heard.usedAt, heard.readAt].compactMap({ $0 }).max() else {
+            (state, text, help) = (.none, "no data yet", "No activity yet.")
+            return
+        }
+        let age = now.timeIntervalSince(last)
+        state = age < 120 ? .live : age < 600 ? .recent : .stale
+        text = state == .live ? "live" : PacerReadAge.string(last, now: now)
+        help = "Last activity: \(last.formatted(date: .numeric, time: .standard))"
+    }
+}

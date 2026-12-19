@@ -604,12 +604,12 @@ jobs:
           fi
 
           # The price history rides along: the app refreshes it from beside
-          # the appcast (CuratedPriceHistory.remoteURL) and falls back to the
-          # copy bundled in the release it ships with. Exits non-zero, after
+          # the appcast (core/crates/pacer/src/prices.rs) and falls back to the
+          # copy built into it. Exits non-zero, after
           # trying both, when either copy did not publish: the run goes red and
           # the log and the job summary say which.
           bin/publish-feeds.sh release \
-            --prices "${GITHUB_WORKSPACE}/PacerCore/Sources/PacerCore/Resources/price-history.json" \
+            --prices "${GITHUB_WORKSPACE}/research/price-history/curated.json" \
             -- "${item_args[@]}"
 
       - name: Wait for the site to serve the new feed
@@ -708,7 +708,7 @@ jobs:
           base_arg=()
           [ "${base}" = origin/main ] || base_arg=(--base-ref "${base}")
           bin/publish-feeds.sh release --no-push --work "${P}/publish" ${base_arg[@]+"${base_arg[@]}"} \
-            --prices "${GITHUB_WORKSPACE}/PacerCore/Sources/PacerCore/Resources/price-history.json" \
+            --prices "${GITHUB_WORKSPACE}/research/price-history/curated.json" \
             -- "${publish_args[@]}"
           cmp "${P}/publish/site/site/public/appcast.xml" "${preview}" \
             || { echo "::error::the publish script's site copy is not the previewed feed"; exit 1; }

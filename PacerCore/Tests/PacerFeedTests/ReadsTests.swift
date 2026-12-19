@@ -1,0 +1,216 @@
+import AppKit
+import PacerClient
+import PacerTestSandbox
+import SwiftUI
+import Synchronization
+import Testing
+@testable import PacerFeed
+
+@Suite("How a view gets its numbers")
+@MainActor
+struct ReadsTests {
+
+    @MainActor
+    private final class Told {
+        var answers: [Result<Int, PacerClientError>] = []
+    }
+
+    /// What was read, in the order it was asked for.
+    private final class Reads: Sendable {
+        private let count = Mutex(0)
+        private let errors: [PacerClientError]
+        private let takes: Duration
+
+        init(takes: Duration = .zero, failingFirst errors: [PacerClientError] = []) {
+            self.takes = takes
+            self.errors = errors
+        }
+
+        var asked: Int { count.withLock { $0 } }
+
+        func read() async throws -> Int {
+            let number = count.withLock { $0 += 1; return $0 }
+            if takes > .zero { try await Task.sleep(for: takes) }
+            if number <= errors.count { throw errors[number - 1] }
+            return number
+        }
+    }
+
+    private static let quick = { var pace = Reading<Int, Int>.Pace(); pace.least = .zero
+        pace.most = .zero; pace.afterTrouble = .milliseconds(50); return pace }()
+
+    private func reading(_ rig: Rig, _ reads: Reads, pace: Reading<Int, Int>.Pace = quick) -> (Told, Task<Void, Never>) {
+        let told = Told()
+        let reading = Reading(feed: rig.feed, topics: [.usage], question: 0, read: { _, _ in try await reads.read() },
+                              pace: pace)
+        return (told, Task { await reading.run { told.answers.append($0) } })
+    }
+
+    @Test func itIsAskedAtOnceAndAgainForItsTopicsOnly() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads()
+        let (told, task) = reading(rig, reads)
+        #expect(await until { told.answers == [.success(1)] })
+        rig.changes.say("limits")
+        await aMoment()
+        #expect(reads.asked == 1)
+        rig.changes.say("usage")
+        #expect(await until { told.answers == [.success(1), .success(2)] })
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    /// While an agent works something changes every second. A question that takes longer still
+    /// gets its answer, and is asked once more for all that changed meanwhile.
+    @Test func aSlowQuestionIsAnsweredThoughThingsGoOnChanging() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads(takes: .milliseconds(400))
+        let (told, task) = reading(rig, reads)
+        #expect(await until { reads.asked == 1 })
+        for _ in 0..<5 { rig.changes.say("usage") }
+        #expect(await until { told.answers.count == 2 })
+        await aMoment()
+        #expect(reads.asked == 2)
+        #expect(told.answers == [.success(1), .success(2)])
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    @Test func troubleIsToldAndTheQuestionAskedAgain() async {
+        let rig = Rig()
+        await rig.start()
+        let (told, task) = reading(rig, Reads(failingFirst: [.away, .busy]))
+        #expect(await until { told.answers.count == 3 })
+        #expect(told.answers == [.failure(.away), .failure(.busy), .success(3)])
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    /// A question that the daemon refuses is refused the next time too.
+    @Test func aRefusedQuestionIsNotAskedAgainForNothing() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads(failingFirst: [.refused("no such account")])
+        let (told, task) = reading(rig, reads)
+        #expect(await until { told.answers.count == 1 })
+        await aMoment()
+        #expect(reads.asked == 1)
+        rig.changes.say("usage")
+        #expect(await until { told.answers.last == .success(2) })
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    @Test func anAnswerNobodyWaitsForAnyMoreIsDropped() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads(takes: .milliseconds(200))
+        let (told, task) = reading(rig, reads)
+        #expect(await until { reads.asked == 1 })
+        task.cancel()
+        await task.value
+        #expect(told.answers.isEmpty)
+        rig.feed.stop()
+    }
+
+    @Test func nothingIsAskedWhileNobodyCanSee() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads()
+        let (told, task) = reading(rig, reads)
+        #expect(await until { told.answers.count == 1 })
+        rig.sleep()
+        rig.changes.say("usage")
+        rig.changes.say("usage")
+        await aMoment()
+        #expect(reads.asked == 1)
+        rig.wake()
+        #expect(await until { told.answers == [.success(1), .success(2)] })
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    /// One question keeps the daemon busy for a tenth of the time at most, and nobody waits
+    /// longer than half a minute for what is new.
+    @Test func aQuestionWaitsLongerTheLongerItTook() {
+        let pace = Reading<Int, Int>.Pace()
+        #expect(pace.after(.milliseconds(5)) == .seconds(1))
+        #expect(pace.after(.milliseconds(600)) == .milliseconds(5400))
+        #expect(pace.after(.seconds(20)) == .seconds(30))
+    }
+
+    // MARK: - On a screen
+
+    /// What the card below was drawn with, newest last.
+    @MainActor
+    @Observable
+    final class Stage {
+        var account: String? = "acme"
+        @ObservationIgnored var drawn: [Answer<String>] = []
+    }
+
+    private struct Card: View {
+        let stage: Stage
+        let feed: CoreFeed
+        @State private var name = Answer<String>()
+
+        var body: some View {
+            stage.drawn.append(name)
+            return Text(name.value ?? "—")
+                .reads($name, on: [.accounts], for: stage.account, feed: feed) { daemon, account in
+                    _ = try await daemon.version()
+                    return account ?? "all"
+                }
+        }
+    }
+
+    @Test func aCardIsDrawnWithItsAnswerAndWithTheNextQuestions() async {
+        let rig = Rig()
+        await rig.start()
+        let stage = Stage()
+        let window = NSWindow(contentRect: NSRect(x: -60_000, y: -60_000, width: 200, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Card(stage: stage, feed: rig.feed))
+        window.layoutIfNeeded()
+        #expect(await until { stage.drawn.last?.value == "acme" })
+        #expect(stage.drawn.first?.value == nil)
+
+        // The same answer draws nothing.
+        let passes = stage.drawn.count
+        rig.changes.say("accounts")
+        try? await Task.sleep(for: .seconds(2))
+        #expect(stage.drawn.count == passes)
+
+        // The answer before stays, marked, until the new one is there.
+        stage.account = nil
+        #expect(await until { stage.drawn.last?.value == "all" })
+        #expect(stage.drawn.contains { $0.value == "acme" && $0.isOfAnother })
+        #expect(stage.drawn.last?.isOfAnother == false)
+
+        // The daemon goes: what is there stays, with why there is nothing newer.
+        rig.daemon.stop()
+        rig.changes.hangUp()
+        stage.account = "globex"
+        #expect(await until { stage.drawn.last?.trouble == .away })
+        #expect(stage.drawn.last?.value == "all")
+        window.contentView = nil
+        rig.feed.stop()
+    }
+    /// As the menu's content is while the menu is closed: it has to be right, and of the right
+    /// size, at the moment it opens.
+    @Test func whatIsInNoWindowIsReadToo() async {
+        let rig = Rig()
+        await rig.start()
+        let stage = Stage()
+        let host = NSHostingView(rootView: Card(stage: stage, feed: rig.feed))
+        host.layoutSubtreeIfNeeded()
+        #expect(await until { stage.drawn.last?.value == "acme" })
+        stage.account = "globex"
+        #expect(await until { stage.drawn.last?.value == "globex" })
+        withExtendedLifetime(host) {}
+        rig.feed.stop()
+    }
+}
