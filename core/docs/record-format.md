@@ -61,7 +61,11 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   the source's smallest difference, `low_by` how much higher the truth may be. The key
   names whose limit it is, its `window`, `scope`, `scope_of`, `source` and the minute.
   Whose: the `account`, else the `writer` and its `login`, else the `session`, else the
-  `writer`.
+  `writer`. Three marks are there only when they are true. `scope_is_number`: `scope_of` is
+  the provider's number and not a name. `undated`: `at` is when it was heard, and it may be
+  older; its key ends with that word and the session. `unheard`: the source does not hear
+  whose the session's answers are any more, so what linked the session before says nothing
+  about this reading and those after it.
   What a source says of an account and of none of its limits, such as how much was paid for
   beyond the plan, is in the extras of the first reading from each time it was said.
 - **account**: from `at` on, a session, or else a login (`login`; absent for the machine's

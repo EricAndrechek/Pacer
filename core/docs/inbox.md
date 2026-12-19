@@ -84,6 +84,11 @@ remembers what it stored, and one that others store behind its back it would not
 A level that stays is stored every five minutes, and a daemon knows of the times in between only
 itself. So with one, a level that did not move can look up to five minutes older than it is.
 
+A file from a later time than now was written while the clock was ahead. Those are read first,
+whatever they say of when, and what they say of the limits counts as a level without a date. A
+reading that is ten minutes older than the one before it came after the clock was set back, and is
+stored like the first.
+
 Ended at any moment, the next one does it again, and a fact stored twice is one fact. A file that
 cannot be read is left for a minute, as its writer may be in the middle of it, then counted as
 skipped and deleted. While 2,000 files in `taken/` cannot be stored, no more are moved.
