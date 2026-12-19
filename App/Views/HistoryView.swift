@@ -13,7 +13,7 @@ struct HistoryView: View {
     @State private var page = ProjectsPageState.shared
     @State private var history = Answer<History>()
     @State private var modalRoot: PacerModalDestination?
-    @State private var collectionsSheet: ProjectsView.CollectionsSheet?
+    @State private var collectionsSheet: CollectionsSheet?
 
     var body: some View {
         // Read here and captured, not read inside the scaffold's stored closure (AGENTS.md).
@@ -34,20 +34,17 @@ struct HistoryView: View {
             if let shown = history.value {
                 HistoryCards(
                     history: shown, filter: filter, isOfAnother: history.isOfAnother,
+                    openCollections: { collectionsSheet = .init(mode: $0) },
                     openDay: { day in
                         Log.write("Navigation", "open day \(day)")
                         modalRoot = .day(day)
-                    },
-                    openCollections: { collectionsSheet = .init(mode: $0) })
+                    })
             } else {
                 FirstAnswer(trouble: history.trouble)
             }
         }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
-        .sheet(item: $collectionsSheet) { sheet in
-            CollectionsManager(startNew: sheet.mode == .new)
-                .onAppear { Analytics.capture(.detailOpened(.collectionsManager)) }
-        }
+        .collectionsSheet($collectionsSheet)
         .reads(
             $history, on: [.usage, .accounts, .projects, .settings],
             for: History.Question(
@@ -62,8 +59,8 @@ private struct HistoryCards: View {
     let history: History
     let filter: String
     let isOfAnother: Bool
+    let openCollections: (CollectionsSheet.Mode) -> Void
     let openDay: (String) -> Void
-    let openCollections: (ProjectsView.CollectionsSheet.Mode) -> Void
 
     var body: some View {
         // One that is gone counts as none. The daemon answers for all projects then.

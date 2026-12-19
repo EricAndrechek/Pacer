@@ -136,6 +136,20 @@ import Testing
         #expect(numbers.summary.stats.map(\.value) == ["1", "2", "$3.00"])
     }
 
+    /// As when somebody joins it with another while its detail is open.
+    @Test func theDetailOfOneThatBecamePartOfAnotherIsThatOfTheOther() async throws {
+        let projects = #"""
+            {"projects":[{"id":"git:app","name":"app","also":["folder:old"]}],"others":[],"pairs":[],"suggestions":[]}
+            """#
+        let nothing = answer()
+        let daemon = FakeDaemon { $0.answer(body: $0.path == "/v1/projects" ? projects : nothing) }
+        defer { daemon.stop() }
+        let numbers = try await ProjectNumbers(
+            PacerClient(socket: daemon.socket), .init(id: "folder:old", account: nil, range: .all))
+        #expect(numbers.project?.name == "app")
+        #expect(daemon.questions.filter { $0.contains("project=git:app") }.count == 4)
+    }
+
     /// The strip begins with the range, but with the first use for all time.
     @Test func theFirstCardOfAProjectNobodyUsedHasNoMean() throws {
         let now = try #require(ISO8601DateFormatter().date(from: "2026-10-15T12:00:00Z"))

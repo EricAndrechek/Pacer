@@ -4,6 +4,30 @@ import PacerFeed
 import PacerUI
 import SwiftUI
 
+/// What the sheet of collections opens with. One value, so that the sheet cannot open with another
+/// collection than the one that was clicked (#140).
+struct CollectionsSheet: Identifiable {
+    enum Mode { case manage, new, edit(String) }
+    let id = UUID()
+    let mode: Mode
+}
+
+extension View {
+    /// For the Projects and the History tab.
+    func collectionsSheet(_ sheet: Binding<CollectionsSheet?>) -> some View {
+        self.sheet(item: sheet) { sheet in
+            Group {
+                switch sheet.mode {
+                case .manage: CollectionsManager()
+                case .new: CollectionsManager(startNew: true)
+                case .edit(let id): CollectionsManager(editCollectionID: id)
+                }
+            }
+            .onAppear { Analytics.capture(.detailOpened(.collectionsManager)) }
+        }
+    }
+}
+
 /// The collections, to make, change and delete, over the Projects and the History tab. A collection
 /// is a way to look at some projects together: unlike a merge it changes nothing about them, and a
 /// project can be in several.

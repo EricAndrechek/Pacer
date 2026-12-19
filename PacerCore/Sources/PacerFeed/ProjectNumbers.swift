@@ -18,7 +18,8 @@ public struct ProjectNumbers: Equatable, Sendable {
         }
     }
 
-    /// What people call it and set for it. Nil for one that the daemon does not know any more.
+    /// What people call it and set for it. It is the other one where the one that was asked for has
+    /// become part of it, also while its detail is open. Nil for one that the daemon does not know.
     public let project: Projects.Project?
     public let summary: PacerSummaryModel
     /// The days that had any use, each with its models.
@@ -30,13 +31,14 @@ public struct ProjectNumbers: Equatable, Sendable {
 
     public init(_ daemon: PacerClient, _ question: Question) async throws {
         let now = PacerClock.now
-        var only: [UsageQuestion.Part: [String]] = [.project: [question.id]]
+        let project = try await daemon.projects().project(question.id)
+        var only: [UsageQuestion.Part: [String]] = [.project: [project?.id ?? question.id]]
         if let account = question.account { only[.account] = [account] }
         let since = question.range.since(now: now).map { DayKey.of($0) }
         func used(_ grain: UsageQuestion.Grain = .all, by part: UsageQuestion.Part) async throws -> Usage {
             try await daemon.usage(UsageQuestion(from: since.map { .day($0) }, grain: grain, by: [part], only: only))
         }
-        project = try await daemon.projects().projects.first { $0.id == question.id }
+        self.project = project
         days = try await used(.day, by: .model).dayBuckets
         models = try await used(by: .model).modelRows
         folders = try await used(by: .subfolder).subfolderRows
@@ -73,6 +75,13 @@ public struct ProjectNumbers: Equatable, Sendable {
     }
 }
 
+extension Projects {
+    /// By any of its ids.
+    func project(_ id: String) -> Project? {
+        projects.first { $0.id == id } ?? projects.first { $0.also?.contains(id) == true }
+    }
+}
+
 public extension Usage {
     /// One for each day of an answer `grain: .day, by: [.model]`, the oldest first.
     var dayBuckets: [PacerChartBucket] {
@@ -82,20 +91,5 @@ public extension Usage {
             days.add(day, row.breakdown, model: row.model ?? Self.unknown)
         }
         return days.buckets()
-    }
-
-    /// One for each place in a project, of an answer `by: [.subfolder]`.
-    var subfolderRows: [PathUsageRow] {
-        let known = Dictionary((subfolders ?? []).map { ($0.id, $0) }) { first, _ in first }
-        return rows.map { row in
-            let id = row.subfolder ?? ""
-            let trees = known[id]?.worktrees ?? 0
-            let used = row.breakdown
-            return PacerUsageRow(
-                id: id, label: row.subfolder.map { $0.isEmpty ? "(root)" : $0 } ?? Self.unknown,
-                subtitle: trees == 0 ? nil : "+\(trees) worktree\(trees == 1 ? "" : "s")",
-                tokens: used.tokens, costParts: used.cost, cost: row.costUSD ?? 0,
-                extra: PacerPathExtra(sessions: row.sessions, path: known[id]?.path))
-        }
     }
 }

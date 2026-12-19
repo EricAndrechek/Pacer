@@ -4,28 +4,9 @@ import PacerFeed
 import PacerUI
 import SwiftUI
 
-/// The search and the collection of the Projects tab. Not `@State` of the page, which is made anew
-/// at each visit: they stay for as long as the app runs, and a new launch begins without.
-@MainActor
-@Observable
-final class ProjectsPageState {
-    static let shared = ProjectsPageState()
-    var searchText = ""
-    /// The id of a collection, and "" for all projects.
-    var collectionFilter = ""
-}
-
 /// The Projects tab: what was used in each project in a range of days, with the collections that
 /// people sort them into. The range, the search and the collection narrow all of it.
 struct ProjectsView: View {
-    /// What the sheet of collections opens with. One value, so that the sheet cannot open with
-    /// another collection than the one that was clicked (#140).
-    struct CollectionsSheet: Identifiable {
-        enum Mode: Equatable { case manage, new, edit(String) }
-        let id = UUID()
-        let mode: Mode
-    }
-
     @State private var tab = Answer<ProjectsTab>()
     @State private var page = ProjectsPageState.shared
     /// `page.searchText`, once the typing pauses.
@@ -48,9 +29,10 @@ struct ProjectsView: View {
         // would redraw that one alone (AGENTS.md, "SwiftUI state and data flow").
         let account = UsageScope.shared.accountId
         let range = range
-        let collection = page.collectionFilter
-        let typed = page.searchText
         let shown = tab.value
+        // One that is gone counts as none.
+        let collection = shown?[page.collectionFilter]?.id ?? ""
+        let typed = page.searchText
         let trouble = tab.trouble
         let isOfAnother = tab.isOfAnother
         let search = search
@@ -72,8 +54,8 @@ struct ProjectsView: View {
                             onJoinOthers: { joining = JoinProjectsRequest(target: $0) },
                             onNewCollection: { collectionsSheet = .init(mode: .new) })
                     }
-                } else if trouble == nil {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+                } else {
+                    FirstAnswer(trouble: trouble)
                 }
             }
             .opacity(isOfAnother ? 0.5 : 1)
@@ -97,16 +79,7 @@ struct ProjectsView: View {
             JoinProjectsSheet(request: request)
                 .onAppear { Analytics.capture(.detailOpened(.bulkMerge)) }
         }
-        .sheet(item: $collectionsSheet) { sheet in
-            Group {
-                switch sheet.mode {
-                case .manage: CollectionsManager()
-                case .new: CollectionsManager(startNew: true)
-                case .edit(let id): CollectionsManager(editCollectionID: id)
-                }
-            }
-            .onAppear { Analytics.capture(.detailOpened(.collectionsManager)) }
-        }
+        .collectionsSheet($collectionsSheet)
         .pacerModalNavigation(modalRoot, root: $modalRoot)
     }
 
