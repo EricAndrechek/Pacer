@@ -3,11 +3,12 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use pacer_daemon::{Errand, Hub};
+use pacer_api::{Moment, Trouble, Why};
+use pacer_daemon::{Errand, Hub, LimitsOnline};
 use pacer_domain::{Fact, UtcMs};
 use pacer_platform_native::keychain::LoginKeychain;
 use pacer_ports::{Filter, Keychain, SessionQuery, Store, Views, Web};
-use pacer_source_claude::{Around, Asking};
+use pacer_source_claude::{Around, Asking, Hindrance, Outcome};
 
 use super::Thing;
 
@@ -66,6 +67,36 @@ impl Limits {
         });
         round.says.iter().for_each(|sentence| hub.say(sentence));
         self.left = hub.push(round.facts).err().unwrap_or_default();
+        hub.limits_online(match web {
+            None => LimitsOnline::Off,
+            Some(_) => {
+                let logins = self.asking.hindrances(hub.clock().now()).into_iter();
+                let logins = logins.map(|(account, it)| (account, it.map(trouble)));
+                LimitsOnline::Of(logins.collect())
+            }
+        });
+    }
+}
+
+/// In the words of the API.
+fn trouble(hindrance: Hindrance) -> Trouble {
+    let (why, next) = match hindrance {
+        Hindrance::RequestsOnly => (Why::NoLogin, None),
+        Hindrance::Ended => (Why::LoginEnded, None),
+        Hindrance::Unanswered(outcome, next) => {
+            let why = match outcome {
+                Outcome::NoNetwork => Why::NoNetwork,
+                Outcome::TooOften => Why::TooOften,
+                Outcome::SignedOut => Why::SignedOut,
+                Outcome::NotUnderstood => Why::NotUnderstood,
+                Outcome::Refused | Outcome::Answered => Why::Refused,
+            };
+            (why, next)
+        }
+    };
+    Trouble {
+        why,
+        next_try_at: next.map(Moment),
     }
 }
 

@@ -45,6 +45,8 @@ fn day(ago: i64, percent: f64, session: &str) -> LimitReading {
         resets: Some(UtcMs(NOON + 2 * HOUR)),
         at_end: vec![],
         refusing: None,
+        binding: None,
+        severity: None,
         extras: Extras::default(),
     }
 }
@@ -565,6 +567,38 @@ fn one_limit_that_two_sources_know_by_other_names_is_told_once() {
         told([named(3, 13.0), numbered(Some("model-ode-5"))]).len(),
         2
     );
+}
+
+/// A session hears neither, and the window that it tells of is the same one.
+#[test]
+fn what_only_a_list_says_stands_until_the_reset() {
+    let listed = |ago, binding| LimitReading {
+        source: SourceId::new("poll"),
+        session: None,
+        binding: Some(binding),
+        severity: Some(if binding { "warning" } else { "normal" }.into()),
+        ..of("one", day(ago, 40.0, ""))
+    };
+    let told = |readings: &[LimitReading]| {
+        let world = World::new(readings.iter().cloned().map(Fact::from));
+        let mut all = limits_now(&world.0.store, UtcMs(NOON)).unwrap();
+        let reading = all.remove(0).reading;
+        (reading.binding, reading.severity)
+    };
+    let heard = of("one", day(1, 41.0, "s1"));
+    let warning = (Some(true), Some("warning".to_owned()));
+    let normal = (Some(false), Some("normal".to_owned()));
+    assert_eq!(told(std::slice::from_ref(&heard)), (None, None));
+    assert_eq!(told(&[listed(9, true), heard.clone()]), warning);
+    assert_eq!(
+        told(&[listed(9, true), listed(5, false), heard.clone()]),
+        normal
+    );
+    let of_the_day_before = LimitReading {
+        resets: Some(UtcMs(NOON - 3 * HOUR)),
+        ..listed(200, true)
+    };
+    assert_eq!(told(&[of_the_day_before, heard]), (None, None));
 }
 
 #[test]

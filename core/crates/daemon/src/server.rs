@@ -246,7 +246,7 @@ fn changes(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
     }
     begin_stream(line)?;
     let mut is_first = true;
-    let mut widgets = 0;
+    let (mut widgets, mut online) = (0, 0);
     loop {
         // Before looking, as in `stream`.
         let times = hub.times();
@@ -256,6 +256,13 @@ fn changes(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
         if times.widgets != widgets {
             changes.topics.push(Changed::Widgets);
             widgets = times.widgets;
+        }
+        // Nothing of this is in the store either, so who comes back is told of it again.
+        if times.online != online {
+            if !changes.topics.contains(&Changed::Limits) {
+                changes.topics.push(Changed::Limits);
+            }
+            online = times.online;
         }
         if is_first || !changes.topics.is_empty() {
             line.write_all(short_frame("changes", &changes).as_bytes())?;

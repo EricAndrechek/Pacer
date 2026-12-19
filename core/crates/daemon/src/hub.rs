@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::answers::Answers;
 use crate::bell::Bell;
 use crate::keep::Keep;
+use crate::online::LimitsOnline;
 use crate::routes::{self, Refused, Reply};
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
@@ -56,6 +57,8 @@ pub(crate) struct Times {
     pub news: u64,
     /// The widgets' file was written. Never where nobody asked for one.
     pub widgets: u64,
+    /// Something else is in the way of asking for limits, or nothing is now.
+    pub online: u64,
 }
 
 #[derive(Default)]
@@ -70,6 +73,7 @@ struct State {
     up_to_date: Vec<String>,
     folders_left: usize,
     telemetry: Option<Telemetry>,
+    online: Arc<LimitsOnline>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -238,6 +242,22 @@ impl Hub {
         self.told.notify_all();
     }
 
+    /// How it stands with asking for limits, from whoever does.
+    pub fn limits_online(&self, online: LimitsOnline) {
+        let mut state = self.state();
+        if *state.online == online {
+            return;
+        }
+        state.online = Arc::new(online);
+        state.times.online += 1;
+        state.times.news += 1;
+        drop(state);
+        // The store is the same, and this is in the snapshot. Whoever makes one now holds it
+        // until it is done, and has read what was there before.
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.told.notify_all();
+    }
+
     /// Waits for as long as `is_old` says so of what there was to tell, for at most `most`.
     pub(crate) fn wait_while(&self, most: Duration, is_old: impl Fn(Times) -> bool) {
         let waiting = |state: &mut State| is_old(state.times) && !self.bell.is_stopping();
@@ -272,6 +292,7 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
+        let online = Arc::clone(&self.state().online);
         ask(&Answers {
             store: self.parts.store.as_ref(),
             names: &self.parts.names,
@@ -279,6 +300,7 @@ impl Hub {
             zone: &(self.parts.zone)(now),
             now,
             lag: self.lag(now),
+            online: &online,
             version: &self.parts.about.version,
         })
     }

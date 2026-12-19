@@ -6,19 +6,18 @@
 
 mod common;
 
-use pacer_daemon::Keep;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::Zone;
 
 use common::Home;
 use common::history::{history, ms, names, stored, testdata};
 
-/// What the app says of a window and the core cannot: `docs/api.md` has the reasons. An
-/// account has an `isActive` too, and the core says that.
-const NOT_SERVED: [&str; 3] = ["isActive", "severity", "burnPercentPerHour"];
+/// What the app says of a window and the core cannot: `docs/api.md` has the reasons.
+const NOT_SERVED: [&str; 1] = ["burnPercentPerHour"];
 
 /// What the core says and the app does not.
-const NEW_HERE: [&str; 1] = ["allUnderstood"];
+const NEW_HERE: [&str; 2] = ["allUnderstood", "lengthSeconds"];
 
 /// The metrics that tell of a forecast or of the app itself. The last one is served, but the
 /// app's has the number of its build too.
@@ -84,6 +83,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         names: &names,
         keep: &Keep::default(),
         lag: None,
+        online: &LimitsOnline::default(),
         version: "0",
         zone: &Zone::utc(),
         now: ms(&history.now),

@@ -19,6 +19,8 @@ use super::telling::{Holder, Telling};
 use super::{LoginState, state, switcher};
 use crate::Places;
 
+pub use hindrance::Hindrance;
+
 const URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// Without this the server does not take a login's token.
 const BETA: (&str, &str) = ("anthropic-beta", "oauth-2025-04-20");
@@ -413,6 +415,7 @@ fn keep(readings: Vec<LimitReading>, round: &mut Round) {
         .extend(facts.filter(|fact| fact.check().is_ok()));
 }
 
+mod hindrance;
 mod own;
 #[cfg(test)]
 mod tests;

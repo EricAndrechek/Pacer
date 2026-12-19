@@ -135,6 +135,9 @@ fn a_login_goes_to_one_server_and_into_nothing_that_pacer_writes() {
         said += &String::from_utf8_lossy(&output.stdout);
         said += &String::from_utf8_lossy(&output.stderr);
     }
+    let trouble = &daemon.json("/v1/snapshot")["dataSource"]["trouble"];
+    assert_eq!(trouble["why"], "no-network");
+    assert!(trouble["nextTryAt"].is_string());
     let is_seen = said.contains("has a login that can ask for limits (Ultra)");
     assert!(is_seen, "{said}");
     assert!(is_clean(said.as_bytes()), "{said}");
@@ -177,6 +180,13 @@ fn who_turned_it_off_or_may_not_ask_is_left_alone() {
     sign_in(&for_requests, r#""user:inference""#);
     let mut daemons = [start(&off, &address), start(&for_requests, &address)];
     assert!(guests.recv_timeout(Duration::from_secs(7)).is_err());
+
+    let why = |daemon: &Daemon| {
+        let answer = daemon.json("/v1/snapshot");
+        answer["dataSource"]["trouble"]["why"].clone()
+    };
+    assert_eq!(why(&daemons[0]), "off");
+    assert_eq!(why(&daemons[1]), "no-login");
 
     // While it runs, and without a new start.
     off.text("online limits on");

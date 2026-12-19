@@ -19,6 +19,7 @@ mod sessions;
 mod set_up;
 mod snapshot;
 mod stream;
+mod trouble;
 mod understood;
 mod usage;
 mod widgets;
@@ -40,6 +41,7 @@ pub use set_up::{
 };
 pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
+pub use trouble::{Trouble, Why};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{DailyUsage, DayRow, ModelRow, ModelUsage};
 pub use widgets::{

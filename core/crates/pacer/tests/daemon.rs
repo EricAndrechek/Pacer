@@ -82,6 +82,7 @@ fn whoever_shows_something_hears_when_to_ask_again() {
     home.transcript("acme/s1.jsonl", &[line(FIRST, "1", OPUS, "/work/acme")]);
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
+    daemon.wait_until_it_looked_for_logins();
     let asked = |query: &str| daemon.json(&format!("/v1/usage?{query}"));
     let revision = |answer: &Value| answer["revision"].as_u64().unwrap();
     let is_about = |event: &Value, topic: &str| {
@@ -109,13 +110,14 @@ fn whoever_shows_something_hears_when_to_ask_again() {
     let since = format!("/v1/changes?since={}", revision(&before));
     let missed = Events::of(&daemon, &since).next("changes");
     assert!(
-        is_about(&missed, "usage") && !is_about(&missed, "limits"),
+        is_about(&missed, "usage") && !is_about(&missed, "settings"),
         "{missed}"
     );
+    // What is in the way of limits has no revision, so who comes back asks for them again.
     let since = format!("/v1/changes?since={}", revision(&missed));
     assert_eq!(
         Events::of(&daemon, &since).next("changes")["topics"],
-        json!([])
+        json!(["limits"])
     );
 
     let refused = daemon.ask("GET /v1/changes?from=1 HTTP/1.1\r\n\r\n");

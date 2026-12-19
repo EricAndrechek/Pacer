@@ -16,6 +16,8 @@ use super::super::kept::{Last, Outcome};
 use super::super::switcher::tests::{ROSTER_TEXT, SECOND};
 use world::*;
 
+use super::hindrance::Hindrance;
+
 const ULTRA: &str = r#","subscriptionType":"max","rateLimitTier":"default_claude_max_20x""#;
 
 #[test]
@@ -252,6 +254,46 @@ fn what_came_of_the_last_question_is_kept_in_a_word() {
     // Not with another token, which nobody was asked with yet.
     world.sign_in(SECOND, "");
     assert_eq!(last(&world), None);
+}
+
+/// For whoever wonders why the last reading is old.
+#[test]
+fn what_keeps_the_server_from_saying_it_is_known() {
+    let mut world = World::new();
+    let of = |world: &World, name: Option<&str>| {
+        let name = name.map(|name| pacer_domain::AccountId::in_realm("anthropic", name));
+        world.asking.hindrances(world.now()).get(&name).copied()
+    };
+    world.round();
+    assert!(world.asking.hindrances(world.now()).is_empty());
+
+    // Whose it is nobody knows until the server says it.
+    world.sign_in(TOKEN, "");
+    world.server.says(TOKEN, Err(NetworkError::Unreachable));
+    world.round();
+    let again = Some(UtcMs(NOW + 5 * MINUTE));
+    let unreached = Hindrance::Unanswered(Outcome::NoNetwork, again);
+    assert_eq!(of(&world, None), Some(Some(unreached)));
+    world.server.is_of(TOKEN, "acme");
+    world.run(10 * MINUTE);
+    assert_eq!(of(&world, None), None);
+    assert_eq!(of(&world, Some("acme")), Some(None));
+
+    world.server.refuses(TOKEN, 429);
+    world.run(6 * MINUTE);
+    let Some(Some(Hindrance::Unanswered(Outcome::TooOften, Some(next)))) = of(&world, Some("acme"))
+    else {
+        panic!("{:?}", of(&world, Some("acme")));
+    };
+    assert!(next > world.now());
+    // With another login of the same account it can be asked.
+    world.server.is_of(SECOND, "acme");
+    world.put(".claude/.credentials.json", &login(SECOND, ""));
+    world.clock.set(UtcMs(next.0 - MINUTE));
+    world.round();
+    assert_eq!(of(&world, Some("acme")), Some(None));
+    world.clock.set(UtcMs(NOW + 100 * HOUR));
+    assert_eq!(of(&world, Some("acme")), Some(Some(Hindrance::Ended)));
 }
 
 #[test]
