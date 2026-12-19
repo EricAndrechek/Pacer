@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use pacer_domain::{AccountId, AccountLink, FactKey, LimitReading, SessionId, UtcMs, same_cycle};
+use pacer_domain::{
+    AccountId, AccountLink, FactKey, LimitReading, SessionId, UtcMs, WindowKind, same_cycle,
+};
 
 /// A limit that does not move is still written this often, to show it was watched.
 /// Meanwhile it moved by less than one step, so nothing is wrong by more.
@@ -18,6 +20,10 @@ const SET_BACK_MS: i64 = 10 * 60_000;
 /// work. Looked at only when there is more than a day's work leaves.
 const FORGET_AFTER_MS: i64 = 24 * 3_600_000;
 const MANY: usize = 2_000;
+
+/// Two sessions, or one that changed its login, can be at one level of two accounts. Those
+/// differ in when they reset. Servers give one moment a little differently each time.
+const SAME_MOMENT_MS: u64 = 60_000;
 
 /// What a window without a length is taken for when two resets are compared.
 const UNKNOWN_LENGTH_MS: i64 = 3_600_000;
@@ -42,8 +48,11 @@ impl Repeats {
         if self.is_told_by_plugin(&reading) {
             return vec![];
         }
-        if let Some((_, session, _)) = reading.unheard_session() {
-            self.accounts.remove(&session); // so that its next answer says whose it is
+        // Something else than its answers speaks for this session now. Its next one says
+        // again whose it is.
+        let is_unheard = reading.account.is_none() && !reading.undated;
+        if let Some(session) = reading.session.as_ref().filter(|_| is_unheard) {
+            self.accounts.remove(session);
         }
         self.forget(reading.at);
         let series = reading.series();
@@ -126,7 +135,10 @@ impl Repeats {
 
 fn says_the_same(a: &LimitReading, b: &LimitReading) -> bool {
     let length = a.length_ms.unwrap_or(UNKNOWN_LENGTH_MS);
+    let has_cycles = !matches!(a.kind, WindowKind::Continuous | WindowKind::None);
+    let is_nameless = a.account.is_none() && has_cycles;
     let cycle = match (a.resets, b.resets) {
+        (Some(a), Some(b)) if is_nameless => a.0.abs_diff(b.0) < SAME_MOMENT_MS,
         (Some(a), b @ Some(_)) => same_cycle(b, a, length),
         (None, None) => true,
         _ => false,

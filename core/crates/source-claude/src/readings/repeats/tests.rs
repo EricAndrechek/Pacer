@@ -81,6 +81,18 @@ fn the_last_reading_before_a_reset_is_kept() {
     assert_eq!(stored(taken), [(296, 99.0), (299, 99.0), (301, 99.0)]);
 }
 
+/// Review, finding 3: what tells it from the login before is when its windows reset.
+#[test]
+fn another_login_at_the_same_level_is_news() {
+    let nameless = |minute: i64, resets: i64| LimitReading {
+        account: None,
+        session: Some(SessionId::new("s1")),
+        ..reading(minute * MINUTE, 41, Some(resets * MINUTE))
+    };
+    let taken = [nameless(0, 200), nameless(1, 200), nameless(2, 260)];
+    assert_eq!(stored(taken), [(0, 41.0), (1, 41.0), (2, 41.0)]);
+}
+
 #[test]
 fn a_refusal_at_the_same_level_is_news() {
     let refused = LimitReading {

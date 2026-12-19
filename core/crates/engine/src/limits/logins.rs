@@ -5,6 +5,7 @@
 //! runs, and nothing says so. What does show is when the windows reset: no two logins have
 //! that in common for all of them.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use pacer_domain::{
@@ -169,8 +170,11 @@ struct Login {
     said: Cycles,
     /// And what was told of it without.
     all: Cycles,
-    /// When it was last told of, by something that knows when.
+    /// When it was last heard, by something that knows when, or whose level moved since it
+    /// was drawn before.
     heard: UtcMs,
+    /// And when something told of it first that may have been there for long.
+    met: UtcMs,
 }
 
 impl Login {
@@ -180,6 +184,7 @@ impl Login {
             said: Cycles::default(),
             all: Cycles::default(),
             heard: UtcMs(i64::MIN),
+            met: UtcMs(i64::MIN),
         }
     }
 
@@ -265,7 +270,7 @@ impl Logins {
         let nameless = nameless.filter(|(_, login)| login.account.is_none());
         let mut nameless: Vec<_> = nameless
             .filter(|(_, login)| !any_open || login.is_open(now))
-            .map(|(nth, login)| (std::cmp::Reverse(login.heard), nth))
+            .map(|(nth, login)| (Reverse((login.heard, login.met)), nth))
             .collect();
         nameless.sort_unstable();
         if !any_open {
@@ -298,6 +303,8 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
     // One that did not move is not told again each time, so what a teller said of the
     // others is remembered for as long as those windows last.
     let mut words: BTreeMap<(Teller, bool), (Word, Option<usize>)> = BTreeMap::new();
+    // What was drawn last without a date. Drawn again it says nothing.
+    let mut drawn: BTreeMap<(Teller, Limit), &LimitReading> = BTreeMap::new();
     let mut whose = Vec::with_capacity(readings.len());
     for told in readings.chunk_by(|a, b| a.at == b.at) {
         let at = told[0].at;
@@ -319,8 +326,14 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
                 None => logins.of_nameless(word, at, *before),
             };
             *before = Some(nth);
-            if !reading.undated {
-                logins.0[nth].heard = logins.0[nth].heard.max(at);
+            let login = &mut logins.0[nth];
+            let drawn = reading
+                .undated
+                .then(|| drawn.insert((self::teller(reading), limit(reading)), reading));
+            match drawn {
+                Some(None) => login.met = login.met.max(at),
+                Some(Some(last)) if last.amount == reading.amount => {}
+                _ => login.heard = login.heard.max(at),
             }
             whose.push(nth);
         }

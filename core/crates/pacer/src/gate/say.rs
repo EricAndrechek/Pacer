@@ -67,6 +67,9 @@ impl Told<'_> {
 
     /// `5h 41%, 7d 30% (safe limit 5h 98%, 7d 98%)`
     pub fn levels(&self) -> String {
+        if self.sight.binding.is_empty() {
+            return self.summary();
+        }
         format!("{} ({})", self.summary(), self.limits())
     }
 
@@ -80,6 +83,9 @@ impl Told<'_> {
             format!("{name} {:.0}%", window.percent)
         };
         let all: Vec<_> = self.sight.binding.iter().map(one).collect();
+        if all.is_empty() {
+            return "no level of a window that counts".to_owned();
+        }
         all.join(", ")
     }
 

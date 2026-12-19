@@ -230,6 +230,24 @@ fn a_reading_without_a_date_lowers_nothing() {
     assert_eq!(world.levels(), [" d 40"]);
 }
 
+/// Without a daemon, an old Claude Code gives none of them a date. The login that the
+/// machine is on is then the one whose level moved last, or that was met last, but not the
+/// one that was drawn last.
+#[test]
+fn an_idle_session_does_not_bring_its_login_back() {
+    let world = World::new([
+        undated(day(60, 40.0, "s1")).into(),
+        undated(later(day(20, 99.0, "s2"))).into(),
+        undated(day(10, 40.0, "s1")).into(),
+    ]);
+    let active = |world: &World| world.ask(|asked| asked.limits()).windows[0].percent;
+    assert_eq!(active(&world), 99.0);
+    world.learn([undated(day(2, 41.0, "s1")).into()]);
+    assert_eq!(active(&world), 41.0);
+    world.learn([later(day(1, 99.0, "s3")).into()]);
+    assert_eq!(active(&world), 99.0);
+}
+
 /// What it shows can be from before its account was known, or from after it changed.
 #[test]
 fn a_reading_without_a_date_puts_the_account_in_doubt() {
