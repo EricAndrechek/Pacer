@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#
+# build-pacerd.sh — the Rust program that goes into Pacer.app (docs/mac-app-design.md), from
+# core/ into Vendor/pacerd/pacerd, where project.yml takes it from.
+#
+#   bin/build-pacerd.sh          for this Mac, which is what every local build needs
+#   bin/build-pacerd.sh both     for Apple silicon and Intel, which a release needs
+#
+# `make vendor` runs it, so every build of the app has the core of its own checkout. Cargo
+# knows what is up to date: 4 to 5 minutes of one core the first time, a second after that.
+# Never from another worktree, as that one's core may be another.
+
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEST="$REPO_ROOT/Vendor/pacerd"
+
+case "${1:-native}" in
+  native | both) ;;
+  *) echo "usage: build-pacerd.sh [native|both]" >&2; exit 2 ;;
+esac
+
+# As much of the Mac as Xcode gets (bin/build-env.sh): all cores, or half of them while the
+# Mac is busy.
+read -r _ jobs <<<"$("$REPO_ROOT/bin/build-env.sh" xcode-jobs)" || true
+[ -z "${jobs:-}" ] || export CARGO_BUILD_JOBS="$jobs"
+
+"$REPO_ROOT/core/install/build-mac.sh" "$DEST" "${1:-native}"
+# Only when it is another one, or Xcode would copy it and sign it anew each time.
+if cmp -s "$DEST/pacer" "$DEST/pacerd"; then rm "$DEST/pacer"; else mv "$DEST/pacer" "$DEST/pacerd"; fi

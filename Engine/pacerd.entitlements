@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  The same App Group as the app and the widget, for which the engine writes what they show
+	  (docs/mac-app-design.md). The Team ID in front is what keeps macOS from asking; see
+	  docs/research/tcc-app-management.md.
+	-->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>YZXWMJ5VBY.com.ericandrechek.pacer</string>
+	</array>
+	<key>com.apple.security.get-task-allow</key>
+	<false/>
+</dict>
+</plist>

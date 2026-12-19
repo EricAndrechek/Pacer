@@ -77,6 +77,7 @@ jobs:
           generate-project: "false"
           duckdb: "false"
           forecast-weights: "false"
+          pacerd: "false"
 
       # `inputs.scenarios` is empty on a pull request: the update path only.
       - name: Build A, B and C

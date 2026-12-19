@@ -193,6 +193,7 @@ jobs:
       - uses: ./.github/actions/prepare-build
         with:
           generate-project: "false"
+          pacerd: "both"
 
       - name: Generate Xcode project
         run: bin/dev-generate.sh
@@ -276,10 +277,7 @@ jobs:
       - name: Sign the bundle
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        # Reuses the same inside-out signing order as bin/dev-install.sh:
-        # frameworks (Sparkle XPC services + helper + framework) first,
-        # then resource bundles, then the widget extension, finally the
-        # outer app bundle so its seal covers everything inside.
+        # With the script that signs local installs too. It verifies what it signed.
         run: |
           set -euo pipefail
           APP_PATH="$(find build -name "Pacer.app" -path "*/Build/Products/Release/*" | head -1)"
@@ -289,80 +287,10 @@ jobs:
             exit 1
           fi
           echo "App at: ${APP_PATH}"
-
-          IDENTITY="Developer ID Application: Eric Andrechek (${APPLE_TEAM_ID})"
-          APP_ENT="App/Pacer.entitlements"
-          WIDGET_ENT="Widgets/PacerWidgets.entitlements"
-          CLI_ENT="CLI/pacer.entitlements"
-
-          sign() {
-            local ent="$1" target="$2"
-            local args=(--force --options runtime --timestamp --sign "${IDENTITY}")
-            [ -n "${ent}" ] && args+=(--entitlements "${ent}")
-            codesign "${args[@]}" "${target}"
-          }
-
-          # Sparkle internals (deepest-first).
-          SPARKLE="${APP_PATH}/Contents/Frameworks/Sparkle.framework"
-          if [ -d "${SPARKLE}" ]; then
-            while IFS= read -r xpc; do
-              xpc_name="$(basename "${xpc}" .xpc)"
-              [ -e "${xpc}/Contents/MacOS/${xpc_name}" ] && \
-                sign "" "${xpc}/Contents/MacOS/${xpc_name}"
-              sign "" "${xpc}"
-            done < <(find "${SPARKLE}" -name "*.xpc" -type d)
-            for helper in \
-              "${SPARKLE}/Versions/Current/Autoupdate" \
-              "${SPARKLE}/Versions/Current/Updater.app"; do
-              [ -e "${helper}" ] && sign "" "${helper}"
-            done
-            sign "" "${SPARKLE}"
-          fi
-
-          # Every other embedded framework (Sentry, since the telemetry work).
-          # Plain frameworks with no nested helpers: one signature each. An
-          # unsigned framework fails notarization, so a new package that
-          # embeds one is covered without remembering to come back here.
-          while IFS= read -r fw; do
-            [ "$(basename "${fw}")" = "Sparkle.framework" ] && continue
-            sign "" "${fw}"
-          done < <(find "${APP_PATH}/Contents/Frameworks" -maxdepth 1 -name "*.framework" -type d)
-
-          # Any other dylibs Xcode emitted (PacerCore products, etc).
-          while IFS= read -r dylib; do
-            [ -e "${dylib}" ] && sign "" "${dylib}"
-          done < <(find "${APP_PATH}" -name "*.dylib" -type f)
-
-          # Resource bundles.
-          for bundle in \
-            "${APP_PATH}/Contents/Resources/PacerCore_PacerCore.bundle" \
-            "${APP_PATH}/Contents/PlugIns/PacerWidgets.appex/Contents/Resources/PacerCore_PacerCore.bundle"; do
-            [ -e "${bundle}" ] && sign "" "${bundle}"
-          done
-
-          # Widget extension.
-          sign "${WIDGET_ENT}" "${APP_PATH}/Contents/PlugIns/PacerWidgets.appex/Contents/MacOS/PacerWidgets"
-          sign "${WIDGET_ENT}" "${APP_PATH}/Contents/PlugIns/PacerWidgets.appex"
-
-          # The `pacer` command line (#194), with its own App Group
-          # entitlement so it can read the store with the local API off.
-          # Required, not optional: a release without it would ship a skill
-          # shim with nothing to run.
-          CLI_APP="${APP_PATH}/Contents/Helpers/PacerCLI.app"
-          [ -e "${CLI_APP}/Contents/Resources/PacerCore_PacerCore.bundle" ] && \
-            sign "" "${CLI_APP}/Contents/Resources/PacerCore_PacerCore.bundle"
-          sign "${CLI_ENT}" "${CLI_APP}"
-
-          # The crash relauncher (#412): a bare tool with no entitlements.
-          # Required: without it a crash leaves Pacer down until reopened.
-          sign "" "${APP_PATH}/Contents/Helpers/PacerRelauncher"
-
-          # Outer app bundle.
-          sign "${APP_ENT}" "${APP_PATH}"
-
-          codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
-          codesign --verify --strict --verbose=2 "${APP_PATH}/Contents/Helpers/PacerCLI.app"
-          codesign --verify --strict --verbose=2 "${APP_PATH}/Contents/Helpers/PacerRelauncher"
+          # Built by cargo and not by Xcode, so nothing else notices that one is for this
+          # runner alone.
+          for arch in arm64 x86_64; do lipo "${APP_PATH}/Contents/MacOS/pacerd" -verify_arch "${arch}"; done
+          bin/sign-app.sh "${APP_PATH}" "Developer ID Application: Eric Andrechek (${APPLE_TEAM_ID})"
           echo "APP_PATH=${APP_PATH}" >> "${GITHUB_ENV}"
 
       - name: Build DMG

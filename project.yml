@@ -132,6 +132,19 @@ targets:
       - path: Vendor/ForecastWeights
         type: folder
         buildPhase: resources
+      # The engine (docs/mac-app-design.md): the Rust program from core/, which
+      # `make vendor` builds (bin/build-pacerd.sh), and how macOS runs it at
+      # login (BackgroundAgent). bin/sign-app.sh signs it by the app's own
+      # identifier, which macOS wants of a program that may notify in its name.
+      - path: Vendor/pacerd/pacerd
+        buildPhase:
+          copyFiles:
+            destination: executables
+      - path: Engine/com.ericandrechek.pacer.engine.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     # Hand-managed Info.plist (vs GENERATE_INFOPLIST_FILE) so we can
     # carry Sparkle's keys (SUFeedURL, SUPublicEDKey, SUEnableAutomaticChecks).
     # Xcode's auto-generation only knows about the INFOPLIST_KEY_* aliases
@@ -264,8 +277,8 @@ targets:
       - target: PacerWidgets
       # The `pacer` command line (#194), at
       # Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer. Unsigned here like
-      # everything else; bin/dev-install.sh and release.yml sign it with its
-      # own entitlements before the app's seal.
+      # everything else; bin/sign-app.sh signs it with its own entitlements
+      # before the app's seal.
       - target: PacerCLI
         embed: true
         codeSign: false
@@ -273,8 +286,7 @@ targets:
           destination: wrapper
           subpath: Contents/Helpers
       # The crash relauncher (#412), at Contents/Helpers/PacerRelauncher.
-      # Signed by bin/dev-install.sh and release.yml before the app's seal,
-      # like the CLI.
+      # Signed by bin/sign-app.sh before the app's seal, like the CLI.
       - target: PacerRelauncher
         embed: true
         codeSign: false

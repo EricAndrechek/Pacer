@@ -27,6 +27,14 @@ inputs:
       needs it; only turn it off for jobs that never do.
     required: false
     default: "true"
+  pacerd:
+    description: >-
+      Restore or build the Rust program in the app (Vendor/pacerd,
+      bin/build-pacerd.sh): "native" for the runner, "both" for Apple silicon
+      and Intel, which a release needs, or "false" for jobs that never build the
+      app target.
+    required: false
+    default: "native"
 
 runs:
   using: composite
@@ -111,6 +119,25 @@ runs:
       if: inputs.forecast-weights == 'true'
       shell: bash
       run: bin/fetch-forecast-weights.sh --verify
+
+    # ---- pacerd -----------------------------------------------------------
+    # The engine in Pacer.app, from core/. Minutes of compiling, so once for each
+    # state of its source instead of once for each job of a run. The price list is
+    # built in, so it is in the key.
+    - name: Cache pacerd
+      if: inputs.pacerd != 'false'
+      id: pacerd-cache
+      uses: actions/cache@v6
+      with:
+        path: Vendor/pacerd
+        key: pacerd-${{ inputs.pacerd }}-${{ runner.arch }}-${{ hashFiles('core/crates/**', 'core/Cargo.*', 'core/rust-toolchain.toml', 'core/install/build-mac.sh', 'bin/build-pacerd.sh', 'site/public/price-history.json') }}
+
+    - name: Build pacerd
+      if: inputs.pacerd != 'false' && steps.pacerd-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ARCHS: ${{ inputs.pacerd }}
+      run: bin/build-pacerd.sh "$ARCHS"
 
     - name: Generate Xcode project
       if: inputs.generate-project == 'true'
