@@ -93,6 +93,8 @@ impl Kind for AccountLink {
 pub struct AccountLinks {
     sessions: BTreeMap<(ProviderId, SessionId), Vec<AccountLink>>,
     logins: BTreeMap<(ProviderId, WriterId, Option<LoginId>), Vec<AccountLink>>,
+    /// When a session was said to be unheard. See [`AccountLinks::and_unheard`].
+    unheard: BTreeMap<(ProviderId, SessionId), Vec<UtcMs>>,
 }
 
 impl AccountLinks {
@@ -119,6 +121,22 @@ impl AccountLinks {
         all
     }
 
+    /// With the moments at which a source said that it does not hear the answers of a
+    /// session any more ([`LimitReading::unheard`]). It heard them when it linked the
+    /// session, so the person has changed the login since, and the link has ended. That
+    /// counts for readings. A request stays with the last account that was known.
+    #[must_use]
+    pub fn and_unheard(
+        mut self,
+        moments: impl IntoIterator<Item = (ProviderId, SessionId, UtcMs)>,
+    ) -> Self {
+        for (provider, session, at) in moments {
+            let of = self.unheard.entry((provider, session)).or_default();
+            of.push(at);
+        }
+        self
+    }
+
     /// The account a request belonged to. What is known about its session comes
     /// first, then its login; the latest link that is not after the request
     /// decides. `None` means unknown, and is shown as that.
@@ -130,12 +148,14 @@ impl AccountLinks {
             at,
             ..
         } = request;
-        let (session, login) = (session.as_ref(), login.as_ref());
-        self.find(provider, session, request.writers(), login, *at)
+        let session = session.as_ref();
+        let session = session.and_then(|id| self.of_session(provider, id, *at));
+        let login = || self.of_login(provider, request.writers(), login.as_ref(), *at);
+        session.or_else(login).map(|link| &link.account)
     }
 
     /// The account a reading names, else the one a request of its session or login
-    /// would have had.
+    /// would have had, unless the session is unheard since.
     pub fn account_of_reading<'a>(&'a self, reading: &'a LimitReading) -> Option<&'a AccountId> {
         let LimitReading {
             provider,
@@ -144,9 +164,35 @@ impl AccountLinks {
             at,
             ..
         } = reading;
-        let (session, login) = (session.as_ref(), login.as_ref());
-        let find = || self.find(provider, session, reading.writers(), login, *at);
-        reading.account.as_ref().or_else(find)
+        if reading.account.is_some() {
+            return reading.account.as_ref();
+        }
+        let session = session.as_ref();
+        let session = session.and_then(|id| self.of_session(provider, id, *at));
+        let login = self.of_login(provider, reading.writers(), login.as_ref(), *at);
+        let link = match session {
+            // The session was not on the login that was known before it, either.
+            Some(link) if self.has_ended(link, *at) => {
+                login.filter(|login| login.at > link.at || link.at > *at)
+            }
+            Some(link) => Some(link),
+            None => login,
+        };
+        link.map(|link| &link.account)
+    }
+
+    /// Whether a session's link says nothing any more about a reading of `at`.
+    fn has_ended(&self, link: &AccountLink, at: UtcMs) -> bool {
+        let session = link.session.clone();
+        let unheard = session.and_then(|id| self.unheard.get(&(link.provider.clone(), id)));
+        let mut unheard = unheard.into_iter().flatten();
+        if link.at > at {
+            // The first one counts for what was before it, as long as nobody said that
+            // the session was unheard then.
+            unheard.any(|moment| *moment < link.at)
+        } else {
+            unheard.any(|moment| (link.at.0 + 1..=at.0).contains(&moment.0))
+        }
     }
 
     /// Whether `link` says nothing that was not known at its time: the same account
@@ -164,27 +210,24 @@ impl AccountLinks {
             .is_some_and(|known| known.account == link.account && known.evidence <= link.evidence)
     }
 
-    fn find<'w>(
+    fn of_session(&self, of: &ProviderId, id: &SessionId, at: UtcMs) -> Option<&AccountLink> {
+        let links = self.sessions.get(&(of.clone(), id.clone()))?;
+        // A session's account is first learned from an answer, just after its first
+        // request was made.
+        latest(links, at).or_else(|| latest(links, links.first()?.at))
+    }
+
+    fn of_login<'w>(
         &self,
         provider: &ProviderId,
-        session: Option<&SessionId>,
         mut writers: impl Iterator<Item = &'w WriterId>,
         login: Option<&LoginId>,
         at: UtcMs,
-    ) -> Option<&AccountId> {
-        let session = session.and_then(|id| {
-            let links = self.sessions.get(&(provider.clone(), id.clone()))?;
-            // A session's account is first learned from an answer, just after
-            // its first request was made.
-            latest(links, at).or_else(|| latest(links, links.first()?.at))
-        });
-        let login = || {
-            writers.find_map(|writer| {
-                let login = (provider.clone(), writer.clone(), login.cloned());
-                latest(self.logins.get(&login)?, at)
-            })
-        };
-        session.or_else(login).map(|link| &link.account)
+    ) -> Option<&AccountLink> {
+        writers.find_map(|writer| {
+            let login = (provider.clone(), writer.clone(), login.cloned());
+            latest(self.logins.get(&login)?, at)
+        })
     }
 }
 
@@ -193,11 +236,12 @@ fn latest(links: &[AccountLink], at: UtcMs) -> Option<&AccountLink> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::limit::tests::reading;
     use crate::{Fact, RequestId, SourceId, Tokens};
 
-    fn link(at: i64, account: &str, session: Option<&str>, evidence: Evidence) -> AccountLink {
+    pub(crate) fn link(at: i64, account: &str, session: Option<&str>, evidence: Evidence) -> AccountLink {
         AccountLink {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),
@@ -258,6 +302,51 @@ mod tests {
         assert_eq!(account(149, "s1"), Some("anthropic/initech"));
         // Another login of the same machine is not the ordinary one.
         assert_eq!(links.account_of(&request(250, "s2", Some("desktop"))), None);
+    }
+
+    /// A login that keeps its answers to itself: from then on nothing that was known of
+    /// the session counts for its readings, until somebody names an account again.
+    #[test]
+    fn a_session_that_is_not_heard_any_more_has_no_account() {
+        let s = || SessionId::new("s1");
+        let unheard = |moments: &[i64]| {
+            let moments = moments.iter().map(|at| UtcMs(*at));
+            let all = moments.map(|at| (ProviderId::new("claude-code"), s(), at));
+            all.collect::<Vec<_>>()
+        };
+        let links = AccountLinks::new([
+            link(10, "globex", None, Evidence::LoginFile),
+            link(100, "acme", Some("s1"), Evidence::Response),
+            link(300, "acme", Some("s1"), Evidence::Response),
+            link(500, "initech", None, Evidence::Switcher),
+        ])
+        .and_unheard(unheard(&[200, 250, 400]));
+        let of = |links: &AccountLinks, at| {
+            let reading = LimitReading {
+                account: None,
+                session: Some(s()),
+                ..reading(at, 1.0)
+            };
+            let account = links.account_of_reading(&reading).map(AccountId::as_str);
+            account.map(str::to_owned)
+        };
+        let acme = Some("anthropic/acme".to_owned());
+        assert_eq!(of(&links, 199), acme);
+        // Not the login either that the machine was on before the session was heard.
+        assert_eq!([200, 299].map(|at| of(&links, at)), [None, None]);
+        assert_eq!(of(&links, 300), acme);
+        assert_eq!(of(&links, 400), None);
+        // One that it was seen to move to since.
+        assert_eq!(of(&links, 500), Some("anthropic/initech".into()));
+        // What the session did is billed to the last one that was known.
+        let billed = |at| links.account_of(&request(at, "s1", None));
+        assert_eq!(billed(250).map(AccountId::as_str), Some("anthropic/acme"));
+
+        // The first link counts for what came before it, if the session was not on a
+        // login then that nobody heard.
+        let first = || AccountLinks::new([link(100, "acme", Some("s1"), Evidence::Response)]);
+        assert_eq!(of(&first(), 50), acme);
+        assert_eq!(of(&first().and_unheard(unheard(&[40])), 50), None);
     }
 
     #[test]
