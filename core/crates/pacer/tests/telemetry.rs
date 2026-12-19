@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 
 use common::{Daemon, Home, OPUS, line, wait_for};
@@ -22,9 +22,18 @@ const EVERYTHING_LOGGED: &str =
     include_str!("../../source-claude/src/telemetry/tests/everything-logged.json");
 const ERRORS: &str = include_str!("../../source-claude/src/telemetry/tests/errors.json");
 
+/// At a port from the system, as the first free one would be the same for tests that run at
+/// the same time.
 fn intake(home: &Home) -> Intake {
+    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = port.local_addr().unwrap().port();
     fs::create_dir_all(home.data()).unwrap();
-    Intake::make(&home.data(), Secret::new("acme-token".to_owned())).unwrap()
+    let saved = json!({ "port": port, "token": "acme-token" }).to_string();
+    fs::write(home.data().join("telemetry.json"), saved).unwrap();
+    // As setup would find it when it runs again.
+    let intake = Intake::make(&home.data(), Secret::new("other".to_owned())).unwrap();
+    assert_eq!(intake.port, port);
+    intake
 }
 
 fn start(home: &Home) -> Daemon {
