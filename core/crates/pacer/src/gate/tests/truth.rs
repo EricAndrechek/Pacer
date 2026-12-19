@@ -497,6 +497,15 @@ impl World {
         (exit, said)
     }
 
+    /// Whether the gate knows whose the session is. Once all its windows are over it does not
+    /// when nobody names the login, and then the active one is judged, which can be another.
+    fn is_known(&mut self, nth: usize) -> bool {
+        let mut known = self.known();
+        known
+            .session(&self.sessions[nth].id, self.clock.now())
+            .is_some()
+    }
+
     fn check(&mut self, nth: usize, model: usize) -> Result<(), String> {
         let is_busy = self.dice.is(15);
         let (exit, said) = self.gate(nth, model, is_busy);
@@ -530,7 +539,7 @@ impl World {
         let is_roomy = !all.is_empty() && all.iter().all(|(_, level)| *level <= ROOMY);
         // It can be in doubt whose the session is, and then says so or names the login.
         let is_sure = said.contains("this login") && !said.contains("may be billing");
-        if exit == PAUSE && is_sure && is_roomy {
+        if exit == PAUSE && is_sure && is_roomy && self.is_known(nth) {
             return Err(format!("paused, with {all:?} of login {login}"));
         }
         self.done.let_go += u32::from(is_roomy && exit == GO);
