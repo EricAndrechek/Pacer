@@ -358,7 +358,6 @@ mod tests {
                 in_background: true,
                 while_stdin_open: true,
                 widget_file: Some("w".into()),
-                ..DaemonArgs::default()
             }))
         );
     }

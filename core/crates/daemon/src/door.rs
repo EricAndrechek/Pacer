@@ -213,17 +213,23 @@ const THERE: Duration = Duration::from_millis(200);
 
 fn listen_at(at: SocketAddr) -> io::Result<TcpListener> {
     // Never to ask another computer, which can have the address by now.
-    TcpListener::bind((at.ip(), 0))?;
+    let mut any_port = at;
+    any_port.set_port(0);
+    TcpListener::bind(any_port)?;
     // A Mac lets one program listen at every address and another at one of them, and gives who
     // comes there to the second. So whoever comes second has to look whether there is a first.
-    if TcpStream::connect_timeout(&at, THERE).is_ok() {
+    // (A line can come to be that has both its ends here, where the system took this very port
+    // for the other end.)
+    let is_there = |line: TcpStream| line.local_addr().ok() != line.peer_addr().ok();
+    if TcpStream::connect_timeout(&at, THERE).is_ok_and(is_there) {
         return Err(ErrorKind::AddrInUse.into());
     }
     TcpListener::bind(at)
 }
 
-/// Whether a web page sent it. Any page can send a request to this computer. It is told nothing of the answer, unless its
-/// own name was made to mean this computer; then that name is in `Host`.
+/// Whether a web page sent it. Any page can send a request to this computer. It is told
+/// nothing of the answer, unless its own name was made to mean this computer; then that name is
+/// in `Host`.
 fn is_of_a_web_page(request: &Request) -> bool {
     let origin = request.origin.as_deref();
     let origin = origin.map(|origin| origin.split_once("://").map_or("", |(_, host)| host));
@@ -318,16 +324,27 @@ mod tests {
         Rules { whom, is_closed }
     }
 
-    /// A folder with a token in it, or with none.
-    fn api(test: &str, token: Option<&str>) -> Rules {
-        let folder = std::env::temp_dir().join(format!("pacer-door-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        let file = TokenFile::of(&folder);
-        if let Some(token) = token {
-            file.write(token).unwrap();
+    /// The API's, and its folder with a token in it or with none.
+    struct Api(PathBuf, Rules);
+
+    impl Api {
+        fn new(test: &str, token: Option<&str>) -> Self {
+            let name = format!("pacer-door-{}-{test}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = TokenFile::of(&folder);
+            if let Some(token) = token {
+                file.write(token).unwrap();
+            }
+            Self(folder, rules(Whom::Anybody(file)))
         }
-        rules(Whom::Anybody(file))
+    }
+
+    impl Drop for Api {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn status(rules: &Rules, request: &Request) -> Option<u16> {
@@ -361,7 +378,7 @@ mod tests {
     /// other computers have: it is the person's to say who can come.
     #[test]
     fn the_api_does_not_look_at_where_somebody_comes_from() {
-        let rules = api("from", None);
+        let Api(_, rules) = &Api::new("from", None);
         for (host, origin) in [
             (Some("pacer.acme.example"), None),
             (Some("100.64.0.7:7223"), Some("https://dash.acme.example")),
@@ -374,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_token_has_to_be_the_whole_one() {
-        let rules = api("whole", Some("acme"));
+        let Api(_, rules) = &Api::new("whole", Some("acme"));
         let with = |authorization: Option<&str>| Request {
             authorization: authorization.map(str::to_owned),
             ..Request::default()
@@ -391,16 +408,16 @@ mod tests {
             "",
             "Basic acme",
         ] {
-            assert_eq!(status(&rules, &with(Some(wrong))), Some(401), "{wrong}");
+            assert_eq!(status(rules, &with(Some(wrong))), Some(401), "{wrong}");
         }
-        assert_eq!(status(&rules, &with(None)), Some(401));
+        assert_eq!(status(rules, &with(None)), Some(401));
     }
 
     /// It was made to keep others out.
     #[test]
     fn a_token_that_cannot_be_used_lets_nobody_in() {
-        let rules = api("unusable", Some(" "));
-        assert_eq!(status(&rules, &Request::default()), Some(503));
+        let Api(_, rules) = &Api::new("unusable", Some(" "));
+        assert_eq!(status(rules, &Request::default()), Some(503));
     }
 
     #[test]
@@ -410,27 +427,34 @@ mod tests {
             token: token.map(str::to_owned),
             ..Request::default()
         };
-        let (api, telemetry) = (api("own", Some("acme")), rules(Whom::Agents(secret())));
+        let Api(_, api) = &Api::new("own", Some("acme"));
+        let telemetry = &rules(Whom::Agents(secret()));
         let is_in = |rules: &Rules, request: &Request| rules.receive(request).is_ok();
         let bearer = request(Some("Bearer acme"), None);
-        assert!(is_in(&api, &bearer) && !is_in(&telemetry, &bearer));
+        assert!(is_in(api, &bearer) && !is_in(telemetry, &bearer));
         let token = request(None, Some("acme"));
-        assert!(!is_in(&api, &token) && is_in(&telemetry, &token));
+        assert!(!is_in(api, &token) && is_in(telemetry, &token));
         // The collector of somebody's own wants the other one.
         let both = request(Some("Basic globex"), Some("acme"));
-        assert!(is_in(&telemetry, &both));
+        assert!(is_in(telemetry, &both));
         for wrong in ["", "acm", "acme1", "Acme", "Bearer acme"] {
-            assert!(!is_in(&telemetry, &request(None, Some(wrong))));
+            assert!(!is_in(telemetry, &request(None, Some(wrong))));
         }
     }
 
     #[test]
     fn a_port_that_somebody_has_is_taken_whatever_address_they_have_it_at() {
+        // A Mac can ask its person whether a program may listen at every address. So there
+        // only where nobody sits.
+        let may_ask = cfg!(target_os = "macos") && std::env::var_os("CI").is_none();
         for (theirs, ours) in [
             ("127.0.0.1", "127.0.0.1"),
-            ("0.0.0.0", "127.0.0.1"),
             ("127.0.0.1", "localhost"),
+            ("0.0.0.0", "127.0.0.1"),
         ] {
+            if theirs == "0.0.0.0" && may_ask {
+                continue;
+            }
             let other = TcpListener::bind((theirs, 0)).unwrap();
             let port = other.local_addr().unwrap().port();
             let why = listen(ours, port).unwrap_err();

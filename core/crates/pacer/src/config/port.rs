@@ -38,7 +38,7 @@ pub fn port(pacer: &Pacer, value: Option<&Value>) -> Port {
             Some(port) => return port,
             None => "The daemon is of another version, which has no port to set.",
         },
-        None => "The daemon does not run, and nothing else answers there.",
+        None => "No daemon answers, and nothing else opens that port.",
     };
     Port {
         at: None,

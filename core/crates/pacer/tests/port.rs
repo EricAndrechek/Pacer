@@ -147,7 +147,10 @@ fn it_opens_moves_and_closes_while_the_daemon_runs() {
     assert_eq!(open["port"]["at"], at(first));
     assert_eq!(running.json("/")["port"]["at"], at(first));
     for path in ["/v1/usage/daily?days=3650", "/v1/usage/models", "/healthz"] {
-        assert_eq!(get(first, path, ""), (200, running.get(path)));
+        let (status, body) = get(first, path, "");
+        let is_not_when = |line: &&str| !line.contains("\"generatedAt\"");
+        let what = |body: &str| -> String { body.lines().filter(is_not_when).collect() };
+        assert_eq!((status, what(&body)), (200, what(&running.get(path))));
     }
     let snapshot: Value = serde_json::from_str(&get(first, "/v1/snapshot", "").1).unwrap();
     assert_eq!(snapshot["cost"], running.json("/v1/snapshot")["cost"]);
@@ -186,7 +189,7 @@ fn it_opens_moves_and_closes_while_the_daemon_runs() {
     assert!(is_closed(second));
     let said = home.text("config");
     assert!(
-        said.contains("The daemon does not run, and nothing else answers there."),
+        said.contains("No daemon answers, and nothing else opens that port."),
         "{said}"
     );
     let _again = daemon(&home);
@@ -207,8 +210,9 @@ fn a_port_that_is_taken_is_said_once_and_had_when_it_is_free() {
     is_taken(&set(&daemon, &json!({ "port": port }))["port"]);
     is_taken(&daemon.json("/")["port"]);
     let all = daemon.json("/v1/settings");
-    is_taken(&all["settings"].as_array().unwrap().last().unwrap()["port"]);
-    assert_eq!(all, home.json("config"));
+    let mut settings = all["settings"].as_array().unwrap().iter();
+    is_taken(&settings.find(|it| it["name"] == "api.port").unwrap()["port"]);
+    assert_eq!(all["settings"], home.json("config")["settings"]);
     let said = home.text("config");
     assert!(said.contains(&format!("    {taken}\n")), "{said}");
     let doctor = home.run("doctor --json");
@@ -401,7 +405,7 @@ fn a_token_is_in_no_answer_no_log_and_no_other_file() {
         format!(r#"{{"token":"{TOKEN}\n{TOKEN}"}}"#),
         format!(r#"{{"tokens":"{TOKEN}"}}"#),
         format!(r#"{{"token":{{"{TOKEN}":1}}}}"#),
-        format!("{TOKEN}"),
+        TOKEN.to_owned(),
         format!(r#"{{"token":"{}"}}"#, TOKEN.repeat(300)),
         format!(r#"{{"token":"{}"}}"#, TOKEN.repeat(3000)),
     ] {

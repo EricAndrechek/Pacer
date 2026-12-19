@@ -19,7 +19,7 @@ pub fn look(pacer: &Pacer, checks: &mut Vec<Check>) {
     };
     let port = port(pacer, value.as_ref());
     checks.push(match port.trouble {
-        Some(trouble) if pacer.daemon().is_some() => Check::todo(
+        Some(trouble) if pacer_client::any_daemon(&pacer.data).is_some() => Check::todo(
             ABOUT,
             format!(
                 "{trouble} It is looked at again every few seconds. `pacer config --help` has how \
