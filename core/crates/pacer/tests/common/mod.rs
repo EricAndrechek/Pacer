@@ -115,8 +115,10 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        // Every folder of the home, as a test may have closed any: what cannot be written in
+        // cannot be removed, and stays in the temp folder.
         #[cfg(unix)]
-        writable(&self.data(), true);
+        writable(&self.0, true);
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -255,6 +257,8 @@ pub fn writable(folder: &Path, yes: bool) {
     set(folder, 0o700); // to see into it
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         match file.file_type() {
+            // A link is not changed: it may lead out of the folder.
+            Ok(kind) if kind.is_symlink() => {}
             Ok(kind) if kind.is_dir() => writable(&file.path(), yes),
             _ => set(&file.path(), 0o600),
         }

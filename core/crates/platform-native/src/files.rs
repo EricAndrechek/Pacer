@@ -284,8 +284,8 @@ pub fn unsafe_for_own(folder: &Path) -> Option<Unsafe> {
         };
         // Its owner can always replace what is in it, root's own is no worry.
         let owner_swaps = found.uid() != user() && found.uid() != 0;
-        // A group of one's own is no other.
-        let in_group = found.mode() & 0o020 != 0 && found.gid() != group();
+        // A group of one's own is no other. A group that many share is.
+        let in_group = found.mode() & 0o020 != 0 && !is_private_group(found.gid());
         let may_write = found.mode() & 0o002 != 0 || in_group;
         // In a folder with the sticky bit, like /tmp, only what is one's own is safe.
         let is_sticky = found.mode() & 0o1000 != 0;
@@ -309,10 +309,39 @@ pub fn keep_to_owner(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The group this process runs as.
-fn group() -> u32 {
-    // SAFETY: takes nothing, and cannot fail.
-    unsafe { libc::getegid() }
+/// Whether nobody but the person is in the group `gid`. The groups of some systems are all of
+/// the users' (`users`, `staff`), and a folder that is open to the group is then open to all.
+fn is_private_group(gid: u32) -> bool {
+    let read = |name: &str| fs::read_to_string(name).unwrap_or_default();
+    group_is_private(gid, user(), &read("/etc/group"), &read("/etc/passwd"))
+}
+
+/// `group_text` and `passwd_text` are the contents of /etc/group and /etc/passwd.
+fn group_is_private(gid: u32, uid: u32, group_text: &str, passwd_text: &str) -> bool {
+    // The group made for each user, with the number of the user: the usual one.
+    if gid == uid {
+        return true;
+    }
+    let field = |line: &str, at: usize| line.split(':').nth(at).map(str::to_owned);
+    let number = |line: &str, at: usize| field(line, at).and_then(|text| text.parse::<u32>().ok());
+    let me = passwd_text
+        .lines()
+        .find(|line| number(line, 2) == Some(uid))
+        .and_then(|line| field(line, 0));
+    // Somebody else has it as their own group.
+    let others = passwd_text
+        .lines()
+        .any(|line| number(line, 3) == Some(gid) && number(line, 2) != Some(uid));
+    if others {
+        return false;
+    }
+    let Some(line) = group_text.lines().find(|line| number(line, 2) == Some(gid)) else {
+        // Not known: not one's own.
+        return false;
+    };
+    let members = field(line, 3).unwrap_or_default();
+    let mut members = members.split(',').filter(|name| !name.is_empty());
+    members.all(|name| Some(name) == me.as_deref())
 }
 
 /// The user this process runs as.
@@ -518,6 +547,27 @@ mod tests {
         if user() != 0 {
             assert_eq!(unsafe_for_own(Path::new("/usr")), Some(Unsafe::OtherOwner));
         }
+    }
+
+    #[test]
+    fn a_group_is_a_persons_own_only_when_nobody_else_is_in_it() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/home/ann:/bin/sh\n\
+                      bob:x:1001:100::/home/bob:/bin/sh\ncy:x:1002:100::/home/cy:/bin/sh\n\
+                      di:x:1003:2000::/home/di:/bin/sh\n";
+        let groups = "ann:x:1000:\nusers:x:100:\nstaff:x:50:ann\nshared:x:2000:di,ann\n\
+                      solo:x:3000:bob\n";
+        // Of one's own: by the number, or by there being nobody else.
+        assert!(group_is_private(1000, 1000, groups, passwd));
+        assert!(group_is_private(3000, 1001, groups, passwd));
+        // Shared as the first group of others, or by a list.
+        assert!(!group_is_private(100, 1001, groups, passwd));
+        assert!(!group_is_private(2000, 1000, groups, passwd));
+        assert!(!group_is_private(2000, 1003, groups, passwd));
+        // A group that is not known is not one's own, and neither is one that has bob.
+        assert!(!group_is_private(4000, 1000, groups, passwd));
+        assert!(!group_is_private(3000, 1000, groups, passwd));
+        // The first group of the person alone, with no entry in the list of groups at all.
+        assert!(!group_is_private(1000, 1003, groups, passwd));
     }
 
     #[test]
