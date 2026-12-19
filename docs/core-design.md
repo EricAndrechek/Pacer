@@ -100,6 +100,10 @@ Rules the measurements impose:
     hooks. Tokens and cost still arrive (OpenTelemetry, transcripts); limits
     then come from another session on the account or from the usage endpoint.
     `--bare` does not use subscription logins, so it has no limits to read.
+  - *The usage endpoint* is asked by the daemon alone, with logins it reads
+    from files and never renews, and by the Mac's rules: at most once per
+    token in five minutes, whoever asks
+    ([`core/docs/online.md`](../core/docs/online.md)).
   - A reading always shows its age. `pacer doctor` lists, per account, which
     source last reported and what is missing.
 - The JSONL stays the ground truth. Pushed data gives freshness; a scan on
@@ -482,7 +486,9 @@ files), toast notifications.
   version, finishes its work and exits; launchd starts the new one.
   Permissions follow the signing identity, not the files.
 - **Who updates itself:** only our release builds have the updater compiled
-  in. Script installs do it automatically. A binary downloaded by hand gets
+  in (the feature `self-update`). Asking for limits and prices is another
+  feature, `online`, which every build has unless it is turned off; without
+  both the program has no network code. Script installs do it automatically. A binary downloaded by hand gets
   `pacer update`, and automatic updates only once turned on. Homebrew, distro
   and source builds never self-update: `pacer update` says what to run
   instead. The Mac cask already declares `auto_updates true`.

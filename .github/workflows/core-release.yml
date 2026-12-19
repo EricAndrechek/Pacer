@@ -42,8 +42,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # What to build. Only here it can update itself: without that feature the program has no
-  # network code, and a release without it could never be replaced.
+  # What to build. Only here it can update itself, and a release without that feature could
+  # never be replaced. What it has besides (`online`: limits and prices) every build has.
   CORE_RELEASE_CARGO: "--package pacer --bin pacer --features self-update"
 
 jobs:

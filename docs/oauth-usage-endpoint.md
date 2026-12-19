@@ -55,6 +55,9 @@ the lever the poller pulls.
 
 ## Design (`OAuthPoller` + `OAuthPollScheduler`)
 
+The Rust core has the same rules in `core/crates/source-claude/src/logins/` and says where it
+differs in `core/docs/online.md`.
+
 - **Lanes.** One lane per discovered token (`OAuthClient.candidateCredentials()`
   — Claude Code keychain always, opted-in Desktop behind the
   `DesktopReadGate` so it isn't re-read/re-prompted).
