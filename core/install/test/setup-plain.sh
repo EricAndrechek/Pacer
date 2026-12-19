@@ -184,7 +184,8 @@ for command in usage doctor daemon 'update --automatic on' 'setup --yes'; do
   exits 2 env HOME=/person /pacer $command
   says 'Run this without sudo: what root writes in /person its owner could not change.'
 done
-exits 0 env HOME=/person /pacer gate
+# Nothing to read, which for a gate is no answer: the work goes on.
+exits 2 env HOME=/person /pacer gate
 says 'Run this without sudo'
 [ -z "$(find /person -user 0 -not -path /person/.claude/settings.json)" ] ||
   { find /person -user 0; fail 'root made something in the home of somebody else'; }

@@ -324,7 +324,7 @@ fn is_own_home(here: &Here) -> Result<(), Failure> {
 fn moment(_name: &str) {
     #[cfg(debug_assertions)]
     if std::env::var("PACER_TEST_END_AT").is_ok_and(|moment| moment == _name) {
-        std::process::abort();
+        pacer_platform_native::signals::kill_self();
     }
 }
 
