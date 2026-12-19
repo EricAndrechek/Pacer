@@ -56,16 +56,21 @@ pub struct Around<'a> {
 /// `None` when it lacks what a fact needs.
 pub fn fact(event: &Event, around: &Around) -> Option<Fact> {
     match event.attributes.text("event.name")? {
-        REQUEST => request(event, around).map(Fact::from),
+        REQUEST if is_made(event) => request(event, around).map(Fact::from),
         ERROR => Some(error(event, around).into()),
         _ => None,
     }
 }
 
+/// Whether a model was asked: Claude Code also says things itself, as that a limit is reached.
+fn is_made(event: &Event) -> bool {
+    event.attributes.text("model") != Some(NO_MODEL)
+}
+
 /// What it says was used and is in no fact, in the words for lines of transcripts.
 pub fn missed(event: &Event, around: &Around) -> Vec<Missed> {
     let says = &event.attributes;
-    if says.text("event.name") != Some(REQUEST) {
+    if says.text("event.name") != Some(REQUEST) || !is_made(event) {
         return vec![];
     }
     let whys = match says.text("request_id") {
@@ -117,9 +122,6 @@ fn uncounted(event: &Event) -> BTreeSet<String> {
 /// same request. Claude Code up to 2.1.100 gave none.
 fn request(event: &Event, around: &Around) -> Option<Request> {
     let says = &event.attributes;
-    if says.text("model") == Some(NO_MODEL) {
-        return None;
-    }
     let id = RequestId::new(says.text("request_id")?, None);
     let tokens = tokens(event);
     Some(Request {
