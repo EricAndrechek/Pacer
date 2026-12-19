@@ -8,7 +8,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{Home, OPUS};
+use common::{Daemon, Home, OPUS};
 
 /// Where the app has it, on a Mac.
 const PLACE: &str = "Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite";
@@ -83,6 +83,43 @@ fn it_takes_the_old_store_in_and_says_that_it_holds() {
     assert_eq!(home.requests(), 15);
 }
 
+/// Their projects are known at once, and not when the folders are due again: in an hour with a
+/// daemon, in a day without.
+#[test]
+fn folders_of_what_was_taken_in_are_looked_at_right_away() {
+    for with_daemon in [false, true] {
+        let home = home("");
+        let site = home.path("code/site");
+        fs::create_dir_all(&site).unwrap();
+        home.git(&site, "init -q");
+        home.git(
+            &site,
+            "remote add origin https://git.example/globex/site.git",
+        );
+        let sql = format!(
+            "UPDATE ZTOKENSAMPLE SET ZORIGINALPROJECTPATH = '{}' WHERE ZSESSIONID = 's-gap'",
+            site.display()
+        );
+        fs::remove_file(home.path(PLACE)).unwrap();
+        pacer_import_mac::testing::make(&home.path(PLACE), &sql).unwrap();
+        // The folders that were known were looked at just now.
+        assert_eq!(home.requests(), 2);
+        let daemon = with_daemon.then(|| Daemon::start(&home));
+        if let Some(daemon) = &daemon {
+            daemon.wait_until_up_to_date();
+        }
+        home.text("import mac-store");
+        let by = home.json("usage all --by project");
+        let projects: Vec<_> = by["rows"].as_array().unwrap().iter().collect();
+        let is_site = |row: &&&serde_json::Value| row["project"] == "git:git.example/globex/site";
+        assert_eq!(
+            projects.iter().filter(is_site).count(),
+            1,
+            "{with_daemon}: {by}"
+        );
+    }
+}
+
 #[test]
 fn it_ends_with_3_when_something_is_missing() {
     let home = home("");
@@ -100,6 +137,9 @@ fn it_ends_with_3_when_something_is_missing() {
     assert_eq!(output.status.code(), Some(3), "{said}");
     assert!(said.contains("1 WRONG"), "{said}");
     assert!(said.contains("do not delete the old store"), "{said}");
+    // What would be missing would be taken in.
+    assert!(said.contains("Run it again"), "{said}");
+    assert!(home.text("import --help").contains("run it again"));
 }
 
 #[test]

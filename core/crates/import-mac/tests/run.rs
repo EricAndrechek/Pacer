@@ -49,13 +49,18 @@ fn a_second_run_changes_nothing() {
     assert_eq!((mac.facts(), totals(&mac)), (facts, sums));
 }
 
-#[test]
-fn a_run_that_was_killed_goes_on_wherever_that_was() {
-    let whole = Mac::new();
+/// Kills a run after each batch that there is, in a store that `sql` changed before.
+fn killed_after_each_batch(sql: &str) -> usize {
+    let made = || {
+        let mac = Mac::new();
+        mac.change(sql);
+        mac
+    };
+    let whole = made();
     whole.take_in_by(2, usize::MAX).unwrap();
     let mut killed = 0;
     for batches in 1.. {
-        let mac = Mac::new();
+        let mac = made();
         if mac.take_in_by(2, batches).is_ok() {
             break;
         }
@@ -73,8 +78,25 @@ fn a_run_that_was_killed_goes_on_wherever_that_was() {
         assert_eq!(totals(&mac), totals(&whole));
         assert!(mac.check().holds());
     }
+    killed
+}
+
+#[test]
+fn a_run_that_was_killed_goes_on_wherever_that_was() {
     // Thirteen requests and eleven readings by two, and the few before them.
+    let killed = killed_after_each_batch("");
     assert!(killed > 10, "{killed}");
+}
+
+/// The place is kept to the millisecond, and some of the app's times are finer.
+#[test]
+fn a_run_that_was_killed_before_a_time_between_two_milliseconds_misses_none() {
+    killed_after_each_batch(
+        "UPDATE ZRATELIMITSAMPLE SET ZSAMPLEDAT = ZSAMPLEDAT - 0.0003;
+         UPDATE ZUSAGELIMITSAMPLE SET ZSAMPLEDAT = ZSAMPLEDAT - 0.0003;
+         UPDATE ZEXTRAUSAGESAMPLE SET ZSAMPLEDAT = ZSAMPLEDAT - 0.0003;
+         UPDATE ZACCOUNTUSAGEARCHIVE SET ZSAMPLEDAT = ZSAMPLEDAT - 0.0003;",
+    );
 }
 
 #[test]

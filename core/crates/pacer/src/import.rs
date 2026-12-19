@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value};
-use pacer_engine::{NEVER, State, Work};
+use pacer_engine::{Freshness, NEVER, State, Work};
 use pacer_import_mac::{
     AT_ONCE, Check, Error, Held, Landed, OldStore, Step, TakenIn, Target, Why, check, take_in,
 };
@@ -32,7 +32,7 @@ computer. It is only read, and stays where it is.
 
 It can be stopped at any time and run again: it goes on where it was, and
 nothing is counted twice. It ends with 3 when something is missing or wrong
-after it.
+after it. What is missing is taken in when you run it again.
 ";
 
 /// Below the home folder. The letters are the team's that signs the app.
@@ -60,7 +60,12 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let failed = |error| not_stored(&error, &pacer, &file);
 
     // The folders are looked at later, as there will be more of them then.
-    read_transcripts(&pacer, Duration::ZERO)?;
+    let fresh = pacer.catch_up(&work(&pacer, Duration::ZERO));
+    if let Some(why) = why_not(&fresh) {
+        return Err(Failure::no_answer(format!(
+            "The transcripts have to be read first, and were not: {why}. Run it again later."
+        )));
+    }
     let taken = {
         let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
         let mut target = Target {
@@ -70,12 +75,15 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
             at_once: AT_ONCE,
         };
         let mut shown = Shown::new(&SystemClock);
-        take_in(&old, &mut target, &mut |step, rows| {
+        let taken = take_in(&old, &mut target, &mut |step, rows| {
             shown.say(|| format!("{}: {} rows so far…", name(step), grouped(rows)));
         })
-        .map_err(failed)?
+        .map_err(failed)?;
+        let looking = pacer.engine().look_soon(&mut *ledger);
+        looking.map_err(|error| failed(error.into()))?;
+        taken
     };
-    read_transcripts(&pacer, LOOKING)?;
+    look_at_folders(&pacer)?;
     let zone = zone(SystemClock.now());
     let check = {
         let mut shown = Shown::new(&SystemClock);
@@ -106,9 +114,10 @@ fn read(words: Vec<OsString>) -> Result<Option<Option<PathBuf>>, Failure> {
     }
 }
 
-/// What they say has to be here before anything else, or it would be taken in twice over.
-fn read_transcripts(pacer: &Pacer, looking: Duration) -> Result<(), Failure> {
-    let fresh = pacer.catch_up(&Work {
+/// Everything, as what the transcripts say has to be here before anything else, or it would
+/// be taken in twice over.
+fn work(pacer: &Pacer, looking: Duration) -> Work<'_> {
+    Work {
         agents: &pacer.agents,
         writer: WriterRole::Command,
         changed: None,
@@ -116,8 +125,27 @@ fn read_transcripts(pacer: &Pacer, looking: Duration) -> Result<(), Failure> {
         stopping: &NEVER,
         patience: PATIENCE,
         looking,
-    });
-    let why = match &fresh.state {
+    }
+}
+
+/// Goes by their projects from now on. Also beside a daemon, which would come to it later.
+fn look_at_folders(pacer: &Pacer) -> Result<(), Failure> {
+    let mut shown = Shown::new(&SystemClock);
+    let fresh = pacer
+        .engine()
+        .catch_up(&work(pacer, LOOKING), &mut |progress| {
+            shown.update(progress)
+        });
+    why_not(&fresh).map_or(Ok(()), |why| {
+        Err(Failure::no_answer(format!(
+            "All was taken in, and not yet compared with the old store: {why}. Run it again later."
+        )))
+    })
+}
+
+/// Why not everything that is new was read.
+fn why_not(fresh: &Freshness) -> Option<String> {
+    match &fresh.state {
         State::CaughtUp => {
             let failed = fresh
                 .sources
@@ -128,12 +156,7 @@ fn read_transcripts(pacer: &Pacer, looking: Duration) -> Result<(), Failure> {
         State::Daemon | State::OtherCommand => Some("another Pacer is reading them".to_owned()),
         State::NotStored(error) => Some(error.to_string()),
         State::Stopped => Some("it was stopped".to_owned()),
-    };
-    why.map_or(Ok(()), |why| {
-        Err(Failure::no_answer(format!(
-            "The transcripts have to be read first, and were not: {why}. Run it again later."
-        )))
-    })
+    }
 }
 
 fn name(step: Step) -> &'static str {
@@ -199,7 +222,11 @@ fn answer(old: &OldStore, taken: &TakenIn, check: &Check) -> String {
     lines.push(String::new());
     lines.push(match check.holds() {
         true => "Everything is here that should be.".to_owned(),
-        false => "Something is missing or wrong, so do not delete the old store.".to_owned(),
+        false => {
+            "Something is missing or wrong, so do not delete the old store. Run it again: what \
+                  is missing is then taken in."
+                .to_owned()
+        }
     });
     lines.join("\n") + "\n"
 }
@@ -232,7 +259,12 @@ fn requests(check: &Check) -> Vec<String> {
         ),
         (requests.missing, "MISSING"),
         (requests.wrong, "WRONG"),
-        (requests.uneven, "DAYS OF A MODEL THAT DO NOT COME OUT EVEN"),
+        (requests.less, "COUNTED FOR LESS THAN THE APP HAD"),
+        (requests.more, "COUNTED FOR MORE THAN ANYBODY SAYS"),
+        (
+            requests.uneven,
+            "DAYS OF A MODEL AND ACCOUNT THAT DO NOT COME OUT EVEN",
+        ),
         (requests.newer, "only here: newer"),
         (requests.never_read, "only here: the app never read them"),
         (

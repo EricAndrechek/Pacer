@@ -197,6 +197,9 @@ pub fn answers(
     );
     let mut rows = Rows::default();
     let mut goes_on = true;
+    // Times can be finer than a millisecond in the file, and `since` was rounded, maybe up. What
+    // is read once more by this is the same reading again.
+    let since = UtcMs(since.0.saturating_sub(1));
     old.each(&sql, [seconds(since)], |row| {
         let Some(at) = time(row, 0)? else {
             return Ok(true);
