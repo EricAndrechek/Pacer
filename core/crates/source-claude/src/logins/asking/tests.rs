@@ -9,6 +9,7 @@ use pacer_domain::{Evidence, Fact, UtcMs};
 use pacer_ports::{NetworkError, Reply};
 
 use super::super::file::tests::{TOKEN, login};
+use super::super::kept::{Last, Outcome};
 use super::super::switcher::tests::{ROSTER_TEXT, SECOND};
 use world::*;
 
@@ -191,6 +192,63 @@ fn refusals_are_waited_out_and_a_token_that_is_over_is_left_alone() {
     world.server.says(SECOND, Ok(odd));
     world.run(HOUR);
     assert!(!accounts_read(&world.facts).is_empty());
+}
+
+/// For `pacer online` and `pacer doctor`, which ask nobody themselves.
+#[test]
+fn what_came_of_the_last_question_is_kept_in_a_word() {
+    let mut world = World::new();
+    world.sign_in(TOKEN, "");
+    let file = world.home.path().join("data/asked.json");
+    let last = |world: &World| {
+        let seen = super::super::logins(&world.asking.files.places, &file, world.now());
+        seen.iter().find_map(|login| login.last)
+    };
+    assert_eq!(last(&world), None);
+    let odd = Reply {
+        status: 200,
+        body: b"<html>MARKER".into(),
+        ..Reply::default()
+    };
+    let refusal = |status| {
+        Ok(Reply {
+            status,
+            ..odd.clone()
+        })
+    };
+    for (reply, outcome, word) in [
+        (
+            Err(NetworkError::Unreachable),
+            Outcome::NoNetwork,
+            "no_network",
+        ),
+        (
+            Err(NetworkError::NotSecure),
+            Outcome::NoNetwork,
+            "no_network",
+        ),
+        (Ok(odd.clone()), Outcome::NotUnderstood, "not_understood"),
+        (refusal(403), Outcome::Refused, "refused"),
+        (refusal(503), Outcome::Refused, "refused"),
+        (refusal(429), Outcome::TooOften, "too_often"),
+        (refusal(401), Outcome::SignedOut, "signed_out"),
+    ] {
+        world.server.says(TOKEN, reply);
+        world.asking.kept.tokens.clear();
+        assert_eq!(world.times(MINUTE), [0], "{word}");
+        let at = UtcMs(world.now().0 - MINUTE);
+        assert_eq!(last(&world), Some(Last { outcome, at }));
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains(&format!("\"{word}\"")), "{text}");
+        assert!(!text.contains("MARKER") && !text.contains("http"), "{text}");
+    }
+    world.asking.kept.tokens.clear();
+    world.server.is_of(TOKEN, "acme");
+    world.round();
+    assert_eq!(last(&world).unwrap().outcome, Outcome::Answered);
+    // Not with another token, which nobody was asked with yet.
+    world.sign_in(SECOND, "");
+    assert_eq!(last(&world), None);
 }
 
 #[test]
@@ -377,7 +435,8 @@ fn the_token_is_in_nothing_that_comes_out() {
         world.sign_in(TOKEN, ULTRA);
     }
     let kept = fs::read_to_string(world.home.path().join("data/asked.json")).unwrap();
-    let seen = super::super::logins(&world.asking.files.places, world.now());
+    let file = world.home.path().join("data/asked.json");
+    let seen = super::super::logins(&world.asking.files.places, &file, world.now());
     let facts = serde_json::to_string(&world.facts).unwrap();
     for text in [
         kept,

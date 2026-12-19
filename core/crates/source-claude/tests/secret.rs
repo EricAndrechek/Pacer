@@ -156,7 +156,10 @@ fn a_token_is_in_the_question_and_nowhere_else() {
             clock.set(UtcMs(clock_now(&clock) + 60_000));
         }
         assert!(asked > 0, "{name} was never asked");
-        said += &format!("{:?}", logins(&places, UtcMs(NOW)));
+        said += &format!(
+            "{:?}",
+            logins(&places, &folder.0.join("asked.json"), UtcMs(NOW))
+        );
         assert!(said.contains("Ultra"), "{said}");
         assert!(is_clean(said.as_bytes()), "{name}: {said}");
         let rest = folder.rest();

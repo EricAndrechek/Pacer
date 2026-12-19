@@ -161,6 +161,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     updates::look(&here, now, &mut checks);
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
+    limits::asked(&here, pacer, now, &mut checks);
     time::look(&claude, now, &mut checks);
 
     let machine = machine();

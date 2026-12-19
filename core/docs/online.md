@@ -26,6 +26,12 @@ followed with it.
 | `.credentials.json.sealed`, a keyring, the Mac's keychain | no. Said once in the log |
 | a token in `CLAUDE_CODE_OAUTH_TOKEN`, or a login for requests only | never asked with: the server refuses it |
 
+**What came of the last question** with each login is in `limits-asked.json` as one word of a
+closed list (`answered`, `no_network`, `refused`, `too_often`, `signed_out`, `not_understood`)
+and when. `pacer online` says it, and `pacer doctor` where nothing came of it. Never what a
+server said or an address: a proxy's can have a password in it, and doctor's text is pasted
+into issues. With `no_network` both say that a proxy has to be set where `pacer setup` runs.
+
 One that ended, or that the server does not accept any more, is left alone until its file
 changes. Files are looked at every five seconds.
 

@@ -6,12 +6,14 @@ use pacer_api::public_id;
 use pacer_domain::{AccountId, UtcMs};
 use pacer_engine::limits::{LimitNow, Owners, limits_now};
 use pacer_ports::{StoreResult, Views};
+use pacer_source_claude::{Last, Outcome};
 use serde::Serialize;
 
 use super::Check;
 use crate::gate::short;
+use crate::online::{self, Thing, ago};
 use crate::open::Pacer;
-use crate::setup::{ANSWERS_ARE_KEPT, Claude, Record, heard, is_silent};
+use crate::setup::{ANSWERS_ARE_KEPT, Claude, Here, Record, heard, is_silent};
 
 const ABOUT: &str = "limits";
 
@@ -92,6 +94,32 @@ pub fn look(
     found.accounts
 }
 
+/// The last question that the daemon asked with each login, if nothing came of it.
+pub fn asked(here: &Here, pacer: Option<&Pacer>, now: UtcMs, checks: &mut Vec<Check>) {
+    let is_on = |pacer: &Pacer| Thing::Limits.is_on(pacer.store.as_ref());
+    if !online::CAN || !pacer.is_some_and(is_on) {
+        return;
+    }
+    for login in online::logins_here(&here.places, now) {
+        checks.extend(login.last.and_then(|last| unanswered(last, now)));
+    }
+}
+
+/// A note each time: Pacer asks again by itself, and sessions say their own limits.
+fn unanswered(last: Last, now: UtcMs) -> Option<Check> {
+    let check = |command: Option<&str>| {
+        let note = Check::note(ABOUT, online::came_of(last, now));
+        Some(command.map_or(note.clone(), |command| note.run(command)))
+    };
+    match last.outcome {
+        Outcome::Answered => None,
+        Outcome::NotUnderstood => check(Some("pacer update")),
+        Outcome::NoNetwork | Outcome::Refused | Outcome::TooOften | Outcome::SignedOut => {
+            check(None)
+        }
+    }
+}
+
 struct Found {
     accounts: Vec<Account>,
     /// As every other command has them.
@@ -169,14 +197,4 @@ fn check(account: &Account, limits: &[LimitNow], now: UtcMs) -> Check {
         ABOUT,
         format!("{who}: {levels}. Told by {}.", told.join(", ")),
     )
-}
-
-fn ago(ms: i64) -> String {
-    let minutes = ms / 60_000;
-    match minutes {
-        ..1 => "just now".to_owned(),
-        1..120 => format!("{minutes} min ago"),
-        120..2880 => format!("{} h ago", minutes / 60),
-        _ => format!("{} days ago", minutes / 1440),
-    }
 }

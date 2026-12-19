@@ -12,7 +12,7 @@ use pacer_ports::{Clock, NetworkError, Question, Reply, Web};
 use super::answer::{self, Heard};
 use super::file::{self, NoLogin};
 use super::files::{Files, Found, Name};
-use super::kept::Kept;
+use super::kept::{Kept, Last, Outcome};
 use super::schedule::{self, ACTIVE, Decision, IDLE};
 use super::telling::{Owned, Telling};
 use super::{LoginState, state, switcher};
@@ -229,6 +229,8 @@ impl Asking {
             Ok((account, readings)) => {
                 let token = self.kept.tokens.entry(id.to_owned()).or_default();
                 (token.times, token.cooling) = (0, None);
+                let outcome = Outcome::Answered;
+                token.last = Some(Last { outcome, at: now });
                 token.account.clone_from(&account);
                 self.save(now, round);
                 self.trouble.remove(id);
@@ -286,6 +288,14 @@ impl Asking {
         };
         token.cooling = Some(schedule::cooldown(now, times, forbidden, asked_to));
         token.is_over = matches!(why, Refused::Status(401, _));
+        let outcome = match why {
+            Refused::NoAnswer => Outcome::NoNetwork,
+            Refused::Status(401, _) => Outcome::SignedOut,
+            Refused::Status(429, _) => Outcome::TooOften,
+            Refused::Status(..) => Outcome::Refused,
+            Refused::Odd => Outcome::NotUnderstood,
+        };
+        token.last = Some(Last { outcome, at: now });
         let is_over = token.is_over;
         self.save(now, round);
         // One that fails once and then works is nothing to tell.

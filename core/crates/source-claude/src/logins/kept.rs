@@ -7,12 +7,37 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use pacer_domain::{AccountId, UtcMs};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::schedule;
 
 /// Tokens last for hours. After this long one is gone.
 const FORGET_MS: i64 = 30 * 24 * 3_600_000;
+
+/// What came of a question. A word of these and no other, as the file is read by whoever
+/// looks for trouble and pasted into issues: never what a server said, and never an
+/// address, which can be a proxy's with a password in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Answered,
+    /// Nobody was reached, or not safely.
+    NoNetwork,
+    /// The server does not say it, as where an organization does not allow it.
+    Refused,
+    TooOften,
+    /// The login is not accepted any more.
+    SignedOut,
+    /// The answer has a form that this version does not know.
+    NotUnderstood,
+}
+
+/// The last question with a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub outcome: Outcome,
+    pub at: UtcMs,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +51,14 @@ pub struct Token {
     pub is_over: bool,
     /// Who the server said it belongs to.
     pub account: Option<AccountId>,
+    #[serde(deserialize_with = "if_known", skip_serializing_if = "Option::is_none")]
+    pub last: Option<Last>,
+}
+
+/// `None` for a word of a later version: the rest of the file counts all the same.
+fn if_known<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Last>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +91,10 @@ impl Kept {
             let is = schedule::set_right(token.asked, token.cooling, token.times, now);
             (token.asked, token.cooling) = is;
             is_new |= was != is;
+            if let Some(last) = token.last.as_mut().filter(|last| last.at > now) {
+                last.at = now;
+                is_new = true;
+            }
         }
         if let Some((_, at)) = self.switched.as_mut().filter(|(_, at)| *at > now) {
             *at = now;
@@ -99,6 +136,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn a_word_of_a_later_version_takes_nothing_else_away() {
+        let folder = std::env::temp_dir().join(format!("pacer-word-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("limits-asked.json");
+        let text = r#"{"tokens":{"a":{"asked":5,"last":{"outcome":"on_strike","at":5}},
+            "b":{"asked":6,"last":{"outcome":"too_often","at":6}},"c":{"asked":7}}}"#;
+        fs::write(&file, text).unwrap();
+        let kept = Kept::load(file);
+        let last = |id: &str| (kept.tokens[id].asked, kept.tokens[id].last);
+        let too_often = Last {
+            outcome: Outcome::TooOften,
+            at: UtcMs(6),
+        };
+        assert_eq!(last("a"), (Some(UtcMs(5)), None));
+        assert_eq!(last("b"), (Some(UtcMs(6)), Some(too_often)));
+        assert_eq!(last("c"), (Some(UtcMs(7)), None));
+        let _ = fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn what_is_kept_is_for_its_owner_alone_and_leaves_nothing_beside_it() {
