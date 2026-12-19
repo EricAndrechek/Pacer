@@ -89,7 +89,30 @@ expect 'leaves what it did not install' 'not put there by this script' script 2.
 expect 'and does not remove it' 'so it stays' sh /w/install.sh --uninstall
 is 'is there' 0.1.0
 
+rm -rf "$HOME/.local"
+n=0 there=0
+while [ "$n" -lt 100 ]; do
+  PACER_FEED=$site/1.feed sh /w/install.sh >/dev/null 2>&1 &
+  it=$!
+  sleep "0.$(printf %03d "$((n * 3))")"
+  kill -9 "$it" 2>/dev/null
+  wait "$it" 2>/dev/null
+  if [ -e "$pacer" ]; then
+    [ "$("$pacer" --version 2>&1)" = 'pacer 0.1.0' ] || break
+    there=$((there + 1))
+    sh /w/install.sh --uninstall >/dev/null 2>&1
+  fi
+  n=$((n + 1))
+done
+[ "$n" = 100 ] && ok "killed 100 times: $there installed, the others not at all" ||
+  not_ok 'killed' "a broken program after kill $n"
+sleep 1 # what it had started may still be writing
+expect 'the next one works' 'Pacer 0.1.0 is installed at' script 1.feed
+is 'and cleans up' 0.1.0
+
 echo 'the updater'
+cp /site/pacer-0.1.0 "$pacer"
+rm -f "$note"
 expect 'put there by hand: not by itself' 'automatic updates are off' update 2.feed --by-itself
 PACER_TEST_AUTOMATIC=on
 export PACER_TEST_AUTOMATIC

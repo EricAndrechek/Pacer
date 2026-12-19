@@ -152,6 +152,7 @@ install_pacer() {
 uninstall_pacer() {
   if ! is_ours; then
     [ ! -e "$program" ] || fail "$program was not put there by this script, so it stays."
+    rm -f "$note" # of an installation that was killed
     say 'Pacer is not installed.'
     return
   fi
