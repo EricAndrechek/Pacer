@@ -149,7 +149,8 @@ fn there_is_one_for_a_folder_and_a_killed_one_is_no_obstacle() {
     assert!(first.socket.exists());
     assert_eq!(home.requests(), 10);
     let next = Daemon::start(&home);
-    assert_eq!(next.get("/healthz"), "ok\n");
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(next.get("/healthz"), format!("ok {version}\n"));
 }
 
 #[test]
@@ -244,7 +245,7 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
     wait_for("an answer", || {
         daemon
             .ask("GET /healthz HTTP/1.1\r\n\r\n")
-            .ends_with("ok\n")
+            .starts_with("HTTP/1.1 200")
     });
     assert!(start.elapsed() < Duration::from_secs(15));
     let mut answer = String::new();
