@@ -233,13 +233,13 @@ fn when_nothing_is_understood_any_more_it_says_so() {
     assert_eq!(of_it["run"][0], "pacer update");
 
     // Claude Code deletes its transcripts after a month, and what they said stays unknown.
-    // Those in the store know it.
+    // It was written long ago, so nothing is to be done about it either.
     assert_eq!(home.json("usage all")["all_understood"], false);
     fs::remove_file(home.path(".claude/projects/acme/s2.jsonl")).unwrap();
     let json = home.json("usage all");
     let text = json["notes"][0]["text"].as_str().unwrap();
     assert!(
-        text.ends_with("Claude Code has deleted that since, so it stays so."),
+        text.ends_with("It cannot be read again, so it stays so."),
         "{text}"
     );
 }

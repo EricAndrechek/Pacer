@@ -11,7 +11,7 @@ use std::path::Path;
 
 use common::{Daemon, Home, OPUS, line, wait_for};
 use pacer_daemon::Intake;
-use serde_json::json;
+use serde_json::{Value, json};
 
 mod common;
 
@@ -59,9 +59,14 @@ fn post(to: &Intake, message: &str) -> String {
 /// What Claude Code says of the same answer as `common::line(_, id, …)`: 10 tokens read, 20
 /// written, and for the rest what it was asked for.
 fn told(at: i64, id: &str, source: &str) -> String {
+    told_with(at, id, source, &json!({}))
+}
+
+/// The same, and these numbers.
+fn told_with(at: i64, id: &str, source: &str, more: &Value) -> String {
     let text = |key: &str, value: &str| json!({ "key": key, "value": { "stringValue": value } });
     let number = |key: &str, value: u64| json!({ "key": key, "value": { "intValue": value } });
-    let attributes = json!([
+    let mut attributes = json!([
         text("event.name", "api_request"),
         text("session.id", "s1"),
         text("request_id", &format!("req-{id}")),
@@ -75,12 +80,16 @@ fn told(at: i64, id: &str, source: &str) -> String {
         number("cache_creation_1h_tokens", 200),
         number("duration_ms", 1234),
     ]);
+    let more = more.as_object().unwrap().iter();
+    let more = more.map(|(key, value)| number(key, value.as_u64().unwrap()));
+    attributes.as_array_mut().unwrap().extend(more);
+    let resource = json!({ "attributes": [text("service.version", "3.0.0")] });
     let record = json!({ "timeUnixNano": format!("{at}000000"), "attributes": attributes });
     let logs = json!([{
         "scope": { "name": "com.anthropic.claude_code.events" },
         "logRecords": [record],
     }]);
-    json!({ "resourceLogs": [{ "scopeLogs": logs }] }).to_string()
+    json!({ "resourceLogs": [{ "resource": resource, "scopeLogs": logs }] }).to_string()
 }
 
 /// 2026-03-05, 18:00:01 UTC.
@@ -136,6 +145,56 @@ fn a_request_counts_once_whoever_tells_of_it_first() {
     assert_eq!(count(&home), (3, 3 * 3675));
     drop(daemon);
     assert_eq!(count(&home), (3, 3 * 3675));
+}
+
+/// Only telemetry has some requests, so nothing else says what is missing of those.
+#[test]
+fn a_kind_of_token_that_only_telemetry_tells_of_is_said_to_be_missing() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &[line(TIME, "a", OPUS, "/w/acme")]);
+    let to = intake(&home);
+    let mut daemon = start(&home);
+    daemon.wait_until_up_to_date();
+    assert_eq!(home.json("usage all")["all_understood"], true);
+    let new = json!({ "novel_cache_tokens": 500_000, "queue_ms": 1234 });
+    post(&to, &told_with(AT, "b", "generate_session_title", &new));
+    wait_for("the request", || home.requests() == 2);
+
+    let check = |daemon: Option<&Daemon>| {
+        let json = home.json("usage all");
+        assert_eq!(json["all_understood"], false, "{json}");
+        let [note] = &json["notes"].as_array().unwrap()[..] else {
+            panic!("{json}");
+        };
+        assert_eq!(note["code"], "uncounted");
+        let text = note["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "Claude Code 3.0.0 reports something that this Pacer does not count \
+                 (novel_cache_tokens), on 2026-03-05, so more was used than is shown."
+            ),
+            "{text}"
+        );
+        // Those of its days and of no others.
+        assert_eq!(home.json("usage 2026-03-01")["all_understood"], true);
+        let doctor = home.run("doctor --json");
+        let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        let checks = doctor["checks"].as_array().unwrap().iter();
+        let of_it: Vec<_> = checks.filter(|it| it["about"] == "transcripts").collect();
+        assert_eq!(of_it.len(), 1, "{of_it:?}");
+        assert_eq!(of_it[0]["counted"]["what"], "uncounted");
+        let Some(daemon) = daemon else { return };
+        let told = daemon.json("/v1/snapshot")["dataSource"].clone();
+        assert_eq!(told["allUnderstood"], false);
+        let names = &told["notUnderstood"][0]["numbers"];
+        assert_eq!(names, &json!(["novel_cache_tokens"]));
+    };
+    check(Some(&daemon));
+    // It was told once, and is known from then on.
+    daemon.signal("-KILL");
+    daemon.process.wait().unwrap();
+    check(None);
+    check(Some(&start(&home)));
 }
 
 #[test]

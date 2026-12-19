@@ -1,10 +1,12 @@
 //! An event as a fact.
 
+use std::collections::BTreeSet;
+
 use pacer_domain::{
     Extras, Fact, ModelId, ProviderError, Request, RequestId, SessionId, Tokens, TurnId, UtcMs,
     WriterId,
 };
-use pacer_ports::Pass;
+use pacer_ports::{Gap, Missed, Why};
 
 use super::wire::{ERROR, Event, REQUEST};
 use super::{READER, source};
@@ -30,6 +32,16 @@ const KNOWN: [&str; 11] = [
     "status_code",
 ];
 
+/// Of those the ones that are counted, and whether every request has them.
+const COUNTED: [(&str, bool); 6] = [
+    ("cache_creation_1h_tokens", false),
+    ("cache_creation_5m_tokens", false),
+    ("cache_creation_tokens", false),
+    ("cache_read_tokens", false),
+    ("input_tokens", true),
+    ("output_tokens", true),
+];
+
 /// More new numbers than this say nothing about one request.
 const MOST_OTHERS: usize = 16;
 
@@ -42,25 +54,71 @@ pub struct Around<'a> {
 }
 
 /// `None` when it lacks what a fact needs.
-pub fn fact(event: &Event, around: &Around, pass: &mut Pass) -> Option<Fact> {
+pub fn fact(event: &Event, around: &Around) -> Option<Fact> {
     match event.attributes.text("event.name")? {
-        REQUEST => request(event, around, pass).map(Fact::from),
+        REQUEST => request(event, around).map(Fact::from),
         ERROR => Some(error(event, around).into()),
         _ => None,
     }
 }
 
+/// What it says was used and is in no fact, in the words for lines of transcripts.
+pub fn missed(event: &Event, around: &Around) -> Vec<Missed> {
+    let says = &event.attributes;
+    if says.text("event.name") != Some(REQUEST) {
+        return vec![];
+    }
+    let whys = match says.text("request_id") {
+        Some(_) => uncounted(event).into_iter().map(Why::Uncounted).collect(),
+        None if is_in_transcripts(says.text("query_source")) => vec![],
+        None => vec![Why::Unknown],
+    };
+    let missed = whys.into_iter().map(|why| Missed {
+        provider: provider(),
+        gap: Gap {
+            at: at(event, around).slot(),
+            why,
+            client: around.version.map(str::to_owned),
+            lines: 1,
+        },
+        gone: true,
+    });
+    missed.collect()
+}
+
+/// Claude Code up to 2.1.100 never says which request it speaks of. One of somebody's work
+/// is in a transcript, which tells for itself what could not be read there. Claude Code's
+/// own small ones are in none.
+fn is_in_transcripts(query_source: Option<&str>) -> bool {
+    query_source
+        .is_some_and(|of| ["repl_main_thread", "sdk"].contains(&of) || of.starts_with("agent:"))
+}
+
+/// The names of the tokens that it has and nobody knows, and of those that everybody knows
+/// and that are missing or no whole number.
+fn uncounted(event: &Event) -> BTreeSet<String> {
+    let says = &event.attributes;
+    let new = says.numbers().filter(|(name, number)| {
+        name.contains("tokens") && !KNOWN.contains(name) && number.as_f64() != Some(0.0)
+    });
+    let new = new.filter_map(|(name, _)| plain(name));
+    let odd = COUNTED.iter().filter(|(name, is_always_there)| {
+        let number = says.number(name);
+        number.map_or(*is_always_there, |number| number.as_u64().is_none())
+    });
+    let odd = odd.map(|(name, _)| *name);
+    new.take(MOST_OTHERS)
+        .chain(odd)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Without the provider's id it is nothing: nobody could tell that the transcript has the
 /// same request. Claude Code up to 2.1.100 gave none.
-fn request(event: &Event, around: &Around, pass: &mut Pass) -> Option<Request> {
+fn request(event: &Event, around: &Around) -> Option<Request> {
     let says = &event.attributes;
     let id = RequestId::new(says.text("request_id")?, None);
     let tokens = tokens(event);
-    for (name, number) in says.numbers() {
-        if name.ends_with("_tokens") && !KNOWN.contains(&name) && number.as_f64() != Some(0.0) {
-            pass.uncounted.extend(plain(name).map(str::to_owned));
-        }
-    }
     Some(Request {
         provider: provider(),
         writer: around.writer.clone(),

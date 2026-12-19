@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use pacer_domain::{Fact, ProviderId, SourceId, UtcMs};
 
-use crate::{Batch, Checkpoint, failed};
+use crate::{Batch, Checkpoint, Missed, failed};
 
 /// An agent Pacer can read: what its crate exports, and the one line the program
 /// adds to its list.
@@ -56,7 +56,16 @@ pub trait PushSource: Send + Sync {
     fn id(&self) -> SourceId;
 
     /// What one message says. Reads nothing else.
-    fn decode(&self, message: &[u8], received: UtcMs) -> Result<(Vec<Fact>, Pass), SourceError>;
+    fn decode(&self, message: &[u8], received: UtcMs) -> Result<Told, SourceError>;
+}
+
+/// What a message to a [`PushSource`] says. The message is gone once it is read, so whoever
+/// gets this keeps all of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Told {
+    pub facts: Vec<Fact>,
+    /// What it says was used and this version does not count.
+    pub missed: Vec<Missed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +75,9 @@ pub enum Wake {
     Every(Duration),
 }
 
-/// What one look could not use. What stays where it is, such as a line of a transcript, is
-/// not in here: the source tells the store of it ([`Gaps`](crate::Gaps)), so that an answer
-/// says the same whoever looked.
+/// What one look could not use. What an answer is missing, such as a line of a transcript,
+/// is not in here: the source tells the store of it ([`Gaps`](crate::Gaps)), so that an
+/// answer says the same whoever looked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pass {
     /// Messages that could not be read and are gone.

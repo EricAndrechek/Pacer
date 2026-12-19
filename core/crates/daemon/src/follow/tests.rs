@@ -9,7 +9,8 @@ use pacer_domain::{
 };
 use pacer_ports::testing::{FlatRules, ManualClock, ManualWatcher, MemoryStore};
 use pacer_ports::{
-    Batch, Checkpoint, Clock, Folders, OnChange, Pass, SourceError, Stop, Store, UsageSource,
+    Batch, Checkpoint, Clock, Folders, Gap, Missed, OnChange, Pass, SourceError, Stop, Store,
+    UsageSource, Views, Why,
 };
 
 use super::*;
@@ -470,6 +471,91 @@ fn what_an_agent_sends_is_stored_whatever_comes_between() {
         following.look();
         assert_eq!(world.output(), 25);
         assert!(following.pushed.is_empty());
+    });
+}
+
+/// What was sent once and not understood is in the store like what a transcript has, and
+/// gets there like the rest of what is sent.
+#[test]
+fn what_nobody_understood_is_stored_too() {
+    let world = World::new();
+    let miss = |minute: i64| {
+        world.wait(minute * MINUTE);
+        let gap = Gap {
+            at: world.clock.now().slot(),
+            why: Why::Uncounted("new_tokens".to_owned()),
+            client: None,
+            lines: 1,
+        };
+        let missed = Missed {
+            provider: ProviderId::new("agent-a"),
+            gap,
+            gone: true,
+        };
+        let missed = (SourceId::new("telemetry"), missed);
+        world.hub.bell.miss(vec![missed]);
+    };
+    let lines = || {
+        let missed = world.store.gaps().unwrap().value;
+        assert!(missed.iter().all(|missed| missed.gone));
+        missed.iter().map(|it| it.gap.lines).collect::<Vec<_>>()
+    };
+    world.follow(|following| {
+        following.look();
+        miss(0);
+        assert!(world.hub.bell.waiting_since().is_some());
+        following.take_changes();
+        assert_eq!(lines(), [1]);
+        assert_eq!(world.hub.bell.waiting_since(), None);
+
+        // While a command writes, it waits.
+        let busy = world.store.writer(WriterRole::Command).unwrap();
+        miss(1);
+        following.take_changes();
+        assert!(world.hub.bell.waiting_since().is_some());
+        drop(busy);
+        following.take_changes();
+        assert_eq!(lines(), [2]);
+        assert_eq!(world.hub.bell.waiting_since(), None);
+        miss(20);
+        following.take_changes();
+        assert_eq!(lines(), [2, 1]);
+    });
+    // After a restart nothing of it is written over.
+    world.follow(|following| {
+        miss(1);
+        following.take_changes();
+        assert_eq!(lines(), [2, 2]);
+    });
+}
+
+#[test]
+fn more_than_can_wait_is_counted_when_it_is_thrown_away() {
+    let world = World::new();
+    world.hub.telemetry(|telemetry| {
+        *telemetry = Some(pacer_api::Telemetry {
+            port: 1,
+            last_received_at: None,
+            refused: 0,
+            dropped: 0,
+        });
+    });
+    let send = |from: usize| {
+        let of = |nth: usize| request(world.store.id(), &format!("r{nth}"), NOW, None).into();
+        world.hub.bell.push((from..from + 3000).map(of).collect())
+    };
+    world.follow(|following| {
+        following.look();
+        let busy = world.store.writer(WriterRole::Command).unwrap();
+        for from in [0, 3000] {
+            assert!(send(from));
+            following.take_changes();
+        }
+        drop(busy);
+        following.take_changes();
+        assert_eq!(world.output(), 5 * MOST_PUSHED as u64);
+        let dropped = world.hub.about().telemetry.unwrap().dropped;
+        assert_eq!(dropped, 6000 - MOST_PUSHED as u64);
     });
 }
 

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use pacer_domain::{Fact, UtcMs};
-use pacer_ports::{Clock, PlatformError};
+use pacer_domain::{Fact, SourceId, UtcMs};
+use pacer_ports::{Clock, Missed, PlatformError};
 
 /// More paths than this are looked at as the folders that were watched.
 const MOST: usize = 10_000;
@@ -31,10 +31,14 @@ pub struct Heard {
     pub changed: BTreeSet<PathBuf>,
     /// What agents sent by themselves.
     pub pushed: Vec<Fact>,
+    /// What nobody understood of that.
+    pub missed: Vec<(SourceId, Missed)>,
     /// Which sources nobody watches for any more, and why.
     pub lost: Vec<(usize, PlatformError)>,
     /// Too much changed to say what.
     pub too_much: bool,
+    /// What was taken before could not be stored yet.
+    pub again: bool,
     /// When the first of it came.
     since: Option<UtcMs>,
     /// How often something was taken, and up to which time all of that is in the store.
@@ -46,7 +50,12 @@ pub struct Heard {
 
 impl Heard {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.pushed.is_empty() && self.lost.is_empty() && !self.too_much
+        let is_silent = self.pushed.is_empty() && self.missed.is_empty();
+        is_silent
+            && self.changed.is_empty()
+            && self.lost.is_empty()
+            && !self.too_much
+            && !self.again
     }
 }
 
@@ -102,6 +111,20 @@ impl Bell {
             }
             has_room
         })
+    }
+
+    /// What somebody sent and nobody understood. Never too much: of what is in no answer
+    /// some is enough.
+    pub fn miss(&self, missed: Vec<(SourceId, Missed)>) {
+        self.hear(|heard| {
+            heard.missed.extend(missed);
+            heard.missed.truncate(MOST_PUSHED);
+        });
+    }
+
+    /// What was taken waits still, with whoever took it.
+    pub fn again(&self) {
+        self.hear(|heard| heard.again = true);
     }
 
     /// As if too much had changed to say what.

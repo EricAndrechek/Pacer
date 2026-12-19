@@ -1,6 +1,7 @@
 //! Messages as Claude Code 2.1.353 sent them, with every id and text replaced.
 
 use pacer_domain::{ErrorKind, Fact, ProviderError, Request};
+use pacer_ports::Why;
 use serde_json::{Value, json};
 
 use super::*;
@@ -14,17 +15,24 @@ const ERRORS: &str = include_str!("tests/errors.json");
 
 const RECEIVED: UtcMs = UtcMs(1_766_000_500_000);
 
-fn decode(message: &str) -> Result<(Vec<Fact>, Pass), SourceError> {
+fn decode(message: &str) -> Result<Told, SourceError> {
     Telemetry::new(WriterId::new("w1")).decode(message.as_bytes(), RECEIVED)
 }
 
+/// Of a message that is understood.
 fn facts(message: &str) -> Vec<Fact> {
-    let (facts, pass) = decode(message).unwrap();
-    assert_eq!(pass, Pass::default());
-    for fact in &facts {
+    let told = decode(message).unwrap();
+    assert_eq!(told.missed, []);
+    for fact in &told.facts {
         assert_eq!(fact.check(), Ok(()));
     }
-    facts
+    told.facts
+}
+
+/// Why something in it is in no total, and how often.
+fn missed(message: &str) -> Vec<(Why, u64)> {
+    let missed = decode(message).unwrap().missed.into_iter();
+    missed.map(|it| (it.gap.why, it.gap.lines)).collect()
 }
 
 fn requests(message: &str) -> Vec<Request> {
@@ -43,12 +51,19 @@ fn errors(message: &str) -> Vec<ProviderError> {
     errors.collect()
 }
 
-/// A message with one request that has these attributes besides its name.
+/// A message with one request that has these attributes besides its name and what it used.
 fn message(attributes: &Value) -> String {
-    let attributes = attributes.as_object().unwrap().iter();
+    let mut all = json!({
+        "event.name": { "stringValue": "api_request" },
+        "input_tokens": { "intValue": 5 },
+        "output_tokens": { "intValue": 7 },
+    });
+    for (key, value) in attributes.as_object().unwrap() {
+        all[key] = value.clone();
+    }
+    let attributes = all.as_object().unwrap().iter();
     let attributes = attributes.map(|(key, value)| json!({ "key": key, "value": value }));
-    let name = json!({ "key": "event.name", "value": { "stringValue": "api_request" } });
-    let attributes: Vec<_> = std::iter::once(name).chain(attributes).collect();
+    let attributes: Vec<_> = attributes.collect();
     let records = json!([{ "timeUnixNano": "1766000000123456789", "attributes": attributes }]);
     let scope = json!({ "name": "com.anthropic.claude_code.events" });
     json!({ "resourceLogs": [{ "scopeLogs": [{ "scope": scope, "logRecords": records }] }] })
@@ -118,7 +133,7 @@ fn nothing_that_a_person_wrote_gets_through() {
         assert_eq!(
             names,
             [
-                "at", "done", "provider", "reader", "request", "source", "writer"
+                "at", "done", "in", "out", "provider", "reader", "request", "source", "writer"
             ]
         );
     }
@@ -200,26 +215,43 @@ fn what_another_program_sends_is_nothing() {
 }
 
 #[test]
-fn without_its_id_a_request_is_dropped_and_counted() {
-    let unnamed = message(&json!({ "input_tokens": { "intValue": 5 } }));
-    let (facts, pass) = decode(&unnamed).unwrap();
-    assert_eq!((facts, pass.skipped), (vec![], 1));
+fn a_request_without_its_id_is_said_to_be_missing_unless_a_transcript_has_it() {
+    let of = |source: &str| {
+        let source = json!({ "stringValue": source });
+        message(&json!({ "query_source": source }))
+    };
+    for elsewhere in ["sdk", "repl_main_thread", "agent:builtin:general-purpose"] {
+        assert_eq!(facts(&of(elsewhere)), []);
+    }
+    for unnamed in [of("generate_session_title"), message(&json!({}))] {
+        let told = decode(&unnamed).unwrap();
+        assert_eq!(told.facts, []);
+        let [missed] = &told.missed[..] else {
+            panic!("one thing is missed");
+        };
+        assert_eq!((&missed.gap.why, missed.gap.lines), (&Why::Unknown, 1));
+        // When it was, and gone as soon as it was read.
+        assert_eq!(missed.gap.at, UtcMs(1_766_000_000_123).slot());
+        assert!(missed.gone);
+    }
 }
 
 #[test]
 fn counts_are_read_as_the_transcript_would_say_them() {
-    let tokens = |attributes: Value| {
+    let one = |attributes: Value| {
         let mut attributes = attributes;
         attributes["request_id"] = json!({ "stringValue": "req_1" });
-        let (facts, pass) = decode(&message(&attributes)).unwrap();
+        let message = message(&attributes);
+        let facts = decode(&message).unwrap().facts;
         let [Fact::Request(request)] = &facts[..] else {
             panic!("one request");
         };
-        (request.clone(), pass)
+        (request.clone(), missed(&message))
     };
+    let uncounted = |name: &str| (Why::Uncounted(name.to_owned()), 1);
     // From before the two kinds of cache writes were told apart. As OTLP has it, numbers of
     // 64 bits are texts.
-    let (request, _) = tokens(json!({
+    let (request, missed) = one(json!({
         "cache_creation_tokens": { "intValue": "40" },
         "cache_creation_5m_tokens": { "intValue": 0 },
         "cache_creation_1h_tokens": { "intValue": 0 },
@@ -230,16 +262,46 @@ fn counts_are_read_as_the_transcript_would_say_them() {
     // Nothing says what came of it, so it must not stand in for an unfinished transcript.
     assert_eq!((request.tokens.output, request.finished), (None, false));
     assert_eq!(request.at, UtcMs(1_766_000_000_123));
+    assert_eq!(missed, [uncounted("output_tokens")]);
 
-    // A kind of token that a later version adds.
-    let (request, pass) = tokens(json!({
-        "output_tokens": { "intValue": 7 },
+    // A kind of token that a later version adds, and other numbers.
+    let (request, missed) = one(json!({
         "audio_tokens": { "intValue": 9 },
         "image_tokens": { "intValue": 0 },
+        "tokens.cached_again": { "intValue": 3 },
+        "what I typed about tokens": { "intValue": 3 },
+        "queue_ms": { "intValue": 1234 },
     }));
-    assert_eq!(pass.uncounted, ["audio_tokens".to_owned()].into());
+    assert_eq!(
+        missed,
+        [uncounted("audio_tokens"), uncounted("tokens.cached_again")]
+    );
     let kept = request.extras.get(&crate::provider(), "audio_tokens");
     assert_eq!(kept, Some(&json!(9)));
+
+    // In another form, and no longer there at all.
+    let (request, missed) = one(json!({
+        "input_tokens": { "stringValue": "many" },
+        "cache_read_tokens": { "doubleValue": 0.5 },
+    }));
+    assert_eq!(
+        (request.tokens.input, request.tokens.cache_read),
+        (None, None)
+    );
+    let names = ["cache_read_tokens", "input_tokens"];
+    assert_eq!(missed, names.map(uncounted));
+}
+
+#[test]
+fn many_requests_with_the_same_new_number_are_one_thing_to_say() {
+    let one = message(&json!({
+        "request_id": { "stringValue": "req_1" }, "audio_tokens": { "intValue": 9 },
+    }));
+    let mut many: Value = serde_json::from_str(&one).unwrap();
+    let records = &mut many["resourceLogs"][0]["scopeLogs"][0]["logRecords"];
+    *records = vec![records[0].clone(); 300].into();
+    let audio = Why::Uncounted("audio_tokens".to_owned());
+    assert_eq!(missed(&many.to_string()), [(audio, 300)]);
 }
 
 #[test]

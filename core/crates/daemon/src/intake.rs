@@ -245,7 +245,7 @@ impl Letters {
             serve: move |line: &mut dyn Line, door: &Door, hub: &Hub| self.serve(line, door, hub),
             most: MOST,
             full: |hub| {
-                dropped(hub);
+                hub.dropped(1);
                 taken()
             },
             open: Arc::default(),
@@ -270,7 +270,7 @@ impl Letters {
             Ok(()) => return http::write(line, &taken()),
             Err(Not::Wanted(reply)) => reply,
             Err(Not::Room) => {
-                dropped(hub);
+                hub.dropped(1);
                 http::write(line, &taken())?;
                 http::hear_out(line, hub.clock(), &request, LARGEST);
                 return Ok(());
@@ -319,14 +319,15 @@ impl Letters {
         let message = http::body(line, hub.clock(), request, length).map_err(no)?;
 
         let received = hub.clock().now();
-        let mut facts = vec![];
+        let (mut facts, mut missed) = (vec![], vec![]);
         for reader in self.readers.iter() {
-            let read = reader.decode(&message, received);
+            let told = reader.decode(&message, received);
             // Not why: that could repeat what is in it.
-            let (read, _) =
-                read.map_err(|_| Not::Wanted(Reply::text(400, "Not OTLP in JSON\n")))?;
-            facts.extend(read.into_iter().filter(|fact| fact.check().is_ok()));
+            let told = told.map_err(|_| Not::Wanted(Reply::text(400, "Not OTLP in JSON\n")))?;
+            facts.extend(told.facts.into_iter().filter(|fact| fact.check().is_ok()));
+            missed.extend(told.missed.into_iter().map(|it| (reader.id(), it)));
         }
+        hub.bell.miss(missed);
         // What other programs send, and what Claude Code says about anything else, is taken
         // without a word: a complaint would show in that program.
         if facts.is_empty() {
@@ -356,14 +357,6 @@ enum Not {
 /// An empty object is how OTLP says that nothing is wrong.
 fn taken() -> Reply {
     Reply::json(&BTreeMap::<(), ()>::new())
-}
-
-fn dropped(hub: &Hub) {
-    hub.telemetry(|telemetry| {
-        if let Some(telemetry) = telemetry {
-            telemetry.dropped += 1;
-        }
-    });
 }
 
 fn is_plain_json(request: &Request) -> bool {

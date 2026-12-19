@@ -14,6 +14,9 @@ use pacer_ports::{Bucket, Filter, Grain, Missed, Store, StoreResult, UsageQuery,
 /// changed. After that, nobody goes on with it.
 const YOUNG_MS: i64 = 60 * 60 * 1000;
 
+/// What an agent wrote within so long it writes still.
+const LATELY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 /// No fewer lines than this say how an agent writes now.
 const ENOUGH: u64 = 10;
 /// One in so many lines may be known, and it is still nothing that is counted.
@@ -43,8 +46,11 @@ pub struct Unknown {
     pub lines: Lines,
     /// The versions of the agent that wrote them, if they say. In order.
     pub clients: Vec<String>,
-    /// All of it was deleted since, so an update cannot make it good.
+    /// Nothing of it is there to be read again, as a transcript that was deleted or what an
+    /// agent told once. So an update cannot make it good.
     pub gone: bool,
+    /// The last of it is so new that more will come, and that an update can read.
+    pub goes_on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,33 +92,43 @@ pub fn missing(store: &dyn Store, span: Option<SlotSpan>, now: UtcMs) -> StoreRe
             // Of days before that some is counted.
             let is_asked = |since: &Slot| span.is_none_or(|span| *since < span.to);
             let nothing_since = since.filter(is_asked).map(Slot::start);
-            unknown.extend(Unknown::of(agent, What::Lines { nothing_since }, &lines));
+            unknown.extend(Unknown::of(
+                agent,
+                What::Lines { nothing_since },
+                &lines,
+                now,
+            ));
         }
-        let (mut tokens, mut numbers) = (Named::default(), Named::default());
-        for missed in rest {
-            if let Why::Uncounted(name) = &missed.gap.why {
-                let of = if are_tokens(name) {
-                    &mut tokens
-                } else {
-                    &mut numbers
-                };
-                of.0.insert(name.clone());
-                of.1.push(missed);
-            }
-        }
-        let kinds: [(fn(Vec<String>) -> What, _); 2] =
-            [(What::Tokens, tokens), (What::Numbers, numbers)];
-        for (what, Named(names, missed)) in kinds {
-            let what = what(names.into_iter().collect());
-            unknown.extend(Unknown::of(agent, what, &missed));
-        }
+        let (tokens, numbers): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .filter_map(|missed| Some((name(missed)?, missed)))
+            .partition(|(name, _)| are_tokens(name));
+        let tokens = names_and_where(tokens);
+        unknown.extend(Unknown::of(agent, What::Tokens(tokens.0), &tokens.1, now));
+        let numbers = names_and_where(numbers);
+        unknown.extend(Unknown::of(
+            agent,
+            What::Numbers(numbers.0),
+            &numbers.1,
+            now,
+        ));
     }
     Ok(Missing { broken, unknown })
 }
 
-/// The names of some numbers, and where they were.
-#[derive(Default)]
-struct Named<'a>(BTreeSet<String>, Vec<&'a Missed>);
+/// Of a number that is not counted.
+fn name(missed: &Missed) -> Option<&str> {
+    match &missed.gap.why {
+        Why::Uncounted(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// Each name once, and all the places.
+fn names_and_where<'a>(named: Vec<(&str, &'a Missed)>) -> (Vec<String>, Vec<&'a Missed>) {
+    let (names, missed): (BTreeSet<_>, Vec<_>) = named.into_iter().unzip();
+    (names.into_iter().map(str::to_owned).collect(), missed)
+}
 
 /// Whether a number by this name says that more was used. Decided here and not where it is
 /// read: what is in the store stays as it was, and a later Pacer may know better.
@@ -151,7 +167,7 @@ impl Unknown {
         }
     }
 
-    fn of(agent: &ProviderId, what: What, missed: &[&Missed]) -> Option<Self> {
+    fn of(agent: &ProviderId, what: What, missed: &[&Missed], now: UtcMs) -> Option<Self> {
         let lines = Lines::of(missed.iter().copied())?;
         let clients = missed.iter().filter_map(|missed| missed.gap.client.clone());
         let mut clients: Vec<_> = clients.collect();
@@ -163,6 +179,7 @@ impl Unknown {
             lines,
             clients,
             gone: missed.iter().all(|missed| missed.gone),
+            goes_on: lines.until.0.saturating_add(LATELY_MS) > now.0,
         })
     }
 }

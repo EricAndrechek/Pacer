@@ -6,7 +6,7 @@ use pacer_engine::usage::Report;
 use pacer_engine::{Freshness, State};
 use pacer_ports::{Pass, SourceError};
 
-use crate::missing::{ISSUES, unknown};
+use crate::missing::{ISSUES, gone, unknown};
 use crate::open::{Pacer, help};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +63,7 @@ pub fn left_out(pass: &Pass, agent: &str) -> Vec<Note> {
 fn not_understood(of: &Unknown, agent: &str, zone: &Zone) -> Note {
     let what = unknown(of, agent, zone);
     let then = match of.gone {
-        true => format!("{agent} has deleted that since, so it stays so."),
+        true => gone(of),
         false => {
             format!("Run `pacer update`. If it is still said then, please tell us: {ISSUES}")
         }

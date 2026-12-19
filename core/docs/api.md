@@ -151,7 +151,7 @@ of requests that are counted otherwise:
 | `clients` | The versions of the agent that wrote them, the oldest first. Empty when they do not say. |
 | `numbers` | What the numbers are called that are not counted. Empty for whole lines. |
 | `nothingSince` | Since when nearly every line is one of them, so that nothing since then is counted. Absent otherwise. |
-| `deleted` | The agent deleted all of it since, so a newer Pacer cannot read it either. |
+| `deleted` | Nothing of it can be read again, so a newer Pacer cannot read it either: the agent deleted it since, or told it once, as by telemetry. |
 
 ### `/v1/limits/history?hours=<24>&bucket=<15m>&account=`
 

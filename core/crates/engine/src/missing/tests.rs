@@ -97,6 +97,7 @@ fn what_is_new_is_said_of_the_days_it_is_of() {
         },
         clients: clients.iter().map(|&client| client.to_owned()).collect(),
         gone: false,
+        goes_on: true,
     };
     let lines = || What::Lines {
         nothing_since: None,
@@ -145,6 +146,17 @@ fn a_number_that_is_no_token_is_no_use_that_is_missing() {
         (5, false, What::Numbers(names(&others))),
     ];
     assert_eq!(said, expected);
+}
+
+#[test]
+fn what_is_of_the_last_days_goes_on() {
+    let goes_on = |at: i64| {
+        let machine = Machine::new();
+        keep(&machine, "a", true, vec![gap(at, Why::Unknown, "", 1)]);
+        all(&machine).unknown[0].goes_on
+    };
+    assert!(goes_on(NOON - 6 * DAY) && goes_on(NOON + DAY));
+    assert!(!goes_on(NOON - 8 * DAY));
 }
 
 #[test]

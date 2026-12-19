@@ -47,6 +47,18 @@ pub fn unknown(of: &Unknown, name: &str, zone: &Zone) -> String {
     }
 }
 
+/// What follows when nothing of it can be read again. What comes next can.
+pub fn gone(of: &Unknown) -> String {
+    let stays = "It cannot be read again, so it stays so.";
+    if !of.goes_on {
+        return stays.to_owned();
+    }
+    format!(
+        "{stays} A newer Pacer may read what comes next. If this one is the newest, please tell \
+         us: {ISSUES}"
+    )
+}
+
 fn some(names: &[String]) -> String {
     let mut some: Vec<_> = names.iter().take(NAMED).map(String::as_str).collect();
     some.extend((names.len() > NAMED).then_some("more"));
@@ -89,6 +101,7 @@ mod tests {
             },
             clients: clients.iter().map(|&client| client.to_owned()).collect(),
             gone: false,
+            goes_on: true,
         };
         unknown(&of, "Agent A", &Zone::utc())
     }

@@ -36,7 +36,7 @@ pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Notice, Notifier, OnChange, Permission,
     PlatformError, Secret, WatchGuard, Watcher,
 };
-pub use source::{Pass, Provider, PushSource, SourceError, Stop, UsageSource, Wake};
+pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use store::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Grain,
     Ledger, Rederive, Revision, SessionPlace, SessionQuery, SessionSummary, Store, StoreError,

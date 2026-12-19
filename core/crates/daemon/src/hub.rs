@@ -143,6 +143,15 @@ impl Hub {
         change(&mut self.state().telemetry);
     }
 
+    /// So many messages are lost, as more came than could be stored.
+    pub(crate) fn dropped(&self, messages: u64) {
+        self.telemetry(|telemetry| {
+            if let Some(telemetry) = telemetry {
+                telemetry.dropped += messages;
+            }
+        });
+    }
+
     /// How often there was news.
     pub(crate) fn news(&self) -> u64 {
         self.state().news
