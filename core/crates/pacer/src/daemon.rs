@@ -20,7 +20,7 @@ use crate::args::DaemonArgs;
 use crate::open::{Pacer, VERSION, locations};
 use crate::reports::{self, Telling};
 use crate::update::{self, Here};
-use crate::{Failure, online, usage};
+use crate::{Failure, online, parts, usage};
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
@@ -30,6 +30,8 @@ const ENDING: Duration = Duration::from_millis(700);
 const ZONE_MS: i64 = 60 * 1000;
 
 pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
+    parts::end_with_each();
+    pacer_platform_native::process::keep_memory_private();
     let token = asked.token_file.as_deref().map(token).transpose()?;
     // Early, or a version that comes meanwhile would be taken for this one.
     let here = Here::find();
@@ -55,8 +57,11 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
             ))
         })?;
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
+    let mut about = About::new(VERSION, store.id().to_string(), &endpoints());
+    about.store_version = Some(pacer_store_sqlite::SCHEMA);
+    about.reports_off_by = reports::off_by_variable().map(Into::into);
     let hub = Hub::new(Parts {
-        about: About::new(VERSION, store.id().to_string(), &endpoints()),
+        about,
         store,
         clock,
         zone: zone(),
@@ -257,7 +262,8 @@ fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {
 
 fn no_socket(path: &Path, error: &io::Error) -> Failure {
     if error.kind() == ErrorKind::InvalidInput {
-        return Failure::no_answer(format!(
+        // Nor will it be any shorter the next time.
+        return Failure::misused(format!(
             "{} is too long a name for a socket. PACER_DATA_DIR can name a folder with a shorter \
              one.",
             path.display()

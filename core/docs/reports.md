@@ -12,10 +12,17 @@ and performance" and "Usage data". `pacer setup` says so before it asks for a ye
 | --- | --- |
 | `pacer telemetry` | what is on, what is in it, where it goes |
 | `pacer telemetry show` | the next message of each kind, as it would be sent |
-| `pacer telemetry crashes off`, `usage off` | one switch. What waits for it is deleted before the command ends |
-| `PACER_TELEMETRY=off`, `DO_NOT_TRACK=1` | both, whatever the switches say. `pacer setup` passes them on to the service |
+| `pacer telemetry off`, `crashes off`, `usage off` | both switches or one, for every shell and the service. What waits for it is deleted before the command ends |
+| `PACER_TELEMETRY=off`, `DO_NOT_TRACK=1` | both, whatever the switches say, for what is started with it |
 | a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases |
 | `--no-default-features` | has none of the code (`cargo xtask check`) |
+
+**A variable is true for one process, and the switches for all.** Only the service sends, and
+nobody's shell decides what that has. So `pacer setup` turns both switches off when it sees one of
+the variables, in its shell or in a service of an earlier Pacer, and says so. It does not pass them
+on: `pacer telemetry on` would then do nothing. `pacer telemetry` and `show` ask the daemon with
+which variable it was started (`reportsOffBy` of [the API](api.md)), and say what that one does, not
+what their own shell would.
 
 ## Who sends
 

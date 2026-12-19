@@ -10,6 +10,7 @@
 mod apply;
 pub mod carried;
 mod claude;
+mod environment;
 mod fence;
 mod folder;
 mod listed;
@@ -21,6 +22,7 @@ mod remove;
 mod requests;
 mod say;
 mod service;
+mod trouble;
 
 use std::ffi::OsString;
 use std::fs;
@@ -50,7 +52,8 @@ pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
 pub use requests::{Other, address};
 pub use say::ANSWERS_ARE_KEPT;
-pub use service::{NAME as SERVICE, on_path, own_path};
+pub use service::{LOG, NAME as SERVICE, STARTS, WITHIN, on_path, own_path};
+pub use trouble::{has_no_program, why as why_it_ended};
 
 /// What this computer is, as the store has it.
 pub fn machine() -> MachineObservation {
@@ -159,8 +162,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some(options) = options::read(words)? else {
         return print(options::HELP);
     };
-    let here = Here::find()?;
-    is_own_home(&here)?;
+    // First, as what other commands say of root has a way out that setup does not have.
+    is_own(&crate::open::find_places()?.home)?;
+    let here = find_with_its_service()?;
     fence::check(&here.places.home)?;
     // Taking back is never refused: what was put there has to come out.
     if !options.remove {
@@ -207,12 +211,34 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         }
         let done = apply::apply(&here, &plan, SystemClock.now())?;
         print(&format!("\n{}", say::done(&here, &plan, &done)))?;
-        u8::from(!done.is_all() || plan.leaves_work()) * 2
+        match done.silent {
+            // For a script, which would go on as if all were well.
+            Some(_) => 1,
+            None => u8::from(!done.is_all() || plan.leaves_work()) * 2,
+        }
     };
     if will_ask {
         offer_agents(&here, options)?;
     }
     Ok(left)
+}
+
+/// Where setup works: where this shell says, and in what it does not say, where the service
+/// works that an earlier setup put there.
+fn find_with_its_service() -> Result<Here, Failure> {
+    let of_this_shell = crate::open::locations()?;
+    match service::passed_on(&of_this_shell) {
+        Ok(passed_on) => crate::open::also(passed_on.kept()),
+        // Or it would be set up for another place than the service is in.
+        Err(why) if service::written(&of_this_shell).is_some() => {
+            return Err(Failure::no_answer(format!(
+                "Nothing was changed: {why}. Set it to something else, or to nothing."
+            )));
+        }
+        // It is said where the service would be.
+        Err(_) => {}
+    }
+    Here::find()
 }
 
 /// The version of the copies in the data folder, if it is a newer one than this program.
@@ -265,6 +291,9 @@ fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Fail
         return print(say::NOT_SET_UP);
     }
     print(&say::remove(here, &plan).done())?;
+    if plan.is_only_by_hand() {
+        return Ok(2);
+    }
     match agreed(yes, say::ASK)? {
         Answer::Yes => {}
         Answer::No => return print("Nothing was changed.\n"),
@@ -275,7 +304,7 @@ fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Fail
     }
     let done = remove::remove(here, &plan)?;
     print(&format!("\n{}", say::removed(here, &plan, &done)))?;
-    let by_hand = |it: &remove::Settings| matches!(it.back, remove::Back::ByHand(_));
+    let by_hand = |it: &remove::Settings| matches!(it.back, remove::Back::ByHand { .. });
     let is_all = done.is_all() && !plan.settings.iter().any(by_hand);
     Ok(u8::from(!is_all) * 2)
 }
@@ -326,8 +355,7 @@ fn remember(data: &Path, what: impl FnOnce(&mut Record)) {
 
 /// With `sudo` the home folder can stay the person's, and what root writes there they
 /// could not change or delete.
-fn is_own_home(here: &Here) -> Result<(), Failure> {
-    let home = &here.places.home;
+fn is_own(home: &Path) -> Result<(), Failure> {
     let owner = fs::metadata(home).map(|found| found.uid());
     match owner {
         Ok(owner) => crate::open::not_root_in_a_home_of_another(home, owner, user()),

@@ -17,6 +17,7 @@ const CHANNEL: &str = "stable";
 
 pub fn check(here: &Here) -> Result<String, Failure> {
     let choice = with(here, "", None, |updater| updater.look(Asked::ByPerson));
+    trouble_is_over(here, &choice);
     let choice = choice.map_err(|error| {
         Failure::no_answer(format!(
             "Pacer could not look for a newer version: {error}."
@@ -27,6 +28,7 @@ pub fn check(here: &Here) -> Result<String, Failure> {
 
 pub fn install(here: &Here) -> Result<String, Failure> {
     let outcome = with(here, "", None, |updater| updater.run(Asked::ByPerson));
+    trouble_is_over(here, &outcome);
     match outcome {
         Ok(Outcome::Updated { to }) => {
             // Without it the new version does this when its daemon starts.
@@ -49,6 +51,14 @@ pub fn install(here: &Here) -> Result<String, Failure> {
     }
 }
 
+/// What went well when a person asked goes well for the daemon too, or it notes anew that it
+/// does not.
+fn trouble_is_over<T>(here: &Here, asked: &Result<T, UpdateError>) {
+    if asked.is_ok() {
+        trouble::note(&here.data, SystemClock.now(), None);
+    }
+}
+
 /// What the daemon does.
 pub fn by_itself(here: &Here, store: &dyn Store) -> Looked {
     // Somebody may have turned it off, and that cannot be read.
@@ -56,6 +66,8 @@ pub fn by_itself(here: &Here, store: &dyn Store) -> Looked {
         return Looked::Off;
     };
     if !here.origin().may_update(Asked::ByItself, automatic) {
+        // Or it would count from then on, once somebody turns it on again.
+        trouble::note(&here.data, SystemClock.now(), None);
         return Looked::Off;
     }
     // Its place among those who get a release first or last. It is sent to nobody.

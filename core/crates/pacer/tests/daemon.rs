@@ -263,12 +263,22 @@ fn a_program_that_fills_the_port_takes_no_place_at_the_socket() {
     let mut silent: Vec<_> = (0..100)
         .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
         .collect();
+    // Nor at the port from anybody who says what they want.
+    let start = Instant::now();
     for _ in 0..20 {
         let answer = daemon.ask("GET /healthz HTTP/1.1\r\n\r\n");
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let mut line = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        line.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        let _ = line.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     }
-    // Its places come back after a short time, without anyone asking for them.
-    let start = Instant::now();
+    // Not only once they have waited for too long.
+    assert!(start.elapsed() < Duration::from_secs(2));
+    // The places come back after a short time, without anyone asking for them.
+    silent.rotate_right(1);
     let mut told = String::new();
     let _ = silent[0].read_to_string(&mut told);
     assert!(told.starts_with("HTTP/1.1 408"), "{told}");
@@ -277,14 +287,6 @@ fn a_program_that_fills_the_port_takes_no_place_at_the_socket() {
         "{:?}",
         start.elapsed()
     );
-    wait_for("a place at the port", || {
-        let mut line = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        line.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        let mut answer = String::new();
-        let _ = line.read_to_string(&mut answer);
-        answer.starts_with("HTTP/1.1 200")
-    });
 }
 
 #[test]

@@ -17,9 +17,8 @@ use common::{Daemon, Home, OPUS, PACER, line, wait_for};
 
 /// A program of its own, as an update replaces it.
 fn install(at: &Path) {
-    fs::create_dir_all(at.parent().unwrap()).unwrap();
     let new = at.with_extension("new");
-    fs::copy(PACER, &new).unwrap();
+    common::put_program(Path::new(PACER), &new);
     fs::rename(new, at).unwrap();
 }
 

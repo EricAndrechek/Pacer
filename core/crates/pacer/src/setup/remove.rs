@@ -15,7 +15,7 @@ use super::claude::change;
 use super::record::{Record, leave, only_one};
 use super::service::{Found, NAME, Unit, own_path};
 use super::{Here, carried, listed, moment};
-use crate::Failure;
+use crate::{Failure, prices, reports};
 
 /// One settings file with something of Pacer's in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,11 +32,12 @@ pub enum Back {
         mode: u32,
     },
     /// There was none before setup.
-    Delete {
-        place: OwnPlace,
-        folder: bool,
+    Delete { place: OwnPlace, folder: bool },
+    ByHand {
+        why: String,
+        /// Something of Pacer's is in it, and not only a file that cannot be read.
+        ours: bool,
     },
-    ByHand(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,6 +49,10 @@ pub struct Plan {
     pub listed: Vec<PathBuf>,
     /// Pacer's own files are there.
     pub copies: bool,
+    /// Settings that only the person can change still name Pacer, so all that they need stays:
+    /// without the service Claude Code would tell of its requests whoever takes that port next.
+    /// And only the unit knows which folder is Pacer's, if the next shell does not.
+    pub is_held: bool,
 }
 
 impl Plan {
@@ -56,6 +61,12 @@ impl Plan {
             && self.unit.is_none()
             && !(self.lingering || self.copies)
             && self.listed.is_empty()
+    }
+
+    /// Nothing can be done before the person did their part.
+    pub fn is_only_by_hand(&self) -> bool {
+        let by_hand = |it: &Settings| matches!(it.back, Back::ByHand { .. });
+        self.is_held && self.settings.iter().all(by_hand)
     }
 }
 
@@ -66,6 +77,8 @@ pub struct Done {
     pub linger: Option<String>,
     /// Claude Code still lists us there, which does nothing.
     pub listed: Vec<PathBuf>,
+    /// Somebody has turned off what Pacer tells its makers, and that stays.
+    pub keeps_no: bool,
 }
 
 impl Done {
@@ -96,8 +109,11 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
             // Nothing can be said to be ours in what cannot be read.
             Err(Kept::DeadLink | Kept::NoFile) => {}
             Err(kept) => by_hand.push(Settings {
+                back: Back::ByHand {
+                    why: kept.to_string(),
+                    ours: record_or_none.settings.iter().any(|file| file.path == path),
+                },
                 path,
-                back: Back::ByHand(kept.to_string()),
             }),
         }
     }
@@ -112,6 +128,14 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
     let unit = own_path()
         .ok()
         .and_then(|program| Unit::new(&here.places, &program).ok());
+    let is_held = |it: &Settings| matches!(it.back, Back::ByHand { ours: true, .. });
+    if settings.iter().any(is_held) {
+        return Plan {
+            settings,
+            is_held: true,
+            ..Plan::default()
+        };
+    }
     Plan {
         settings,
         unit: unit.filter(|unit| matches!(unit.find(), Found::Same | Found::Old)),
@@ -120,11 +144,25 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
         copies: record.is_some()
             || carried::marketplace(&here.data).is_dir()
             || here.inbox().is_dir(),
+        is_held: false,
     }
 }
 
+/// What the service has of servers and can have again, and when it asked for it last: the
+/// prices without their date would not be asked for anew.
+///
+/// Not `limits-asked.json`, which belongs to the history that stays. It has who was signed in
+/// at the last look: after a later setup, the work of somebody who came meanwhile would be
+/// counted as that one's. And it has when each login was asked with. Who sets up twice would
+/// ask too often, and be refused for a while.
+const FETCHED: [&str; 2] = [prices::FILE, "prices-looked"];
+
 /// By these it is seen in a file that cannot be read as settings.
 const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];
+
+fn by_hand(why: String) -> Back {
+    Back::ByHand { why, ours: true }
+}
 
 /// `None` when nothing of Pacer's is in it.
 fn back(place: OwnPlace, record: &Record) -> Option<Back> {
@@ -136,10 +174,10 @@ fn back(place: OwnPlace, record: &Record) -> Option<Back> {
         Ok(change) => change,
         // Only if it was ours, or this would be said of every file with a comment.
         Err(_) if !OURS.iter().any(|ours| text.contains(ours)) => return None,
-        Err(error) => return Some(Back::ByHand(error.to_string())),
+        Err(error) => return Some(by_hand(error.to_string())),
     };
     if let Err(kept) = place.can_change() {
-        return Some(Back::ByHand(kept.to_string()));
+        return Some(by_hand(kept.to_string()));
     }
     let is_blank = matches!(
         change.text.split_whitespace().collect::<String>().as_str(),
@@ -188,12 +226,16 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
                     let _ = fs::remove_dir(above);
                 }
             }),
-            Back::ByHand(_) => Ok(()),
+            Back::ByHand { .. } => Ok(()),
         };
         if let Err(kept) = changed {
             done.settings.push((settings.path.clone(), kept));
         }
         moment("settings");
+    }
+    // As when it is held: what Claude Code's settings still name has to be there.
+    if plan.is_held || !done.settings.is_empty() {
+        return Ok(done);
     }
     if let Some(unit) = &plan.unit {
         done.service = stop(unit).err();
@@ -222,6 +264,13 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
             _ => {}
         }
+        for file in FETCHED {
+            match fs::remove_file(data.join(file)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
+                _ => {}
+            }
+        }
+        done.keeps_no = reports::forget(&here.places).map_err(cannot)?;
         // Last: until here, a second try knows what there is to undo.
         Record::remove(data).map_err(cannot)?;
         leave(data, only);
@@ -231,7 +280,10 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
 
 fn stop(unit: &Unit) -> Result<(), String> {
     let systemd = Systemd::find();
-    if let Systemd::Here(user) = &systemd {
+    // One of another file is not ours to end, and of ours it then knows nothing.
+    if let Systemd::Here(user) = &systemd
+        && user.knows(NAME, &unit.path)?
+    {
         user.disable(NAME)?;
     }
     unit.remove()?;

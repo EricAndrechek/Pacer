@@ -172,6 +172,20 @@ fn claude_codes_own_requests_are_like_any_other() {
 }
 
 #[test]
+fn what_claude_code_said_itself_is_no_request() {
+    let told = |model: &str, id: Value| {
+        let model = json!({ "stringValue": model });
+        let message = message(&json!({ "request_id": id, "model": model }));
+        (requests(&message).len(), missed(&message))
+    };
+    let id = json!({ "stringValue": "req_1" });
+    assert_eq!(told("claude-haiku-5-5", id.clone()), (1, vec![]));
+    assert_eq!(told("<synthetic>", id), (0, vec![]));
+    // Nor was anything used that could be missed.
+    assert_eq!(told("<synthetic>", Value::Null), (0, vec![]));
+}
+
+#[test]
 fn an_error_has_its_status_and_not_its_words() {
     let errors = errors(ERRORS);
     let told: Vec<_> = errors

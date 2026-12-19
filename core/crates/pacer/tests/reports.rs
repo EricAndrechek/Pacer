@@ -410,6 +410,47 @@ fn turned_off_there_is_no_connection() {
     }
 }
 
+/// The service does not know what another shell has, so it goes on.
+#[test]
+fn what_is_said_is_what_the_service_does() {
+    let (home, makers) = (Home::new(), Makers::new());
+    somebody(&home);
+    let said = |words: &str| {
+        let mut command = makers.command(&home, words);
+        let output = command.env("DO_NOT_TRACK", "1").output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let but = "DO_NOT_TRACK is set here. This command would send nothing, but the service does.\n\
+               To turn it off everywhere: pacer telemetry off\n";
+    {
+        let _daemon = Daemon::answering(makers.command(&home, "daemon"));
+        for words in ["telemetry", "telemetry show"] {
+            let said = said(words);
+            assert!(said.contains(but), "{said}");
+            assert!(!said.contains("Nothing of this is sent"), "{said}");
+        }
+        wait_for("a day", || !makers.days().is_empty());
+        assert!(!said("telemetry off").contains(but));
+    }
+    let count = makers.count();
+    let _daemon = Daemon::answering(makers.command(&home, "daemon"));
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(makers.count(), count);
+
+    // One that was started with the variable is not turned on by a switch.
+    let home = Home::new();
+    let mut command = makers.command(&home, "daemon");
+    let _other = Daemon::answering({
+        command.env("DO_NOT_TRACK", "1");
+        command
+    });
+    let on = makers.run(&home, "telemetry on");
+    assert!(
+        on.contains("was started with DO_NOT_TRACK, so it sends nothing"),
+        "{on}"
+    );
+}
+
 #[test]
 fn turned_off_what_waits_is_gone_at_once() {
     let home = Home::new();
@@ -481,7 +522,7 @@ fn a_crash_of_a_command_says_where_and_not_with_what() {
 }
 
 #[test]
-fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
+fn a_crash_in_any_part_of_the_daemon_ends_it_and_the_next_one_tells() {
     for place in [
         "main",
         "errands",
@@ -491,13 +532,15 @@ fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
         "zone in guest",
     ] {
         let thread = place.split(' ').next_back().unwrap();
-        let goes_on = place != "main";
+        // Whoever asks can make that happen, and must not be able to end the daemon.
+        let goes_on = thread == "guest";
         let (home, makers) = (Home::new(), Makers::new());
         let mut command = makers.command(&home, "daemon");
         command.env("PACER_TEST_PANIC", place);
-        let mut daemon = match goes_on {
-            true => Daemon::answering(command),
-            false => Daemon::start(command),
+        // One that has to be asked for something first, and those that end by themselves.
+        let mut daemon = match place {
+            "signals" | "zone in guest" => Daemon::answering(command),
+            _ => Daemon::start(command),
         };
         if thread == "guest" {
             // Whoever asks gets no answer, and the next one may.
@@ -528,15 +571,11 @@ fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
             texts.collect::<String>().contains("\"crash\"")
         };
         wait_for(place, || noted() || !makers.crashes().is_empty());
-        // The one who sends is gone with its thread, or with all of it.
-        if matches!(place, "main" | "reports") {
-            drop(daemon);
-            assert!(makers.crashes().is_empty());
-            let _next = Daemon::answering(makers.command(&home, "daemon"));
-            wait_for(place, || !makers.crashes().is_empty());
-        } else {
-            wait_for(place, || !makers.crashes().is_empty());
-        }
+        let _next = match goes_on {
+            true => daemon,
+            false => Daemon::answering(makers.command(&home, "daemon")),
+        };
+        wait_for(place, || !makers.crashes().is_empty());
         let crash = &makers.crashes()[0];
         assert_eq!(crash["tags"]["command"], "daemon", "{place}");
         assert_eq!(crash["tags"]["thread"], thread, "{place}");

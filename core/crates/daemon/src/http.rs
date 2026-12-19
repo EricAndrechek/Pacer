@@ -15,6 +15,9 @@ use crate::routes::Reply;
 pub trait Line: Read + Write + Send {
     /// How long one read or write may take from now on.
     fn patience(&self, time: Duration) -> io::Result<()>;
+
+    /// Whoever is there may be there, and keeps the place (`hall.rs`).
+    fn settle(&mut self) {}
 }
 
 impl Line for std::net::TcpStream {
@@ -34,6 +37,10 @@ impl Line for std::os::unix::net::UnixStream {
 
 /// A whole request, or one piece of an answer.
 pub const PATIENCE: Duration = Duration::from_secs(5);
+
+/// What a port gives a connection to say its request in. Any program of this computer can
+/// come to one, and one that says nothing has a place that others need.
+pub const PORT_PATIENCE: Duration = Duration::from_secs(2);
 
 /// As the app has it. A browser sends all its cookies for `localhost`.
 const LONGEST: usize = 64 * 1024;
@@ -121,12 +128,12 @@ impl<'a> Deadline<'a> {
     }
 }
 
-/// Reads up to the end of the headers. What comes after is for [`body`].
+/// [`read_within`] what a port gives.
 pub fn read(line: &mut dyn Line, clock: &dyn Clock) -> Result<Request, Refused> {
-    read_within(line, clock, PATIENCE)
+    read_within(line, clock, PORT_PATIENCE)
 }
 
-/// [`read`], for a door that gives less time than the usual.
+/// Reads up to the end of the headers. What comes after is for [`body`].
 pub fn read_within(
     line: &mut dyn Line,
     clock: &dyn Clock,
@@ -165,6 +172,7 @@ impl Request {
 }
 
 /// The body of `request`, which then has none any more. `length` is what it says itself.
+/// It is read only of somebody who may send it, so who does has a place from now on.
 ///
 /// Room is made as it comes: that a length is said costs nothing yet.
 pub fn body(
@@ -173,6 +181,7 @@ pub fn body(
     request: &mut Request,
     length: usize,
 ) -> Result<Vec<u8>, Refused> {
+    line.settle();
     let deadline = Deadline::after(PATIENCE, clock);
     let mut body = std::mem::take(&mut request.begun);
     request.content_length = None;
@@ -187,12 +196,14 @@ pub fn body(
     Ok(body)
 }
 
-/// Lets somebody finish who was told no and is still sending, up to `most` bytes. If the
-/// connection was closed on them, they would see that and not the answer, and come again.
-pub fn hear_out(line: &mut dyn Line, clock: &dyn Clock, request: &Request, most: usize) {
-    let length = match request.length(most) {
+/// Lets somebody finish who was told no and is still sending, for a second. If the connection
+/// was closed with as much as one byte of theirs unread, the system would break it off: they
+/// could see that and not the answer, and come again. So however much it is, all of it is
+/// read, and kept nowhere.
+pub fn hear_out(line: &mut dyn Line, clock: &dyn Clock, request: &Request) {
+    let length = match request.length(usize::MAX) {
         Ok(length) => length,
-        Err(Refused::TooLarge) => most,
+        Err(Refused::TooLarge) => usize::MAX,
         Err(_) => return,
     };
     let deadline = Deadline::after(Duration::from_secs(1), clock);

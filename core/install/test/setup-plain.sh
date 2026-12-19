@@ -178,23 +178,27 @@ echo "$settings" | new_home /person
 # From wherever it is run, a folder would be another in each repository.
 exits 1 person env PACER_DATA_DIR=.pacer /pacer usage
 says 'PACER_DATA_DIR is not a whole path'
-# Root, who was asked for by somebody else (sudo and the like) and is in their home: whatever
-# would write says no, in the words of setup. Setup says it for every root.
+# Root in the home of somebody else, by sudo or in a container that has it from outside:
+# whatever would write says no.
 for command in usage doctor daemon 'update --automatic on'; do
   # shellcheck disable=SC2086 # words
-  exits 2 env SUDO_UID=1234 HOME=/person /pacer $command
-  says 'Run this without sudo: what root writes in /person its owner could not change.'
+  exits 2 env HOME=/person /pacer $command
+  says 'Pacer runs as root here, and what root writes in /person its owner could not change.'
 done
 exits 2 env HOME=/person /pacer setup --yes
 says 'Run this without sudo: what root writes in /person its owner could not change.'
 # Nothing to read, which for a gate is no answer: the work goes on.
-exits 2 env SUDO_UID=1234 HOME=/person /pacer gate
-says 'Run this without sudo'
+exits 2 env HOME=/person /pacer gate
+says 'Run it without sudo, or set PACER_DATA_DIR'
 [ -z "$(find /person -user 0 -not -path /person/.claude/settings.json)" ] ||
   { find /person -user 0; fail 'root made something in the home of somebody else'; }
-# A container's root with a home folder that is mounted from outside is nobody's mistake.
+# Who names a folder means it, and where root has one already there is nothing to break.
+exits 0 env HOME=/person PACER_DATA_DIR=/root/acme /pacer usage
+exits 2 env HOME=/person PACER_DATA_DIR=/root/acme /pacer setup --yes
+[ -z "$(find /person -user 0)" ] || { find /person -user 0; fail 'root made something there'; }
+mkdir -p /person/.local/share/pacer
 exits 0 env HOME=/person /pacer usage
-chown -R 1234:1234 /person
+rm -rf /person/.local /root/acme
 # A folder that others look into is narrowed; one that they may write in is refused.
 mkdir -p /person/.local/share/pacer
 chmod 755 /person/.local/share/pacer

@@ -3,19 +3,16 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, Shutdown, TcpListener};
 use std::path::{Path, PathBuf};
 
 use pacer_ports::Secret;
 
 use std::time::Duration;
 
+use crate::hall::Hush;
 use crate::http::{self, Line, Request};
 use crate::routes::Reply;
-
-/// What the port gives a connection to say its request in. The owner's socket gives
-/// [`http::PATIENCE`].
-const PORT_WAIT: Duration = Duration::from_secs(2);
 
 pub struct Door {
     listener: Listener,
@@ -75,19 +72,29 @@ impl Door {
         }
     }
 
-    pub(crate) fn next(&self) -> io::Result<Box<dyn Line>> {
+    pub(crate) fn next(&self) -> io::Result<(Box<dyn Line>, Hush)> {
+        // Only the listening: they can still be told why.
         Ok(match &self.listener {
             #[cfg(unix)]
-            Listener::Socket(listener) => Box::new(listener.accept()?.0),
-            Listener::Port(listener) => Box::new(listener.accept()?.0),
+            Listener::Socket(listener) => {
+                let line = listener.accept()?.0;
+                let same = line.try_clone()?;
+                let hush = move || drop(same.shutdown(Shutdown::Read));
+                (Box::new(line), Box::new(hush))
+            }
+            Listener::Port(listener) => {
+                let line = listener.accept()?.0;
+                let same = line.try_clone()?;
+                let hush = move || drop(same.shutdown(Shutdown::Read));
+                (Box::new(line), Box::new(hush))
+            }
         })
     }
 
-    /// How long somebody may take to say what they want. Any program of this computer can
-    /// come to the port, and one that says nothing keeps a place that others need.
+    /// How long somebody may take to say what they want.
     pub(crate) fn wait(&self) -> Duration {
         if self.is_open_to_all {
-            PORT_WAIT
+            http::PORT_PATIENCE
         } else {
             http::PATIENCE
         }

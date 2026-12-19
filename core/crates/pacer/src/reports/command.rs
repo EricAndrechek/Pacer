@@ -30,16 +30,19 @@ use crate::open::locations;
 use crate::usage::zone;
 
 const HELP: &str = "\
-pacer telemetry [crashes|usage on|off]: what Pacer tells the people who make it,
-and whether it does.
+pacer telemetry [on|off]: what Pacer tells the people who make it, and whether
+it does.
 
-  crashes   crash reports and performance: what went wrong in Pacer's own code,
-            how long things take and how much memory
-  usage     usage data: once a day, how Pacer is used
-  show      prints the next message of each kind as it would be sent
+  on, off           turns all of it on or off, for every shell and the
+                    background service
+  crashes on|off    only crash reports and performance: what went wrong in
+                    Pacer's own code, how long things take and how much memory
+  usage on|off      only usage data: once a day, how Pacer is used
+  show              prints the next message of each kind as it would be sent
 
-Without options it says how things stand. PACER_TELEMETRY=off and DO_NOT_TRACK=1
-turn both off, whatever is set here.
+Without options it says how things stand. Whatever is started with
+PACER_TELEMETRY=off or DO_NOT_TRACK=1 sends nothing either, and `pacer setup`
+turns all of it off when it sees one of them.
 ";
 
 /// Two things have this name.
@@ -58,6 +61,7 @@ message has a random id, made for this alone: it says which came from one comput
 enum Thing {
     Crashes,
     Usage,
+    Both,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,12 +85,24 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
             .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))?,
         Task::Say | Task::Help => {}
     }
-    Ok(says(&Standing {
-        consent: Consent::read(&folder(&here)),
-        to: addresses(),
-        variable: off_by_variable(),
-        daemon_runs: pacer_client::any_daemon(&here.data).is_some(),
-    }))
+    Ok(says(&Standing::of(&here)))
+}
+
+/// For setup, where somebody has said with a variable that nothing is to be told: that one
+/// holds only for what is started with it, and the switches for everything.
+pub fn turn_off(here: &Locations) -> std::io::Result<()> {
+    turn(&folder(here), Thing::Both, false)
+}
+
+/// Whether there is something to turn off, also where this build sends nothing: the next
+/// one may.
+pub fn has_switch_on(here: &Locations) -> bool {
+    !Consent::read(&folder(here)).is_none()
+}
+
+/// Whether a no to it stays.
+pub fn forget(here: &Locations) -> std::io::Result<bool> {
+    pacer_reports::consent::forget(&folder(here))
 }
 
 /// What waits is gone when this returns, also when no daemon runs.
@@ -96,6 +112,8 @@ fn turn(folder: &Path, thing: Thing, on: bool) -> std::io::Result<()> {
     match thing {
         Thing::Crashes => consent.crashes = on,
         Thing::Usage => consent.usage = on,
+        Thing::Both if on => consent = Consent::ALL,
+        Thing::Both => consent = Consent::NONE,
     }
     Kept::new(folder.to_owned()).turn(consent, SystemClock.now(), random)
 }
@@ -103,8 +121,52 @@ fn turn(folder: &Path, thing: Thing, on: bool) -> std::io::Result<()> {
 struct Standing {
     consent: Consent,
     to: Where,
+    /// Of this shell, and so of this command.
     variable: Option<&'static str>,
-    daemon_runs: bool,
+    /// The only one who sends, if it runs, with the variable that it has itself.
+    service: Option<Service>,
+}
+
+struct Service {
+    off_by: Option<String>,
+}
+
+impl Standing {
+    fn of(here: &Locations) -> Self {
+        Self {
+            consent: Consent::read(&folder(here)),
+            to: addresses(),
+            variable: off_by_variable(),
+            service: pacer_client::any_daemon(&here.data).map(|about| Service {
+                off_by: about.reports_off_by.map(Into::into),
+            }),
+        }
+    }
+
+    /// What really becomes of what is on, which this shell decides nothing about. Nothing
+    /// to say where it is sent, or all of it is off.
+    fn really(&self) -> Option<String> {
+        if self.consent.is_none() {
+            return None;
+        }
+        let everywhere = "To turn it off everywhere: pacer telemetry off";
+        Some(match (&self.service, self.variable) {
+            (Some(Service { off_by: Some(name) }), _) => format!(
+                "The background service was started with {name}, so it sends nothing, whatever is \
+                 on\nhere."
+            ),
+            (Some(_), Some(name)) => format!(
+                "{name} is set here. This command would send nothing, but the service does.\n\
+                 {everywhere}"
+            ),
+            (Some(_), None) => return None,
+            (None, None) => "Only the background service sends anything, and none runs.".to_owned(),
+            (None, Some(name)) => format!(
+                "Only the background service sends anything, and none runs. {name} is set here,\n\
+                 and one that systemd or another shell starts does not know that.\n{everywhere}"
+            ),
+        })
+    }
 }
 
 /// The name of the server in an address, which is what people know.
@@ -146,17 +208,11 @@ Usage data: {usage}.
 
 {NEVER}"
     );
-    if let Some(variable) = now.variable {
-        out += &format!(
-            "\n{variable} is set here and turns all of it off. The background service knows it \
-             once\n`pacer setup` has run with it. The switches above hold everywhere.\n"
-        );
+    if let Some(really) = now.really() {
+        let _ = writeln!(out, "\n{really}");
     }
-    if !now.daemon_runs && !now.consent.is_none() {
-        out += "\nOnly the background service sends anything, and none runs.\n";
-    }
-    out += "\n`pacer telemetry show` prints the next messages. `pacer telemetry crashes off` and\n\
-            `pacer telemetry usage off` turn them off.\n\n";
+    out += "\n`pacer telemetry show` prints the next messages. `pacer telemetry off` turns both off,\n\
+            `pacer telemetry crashes off` and `pacer telemetry usage off` one of them.\n\n";
     out + OTHER
 }
 
@@ -188,8 +244,8 @@ fn show(here: &Locations) -> Result<String, Failure> {
     let mut out = String::new();
     if is_nowhere {
         out += "This build sends nothing. A release would send the following.\n";
-    } else if let Some(variable) = off_by_variable() {
-        let _ = writeln!(out, "Nothing of this is sent, as {variable} is set.");
+    } else if let Some(really) = Standing::of(here).really() {
+        let _ = writeln!(out, "{really}");
     }
     let off = |on: bool| match on || is_nowhere {
         true => "",
@@ -334,9 +390,11 @@ fn read(words: Vec<OsString>) -> Result<Task, Failure> {
         ["crashes", "off"] => Ok(Task::Turn(Thing::Crashes, false)),
         ["usage", "on"] => Ok(Task::Turn(Thing::Usage, true)),
         ["usage", "off"] => Ok(Task::Turn(Thing::Usage, false)),
+        ["on"] => Ok(Task::Turn(Thing::Both, true)),
+        ["off"] => Ok(Task::Turn(Thing::Both, false)),
         _ => Err(Failure::misused(
-            "`pacer telemetry` takes `crashes` or `usage` and then `on` or `off`, or `show`, or \
-             nothing.",
+            "`pacer telemetry` takes `on` or `off`, alone or after `crashes` or `usage`, or \
+             `show`, or nothing.",
         )),
     }
 }
@@ -355,8 +413,10 @@ mod tests {
         assert_eq!(parse("show"), Ok(Task::Show));
         assert_eq!(parse("crashes off"), Ok(Task::Turn(Thing::Crashes, false)));
         assert_eq!(parse("usage on"), Ok(Task::Turn(Thing::Usage, true)));
+        assert_eq!(parse("off"), Ok(Task::Turn(Thing::Both, false)));
+        assert_eq!(parse("on"), Ok(Task::Turn(Thing::Both, true)));
         assert_eq!(parse("--help"), Ok(Task::Help));
-        for wrong in ["off", "on", "usage", "all off", "usage off now", "--off"] {
+        for wrong in ["usage", "all off", "usage off now", "off now", "--off"] {
             assert_eq!(parse(wrong).unwrap_err().code, 1, "{wrong}");
         }
     }
@@ -366,7 +426,7 @@ mod tests {
             consent: Consent::ALL,
             to: examples(),
             variable: None,
-            daemon_runs: true,
+            service: Some(Service { off_by: None }),
         }
     }
 
@@ -385,16 +445,11 @@ mod tests {
                 usage: false,
                 ..Consent::ALL
             },
-            daemon_runs: false,
+            service: None,
             ..standing()
         });
         assert!(off.contains("Usage data: off."), "{off}");
         assert!(off.contains("none runs"), "{off}");
-        let variable = says(&Standing {
-            variable: Some("DO_NOT_TRACK"),
-            ..standing()
-        });
-        assert!(variable.contains("DO_NOT_TRACK is set here"), "{variable}");
         let nowhere = says(&Standing {
             to: Where::default(),
             ..standing()
@@ -404,5 +459,33 @@ mod tests {
             "{nowhere}"
         );
         assert!(!nowhere.contains("on."), "{nowhere}");
+    }
+    #[test]
+    fn what_a_shell_has_is_not_what_the_service_does() {
+        let with = |variable, service: Option<Option<&str>>| Standing {
+            variable,
+            service: service.map(|off_by| Service {
+                off_by: off_by.map(str::to_owned),
+            }),
+            ..standing()
+        };
+        assert_eq!(with(None, Some(None)).really(), None);
+        assert_eq!(
+            with(Some("DO_NOT_TRACK"), Some(None)).really().unwrap(),
+            "DO_NOT_TRACK is set here. This command would send nothing, but the service does.\n\
+             To turn it off everywhere: pacer telemetry off"
+        );
+        // As in a container that was given it.
+        let both = with(Some("DO_NOT_TRACK"), Some(Some("DO_NOT_TRACK")));
+        assert!(both.really().unwrap().contains("it sends nothing"));
+        let elsewhere = with(None, Some(Some("PACER_TELEMETRY")));
+        assert!(says(&elsewhere).contains("started with PACER_TELEMETRY"));
+        let none = with(Some("DO_NOT_TRACK"), None).really().unwrap();
+        assert!(none.contains("none runs") && none.ends_with("pacer telemetry off"));
+        let off = Standing {
+            consent: Consent::NONE,
+            ..with(Some("DO_NOT_TRACK"), Some(None))
+        };
+        assert_eq!(off.really(), None);
     }
 }

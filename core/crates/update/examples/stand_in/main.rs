@@ -32,6 +32,8 @@ fn main() -> ExitCode {
         Some("--version") => println!("pacer {VERSION}"),
         // The install script asks this, and the real one has something to say.
         Some("update") if arguments.iter().any(|it| it == "--finish") => {}
+        // Nor did it change anything that --uninstall would have it take back.
+        Some("setup") => {}
         Some("update") => {
             let has = |name: &str| arguments.iter().any(|argument| argument == name);
             let asked = if has("--by-itself") {

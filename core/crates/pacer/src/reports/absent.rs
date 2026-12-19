@@ -2,6 +2,7 @@
 //! nothing is told, nothing is noted, and no code of it is here.
 
 use std::ffi::OsString;
+use std::io;
 
 use pacer_domain::gate::End;
 use pacer_engine::Freshness;
@@ -24,8 +25,30 @@ pub fn update_failed(_error: &pacer_update::UpdateError) {}
 
 pub fn trial_panic(_here: &str) {}
 
+pub fn off_by_variable() -> Option<&'static str> {
+    None
+}
+
+/// There is no switch to turn off.
+pub fn off_by(_variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
+    None
+}
+
 pub fn is_told(_here: &Locations) -> bool {
     false
+}
+
+pub fn has_switch_on(_here: &Locations) -> bool {
+    false
+}
+
+pub fn turn_off(_here: &Locations) -> io::Result<()> {
+    Ok(())
+}
+
+/// What another build has left is not known here.
+pub fn forget(_here: &Locations) -> io::Result<bool> {
+    Ok(false)
 }
 
 pub fn run(_words: Vec<OsString>) -> Result<String, Failure> {

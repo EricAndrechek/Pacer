@@ -46,9 +46,13 @@ One way in: `POST /v1/logs`, JSON, not compressed, with a `Content-Length`.
 | Status | When |
 | --- | --- |
 | 200 `{}` | Taken. Also what another program sent, or an event of no use: a complaint would show there. |
-| 200 `{}`, counted as `dropped` | Too much: 32 connections are open, 16 MiB are being read, or 4096 facts wait to be stored. |
+| 200 `{}`, counted as `dropped` | Too much: 32 messages or 16 MiB are being read, or 4096 facts wait to be stored. |
 | 401, 403 | Without the token; from a web page. Nothing of it was read. |
 | 400, 404, 405, 411, 413, 415 | No OTLP in JSON; elsewhere; not a `POST`; without a length; over 4 MiB; another form. |
+
+Any program on this computer can open connections here and say nothing. Each has 2 seconds for its
+headers, and where 32 are open the one that waits longest without the token shown makes room for the
+next. Either is told 408. So they never keep out one with the token.
 
 **Nobody waits for it.** `claude -p` waits up to two seconds at its end for a receiver that hangs.
 So each is answered at once whatever the state of the rest, also where that means to throw it away:

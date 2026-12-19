@@ -10,13 +10,15 @@ use pacer_domain::UtcMs;
 use pacer_platform_native::SystemClock;
 use pacer_ports::Clock;
 
-/// Names the file. For tests only: nothing that Pacer keeps is right by such a clock.
+/// Names the file. For tests only: nothing that Pacer keeps is right by such a clock. So a
+/// program that people get does not know of it.
 const GIVEN: &str = "PACER_TEST_CLOCK";
 
 pub fn clock() -> Arc<dyn Clock> {
+    let is_for_tests = cfg!(any(debug_assertions, pacer_trial));
     match std::env::var_os(GIVEN).filter(|path| !path.is_empty()) {
-        Some(path) => Arc::new(Given(path.into())),
-        None => Arc::new(SystemClock),
+        Some(path) if is_for_tests => Arc::new(Given(path.into())),
+        _ => Arc::new(SystemClock),
     }
 }
 

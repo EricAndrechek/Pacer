@@ -24,9 +24,7 @@ use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::Renew;
 use pacer_platform_native::Locations;
 use pacer_ports::Store;
-#[cfg(feature = "online")]
-use pacer_update::Asked;
-use pacer_update::{Origin, Program, RECEIPT};
+use pacer_update::{Asked, Origin, Program, RECEIPT};
 
 use crate::args::misused;
 use crate::{Failure, open, reports, setup};
@@ -123,7 +121,6 @@ impl Here {
     }
 
     /// Whether a daemon makes newer versions come by themselves.
-    #[cfg(feature = "online")]
     pub fn updates_itself(&self, store: &dyn Store) -> bool {
         let set = automatic::setting(store);
         set.is_ok_and(|set| self.origin().may_update(Asked::ByItself, set))

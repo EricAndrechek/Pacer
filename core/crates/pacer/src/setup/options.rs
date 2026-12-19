@@ -57,8 +57,9 @@ It changes ~/.claude/settings.json, or the one in CLAUDE_CONFIG_DIR, and the
 service is ~/.config/systemd/user/pacer.service. Everything else is in Pacer's
 own folder, ~/.local/share/pacer.
 
-Exit code 0: done, or nothing to do. 1: the command makes no sense. 2: something
-was not done, and the text says what.
+Exit code 0: done, or nothing to do. 1: the command makes no sense, or all was
+done and the background service does not answer. 2: something was not done, and
+the text says what.
 ";
 
 /// `None` for someone who only wants to know.

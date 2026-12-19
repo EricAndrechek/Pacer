@@ -12,7 +12,9 @@ says what is behind them.
 | the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
-| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes; the store stays, and `reports/` with the switches of `pacer telemetry` |
+| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes |
+| `reports/`, `prices.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
+| the store, which has the history, and `limits-asked.json`, which says [whose the work after it is](online.md) and when the server may be asked again | the same | no |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
 It shows all of it, and then asks once. Where it sets up a service, it also says what that one asks
@@ -35,10 +37,15 @@ take it away and put theirs there (a folder with the sticky bit, like `/tmp`, is
 is one's own). What goes in it is run by Claude Code (the plugins), so whoever can change it runs
 code as the person. `pacer doctor` says the same, and gives `chmod 700` only where the person may do
 it. A folder of one's own that others may look into is narrowed to 700, as the install script makes it.
+A folder whose path is too long for the daemon's socket in it (over a hundred letters) is refused the
+same way, before anything is written.
 `PACER_DATA_DIR` has to be a whole path: from every command, a relative one is refused, as it would be
 another folder wherever the program is run (the statusline step and the plugins ignore it). As root
-with the home folder of somebody else, nothing that writes is run: root's files in it would not be the
-person's to change. A settings file that is a pipe, a device or a folder is "not a file", and is not
+with a home folder that is somebody else's (by `sudo`, or in a container that has it from outside), every
+command that writes says no: root's files in it would not be the person's to change, and a folder of
+root's would keep their own Pacer out. The exceptions are a `PACER_DATA_DIR` that was given, and a data
+folder there that is root's already. `pacer setup` has none, as it also writes Claude Code's settings.
+A settings file that is a pipe, a device or a folder is "not a file", and is not
 read.
 
 ## Claude Code's settings
@@ -106,17 +113,54 @@ in it comes from the shell setup runs in, so `pacer setup` renews it.
 
 A unit of the person's own systemd. It gets the variables of the shell setup runs in that decide which
 files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
-the daemon would keep another history than the commands. `Restart=always`, because the daemon ends
+the daemon would keep another history than the commands. A later `pacer setup` from a shell that does
+not have one of them keeps what the unit has, works in that folder itself (`--remove` too), and names
+what it kept; `TZ= pacer setup` takes one away. Only of a unit that setup wrote. A proxy and
+certificates of one's own go with them (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` in both
+spellings, `SSL_CERT_FILE`, `SSL_CERT_DIR`), without which the service gets no limits, prices or
+updates behind a company's proxy: the unit is for the person alone (0600), and setup never prints what
+they are. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. A daemon that cannot use its
 store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
 it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the
-same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again. Its path is the one that stays:
-not a version's own folder at Homebrew. Whether that daemon will also update Pacer is said before the
-question, in the words of `pacer update --automatic`.
+same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again, and
+so does one whose folder has too long a path for a socket.
+
+Each part of the daemon (a thread with a name, as `errands` or `renew`) that panics ends all of it with
+101, and the service starts it again: a part that was only missing would mean no limits, prices or
+updates with all else looking well. A connection's thread is not one of them, as whoever asks must not
+be able to end the daemon. After 10 starts within 10 minutes systemd leaves it down
+(`StartLimitBurst`). `pacer doctor` then says so, with the reason from the last run in the journal (of
+a panic only the place, as the rest can hold anything), and has `reset-failed` before the restart,
+without which systemd would say no. Commands need no service and go on.
+
+No file is ever made of what the daemon has in memory (`LimitCORE=0`, and `PR_SET_DUMPABLE` for one
+that was started by hand), as the token of a login is in there.
+
+After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
+does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
+
+The path of its program is the one that stays: not a version's own folder at Homebrew. Whether that daemon will also
+update Pacer is said before the question, in the words of `pacer update --automatic`.
 
 Without systemd there is no service, and nothing is said about it: every command takes in what is new.
 systemd is asked for by its folder `/run/systemd/system` and the person's bus, so a WSL2 with it and
 one without it are told apart like any other.
+
+## Taking it back
+
+`pacer setup --remove` first looks into its own unit for the folders that setup was given, as the
+next shell need not know them. While a settings file that has something of Pacer's cannot be changed
+(it is read-only, or has a comment), all that it names stays and goes on working, and setup says what
+to take out: without the service Claude Code would tell of its requests whoever takes that port next.
+After that a second `--remove` takes the rest.
+
+`install.sh --uninstall` has the program do that, and takes the program away only if all of it came
+back; otherwise it stays and the script says what to run. It reads the data folder from the unit
+itself, and goes to the one of its own shell and the usual one after that, if there was a setup. A
+program that the script did not bring (Homebrew's, say) and that the service runs keeps its setup: the
+script takes its own program away and says how to have the rest taken back. If the program is gone and
+the setup is not, it says so and not "not installed".
 
 ## `pacer doctor`
 

@@ -11,7 +11,7 @@ use pacer_ports::{Gap, Missed, Why};
 use super::wire::{ERROR, Event, REQUEST};
 use super::{READER, source};
 use crate::provider;
-use crate::transcript::{kind_of_status, plain};
+use crate::transcript::{NO_MODEL, kind_of_status, plain};
 
 /// No extras: what has a field of its own, what says the same as one that has, and what is
 /// nearly always the same. Each would take as much room as all the tokens of a request.
@@ -56,16 +56,21 @@ pub struct Around<'a> {
 /// `None` when it lacks what a fact needs.
 pub fn fact(event: &Event, around: &Around) -> Option<Fact> {
     match event.attributes.text("event.name")? {
-        REQUEST => request(event, around).map(Fact::from),
+        REQUEST if is_made(event) => request(event, around).map(Fact::from),
         ERROR => Some(error(event, around).into()),
         _ => None,
     }
 }
 
+/// Whether a model was asked: Claude Code also says things itself, as that a limit is reached.
+fn is_made(event: &Event) -> bool {
+    event.attributes.text("model") != Some(NO_MODEL)
+}
+
 /// What it says was used and is in no fact, in the words for lines of transcripts.
 pub fn missed(event: &Event, around: &Around) -> Vec<Missed> {
     let says = &event.attributes;
-    if says.text("event.name") != Some(REQUEST) {
+    if says.text("event.name") != Some(REQUEST) || !is_made(event) {
         return vec![];
     }
     let whys = match says.text("request_id") {

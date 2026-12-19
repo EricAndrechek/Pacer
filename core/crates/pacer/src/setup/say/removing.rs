@@ -5,9 +5,14 @@ use crate::open::Pacer;
 use crate::setup::remove::{self, Back};
 use crate::setup::{Here, listed};
 
+const HELD: &str =
+    "All else stays and works until that is done. Then run `pacer setup --remove` again.";
+
 pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
     let mut text = Text::default();
-    text.part(["Pacer would take this back:"]);
+    if !plan.is_only_by_hand() {
+        text.part(["Pacer would take this back:"]);
+    }
     for settings in &plan.settings {
         let path = here.short(&settings.path);
         match &settings.back {
@@ -26,7 +31,7 @@ pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
             Back::Delete { .. } => {
                 text.part([format!("  {path}, which has nothing else in it")]);
             }
-            Back::ByHand(_) => {}
+            Back::ByHand { .. } => {}
         }
     }
     for folder in &plan.listed {
@@ -46,19 +51,23 @@ pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
     }
     if plan.copies {
         text.part([format!(
-            "  The plugins and the inbox in {}",
+            "  What else Pacer has in {}, but for your history",
             here.short(&here.data)
         )]);
     }
     for settings in &plan.settings {
-        if let Back::ByHand(why) = &settings.back {
+        if let Back::ByHand { why, ours } = &settings.back {
             text.part([
                 format!("{} stays as it is: {why}.", here.short(&settings.path)),
                 "Take out everything there with “pacer-” in it. If OTEL_EXPORTER_OTLP_LOGS_HEADERS"
                     .into(),
                 "has it, CLAUDE_CODE_ENABLE_TELEMETRY and what begins with OTEL_ are Pacer's too."
                     .into(),
-                "Until then it does nothing.".into(),
+                if *ours {
+                    HELD.into()
+                } else {
+                    "Until then it does nothing.".into()
+                },
             ]);
         }
     }
@@ -69,6 +78,10 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     let mut text = Text::default();
     for (path, kept) in &done.settings {
         text.part([format!("{} was not changed: {kept}.", here.short(path))]);
+    }
+    if plan.is_held || !done.settings.is_empty() {
+        text.part([HELD]);
+        return text.done();
     }
     if let Some(why) = &done.service {
         text.part([format!(
@@ -88,7 +101,7 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     let left = plan
         .settings
         .iter()
-        .any(|it| matches!(it.back, Back::ByHand(_)));
+        .any(|it| matches!(it.back, Back::ByHand { .. }));
     text.part([if left {
         "The rest is as it was before `pacer setup`."
     } else {
@@ -105,6 +118,9 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     let has_store = Pacer::has_store(&here.data);
     if has_store {
         text.part([format!("Your history stays in {}.", here.short(&here.data))]);
+    }
+    if done.keeps_no {
+        text.part(["What you turned off in `pacer telemetry` stays off."]);
     }
     let notes = here.places.home.join(".claude/pace");
     if notes.is_dir() {

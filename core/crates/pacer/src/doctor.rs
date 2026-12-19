@@ -158,7 +158,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         transcripts::look(pacer, now, &mut checks);
     }
     daemon::look(&here, pacer, record.as_ref(), &mut checks);
-    updates::look(&here, now, &mut checks);
+    updates::look(&here, pacer, now, &mut checks);
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
     limits::asked(&here, pacer, now, &mut checks);

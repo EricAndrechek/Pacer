@@ -28,15 +28,22 @@ fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+#[cfg(feature = "self-update")]
 fn own_data(home: &Home) {
     fs::create_dir_all(home.data()).unwrap();
     fs::set_permissions(home.data(), fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[cfg(feature = "self-update")]
 #[test]
 fn doctor_says_when_updates_have_failed_and_not_when_the_network_was_away_once() {
     let home = Home::new();
     own_data(&home);
+    let automatic = |word: &str| {
+        let line = format!("update --automatic {word}");
+        assert!(command(&home, &line).output().unwrap().status.success());
+    };
+    automatic("on");
     let trouble = |failures: u32, refused: bool| {
         let text = format!(
             r#"{{"since":0,"failures":{failures},"refused":{refused},"why":"what the server sent did not come from Pacer, so it was not installed"}}"#
@@ -50,6 +57,10 @@ fn doctor_says_when_updates_have_failed_and_not_when_the_network_was_away_once()
     let refused = trouble(1, true);
     assert!(refused.contains("did not come from Pacer"), "{refused}");
     assert!(refused.contains("install.sh"), "{refused}");
+    // Nobody looks any more, and what is written down is old.
+    automatic("off");
+    let off = trouble(5, true);
+    assert!(!off.contains("update itself"), "{off}");
 }
 
 #[test]

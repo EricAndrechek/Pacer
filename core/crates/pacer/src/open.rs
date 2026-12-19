@@ -1,10 +1,11 @@
 //! The one place that says which store, which agents and which system Pacer runs
 //! with.
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use pacer_api::{About, source_name};
@@ -18,7 +19,7 @@ use pacer_ports::{
     WriterRole,
 };
 use pacer_source_claude::{Inbox, Places, Telemetry, Transcripts};
-use pacer_store_sqlite::SqliteStore;
+use pacer_store_sqlite::{SCHEMA, SqliteStore};
 use serde_json::Value;
 
 use crate::progress::Shown;
@@ -37,47 +38,59 @@ const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
 const TRIES: u32 = 100;
 const BETWEEN: Duration = Duration::from_millis(100);
 
+/// What setup kept of the shell that it ran in the last time ([`also`]).
+static KEPT: OnceLock<Vec<(&str, String)>> = OnceLock::new();
+
+/// From now on these count as if they were set, unless they are. For setup, which works
+/// where its service does also from a shell that says nothing of it. Only the first call
+/// does anything.
+pub fn also(kept: Vec<(&'static str, String)>) {
+    let _ = KEPT.set(kept);
+}
+
+/// A variable that says where something is.
+fn variable(name: &str) -> Option<OsString> {
+    let kept = || {
+        let mut kept = KEPT.get()?.iter();
+        let (_, value) = kept.find(|(kept, _)| *kept == name)?;
+        Some(OsString::from(value))
+    };
+    std::env::var_os(name).or_else(kept)
+}
+
 pub fn locations() -> Result<Locations, Failure> {
     let places = find_places()?;
     root_in_the_home_of_another(&places)?;
     Ok(places)
 }
 
-/// Every command that can write: what root writes in somebody's home, because the person
-/// came by `sudo`, they could not change or delete. A container's root that works in a home
-/// folder mounted from outside is no such case, and goes on.
+/// Every command that can write: what root writes in somebody's home they could not change
+/// or delete, and a folder of root's there keeps their own Pacer out from then on. However
+/// root came there: a container that has a home folder from outside does the same to it.
+/// Where root has a folder already there is nothing to break, and whoever names one means it.
 /// The gate asks before it writes its own state, which is in that home too.
 pub fn root_in_the_home_of_another(places: &Locations) -> Result<(), Failure> {
-    let Ok(found) = fs::metadata(&places.home) else {
-        return Ok(());
-    };
-    if !came_by_sudo(
-        |name| std::env::var_os(name).is_some(),
-        parent_name().as_deref(),
-    ) {
+    let owner = |path: &Path| fs::metadata(path).ok().map(|found| found.uid());
+    let is_named = variable("PACER_DATA_DIR").is_some_and(|folder| !folder.is_empty());
+    let may = is_named || may_write(owner(&places.home), owner(&places.data), user());
+    if may {
         return Ok(());
     }
-    not_root_in_a_home_of_another(&places.home, found.uid(), user())
+    Err(Failure::no_answer(format!(
+        "Pacer runs as root here, and what root writes in {} its owner could not change. Run it \
+         without sudo, or set PACER_DATA_DIR to a folder of root's.",
+        places.home.display()
+    )))
 }
 
-/// Whether root was asked for by somebody else: `sudo`, `doas`, `pkexec` or the like say so
-/// in the environment, and `su` and `run0` only by being the parent.
-fn came_by_sudo(is_set: impl Fn(&str) -> bool, parent: Option<&str>) -> bool {
-    let said = ["SUDO_UID", "DOAS_USER", "PKEXEC_UID"]
-        .into_iter()
-        .any(is_set);
-    said || parent.is_some_and(|name| ["sudo", "doas", "pkexec", "su", "run0"].contains(&name))
+/// `home` and `data` are who owns them, if they are there.
+fn may_write(home: Option<u32>, data: Option<u32>, user: u32) -> bool {
+    let is_others = home.is_some_and(|owner| owner != 0);
+    user != 0 || !is_others || data == Some(0)
 }
 
-/// The name of the program that started this one, where /proc says it.
-fn parent_name() -> Option<String> {
-    let parent = std::os::unix::process::parent_id();
-    let name = fs::read_to_string(format!("/proc/{parent}/comm")).ok()?;
-    Some(name.trim().to_owned())
-}
-
-/// With `sudo` the home folder can stay the person's, and what root writes there they
-/// could not change or delete.
+/// What setup writes is in the home folder wherever Pacer's own folder is, so it is
+/// stricter.
 pub fn not_root_in_a_home_of_another(home: &Path, owner: u32, user: u32) -> Result<(), Failure> {
     if owner != user && user == 0 {
         return Err(Failure::no_answer(format!(
@@ -88,8 +101,9 @@ pub fn not_root_in_a_home_of_another(home: &Path, owner: u32, user: u32) -> Resu
     Ok(())
 }
 
-fn find_places() -> Result<Locations, Failure> {
-    Locations::find().map_err(|unclear| match unclear {
+/// Of whoever runs this, and whether they may write there or not.
+pub fn find_places() -> Result<Locations, Failure> {
+    Locations::by(variable).map_err(|unclear| match unclear {
         Unclear::NoHome => {
             Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")
         }
@@ -152,6 +166,13 @@ impl Pacer {
             reports::store_failed(&error);
             cannot_open(&error, &here.data)
         })?;
+        // Nobody but that daemon may write, so nobody can bring it up to date.
+        if store.was_older()
+            && what != For::Daemon
+            && let Some(kept) = kept_by_an_older_build(&here.data)
+        {
+            return Err(kept);
+        }
         let folder = here.data.join(INBOX);
         // Setup makes it. Until then usage is no less complete without.
         let has_inbox = what != For::Usage || folder.is_dir();
@@ -276,7 +297,7 @@ impl Pacer {
 /// Where Claude Code's files are.
 pub fn places(here: &Locations) -> Places {
     Places {
-        config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+        config_dir: variable("CLAUDE_CONFIG_DIR"),
         xdg_config_home: Some(here.config.clone().into()),
         home: here.home.clone(),
     }
@@ -295,6 +316,11 @@ fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {
 
 /// In words for whoever typed the command, with what they can do about it.
 pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
+    if pacer_store_sqlite::is_older(error)
+        && let Some(kept) = kept_by_an_older_build(folder)
+    {
+        return kept;
+    }
     let folder = folder.display();
     Failure::no_answer(match error {
         StoreError::NewerSchema { .. } => format!(
@@ -316,6 +342,21 @@ pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
             "The store in {folder} cannot be opened: {error}. Pacer has to be able to write there, \
              or in another folder that PACER_DATA_DIR names."
         ),
+    })
+}
+
+/// For a store in an older form: a daemon that keeps it so. One that was replaced ends by
+/// itself, so this is of another file, and can be of the same version.
+fn kept_by_an_older_build(folder: &Path) -> Option<Failure> {
+    let daemon = pacer_client::any_daemon(folder)?;
+    (daemon.store_version != Some(SCHEMA)).then(|| {
+        Failure::no_answer(format!(
+            "The daemon that runs for {} is an older build of Pacer than this one, and keeps the \
+             store in a form that this one cannot read. If Pacer was just updated, it ends by \
+             itself in a moment. If not, `pacer setup` starts the service with this program; one \
+             that you started yourself you have to end. The store is then brought up to date.",
+            folder.display(),
+        ))
     })
 }
 
@@ -342,17 +383,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn root_is_only_stopped_where_somebody_came_by_sudo() {
-        assert!(came_by_sudo(|name| name == "SUDO_UID", None));
-        assert!(came_by_sudo(|name| name == "DOAS_USER", None));
-        assert!(came_by_sudo(|_| false, Some("sudo")));
-        // A container, with a home folder from outside that belongs to another number.
-        assert!(!came_by_sudo(|_| false, Some("bash")));
-        assert!(!came_by_sudo(|_| false, None));
+    fn root_makes_nothing_in_the_home_of_somebody_else() {
+        let (root, sam) = (Some(0), Some(1000));
+        assert!(!may_write(sam, None, 0));
+        assert!(!may_write(sam, sam, 0));
+        assert!(may_write(sam, root, 0));
+        assert!(may_write(root, None, 0));
+        assert!(may_write(None, None, 0));
+        // Anybody but root can only write where they may.
+        assert!(may_write(sam, sam, 1000));
+        assert!(may_write(root, None, 1000));
     }
 
     #[test]
-    fn root_does_not_write_in_the_home_of_somebody_else() {
+    fn setup_is_not_for_root_in_the_home_of_somebody_else() {
         let home = Path::new("/home/sam");
         let refused = not_root_in_a_home_of_another(home, 1000, 0).unwrap_err();
         assert_eq!(

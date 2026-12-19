@@ -129,6 +129,43 @@ fn where_there_was_nothing_nothing_is_left() {
     assert_eq!(all(&home.path("")), []);
 }
 
+/// The service makes these, and a person who has Pacer no more has no use for them. A
+/// program without network code makes none, and does not know what another build has noted.
+#[cfg(feature = "online")]
+#[test]
+fn what_the_service_has_made_goes_too_and_a_no_stays() {
+    for said_no in [false, true] {
+        let home = Home::new();
+        text(&home, YES);
+        home.transcript(
+            "acme/one.jsonl",
+            &[line("2026-03-01T10:00:00", "1", OPUS, "/w")],
+        );
+        assert_eq!(home.requests(), 1);
+        fs::create_dir(home.path("data/reports")).unwrap();
+        let made = ["prices.json", "prices-looked", "reports/state.json"];
+        // Whose work it was, which is as good as history.
+        let kept = home.path("data/limits-asked.json");
+        for file in made {
+            fs::write(home.path("data").join(file), "{}").unwrap();
+        }
+        fs::write(&kept, "{}").unwrap();
+        if said_no {
+            text(&home, "telemetry usage off");
+        }
+        let removed = text(&home, REMOVE);
+        let no = "What you turned off in `pacer telemetry` stays off.";
+        assert_eq!(removed.contains(no), said_no, "{removed}");
+        for file in made {
+            assert!(!home.path("data").join(file).exists(), "{file}");
+        }
+        assert!(kept.exists());
+        assert_eq!(home.path("data/reports").exists(), said_no);
+        assert_eq!(home.path("data/reports/switches.json").exists(), said_no);
+        assert_eq!(home.requests(), 1);
+    }
+}
+
 #[test]
 fn history_stays_and_so_does_what_claude_code_put_beside_the_settings() {
     let home = Home::new();
@@ -166,6 +203,28 @@ fn what_changed_since_stays_when_ours_goes() {
         left,
         serde_json::json!({ "model": "haiku", "enabledPlugins": { "acme@globex": true } })
     );
+}
+
+/// What the settings still name has to be there, and the next try has to know of it.
+#[test]
+fn all_stays_while_the_settings_cannot_be_put_back() {
+    let home = with_settings("{}");
+    text(&home, YES);
+    let ours = read(&settings(&home));
+    fs::write(settings(&home), format!("// mine\n{ours}")).unwrap();
+    let before = all(&home.path(""));
+    let tried = run(&home, REMOVE);
+    let shown = String::from_utf8(tried.stdout).unwrap();
+    assert_eq!(tried.status.code(), Some(2), "{shown}");
+    assert!(shown.contains("Take out everything there with"), "{shown}");
+    assert!(shown.contains("All else stays and works until"), "{shown}");
+    assert!(!shown.contains("would take this back"), "{shown}");
+    assert_eq!(all(&home.path("")), before);
+
+    fs::write(settings(&home), "// mine\n{}").unwrap();
+    assert!(text(&home, REMOVE).contains("Everything is as it was"));
+    assert!(!home.path("data/setup.json").exists());
+    assert_eq!(read(&settings(&home)), "// mine\n{}");
 }
 
 /// Not even a line of it, and the person learns what to add.
@@ -535,10 +594,10 @@ echo '{\"acme\":{}}' >\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_market
 fn claude_code_takes_us_out_of_its_own_lists() {
     for folder in [".claude", "other"] {
         let home = Home::new();
-        let bin = home.path("bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("claude"), CLAUDE).unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (bin, written) = (home.path("bin"), home.path("claude"));
+        fs::write(&written, CLAUDE).unwrap();
+        fs::set_permissions(&written, fs::Permissions::from_mode(0o755)).unwrap();
+        common::put_program(&written, &bin.join("claude"));
         let run = |line: &str| {
             let mut command = command(&home, line);
             command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
@@ -577,4 +636,105 @@ fn claude_code_takes_us_out_of_its_own_lists() {
         let line = format!("plugin marketplace remove pacer-local in {place}\n");
         assert_eq!(asked, line.repeat(2));
     }
+}
+
+/// As setup writes it where systemd runs, with these variables.
+fn with_unit(home: &Home, environment: &[(&str, &str)]) -> PathBuf {
+    let unit = home.path(".config/systemd/user/pacer.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    let mut text = "# Written by `pacer setup`, which writes it again\n[Service]\n".to_owned();
+    for (name, value) in environment {
+        text += &format!("Environment=\"{name}={value}\"\n");
+    }
+    fs::write(&unit, text).unwrap();
+    unit
+}
+
+#[test]
+fn a_shell_that_says_nothing_of_the_folder_changes_nothing_about_it() {
+    let home = Home::new();
+    let (data, claude) = (home.path("acme"), home.path("work"));
+    let places = [
+        ("PACER_DATA_DIR", data.to_str().unwrap()),
+        ("CLAUDE_CONFIG_DIR", claude.to_str().unwrap()),
+        ("TZ", "Europe/Berlin"),
+    ];
+    let of = |line: &str, environment: &[(&str, &str)]| {
+        let mut command = command(&home, line);
+        command.env_remove("PACER_DATA_DIR").env_remove("TZ");
+        command.envs(environment.iter().copied());
+        common::answer(&command.output().unwrap())
+    };
+    of(YES, &places);
+    with_unit(&home, &places);
+    let before = all(&home.path(""));
+
+    let said = of(YES, &[]);
+    assert!(said.contains("nothing had to be changed"), "{said}");
+    assert!(
+        said.contains("Kept from last time: PACER_DATA_DIR, CLAUDE_CONFIG_DIR, TZ.\n"),
+        "{said}"
+    );
+    assert_eq!(all(&home.path("")), before);
+
+    // Set to nothing it is not kept.
+    let shown = command(&home, "setup --no-service")
+        .env("PACER_DATA_DIR", "")
+        .env("CLAUDE_CONFIG_DIR", "")
+        // A test's home on a Mac has a long name, and the usual folder below it a longer one.
+        .env("XDG_DATA_HOME", home.path(""))
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(
+        shown.contains("settings, ~/.claude/settings.json"),
+        "{shown}"
+    );
+    assert!(!shown.contains("PACER_DATA_DIR,"), "{shown}");
+
+    // And it is found to be taken back.
+    let said = of(REMOVE, &[]);
+    assert!(said.contains("Everything is as it was"), "{said}");
+    assert!(!claude.exists() && !data.join("setup.json").exists());
+    assert!(!home.path(".config/systemd").exists());
+}
+
+#[cfg(feature = "online")]
+#[test]
+fn a_variable_against_telemetry_turns_it_off_for_every_shell() {
+    let switches = |home: &Home| {
+        let text = fs::read_to_string(home.data().join("reports/switches.json"));
+        text.unwrap_or_default()
+    };
+    let off = r#"{"crashes":false,"usage":false}"#;
+    for (name, value) in [("DO_NOT_TRACK", "1"), ("PACER_TELEMETRY", "off")] {
+        let home = Home::new();
+        let of = |line: &str, value: &str| {
+            let mut command = command(&home, line);
+            common::answer(&command.env(name, value).output().unwrap())
+        };
+        let said = of(YES, value);
+        assert!(
+            said.contains(&format!(
+                "as {name} says (`pacer telemetry on` undoes that)"
+            )),
+            "{said}"
+        );
+        assert_eq!(switches(&home), off);
+        assert!(of(YES, value).contains("nothing had to be changed"));
+        text(&home, YES);
+        assert_eq!(switches(&home), off, "another shell");
+    }
+    // Plainly not a no.
+    let home = Home::new();
+    let mut command = command(&home, YES);
+    command.env("DO_NOT_TRACK", "0").env("PACER_TELEMETRY", "");
+    common::answer(&command.output().unwrap());
+    assert_eq!(switches(&home), "");
+
+    // A service of an earlier Pacer has it, and this shell does not.
+    with_unit(&home, &[("DO_NOT_TRACK", "1")]);
+    let said = text(&home, YES);
+    assert!(said.contains("as DO_NOT_TRACK says"), "{said}");
+    assert_eq!(switches(&home), off);
 }

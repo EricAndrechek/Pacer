@@ -9,26 +9,23 @@ use std::{fs, io};
 use pacer_platform_native::Locations;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
 
+use super::claude::read_if_file;
+use super::environment::{Environment, line, lines, quoted};
 use super::fence;
 use crate::MAKES_NO_SENSE;
 
 pub const NAME: &str = "pacer.service";
 
+/// What it said last, for a person to type.
+pub const LOG: &str = "journalctl --user -u pacer -n 20";
+
 /// By this a file is known to be setup's, and may be written again and taken away.
 const OURS: &str = "# Written by `pacer setup`";
 
-/// What the shell has and systemd does not. Everything that decides which files the
-/// daemon reads, or it would keep another history than the commands do. And what says that
-/// nothing is to be told to us, as only the daemon does that.
-const PASSED_ON: [&str; 7] = [
-    "PACER_DATA_DIR",
-    "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "TZ",
-    "PACER_TELEMETRY",
-    "DO_NOT_TRACK",
-];
+/// So many starts within so many minutes, and systemd gives up: one that falls over each time
+/// would otherwise be started for ever, and nobody would be told. `doctor` says so.
+pub const STARTS: u32 = 10;
+pub const WITHIN: u32 = 10;
 
 /// Where programs are found without anybody saying so. The daemon runs git.
 const USUAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -38,6 +35,8 @@ const USUAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 pub struct Unit {
     pub path: PathBuf,
     pub text: String,
+    /// The variables that this shell does not have, and an earlier setup's did.
+    pub kept: Vec<&'static str>,
 }
 
 /// What became of the file.
@@ -54,15 +53,12 @@ pub enum Found {
 }
 
 impl Unit {
-    /// For this shell's environment. `Err` says in words why there can be none.
+    /// For this shell's environment, and what is kept of an earlier one's. `Err` says in
+    /// words why there can be none.
     pub fn new(here: &Locations, program: &Path) -> Result<Self, String> {
         let program = text(program)?;
-        let mut environment = vec![];
-        for name in PASSED_ON {
-            if let Some(value) = env::var_os(name).filter(|value| !value.is_empty()) {
-                environment.push((name, text(Path::new(&value))?));
-            }
-        }
+        let passed_on = passed_on(here)?;
+        let mut environment = passed_on.all;
         // Where systemd looks is up to it, and git may be elsewhere.
         let git = on_path("git").and_then(|git| Some(git.parent()?.to_owned()));
         let path = match git.as_deref().map(text).transpose()? {
@@ -73,8 +69,9 @@ impl Unit {
         };
         environment.push(("PATH", path));
         Ok(Self {
-            path: here.config.join("systemd/user").join(NAME),
+            path: place(here),
             text: unit(&program, &environment),
+            kept: passed_on.kept,
         })
     }
 
@@ -101,9 +98,17 @@ impl Unit {
         fence::check(&self.path).map_err(|error| error.message)?;
         let folder = self.path.parent().unwrap_or(Path::new("/"));
         make_folder(folder).map_err(|error| error.to_string())?;
-        let place = OwnPlace::of(&self.path).map_err(|kept| kept.to_string())?;
-        let written = place.replace(Some(self.text.as_bytes()));
-        written.map_err(|kept| kept.to_string())
+        self.put().map_err(|kept| kept.to_string())
+    }
+
+    /// For the person alone, also where an older one was open to others: the address of a
+    /// proxy can have a password in it.
+    fn put(&self) -> Result<(), Kept> {
+        let place = OwnPlace {
+            mode: 0o600,
+            ..OwnPlace::of(&self.path)?
+        };
+        place.replace(Some(self.text.as_bytes()))
     }
 
     /// What `systemctl --user enable` does, for when there is nobody to tell.
@@ -149,14 +154,27 @@ impl Unit {
     }
 }
 
+fn place(here: &Locations) -> PathBuf {
+    here.config.join("systemd/user").join(NAME)
+}
+
+/// The unit that an earlier setup wrote, if there is one.
+pub fn written(here: &Locations) -> Option<String> {
+    let text = read_if_file(&place(here));
+    text.starts_with(OURS).then_some(text)
+}
+
+/// What the service is told of this shell, with what it was told before.
+pub fn passed_on(here: &Locations) -> Result<Environment, String> {
+    Environment::of(|name| env::var_os(name), written(here).as_deref())
+}
+
 /// It ends well when its program was replaced, to be started again as the new one. Not
 /// restricted by `PrivateTmp`, `ProtectHome` and the like: it looks at the folders that
 /// work is done in, wherever they are.
 fn unit(program: &str, environment: &[(&str, String)]) -> String {
-    let environment: String = environment
-        .iter()
-        .map(|(name, value)| format!("Environment={}\n", quoted(&format!("{name}={value}"))))
-        .collect();
+    let environment = lines(environment);
+    let seconds = WITHIN * 60;
     // A dollar sign is a variable in a command and only there.
     let program = quoted(program).replace('$', "$$");
     format!(
@@ -166,6 +184,8 @@ fn unit(program: &str, environment: &[(&str, String)]) -> String {
 [Unit]
 Description=Pacer, which keeps track of what coding agents use
 Documentation=https://pacer.andrechek.com
+StartLimitIntervalSec={seconds}
+StartLimitBurst={STARTS}
 
 [Service]
 ExecStart={program} daemon
@@ -175,6 +195,8 @@ RestartSec=5
 # folder is one.
 RestartPreventExitStatus={MAKES_NO_SENSE}
 TimeoutStopSec=5
+# It has the token of a login in memory.
+LimitCORE=0
 {environment}
 [Install]
 WantedBy=default.target
@@ -182,23 +204,9 @@ WantedBy=default.target
     )
 }
 
-/// As systemd reads a word, whatever is in it.
-fn quoted(word: &str) -> String {
-    let word = word
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
-    format!("\"{word}\"")
-}
-
 fn text(path: &Path) -> Result<String, String> {
-    match path.to_str() {
-        Some(text) if !text.contains(['\n', '\r']) => Ok(text.to_owned()),
-        _ => Err(format!(
-            "the name {} cannot be written into a unit",
-            path.display()
-        )),
-    }
+    line(path.as_os_str())
+        .ok_or_else(|| format!("the name {} cannot be written into a unit", path.display()))
 }
 
 /// The path of this program that will still be right after an update: not a version's
@@ -244,10 +252,13 @@ mod tests {
         assert!(lines[0].starts_with(OURS));
         for line in [
             "ExecStart=\"/home/sam/a $$b/pacer\" daemon",
+            "StartLimitIntervalSec=600",
+            "StartLimitBurst=10",
             "Restart=always",
             "RestartSec=5",
             "RestartPreventExitStatus=1",
             "TimeoutStopSec=5",
+            "LimitCORE=0",
             "WantedBy=default.target",
             "Environment=\"PACER_DATA_DIR=/home/sam/50%% \\\"own\\\"\\\\x\"",
             "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"",
@@ -255,6 +266,27 @@ mod tests {
             assert!(lines.contains(&line), "{line}\n{text}");
         }
         assert!(!text.contains("Protect") && !text.contains("Private"));
+    }
+
+    #[test]
+    fn nobody_else_reads_a_unit_also_where_they_could_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = env::temp_dir().join(format!("pacer-unit-{}", std::process::id()));
+        let path = folder.join(NAME);
+        fs::create_dir_all(&folder).unwrap();
+        let unit = Unit {
+            path: path.clone(),
+            text: unit("/pacer", &[]),
+            kept: vec![],
+        };
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        unit.put().unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::write(&path, OURS).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        unit.put().unwrap();
+        assert_eq!((mode(), unit.find()), (0o600, Found::Same));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

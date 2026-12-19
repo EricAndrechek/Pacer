@@ -65,7 +65,7 @@ build() {
   change crates/daemon/src/errands.rs 's|AGAIN: i64 = 60 \* MINUTE|AGAIN: i64 = 1000|'
   change crates/daemon/src/errands.rs 's|NOT_NOW: i64 = 10 \* MINUTE|NOT_NOW: i64 = 1000|'
   if [ "$1" != 0.1.0 ]; then
-    change crates/store-sqlite/src/counting.rs 's|COUNTING: i64 = 1;|COUNTING: i64 = 2;|'
+    change crates/store-sqlite/src/counting.rs 's|COUNTING: i64 = [0-9]*;|COUNTING: i64 = 1000;|'
     change plugins/claude-readings/.claude-plugin/plugin.json 's|"version": "[0-9.]*"|"version": "9.9.9"|'
     change ../site/public/price-history.json 's|"output": 25,|"output": 250,|'
   fi

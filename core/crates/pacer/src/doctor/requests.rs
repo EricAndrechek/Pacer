@@ -75,7 +75,8 @@ fn told(here: &Here, settings: &Settings, port: u16) -> Check {
     let mut text = "Claude Code tells of each as it is made.".to_owned();
     if listens.dropped > 0 {
         text += &format!(
-            " {} messages were thrown away, as more came than could be stored.",
+            " {} messages were thrown away, as more came than the service can keep until they \
+             are stored.",
             listens.dropped
         );
     }

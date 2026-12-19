@@ -1,5 +1,6 @@
 //! What there is to do. Looks at everything and changes nothing.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use pacer_daemon::Intake;
@@ -10,11 +11,13 @@ use pacer_source_claude::settings::{Plugin, Sends};
 use pacer_source_claude::{ClientVersion, Places, Used};
 
 use super::claude::{Claude, Need, Obstacle, apart, need};
+use super::environment::value_in;
 use super::options::Options;
 use super::record::{Copies, Record};
 use super::requests::{self, Apart, Listener, Requests};
-use super::service::{Found, NAME, Unit, own_path};
+use super::service::{Found, NAME, Unit, own_path, passed_on, written};
 use super::{Heard, Here, carried};
+use crate::reports;
 
 /// Why the statusline step is wanted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +90,11 @@ pub struct Plan {
     /// Settings that make Claude Code look for Pacer somewhere else.
     pub elsewhere: Vec<(PathBuf, String)>,
     pub service: Service,
+    /// This variable says that Pacer's makers are to be told nothing, and the switches that
+    /// hold for everything do not say so yet.
+    pub telemetry_off: Option<&'static str>,
+    /// Variables that this shell does not have, and the service has from last time.
+    pub kept: Vec<&'static str>,
     /// systemd runs, and has nothing running for this person yet.
     pub not_logged_in: bool,
     pub linger: bool,
@@ -95,7 +103,8 @@ pub struct Plan {
 impl Plan {
     pub fn is_empty(&self) -> bool {
         let is_change = |need: &Need| matches!(need, Need::Change { .. });
-        !(self.copies || self.linger || self.intake || self.service.is_to_do())
+        let is_more = self.copies || self.linger || self.intake || self.telemetry_off.is_some();
+        !(is_more || self.service.is_to_do())
             && !self.settings.iter().any(|(_, _, need)| is_change(need))
     }
 
@@ -215,6 +224,8 @@ pub fn make(
         tells_nothing,
         answers_are_kept: heard.is_some_and(|heard| heard.answers_are_kept),
         elsewhere: elsewhere(here, claude),
+        telemetry_off: asked_not_to_tell(here).filter(|_| reports::has_switch_on(&here.places)),
+        kept: passed_on(&here.places).map_or_else(|_| vec![], |it| it.kept),
         not_logged_in: has_service && systemd == Systemd::NotForThisUser,
         linger: has_service
             && !options.no_linger
@@ -223,6 +234,15 @@ pub fn make(
             && !systemd::has_screen(),
         service,
     }
+}
+
+/// The variable for it, of this shell or of the service that an earlier Pacer set up.
+fn asked_not_to_tell(here: &Here) -> Option<&'static str> {
+    let unit = written(&here.places).unwrap_or_default();
+    reports::off_by(|name| {
+        let of_service = || value_in(&unit, name).map(OsString::from);
+        std::env::var_os(name).or_else(of_service)
+    })
 }
 
 fn why_step(

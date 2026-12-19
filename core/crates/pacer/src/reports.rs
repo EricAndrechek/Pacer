@@ -13,6 +13,7 @@ mod running;
 mod update;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -32,7 +33,7 @@ use pacer_reports::words::{Command, PauseEnd, Timed, Version};
 
 use crate::open::VERSION;
 
-pub use command::{is_told, run};
+pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
 #[cfg(feature = "self-update")]
 pub use update::update_failed;
@@ -141,8 +142,14 @@ fn folder(here: &Locations) -> PathBuf {
     here.data.join(FOLDER)
 }
 
-fn off_by_variable() -> Option<&'static str> {
-    turned_off_by(|name| std::env::var_os(name))
+/// The variable of this process for which it tells nothing.
+pub fn off_by_variable() -> Option<&'static str> {
+    off_by(|name| std::env::var_os(name))
+}
+
+/// The same of other variables than this process's own.
+pub fn off_by(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
+    turned_off_by(variable)
 }
 
 /// What this program may send and has an address for.

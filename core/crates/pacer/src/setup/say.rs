@@ -6,9 +6,10 @@ use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::claude::{Need, Obstacle};
+use super::environment::without_private;
 use super::plan::{Plan, Service, Why};
 use super::requests::{Apart, Not, Other, Requests};
-use super::service::NAME;
+use super::service::{LOG, NAME};
 use super::{Here, apply};
 use crate::update::once_a_daemon_runs;
 
@@ -97,6 +98,11 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "    Otherwise the background service ends with your last session here.",
         ]);
     }
+    if let Some(variable) = plan.telemetry_off {
+        text.part([format!(
+            "  Tell Pacer's makers nothing, as {variable} says (`pacer telemetry on` undoes that)"
+        )]);
+    }
     if plan.copies {
         text.part([format!(
             "  Write Pacer's own files to {}",
@@ -110,7 +116,7 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "again when there is room. `pacer setup --agents` turns it on.",
         ]);
     }
-    if let Some(sending) = sending(here, &plan.service) {
+    if let Some(sending) = sending(here, plan) {
         text.part(sending);
     }
     text.part(["`pacer setup --remove` puts all of it back."]);
@@ -297,7 +303,28 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             "Set PACER_DATA_DIR to the same in both, and run `pacer setup` again.".into(),
         ]);
     }
-    if plan.elsewhere.is_empty() && here.is_moved() {
+    if !plan.kept.is_empty() {
+        // Never what they are: an address can have a password in it.
+        text.part([
+            format!("Kept from last time: {}.", plan.kept.join(", ")),
+            format!(
+                "This shell does not have that. `{}= pacer setup` takes it away.",
+                plan.kept[0]
+            ),
+        ]);
+    }
+    let folder = ["PACER_DATA_DIR", "XDG_DATA_HOME"];
+    if plan.kept.iter().any(|name| folder.contains(name)) {
+        text.part([
+            format!(
+                "So Pacer's folder is {}. Set the same for your shells, or",
+                here.data.display()
+            ),
+            "commands like `pacer usage` keep another history, and where Claude Code is started,"
+                .into(),
+            "or the plugin does not find it.".into(),
+        ]);
+    } else if plan.elsewhere.is_empty() && here.is_moved() {
         text.part([
             format!("Pacer's folder is {} in this shell.", here.data.display()),
             "Claude Code has to be started with the same PACER_DATA_DIR or XDG_DATA_HOME, or the"
@@ -331,8 +358,19 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
                 "{} cannot be written: {kept}. It should be:",
                 here.short(&unit.path)
             )];
-            lines.extend(unit.text.lines().map(|line| format!("  {line}")));
+            let (unit, left_out) = without_private(&unit.text);
+            lines.extend(unit.iter().map(|line| format!("  {line}")));
             text.part(lines);
+            if !left_out.is_empty() {
+                text.part([
+                    format!(
+                        "In place of ... goes what this shell has: {}.",
+                        left_out.join(", ")
+                    ),
+                    "It is not shown, as a password can be in it: let only you read the file."
+                        .into(),
+                ]);
+            }
         }
         Service::Impossible(why) => text.part([format!("There is no background service: {why}.")]),
         _ => {}
@@ -423,6 +461,20 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
         text.part([
             format!("The background service could not be started: {why}."),
             "Pacer works without it. `pacer setup` tries again.".into(),
+        ]);
+    }
+    if let Some(silent) = &done.silent {
+        let how = match silent {
+            apply::Silent::Ended(Some(why)) => format!("The background service ended: {why}."),
+            apply::Silent::Ended(None) => "The background service was started and ended.".into(),
+            apply::Silent::NotYet => {
+                "The background service was started and does not answer yet.".into()
+            }
+        };
+        text.part([
+            how,
+            "Pacer works without it. `pacer doctor` looks again, and its log is here:".into(),
+            format!("  {LOG}"),
         ]);
     }
     if let Some(why) = &done.linger {
