@@ -543,7 +543,8 @@ files), toast notifications.
    agree row for row on ids and every token field, and on daily totals;
    hand-computed price fixtures pass; gate verdicts match on recorded
    readings; the plugin adds no measurable delay.
-3. **The Mac app, rewritten on the core** [decided 2026-12-19]. The daemon
+3. **The Mac app, rewritten on the core** [decided 2026-12-19], as in
+   [`mac-app-design.md`](mac-app-design.md). The daemon
    collects, stores and asks for limits; the app and the widgets only show what
    it answers. Built on one branch, with no forecasts. The old history is
    imported once on every Mac: requests, limit readings, who was logged in and
