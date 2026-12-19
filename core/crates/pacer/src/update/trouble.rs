@@ -95,13 +95,14 @@ fn why(error: &UpdateError) -> String {
     }
 }
 
-/// How long ago, as a person says it.
-pub fn since(now: UtcMs, then: i64) -> String {
+/// How long ago, as a person says it. `None` is less than an hour.
+pub fn since(now: UtcMs, then: i64) -> Option<String> {
     let hours = (now.0 - then) / (60 * 60 * 1000);
     match hours {
-        ..1 => "less than an hour".to_owned(),
-        1..48 => format!("{hours} hours"),
-        _ => format!("{} days", hours / 24),
+        ..1 => None,
+        1 => Some("an hour".to_owned()),
+        2..48 => Some(format!("{hours} hours")),
+        _ => Some(format!("{} days", hours / 24)),
     }
 }
 

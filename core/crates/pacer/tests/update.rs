@@ -203,8 +203,16 @@ fn automatic_updates_can_be_turned_on_and_off() {
                    `pacer update --automatic on` turns them on.\n";
     assert_eq!(asks(), by_hand);
     assert!(!home.data().exists(), "asking makes nothing");
-    let nobody = "Automatic updates are on. It updates itself once `pacer setup` has added its \
-                  background service; until then, `pacer update` updates it.\n";
+    let nobody = match Path::new("/run/systemd/system").is_dir() {
+        true => {
+            "Automatic updates are on. It updates itself once `pacer setup` has added its \
+             background service; until then, `pacer update` updates it.\n"
+        }
+        false => {
+            "Automatic updates are on, but only the daemon looks for them, and without systemd \
+             `pacer setup` adds none. `pacer update` updates it.\n"
+        }
+    };
     let off = "Automatic updates are off. `pacer update` updates it.\n";
     for (turn, says) in [("on", nobody), ("off", off), ("on", nobody), ("off", off)] {
         assert_eq!(pacer(&format!("update --automatic {turn}")), says);

@@ -73,17 +73,20 @@ fn told(here: &Here, settings: &Settings, port: u16) -> Check {
         };
     };
     let mut text = "Claude Code tells of each as it is made.".to_owned();
+    let messages = |number| match number {
+        1 => "1 message was".to_owned(),
+        _ => format!("{number} messages were"),
+    };
     if listens.dropped > 0 {
         text += &format!(
-            " {} messages were thrown away, as more came than the service can keep until they \
-             are stored.",
-            listens.dropped
+            " {} thrown away, as more came than the service can keep until they are stored.",
+            messages(listens.dropped)
         );
     }
     if listens.refused > 0 {
         text += &format!(
-            " {} messages were refused: their token or their form was wrong.",
-            listens.refused
+            " {} refused: the token or the form was wrong.",
+            messages(listens.refused)
         );
     }
     match listens.dropped + listens.refused {
