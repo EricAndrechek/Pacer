@@ -92,7 +92,8 @@ struct BackgroundAgentTests {
         let it = try Setup(.notFound, between: .milliseconds(300), script: "exit 0")
         let began = ContinuousClock.now
         await it.agent.keepCounting(inBackground: false)
-        try await it.until { it.starts().count == 3 }
+        // Not `==`: it goes on, and a busy Mac can look away while the third and the fourth come.
+        try await it.until { it.starts().count >= 3 }
         #expect(ContinuousClock.now - began >= .milliseconds(600))
         await it.agent.endChild()
         let count = it.starts().count
