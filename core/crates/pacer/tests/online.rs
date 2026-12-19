@@ -56,7 +56,7 @@ fn sign_in(home: &Home, scopes: &str) {
 fn start(home: &Home, proxy: &str) -> Daemon {
     let mut command = home.command("daemon");
     command.env("ALL_PROXY", proxy);
-    Daemon::started(command, home, "").0
+    Daemon::started(command, home)
 }
 
 fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
@@ -298,7 +298,7 @@ fn daemon_with(home: &Home, program: &Path, proxy: &str) -> Daemon {
     let mut command = home.command("daemon");
     command.env("ALL_PROXY", proxy);
     command.env("PACER_TEST_KEYCHAIN", program);
-    Daemon::started(command, home, "").0
+    Daemon::started(command, home)
 }
 
 #[test]

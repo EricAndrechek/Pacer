@@ -13,20 +13,35 @@ FILTER=APIVectorTests`.
   are the whole protection: whoever can open it is the owner. There is one daemon for each
   folder, and `curl --unix-socket ~/.local/share/pacer/pacer.sock http://localhost/v1/snapshot`
   asks it.
-- **A port of this computer**, only with `pacer daemon --port 7223` (the app's port), because
-  every program on the computer can reach it. It is never open to the network. `--token-file`
-  makes it ask for `Authorization: Bearer …`; only `/` and `/healthz` answer without.
-  - A request whose `Host` or `Origin` is not `localhost`, `127.0.0.1` or `[::1]` gets 403: it
-    comes from a web page. Programs send neither or the right one. Whoever puts a proxy in
-    front has it send `Host: localhost`.
+- **An address and a port**, for the programs that people have beside Pacer. Off until somebody
+  turns it on: `pacer config set api.port on`, or with
+  [the setting `api.port`](settings.md#the-local-api) from anywhere else. Then it is
+  `http://127.0.0.1:7223`, as the app's is, if nothing else was said. A change is followed at
+  once: the old port closes, with every stream there, and the new one opens.
+  - **The token** is the person's choice. With one, every request has to have the header
+    `Authorization: Bearer …`, but for `/` and `/healthz`, which say no more than how the daemon
+    is. `pacer config token make` makes one, and `set` and `remove` do what they say. It is the
+    file `api-token` in Pacer's data folder, which only its owner can read, and in no setting, no
+    answer, no log and nothing that is copied elsewhere. It counts from the next request on,
+    and within 20 s for a stream that was there already.
+  - **Without a token, whoever can reach the address can read what you used, when, in which
+    projects and with which accounts.** At `127.0.0.1` that is every program on this computer. At
+    another address it is also others on that network. Pacer says so, and refuses nothing.
+  - Where a request comes from is not looked at: a proxy in front, another name of this computer
+    or the address of a private network work as they are. A browser shows a web page no
+    answer from here, as none allows it, unless the page's own name was made to lead to this
+    address. Against that a token helps.
+  - A port that another program has, or an address that this computer does not have at the moment,
+    is said once in the log, by `pacer doctor`, at `/` and in the setting's answer (`port`), and
+    tried again every ten seconds.
 
 ## How
 
-- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up) and nothing else. One request
-  for each connection, HTTP/1.1. Answers are JSON (but for `/healthz` and `/metrics`), fields in
-  alphabetical order, moments in ISO 8601, UTC and whole seconds. [What screens are drawn
-  from](#what-screens-are-drawn-from) is written while it is read: in one line, fields in the
-  order of the tables, and without a length.
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
+  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+  `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
+  seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
+  read: in one line, fields in the order of the tables, and without a length.
 - **A field that is not there means "not known".** It is never sent as `null` or as 0 instead.
   Skip fields you do not know; new ones can appear.
 - `?account=` takes an id, the first four or more characters of one, or `unattributed`.
@@ -37,11 +52,11 @@ FILTER=APIVectorTests`.
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere, or is about what people set up and the port asks for no token. |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up and the port asks for no token, or about the token itself. |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
-| 411, 413 | The value of a setting has no length, or is over 1 MB. |
-| 503 | The store cannot be read or written at the moment (then nothing was changed), or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
+| 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
+| 503 | The store cannot be read or written at the moment (then nothing was changed), or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. At a port also while there is a token that cannot be read, which lets nobody in. |
 
 ## Routes
 
@@ -60,6 +75,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `storeVersion` | New: the version of that store's file. A command that reads another one says that the daemon is another build, and what to do. |
 | `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to five seconds behind. |
 | `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than it can keep until they are stored. |
+| `port` | New: how it stands with the setting `api.port`. `at`, as `http://127.0.0.1:7223`, where it answers now; `trouble`, why it does not though it is on, or lets nobody in, in a sentence without the address; `asksForToken`, whether there is a token. Only the last where nobody turned it on. |
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 
@@ -398,6 +414,7 @@ curl --unix-socket … -X PUT -d '{"day_usd": 20}' \
 | `value` | What holds, with the fields that [settings.md](settings.md) has. Absent where nothing was said and no rule is the same for everybody. |
 | `saidAt` | When somebody said it. Absent where nobody did, and `value` is then what holds without. |
 | `problem` | Why what was said cannot be used, as when a newer Pacer wrote it. `value` is then what holds without. |
+| `port` | Only of `api.port`: what became of it, as at `/`. The answer to a change of it comes when the port was opened or closed, or could not be, so it says which. Whoever listens at `/v1/changes` is told `settings` when that changes later, as when the port is free at last. |
 
 `settings[]` of the first has everything that was said, and those of which there is one
 (`alert.day_cost`, `online.limits` and so on) also where nothing was. What holds of a limit that
@@ -409,6 +426,19 @@ nobody said anything of, one has to ask for: `/v1/settings/alert.limit/claude-co
   part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
   `anthropic/…`, and that is understood as well.
 - A name that a newer Pacer has and this one does not is left out.
+
+### `/v1/api-token`
+
+The token of the API's port. **At the socket alone** (403 at a port, also with the token), and no
+answer ever has it. `GET` says whether there is one, `PUT` `{"token": "…"}` sets it, and `DELETE`
+takes it away. Each answers with how it is then:
+
+```json
+{ "schemaVersion": 1, "isSet": true }
+```
+
+Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
+bytes gets 400, with a sentence that does not repeat it.
 
 ### `/v1/projects`
 

@@ -169,6 +169,29 @@ that would turn on. Each has a command that also says how things stand.
 | `online.keychain` | it may read Claude Code's login in a Mac's keychain for that | off |
 | `update.automatic` | the daemon installs new versions | on where the install script put Pacer |
 
+## The local API
+
+### `api.port`: where other programs can ask
+
+```json
+{"name":"api.port","scope":"machine","scope_of":"w1","value":{"address":"127.0.0.1","on":true,"port":7223},"at":1766000000000,"writer":"w1"}
+```
+
+On this computer. While it is `on`, the daemon answers [the local API](api.md) there, beside its
+socket. **Where nothing was said** it is off, and a field that is left out is as the Mac app has
+had it: `port` 7223, `address` `127.0.0.1`.
+
+- `port` is from 1 to 65535.
+- `address` is one of this computer, or a name of it: `127.0.0.1` for programs on this computer,
+  `0.0.0.0` for every network that it is in, or the one that it has in a private network. Without
+  `http://` and without a port. One that this computer does not have at the moment is kept, and the
+  daemon waits for it.
+- **At an address that others can reach, and without a token, they can read what you used, when, in
+  which projects and with which accounts.** Whoever sets it decides that, and nothing is
+  refused for it.
+- **The token is not here**, as settings are copied, shown and exported. It is in a file of its own:
+  `pacer config token`, or [`/v1/api-token`](api.md#v1api-token).
+
 ## Reading and changing them
 
 `pacer projects` and `pacer config` in a terminal, and the routes under

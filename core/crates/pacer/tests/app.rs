@@ -55,14 +55,14 @@ fn by_the_name_pacer_it_is_the_command_line() {
 fn it_ends_when_its_app_is_replaced_and_when_it_is_taken_away() {
     let home = Home::new();
     let here = app(&home, "Acme.app");
-    let (mut daemon, _) = Daemon::of(&here.join(PLACE), &home, "");
+    let mut daemon = Daemon::of(&here.join(PLACE), &home);
     let next = app(&home, "Next.app");
     fs::rename(&here, home.path("Old.app")).unwrap();
     fs::rename(next, &here).unwrap();
     ends_well(&mut daemon.process);
     assert!(!daemon.socket.exists());
 
-    let (mut daemon, _) = Daemon::of(&here.join(PLACE), &home, "");
+    let mut daemon = Daemon::of(&here.join(PLACE), &home);
     fs::rename(&here, home.path("Trash.app")).unwrap();
     ends_well(&mut daemon.process);
 }
