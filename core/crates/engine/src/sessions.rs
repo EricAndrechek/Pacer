@@ -7,9 +7,11 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::{AccountId, ModelId, ProjectId, SessionId, Slot, SlotSpan, Usage, UtcMs};
+use pacer_domain::{
+    AccountId, ModelId, ProjectId, ProviderId, SessionId, Slot, SlotSpan, Usage, UtcMs,
+};
 use pacer_ports::{
-    Dim, Filter, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery, UsageRow,
+    Dim, Filter, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery, UsageRow, Views,
 };
 
 const LATELY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -100,6 +102,39 @@ pub fn models_of(store: &dyn Store, session: &SessionId) -> StoreResult<Vec<(Mod
     Ok(models)
 }
 
+/// Every session of `agent` that asked something since `since`, with when it did last and the
+/// account that this is counted for: the one that has it in the use by account.
+pub(crate) fn accounts_since(
+    views: &dyn Views,
+    agent: &ProviderId,
+    since: UtcMs,
+    now: UtcMs,
+) -> StoreResult<BTreeMap<SessionId, (UtcMs, Option<AccountId>)>> {
+    let used = views.usage(&UsageQuery {
+        filter: Filter {
+            providers: Some([agent.clone()].into()),
+            ..Filter::default()
+        },
+        span: Some(SlotSpan {
+            from: since.slot(),
+            to: Slot(now.slot().0 + 1),
+        }),
+        by: vec![Dim::Session, Dim::Account],
+        ..UsageQuery::default()
+    })?;
+    let mut sessions: BTreeMap<String, Last<Option<String>>> = BTreeMap::new();
+    for row in used.value.into_iter().filter(|row| row.last >= since) {
+        if let Ok([Some(session), account]) = <[_; 2]>::try_from(row.by) {
+            sessions.entry(session).or_default().see(row.last, account);
+        }
+    }
+    let sessions = sessions.into_iter().filter_map(|(session, last)| {
+        let (at, account) = last.0?;
+        Some((SessionId::new(session), (at, account.map(AccountId::new))))
+    });
+    Ok(sessions.collect())
+}
+
 fn only(session: &SessionId) -> Filter {
     Filter {
         sessions: Some([session.clone()].into()),
@@ -132,14 +167,31 @@ fn whole(store: &dyn Store, filter: Filter, by: &[Dim]) -> StoreResult<Vec<Usage
     Ok(rows.value)
 }
 
+/// What was so last, and when, of rows that come in any order.
+struct Last<T>(Option<(UtcMs, T)>);
+
+impl<T> Default for Last<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Last<T> {
+    fn see(&mut self, at: UtcMs, it: T) {
+        if self.0.as_ref().is_none_or(|(last, _)| *last < at) {
+            self.0 = Some((at, it));
+        }
+    }
+}
+
 /// What one session did, as its rows come in.
 #[derive(Default)]
 struct Did {
     usage: Usage,
     models: BTreeMap<String, u64>,
-    account: Option<(UtcMs, Option<String>)>,
+    account: Last<Option<String>>,
     /// Where it was when that was last known.
-    project: Option<(UtcMs, String)>,
+    project: Last<String>,
 }
 
 impl Did {
@@ -150,14 +202,9 @@ impl Did {
         if let Some(model) = model {
             *self.models.entry(model).or_default() += row.usage.tokens.all();
         }
-        let is_later = self.account.as_ref().is_none_or(|(at, _)| *at < row.last);
-        if is_later {
-            self.account = Some((row.last, account));
-        }
-        if let Some(project) = project
-            && self.project.as_ref().is_none_or(|(at, _)| *at < row.last)
-        {
-            self.project = Some((row.last, project));
+        self.account.see(row.last, account);
+        if let Some(project) = project {
+            self.project.see(row.last, project);
         }
     }
 }
@@ -185,7 +232,7 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
             .remove(summary.session.as_str())
             .unwrap_or_default();
         let models = did.models.into_iter().map(|(id, tokens)| (tokens, id));
-        let account = did.account.and_then(|(_, account)| account);
+        let account = did.account.0.and_then(|(_, account)| account);
         SessionNow {
             session: summary.session,
             name: summary.name,
@@ -194,7 +241,7 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
             usage: did.usage,
             top_model: models.max().map(|(_, id)| ModelId::new(id)),
             account: account.map(AccountId::new),
-            project: did.project.map(|(_, project)| ProjectId::new(project)),
+            project: did.project.0.map(|(_, project)| ProjectId::new(project)),
         }
     });
     Ok(found.collect())

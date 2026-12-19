@@ -17,6 +17,7 @@ use pacer_domain::{
 };
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
+use crate::sessions::accounts_since;
 use logins::Whose;
 pub use owners::Owners;
 pub use windows::LimitNow;
@@ -65,7 +66,7 @@ pub struct Login {
     pub plan: String,
     /// The machine is signed in with it.
     pub active: bool,
-    /// How many work with it now.
+    /// How many work with it now: those whose last request is counted for it.
     pub sessions: usize,
 }
 
@@ -106,7 +107,7 @@ pub fn limits_now(views: &dyn Views, now: UtcMs) -> StoreResult<Vec<LimitNow>> {
         let no_name = name_of(&Whose::Unnamed(0));
         let is_shown =
             |limit: &LimitNow| limit.reading.account.is_some() || limit.window.account == no_name;
-        all.extend(found.limits.into_iter().filter(is_shown));
+        all.extend(found.into_iter().filter(is_shown));
     }
     Ok(all)
 }
@@ -116,16 +117,10 @@ impl Asked<'_> {
     pub fn limits(&self) -> StoreResult<Limits> {
         let owners = self.owners;
         let found = windows::read(self.views, self.agent, self.now, owners)?;
-        let mut at_work = found.at_work;
         let is_unnamed = |limit: &LimitNow| limit.reading.account.is_none();
-        let is_nobody_named = found.limits.iter().all(is_unnamed);
-        let limits = found.limits.into_iter();
-        let mut windows: Vec<_> = limits.map(|limit| limit.window).collect();
-        for session in self.sessions_lately()? {
-            if let Some((account, _)) = owners.told_by(&session) {
-                at_work.entry(account).or_default().insert(session);
-            }
-        }
+        let is_nobody_named = found.iter().all(is_unnamed);
+        let mut windows: Vec<_> = found.into_iter().map(|limit| limit.window).collect();
+        let at_work = self.at_work()?;
         let active = self.active(&windows, is_nobody_named);
 
         let mut accounts: BTreeSet<&str> = windows.iter().map(|w| &*w.account).collect();
@@ -136,7 +131,7 @@ impl Asked<'_> {
                 account: account.to_owned(),
                 plan: owners.plan_of(account).unwrap_or_default().to_owned(),
                 active: active.as_deref() == Some(account),
-                sessions: at_work.get(account).map_or(0, BTreeSet::len),
+                sessions: at_work.get(account).copied().unwrap_or_default(),
             })
             .collect();
         logins.sort_by_key(|login| !login.active);
@@ -223,7 +218,7 @@ impl Asked<'_> {
     /// reason to, however full they are.
     fn has_limits(&self, account: &str) -> StoreResult<bool> {
         let found = windows::read(self.views, self.agent, self.now, self.owners)?;
-        let mut windows = found.limits.iter().map(|limit| &limit.window);
+        let mut windows = found.iter().map(|limit| &limit.window);
         Ok(windows.any(|window| window.account == account && !window.is_due()))
     }
 
@@ -281,21 +276,26 @@ impl Asked<'_> {
         Ok(models.into_iter().map(|(model, _)| model).collect())
     }
 
-    fn sessions_lately(&self) -> StoreResult<Vec<SessionId>> {
-        const MOST: usize = 1_000;
-        let sessions = self.views.sessions(&SessionQuery {
-            filter: Filter {
-                providers: Some([self.agent.clone()].into()),
-                ..Filter::default()
-            },
-            span: Some(self.lately()),
-            limit: MOST,
-            after: None,
-        })?;
-        let since = self.now.0 - LATELY_MS;
-        let lately = sessions.value.into_iter();
-        let lately = lately.filter(|session| session.last.0 >= since);
-        Ok(lately.map(|session| session.session).collect())
+    /// How many sessions work with each login now: those that asked something lately, and
+    /// those that were told of limits, whose requests may not be in the store yet.
+    fn at_work(&self) -> StoreResult<BTreeMap<String, usize>> {
+        let since = UtcMs(self.now.0 - LATELY_MS);
+        let asked = accounts_since(self.views, self.agent, since, self.now)?;
+        let asked = asked
+            .into_iter()
+            .map(|(session, last)| (session, Some(last)));
+        let mut sessions: BTreeMap<_, _> = asked.collect();
+        let told = self.owners.readings().map(|(reading, _)| reading);
+        for session in told.filter_map(|it| it.session.as_ref().filter(|_| it.at >= since)) {
+            sessions.entry(session.clone()).or_default();
+        }
+        let mut at_work = BTreeMap::new();
+        for (session, last) in sessions {
+            if let Some(account) = self.owners.counted_for(&session, last) {
+                *at_work.entry(account).or_default() += 1;
+            }
+        }
+        Ok(at_work)
     }
 
     /// The quarter of an hour it is and the one before.

@@ -1,0 +1,236 @@
+//! A limit of one model that one source names and another only numbers.
+
+use super::*;
+
+const NUMBER: &str = "264d05e766ec";
+
+/// Of one model, for a week.
+fn of_model(ago: i64, percent: f64, what: &str) -> LimitReading {
+    LimitReading {
+        window: WindowId::new("week_of_model"),
+        label: None,
+        scope: LimitScope::Model,
+        scope_of: Some(what.into()),
+        ..of("acme", week(ago, percent, "s1"))
+    }
+}
+
+/// As the plugin hears it in the answer to another model.
+fn numbered(ago: i64, percent: f64, number: &str) -> LimitReading {
+    LimitReading {
+        scope_is_number: true,
+        ..of_model(ago, percent, number)
+    }
+}
+
+/// From a source that was asked for the limits of the account and lists them all.
+fn listed(reading: LimitReading) -> LimitReading {
+    LimitReading {
+        session: None,
+        source: SourceId::new("poll"),
+        refusing: None,
+        ..reading
+    }
+}
+
+fn named(ago: i64, percent: f64, name: &str) -> LimitReading {
+    listed(LimitReading {
+        label: Some(name.into()),
+        ..of_model(ago, percent, name)
+    })
+}
+
+fn ends(hours: i64, reading: LimitReading) -> LimitReading {
+    LimitReading {
+        resets: Some(UtcMs(NOON + hours * HOUR)),
+        ..reading
+    }
+}
+
+fn world(readings: &[LimitReading]) -> World {
+    World::new(readings.iter().cloned().map(Fact::from))
+}
+
+const NAMELESS: &str = "acme weekly, one model 5";
+
+/// What stops a caller that says this of its model.
+fn stops(world: &World, model: &Model) -> Vec<String> {
+    let windows = world.limits().windows.into_iter();
+    let full = windows.filter(|it| it.refusing || it.percent >= 98.0);
+    let binding = full.filter(|it| model.is_bound_by(&it.counts) && !it.is_due());
+    binding.map(|it| it.label).collect()
+}
+
+fn model(name: &str) -> Model {
+    Model::Named(name.into())
+}
+
+/// Found on a Mac: "Saga 6%  weekly, one model 5%".
+#[test]
+fn it_is_told_once_where_it_can_be_no_other() {
+    let heard_first = [
+        listed(of("acme", week(2, 30.0, ""))),
+        numbered(9, 5.0, NUMBER),
+        named(2, 6.0, "Saga"),
+    ];
+    assert_eq!(world(&heard_first).levels(), ["acme w 30", "acme Saga 6"]);
+    // The level is what was said last, as for two sources of any limit.
+    let heard_last = [named(9, 6.0, "Saga"), numbered(2, 7.0, NUMBER)];
+    let told = world(&heard_last);
+    assert_eq!(told.levels(), ["acme Saga 7"]);
+    let window = &told.limits().windows[0];
+    assert_eq!(window.id, "week_of_model|Saga|");
+    assert_eq!(window.counts, Counts::of("Saga"));
+    // Nothing is kept of it as known of the number.
+    assert_eq!(told.0.store.limit_models().unwrap().value, []);
+
+    // Another account has limits of its own, and another number for what is not listed there.
+    let globex = LimitReading {
+        account: Some(AccountId::in_realm("acme.com", "globex")),
+        ..numbered(2, 5.0, NUMBER)
+    };
+    told.learn([globex.into()]);
+    let levels = ["acme Saga 7", "globex weekly, one model 5"];
+    assert_eq!(told.levels(), levels);
+}
+
+/// Whoever only passes on what a session heard does not list them all.
+#[test]
+fn a_name_that_a_session_heard_excludes_no_other() {
+    let heard = LimitReading {
+        session: Some(SessionId::new("s2")),
+        ..named(2, 6.0, "Saga")
+    };
+    let told = world(&[heard, numbered(9, 5.0, NUMBER)]);
+    assert_eq!(told.levels(), ["acme Saga 6", NAMELESS]);
+}
+
+#[test]
+fn nothing_is_guessed_between_two() {
+    let told = |more: &[LimitReading]| {
+        let both = [numbered(9, 5.0, NUMBER), named(2, 6.0, "Saga")];
+        let mut levels = world(&[&both, more].concat()).levels();
+        levels.retain(|level| level.contains("Saga") || level.contains("one model"));
+        levels
+    };
+    assert_eq!(told(&[]), ["acme Saga 6"]);
+    let two = ["acme Saga 6", NAMELESS];
+    // Two names, by one source or by two, also where the other is called another way.
+    assert_eq!(told(&[named(2, 1.0, "Ode")]), two);
+    let by_another = LimitReading {
+        source: SourceId::new("switcher"),
+        ..named(5, 1.0, "Ode")
+    };
+    assert_eq!(told(&[by_another]), two);
+    let other_week = LimitReading {
+        window: WindowId::new("week_of_ode"),
+        ..named(2, 1.0, "Ode")
+    };
+    assert_eq!(told(&[other_week]), two);
+    // One that is not in use yet does not say when it ends.
+    let unused = LimitReading {
+        resets: None,
+        ..named(2, 0.0, "Ode")
+    };
+    assert_eq!(told(&[unused]), two);
+    // One of which the list does not say what it is of.
+    let no_name = LimitReading {
+        scope: LimitScope::Account,
+        scope_of: None,
+        length_ms: None,
+        ..named(2, 1.0, "Ode")
+    };
+    assert_eq!(told(&[no_name]), two);
+    // It ends at another time, so it is no choice.
+    assert_eq!(told(&[ends(60, named(2, 1.0, "Ode"))]), ["acme Saga 6"]);
+    // It was listed once, and is not any more.
+    assert_eq!(told(&[named(8, 1.0, "Ode")]), ["acme Saga 6"]);
+
+    // Two numbers.
+    let levels = told(&[numbered(9, 1.0, "9a31f0")]);
+    let start = |number: &str| format!("acme weekly, one model ({number})");
+    let expected = [
+        "acme Saga 6".to_owned(),
+        format!("{} 5", start("264d")),
+        format!("{} 1", start("9a31")),
+    ];
+    assert_eq!(levels, expected);
+    // Saga has another number, heard on another account. So this one is of something else.
+    let seen = LimitReading {
+        account: Some(AccountId::in_realm("acme.com", "globex")),
+        label: Some("model-saga-6".into()),
+        ..numbered(600, 1.0, "9a31f0")
+    };
+    let levels = told(&[seen]);
+    assert_eq!(levels[..2], two);
+}
+
+/// What a source said of the limits before does not count when it says something else now.
+#[test]
+fn a_guess_does_not_outlive_what_it_came_from() {
+    let told = world(&[numbered(9, 5.0, NUMBER), named(8, 6.0, "Saga")]);
+    assert_eq!(told.levels(), ["acme Saga 6"]);
+    // The list has it no more. Its own level is still the last that anyone heard.
+    told.learn([listed(of("acme", week(3, 30.0, ""))).into()]);
+    assert_eq!(told.levels(), ["acme w 30", "acme Saga 6", NAMELESS]);
+
+    // A model that was seen with the number settles it, whatever is listed.
+    let seen = |name: &str| LimitReading {
+        label: Some(name.into()),
+        ..numbered(1, 8.0, NUMBER)
+    };
+    told.learn([seen("model-saga-6").into()]);
+    assert_eq!(told.levels(), ["acme w 30", "acme Saga 8"]);
+    let other = world(&[named(8, 6.0, "Saga"), seen("model-ode-5")]);
+    assert_eq!(other.levels(), ["acme Saga 6", "acme model-ode-5 8"]);
+}
+
+#[test]
+fn of_a_window_that_ended_only_the_same_one_is_meant() {
+    let before = |ago| ends(-1, numbered(ago, 5.0, NUMBER));
+    // Nothing was said since it ended.
+    let told = world(&[before(90), ends(-1, named(80, 6.0, "Saga"))]);
+    let windows = told.limits().windows;
+    assert_eq!(windows.len(), 1);
+    assert!(windows[0].is_due());
+    assert_eq!(windows[0].label, "Saga");
+    // The next one began, and only one of the two sources has told of it.
+    let told = world(&[before(90), named(2, 1.0, "Saga")]);
+    let windows = told.limits().windows;
+    let windows: Vec<_> = windows.iter().map(|it| (&*it.label, it.is_due())).collect();
+    assert_eq!(windows, [("Saga", false), ("weekly, one model", true)]);
+    let told = world(&[ends(-1, named(80, 6.0, "Saga")), numbered(2, 1.0, NUMBER)]);
+    let windows = told.limits().windows;
+    let windows: Vec<_> = windows.iter().map(|it| (&*it.label, it.is_due())).collect();
+    assert_eq!(windows, [("Saga", true), ("weekly, one model", false)]);
+}
+
+/// Whom a full one stops, before anybody can name it and after.
+#[test]
+fn a_full_one_stops_whom_it_counts() {
+    let (saga, ode) = (model("model-saga-6"), model("model-ode-5"));
+    let who = [&saga, &ode, &Model::Any, &Model::Unclear];
+    let stopped = |world: &World| who.map(|model| stops(world, model).len());
+
+    let nobody_knows = world(&[numbered(2, 99.0, NUMBER)]);
+    assert_eq!(stopped(&nobody_knows), [0, 0, 1, 0]);
+    // Who names no model is stopped by every limit there is (W3).
+    nobody_knows.learn([named(9, 60.0, "Saga").into()]);
+    assert_eq!(nobody_knows.levels(), ["acme Saga 99"]);
+    assert_eq!(stopped(&nobody_knows), [1, 0, 1, 0]);
+    // With a second one there, the old level of the first is all that its callers have.
+    nobody_knows.learn([named(9, 10.0, "Ode").into()]);
+    assert_eq!(stopped(&nobody_knows), [0, 0, 1, 0]);
+
+    // Refused in an answer, and then listed with a level that is under every bar.
+    let refused = LimitReading {
+        refusing: Some(true),
+        ..numbered(5, 97.0, NUMBER)
+    };
+    let told = world(&[refused, named(2, 97.0, "Saga")]);
+    assert_eq!(told.levels(), ["acme Saga 97"]);
+    assert_eq!(stopped(&told), [1, 0, 1, 0]);
+    // An answer that went through since.
+    told.learn([numbered(1, 97.0, NUMBER).into()]);
+    assert_eq!(stopped(&told), [0, 0, 0, 0]);
+}

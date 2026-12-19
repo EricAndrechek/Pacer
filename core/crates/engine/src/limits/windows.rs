@@ -4,14 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::gate::{Counts, Reading, Told, Window, believe, burn, names_match};
 use pacer_domain::{
-    Amount, LimitReading, LimitScope, ProviderId, SessionId, SourceId, UtcMs, WindowKind,
-    same_cycle,
+    Amount, LimitReading, LimitScope, ProviderId, SourceId, UtcMs, WindowKind, same_cycle,
 };
 use pacer_ports::{StoreResult, Views};
 
 use super::logins::{Limit, Whose, is_same_moment, length, limit, teller};
+use super::name_of;
 use super::owners::Owners;
-use super::{LATELY_MS, name_of};
 
 const HOUR_MS: i64 = 3_600_000;
 /// A refusal with no word on when it ends is tried again after this long: nobody but a
@@ -28,19 +27,16 @@ pub struct LimitNow {
     pub window: Window,
 }
 
-#[derive(Default)]
-pub struct Found {
-    pub limits: Vec<LimitNow>,
-    /// The sessions that had an answer lately, by login.
-    pub at_work: BTreeMap<String, BTreeSet<SessionId>>,
-}
+/// The models that each number was ever seen with. An answer names the one it was for and
+/// only numbers the others, which one belongs to for good.
+type Models = BTreeMap<String, BTreeSet<String>>;
 
 pub fn read(
     views: &dyn Views,
     agent: &ProviderId,
     now: UtcMs,
     owners: &Owners,
-) -> StoreResult<Found> {
+) -> StoreResult<Vec<LimitNow>> {
     let mut newest: BTreeMap<(&Whose, Limit, &SourceId), &LimitReading> = BTreeMap::new();
     for (reading, whose) in owners.readings() {
         newest.insert((whose, limit(reading), &reading.source), reading);
@@ -53,17 +49,9 @@ pub fn read(
     let limits: BTreeSet<_> = there.map(|((whose, limit, _), _)| (whose, limit)).collect();
 
     let models = models(views, agent, owners)?;
-    let mut found = Found::default();
     let mut ranked = vec![];
     for (whose, limit) in limits {
         let history = owners.history(whose, &limit, now);
-        let name = name_of(whose);
-        for reading in &history {
-            if reading.at.0 >= now.0 - LATELY_MS {
-                let sessions = found.at_work.entry(name.clone()).or_default();
-                sessions.extend(reading.session.clone());
-            }
-        }
         let rank = limit.1 != LimitScope::Account;
         if let Some(limit) = standing(&history, whose, &models, now) {
             let window = &limit.window;
@@ -71,26 +59,30 @@ pub fn read(
         }
     }
     ranked.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut found: Vec<LimitNow> = vec![];
     for (_, limit) in ranked {
-        match found.limits.iter_mut().find(|known| is_one(known, &limit)) {
+        match found.iter_mut().find(|known| is_one(known, &limit)) {
             Some(known) => *known = together(known.clone(), limit),
-            None => found.limits.push(limit),
+            None => found.push(limit),
         }
     }
-    tell_apart(&mut found.limits);
+    let listed = listed(owners, now);
+    let pair = |found: &[LimitNow]| {
+        let mut numbered = 0..found.len();
+        numbered.find_map(|nth| Some((only_name(found, nth, &listed, &models)?, nth)))
+    };
+    while let Some((named, numbered)) = pair(&found) {
+        found[named] = together(found[named].clone(), found[numbered].clone());
+        found.remove(numbered);
+    }
+    tell_apart(&mut found);
     Ok(found)
 }
 
-/// The models that each number was ever seen with. An answer names the one it was for and
-/// only numbers the others, which one belongs to for good.
-fn models(
-    views: &dyn Views,
-    agent: &ProviderId,
-    owners: &Owners,
-) -> StoreResult<BTreeMap<String, BTreeSet<String>>> {
+fn models(views: &dyn Views, agent: &ProviderId, owners: &Owners) -> StoreResult<Models> {
     let told = owners.readings();
     let told = told.filter_map(|(reading, _)| reading.model_of_number());
-    let mut models: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut models = Models::new();
     for known in views.limit_models()?.value.into_iter().chain(told) {
         if known.provider == *agent {
             models.entry(known.number).or_default().insert(known.model);
@@ -102,12 +94,6 @@ fn models(
 /// Whether two are one limit of one model, which one source names and another only
 /// numbers: they end together, and somebody has seen which model the number is of.
 fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
-    let (one, two) = (&a.reading, &b.reading);
-    let both = (one.scope == LimitScope::Model && two.scope == LimitScope::Model)
-        && (&a.window.account, &one.window) == (&b.window.account, &two.window);
-    let ends = one.resets.zip(two.resets);
-    let together = ends.is_some_and(|(a, b)| is_same_moment(a, b));
-    let is_other = one.scope_is_number != two.scope_is_number;
     let names = |limit: &LimitNow| match &limit.window.counts {
         Counts::Models(names) => names.clone(),
         Counts::Everything | Counts::SomeModel => vec![],
@@ -116,7 +102,74 @@ fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
         let b = names(b).into_iter();
         b.map(move |b| (a.clone(), b))
     });
-    both && together && is_other && pairs.any(|(a, b)| names_match(&a, &b))
+    can_be_one(a, b) && pairs.any(|(a, b)| names_match(&a, &b))
+}
+
+fn can_be_one(a: &LimitNow, b: &LimitNow) -> bool {
+    let (one, two) = (&a.reading, &b.reading);
+    let both = (one.scope == LimitScope::Model && two.scope == LimitScope::Model)
+        && (&a.window.account, &one.window) == (&b.window.account, &two.window);
+    let ends = one.resets.zip(two.resets);
+    let together = ends.is_some_and(|(a, b)| is_same_moment(a, b));
+    both && together && one.scope_is_number != two.scope_is_number
+}
+
+/// The place in `found` of the limit that the one at `nth` is too, because it can be no
+/// other, though nobody has seen which model its number is of: whoever lists all limits of
+/// the account named one that it can be, and no other number is without a name.
+///
+/// It is worked out each time, and not kept as what is known of the number. So it holds no
+/// longer than what it comes from.
+fn only_name(
+    found: &[LimitNow],
+    nth: usize,
+    listed: &[(&Whose, &LimitReading)],
+    models: &Models,
+) -> Option<usize> {
+    let numbered = &found[nth];
+    let account = &numbered.window.account;
+    let is_nameless = |limit: &LimitNow| limit.window.counts == Counts::SomeModel;
+    let is_its = |limit: &LimitNow| limit.window.account == *account;
+    let numbers = found.iter().filter(|it| is_nameless(it) && is_its(it));
+    let numbers = numbers.filter(|it| is_alike(&it.reading, &numbered.reading));
+    let names = listed
+        .iter()
+        .filter(|(whose, _)| name_of(whose) == *account);
+    let names = names.filter(|(_, it)| is_alike(it, &numbered.reading));
+    let names: BTreeSet<Limit> = names.map(|(_, it)| limit(it)).collect();
+    if !is_nameless(numbered) || numbers.count() != 1 || names.len() != 1 {
+        return None;
+    }
+    let is_named = |it: &LimitNow| names.contains(&limit(&it.reading));
+    let named = |it: &LimitNow| is_its(it) && is_named(it) && can_be_one(it, numbered);
+    let named = found.iter().position(named)?;
+    // What has another number, perhaps heard on another account, is another limit.
+    let name = found[named].window.counts.names();
+    let mut seen = models.values().flatten();
+    (!seen.any(|model| names_match(model, &name))).then_some(named)
+}
+
+/// What was said last by each who lists all limits of an account: the server when it is asked
+/// for them, and whoever hands that answer on. It is told to no session. What a session hears
+/// leaves the names of other models out, or their limits.
+fn listed(owners: &Owners, now: UtcMs) -> Vec<(&Whose, &LimitReading)> {
+    let lists = || owners.readings().filter(|(it, _)| it.session.is_none());
+    let mut last: BTreeMap<(&Whose, &SourceId), UtcMs> = BTreeMap::new();
+    for (reading, whose) in lists() {
+        last.insert((whose, &reading.source), reading.at); // the oldest comes first
+    }
+    let is_last = |it: &LimitReading, whose| last.get(&(whose, &it.source)) == Some(&it.at);
+    let listed = lists().filter(|(it, whose)| is_last(it, whose) && !is_forgotten(it, now));
+    listed.map(|(reading, whose)| (whose, reading)).collect()
+}
+
+/// Whether two can be the same limit, as far as their windows tell. One that does not say when
+/// it ends can end at any time.
+fn is_alike(a: &LimitReading, b: &LimitReading) -> bool {
+    let of_models = a.scope == LimitScope::Model && b.scope == LimitScope::Model;
+    let is_as_long = of_models && length(a) == length(b);
+    let ends = a.resets.zip(b.resets);
+    (a.window == b.window || is_as_long) && ends.is_none_or(|(a, b)| is_same_moment(a, b))
 }
 
 /// The name that stays, with what was said last.
@@ -127,7 +180,15 @@ fn together(a: LimitNow, b: LimitNow) -> LimitNow {
         (a, b)
     };
     if named.reading.at >= other.reading.at {
-        return named;
+        // A list says nothing of refusals, so what an answer said of them still stands.
+        let refusing = named.window.refusing || other.window.refusing;
+        return LimitNow {
+            window: Window {
+                refusing,
+                ..named.window
+            },
+            ..named
+        };
     }
     LimitNow {
         reading: LimitReading {
@@ -198,7 +259,7 @@ fn is_gone(reading: &LimitReading, whose: &Whose, owners: &Owners, now: UtcMs) -
 fn standing(
     history: &[&LimitReading],
     whose: &Whose,
-    models: &BTreeMap<String, BTreeSet<String>>,
+    models: &Models,
     now: UtcMs,
 ) -> Option<LimitNow> {
     let newest = *history.last()?;

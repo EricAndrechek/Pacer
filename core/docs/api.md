@@ -107,7 +107,8 @@ endpoint. Here several sessions tell, at different times, so:
 - An amount that several accounts share is in neither.
 - `identity` is `window`, `window|model|` or `window||group`, here and in `pacer json`. A model
   that the provider only numbers is called by its number there, and by its name in `label` as soon
-  as that is known.
+  as that is known. If another source has the name, or lists only one that it can be
+  ([the gate](gate.md#where-the-core-differs)), they are one window, and `identity` has the name.
 
 ### `/v1/accounts`
 
@@ -119,7 +120,7 @@ endpoint. Here several sessions tell, at different times, so:
 | `accounts[].usage` (all eight) | Served. |
 | `accounts[].limits` with the two windows' `…Percent` and `…ResetsAt`, and `polledAt` | Served. |
 | `accounts[].limits.overageUSD` | Absent, as `overageUSD` above. |
-| `accounts[].activeSessions`, `recentSessions` | Served. |
+| `accounts[].activeSessions`, `recentSessions` | Served. A session counts for the account of its last request. One that was used in the last five minutes counts for the login that its next one would be on, so it moves as soon as the login changes. |
 | `accounts[].configRoots` | Empty: which account a folder has now is known, and not whether another used it before. |
 | `accounts[].clients` | The app's. Empty. |
 | `accounts[].organizationName`, `subscriptionType`, `rateLimitTier`, `plan` | Served where a login or an account switcher on this computer says it, and absent for an account that only a session told of. |
