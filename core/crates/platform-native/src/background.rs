@@ -52,3 +52,27 @@ pub fn make_way(words: &[&OsStr]) -> io::Error {
 pub fn make_way(_: &[&OsStr]) -> io::Error {
     io::ErrorKind::Unsupported.into()
 }
+
+/// Starts this program once more in its own place, by its own path and with the same words, if
+/// it was started by a link. macOS takes a program for a part of an app by the path alone.
+/// Returns where there is nothing to do, or if it cannot be done.
+#[cfg(target_os = "macos")]
+#[allow(clippy::disallowed_methods)] // this crate is where programs are started
+pub fn by_its_real_path() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    // As it was started, with the link.
+    let started = std::env::current_exe()?;
+    let real = started.canonicalize()?;
+    if real == started {
+        return Ok(());
+    }
+    let words = std::env::args_os().skip(1);
+    Err(std::process::Command::new(real).args(words).exec())
+}
+
+/// Elsewhere nothing goes by the path.
+#[cfg(not(target_os = "macos"))]
+pub fn by_its_real_path() -> io::Result<()> {
+    Ok(())
+}

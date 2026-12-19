@@ -41,7 +41,7 @@ const PRESSED_MUTE: &str = "pacer.mute";
 const PRESSED_OPEN: &str = "pacer.open";
 
 #[derive(Debug, Default)]
-pub struct SystemNotifier;
+pub struct SystemNotifier(());
 
 /// Brings the app up that this program is in, with its window.
 pub fn open_app() {
@@ -285,7 +285,7 @@ mod tests {
     /// This test is in no app, so it can show nothing, whatever it calls.
     #[test]
     fn a_program_in_no_app_is_told_so_and_lives() {
-        let notifier = SystemNotifier;
+        let notifier = SystemNotifier::default();
         assert_eq!(app(), None);
         open_app();
         notifier.listen(Box::new(|_, _| {}));

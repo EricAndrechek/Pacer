@@ -3,7 +3,7 @@
 use pacer_ports::{Notice, Notifier, OnPressed, Permission, PlatformError};
 
 #[derive(Debug, Default)]
-pub struct SystemNotifier;
+pub struct SystemNotifier(());
 
 const NOWHERE: PlatformError = PlatformError::Unavailable("Pacer cannot show notices here");
 

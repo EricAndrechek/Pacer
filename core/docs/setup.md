@@ -181,6 +181,24 @@ what `pacer doctor` says to type has that path. Setup does not offer the plugin 
 as that would ask the app's command, and the app has one of its own. `~/.claude/pace` is the one
 folder of both, for the commands of the gate, so a Mac is not told that it can be deleted.
 
+## Alerts
+
+`pacer setup --alerts` has Pacer say by itself when a limit fills, and what else is set
+([settings](settings.md#alerts)); `--no-alerts` ends that. Without either, setup leaves it as it is and
+does not bring it up.
+
+- **On a Mac** a notice is an app's, so only a `pacer` in Pacer.app can show one, under the app's name
+  and with the permission that the app has: whichever of the two asks, the answer is for both. Nothing
+  but `--alerts` asks. macOS takes a program for part of an app by the path that it was started by,
+  and a shell has a link, so setup starts itself once more by its own path first.
+- **On Linux** whatever answers to `org.freedesktop.Notifications` on the person's session bus shows
+  them. A desktop asks nobody for permission, and says nothing of a click on the notice itself.
+- Where nothing could show one, as on a server, they are not turned on and setup says why. Where the
+  person said no they are on all the same: once the system allows it there is nothing more to do.
+
+`pacer doctor` says whether they are on and whether the daemon gets them shown. Where they are off it
+says so only on a computer that could show them.
+
 ## Taking it back
 
 `pacer setup --remove` first looks into its own unit for the folders that setup was given, as the

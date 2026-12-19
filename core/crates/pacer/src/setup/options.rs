@@ -18,6 +18,8 @@ pub struct Options {
     /// Whether Claude Code tells Pacer of each request. `None` leaves it to what was said
     /// before.
     pub background_requests: Option<bool>,
+    /// Whether Pacer says by itself that a limit fills. `None` leaves it as it is.
+    pub alerts: Option<bool>,
     pub no_service: bool,
     pub no_linger: bool,
     /// Put back copies and a service of an older version than the ones that are there.
@@ -75,6 +77,9 @@ asks once. Running it again changes nothing that is right already.
                     Claude Code makes for titles and summaries, and how long
                     answers took. It tells the background service of them, by
                     OpenTelemetry. --background-requests has it again.
+  --alerts          also tells you when a limit fills and what else you want to be
+                    told of (`pacer config`). On a Mac macOS asks you first.
+  --no-alerts       turns that off again
   --no-service      adds no background service. Every command then takes in what
                     is new before it answers.
   --no-linger       does not ask systemd to run the service while you are logged
@@ -99,6 +104,8 @@ pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
             Long("no-statusline") => options.statusline = Some(false),
             Long("background-requests") => options.background_requests = Some(true),
             Long("no-background-requests") => options.background_requests = Some(false),
+            Long("alerts") => options.alerts = Some(true),
+            Long("no-alerts") => options.alerts = Some(false),
             Long("no-service") => options.no_service = true,
             Long("no-linger") => options.no_linger = true,
             Long("downgrade") => options.downgrade = true,
@@ -134,8 +141,8 @@ mod tests {
     fn options_are_read() {
         assert_eq!(options(""), Ok(Some(Options::default())));
         assert_eq!(options("--yes --help"), Ok(None));
-        let all =
-            "--yes --agents --no-statusline --no-background-requests --no-service --no-linger";
+        let all = "--yes --agents --no-statusline --no-background-requests --alerts --no-service \
+                   --no-linger";
         let all = options(all);
         assert_eq!(
             all,
@@ -145,12 +152,19 @@ mod tests {
                 agents: Some(true),
                 statusline: Some(false),
                 background_requests: Some(false),
+                alerts: Some(true),
                 no_service: true,
                 no_linger: true,
                 downgrade: false,
             }))
         );
-        for line in ["--frob", "now", "--yes=no", "--remove --agents"] {
+        for line in [
+            "--frob",
+            "now",
+            "--yes=no",
+            "--remove --agents",
+            "--remove --no-alerts",
+        ] {
             assert_eq!(options(line).expect_err(line).code, 1, "{line}");
         }
         assert!(help().lines().all(|line| line.chars().count() <= 80));
