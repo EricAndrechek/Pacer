@@ -4,6 +4,8 @@
 # 0.1.0 and 0.2.0 differ in how they count and in one price.
 # shellcheck disable=SC2012,SC2015,SC2016,SC2154,SC2329
 set -u
+# `docker exec -u` leaves the umask at 0, and folders for everybody to change are no place for Pacer.
+umask 022
 
 export CURL_CA_BUNDLE=/keys/ca.crt SSL_CERT_FILE=/keys/ca.crt TZ=UTC
 site=https://updates.test
