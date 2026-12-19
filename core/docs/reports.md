@@ -19,7 +19,7 @@ and performance" and "Usage data". `pacer setup` says so before it asks for a ye
 
 ## Who sends
 
-Only the daemon, on a thread that has nothing to do with the rest of it, not even the store: so it
+Only the daemon, on a thread of its own that needs the store for nothing but a day's numbers: so it
 can say that the store cannot be used. A command waits for nothing and opens no connection. It
 leaves a line in `reports/noted.jsonl` in the data folder, and only where a daemon made that folder.
 The file stops growing at 96 KB, and for how commands ran at 48 KB, so that a crash still fits.
