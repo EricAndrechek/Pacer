@@ -356,16 +356,22 @@ fn readers_see_whole_batches_while_one_writes() {
     let store = SqliteStore::open(folder.path()).unwrap();
     let mut writer = Process::start("write requests", folder.path());
     writer.hear("stored");
-    let (mut seen, end) = (Vec::new(), Instant::now() + Duration::from_millis(700));
-    while Instant::now() < end {
+    // Until it stored some, however long that takes on a busy machine.
+    let (mut seen, end) = (
+        Vec::<Revision>::new(),
+        Instant::now() + Duration::from_secs(60),
+    );
+    while seen.len() < 6 {
+        assert!(Instant::now() < end, "nothing was written meanwhile");
         let all = store.usage(&Dice::new(vec![]).usage_query()).unwrap();
         // Each request is one change, and a batch has a hundred.
         assert_eq!(all.value[0].usage.requests, all.as_of.0);
         assert_eq!(all.as_of.0 % 100, 0);
-        seen.push(all.as_of);
+        let last = seen.last().copied().unwrap_or_default();
+        assert!(all.as_of >= last);
+        if all.as_of > last {
+            seen.push(all.as_of);
+        }
     }
     writer.kill();
-    assert!(seen.is_sorted());
-    seen.dedup();
-    assert!(seen.len() > 5, "nothing was written meanwhile");
 }
