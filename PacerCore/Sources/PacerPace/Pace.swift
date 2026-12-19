@@ -1242,14 +1242,15 @@ final class PaceRun {
         // No fresh verdict under that exact name: one gated under another name
         // for the same model answers (W3: `opus` is `claude-opus-5-5`), the
         // most recent that is not stale. Not `auto`'s, not one that judged all
-        // models, and only for the same `--account`: as under the exact name.
+        // models, and none this caller would refuse (another `--margin`,
+        // `--cap` or `--account`): that one was never the answer, and taken it
+        // stood in the way of gating the caller's own stale verdict again.
         if !modelAuto, model != "auto", model != "all" {
             let flag = account
             let matches = file.keptVerdicts().filter { kept in
                 guard kept.key != key, kept.verdict.bare("autoModel") != "true",
                       (kept.verdict.quoted("accountFlag") ?? "") == flag else { return false }
-                let gated = kept.verdict.quoted("model") ?? ""
-                return !gated.isEmpty && gated != "all" && Self.sameModel(gated, model)
+                return mismatch(kept.verdict) == nil
             }.map(\.verdict)
             func newest(_ list: [PaceStateFile]) -> PaceStateFile? {
                 list.max { ($0.age(now: io.now()) ?? .max) > ($1.age(now: io.now()) ?? .max) }
@@ -1726,8 +1727,6 @@ final class PaceRun {
         return nil
     }
 
-    /// Why this caller cannot take that verdict, or nil if it can: it is about
-    /// another model, or another margin.
     /// Two model names are one model when either contains the other, ignoring
     /// case and punctuation (`PaceRules.binds`' rule for a window's model).
     private static func sameModel(_ a: String, _ b: String) -> Bool {
@@ -1736,6 +1735,8 @@ final class PaceRun {
         return x.contains(y) || y.contains(x)
     }
 
+    /// Why this caller cannot take that verdict, or nil if it can: it is about
+    /// another model, margin, cap or account.
     private func mismatch(_ state: PaceStateFile) -> String? {
         // `--model auto` takes a verdict gated by `auto` without asking Pacer
         // anything; otherwise the session's model is looked up to compare.

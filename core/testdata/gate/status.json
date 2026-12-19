@@ -854,6 +854,94 @@
       ]
     },
     {
+      "name": "another-names-verdict-with-another-margin-does-not-answer",
+      "proves": "Gated for claude-opus-5-5 three points short, then for opus at the safe limit. The first goes stale: opus's verdict was never the answer to --margin 3, so the first is gated again, by its own settings.",
+      "rule": "S4",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "claude-opus-5-5", "--margin", "3"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 30% (safe limit 5h 98% − 3, 7d 98% − 3)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}
+          }
+        },
+        {
+          "at": 600,
+          "args": ["gate", "--model", "opus"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 30% (safe limit 5h 98%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z", "kept": ["claude-opus-5-5", "opus"]}
+          }
+        },
+        {
+          "at": 901,
+          "args": ["status", "--model", "claude-opus-5-5", "--margin", "3"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:30Z)"],
+            "err": ["pace: the verdict was 15m old — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:01Z", "kept": ["claude-opus-5-5", "opus"]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "another-names-verdict-with-another-cap-does-not-answer",
+      "proves": "The same for --cap; and a caller who names no cap takes the fresh one under the other name.",
+      "rule": "S4",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 40, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["gate", "--model", "claude-opus-5-5", "--cap", "80"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 40%, 7d 30% (cap 80%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 600,
+          "args": ["gate", "--model", "opus", "--cap", "90"],
+          "expect": {
+            "exit": 0,
+            "out": ["pace: GO — 5h 40%, 7d 30% (cap 90%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z", "kept": ["claude-opus-5-5", "opus"]}
+          }
+        },
+        {
+          "at": 901,
+          "args": ["status", "--model", "claude-opus-5-5"],
+          "expect": {
+            "exit": 0,
+            "reads": 0,
+            "out": ["go (until 09:25Z)"],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:25:00Z", "kept": ["claude-opus-5-5", "opus"]}
+          }
+        },
+        {
+          "at": 901,
+          "args": ["status", "--model", "claude-opus-5-5", "--cap", "80"],
+          "expect": {
+            "exit": 0,
+            "reads": 1,
+            "out": ["go (until 09:30Z)"],
+            "err": ["pace: the verdict was 15m old — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:30:01Z", "kept": ["claude-opus-5-5", "opus"]}
+          }
+        }
+      ]
+    },
+    {
       "name": "each-model-keeps-its-own-verdict",
       "proves": "Gated for two models, each is answered from its own; with no model, from the latest.",
       "rule": "S2",
