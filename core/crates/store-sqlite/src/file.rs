@@ -17,6 +17,8 @@ const FILE: &str = "store.sqlite";
 const PATIENCE: Duration = Duration::from_secs(5);
 /// A store that is being made.
 const NEW: &str = "new.sqlite";
+/// What SQLite puts beside a store while it is in use.
+const LOG: [&str; 2] = ["-wal", "-shm"];
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
 pub const SCHEMA: u32 = 4;
@@ -162,9 +164,10 @@ fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
     // Somebody moved a store away and not its log. SQLite would play that into this one,
     // which then says that everything was read and has nothing. It is kept, as it can have
     // facts that the moved store lacks.
-    for end in ["-wal", "-shm"] {
+    let aside = aside(folder);
+    for end in LOG {
         let left = folder.join(format!("{FILE}{end}"));
-        match std::fs::rename(&left, folder.join(format!("{FILE}{end}.left"))) {
+        match std::fs::rename(&left, folder.join(format!("{FILE}{end}{aside}"))) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(io("setting aside the log of another store")(error).into());
             }
@@ -177,6 +180,22 @@ fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
     #[cfg(unix)]
     let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
     Ok(())
+}
+
+/// The end of the names that a log of another store gets, which no file here has yet: what
+/// was set aside before is as much somebody's as this.
+fn aside(folder: &Path) -> String {
+    let mut end = ".left".to_owned();
+    let mut number = 1_u32;
+    let is_there = |end: &str| {
+        let is_there = |log| folder.join(format!("{FILE}{log}{end}")).symlink_metadata();
+        LOG.iter().any(|log| is_there(log).is_ok())
+    };
+    while is_there(&end) {
+        number += 1;
+        end = format!(".left-{number}");
+    }
+    end
 }
 
 /// Several reads as one: they see the store as it is at one moment, whatever another

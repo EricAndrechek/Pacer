@@ -115,8 +115,19 @@ fn a_store_in_the_place_of_one_that_was_moved_away_has_nothing_of_it() {
     new.check().unwrap();
     agree(&new, &MemoryStore::default(), &mut Dice::seeded(1, 600));
     let left = folder.path().join("store.sqlite-wal.left");
-    assert_eq!(std::fs::read(left).unwrap(), was);
-    drop(store);
+    assert_eq!(std::fs::read(&left).unwrap(), was);
+
+    // And once more: each of them can have facts that nothing else has.
+    let (again, _) = filled(&folder);
+    let is = std::fs::read(&log).unwrap();
+    assert!(!is.is_empty() && is != was);
+    let away = folder.path().join("moved too");
+    std::fs::rename(file::path(folder.path()), away).unwrap();
+    SqliteStore::open(folder.path()).unwrap();
+    assert_eq!(std::fs::read(&left).unwrap(), was);
+    let second = folder.path().join("store.sqlite-wal.left-2");
+    assert_eq!(std::fs::read(second).unwrap(), is);
+    drop((store, new, again));
 }
 
 #[cfg(unix)]
