@@ -94,7 +94,12 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
       request.isSent = true
       return 'answer'
     })
-    request.answer = step.next()
+    request.shown = []
+    request.answer = (async () => {
+      let piece
+      while (!(piece = await step.next()).done) request.shown.push(piece.value)
+      return piece.value
+    })()
     await settled()
     return request
   }
@@ -166,7 +171,7 @@ test('a run waits, and goes on when there is room', async () => {
   assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait --model claude-haiku-5-5 --state \S+ --max-wait 21600$/)
   it.gate = 0
   await it.room()
-  assert.deepEqual(await request.answer, { done: true, value: 'answer' })
+  assert.equal(await request.answer, 'answer')
   assert.deepEqual([it.children, it.timers, it.said, it.line], [[], [], [], undefined])
   assert.equal(await it.tool(), undefined)
 })
@@ -230,11 +235,12 @@ test('a wait that does not end is ended after the reset', async () => {
   const it = await run()
   const request = await it.request()
   it.gate = 0
-  for (let i = 0; i < 12; i++) {
-    await it.pass(10 * MINUTE)
-    await it.child('sleep 600').end(0)
+  for (let i = 0; i < 30; i++) {
+    await it.pass(4 * MINUTE)
+    await it.child('sleep 240').end(0)
   }
   assert.equal(request.isSent, false)
+  assert.deepEqual(request.shown, [])
   await it.pass(5 * MINUTE)
   assert.equal(it.child('wait'), undefined)
   await it.pass(2 * MINUTE)
@@ -290,6 +296,16 @@ test('a subagent at work is told, a new one waits for its first request', async 
   await it.room()
   assert.equal(first.isSent, true)
   assert.equal(it.said.length, 1)
+})
+
+// Claude Code ends a subagent that has shown nothing for ten minutes.
+test('a subagent that waits shows that it is alive', async () => {
+  for (const it of [await session(), await run()]) {
+    const request = await it.request({ agentId: 'b', index: 0 })
+    for (let i = 0; i < 3; i++) await it.child('sleep 240').end(0)
+    assert.deepEqual(request.shown, Array(3).fill({ kind: 'thinking', index: 0, text: '' }))
+    assert.equal(request.isSent, false)
+  }
 })
 
 test('/pacer-go ends this pause for good, and not the next', async () => {

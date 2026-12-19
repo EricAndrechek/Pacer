@@ -29,7 +29,7 @@ const SESSION_WAITS_MS = 8 * 24 * HOUR_MS
 // them. Each goes on at some point in this time, if there is still room then.
 const SPREAD_S = 60
 // How long one of the commands runs that keep a request back.
-const STEP_MS = 10 * MINUTE_MS
+const STEP_MS = 4 * MINUTE_MS
 // Claude Code kills the commands it runs half a second before it ends. A request that went
 // on at once, because its wait is gone, would still be sent and paid for.
 const ENDING_MS = 2_000
@@ -182,17 +182,19 @@ async function noteAfter($, e, hasStartedOne) {
 }
 
 /** Keeps a request back while its model is in a pause: any of a run, the first of a subagent. */
-async function hold($, model) {
+async function* hold($, { model, agentId }) {
   const pause = await pauseOf($, model)
   if (pause?.state !== 'on') return
   pause.hasWaiting = true
   void watch(pause)
-  // The watch ends the pause, and that the command. In steps, as one that outlives a killed
-  // Claude Code should not stay for days.
+  // The watch ends the pause, and that the command. Should it fail, this ends by itself.
   for (let left = longestWait() + HOUR_MS; left > 0 && pause.state === 'on'; left -= STEP_MS) {
-    if ((await until($, pause, ['sleep', `${STEP_MS / 1000}`], 2 * STEP_MS)) === 0) continue
-    if (pause.state === 'on') await $.clock.sleep(ENDING_MS)
-    return
+    const ended = await until($, pause, ['sleep', `${STEP_MS / 1000}`], 2 * STEP_MS)
+    if (pause.state !== 'on') return
+    if (ended !== 0) return void (await $.clock.sleep(ENDING_MS))
+    // Claude Code ends a subagent that has shown nothing for ten minutes. This shows nothing
+    // either, and is not recorded, but it counts.
+    if (agentId !== undefined) yield { kind: 'thinking', index: 0, text: '' }
   }
 }
 
@@ -237,7 +239,7 @@ export const register = on => {
     try {
       models.set(e.agentId ?? MAIN, e.model)
       const isNewSubagent = e.agentId !== undefined && e.index === 0
-      if (!attended || isNewSubagent) await hold($, e.model)
+      if (!attended || isNewSubagent) yield* hold($, e)
     } catch {
       // The request goes out as it would have.
     }
