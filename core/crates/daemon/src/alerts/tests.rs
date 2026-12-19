@@ -323,7 +323,10 @@ fn the_other_accounts_say_whose_doing_a_reset_was() {
     assert_eq!(told([(60, 40), (0, 41), (0, 41), (1, 42)]), [""; 0]);
     let both = told([(60, 40), (0, 0), (0, 0), (1, 1)]);
     assert_eq!(both.len(), 1);
-    assert!(both[0].starts_with("Maker appears to have reset limits ahead"), "{both:?}");
+    assert!(
+        both[0].starts_with("Maker appears to have reset limits ahead"),
+        "{both:?}"
+    );
 }
 
 #[test]
