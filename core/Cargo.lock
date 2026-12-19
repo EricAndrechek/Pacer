@@ -599,12 +599,45 @@ name = "pacer"
 version = "0.1.0"
 dependencies = [
  "lexopt",
+ "pacer-api",
+ "pacer-client",
+ "pacer-daemon",
  "pacer-domain",
  "pacer-engine",
  "pacer-platform-native",
  "pacer-ports",
  "pacer-source-claude",
  "pacer-store-sqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pacer-api"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pacer-client"
+version = "0.1.0"
+dependencies = [
+ "pacer-api",
+ "serde_json",
+]
+
+[[package]]
+name = "pacer-daemon"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "pacer-api",
+ "pacer-domain",
+ "pacer-engine",
+ "pacer-ports",
  "serde",
  "serde_json",
 ]

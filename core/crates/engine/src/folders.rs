@@ -8,20 +8,23 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use pacer_domain::{FolderObservation, FolderState, ProviderId, SourceId, UtcMs};
 use pacer_ports::{Batch, Checkpoint, Ledger, StoreResult};
 
-use crate::catch_up::{Engine, Named, Progress};
+use crate::catch_up::{Engine, Named, News, Progress};
 
 const HOUR: i64 = 60 * 60 * 1000;
 /// While a folder is there.
 const LOOK_AGAIN: i64 = 24 * HOUR;
 /// After a look that found nothing out, such as at a disk that is not connected.
 const TRY_AGAIN: i64 = HOUR;
+/// A folder that is gone and is still named: by a session whose worktree was removed
+/// under it, with every request.
+const GONE_AGAIN: i64 = 10 * 60 * 1000;
 
 /// Looks stored at once.
 const BATCH: usize = 500;
@@ -52,6 +55,33 @@ fn read(checkpoint: &Checkpoint) -> Option<i64> {
         .ok()?
         .parse()
         .ok()
+}
+
+/// The folders this process has looked at, each with when a request that names it is a
+/// reason to look again; `None` is never. Without this, whoever works on as requests
+/// come goes through every folder there is with each of them.
+#[derive(Default)]
+pub struct Looked(Mutex<HashMap<String, Option<i64>>>);
+
+impl Looked {
+    /// Leaves in `named` those to look at.
+    fn leave_new(&self, named: &mut Named, now: i64) {
+        let looked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        named.retain(|folder, _| match looked.get(folder) {
+            None => true,
+            Some(again) => again.is_some_and(|again| is_due(again, now)),
+        });
+    }
+
+    fn remember<'k>(&self, folders: impl Iterator<Item = &'k Known>, now: i64) {
+        let mut looked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for known in folders {
+            let is_gone = |look: &FolderObservation| look.state == FolderState::Gone;
+            let is_gone = known.last.as_ref().is_some_and(is_gone);
+            let again = is_gone.then_some(now + GONE_AGAIN);
+            looked.insert(known.folder.clone(), again);
+        }
+    }
 }
 
 /// What is known about one folder.
@@ -89,11 +119,13 @@ impl Engine<'_> {
         &self,
         ledger: &mut dyn Ledger,
         agent: &ProviderId,
-        named: &Named,
+        mut named: Named,
         most: Duration,
         progress: &mut dyn FnMut(Progress),
+        news: &mut News,
     ) -> StoreResult<usize> {
         let UtcMs(now) = self.clock.now();
+        self.looked.leave_new(&mut named, now);
         let next = ledger.checkpoints(&source(), Some(&[PathBuf::from(NEXT)]))?;
         let next = next.first().and_then(read);
         if named.is_empty() && next.is_some_and(|next| !is_due(next, now)) {
@@ -118,8 +150,14 @@ impl Engine<'_> {
             progress(Progress::Looking { folders: due });
             self.look_at(ledger, agent, &mut folders[..due], now, most)?
         };
+        news.looked += done;
 
         let left = due - done;
+        if left == 0 {
+            let there = folders.iter();
+            let there = there.filter(|known| named.contains_key(&known.folder));
+            self.looked.remember(there, now);
+        }
         let soonest = if left > 0 {
             i64::MIN
         } else {

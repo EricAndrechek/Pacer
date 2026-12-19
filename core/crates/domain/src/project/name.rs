@@ -51,8 +51,16 @@ pub(super) fn in_folder(writer: &WriterId, path: &str) -> ProjectId {
     ProjectId::new(format!("{FOLDER}{writer}:{path}"))
 }
 
-pub(super) fn is_address(name: &ProjectId) -> bool {
-    name.as_str().starts_with(ADDRESS)
+impl ProjectId {
+    /// Whether it is named after where a repository comes from, and not a folder.
+    pub fn is_address(&self) -> bool {
+        self.as_str().starts_with(ADDRESS)
+    }
+
+    /// The machine and the folder it is named after, when it is.
+    pub fn on_machine(&self) -> Option<(&str, &str)> {
+        self.as_str().strip_prefix(FOLDER)?.split_once(':')
+    }
 }
 
 fn without_git(path: &str) -> &str {
@@ -72,15 +80,10 @@ pub(super) fn outside_worktrees(folder: &str) -> &str {
 
 /// The path or address in a name, without what is in front of it.
 pub(super) fn place(name: &ProjectId) -> &str {
-    let name = name.as_str();
-    match on_machine(name) {
+    match name.on_machine() {
         Some((_, path)) => path,
-        None => name.strip_prefix(ADDRESS).unwrap_or(name),
+        None => name.as_str().strip_prefix(ADDRESS).unwrap_or(name.as_str()),
     }
-}
-
-fn on_machine(name: &str) -> Option<(&str, &str)> {
-    name.strip_prefix(FOLDER)?.split_once(':')
 }
 
 /// The last part of each project's place. Where two are the same, both get one
@@ -110,7 +113,7 @@ pub(super) fn distinct(
                 names.insert(*id, (*name).to_owned());
             } else if whole {
                 for (id, _, name) in alike {
-                    let name = match on_machine(id.as_str()) {
+                    let name = match id.on_machine() {
                         Some((writer, _)) => format!("{name} on {}", machine(writer)),
                         None => name.to_owned(),
                     };

@@ -9,9 +9,9 @@ use pacer_domain::{
     Request, RequestId, SessionId, SourceId, Tokens, UtcMs, WriterId,
 };
 use pacer_ports::testing::{FlatRules, ListSource, ManualClock, MemoryStore};
-use pacer_ports::{Batch, Clock, Folders, Provider, Store, UsageSource};
+use pacer_ports::{Batch, Clock, Folders, Provider, Store, UsageSource, WriterRole};
 
-use crate::{Engine, Freshness, Work};
+use crate::{Engine, Freshness, NEVER, Work};
 
 /// Noon UTC on 18 December 2026.
 pub const NOON: i64 = 1_797_595_200_000;
@@ -168,19 +168,17 @@ impl Machine {
     }
 
     pub fn engine(&self) -> Engine<'_> {
-        Engine {
-            store: &self.store,
-            rules: &self.rules,
-            clock: self.clock.as_ref(),
-            folders: &self.disk,
-        }
+        Engine::new(&self.store, &self.rules, self.clock.as_ref(), &self.disk)
     }
 
     pub fn work(&self) -> Work<'_> {
         Work {
             agents: &self.agents,
+            writer: WriterRole::Command,
+            changed: None,
             patience: Duration::from_secs(2),
             looking: Duration::from_secs(60),
+            stopping: &NEVER,
         }
     }
 

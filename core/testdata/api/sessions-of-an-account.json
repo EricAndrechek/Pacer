@@ -1,0 +1,26 @@
+{
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "schemaVersion" : 1,
+  "sessions" : [
+    {
+      "accountId" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "activity" : "recent",
+      "currentAccountId" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "lastActiveAt" : "2026-10-15T19:20:00Z",
+      "model" : "claude-sonnet-5-5",
+      "project" : "api",
+      "projectPath" : "/work/globex/api",
+      "sessionId" : "s-other"
+    },
+    {
+      "accountId" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "activity" : "idle",
+      "currentAccountId" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "lastActiveAt" : "2026-10-09T15:00:00Z",
+      "model" : "claude-sonnet-5-5",
+      "project" : "api",
+      "projectPath" : "/work/globex/api",
+      "sessionId" : "s-friday"
+    }
+  ]
+}

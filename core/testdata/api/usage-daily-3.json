@@ -1,0 +1,73 @@
+{
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "rows" : [
+    {
+      "cacheCreation1h" : 0,
+      "cacheCreation5m" : 0,
+      "cacheRead" : 300,
+      "costUSD" : 0,
+      "date" : "2026-10-13",
+      "inProgress" : false,
+      "input" : 100,
+      "model" : "claude-model-without-a-price",
+      "output" : 200
+    },
+    {
+      "cacheCreation1h" : 12000,
+      "cacheCreation5m" : 0,
+      "cacheRead" : 210000,
+      "costUSD" : 0.156028,
+      "date" : "2026-10-14",
+      "inProgress" : false,
+      "input" : 7,
+      "model" : "claude-opus-5-5",
+      "output" : 900
+    },
+    {
+      "cacheCreation1h" : 0,
+      "cacheCreation5m" : 6000,
+      "cacheRead" : 15000,
+      "costUSD" : 0.10185,
+      "date" : "2026-10-15",
+      "inProgress" : true,
+      "input" : 60,
+      "model" : "claude-fable-5-1",
+      "output" : 450
+    },
+    {
+      "cacheCreation1h" : 0,
+      "cacheCreation5m" : 100,
+      "cacheRead" : 2000,
+      "costUSD" : 0.000415,
+      "date" : "2026-10-15",
+      "inProgress" : true,
+      "input" : 40,
+      "model" : "claude-haiku-4-5-20251001",
+      "output" : 10
+    },
+    {
+      "cacheCreation1h" : 13000,
+      "cacheCreation5m" : 0,
+      "cacheRead" : 651000,
+      "costUSD" : 0.302224,
+      "date" : "2026-10-15",
+      "inProgress" : true,
+      "input" : 6,
+      "model" : "claude-opus-5-5",
+      "output" : 3400
+    },
+    {
+      "cacheCreation1h" : 3500,
+      "cacheCreation5m" : 0,
+      "cacheRead" : 103000,
+      "costUSD" : 0.034344,
+      "date" : "2026-10-15",
+      "inProgress" : true,
+      "input" : 22,
+      "model" : "claude-sonnet-5-5",
+      "output" : 1000
+    }
+  ],
+  "schemaVersion" : 1,
+  "today" : "2026-10-15"
+}

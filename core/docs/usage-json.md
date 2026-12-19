@@ -71,6 +71,7 @@ not know. `schema` goes up only if that ever has to be broken.
 | Code | Up to date | Means |
 | --- | --- | --- |
 | `another_command` | no | Another command was reading what is new, for longer than this one waits. |
+| `daemon` | no | The daemon was, as when it reads a long history for the first time. |
 | `not_stored` | no | What is new could not be stored, as in a folder that is read-only. |
 | `nothing_to_read` | no | An agent left nothing on this computer to read. |
 | `not_read` | no | An agent's files could not be read. |

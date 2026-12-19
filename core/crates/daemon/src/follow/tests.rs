@@ -1,0 +1,407 @@
+//! The steps of the loop, one by one, under a clock that stands still.
+
+use std::sync::Mutex;
+
+use pacer_api::{About, WindowNames};
+use pacer_domain::{
+    Extras, Fact, FolderObservation, FolderState, ModelId, ProviderId, Request, RequestId,
+    SessionId, SourceId, Tokens, WriterId, Zone,
+};
+use pacer_ports::testing::{FlatRules, ManualClock, ManualWatcher, MemoryStore};
+use pacer_ports::{
+    Batch, Checkpoint, Clock, Folders, OnChange, Pass, SourceError, Stop, Store, UsageSource,
+};
+
+use super::*;
+use crate::hub::Parts;
+
+const NOW: i64 = 1_797_595_200_000;
+
+/// An agent's folder, as a test leaves it.
+struct Folder {
+    /// The store's: only of its own machine's folders can it tell anything.
+    writer: WriterId,
+    there: Mutex<bool>,
+    facts: Mutex<Vec<Fact>>,
+    /// How it was asked: for how many changes, or for everything.
+    asked: Mutex<Vec<Option<usize>>>,
+}
+
+impl Folder {
+    fn root() -> PathBuf {
+        "/agent".into()
+    }
+
+    fn write(&self, id: &str, at: i64) {
+        self.write_in("/w/acme", id, at);
+    }
+
+    fn write_in(&self, folder: &str, id: &str, at: i64) {
+        let request = Request {
+            provider: ProviderId::new("agent-a"),
+            writer: self.writer.clone(),
+            other_writers: vec![],
+            at: UtcMs(at),
+            id: RequestId::new(id, None),
+            session: Some(SessionId::new("s1")),
+            turn: None,
+            model: Some(ModelId::new("model-a")),
+            folder: Some(folder.into()),
+            login: None,
+            client: None,
+            finished: true,
+            tokens: Tokens {
+                output: Some(5),
+                ..Tokens::default()
+            },
+            speed: None,
+            region: None,
+            cost: None,
+            extras: Extras::default(),
+        };
+        self.facts.lock().unwrap().push(request.into());
+    }
+
+    fn asked(&self) -> Vec<Option<usize>> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+}
+
+impl UsageSource for Folder {
+    fn id(&self) -> SourceId {
+        SourceId::new("files")
+    }
+
+    fn wake(&self) -> Wake {
+        match *self.there.lock().unwrap() {
+            true => Wake::Changes(vec![Self::root()]),
+            false => Wake::Every(Duration::from_secs(60)),
+        }
+    }
+
+    fn catch_up(
+        &self,
+        changed: Option<&[PathBuf]>,
+        _: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        self.asked.lock().unwrap().push(changed.map(<[_]>::len));
+        out(Batch {
+            facts: self.facts.lock().unwrap().clone(),
+            ..Batch::default()
+        })?;
+        Ok(Pass::default())
+    }
+}
+
+/// Every folder is gone, and finding that out takes a second.
+struct Gone(Arc<ManualClock>);
+
+impl Folders for Gone {
+    fn look(
+        &self,
+        provider: &ProviderId,
+        writer: &WriterId,
+        at: UtcMs,
+        folder: &str,
+    ) -> Option<FolderObservation> {
+        self.0.sleep(Duration::from_secs(1));
+        Some(FolderObservation {
+            provider: provider.clone(),
+            writer: writer.clone(),
+            at,
+            folder: folder.into(),
+            state: FolderState::Gone,
+            temporary: false,
+            repository: None,
+            extras: Extras::default(),
+        })
+    }
+}
+
+/// Refuses to watch, as long as a test says so.
+#[derive(Default)]
+struct Moody {
+    refuses: Mutex<bool>,
+    inner: ManualWatcher,
+}
+
+impl Watcher for Moody {
+    fn watch(&self, roots: &[PathBuf], changed: OnChange) -> Result<WatchGuard, PlatformError> {
+        match *self.refuses.lock().unwrap() {
+            true => Err(PlatformError::Unavailable("a drive that says nothing")),
+            false => self.inner.watch(roots, changed),
+        }
+    }
+}
+
+struct World {
+    store: Arc<MemoryStore>,
+    clock: Arc<ManualClock>,
+    folder: Arc<Folder>,
+    agents: [Provider; 1],
+    watcher: Moody,
+    hub: Arc<Hub>,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+impl World {
+    fn new() -> Self {
+        let store = Arc::new(MemoryStore::default());
+        let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+        let folder = Arc::new(Folder {
+            writer: store.id().clone(),
+            there: Mutex::new(true),
+            facts: Mutex::default(),
+            asked: Mutex::default(),
+        });
+        folder.write("r1", NOW);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&said);
+        Self {
+            hub: Hub::new(Parts {
+                store: store.clone(),
+                clock: clock.clone(),
+                zone: Box::new(|_| Zone::utc()),
+                names: WindowNames::new([]),
+                about: About::new("0", "w".to_owned(), &[]),
+                say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
+            }),
+            agents: [Provider {
+                id: ProviderId::new("agent-a"),
+                name: "Agent A".to_owned(),
+                sources: vec![folder.clone()],
+                pushed: vec![],
+            }],
+            watcher: Moody::default(),
+            store,
+            clock,
+            folder,
+            said,
+        }
+    }
+
+    fn follow(&self, steps: impl FnOnce(&mut Following)) {
+        let rules = FlatRules::default();
+        let gone = Gone(self.clock.clone());
+        let with = Follow {
+            engine: Engine::new(self.store.as_ref(), &rules, self.clock.as_ref(), &gone),
+            agents: &self.agents,
+            watcher: &self.watcher,
+        };
+        steps(&mut Following::new(&with, &self.hub));
+    }
+
+    /// Output tokens of today, as whoever asks is told.
+    fn output(&self) -> u64 {
+        self.hub.now().unwrap().snapshot.tokens.today_output
+    }
+
+    fn is_up_to_date(&self) -> bool {
+        let up_to_date = self.hub.about().up_to_date;
+        up_to_date
+            .iter()
+            .any(|name| name.starts_with("agent-a/files "))
+    }
+
+    fn said(&self) -> Vec<String> {
+        std::mem::take(&mut self.said.lock().unwrap())
+    }
+
+    fn change(&self) {
+        self.watcher.inner.change(&[Folder::root().join("a")]);
+    }
+
+    fn wait(&self, ms: i64) {
+        self.clock.sleep(duration(ms));
+    }
+}
+
+#[test]
+fn what_changes_is_taken_in_and_told() {
+    let world = World::new();
+    world.follow(|following| {
+        assert!(!world.is_up_to_date());
+        following.look();
+        assert!(world.is_up_to_date());
+        assert_eq!(world.output(), 5);
+
+        let news = world.hub.news();
+        world.folder.write("r2", NOW);
+        world.change();
+        world.change();
+        world.wait(1_500);
+        let lag = world
+            .hub
+            .now()
+            .unwrap()
+            .snapshot
+            .data_source
+            .ingest_lag_seconds;
+        assert_eq!(lag, Some(1));
+        following.take_changes();
+        assert_eq!(world.output(), 10);
+        assert!(world.hub.news() > news);
+        assert_eq!(world.hub.bell.waiting_since(), None);
+        assert_eq!(world.folder.asked(), [None, Some(1)]);
+
+        // Nothing is due, and then everything is looked at again.
+        following.look();
+        assert_eq!(world.folder.asked(), []);
+        world.wait(2 * MINUTE);
+        following.look();
+        assert_eq!(world.folder.asked(), [None]);
+    });
+    assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn nothing_new_is_not_told() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let news = world.hub.news();
+        world.change();
+        following.take_changes();
+        assert_eq!(world.hub.news(), news);
+    });
+}
+
+#[test]
+fn what_cannot_be_watched_is_looked_at() {
+    let world = World::new();
+    *world.watcher.refuses.lock().unwrap() = true;
+    world.follow(|following| {
+        following.look();
+        assert_eq!(world.output(), 5);
+        assert!(!world.is_up_to_date());
+        let said = world.said();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].contains("a drive that says nothing"), "{}", said[0]);
+
+        world.folder.write("r2", NOW);
+        world.wait(5 * SECOND);
+        following.look();
+        assert_eq!(world.output(), 10);
+        assert_eq!(world.said(), [""; 0], "once is enough");
+
+        *world.watcher.refuses.lock().unwrap() = false;
+        world.wait(5 * SECOND);
+        following.look();
+        assert!(world.is_up_to_date());
+    });
+}
+
+#[test]
+fn a_watch_that_ends_is_begun_again() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let gone = PlatformError::Unavailable("the folder is gone");
+        world.watcher.inner.lose(&gone);
+        world.folder.write("r2", NOW);
+        following.take_changes();
+        assert_eq!(world.said().len(), 1);
+        following.look();
+        assert!(world.is_up_to_date());
+        assert_eq!(world.output(), 10);
+        world.folder.write("r3", NOW);
+        world.change();
+        following.take_changes();
+        assert_eq!(world.output(), 15);
+    });
+}
+
+#[test]
+fn a_folder_made_later_is_watched_from_then_on() {
+    let world = World::new();
+    *world.folder.there.lock().unwrap() = false;
+    world.follow(|following| {
+        following.look();
+        assert!(!world.is_up_to_date());
+        *world.folder.there.lock().unwrap() = true;
+        world.wait(MINUTE);
+        following.look();
+        assert!(world.is_up_to_date());
+    });
+    assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn folders_are_looked_at_a_few_at_a_time() {
+    let world = World::new();
+    for n in 0..40 {
+        world
+            .folder
+            .write_in(&format!("/w/{n}"), &format!("f{n}"), NOW);
+    }
+    world.follow(|following| {
+        following.look();
+        let mut left = following.folders_left;
+        assert!(left > 0);
+        while left > 0 {
+            assert_eq!(world.hub.about().folders_left, left);
+            following.look_at_folders();
+            assert!(following.folders_left < left);
+            left = following.folders_left;
+        }
+        assert_eq!(world.hub.about().folders_left, 0);
+        assert_eq!(world.folder.asked(), [None], "the files were read once");
+    });
+}
+
+#[test]
+fn more_than_it_can_remember_is_everything() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let paths: Vec<_> = (0..10_001)
+            .map(|n| Folder::root().join(n.to_string()))
+            .collect();
+        world.watcher.inner.change(&paths);
+        world.change();
+        following.take_changes();
+        following.look();
+        assert_eq!(world.folder.asked(), [None, None]);
+    });
+}
+
+#[test]
+fn what_changed_while_a_command_writes_is_not_forgotten() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let held = world.store.writer(WriterRole::Command).unwrap();
+        world.folder.write("r2", NOW);
+        world.change();
+        following.take_changes();
+        assert_eq!(world.output(), 5);
+        assert!(world.hub.bell.waiting_since().is_some());
+        drop(held);
+        following.take_changes();
+        assert_eq!(world.output(), 10);
+    });
+    assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn a_store_that_takes_nothing_is_said_once_and_tried_again() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        world.folder.write("wrong", -1); // before 1970, which no store takes
+        for _ in 0..2 {
+            world.change();
+            following.take_changes();
+            assert!(!world.is_up_to_date());
+            world.wait(TRY_AGAIN);
+            following.look();
+        }
+        assert_eq!(world.said().len(), 1);
+        world.folder.facts.lock().unwrap().pop();
+        world.wait(TRY_AGAIN);
+        following.look();
+        assert!(world.is_up_to_date());
+        assert_eq!(world.said(), ["What is new is stored again."]);
+    });
+}

@@ -160,8 +160,11 @@ public enum PacerUsageBuilder {
     /// Per-model lifetime totals across all retained daily history.
     public nonisolated static func models(account: String? = nil,
                                           now: Date = Date()) throws -> PacerModelUsage {
-        let container = try PacerStore.sharedModelContainer()
-        let context = ModelContext(container)
+        models(context: ModelContext(try PacerStore.sharedModelContainer()), account: account, now: now)
+    }
+
+    nonisolated static func models(context: ModelContext, account: String?,
+                                   now: Date) -> PacerModelUsage {
         let all = dailyRows(context, account: account)
 
         struct Accumulator {

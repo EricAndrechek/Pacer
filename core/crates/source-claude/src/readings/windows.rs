@@ -12,6 +12,32 @@ const KNOWN: [(&str, &str, i64, WindowKind); 2] = [
     ("7d", "seven_day", 7 * 24 * HOUR_MS, WindowKind::Fixed),
 ];
 
+/// What version 1 of Pacer's API calls a window it was made for, before there were
+/// others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApiWindow {
+    pub window: &'static str,
+    /// Where it is in `limits`.
+    pub field: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+}
+
+pub const API_WINDOWS: [ApiWindow; 2] = [
+    ApiWindow {
+        window: KNOWN[0].1,
+        field: "fiveHour",
+        label: "5-hour",
+        group: "session",
+    },
+    ApiWindow {
+        window: KNOWN[1].1,
+        field: "sevenDay",
+        label: "7-day",
+        group: "weekly",
+    },
+];
+
 /// The week that counts the use of one model, or of a few together. Claude's word for
 /// it on the usage page; the headers only number them.
 const SCOPED: &str = "weekly_scoped";

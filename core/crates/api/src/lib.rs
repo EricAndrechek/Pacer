@@ -1,0 +1,34 @@
+//! Version 1 of the local API, as types. The Mac app has served it since before there
+//! was a core, and a Stream Deck plugin, the `pacer` skill and people's scripts read
+//! it, so names, units and what is left out are those of the app, field for field:
+//! `core/docs/api.md` lists them, and `core/testdata/api` has answers the app gave.
+//!
+//! Only shapes are here. What goes into them is worked out where the store is.
+//!
+//! The API has names of its own for two of one provider's windows. They are data
+//! ([`WindowNames`]) and come from whoever knows that provider.
+
+mod about;
+mod accounts;
+mod history;
+mod json;
+mod moment;
+mod sessions;
+mod snapshot;
+mod stream;
+mod usage;
+mod window;
+
+pub use about::{About, SOCKET, source_name};
+pub use accounts::{Account, AccountLimits, AccountUsage, Accounts, UNATTRIBUTED, public_id};
+pub use history::{LimitHistory, Point, Series};
+pub use json::{percent, to_json, usd};
+pub use moment::{Moment, seconds_between};
+pub use sessions::{Activity, Session, SessionRow, Sessions};
+pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
+pub use stream::{AccountChange, KEEPALIVE, frame};
+pub use usage::{DailyUsage, DayRow, ModelRow, ModelUsage};
+pub use window::{WindowName, WindowNames};
+
+/// Bumped by a change that would break a reader. A new field is none.
+pub const SCHEMA_VERSION: u32 = 1;
