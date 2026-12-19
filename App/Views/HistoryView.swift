@@ -45,10 +45,13 @@ struct HistoryView: View {
         }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
         .collectionsSheet($collectionsSheet)
-        .reads($history, on: [.usage, .accounts, .projects, .settings], for: History.Question(
-            account: UsageScope.shared.accountId, range: range, collection: filter.isEmpty ? nil : filter)) {
-            try await History($0, $1)
-        }
+        .reads(
+            $history, on: [.usage, .accounts, .projects, .settings],
+            for: History.Question(
+                account: UsageScope.shared.accountId, range: range, collection: filter.isEmpty ? nil : filter),
+            // Nobody sees a year move from one second to the next.
+            atMostEvery: .seconds(5)
+        ) { try await History($0, $1) }
     }
 }
 

@@ -43,7 +43,8 @@ struct ModelsView: View {
         }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
         .reads($used, on: [.usage, .accounts],
-               for: ModelsUsed.Question(account: UsageScope.shared.accountId, range: range)) {
+               for: ModelsUsed.Question(account: UsageScope.shared.accountId, range: range),
+               atMostEvery: .seconds(5)) {
             try await ModelsUsed($0, $1)
         }
     }
