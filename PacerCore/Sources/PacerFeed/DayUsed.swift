@@ -26,7 +26,7 @@ public struct DayUsed: Equatable, Sendable {
     public var isEmpty: Bool { models.isEmpty }
 
     public init(_ daemon: PacerClient, _ question: Question, now: Date = PacerClock.now) async throws {
-        let ask = { (grain: UsageQuestion.Grain, by: [UsageQuestion.Part]) in
+        let ask = { @Sendable (grain: UsageQuestion.Grain, by: [UsageQuestion.Part]) in
             try await daemon.usage(UsageQuestion(
                 from: .day(question.day), to: .day(question.day), grain: grain, by: by,
                 only: question.account.map { [.account: [$0]] } ?? [:]))

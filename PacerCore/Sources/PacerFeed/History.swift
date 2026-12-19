@@ -91,16 +91,19 @@ private struct Used {
 
 private extension Used {
     init(_ daemon: PacerClient, only: [UsageQuestion.Part: [String]], range: TimeRange, now: Date) async throws {
-        let year = Heatmap.firstDay(now: now)
-        let since = range.since(now: now)
+        let year = DayKey.of(Heatmap.firstDay(now: now)), month = DayKey.of(History.firstMonth(now: now))
         // Nil is everything there ever was.
-        let longest = since.map { min($0, year, History.firstMonth(now: now)) }
-        let day = { (date: Date?) in date.map { When.day(DayKey.of($0)) } }
+        let since = range.since(now: now).map { DayKey.of($0) }
+        let longest = since.map { min($0, year, month) }
+        let ofDays = UsageQuestion(from: longest.map(When.day), grain: .day, by: [.model], only: only)
+        let ofSessions = UsageQuestion(from: .day(year), grain: .day, only: only)
+        let ofAll = UsageQuestion(from: since.map(When.day), only: only)
+        let ofProjects = UsageQuestion(from: since.map(When.day), by: [.project], only: only)
 
-        async let days = daemon.usage(.init(from: day(longest), grain: .day, by: [.model], only: only))
-        async let sessions = daemon.usage(.init(from: day(year), grain: .day, only: only))
-        async let whole = daemon.usage(.init(from: day(since), only: only))
-        async let projects = daemon.usage(.init(from: day(since), by: [.project], only: only))
+        async let days = daemon.usage(ofDays)
+        async let sessions = daemon.usage(ofSessions)
+        async let whole = daemon.usage(ofAll)
+        async let projects = daemon.usage(ofProjects)
         self.init(days: try await days.rows, sessions: try await sessions.rows,
                   whole: try await whole.rows.first,
                   projects: try await projects.rows.count { $0.project != nil })
