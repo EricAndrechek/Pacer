@@ -11,7 +11,7 @@ use pacer_ports::{
     Bucket, Dim, Grain, Revision, SessionQuery, Store, StoreError, StoreResult, UsageQuery,
 };
 
-pub(crate) use meant::held;
+pub(crate) use meant::{called, held};
 
 use crate::projects::KnownProjects;
 

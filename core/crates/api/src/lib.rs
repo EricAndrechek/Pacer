@@ -15,6 +15,7 @@ mod history;
 mod json;
 mod moment;
 mod sessions;
+mod set_up;
 mod snapshot;
 mod stream;
 mod understood;
@@ -30,6 +31,10 @@ pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
 pub use moment::{Moment, seconds_between};
 pub use sessions::{Activity, Session, SessionRow, Sessions};
+pub use set_up::{
+    AllProjects, Budget, Collection, Collections, MaybeOne, OneSetting, Pair, Project, SETTING,
+    Setting, Settings, setting_path,
+};
 pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
 pub use understood::{NotUnderstood, Understood};

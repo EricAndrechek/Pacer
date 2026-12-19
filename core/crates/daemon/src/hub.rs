@@ -5,9 +5,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pacer_api::{About, Changed, Changes, Snapshot, Telemetry, WindowNames, seconds_between};
+use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Freshness, News};
 use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic};
+use serde_json::Value;
 
 use crate::answers::Answers;
 use crate::bell::Bell;
@@ -79,20 +81,22 @@ pub struct Now {
 }
 
 fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
-    let topics = news.topics.iter().filter_map(|topic| match topic {
-        Topic::Usage => Some(Changed::Usage),
-        Topic::Sessions => Some(Changed::Sessions),
-        Topic::Limits => Some(Changed::Limits),
-        Topic::Accounts => Some(Changed::Accounts),
+    let topics = news.topics.iter().flat_map(|topic| match topic {
+        Topic::Usage => &[Changed::Usage][..],
+        Topic::Sessions => &[Changed::Sessions],
+        Topic::Limits => &[Changed::Limits],
+        Topic::Accounts => &[Changed::Accounts],
         // A project of another machine can be called by that one's name.
-        Topic::Machines => Some(Changed::Projects),
-        Topic::Settings => Some(Changed::Settings),
-        Topic::Gaps => Some(Changed::Gaps),
+        Topic::Machines => &[Changed::Projects],
+        // Somebody may have said that two projects are one.
+        Topic::Settings => &[Changed::Settings, Changed::Projects],
+        Topic::Gaps => &[Changed::Gaps],
         // Every request names its folder. It is news once that was looked at.
-        Topic::Folders => None,
+        Topic::Folders => &[],
         // In no answer.
-        Topic::Errors => None,
+        Topic::Errors => &[],
     });
+    let topics = topics.copied();
     topics.chain((news.looked > 0).then_some(Changed::Projects))
 }
 
@@ -145,18 +149,28 @@ impl Hub {
 
     /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
     pub(crate) fn hear(&self, fresh: &Freshness, up_to_date: Vec<String>, folders_left: usize) {
-        let news = &fresh.news;
+        self.note(&fresh.news, |state| {
+            state.up_to_date = up_to_date;
+            state.folders_left = folders_left;
+            // Together: whoever waits for the one asks for the other next.
+            if fresh.state == engine::State::CaughtUp {
+                self.bell.done();
+            }
+        });
+    }
+
+    /// Something else is in the store now.
+    pub(crate) fn announce(&self, news: &News) {
+        self.note(news, |_| {});
+    }
+
+    fn note(&self, news: &News, also: impl FnOnce(&mut State)) {
         let now = self.clock().now();
         let zone = (self.parts.zone)(now);
         let midnight = zone.slots_of(zone.day_of(now)).from.start();
         let by_others = self.keep.hear(news, midnight);
         let mut state = self.state();
-        state.up_to_date = up_to_date;
-        state.folders_left = folders_left;
-        // Together: whoever waits for the one asks for the other next.
-        if fresh.state == engine::State::CaughtUp {
-            self.bell.done();
-        }
+        also(&mut state);
         if state.revision != news.from {
             state.known_from = news.from;
         }
@@ -285,6 +299,20 @@ impl Hub {
         // For whoever runs it. Who asked can only try again.
         self.say(&format!("A question could not be answered: {error}."));
         Reply::not_yet()
+    }
+
+    /// Sets `name`, or takes back with `None` what was said of it. It is in the store and in
+    /// every answer when this returns, or nothing was changed and there is something to say.
+    pub(crate) fn change(&self, name: SettingName, value: Option<Value>) -> Result<(), Reply> {
+        match self.bell.want(name, value).recv() {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(StoreError::Invalid(why))) => Err(Reply::text(400, format!("{why}\n"))),
+            Ok(Err(error)) => {
+                self.say(&format!("A setting was not changed: {error}."));
+                Err(Reply::not_now())
+            }
+            Err(_) => Err(Reply::not_now()),
+        }
     }
 
     /// How things are for everybody. One answer for all who ask.

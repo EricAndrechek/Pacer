@@ -204,7 +204,8 @@ impl Engine<'_> {
             folders_left: 0,
             news: News::default(),
         };
-        let done = self.take_ledger(work, progress).and_then(|mut ledger| {
+        let ledger = self.take_ledger(work.writer, work.patience, work.stopping, progress);
+        let done = ledger.and_then(|mut ledger| {
             // Nobody else writes from here on.
             fresh.news.from = self.store.revision()?;
             let done = self.take_in(ledger.as_mut(), work, progress, &mut fresh);
@@ -221,16 +222,18 @@ impl Engine<'_> {
         fresh
     }
 
-    fn take_ledger(
+    pub(crate) fn take_ledger(
         &self,
-        work: &Work,
+        writer: WriterRole,
+        patience: Duration,
+        stopping: &AtomicBool,
         progress: &mut dyn FnMut(Progress),
     ) -> StoreResult<Box<dyn Ledger + '_>> {
         // Counted and not timed, so that a clock set back cannot make it longer.
-        let mut left = work.patience.as_millis() / ASK_AGAIN.as_millis();
+        let mut left = patience.as_millis() / ASK_AGAIN.as_millis();
         loop {
-            match self.store.writer(work.writer) {
-                Err(StoreError::Busy(_)) if left > 0 && !work.is_stopping() => {
+            match self.store.writer(writer) {
+                Err(StoreError::Busy(_)) if left > 0 && !stopping.load(Ordering::Relaxed) => {
                     progress(Progress::Waiting);
                     self.clock.sleep(ASK_AGAIN);
                     left -= 1;
@@ -238,6 +241,28 @@ impl Engine<'_> {
                 answer => return answer,
             }
         }
+    }
+
+    /// Has the totals follow these rules. `false` when it was stopped before they do.
+    pub(crate) fn count_anew(
+        &self,
+        ledger: &mut dyn Ledger,
+        stopping: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+        news: &mut News,
+    ) -> StoreResult<bool> {
+        while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
+            if stopping.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            progress(Progress::CountingAnew);
+        }
+        if self.store.revision()? != news.from {
+            // All of it may be about other money and other projects now.
+            news.topics.extend([Topic::Usage, Topic::Sessions]);
+            news.oldest = Some(UtcMs(i64::MIN));
+        }
+        Ok(true)
     }
 
     fn take_in(
@@ -248,17 +273,9 @@ impl Engine<'_> {
         fresh: &mut Freshness,
     ) -> StoreResult<()> {
         // First, because a store takes nothing while its totals follow other rules.
-        while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
-            if work.is_stopping() {
-                fresh.state = State::Stopped;
-                return Ok(());
-            }
-            progress(Progress::CountingAnew);
-        }
-        if self.store.revision()? != fresh.news.from {
-            // All of it may be about other money and other projects now.
-            fresh.news.topics.extend([Topic::Usage, Topic::Sessions]);
-            fresh.news.oldest = Some(UtcMs(i64::MIN));
+        if !self.count_anew(ledger, work.stopping, progress, &mut fresh.news)? {
+            fresh.state = State::Stopped;
+            return Ok(());
         }
         // Before anything new is stored: what came in until now, and is dated after it, was
         // dated by a clock that was ahead.

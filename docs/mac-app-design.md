@@ -61,12 +61,13 @@ ranges, sorting).
 | `project.budget/<project>` | `day_usd`, `week_usd`, `on` | everywhere |
 | `collection/<id>` | `name`, `hex`, `order`, `projects`, `inside` (other collections), `except` | everywhere |
 | `collection.folders/<id>` | folders whose projects belong to it | this computer: a path means something on one only |
-| `alert.limit/<window>` | the percentages to say something at, and `on` | everywhere |
-| `alert.rule/<id>` | `name`, `metric`, `above`, `window`, `account`, `on` | everywhere |
-| `alert.day_cost`, `alert.reset`, `alert.day_summary` | the amount, `on`, the hour | everywhere |
-| `alerts.on`, `alerts.muted_until` | | this computer |
+| `alert.limit/<agent>/<limit>` | the percentages to say something at, and `on` | everywhere |
+| `alert.rule/<id>` | `name`, `metric`, `above`, `account`, `on` | everywhere |
+| `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary` | the amount, `on`, the hour | everywhere |
+| `alerts.on`, `alerts.muted_until/<agent>/<account>/<limit>` | | this computer |
 
-An unknown field is kept and passed on, as everywhere in the core.
+An unknown field is kept and passed on, as everywhere in the core. Every shape, with an example and
+what holds where nobody said anything, is in [`core/docs/settings.md`](../core/docs/settings.md).
 
 ## Alerts
 

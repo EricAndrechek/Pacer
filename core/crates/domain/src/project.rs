@@ -20,7 +20,7 @@ use std::fmt;
 use crate::fact::spelled;
 use crate::{FolderObservation, FolderState, ProjectId, UtcMs, WriterId};
 
-pub use choice::ProjectChoice;
+pub use choice::{ProjectChoice, ProjectPair};
 use groups::Groups;
 
 /// Raised with every change to what [`projects_of`] answers, so that a store
@@ -169,7 +169,7 @@ impl Projects {
 
         let chosen = choices
             .iter()
-            .flat_map(|choice| [&choice.project, &choice.other]);
+            .flat_map(|choice| [&choice.pair.project, &choice.pair.other]);
         let names = looks.iter().map(|look| name_at(look));
         let names = names.chain(held.iter().chain(chosen).cloned());
         let mut groups = Groups::new(names);
@@ -179,10 +179,11 @@ impl Projects {
         let mut said: Vec<_> = choices.iter().collect();
         said.sort_by(|a, b| b.order().cmp(&a.order()));
         for choice in said {
-            if choice.one {
-                groups.fold(&choice.project, &choice.other);
+            let pair = &choice.pair;
+            if pair.one {
+                groups.fold(&pair.project, &pair.other);
             } else {
-                groups.keep_apart(&choice.project, &choice.other);
+                groups.keep_apart(&pair.project, &pair.other);
             }
         }
         fold_places(&checkouts, &mut groups);

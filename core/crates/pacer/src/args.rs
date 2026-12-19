@@ -23,6 +23,8 @@ pub enum Command {
     /// Reads the rest itself.
     Update(Vec<OsString>),
     Online(Vec<OsString>),
+    Projects(Vec<OsString>),
+    Config(Vec<OsString>),
     Telemetry(Vec<OsString>),
 }
 
@@ -94,6 +96,7 @@ pacer keeps track of what coding agents use.
   pacer setup     connects Pacer to Claude Code, after showing what it changes
   pacer doctor    whether everything works, and what to do if not
   pacer usage     tokens and cost, by day, month, model, project and more
+  pacer projects  the projects, and which of them are one
   pacer gate      whether there is room to go on before a rate limit; stops work
                   in time
   pacer status    the last answer of `pacer gate`, for many readers at once
@@ -105,6 +108,7 @@ pacer keeps track of what coding agents use.
   pacer daemon    reads what is new as it comes, and answers other programs
   pacer online    what the daemon asks servers for, and whether it does
   pacer telemetry what it tells Pacer's makers, and whether it does
+  pacer config    everything that can be set: budgets, alerts, collections
   pacer update    looks for a newer version and installs it
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
@@ -179,6 +183,8 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("setup") => Ok(Command::Setup(rest(words)?)),
             Some("doctor") => Ok(Command::Doctor(rest(words)?)),
             Some("online") => Ok(Command::Online(rest(words)?)),
+            Some("projects") => Ok(Command::Projects(rest(words)?)),
+            Some("config") => Ok(Command::Config(rest(words)?)),
             Some("telemetry") => Ok(Command::Telemetry(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),

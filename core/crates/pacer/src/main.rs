@@ -7,6 +7,7 @@
 
 mod args;
 mod clock;
+mod config;
 mod daemon;
 mod doctor;
 mod gate;
@@ -16,6 +17,7 @@ mod open;
 mod parts;
 mod prices;
 mod progress;
+mod projects;
 #[cfg(feature = "online")]
 mod reports;
 #[cfg(not(feature = "online"))]
@@ -94,6 +96,8 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
         Command::Update(words) => print(&update::run(words)?),
         Command::Online(words) => print(&online::run(words)?),
+        Command::Projects(words) => print(&projects::run(words)?),
+        Command::Config(words) => print(&config::run(words)?),
         Command::Telemetry(words) => print(&reports::run(words)?),
     }
 }

@@ -768,6 +768,13 @@ impl Views for MemoryStore {
             .cloned())
     }
 
+    fn settings(&self) -> StoreResult<Answer<Vec<SettingChange>>> {
+        self.answer(|state| {
+            let changes = state.settings.values();
+            changes.map(|(_, change)| change.clone()).collect()
+        })
+    }
+
     fn records_after(&self, cursor: Cursor, limit: usize) -> StoreResult<(Vec<Record>, Cursor)> {
         let state = lock(&self.state);
         let facts = state

@@ -317,7 +317,8 @@ fn wrapped(text: &str) -> String {
     format!("\n{}\n", fit(text))
 }
 
-fn fit(text: &str) -> String {
+/// In lines that fit a terminal.
+pub fn fit(text: &str) -> String {
     let mut lines = vec![String::new()];
     for word in text.split(' ') {
         let last = lines.len() - 1;
