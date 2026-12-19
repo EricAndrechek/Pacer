@@ -10,7 +10,8 @@ struct HeatmapGrid: View {
     let openDay: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovered: String?
+    /// Given from outside only by a render, which has no pointer.
+    @State var hovered: String?
     @State private var hoveredFrame: CGRect?
     @State private var enter: Task<Void, Never>?
     @State private var leave: Task<Void, Never>?

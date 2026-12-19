@@ -12,8 +12,9 @@ struct ModelsTrendCard: View {
     /// Under the pointer as the chart tells it, with each of its movements: for the click.
     @State private var pointed: String?
     /// The one that is drawn. The whole chart is laid out for it, so it waits until the pointer
-    /// rests: a scroll across the bars drew all of it once for each.
-    @State private var hovered: String?
+    /// rests: a scroll across the bars drew all of it once for each. Given from outside only by a
+    /// render, which has no pointer.
+    @State var hovered: String?
     @State private var settling: Task<Void, Never>?
 
     var body: some View {
