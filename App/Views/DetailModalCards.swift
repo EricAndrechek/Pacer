@@ -1,6 +1,7 @@
-import SwiftUI
 import PacerCore
+import PacerFeed
 import PacerUI
+import SwiftUI
 
 /// The cards Day detail and Project detail share under their first card
 /// (round 5), so the two modals read the same way: By model as a donut card,
@@ -17,24 +18,11 @@ enum DetailModalCards {
     /// and a busy day or project does not make the modal very long.
     static let maxVisibleRows: Int = PacerSessionsTable.maxVisibleRows
 
-    /// A modal's models, as the donut card and the table both take them.
-    typealias ModelRow = PacerUsageRow<PacerUsageNoExtra>
-
-    /// One model's row: its colour, every token part and its cost by part,
-    /// and the "price pending" mark when `pending` (`PricePending.models`,
-    /// which the modal keys its row rebuild on) holds the model.
-    static func modelRow(model: String, tokens: TokenBreakdown, costParts: CostComponents,
-                         cost: Double, pending: Set<String>) -> ModelRow {
-        PacerUsageRow(id: model, label: pacerModelDisplayName(model), color: pacerModelColor(model),
-                      tokens: tokens, costParts: costParts, cost: cost,
-                      pricePendingModels: pending.contains(model) ? [model] : [])
-    }
-
     /// How the models divide the cost and the tokens: the shared donut card,
     /// with every donut list's columns (Mix, Tokens, Cost, Share). Clicking
     /// Cost or Tokens ranks the list by it and turns the ring to it.
     static func modelShareCard(
-        rows: [ModelRow], sort: PacerUsageSort, subject: String,
+        rows: [ModelUsageRow], sort: PacerUsageSort, subject: String,
         onSort: @escaping (PacerUsageSort) -> Void
     ) -> some View {
         let data = PacerShareListData(rows: rows, sort: sort, maxSlices: 8)
@@ -50,7 +38,7 @@ enum DetailModalCards {
     /// Hit %, Out %, Cost and Mix), the token parts one right-click away.
     /// Round 6 opened it without Mix; round 7 gave every table one set.
     static func modelsTableCard(
-        rows: [ModelRow], tableId: String, sort: PacerUsageSort,
+        rows: [ModelUsageRow], tableId: String, sort: PacerUsageSort,
         onSort: @escaping (PacerUsageSort) -> Void
     ) -> some View {
         PacerTableCard("Models") {
@@ -73,12 +61,12 @@ enum DetailModalCards {
     static func pathsTableCard<RowMenu: View>(
         _ title: String,
         labelTitle: String,
-        rows: [PacerUsageRow<DetailPathExtra>],
+        rows: [PathUsageRow],
         tableId: String,
         sort: PacerUsageSort,
         onSort: @escaping (PacerUsageSort) -> Void,
-        onOpen: ((PacerUsageRow<DetailPathExtra>) -> Void)? = nil,
-        @ViewBuilder rowMenu: @escaping (PacerUsageRow<DetailPathExtra>) -> RowMenu
+        onOpen: ((PathUsageRow) -> Void)? = nil,
+        @ViewBuilder rowMenu: @escaping (PathUsageRow) -> RowMenu
     ) -> some View {
         PacerTableCard(title) {
             PacerUsageTable(
@@ -90,8 +78,8 @@ enum DetailModalCards {
                 onOpen: onOpen,
                 maxVisibleRows: maxVisibleRows,
                 extraColumns: {
-                    PacerUsageColumns.extra(DetailPathExtra.sessions, title: "Sessions",
-                                            of: DetailPathExtra.self,
+                    PacerUsageColumns.extra(PacerPathExtra.sessions, title: "Sessions",
+                                            of: PacerPathExtra.self,
                                             minWidth: 28, idealWidth: 58) { row in
                         Text("\(row.extra.sessions)")
                             .font(.system(size: 12))
@@ -134,16 +122,5 @@ enum DetailModalCards {
             return sort
         }
         return .costDescending
-    }
-}
-
-/// What a day's project row or a project's subpath row has beyond the
-/// standard columns: how many sessions ran in it.
-struct DetailPathExtra: PacerUsageExtra, Sendable, Equatable {
-    static let sessions = "sessions"
-    let sessions: Int
-
-    func sortKey(forColumn id: String) -> PacerUsageSortKey? {
-        id == Self.sessions ? .number(Double(sessions)) : nil
     }
 }

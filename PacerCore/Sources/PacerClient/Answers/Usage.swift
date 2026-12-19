@@ -20,7 +20,12 @@ public enum When: Hashable, Sendable {
 /// Two that are equal ask for the same, so one can be in the key of a view's `.task(id:)`.
 public struct UsageQuestion: Hashable, Sendable {
     public enum Grain: String, Sendable { case all, month, day, hour, quarter }
-    public enum Part: String, Sendable { case agent, account, project, model, session, folder }
+    public enum Part: String, Sendable {
+        case agent, account, project, model, session, folder
+        /// Where in its project a folder is, which is one in all worktrees. Only for `by`, and not
+        /// together with `folder`.
+        case subfolder
+    }
 
     public var from: When?
     public var to: When?
@@ -57,6 +62,8 @@ public struct Usage: Decodable, Sendable, Equatable {
     public let projects: [Project]?
     /// Of `by: [.session]`.
     public let sessions: [Session]?
+    /// Of `by: [.subfolder]`.
+    public let subfolders: [Subfolder]?
     public let allUnderstood: Bool?
     public let notUnderstood: [NotUnderstood]?
 
@@ -72,6 +79,8 @@ public struct Usage: Decodable, Sendable, Equatable {
         public let model: String?
         public let session: String?
         public let folder: String?
+        /// Below the top of its repository, and empty at the top.
+        public let subfolder: String?
 
         public let requests: Int
         /// Do not add up over rows, as one session can be in several.
@@ -124,5 +133,13 @@ public struct Usage: Decodable, Sendable, Equatable {
         public let model: String?
         /// The one it was in last.
         public let project: String?
+    }
+
+    public struct Subfolder: Decodable, Sendable, Equatable, Identifiable {
+        public let id: String
+        /// That folder in the repository itself, on this computer.
+        public let path: String?
+        /// In how many other worktrees of it it was used. Nil without any.
+        public let worktrees: Int?
     }
 }

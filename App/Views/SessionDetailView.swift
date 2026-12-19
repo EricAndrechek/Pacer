@@ -1,129 +1,67 @@
-import SwiftUI
-import SwiftData
+import AppKit
+import PacerClient
 import PacerCore
+import PacerFeed
 import PacerUI
+import SwiftUI
 
-/// Per-session drill-down. Reachable from `ProjectDetailView`'s
-/// sessions table (and from `DayDetailView`'s sessions card) via the
-/// unified modal navigation — pushed onto the parent NavigationStack
-/// rather than opening as a nested modal. The native back button in
-/// the navigation chrome returns the user to wherever they came from;
-/// Esc/Cmd+W dismisses the whole modal.
+/// The detail of a session, opened from the sessions of a day or of a project.
 struct SessionDetailView: View {
-    /// Session identifier. Passed instead of the full SessionInfo so
-    /// the view can sit in a `NavigationStack` path (which requires
-    /// `Hashable` payloads) — the SessionInfo is fetched here via
-    /// `@Query` keyed on this id.
-    let sessionId: String
-    /// Display name of the project this session belongs to. Plumbed
-    /// from the parent so we don't have to re-derive it from the
-    /// session's `projectPath` at this layer.
-    let projectDisplayName: String
+    let id: String
+    /// What its project is called, which is in the title before anything is known.
+    let project: String
 
-    @Query private var globalSessions: [SessionInfo]
-    @Query private var scopedSessions: [AccountSessionInfo]
-    @State private var scope = UsageScope.shared
-
-    /// Every account, or one. A session spanning a switch has real usage on
-    /// both sides, so the scoped row is that account's share of it.
-    private var sessions: [SessionRow] {
-        scope.isAll
-            ? globalSessions.map(\.sessionRow)
-            : scopedSessions.map(\.sessionRow)
-    }
-    @State private var transcriptURL: URL?
-
-    init(sessionId: String, projectDisplayName: String, scopeAccountId: String? = nil) {
-        self.sessionId = sessionId
-        self.projectDisplayName = projectDisplayName
-        let id = sessionId
-        let acct = scopeAccountId ?? UsageScope.noAccountSentinel
-        _globalSessions = Query(
-            filter: #Predicate<SessionInfo> { $0.sessionId == id }
-        )
-        _scopedSessions = Query(
-            filter: #Predicate<AccountSessionInfo> {
-                $0.sessionId == id && $0.accountId == acct
-            }
-        )
-    }
-
-    /// The looked-up SessionInfo, or nil while SwiftData hasn't
-    /// hydrated the query yet (and the very-rare case where the
-    /// session has been deleted since the modal opened).
-    private var session: SessionRow? { sessions.first }
+    @State private var session = Answer<SessionUsed?>()
+    @State private var transcript: URL?
 
     var body: some View {
-        // Found after the modal is on screen and read only inside
-        // `PacerModalContent`'s stored `trailing` closure, so read here too:
-        // the transcript buttons could otherwise wait for an unrelated redraw
-        // (#140; AGENTS.md, "SwiftUI state and data flow").
-        let _ = transcriptURL
+        // Read here and captured, not read inside the frame's stored closures (AGENTS.md).
+        let session = self.session, transcript = self.transcript
         PacerModalContent(
-            title: chromeTitle,
-            subtitle: chromeSubtitle,
-            minWidth: 540, idealWidth: 620,
-            minHeight: 460, idealHeight: 560,
+            title: (session.value ?? nil)?.model ?? "Session",
+            subtitle: "\(id.prefix(13)) · \(project)",
+            minWidth: 540, idealWidth: 620, minHeight: 460, idealHeight: 560,
             trailing: {
-                if let url = transcriptURL {
+                if let transcript {
                     PacerModalIconButton(
-                        systemName: "doc.text.magnifyingglass",
-                        help: "Reveal transcript in Finder",
+                        systemName: "doc.text.magnifyingglass", help: "Reveal transcript in Finder",
                         accessibilityLabel: "Reveal transcript"
-                    ) {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
+                    ) { NSWorkspace.shared.activateFileViewerSelecting([transcript]) }
                     PacerModalIconButton(
-                        systemName: "doc.plaintext",
-                        help: "Open JSONL transcript",
+                        systemName: "doc.plaintext", help: "Open JSONL transcript",
                         accessibilityLabel: "Open transcript"
-                    ) {
-                        NSWorkspace.shared.open(url)
-                    }
+                    ) { NSWorkspace.shared.open(transcript) }
                 }
             }
         ) {
-            if let session {
-                summaryCard(for: session)
-                tokensCard(for: session)
-                metadataCard(for: session)
-            } else {
-                missingState
+            switch session.value {
+            case .some(.some(let found)):
+                Group {
+                    summary(found)
+                    tokens(found.used.tokens)
+                    details(found)
+                }
+                .opacity(session.isOfAnother ? 0.5 : 1)
+            case .some(.none): notFound
+            case .none: FirstAnswer(trouble: session.trouble)
             }
         }
-        .task(id: sessionId) {
-            // Probe the transcript path on disk so we can offer
-            // Reveal/Open buttons without paying the read cost the
-            // prior first-prompt resolver did. ~3 dir checks worst
-            // case; bounded.
-            transcriptURL = await Self.transcriptURL(for: sessionId)
+        .reads($session, on: [.usage, .sessions, .accounts, .projects],
+               for: SessionUsed.Question(account: UsageScope.shared.accountId, session: id)) {
+            try await SessionUsed.read($0, $1)
         }
+        .task(id: id) { self.transcript = await Self.transcript(of: id) }
     }
 
-    /// Chrome title — model name for the session, or a "loading" hint
-    /// if @Query hasn't hydrated yet. Falls back to the session id
-    /// prefix if SessionInfo genuinely doesn't exist.
-    private var chromeTitle: String {
-        if let session { return pacerModelDisplayName(session.topModel) }
-        return "Session"
-    }
-
-    /// Chrome subtitle — short session id · project name. Mirrors the
-    /// previous header's monospaced id line so users can still pick
-    /// the session out of a stack visually.
-    private var chromeSubtitle: String {
-        let shortId = String(sessionId.prefix(13))
-        return "\(shortId) · \(projectDisplayName)"
-    }
-
-    private var missingState: some View {
+    /// It may be one that the account used nothing in.
+    private var notFound: some View {
         VStack(spacing: 8) {
             Image(systemName: "questionmark.folder")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
             Text("Session not found")
                 .font(.headline)
-            Text(sessionId)
+            Text(id)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
         }
@@ -131,61 +69,37 @@ struct SessionDetailView: View {
         .padding(24)
     }
 
-    // MARK: - Summary
-
-    @ViewBuilder
-    private func summaryCard(for session: SessionRow) -> some View {
-        PacerCard("Summary") {
-            LazyVGrid(
-                columns: Array(
-                    repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading),
-                    count: 4
-                ),
-                alignment: .leading,
-                spacing: 12
-            ) {
+    private func summary(_ session: SessionUsed) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading), count: 4)
+        let cost = session.used.total, tokens = session.used.tokens.all
+        return PacerCard("Summary") {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                MetricTile(value: pacerCost(cost), label: "cost", size: .hero, tooltip: pacerCostExact(cost))
+                MetricTile(value: pacerTokens(tokens), label: "tokens", tooltip: pacerTokensExact(tokens))
+                MetricTile(value: session.model, label: "top model", size: .compact)
                 MetricTile(
-                    value: pacerCost(session.cumulativeCostUSD), label: "cost", size: .hero,
-                    tooltip: pacerCostExact(session.cumulativeCostUSD)
-                )
-                MetricTile(
-                    value: pacerTokens(session.tokens.all), label: "tokens",
-                    tooltip: pacerTokensExact(session.tokens.all)
-                )
-                MetricTile(value: pacerModelDisplayName(session.topModel), label: "top model", size: .compact)
-                MetricTile(
-                    value: Self.durationLabel(for: session), label: "duration", size: .compact,
-                    tooltip: "\(pacerRelativeExact(session.firstSeenAt)) → \(pacerRelativeExact(session.lastSeenAt))"
-                )
+                    value: pacerSessionDuration(session.lastAt.timeIntervalSince(session.firstAt)),
+                    label: "duration", size: .compact,
+                    tooltip: "\(pacerRelativeExact(session.firstAt)) → \(pacerRelativeExact(session.lastAt))")
             }
         }
     }
 
-    /// `firstSeen → lastSeen`, the way the sessions table's Duration column
-    /// prints it (`pacerSessionDuration`).
-    private static func durationLabel(for session: SessionRow) -> String {
-        pacerSessionDuration(session.lastSeenAt.timeIntervalSince(session.firstSeenAt))
-    }
-
-    // MARK: - Tokens
-
-    @ViewBuilder
-    private func tokensCard(for session: SessionRow) -> some View {
+    private func tokens(_ used: TokenBreakdown) -> some View {
         PacerCard("Tokens") {
             VStack(alignment: .leading, spacing: 8) {
-                tokenRow("Input", session.cumulativeInputTokens, hint: "uncached prompt bytes")
-                tokenRow("Output", session.cumulativeOutputTokens, hint: "model response bytes")
-                tokenRow("Cache read", session.cumulativeCacheReadTokens, hint: "served from prompt cache")
-                tokenRow("Cache write 5m", session.cumulativeCacheCreation5mTokens, hint: "created in 5-minute tier")
-                if session.cumulativeCacheCreation1hTokens > 0 {
-                    tokenRow("Cache write 1h", session.cumulativeCacheCreation1hTokens, hint: "created in 1-hour tier (priced higher)")
+                row("Input", used.inputTokens, "uncached prompt bytes")
+                row("Output", used.outputTokens, "model response bytes")
+                row("Cache read", used.cacheReadTokens, "served from prompt cache")
+                row("Cache write 5m", used.cacheCreation5mTokens, "created in 5-minute tier")
+                if used.cacheCreation1hTokens > 0 {
+                    row("Cache write 1h", used.cacheCreation1hTokens, "created in 1-hour tier (priced higher)")
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private func tokenRow(_ label: String, _ count: Int64, hint: String) -> some View {
+    private func row(_ label: String, _ count: Int64, _ hint: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label)
@@ -202,97 +116,43 @@ struct SessionDetailView: View {
         }
     }
 
-    // MARK: - Metadata
-
-    @ViewBuilder
-    private func metadataCard(for session: SessionRow) -> some View {
+    private func details(_ session: SessionUsed) -> some View {
         PacerCard("Details") {
             VStack(alignment: .leading, spacing: 10) {
-                metadataRow(
-                    "First seen",
-                    value: Self.dateLabel(session.firstSeenAt)
-                )
-                metadataRow(
-                    "Last seen",
-                    value: Self.dateLabel(session.lastSeenAt)
-                )
-                if let v = session.ccVersion, !v.isEmpty {
-                    metadataRow("Claude Code", value: v)
-                }
-                metadataRow("Project path", value: session.projectPath, monospaced: true)
-                metadataRow(
-                    "Session ID",
-                    value: session.sessionId,
-                    monospaced: true,
-                    selectable: true
-                )
+                if let name = session.name { detail("Name", name) }
+                detail("First seen", session.firstAt.formatted(date: .abbreviated, time: .shortened))
+                detail("Last seen", session.lastAt.formatted(date: .abbreviated, time: .shortened))
+                if let client = session.client { detail(session.agent, client) }
+                detail("Project path", session.place ?? Usage.unknown, monospaced: true)
+                detail("Session ID", id, monospaced: true)
+                    .textSelection(.enabled)
             }
         }
     }
 
-    @ViewBuilder
-    private func metadataRow(
-        _ label: String,
-        value: String,
-        monospaced: Bool = false,
-        selectable: Bool = false
-    ) -> some View {
+    private func detail(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 100, alignment: .leading)
-            let valueView = Text(value)
-                .font(monospaced
-                      ? .system(size: 11, design: .monospaced)
-                      : .system(size: 12))
+            Text(value)
+                .font(monospaced ? .system(size: 11, design: .monospaced) : .system(size: 12))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if selectable {
-                valueView.textSelection(.enabled)
-            } else {
-                valueView
-            }
             Spacer()
         }
     }
 
-    /// Shared formatter for `dateLabel` — was constructed per call,
-    /// now reused across the metadata card's "First seen" / "Last
-    /// seen" rows (and any future surface that needs the same shape).
-    private static let dateLabelFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        f.timeZone = .current
-        return f
-    }()
-
-    /// Long-form date for the metadata card. Pinned to the user's
-    /// timezone so a 23:59 session doesn't read "tomorrow."
-    private static func dateLabel(_ date: Date) -> String {
-        dateLabelFormatter.string(from: date)
-    }
-
-    /// Walk `~/.claude/projects/*` looking for `<sessionId>.jsonl`.
-    /// Same approach the prior inline transcript-reveal button used —
-    /// a worktree-spawned subagent's session lives under a different
-    /// encoded-cwd directory than its parent project.
-    private static func transcriptURL(for sessionId: String) async -> URL? {
+    /// Claude Code's file of it, only to show where it is. A session that a worktree began is in
+    /// another folder than its project's, so all of them are looked at for the name.
+    private static func transcript(of id: String) async -> URL? {
         await Task.detached {
-            let fm = FileManager.default
-            let root = fm.homeDirectoryForCurrentUser
-                .appendingPathComponent(".claude/projects", isDirectory: true)
-            guard let dirs = try? fm.contentsOfDirectory(
-                at: root, includingPropertiesForKeys: nil
-            ) else { return nil }
-            for dir in dirs {
-                let candidate = dir.appendingPathComponent("\(sessionId).jsonl")
-                if fm.fileExists(atPath: candidate.path) {
-                    return candidate
-                }
-            }
-            return nil as URL?
+            let files = FileManager.default
+            let projects = files.homeDirectoryForCurrentUser.appending(path: ".claude/projects")
+            let folders = try? files.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)
+            return folders?.lazy.map { $0.appending(path: "\(id).jsonl") }
+                .first { files.fileExists(atPath: $0.path) }
         }.value
     }
 }

@@ -9,7 +9,7 @@ import SwiftUI
 /// the active collection id, `""` for All; it is read by the caller in its own
 /// `body` and passed in (AGENTS.md, "SwiftUI state and data flow").
 public struct PacerCollectionFilterBar: View {
-    public struct Chip: Identifiable {
+    public struct Chip: Identifiable, Equatable, Sendable {
         public let id: String
         public let name: String
         public let hue: Color

@@ -23,15 +23,18 @@ characters). Every name in here is made up, and has to stay so: the repository i
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import random
 import signal
+import socket as stdlib_socket
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 PACERD = Path(__file__).resolve().parent.parent / "Vendor/pacerd/pacerd"
 MINUTE, HOUR, DAY = 60.0, 3600.0, 86400.0
@@ -43,7 +46,10 @@ ACCOUNTS = {
     "0000610b-0000-4000-8000-00000000610b": ("Globex", 0.30, 45, 600),
     "00001217-0000-4000-8000-000000001217": ("Initech", 0.08, 25, 250),
 }
-PROJECTS = {"storefront": 8, "billing-api": 5, "mobile-app": 4, "infra": 2, "docs-site": 2, "data-jobs": 1}
+# The folders that agents run in, and how often. `storefront.checkout` is a worktree of `storefront`,
+# `docs-next` began as a copy of `docs-site`, `data-jobs` is no repository, and `old-shop` is gone.
+FOLDERS = {"storefront": 4, "storefront/web": 3, "storefront/server": 1, "storefront.checkout": 1, "billing-api": 5,
+           "mobile-app": 4, "infra": 2, "docs-site": 2, "docs-next": 1, "data-jobs": 1, "old-shop": 1}
 # Dollars for a million tokens, only to let the limits rise about as they would.
 MODELS = {"claude-opus-4-8": (6, 5, 25), "claude-sonnet-5": (3, 3, 15), "claude-fable-5": (2, 10, 50),
           "claude-haiku-4-5-20251001": (2, 1, 5)}
@@ -118,9 +124,7 @@ class History:
         os.utime(file, (at, at))
 
     def session(self, nth: int, account: str) -> dict:
-        project = self.chance.choices(list(PROJECTS), list(PROJECTS.values()))[0]
-        cwd = self.home / "code" / project
-        cwd.mkdir(parents=True, exist_ok=True)
+        cwd = self.home / "code" / self.chance.choices(list(FOLDERS), list(FOLDERS.values()))[0]
         return {"id": f"{nth:08x}-0000-4000-8000-{nth:012x}", "account": account, "cwd": str(cwd), "read": 12_000,
                 "file": self.home / ".claude/projects" / str(cwd).replace("/", "-").replace(".", "-")}
 
@@ -139,6 +143,24 @@ class History:
                 session["told"] = now
                 self.reading(now, session, "claude-opus-4-8")
             time.sleep(2)
+
+    def checkouts(self) -> None:
+        code = self.home / "code"
+        me = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"} | {
+            f"GIT_{who}_{what}": "someone@acme.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+
+        def git(*words) -> None:
+            subprocess.run(["git", *map(str, words)], env=me, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        for name in ("storefront", "billing-api", "mobile-app", "infra", "docs-site"):
+            git("init", "-q", code / name)
+            git("-C", code / name, "commit", "-q", "--allow-empty", "-m", f"Begin {name}")
+            git("-C", code / name, "remote", "add", "origin", f"https://git.example/acme/{name}.git")
+        git("clone", "-q", code / "docs-site", code / "docs-next")
+        git("-C", code / "docs-next", "remote", "set-url", "origin", "https://git.example/acme/docs-next.git")
+        git("-C", code / "storefront", "worktree", "add", "-q", "-b", "checkout", code / "storefront.checkout")
+        for name in ("storefront/web", "storefront/server", "data-jobs"):
+            (code / name).mkdir(exist_ok=True)
 
     def write(self, days: int) -> None:
         chance, plan = self.chance, []
@@ -168,6 +190,7 @@ class History:
             if at - session.get("told", 0) > 15 * MINUTE or at > self.now - 10 * MINUTE:
                 session["told"] = at
                 self.reading(at, session, model)
+        self.checkouts()
         for session, lines in texts.values():
             session["file"].mkdir(parents=True, exist_ok=True)
             (session["file"] / f"{session['id']}.jsonl").write_text("\n".join(lines) + "\n")
@@ -188,6 +211,42 @@ class History:
         (swap / "claude-swap.log").write_text("".join(
             f"{at:%Y-%m-%d %H:%M:%S},000 - INFO - Switched from account {one} to {other}\n"
             for at, (one, other) in zip(before, ((1, 2), (2, 3), (3, 1)))))
+
+
+def set_up(socket: Path, goes_on) -> None:
+    """What somebody told Pacer of these projects, once it has found them."""
+    def ask(method: str, path: str, value: object = None) -> dict:
+        body = "" if value is None else json.dumps(value)
+        line = http.client.HTTPConnection("localhost")
+        line.sock = stdlib_socket.socket(stdlib_socket.AF_UNIX)
+        line.sock.connect(str(socket))
+        line.request(method, path, body or None)
+        return json.loads(line.getresponse().read())
+
+    known: dict = {}
+    while goes_on() and not {"storefront", "billing-api", "mobile-app", "infra", "data-jobs", "old-shop"} <= known.keys():
+        time.sleep(0.5)
+        try:
+            # It is known which ones are the same when it has looked at their folders.
+            known = {it["name"]: it["id"] for it in ask("GET", "/v1/projects")["projects"] if "state" in it}
+        except (OSError, ValueError, KeyError):
+            continue  # it is still starting
+    if not goes_on() or ask("GET", "/v1/collections")["collections"]:
+        return
+    shop, api, mobile = known["storefront"], known["billing-api"], known["mobile-app"]
+    code = str(socket.parent.parent / "home/code")
+    for name, value in {
+        "collection/customers": {"name": "Customers", "order": 1, "projects": [api], "inside": ["shops"]},
+        "collection/shops": {"name": "Shops", "order": 2, "projects": [shop, mobile]},
+        "collection/writing": {"name": "Writing", "order": 3, "hex": "#eb5757"},
+        "collection.folders/writing": {"folders": [f"{code}/docs-*"]},
+        f"project.budget/{quote(shop, safe='')}": {"on": True, "day_usd": 60, "week_usd": 250},
+        f"project.pair/{quote(known['old-shop'], safe='')}/{quote(shop, safe='')}":
+            {"one": False, "project": known["old-shop"], "other": shop},
+        f"project.pair/{quote(known['data-jobs'], safe='')}/{quote(known['infra'], safe='')}":
+            {"one": True, "project": known["data-jobs"], "other": known["infra"]},
+    }.items():
+        ask("PUT", f"/v1/settings/{name}", value)
 
 
 def main() -> int:
@@ -214,6 +273,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: daemon.terminate())
     print(f"PACER_SOCKET={socket}", flush=True)
     try:
+        set_up(socket, lambda: daemon.poll() is None)
         if asked.busy:
             history.work(lambda: daemon.poll() is None)
         return daemon.wait()

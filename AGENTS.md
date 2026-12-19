@@ -159,9 +159,12 @@ And what is left to the card:
   each its own read of the same route.
 - **A missing cost is `nil`, never `0`,** and the view says that the price is not known.
 - An account's, project's or session's id is only for asking. What people read is its name.
-- **Writing is asking the daemon to.** A name, a merge or a rule goes through a function of
-  `PacerClient` (none is there yet: the first route that writes brings it). The daemon then says what
-  changed, and every view that shows it asks again. Nothing is changed on screen by hand.
+- **Writing is asking the daemon to.** A name, a color or a rule goes through `PacerClient`:
+  `change(.projectBudget(id)) { $0["day_usd"] = 20 }` for one whose value has fields, as that keeps
+  those this app does not know, `set` for yes, no and moments, and `remove`
+  (`core/docs/settings.md` has each one's value). The daemon then says what changed, and every view
+  that shows it asks again. Nothing is changed on screen by hand. Where it fails, the view shows
+  `whyNotSaved` of the error.
 
 **To take over a screen:** remove its lines from the list in `project.yml`, rewrite the files, give
 its tab its place in `ContentView.tab`, and add a page to `LiveRenderMode.Page`. Another part of the
@@ -384,6 +387,7 @@ Pacer can draw its own views, off-screen, to PNGs:
 make render-live                           # every page, all accounts together and then each
 make render-live PAGES=menu SCOPES=all     # or name them
 make render-live PAGES=menu HOLD=60        # what the page costs while it is open, no pictures
+make render-live PAGES=models SETTINGS=pacer.models.grouping=family   # with settings for this run only
 ```
 
 They land in `screenshots/live/` (gitignored) and an agent can open them with its file tools, never

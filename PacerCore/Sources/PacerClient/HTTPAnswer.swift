@@ -1,5 +1,19 @@
 import Foundation
 
+struct HTTPRequest: Sendable {
+    enum Method: String, Sendable { case get = "GET", put = "PUT", delete = "DELETE" }
+
+    var method = Method.get
+    var path: String
+    /// JSON.
+    var body: String?
+
+    var text: String {
+        let length = body.map { "Content-Length: \($0.utf8.count)\r\n" } ?? ""
+        return "\(method.rawValue) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\(length)\r\n\(body ?? "")"
+    }
+}
+
 /// An answer as it comes in over a `SocketLine`: the head at once, the body piece by piece.
 /// As much of HTTP/1.1 as the daemon speaks: a body with a length, in chunks, or up to the end
 /// of the connection.
@@ -17,9 +31,9 @@ struct HTTPAnswer {
         case over
     }
 
-    /// Asks for `path` on `line` and waits for the head of the answer.
-    init(to path: String, on line: SocketLine) throws {
-        try line.send("GET \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    /// Sends `request` on `line` and waits for the head of the answer.
+    init(to request: HTTPRequest, on line: SocketLine) throws {
+        try line.send(request.text)
         self.line = line
         waiting = Data()
         guard let head = try Self.take(upTo: Data("\r\n\r\n".utf8), of: &waiting, from: line) else {
