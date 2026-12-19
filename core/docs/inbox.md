@@ -51,7 +51,8 @@ stored. The daemon runs it at the start, when the folder changes, and every few 
    that uses the name again starts a new file. A statusline's file younger than a minute stays,
    for the next redraw to look at.
 2. Read all of `taken/`, also what an earlier Pacer did not finish, and the files that stayed.
-3. Store it. Then delete what is in `taken/`.
+3. Store it, and wait until the disk has it, as from then on the store has the only copy
+   (`Batch::only_copy`). Then delete what is in `taken/`.
 
 Whoever does this holds the store's right to write, so there are never two at it. The others do
 not wait: `pacer gate` and the commands around it read `inbox/` and then `taken/` without moving
@@ -65,6 +66,11 @@ itself. So with one, a level that did not move can look up to five minutes older
 Ended at any moment, the next one does it again, and a fact stored twice is one fact. A file that
 cannot be read is left for a minute, as its writer may be in the middle of it, then counted as
 skipped and deleted. While 2,000 files in `taken/` cannot be stored, no more are moved.
+
+**A message of a newer form** than this Pacer knows goes to `inbox/newer-than-<form>/`, named
+after the form that this Pacer does know. The first Pacer that knows a newer one takes it in from
+there. It waits for 30 days, and of more than 2,000 the oldest go. Until then every answer says
+that Pacer is older than its plugin.
 
 ## What a doctor must check
 

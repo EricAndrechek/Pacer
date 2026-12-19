@@ -55,9 +55,13 @@ struct Said {
     pass: Pass,
 }
 
-/// A message that could not be read. Nothing of it was used.
+/// Why nothing of a message was used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Unreadable;
+enum Unused {
+    Unreadable,
+    /// It is in a form that a later version knows.
+    Newer,
+}
 
 /// Reads messages of both kinds. There is one for all of them, as what one said need not
 /// be stored again from another.
@@ -79,8 +83,14 @@ impl Decoder {
         }
     }
 
-    /// Whether the message could be read. Either way `said` is told.
-    fn read(&mut self, from: Origin, message: &[u8], received: UtcMs, said: &mut Said) -> bool {
+    /// Adds to `said` what the message says, or that it could not be read.
+    fn read(
+        &mut self,
+        from: Origin,
+        message: &[u8],
+        received: UtcMs,
+        said: &mut Said,
+    ) -> Result<(), Unused> {
         let read = match from {
             Origin::Plugin => plugin::read(
                 message,
@@ -93,10 +103,10 @@ impl Decoder {
                 statusline::read(message, received, &self.writer, &mut self.redraws)
             }
         };
-        let Ok((link, readings)) = read else {
+        if read == Err(Unused::Unreadable) {
             said.pass.skipped += 1;
-            return false;
-        };
+        }
+        let (link, readings) = read?;
         if let Some(link) = link.filter(|link| self.seen.is_new_link(link)) {
             self.keep(link.into(), said);
         }
@@ -105,7 +115,7 @@ impl Decoder {
                 self.keep(reading.into(), said);
             }
         }
-        true
+        Ok(())
     }
 
     /// The last reading of each limit that was held back as a repeat.
@@ -127,9 +137,9 @@ type Told = (Option<AccountLink>, Vec<LimitReading>);
 
 /// The first JSON value of a message. Two writers of one file can leave the end of a
 /// longer message after a shorter one.
-fn first<'de, T: serde::Deserialize<'de>>(message: &'de [u8]) -> Result<T, Unreadable> {
+fn first<'de, T: serde::Deserialize<'de>>(message: &'de [u8]) -> Result<T, Unused> {
     let mut values = serde_json::Deserializer::from_slice(message).into_iter::<T>();
-    values.next().and_then(Result::ok).ok_or(Unreadable)
+    values.next().and_then(Result::ok).ok_or(Unused::Unreadable)
 }
 
 /// What both sources know the same way about a reading.

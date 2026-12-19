@@ -2,15 +2,15 @@
 
 use pacer_domain::{ErrorKind, ModelId, ProviderError, SessionId, WindowId, WriterId};
 
-use super::answers::{NO_MODEL, Unusable};
+use super::answers::{Missing, NO_MODEL};
 use super::wire::{Line, Refusal, Retry};
 use crate::provider;
 
 /// The note that stands in place of an answer.
-pub fn refusal(line: &Line, said: &Refusal, writer: &WriterId) -> Result<ProviderError, Unusable> {
+pub fn refusal(line: &Line, said: &Refusal, writer: &WriterId) -> Result<ProviderError, Missing> {
     let status = said.api_error_status.get();
     let mut error = error(line, writer, kind(said), status)?;
-    let message = line.message.0.as_ref();
+    let message = line.message.0.get();
     let model = line.requested_model.get();
     let model = model.or(message.and_then(|message| message.model.get()));
     error.model = model.filter(|model| *model != NO_MODEL).map(ModelId::new);
@@ -22,7 +22,7 @@ pub fn refusal(line: &Line, said: &Refusal, writer: &WriterId) -> Result<Provide
     };
     set("error", said.error.get().map(Into::into));
     set("api_error", said.api_error.get().map(Into::into));
-    if let Some(quota) = &said.quota_limits.0 {
+    if let Some(quota) = said.quota_limits.0.get() {
         set("quota_status", quota.status.get().map(Into::into));
         // In seconds, as it was said.
         set("resets_at", quota.resets_at.get().map(Into::into));
@@ -35,8 +35,8 @@ pub fn refusal(line: &Line, said: &Refusal, writer: &WriterId) -> Result<Provide
 }
 
 /// The note that a request failed and is about to be sent again.
-pub fn retry(line: &Line, said: &Retry, writer: &WriterId) -> Result<ProviderError, Unusable> {
-    let failure = said.error.0.as_ref();
+pub fn retry(line: &Line, said: &Retry, writer: &WriterId) -> Result<ProviderError, Missing> {
+    let failure = said.error.0.get();
     let status = failure.and_then(|failure| failure.status.get());
     let mut error = error(line, writer, kind_of_status(status), status)?;
     if let Some(request) = failure.and_then(|failure| failure.request_id.get()) {
@@ -55,11 +55,11 @@ fn error(
     writer: &WriterId,
     kind: ErrorKind,
     status: Option<u64>,
-) -> Result<ProviderError, Unusable> {
+) -> Result<ProviderError, Missing> {
     Ok(ProviderError {
         provider: provider(),
         writer: writer.clone(),
-        at: line.at().ok_or(Unusable::Missing("timestamp"))?,
+        at: line.at().ok_or(Missing("timestamp"))?,
         kind,
         status: status.and_then(|status| u16::try_from(status).ok()),
         session: line.session().map(SessionId::new),
@@ -78,7 +78,7 @@ fn kind(said: &Refusal) -> ErrorKind {
             // was used up, and waiting for a reset would not help.
             Some("model_requires_usage_credits") => ErrorKind::Failed,
             Some("usage_limit_reached") => ErrorKind::LimitReached,
-            _ if said.quota_limits.0.is_some() => ErrorKind::LimitReached,
+            _ if said.quota_limits.0.get().is_some() => ErrorKind::LimitReached,
             // Older notes say it only in words: Claude Code's own when a limit is
             // used up, the API's when requests came too fast.
             _ if repeats_the_api(said) => ErrorKind::TooFast,
@@ -100,8 +100,8 @@ fn kind_of_status(status: Option<u64>) -> ErrorKind {
 }
 
 fn repeats_the_api(said: &Refusal) -> bool {
-    let content = said.message.0.as_ref().and_then(|m| m.content.0.as_ref());
-    let mut notices = content.into_iter().flatten().filter_map(|n| n.0.as_ref());
+    let content = said.message.0.get().and_then(|m| m.content.0.get());
+    let mut notices = content.into_iter().flatten().filter_map(|n| n.0.get());
     notices.any(|notice| {
         notice
             .text

@@ -232,6 +232,25 @@ fn a_wait_that_is_told_to_stop_is_gone_at_once() {
     }
 }
 
+#[test]
+fn a_plugin_newer_than_pacer_is_said() {
+    let home = home();
+    statusline(&home, "1-1", 70, 40);
+    let newer = home.data().join("inbox/plugin-1-acme-opus.json");
+    fs::write(newer, json!({"v": 99, "session": "s1"}).to_string()).unwrap();
+    for _ in 0..2 {
+        let (exit, out, err) = said(&home.run("gate"));
+        assert!(exit == Some(0) && out.contains("5h 40%"), "{out}");
+        assert!(
+            err.starts_with("pace: Pacer is older than its plugin"),
+            "{err}"
+        );
+    }
+    // Usage has no use for it, and nothing of that is missing.
+    let usage = home.json("usage all");
+    assert_eq!(usage["notes"][0]["code"], "older_than_plugin", "{usage}");
+}
+
 #[cfg(unix)]
 #[test]
 fn it_judges_even_where_it_cannot_write() {

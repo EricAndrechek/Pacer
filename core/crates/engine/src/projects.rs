@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pacer_domain::{FolderObservation, ProjectId, Projects, Usage, project_of};
+use pacer_domain::{FolderObservation, ProjectId, Projects, Usage, projects_of};
 use pacer_ports::{Bucket, Dim, FolderLooks, Store, StoreResult, UsageRow};
 
 use crate::usage::held;
@@ -111,7 +111,10 @@ fn here<'f>(
     let mut newest = BTreeMap::new();
     for folder in folders {
         let looks: Vec<_> = folder.looks.iter().collect();
-        let id = project_of(&folder.writer, &folder.folder, &looks);
+        // What is there now. Where a project was before another took its place is no help.
+        let Some((_, id)) = projects_of(&folder.writer, &folder.folder, &looks).pop() else {
+            continue;
+        };
         let id = projects.shown_as(&id);
         let seen = looks.iter().rev().find(|look| look.repository.is_some());
         let repository = seen.and_then(|look| look.repository.as_ref());

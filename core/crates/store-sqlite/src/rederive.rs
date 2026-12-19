@@ -5,16 +5,38 @@
 //! new cost (sums.rs), which is then worked out again, so nothing a batch brings has to
 //! be known here. The last step puts the new costs in place, a row of `usage` each and
 //! not a request. Projects are that last step: there are as many as folders.
+//!
+//! **Two versions of Pacer on one store**, such as a daemon that still runs and a command
+//! that was just updated, have different rules. Each would find totals that are not its
+//! own and count everything again, in turns, for ever. So a store remembers the Pacer
+//! that began to count it last, and an older one with other rules leaves it alone. Versions
+//! decide and not the rules themselves, because of two price lists neither is a higher
+//! number. With the same rules nothing is counted again, and any version may write.
 
 use pacer_domain::UsageTotal;
-use pacer_ports::Rederive;
+use pacer_ports::{Rederive, StoreError};
 use rusqlite::{Connection, params};
 
-use crate::counting::{COUNTING, Writing};
+use crate::counting::{COUNTING, PACER, Writing};
 use crate::error::Result;
-use crate::works;
 
 impl Writing<'_> {
+    /// Comes before a change of the rules, unless a newer Pacer has made the ones there are.
+    pub fn take_over(&self) -> Result<()> {
+        let sql = "SELECT counted_by FROM meta";
+        let counted_by: i64 = self.db.query_row(sql, [], |row| row.get(0))?;
+        if counted_by > PACER {
+            return Err(StoreError::CountedByNewer.into());
+        }
+        // Not only when all is done. Several commands may do it a part at a time, and an
+        // older Pacer that came in between would begin to undo it.
+        if counted_by < PACER {
+            self.db
+                .execute("UPDATE meta SET counted_by = ?1", [PACER])?;
+        }
+        Ok(())
+    }
+
     pub fn rederive(&mut self, requests: usize) -> Result<Rederive> {
         let sql = "SELECT counting, projects FROM meta";
         let (counting, projects): (i64, Option<i64>) = self
@@ -46,11 +68,13 @@ impl Writing<'_> {
              DELETE FROM reprice; \
              UPDATE model SET version = target, target = NULL WHERE target IS NOT NULL;",
         )?;
-        if moved {
-            works::find_projects(self.db, &mut self.memory.texts, self.derive, None)?;
-        }
         self.memory.sums = Default::default();
         self.memory.works = Default::default();
+        if moved {
+            self.find_projects(None)?;
+            self.settle_totals()?;
+            self.memory.sums.write(self.db)?;
+        }
         self.finish()?;
         Ok(Rederive::Done)
     }

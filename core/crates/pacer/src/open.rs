@@ -10,7 +10,7 @@ use pacer_api::{About, source_name};
 use pacer_domain::price::PriceFileError;
 use pacer_engine::{Engine, Freshness, News, Rules, State, Work, price_list};
 use pacer_platform_native::git::GitFolders;
-use pacer_platform_native::{Locations, SystemClock};
+use pacer_platform_native::{Locations, SystemClock, ThisHost};
 use pacer_ports::{Clock, Provider, Store, StoreError, UsageSource, Wake};
 use pacer_source_claude::{Inbox, Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
@@ -41,6 +41,7 @@ pub struct Pacer {
     rules: Rules,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
+    host: ThisHost,
     /// The saved price list could not be used.
     pub prices_broken: Option<PriceFileError>,
 }
@@ -107,6 +108,7 @@ impl Pacer {
             rules: Rules::new(&prices),
             clock,
             folders: GitFolders::default(),
+            host: ThisHost::new(VERSION),
             prices_broken,
         })
     }
@@ -118,6 +120,7 @@ impl Pacer {
             self.clock.as_ref(),
             &self.folders,
         )
+        .on(&self.host)
     }
 
     /// The daemon that takes in what is new, if one answers.
@@ -171,6 +174,10 @@ fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
     Failure::no_answer(match error {
         StoreError::NewerSchema { .. } => format!(
             "The store in {folder} was written by a newer Pacer. Update this one to read it."
+        ),
+        StoreError::TrialSchema { .. } => format!(
+            "The store in {folder} is from a trial version of Pacer, which this one cannot read. \
+             Move it away, and Pacer reads your history again."
         ),
         StoreError::Corrupt(what) => {
             format!("The store in {folder} cannot be used: {what}. Nothing was changed.")

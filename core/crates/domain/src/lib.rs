@@ -40,10 +40,10 @@ pub use limit::{
     Amount, AtEnd, LIMIT_BUCKET_MS, LimitId, LimitReading, LimitScope, WindowKind, same_cycle,
     settle_limits,
 };
-pub use machine::MachineObservation;
-pub use project::{PROJECT_RULES, Project, ProjectChoice, Projects, Suggestion, Why, project_of};
+pub use machine::{MachineObservation, StoreFile};
+pub use project::{PROJECT_RULES, Project, ProjectChoice, Projects, Suggestion, Why, projects_of};
 pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};
-pub use request::{ReportedCost, Request, RequestId, settle};
+pub use request::{ReportedCost, Request, RequestId, TRANSCRIPT, settle};
 pub use session::{SessionEvent, SessionEventKind};
 pub use setting::{SettingChange, SettingScope};
 pub use time::{Day, Month, SLOT_MS, Slot, SlotSpan, UtcMs, Zone};

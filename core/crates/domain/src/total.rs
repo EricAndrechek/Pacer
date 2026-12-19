@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::fact::{FactKey, Invalid, Kind, amount, bounded, in_order, moment, named, spelled};
 use crate::{
-    AccountId, Extras, ModelId, ProviderId, ReportedCost, Request, SessionId, Tokens, TurnId,
-    UtcMs, WriterId,
+    AccountId, Extras, ModelId, ProviderId, ReportedCost, Request, SessionId, SourceId, Tokens,
+    TurnId, UtcMs, WriterId,
 };
 
 /// Usage known only as a total: of a session, a turn, or a stretch of time such
@@ -16,6 +16,9 @@ pub struct UsageTotal {
     /// See [`Request::other_writers`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_writers: Vec<WriterId>,
+    /// See [`Request::source`].
+    pub source: SourceId,
+    pub reader: u32,
     /// When the provider said it. A later total of the same work replaces it.
     pub at: UtcMs,
     /// What it covers: everything that matches each of these that is set.
@@ -39,8 +42,21 @@ pub struct UsageTotal {
     pub tokens: Tokens,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<ReportedCost>,
+    /// Off for one that is kept to be held against the requests and is in no sum,
+    /// whether or not any of them is known: an agent's own account of a session, say,
+    /// which has work in it that the agent writes down nowhere else.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub counted: bool,
     #[serde(flatten)]
     pub extras: Extras,
+}
+
+fn on() -> bool {
+    true
+}
+
+fn is_on(counted: &bool) -> bool {
+    *counted
 }
 
 impl UsageTotal {
@@ -78,6 +94,7 @@ impl Kind for UsageTotal {
         FactKey::join(&[
             "total",
             self.provider.as_str(),
+            self.source.as_str(),
             owner,
             id,
             self.session.as_ref().map_or("", SessionId::as_str),
@@ -94,6 +111,7 @@ impl Kind for UsageTotal {
 
     fn check(&self) -> Result<(), Invalid> {
         in_order(&self.writer, &self.other_writers)?;
+        named("source", self.source.as_str())?;
         if self.session.is_none()
             && self.turn.is_none()
             && (self.from.is_none() || self.to.is_none())
@@ -114,9 +132,12 @@ impl Kind for UsageTotal {
         self.tokens.check()
     }
 
+    /// A sum grows, so the later one is kept. Of two that say the same time, what the
+    /// newer reader made of it, then the larger.
     fn beats(&self, other: &Self) -> bool {
-        self.at
-            .cmp(&other.at)
+        let rank = |total: &Self| (total.at, total.reader, total.tokens.output);
+        rank(self)
+            .cmp(&rank(other))
             .then_with(|| spelled(other).cmp(&spelled(self)))
             .is_gt()
     }

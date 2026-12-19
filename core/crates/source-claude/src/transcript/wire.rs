@@ -6,7 +6,8 @@
 
 use serde::Deserialize;
 
-use super::loose::{Amount, Count, Flag, List, Names, Object, Text};
+use super::loose::{Amount, Count, Flag, List, Object, Text};
+use super::usage::Usage;
 
 /// Any line. Lines of every kind share their outer fields.
 #[derive(Debug, Default, Deserialize)]
@@ -84,60 +85,6 @@ pub struct CacheMiss<'a> {
     pub kind: Text<'a>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, bound(deserialize = "'de: 'a"))]
-pub struct Usage<'a> {
-    pub input_tokens: Count,
-    pub output_tokens: Count,
-    pub cache_read_input_tokens: Count,
-    /// Both kinds of cache write together.
-    pub cache_creation_input_tokens: Count,
-    pub cache_creation: Object<CacheWrites>,
-    pub output_tokens_details: Object<OutputDetails>,
-    pub speed: Text<'a>,
-    pub inference_geo: Text<'a>,
-    pub service_tier: Text<'a>,
-    pub server_tool_use: Object<ServerTools>,
-    /// One for each model call behind the answer.
-    pub iterations: List<Call<'a>>,
-}
-
-/// Cache writes by how long they last, which are priced differently.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct CacheWrites {
-    pub ephemeral_5m_input_tokens: Count,
-    pub ephemeral_1h_input_tokens: Count,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct OutputDetails {
-    pub thinking_tokens: Count,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ServerTools {
-    pub web_search_requests: Count,
-    pub web_fetch_requests: Count,
-}
-
-/// One model call of an answer that took several, such as a first attempt on
-/// another model.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, bound(deserialize = "'de: 'a"))]
-pub struct Call<'a> {
-    #[serde(rename = "type")]
-    pub kind: Text<'a>,
-    pub model: Text<'a>,
-    pub input_tokens: Count,
-    pub output_tokens: Count,
-    pub cache_read_input_tokens: Count,
-    pub cache_creation_input_tokens: Count,
-    pub cache_creation: Object<CacheWrites>,
-}
-
 /// What an assistant line says when, in place of an answer, it reports an error.
 /// Read on its own because such lines are rare.
 #[derive(Debug, Default, Deserialize)]
@@ -190,47 +137,3 @@ pub struct RetryError<'a> {
     pub status: Count,
     pub request_id: Text<'a>,
 }
-
-/// The names of the fields of one line's usage.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct UsageNames {
-    pub message: Object<MessageNames>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct MessageNames {
-    pub usage: Names,
-}
-
-/// Every field of a usage whose meaning is known, whether or not Pacer has a use
-/// for it. Another one may be a new kind of token: billed, and not counted.
-/// `fallback_credit` has only ever been null, so what it counts is still unknown.
-pub const KNOWN_USAGE: &[&str] = &[
-    "cache_creation",
-    "cache_creation.ephemeral_1h_input_tokens",
-    "cache_creation.ephemeral_5m_input_tokens",
-    "cache_creation_input_tokens",
-    "cache_read_input_tokens",
-    "inference_geo",
-    "input_tokens",
-    "iterations",
-    "iterations.cache_creation",
-    "iterations.cache_creation.ephemeral_1h_input_tokens",
-    "iterations.cache_creation.ephemeral_5m_input_tokens",
-    "iterations.cache_creation_input_tokens",
-    "iterations.cache_read_input_tokens",
-    "iterations.input_tokens",
-    "iterations.model",
-    "iterations.output_tokens",
-    "iterations.type",
-    "output_tokens",
-    "output_tokens_details",
-    "output_tokens_details.thinking_tokens",
-    "server_tool_use",
-    "server_tool_use.web_fetch_requests",
-    "server_tool_use.web_search_requests",
-    "service_tier",
-    "speed",
-];

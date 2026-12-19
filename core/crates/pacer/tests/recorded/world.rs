@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use pacer_domain::{
     AccountId, AccountLink, Amount, Evidence, Extras, Fact, LimitReading, LimitScope, ModelId,
-    Request, RequestId, SessionId, SourceId, Tokens, UtcMs, WindowId, WindowKind, WriterId,
+    Request, RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind,
+    WriterId,
 };
 use pacer_engine::{Rules, price_list};
 use pacer_ports::{Batch, Rederive, Store, WriterRole};
@@ -44,6 +45,9 @@ impl World {
     pub fn new(case: &Value) -> Self {
         let home = Home::new();
         fs::create_dir_all(home.path(".claude/pace")).unwrap();
+        // A store that was used before. What is written into a new one, about the machine,
+        // would be news to the first wait, which then looks again sooner.
+        home.run("json");
         let mut world = Self {
             store: SqliteStore::open(&home.data()).unwrap(),
             home,
@@ -297,12 +301,16 @@ impl World {
                 provider: pacer_source_claude::provider(),
                 writer: self.store.id().clone(),
                 other_writers: vec![],
+                source: SourceId::new(TRANSCRIPT),
+                reader: 1,
                 at: at(self.now),
                 id: RequestId::new(format!("r{}", self.requests), None),
                 session: Some(SessionId::new(session)),
+                other_sessions: vec![],
                 turn: None,
                 model: Some(ModelId::new(model)),
                 folder: None,
+                other_folders: vec![],
                 login: None,
                 client: None,
                 finished: true,

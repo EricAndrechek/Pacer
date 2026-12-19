@@ -2,7 +2,12 @@
 
 mod common;
 
-use common::{Home, OPUS, line};
+use std::fs::{self, File};
+use std::time::{Duration, UNIX_EPOCH};
+
+use common::{Home, OPUS, answer, line};
+use pacer_ports::{Store, Views};
+use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
 /// Two days, two models, two folders.
@@ -73,6 +78,16 @@ fn the_first_run_reads_everything_and_the_next_only_what_is_new() {
         ],
     );
     assert_eq!(home.requests(), 5);
+}
+
+/// It has the requests in it that are counted already.
+#[test]
+fn what_claude_code_says_a_session_cost_is_in_no_sum() {
+    let home = some_work();
+    let before = home.json("usage all");
+    let state = r#"{"type":"cost-state","sessionId":"s1","startTime":1772366400000,"totalCostUSD":9.5,"modelUsage":{"claude-opus-4-5-20251101":{"inputTokens":500,"outputTokens":600,"costUSD":9.5}}}"#;
+    home.transcript("acme/s1.jsonl", &[state.to_owned()]);
+    assert_eq!(home.json("usage all"), before);
 }
 
 #[test]
@@ -217,4 +232,101 @@ fn a_command_that_makes_no_sense_leaves_nothing_behind() {
     assert_eq!(home.text("--version"), "pacer 0.1.0\n");
     assert!(home.text("--help").contains("pacer usage"));
     assert!(!home.data().exists());
+}
+
+/// One folder, cleared and used for another repository: what was done in each stays its
+/// own. A repository that only got another address takes its history along.
+#[test]
+fn a_folder_used_for_another_repository_leaves_the_history_to_the_first() {
+    let home = Home::new();
+    let place = home.path("work");
+    let begin = || {
+        fs::create_dir(&place).unwrap();
+        home.git(&place, "init -q");
+    };
+    let session = |time: &str, name: &str| {
+        let line = line(time, name, OPUS, place.to_str().unwrap());
+        let line = line.replace(r#""s1""#, &format!(r#""{name}""#));
+        home.transcript(&format!("work/{name}.jsonl"), &[line]);
+    };
+    let projects = || -> Vec<_> {
+        let found = home.json("usage all --by project");
+        let rows = found["rows"].as_array().unwrap().iter();
+        let mut rows: Vec<_> = rows
+            .map(|row| {
+                (
+                    row["project"].to_string(),
+                    row["requests"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let (acme, globex) = (
+        r#""git:git.example/acme/web""#,
+        r#""git:git.example/globex/app""#,
+    );
+
+    begin();
+    let then = UNIX_EPOCH + Duration::from_secs(1_772_000_000); // February 2026
+    let made = File::options()
+        .append(true)
+        .open(place.join(".git/description"));
+    made.unwrap().set_modified(then).unwrap();
+    home.git(&place, "remote add origin https://git.example/acme/app.git");
+    session("2026-03-01T12:00:00.000", "s1");
+    assert_eq!(home.requests(), 1);
+    home.git(
+        &place,
+        "remote set-url origin https://git.example/acme/web.git",
+    );
+    session("2026-03-02T12:00:00.000", "s2");
+    assert_eq!(projects(), [(acme.into(), 2)]);
+
+    fs::remove_dir_all(&place).unwrap();
+    begin();
+    home.git(
+        &place,
+        "remote add origin https://git.example/globex/app.git",
+    );
+    session("2096-03-03T12:00:00.000", "s3"); // after now, whenever this is run
+    assert_eq!(projects(), [(acme.into(), 2), (globex.into(), 1)]);
+}
+
+/// The store keeps its id when it is copied, so it says when it was in which file.
+#[test]
+fn a_copied_store_says_that_it_is_a_copy() {
+    let home = some_work();
+    let machines = |data: &str| {
+        let store = SqliteStore::open(&home.path(data)).unwrap();
+        let machines = store.machines().unwrap().value;
+        assert!(machines.iter().all(|it| it.writer == *store.id()));
+        machines
+    };
+    assert_eq!(home.requests(), 3);
+    assert_eq!(home.requests(), 3);
+    let [first] = &machines("data")[..] else {
+        panic!("once, as nothing changed");
+    };
+    assert!(first.store.is_some() && first.kind.is_some());
+    assert_eq!(first.pacer.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+    // A store that is only moved is still the same.
+    fs::rename(home.data(), home.path("moved")).unwrap();
+    fs::create_dir(home.data()).unwrap();
+    for file in fs::read_dir(home.path("moved")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), home.data().join(file.file_name())).unwrap();
+    }
+    for (data, times) in [("moved", 1), ("data", 2), ("data", 2)] {
+        let mut command = home.command("usage all");
+        command.env("PACER_DATA_DIR", home.path(data));
+        answer(&command.output().unwrap());
+        let found = machines(data);
+        assert_eq!(found.len(), times, "{data}");
+        assert_eq!(&found[0], first);
+        let file = |nth: usize| found[nth].store.clone();
+        assert!(times == 1 || file(1) != file(0));
+    }
 }

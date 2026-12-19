@@ -1,11 +1,12 @@
 //! How far a transcript has been read, as the store keeps it.
 
+use std::collections::BTreeSet;
+
 use pacer_domain::UtcMs;
+use pacer_ports::Pass;
 use serde::{Deserialize, Serialize};
 
-/// Raised when a line gives more or other facts than before: every transcript is
-/// then read again from its start, which changes nothing that was right.
-const READER: u32 = 1;
+use super::READER;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -43,6 +44,40 @@ pub struct SoFar {
     /// When the last event about the name says it happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_at: Option<UtcMs>,
+    /// How many lines could not be read, and what else was used that is not counted. Of
+    /// the whole file, so that it is said at every look and not only at the first.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub skipped: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub uncounted: BTreeSet<String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde gives a reference
+fn is_none(count: &u64) -> bool {
+    *count == 0
+}
+
+/// No more names than this: a few say that something is new, and a name with an id in it
+/// would go on for ever.
+const MOST_NAMES: usize = 16;
+
+impl SoFar {
+    /// What there is to say about a transcript that was read this far.
+    pub fn pass(&self) -> Pass {
+        Pass {
+            skipped: self.skipped,
+            uncounted: self.uncounted.clone(),
+            ..Pass::default()
+        }
+    }
+
+    pub fn add_uncounted(&mut self, names: BTreeSet<String>) {
+        for name in names {
+            if self.uncounted.len() < MOST_NAMES {
+                self.uncounted.insert(name);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,11 +107,12 @@ impl Saved {
         }
     }
 
-    /// `None` for one that another version wrote.
+    /// `None` for one that an older version wrote. What a newer one read needs no
+    /// second look by this one: its facts are the better ones.
     pub fn read(state: &[u8]) -> Option<Self> {
         serde_json::from_slice(state)
             .ok()
-            .filter(|saved: &Self| saved.reader == READER)
+            .filter(|saved: &Self| saved.reader >= READER)
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -90,14 +126,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_from_another_version_is_not_used() {
+    fn one_from_an_older_version_is_not_used() {
         let saved = Saved::new(7, "t".into(), Stamp::default(), SoFar::default());
         assert_eq!(Saved::read(&saved.write()), Some(saved.clone()));
-        let other = Saved {
-            reader: READER + 1,
-            ..saved
+        let of = |reader| Saved {
+            reader,
+            ..saved.clone()
         };
-        assert_eq!(Saved::read(&other.write()), None);
+        assert_eq!(Saved::read(&of(READER - 1).write()), None);
+        let newer = of(READER + 1);
+        assert_eq!(Saved::read(&newer.write()), Some(newer));
         assert_eq!(Saved::read(b"{}"), None);
         assert_eq!(Saved::read(b""), None);
     }

@@ -2,9 +2,8 @@
 
 use std::collections::HashMap;
 
-use pacer_domain::{Request, RequestId, Tokens, TurnId, UtcMs, settle};
+use pacer_domain::{ProviderId, Request, RequestId, Tokens, TurnId, UtcMs, settle};
 use rusqlite::{Connection, Row, params, params_from_iter};
-use serde_json::Value;
 
 use crate::error::{Result, UNREADABLE};
 use crate::pack::{Packed, Unpacked};
@@ -16,7 +15,7 @@ const COLUMNS: [&str; 12] = [
     "at",
     "request",
     "message",
-    "local",
+    "known_as",
     "turn",
     "in",
     "out",
@@ -50,41 +49,16 @@ pub struct Stored {
     pub request: Request,
 }
 
-pub fn same_key(one: &Request, other: &Request) -> bool {
-    one.provider == other.provider
-        && one.id == other.id
-        && (!one.id.is_local() || one.writer == other.writer)
-}
-
-/// Whether [`pacer_domain::settle`] must see them together ([`Request::group`]).
-fn same_group(one: &Request, other: &Request) -> bool {
-    match (one.id.request(), other.id.request()) {
-        (Some(id), Some(other_id)) => id == other_id && one.provider == other.provider,
-        _ => same_key(one, other),
-    }
-}
-
-/// The id this machine made for a request that the provider gave none.
-fn local_id(request: &Request) -> Option<String> {
-    if !request.id.is_local() {
-        return None;
-    }
-    match serde_json::to_value(&request.id)
-        .ok()?
-        .get_mut("local")?
-        .take()
-    {
-        Value::String(local) => Some(local),
-        _ => None,
-    }
+/// The same for all that [`settle`] must see together ([`Request::group`]).
+fn group_of(request: &Request) -> (&ProviderId, Option<&str>, Option<&str>) {
+    let id = &request.id;
+    (&request.provider, id.request(), id.stand_in())
 }
 
 /// Where the index keeps every copy of `request`.
 pub fn group(request: &Request) -> i64 {
-    match request.id.request() {
-        Some(id) => Packed::new(id).place(),
-        None => Packed::new(&local_id(request).unwrap_or_default()).place(),
-    }
+    let id = request.id.request().or(request.id.stand_in());
+    Packed::new(id.unwrap_or_default()).place()
 }
 
 /// Writes requests, and remembers what the last ones said.
@@ -109,9 +83,8 @@ impl Writer {
             request,
         } = stored;
         let Said { id: said, rest } = self.say(db, texts, lists, request)?;
-        let local = local_id(request);
         let id = request.id.request();
-        let message = request.id.message().or(local.as_deref());
+        let message = request.id.message().or(request.id.stand_in());
         let turn = request.turn.as_ref().map(TurnId::as_str);
         let turn = texts.id_or_none(db, turn)?;
         let count = |tokens: Option<u64>| tokens.map(u64::cast_signed);
@@ -183,12 +156,16 @@ fn repeating(request: &Request, key: &mut Vec<u8>) -> Result<bool> {
         provider,
         writer,
         other_writers,
+        source,
+        reader,
         at: _,
         id,
         session,
+        other_sessions,
         turn: _,
         model,
         folder,
+        other_folders,
         login,
         client,
         finished,
@@ -210,6 +187,12 @@ fn repeating(request: &Request, key: &mut Vec<u8>) -> Result<bool> {
         .iter()
         .for_each(|writer| add(Some(writer.as_str())));
     add(None);
+    let sessions = other_sessions.iter().map(|id| id.as_str());
+    sessions.for_each(|session| add(Some(session)));
+    add(None);
+    other_folders.iter().for_each(|folder| add(Some(folder)));
+    add(None);
+    add(Some(source.as_str()));
     add(session.as_ref().map(|id| id.as_str()));
     add(model.as_ref().map(|id| id.as_str()));
     add(folder.as_deref());
@@ -218,12 +201,18 @@ fn repeating(request: &Request, key: &mut Vec<u8>) -> Result<bool> {
     add(speed.as_deref());
     add(region.as_deref());
     key.push(u8::from(*finished));
+    key.extend(reader.to_le_bytes());
     serde_json::to_writer(&mut *key, extras)?;
     // Only a request of several parts is another than its ids alone make.
-    let whole = id
-        .request()
-        .is_none_or(|request| *id == RequestId::new(request, id.message().map(str::to_owned)));
-    Ok(whole && cost.is_none())
+    Ok(*id == id_of(id.request(), id.message().or(id.stand_in())) && cost.is_none())
+}
+
+/// The id that the two columns make.
+fn id_of(request: Option<&str>, message: Option<&str>) -> RequestId {
+    match request {
+        Some(request) => RequestId::new(request, message.map(str::to_owned)),
+        None => RequestId::known_as(message.unwrap_or_default()),
+    }
 }
 
 /// Reads requests, and remembers what the last ones said.
@@ -237,7 +226,7 @@ impl Reader {
     /// Every stored copy of `request`.
     pub fn copies(&mut self, db: &Connection, request: &Request) -> Result<Vec<Stored>> {
         let mut copies = self.all(db, select!("grp = ?1"), &[group(request)])?;
-        copies.retain(|stored| same_group(&stored.request, request));
+        copies.retain(|stored| group_of(&stored.request) == group_of(request));
         Ok(copies)
     }
 
@@ -261,7 +250,8 @@ impl Reader {
             if stored.settled.is_some() {
                 let copies = self.copies(db, &stored.request)?;
                 let settled = settle(copies.into_iter().map(|copy| copy.request).collect());
-                let same = settled.into_iter().find(|one| one.id == stored.request.id);
+                let mut settled = settled.into_iter();
+                let same = settled.find(|one| one.is_same_fact(&stored.request));
                 stored.request = same.ok_or(UNREADABLE)?;
             }
         }
@@ -284,10 +274,7 @@ impl Reader {
             let text: Option<Unpacked> = row.get(column)?;
             Ok(text.map(|Unpacked(text)| text))
         };
-        let id = match (text(5)?, text(6)?) {
-            (Some(request), message) => RequestId::new(request, message),
-            (None, local) => RequestId::local(local.ok_or(UNREADABLE)?),
-        };
+        let id = id_of(text(5)?.as_deref(), text(6)?.as_deref());
         let rest: Option<String> = row.get(15)?;
         let mut request = match rest {
             None => {
@@ -330,7 +317,7 @@ impl Reader {
         if let Some(request) = self.said.get(&said) {
             return Ok(request.clone());
         }
-        let request: Request = said::read(db, said, None, ",\"at\":0,\"local\":\"-\"")?;
+        let request: Request = said::read(db, said, None, ",\"at\":0,\"known_as\":\"-\"")?;
         if self.said.len() >= REMEMBERED_FACTS {
             self.said.clear();
         }

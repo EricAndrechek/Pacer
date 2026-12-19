@@ -214,32 +214,11 @@ fn odd_encodings_are_read_or_counted() {
         .map(|request| request.id.request().unwrap().to_owned())
         .collect();
     assert_eq!(ids, ["r1", "r2", "r3"]);
-    assert_eq!(reader.pass, Pass::default());
+    assert_eq!(reader.so_far.skipped, 0);
 
     let wide: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
     reader.line(&wide);
-    assert_eq!((reader.facts.len(), reader.pass.skipped), (3, 1));
-}
-
-#[test]
-fn a_new_name_in_usage_is_reported_without_its_value() {
-    let line = answer(1, "r1").replace(
-        r#""output_tokens":2"#,
-        r#""output_tokens":2,"speed":"fast","new_tokens":5,"fallback_credit":null,"cache_creation":{"ephemeral_1d_input_tokens":9},"acme secret":1"#,
-    );
-    let (facts, pass) = read(
-        &Part::Session,
-        &[&line, &line.replace("new_tokens", "later")],
-    );
-    assert_eq!(requests(&facts).len(), 2);
-    let expected = [
-        "new usage.(not a plain name)",
-        "new usage.cache_creation.ephemeral_1d_input_tokens",
-        "new usage.fallback_credit",
-        "new usage.new_tokens",
-    ];
-    assert_eq!(pass.drift.iter().collect::<Vec<_>>(), expected);
-    assert_eq!(pass.skipped, 0);
+    assert_eq!((reader.facts.len(), reader.so_far.skipped), (3, 1));
 }
 
 #[test]
@@ -248,10 +227,7 @@ fn a_field_that_is_gone_is_reported() {
         .replace(r#""requestId":"r1","#, "")
         .replace(r#""output_tokens":2"#, r#""output":2"#);
     let (_, pass) = read(&Part::Session, &[&line]);
-    let expected = [
-        "missing requestId",
-        "missing usage.output_tokens",
-        "new usage.output",
-    ];
+    let expected = ["missing requestId", "missing usage.output_tokens"];
     assert_eq!(pass.drift.iter().collect::<Vec<_>>(), expected);
+    assert_eq!(pass.uncounted, ["usage.output".to_owned()].into());
 }

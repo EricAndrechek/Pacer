@@ -33,6 +33,8 @@ pub fn of(fact: &Fact) -> Option<String> {
             None => login(&link.provider, &link.writer, link.login.as_ref()),
         },
         Fact::Folder(look) => folder(&look.writer, &look.folder),
+        // It has no part in what is counted.
+        Fact::Total(total) if !total.counted => return None,
         Fact::Total(total) => match &total.session {
             Some(id) => session(&total.provider, id),
             None => work_of(&total.provider),

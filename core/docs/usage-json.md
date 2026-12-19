@@ -75,5 +75,9 @@ not know. `schema` goes up only if that ever has to be broken.
 | `not_stored` | no | What is new could not be stored, as in a folder that is read-only. |
 | `nothing_to_read` | no | An agent left nothing on this computer to read. |
 | `not_read` | no | An agent's files could not be read. |
+| `not_understood` | no | Lines of an agent could not be read. Said as long as they are there: a newer Pacer may read them. |
+| `not_opened` | no | Files or folders of an agent are there and could not be opened. Tried again each time. |
+| `uncounted` | yes | An agent reports something about what was used that this Pacer does not count, such as a new kind of token. It is stored with the request. |
+| `older_than_plugin` | yes | Pacer's plugin for an agent is newer than Pacer. What it says of the limits waits for a newer Pacer, for 30 days. |
 | `prices` | yes | The downloaded price list cannot be used. Costs follow the one this Pacer came with. |
 | `folders` | yes | Some folders were not looked at yet, so a project may show up as two. |

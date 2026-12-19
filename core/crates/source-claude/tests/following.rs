@@ -6,7 +6,8 @@ mod common;
 use std::fs;
 
 use common::{Machine, answer, sum};
-use pacer_ports::{SourceError, UsageSource, Wake};
+use pacer_domain::Fact;
+use pacer_ports::{Batch, SourceError, UsageSource, Wake};
 
 #[test]
 fn only_new_lines_are_read() {
@@ -90,6 +91,144 @@ fn another_file_in_its_place_is_read_from_its_start() {
         machine.catch_up(None);
         assert_eq!(machine.ids().len(), 1 + new.lines().count());
     }
+}
+
+/// A reader that counted too much, and whose mistake is corrected: the transcript is
+/// read again, once, and what it says replaces what is stored.
+#[test]
+fn a_newer_reader_reads_again_and_replaces_what_an_older_one_made() {
+    let machine = Machine::new();
+    machine.write("acme/s1.jsonl", answer("r1", "10:00:00.000", 5, true));
+    let mut read = Vec::new();
+    let mut take = |batch: Batch| {
+        read.push(batch);
+        Ok(())
+    };
+    machine.source.catch_up(None, &[], &mut take).unwrap();
+    let [mut old] = read.try_into().unwrap();
+    for fact in &mut old.facts {
+        if let Fact::Request(request) = fact {
+            request.reader -= 1;
+            request.tokens.output = Some(5000);
+        }
+    }
+    for checkpoint in &mut old.checkpoints {
+        let state = checkpoint.state.take().unwrap();
+        let mut state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        state["reader"] = (state["reader"].as_u64().unwrap() - 1).into();
+        checkpoint.state = Some(state.to_string().into_bytes());
+    }
+    machine.keep(old);
+    let output = || machine.requests()[0].tokens.output;
+    assert_eq!(output(), Some(5000));
+
+    machine.catch_up(None);
+    assert_eq!((machine.ids().len(), output()), (1, Some(5)));
+    let (_, batches) = machine.catch_up(None);
+    assert!(batches.is_empty(), "it is read again once");
+}
+
+/// A command that reads nothing new still says what is missing in its answer.
+#[test]
+fn what_is_not_counted_is_said_until_its_transcript_is_gone() {
+    let machine = Machine::new();
+    let line = answer("r1", "10:00:00.000", 5, true);
+    let new = line.replace(r#""usage":{"#, r#""usage":{"audio_input_tokens":777,"#);
+    machine.write("acme/s1.jsonl", new);
+    machine.write("acme/s2.jsonl", "{\n");
+    let said = |machine: &Machine| {
+        let (pass, _) = machine.catch_up(None);
+        (pass.skipped, pass.uncounted)
+    };
+    let names = || ["usage.audio_input_tokens".to_owned()].into();
+    assert_eq!(said(&machine), (1, names()));
+    assert_eq!(said(&machine), (1, names()));
+    machine.append("acme/s1.jsonl", line.replace("r1", "r2"));
+    assert_eq!(said(&machine), (1, names()));
+    fs::remove_file(machine.at("acme/s1.jsonl")).unwrap();
+    assert_eq!(said(&machine), (1, [].into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_that_is_kept_elsewhere_is_read_once() {
+    use std::os::unix::fs::symlink;
+
+    let machine = Machine::new();
+    machine.write("acme/s1.jsonl", answer("r1", "10:00:00.000", 1, true));
+    let projects = machine.at("acme").parent().unwrap().to_owned();
+    let home = projects.ancestors().nth(2).unwrap().to_owned();
+    let elsewhere = home.join(".drive/globex");
+    fs::create_dir_all(elsewhere.join("s2/subagents")).unwrap();
+    fs::write(
+        elsewhere.join("s2/subagents/a.jsonl"),
+        answer("r2", "10:00:00.000", 1, true),
+    )
+    .unwrap();
+    let link = |to: &std::path::Path, name: &str| symlink(to, projects.join(name)).unwrap();
+    link(&elsewhere, "globex");
+    link(&elsewhere, "globex-too");
+    link(&elsewhere.join("s2"), "part-of-globex");
+    link(&projects, "round");
+    link(&projects.join("acme"), "acme-too");
+    link(&home, "home");
+    link(&home.join("gone"), "gone");
+
+    let (pass, _) = machine.catch_up(None);
+    assert_eq!(
+        (machine.ids(), pass.unread),
+        (vec!["r1".into(), "r2".into()], 0)
+    );
+    assert_eq!(machine.checkpoints(), 2);
+    // It is known for the work of a subagent.
+    let kind = machine.requests()[1].extras.clone();
+    assert!(format!("{kind:?}").contains("subagent"));
+    let (_, batches) = machine.catch_up(None);
+    assert!(batches.is_empty());
+
+    // What is new there is noticed and read, and so is a link that is new.
+    let watched = Wake::Changes(vec![projects.clone(), elsewhere.clone()]);
+    assert_eq!(machine.source.wake(), watched);
+    let new = elsewhere.join("s3.jsonl");
+    fs::write(&new, answer("r3", "10:00:00.000", 1, true)).unwrap();
+    machine.catch_up(Some(&[new.to_str().unwrap()]));
+    assert_eq!(machine.ids(), ["r1", "r2", "r3"]);
+    let other = home.join(".drive/initech");
+    fs::create_dir_all(&other).unwrap();
+    let line = answer("r4", "10:00:00.000", 1, true);
+    fs::write(other.join("s4.jsonl"), line).unwrap();
+    link(&other, "initech");
+    machine.catch_up(Some(&["initech"]));
+    assert_eq!(machine.ids(), ["r1", "r2", "r3", "r4"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_opened_is_counted_and_read_once_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let machine = Machine::new();
+    for (file, id) in [("acme/s1", "r1"), ("acme/s2", "r2"), ("globex/s3", "r3")] {
+        let line = answer(id, "10:00:00.000", 1, true);
+        machine.write(&format!("{file}.jsonl"), line);
+    }
+    let set = |path: &str, mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(machine.at(path), mode).unwrap();
+    };
+    set("acme/s1.jsonl", 0);
+    set("globex", 0);
+    if fs::read_dir(machine.at("globex")).is_ok() {
+        return; // root may read anything
+    }
+    for _ in 0..2 {
+        assert_eq!(machine.catch_up(None).0.unread, 2);
+        assert_eq!(machine.ids(), ["r2"]);
+    }
+    set("acme/s1.jsonl", 0o600);
+    set("globex", 0o700);
+    assert_eq!(machine.catch_up(None).0.unread, 0);
+    assert_eq!(machine.ids(), ["r1", "r2", "r3"]);
 }
 
 #[test]
@@ -194,6 +333,10 @@ fn the_facts_are_the_same_however_they_are_read() {
     }
     let (pass, _) = at_once.catch_up(None);
     assert_eq!(pass.skipped, 30);
+
+    // It is said as long as the lines are there, and not only once.
+    let (again, batches) = at_once.catch_up(None);
+    assert_eq!((again.skipped, batches.len()), (30, 0));
 
     let one_by_one = Machine::new();
     for (name, text) in files.iter().rev() {

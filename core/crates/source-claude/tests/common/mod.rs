@@ -16,7 +16,7 @@ use pacer_source_claude::{Places, Transcripts};
 pub struct Machine {
     home: PathBuf,
     pub source: Transcripts,
-    store: MemoryStore,
+    pub store: MemoryStore,
 }
 
 impl Machine {
@@ -88,6 +88,12 @@ impl Machine {
                 Ok(())
             });
         (pass, batches)
+    }
+
+    /// Stores this, as if it had been read.
+    pub fn keep(&self, batch: Batch) {
+        let mut ledger = self.store.writer(WriterRole::Daemon).unwrap();
+        ledger.apply(batch, &FlatRules::default()).unwrap();
     }
 
     pub fn facts(&self) -> Vec<(FactKey, Fact)> {

@@ -85,6 +85,14 @@ impl Home {
         serde_json::from_str(&self.text(&format!("{line} --json"))).unwrap()
     }
 
+    /// Runs git in `folder`.
+    pub fn git(&self, folder: &Path, words: &str) {
+        let mut git = Command::new("git");
+        let git = git.args(words.split(' ')).current_dir(folder);
+        let git = git.env("HOME", &self.0).env("GIT_CONFIG_NOSYSTEM", "1");
+        assert!(git.status().unwrap().success(), "git {words}");
+    }
+
     /// How many requests are known in all.
     pub fn requests(&self) -> u64 {
         self.json("usage all")["total"]["requests"]

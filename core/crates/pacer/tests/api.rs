@@ -16,7 +16,8 @@ use pacer_daemon::answers::Answers;
 use pacer_domain::price::PriceFile;
 use pacer_domain::{
     AccountId, AccountLink, Amount, Evidence, Extras, Fact, LimitReading, LimitScope, ModelId,
-    Request, RequestId, SessionId, SourceId, Tokens, UtcMs, WindowId, WindowKind, WriterId, Zone,
+    Request, RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind,
+    WriterId, Zone,
 };
 use pacer_engine::Rules;
 use pacer_ports::{Batch, Store, WriterRole};
@@ -121,12 +122,16 @@ fn facts(history: &History, writer: &WriterId) -> Vec<Fact> {
             provider: provider(),
             writer: writer.clone(),
             other_writers: vec![],
+            source: SourceId::new(TRANSCRIPT),
+            reader: 1,
             at,
             id: RequestId::new(format!("r{nth}"), Some(format!("m{nth}"))),
             session: Some(SessionId::new(&asked.session)),
+            other_sessions: vec![],
             turn: None,
             model: Some(ModelId::new(&asked.model)),
             folder: Some(asked.folder.clone()),
+            other_folders: vec![],
             login: None,
             client: None,
             finished: true,

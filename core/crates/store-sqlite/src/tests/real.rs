@@ -398,6 +398,13 @@ fn real_history() {
     timed("a live batch of 1", 500, |n| {
         ledger.apply(fresh(&last, n, 1), &RULES).unwrap()
     });
+    timed("a live batch of 1 that nothing else has", 50, |n| {
+        let only = Batch {
+            only_copy: true,
+            ..fresh(&last, 1_000 + n, 1)
+        };
+        ledger.apply(only, &RULES).unwrap()
+    });
     timed("a live batch of 10", 500, |n| {
         ledger.apply(fresh(&last, n, 10), &RULES).unwrap()
     });

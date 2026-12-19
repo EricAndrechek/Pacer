@@ -1,7 +1,8 @@
 //! Looking at folders while they exist, and not more often than it helps.
 //!
 //! A folder is looked at when a request first names it, then once a day for as
-//! long as it is there, because its repository can get another address. One that
+//! long as it is there, because its repository can get another address, and whenever
+//! a session begins in it, because another repository can be there by then. One that
 //! is gone is looked at again only when a request names it again: thousands of
 //! them are worktrees that will never come back.
 
@@ -67,10 +68,12 @@ impl Looked {
     /// Leaves in `named` those to look at.
     fn leave_new(&self, named: &mut Named, now: i64) {
         let looked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        named.retain(|folder, _| match looked.get(folder) {
-            None => true,
-            Some(again) => again.is_some_and(|again| is_due(again, now)),
-        });
+        named
+            .folders
+            .retain(|folder, used| match looked.get(folder) {
+                Some(again) if !used.anew => again.is_some_and(|again| is_due(again, now)),
+                _ => true,
+            });
     }
 
     fn remember<'k>(&self, folders: impl Iterator<Item = &'k Known>, now: i64) {
@@ -128,19 +131,20 @@ impl Engine<'_> {
         self.looked.leave_new(&mut named, now);
         let next = ledger.checkpoints(&source(), Some(&[PathBuf::from(NEXT)]))?;
         let next = next.first().and_then(read);
-        if named.is_empty() && next.is_some_and(|next| !is_due(next, now)) {
+        if named.folders.is_empty() && next.is_some_and(|next| !is_due(next, now)) {
             return Ok(0);
         }
 
         let mut folders = self.known_folders(ledger)?;
-        let is_due = |known: &Known| match known.due() {
-            Some(due) => is_due(due, now),
-            None => named.contains_key(&known.folder),
+        let is_due = |known: &Known| match (named.folders.get(&known.folder), known.due()) {
+            (Some(used), _) if used.anew => true,
+            (_, Some(due)) => is_due(due, now),
+            (used, None) => used.is_some(),
         };
         // The ones in use first: they are still there, and the next question is
         // likely about them.
         folders.sort_by_key(|known| {
-            let newest = named.get(&known.folder).map(|at| at.0);
+            let newest = named.folders.get(&known.folder).map(|used| used.newest);
             std::cmp::Reverse((is_due(known), newest))
         });
         let due = folders.iter().filter(|known| is_due(known)).count();
@@ -155,7 +159,7 @@ impl Engine<'_> {
         let left = due - done;
         if left == 0 {
             let there = folders.iter();
-            let there = there.filter(|known| named.contains_key(&known.folder));
+            let there = there.filter(|known| named.folders.contains_key(&known.folder));
             self.looked.remember(there, now);
         }
         let soonest = if left > 0 {
@@ -263,11 +267,14 @@ fn is_news(last: Option<&FolderObservation>, look: &FolderObservation) -> bool {
     let mut last = last.clone();
     last.at = look.at;
     last.provider.clone_from(&look.provider);
-    if let (Some(then), Some(now)) = (&mut last.repository, &look.repository)
-        && now.first_commits.is_empty()
-    {
-        // Git did not say this time, which is not a change.
-        then.first_commits.clear();
+    // What could not be found out this time is not a change.
+    if let (Some(then), Some(now)) = (&mut last.repository, &look.repository) {
+        if now.first_commits.is_empty() {
+            then.first_commits.clear();
+        }
+        if now.made.is_none() {
+            then.made = None;
+        }
     }
     last != *look
 }

@@ -19,7 +19,7 @@ pub fn read(part: &Part, lines: &[&str]) -> (Vec<Fact>, Pass) {
     for line in lines {
         reader.line(line.as_bytes());
     }
-    (reader.facts, reader.pass)
+    (std::mem::take(&mut reader.facts), reader.pass())
 }
 
 pub fn requests(facts: &[Fact]) -> Vec<&Request> {

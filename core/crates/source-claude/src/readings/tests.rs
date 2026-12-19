@@ -34,8 +34,8 @@ impl Readings {
 
     fn read(&self, from: Origin, message: &[u8], received: UtcMs) -> (Vec<Fact>, Pass) {
         let mut said = Said::default();
-        let is_read = self.0.borrow_mut().read(from, message, received, &mut said);
-        assert!(is_read || said.facts.is_empty());
+        let read = self.0.borrow_mut().read(from, message, received, &mut said);
+        assert!(read.is_ok() || said.facts.is_empty());
         (said.facts, said.pass)
     }
 }
@@ -103,7 +103,9 @@ fn an_answer_says_whose_limits_they_are_and_how_much_of_each_is_used() {
     assert_eq!(hours.length_ms, Some(5 * 3_600_000));
     assert_eq!(hours.scope, LimitScope::Account);
     assert_eq!(hours.refusing, Some(false));
-    assert!(hours.extras.is_empty());
+    let extra = |name| hours.extras.get(&crate::provider(), name);
+    let why = json!("org_level_disabled");
+    assert_eq!(extra("overage_disabled_reason"), Some(&why));
 
     let week = by_window(&limits, "seven_day");
     assert_eq!(week.length_ms, Some(7 * DAY_MS));
@@ -234,6 +236,48 @@ fn what_is_new_is_kept_or_named_and_costs_nothing_else() {
     ];
     assert_eq!(pass.drift.iter().collect::<Vec<_>>(), names);
     assert_eq!(pass.skipped, 0);
+
+    // What was said of no window is kept once, beside the first.
+    let facts = limits(&facts);
+    let said = |nth: usize, name| facts[nth].extras.get(&crate::provider(), name);
+    for (name, value) in [
+        ("overage_utilization", "0.99"),
+        ("grace_5h_utilization", "0.99"),
+        ("mood", "bright"),
+    ] {
+        assert_eq!(said(0, name), Some(&json!(value)), "{name}");
+        assert_eq!(said(1, name), None, "{name}");
+    }
+}
+
+/// A limit that is used up stays where it is while what is paid for goes up.
+#[test]
+fn what_is_paid_beyond_the_plan_is_followed() {
+    let readings = readings();
+    let paid: Vec<_> = ["0.10", "0.10", "0.25"]
+        .iter()
+        .zip(0..)
+        .flat_map(|(share, minute)| {
+            let at = TAKEN + minute * 60_000;
+            let message = plugin(|message| {
+                message["at"] = json!(at);
+                let limits = &mut message["limits"];
+                limits["unified-overage-status"] = json!("allowed");
+                limits["unified-overage-utilization"] = json!(share);
+                limits["unified-5h-utilization"] = json!("1.0");
+            });
+            let facts = readings.plugin(&message, UtcMs(at)).0;
+            let facts = limits(&facts).into_iter();
+            let shares = facts.filter_map(|limit| {
+                let share = limit.extras.get(&crate::provider(), "overage_utilization");
+                share.cloned().map(|share| (limit.at.0 - TAKEN, share))
+            });
+            shares.collect::<Vec<_>>()
+        })
+        .collect();
+    // With the last time it was as it had been, as of any limit.
+    let expected = [(0, "0.10"), (60_000, "0.10"), (120_000, "0.25")];
+    assert_eq!(paid, expected.map(|(at, share)| (at, json!(share))));
 }
 
 #[test]
@@ -335,7 +379,7 @@ fn nothing_to_say_is_no_fault_and_what_cannot_be_read_is_counted() {
         (Origin::Statusline, cut),
         (Origin::Statusline, b"".as_slice()),
         (Origin::Plugin, b"[1,2]".as_slice()),
-        (Origin::Plugin, br#"{"v":2,"limits":{}}"#.as_slice()),
+        (Origin::Plugin, br#"{"v":1}"#.as_slice()),
         (Origin::Plugin, b"\xff\xfe".as_slice()),
     ] {
         let (facts, pass) = readings.read(from, message, RECEIVED);

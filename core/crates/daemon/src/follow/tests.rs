@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use pacer_api::{About, WindowNames};
 use pacer_domain::{
     Extras, Fact, FolderObservation, FolderState, ModelId, ProviderId, Request, RequestId,
-    SessionId, SourceId, Tokens, WriterId, Zone,
+    SessionId, SourceId, TRANSCRIPT, Tokens, WriterId, Zone,
 };
 use pacer_ports::testing::{FlatRules, ManualClock, ManualWatcher, MemoryStore};
 use pacer_ports::{
@@ -41,12 +41,16 @@ impl Folder {
             provider: ProviderId::new("agent-a"),
             writer: self.writer.clone(),
             other_writers: vec![],
+            source: SourceId::new(TRANSCRIPT),
+            reader: 1,
             at: UtcMs(at),
             id: RequestId::new(id, None),
             session: Some(SessionId::new("s1")),
+            other_sessions: vec![],
             turn: None,
             model: Some(ModelId::new("model-a")),
             folder: Some(folder.into()),
+            other_folders: vec![],
             login: None,
             client: None,
             finished: true,

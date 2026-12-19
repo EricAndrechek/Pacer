@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use pacer_domain::{
     Extras, FolderObservation, FolderState, ProviderId, Remote, RemoteAddress, Repository, UtcMs,
@@ -190,6 +190,7 @@ impl Machine {
             top: paths::text(&checkout.top),
             subpath: paths::text(subpath),
             parent: checkout.parent().map(|parent| paths::text(&parent)),
+            made: checkout.made(),
             ..Repository::default()
         };
         if let Some(config) = &checkout.config {
@@ -331,6 +332,21 @@ impl Checkout {
         let (around, inside) = common.split_once("/.git/")?;
         let mut inside = inside.split('/');
         inside.any(|part| part == "modules").then(|| around.into())
+    }
+
+    /// When `git init` or `git clone` made the repository here: git then writes
+    /// `description`, from a template, and never again. The time a folder was made would
+    /// say it too, but is not kept when a checkout is copied or restored with its times,
+    /// and many file systems have none. In whole seconds, as an archive keeps it.
+    fn made(&self) -> Option<UtcMs> {
+        let description = fs::metadata(self.common.join("description")).ok()?;
+        let since = description
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?;
+        let seconds = i64::try_from(since.as_secs()).ok()?;
+        (seconds > 0).then(|| UtcMs(seconds.saturating_mul(1000)))
     }
 
     /// A shallow clone's oldest commit is only where the copy was cut off.

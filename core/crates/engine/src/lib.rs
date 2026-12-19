@@ -10,6 +10,7 @@ mod accounts;
 mod catch_up;
 mod folders;
 pub mod limits;
+mod machine;
 mod projects;
 mod rules;
 mod sessions;

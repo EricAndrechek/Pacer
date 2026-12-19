@@ -11,7 +11,7 @@ use pacer_ports::Pass;
 use serde::Deserialize;
 
 use super::windows::Window;
-use super::{Origin, Seen, Told, Unreadable, first, seconds, share};
+use super::{Origin, Seen, Told, Unused, first, seconds, share};
 use crate::provider;
 use crate::transcript::loose::{Amount, Count, Flag, Object, Text};
 
@@ -19,7 +19,7 @@ use crate::transcript::loose::{Amount, Count, Flag, Object, Text};
 const REALM: &str = "anthropic";
 
 /// What is read here of a message's form. Another number is another form.
-const FORM: u64 = 1;
+pub const FORM: u64 = 1;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, bound(deserialize = "'de: 'a"))]
@@ -63,10 +63,12 @@ pub fn read(
     writer: &WriterId,
     scopes: &mut Scopes,
     pass: &mut Pass,
-) -> Result<Told, Unreadable> {
+) -> Result<Told, Unused> {
     let message: Message = first(message)?;
-    let (FORM, Some(limits)) = (message.v.get().unwrap_or_default(), &message.limits.0) else {
-        return Err(Unreadable);
+    let limits = match (message.v.get(), message.limits.0.get()) {
+        (Some(FORM), Some(limits)) => limits,
+        (Some(form), _) if form > FORM => return Err(Unused::Newer),
+        _ => return Err(Unused::Unreadable),
     };
     let taken = message.at.get().and_then(|at| i64::try_from(at).ok());
     let seen = Seen {
@@ -84,6 +86,12 @@ pub fn read(
     let headers = Headers::sorted(limits, message.status.get() == Some(429), pass);
     let mut readings = headers.windows(&seen, model, pass);
     readings.extend(headers.scopes(&seen, model, scopes, pass));
+    // Of the account and of none of its windows, so it is kept once.
+    if let Some(reading) = readings.first_mut() {
+        for (name, value) in headers.beside_windows() {
+            keep(reading, name, value);
+        }
+    }
     for reading in &mut readings {
         reading.account = account.clone();
         reading.session = session.clone();
@@ -177,12 +185,7 @@ impl<'a> Headers<'a> {
                 match *field {
                     "utilization" | "reset" => {}
                     "status" if matches!(*value, "allowed" | "rejected") => {}
-                    field => {
-                        let name = field.replace('-', "_");
-                        reading
-                            .extras
-                            .set(&provider(), &name, (*value).to_owned().into());
-                    }
+                    field => keep(&mut reading, field, value),
                 }
             }
             readings.push(reading);
@@ -205,7 +208,7 @@ impl<'a> Headers<'a> {
             return vec![];
         };
         let mut readings = Vec::new();
-        if let Some(scope) = &claimed.0
+        if let Some(scope) = claimed.0.get()
             && let Some(number) = scope.usage_scope.get()
         {
             if let Some(model) = model {
@@ -213,8 +216,8 @@ impl<'a> Headers<'a> {
             }
             readings.extend(self.scope(seen, number, scope, known, self.refusing));
         }
-        for (number, scope) in others.0.iter().flatten() {
-            if let Some(scope) = &scope.0 {
+        for (number, scope) in others.0.get().into_iter().flatten() {
+            if let Some(scope) = scope.0.get() {
                 // Nothing was asked of it, so nothing says whether it would refuse: it
                 // would, unless use beyond the plan is allowed.
                 let refusing = self.at_end() != [AtEnd::Budget, AtEnd::Blocked];
@@ -242,6 +245,17 @@ impl<'a> Headers<'a> {
         })
     }
 
+    /// What was said of no window and is not understood here or not in full, such as how
+    /// much was paid for beyond the plan. Not as readings: a share of it compared with a
+    /// safe limit would stop people who have room.
+    fn beside_windows(&self) -> impl Iterator<Item = (&str, &str)> {
+        let all = self.overall.iter().map(|(name, value)| (*name, *value));
+        all.filter(|(name, value)| match *name {
+            "overage-status" => !matches!(*value, "allowed" | "rejected"),
+            name => !ALONE.contains(&name) && value.len() <= LONGEST_KEPT,
+        })
+    }
+
     /// What happens when a limit is used up: whether the account may pay for more.
     fn at_end(&self) -> Vec<AtEnd> {
         match self.overall.get("overage-status") {
@@ -252,18 +266,28 @@ impl<'a> Headers<'a> {
     }
 }
 
-/// Names that say nothing Pacer keeps: which window decided, what is paid beyond the
-/// plan and what is let through after the end of it. They are no windows, and a share
-/// of them compared with a safe limit would stop people who have room.
+/// Names that say nothing that is not known from the rest: which window decided and when
+/// it resets, and what else could be bought.
+const ALONE: [&str; 5] = [
+    "status",
+    "reset",
+    "representative-claim",
+    "usage-scopes",
+    "upgrade-paths",
+];
+
+/// Of the values so far, none is longer than a word or a number.
+const LONGEST_KEPT: usize = 200;
+
+/// Names this version has heard of. They are no windows: what is paid for beyond the plan
+/// and what is let through after the end of it.
 fn is_known(name: &str) -> bool {
-    const ALONE: [&str; 6] = [
-        "status",
-        "reset",
-        "representative-claim",
-        "fallback",
-        "usage-scopes",
-        "upgrade-paths",
-    ];
     const FAMILIES: [&str; 3] = ["overage-", "grace-", "fallback-"];
-    ALONE.contains(&name) || FAMILIES.iter().any(|family| name.starts_with(family))
+    let of_family = FAMILIES.iter().any(|family| name.starts_with(family));
+    ALONE.contains(&name) || name == "fallback" || of_family
+}
+
+fn keep(reading: &mut LimitReading, field: &str, value: &str) {
+    let (name, value) = (field.replace('-', "_"), value.to_owned());
+    reading.extras.set(&provider(), &name, value.into());
 }

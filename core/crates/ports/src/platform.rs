@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pacer_domain::{LoginId, ProviderId, UtcMs};
+use pacer_domain::{LoginId, MachineObservation, ProviderId, UtcMs, WriterId};
 
 use crate::failed;
 
@@ -38,6 +38,14 @@ impl std::error::Error for PlatformError {}
 pub trait Clock: Send + Sync {
     fn now(&self) -> UtcMs;
     fn sleep(&self, time: Duration);
+}
+
+/// The computer Pacer runs on.
+pub trait Host: Send + Sync {
+    /// What it is like now, but for the store's file, which only the store knows. Says
+    /// nothing that names the hardware, not even hashed, and nothing that another process
+    /// of this person would say differently. Takes well below a millisecond.
+    fn look(&self, writer: &WriterId, at: UtcMs) -> MachineObservation;
 }
 
 /// A token or password. It can be used and not much else: it has no text form,

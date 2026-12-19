@@ -9,7 +9,8 @@ use pacer_domain::{
     FolderState, LimitReading, LimitScope, LoginId, MachineObservation, ModelId, ProjectId,
     ProviderError, ProviderId, Remote, RemoteAddress, ReportedCost, Repository, Request, RequestId,
     SessionEvent, SessionEventKind, SessionId, SettingChange, SettingScope, Slot, SlotSpan,
-    SourceId, Tokens, TurnId, Unit, UsageTotal, UtcMs, WindowId, WindowKind, WriterId, Zone,
+    SourceId, StoreFile, TRANSCRIPT, Tokens, TurnId, Unit, UsageTotal, UtcMs, WindowId, WindowKind,
+    WriterId, Zone,
 };
 use pacer_ports::testing::FlatRules;
 use pacer_ports::{Batch, Checkpoint, Dim, Filter, Grain, SessionQuery, UsageQuery};
@@ -147,9 +148,13 @@ impl Dice {
     }
 
     fn request_id(&mut self) -> RequestId {
-        let local = self.rarely(6, |dice| RequestId::local(dice.pick(&["line-1", UUIDS[0]])));
-        if let Some(local) = local {
-            return local;
+        let names = ["line-1", UUIDS[0], "req_01FzqnM7d2wTYXKJwG9ovmUZ"];
+        let known = self.rarely(6, |dice| RequestId::known_as(dice.pick(&names)));
+        if let Some(id) = known {
+            return match self.rarely(6, |dice| dice.throw(2)) {
+                Some(part) => id.part(part.into()),
+                None => id,
+            };
         }
         let message = self.pick(&[None, None, Some("m1"), Some("msg_01FzqnM7d2wTYXKJwG9ovmUZ")]);
         let request = self.pick(&["r1", "req_01FzqnM7d2wTYXKJwG9ovmUZ", UUIDS[1], "ré/2"]);
@@ -165,12 +170,22 @@ impl Dice {
         Request {
             writer,
             other_writers,
+            source: SourceId::new(self.pick(&[TRANSCRIPT, TRANSCRIPT, "telemetry"])),
+            reader: self.pick(&[2, 2, 3]),
             at: self.at(),
             id: self.request_id(),
             session: (self.throw(6) < 5).then(|| self.session()),
+            other_sessions: match self.throw(6) {
+                0 => vec![SessionId::new("s-old"), SessionId::new("s-older")],
+                _ => vec![],
+            },
             turn: (self.throw(2) == 1).then(|| TurnId::new(self.pick(&["t1", UUIDS[0]]))),
             model: (self.throw(8) < 7).then(|| self.model()),
             folder: (self.throw(4) < 3).then(|| self.folder()),
+            other_folders: self
+                .rarely(6, |_| "/w/before".to_owned())
+                .into_iter()
+                .collect(),
             login: self.rarely(4, Self::login),
             client: self.rarely(3, |dice| dice.pick(&["2.1.352", "2.1.353"]).to_owned()),
             finished: self.throw(3) < 2,
@@ -260,6 +275,7 @@ impl Dice {
         let repository = (state == FolderState::Repository).then(|| Repository {
             main: folder.clone(),
             top: folder.clone(),
+            made: self.rarely(2, Self::at),
             remotes: vec![Remote {
                 name: "origin".into(),
                 address: RemoteAddress::parse(remote),
@@ -286,6 +302,8 @@ impl Dice {
         UsageTotal {
             writer,
             other_writers,
+            source: SourceId::new("bill"),
+            reader: self.pick(&[1, 2]),
             at: self.at(),
             session: (covers < 2).then(|| self.session()),
             turn: (covers == 1 || covers == 2).then(|| TurnId::new("t1")),
@@ -296,6 +314,7 @@ impl Dice {
             requests: self.count(),
             tokens: self.tokens(),
             cost: self.cost(),
+            counted: self.throw(4) > 0,
             extras: self.extras(&provider),
             provider,
         }
@@ -344,7 +363,14 @@ impl Dice {
                 name: self.rarely(2, |_| "acme".to_owned()),
                 os: None,
                 arch: None,
+                kind: None,
+                pacer: self.rarely(2, |_| "1.0.0".to_owned()),
                 zone: None,
+                store: self.rarely(2, |dice| StoreFile {
+                    made: dice.rarely(2, Self::at),
+                    inode: Some(u64::MAX),
+                    extras: Extras::default(),
+                }),
                 extras: Extras::default(),
             }
             .into(),
@@ -380,6 +406,7 @@ impl Dice {
             facts: (0..facts).map(|_| self.fact()).collect(),
             settings: settings.into_iter().collect(),
             checkpoints: checkpoints.into_iter().collect(),
+            only_copy: false,
         }
     }
 

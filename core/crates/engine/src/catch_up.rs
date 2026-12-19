@@ -1,17 +1,18 @@
 //! Taking in what is new.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pacer_domain::{Fact, ProviderId, SourceId, UtcMs};
+use pacer_domain::{Fact, ProviderId, SessionEventKind, SessionId, SourceId, UtcMs};
 use pacer_ports::{
-    ChangeSet, Clock, Deriver, Folders, Ledger, Pass, Provider, Rederive, Revision, SourceError,
-    Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
+    ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Provider, Rederive, Revision,
+    SourceError, Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
 };
 
 use crate::folders::Looked;
+use crate::machine::AskedHost;
 
 /// How often to ask again for a ledger that another command holds.
 const ASK_AGAIN: Duration = Duration::from_millis(50);
@@ -30,7 +31,10 @@ pub struct Engine<'a> {
     pub rules: &'a dyn Deriver,
     pub clock: &'a dyn Clock,
     pub folders: &'a dyn Folders,
+    /// What this machine is like, if anybody can say.
+    pub host: Option<&'a dyn Host>,
     pub(crate) looked: Looked,
+    pub(crate) asked_host: AskedHost,
 }
 
 impl<'a> Engine<'a> {
@@ -45,7 +49,18 @@ impl<'a> Engine<'a> {
             rules,
             clock,
             folders,
+            host: None,
             looked: Looked::default(),
+            asked_host: AskedHost::default(),
+        }
+    }
+
+    /// Also writes down what the machine is like, when that changes.
+    #[must_use]
+    pub fn on(self, host: &'a dyn Host) -> Self {
+        Self {
+            host: Some(host),
+            ..self
         }
     }
 }
@@ -117,7 +132,7 @@ pub struct News {
 }
 
 impl News {
-    fn add(&mut self, changes: &ChangeSet, oldest: Option<UtcMs>) {
+    pub(crate) fn add(&mut self, changes: &ChangeSet, oldest: Option<UtcMs>) {
         self.topics.extend(&changes.topics);
         self.oldest = self.oldest.into_iter().chain(oldest).min();
     }
@@ -145,8 +160,35 @@ pub struct SourceReport {
     pub outcome: Result<Pass, SourceError>,
 }
 
-/// The folders that requests of this pass ran in, and the newest of them in each.
-pub(crate) type Named = BTreeMap<String, UtcMs>;
+/// The folders that facts of this pass name.
+#[derive(Default)]
+pub(crate) struct Named {
+    pub folders: BTreeMap<String, InUse>,
+    begun: HashSet<SessionId>,
+}
+
+pub(crate) struct InUse {
+    /// When the newest request there was, or the session began.
+    pub newest: UtcMs,
+    /// By a session that began in this pass. Since the last look the folder can have
+    /// been cleared and used for something else.
+    pub anew: bool,
+}
+
+impl Named {
+    fn add(&mut self, folder: &str, at: UtcMs, anew: bool) {
+        match self.folders.get_mut(folder) {
+            Some(known) => {
+                known.newest = known.newest.max(at);
+                known.anew |= anew;
+            }
+            None => {
+                let known = InUse { newest: at, anew };
+                self.folders.insert(folder.to_owned(), known);
+            }
+        }
+    }
+}
 
 impl Engine<'_> {
     /// Takes in what is new, unless somebody else does. Never an error: whatever
@@ -213,7 +255,8 @@ impl Engine<'_> {
             }
             progress(Progress::CountingAnew);
         }
-        let mut named = Named::new();
+        self.note_machine(ledger, &mut fresh.news)?;
+        let mut named = Named::default();
         let mut requests = 0;
         let mut stored = Ok(());
         for agent in work.agents {
@@ -287,7 +330,8 @@ struct Noted {
     oldest: Option<UtcMs>,
 }
 
-/// Counts the requests among `facts` and remembers where they ran.
+/// Counts the requests among `facts` and remembers where they ran, and where sessions
+/// began: that is known before a session's first request is.
 fn note(facts: &[Fact], named: &mut Named) -> Noted {
     let mut noted = Noted::default();
     for fact in facts {
@@ -297,12 +341,17 @@ fn note(facts: &[Fact], named: &mut Named) -> Noted {
         if let Fact::Request(request) = fact {
             noted.requests += 1;
             if let Some(folder) = &request.folder {
-                match named.get_mut(folder) {
-                    Some(newest) => *newest = request.at.max(*newest),
-                    None => {
-                        named.insert(folder.clone(), request.at);
-                    }
-                }
+                let session = request.session.as_ref();
+                let anew = session.is_some_and(|session| named.begun.contains(session));
+                named.add(folder, request.at, anew);
+            }
+        }
+        if let Fact::Session(event) = fact
+            && event.event == SessionEventKind::Started
+        {
+            named.begun.insert(event.session.clone());
+            if let Some(folder) = &event.folder {
+                named.add(folder, event.at, true);
             }
         }
     }

@@ -156,6 +156,13 @@ impl FromStore {
                 }
             }
         }
+        if pacer.inbox.has_newer() {
+            complaint.get_or_insert(
+                "Pacer is older than its plugin for Claude Code, and cannot read what that says \
+                 of the limits. Update Pacer."
+                    .to_owned(),
+            );
+        }
         self.complaint = self.complaint.take().or(complaint);
         self.waiting = waiting;
         self.seen = Some(seen);

@@ -3,8 +3,8 @@
 
 use pacer_domain::price::{PriceFile, PriceFileError, Prices};
 use pacer_domain::{
-    FolderObservation, ModelId, NanoUsd, PROJECT_RULES, ProjectId, ProviderId, Request, WriterId,
-    project_of,
+    FolderObservation, ModelId, NanoUsd, PROJECT_RULES, ProjectId, ProviderId, Request, UtcMs,
+    WriterId, projects_of,
 };
 use pacer_ports::Deriver;
 
@@ -49,8 +49,13 @@ impl Deriver for Rules {
         self.prices.cost(request)
     }
 
-    fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
-        project_of(writer, folder, looks)
+    fn projects(
+        &self,
+        writer: &WriterId,
+        folder: &str,
+        looks: &[&FolderObservation],
+    ) -> Vec<(UtcMs, ProjectId)> {
+        projects_of(writer, folder, looks)
     }
 }
 
