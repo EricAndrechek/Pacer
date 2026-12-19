@@ -103,3 +103,37 @@ fn a_token_file_that_others_can_read_is_narrowed_when_it_is_the_persons_own() {
         0o600
     );
 }
+
+#[test]
+fn an_older_program_does_not_put_back_what_a_newer_one_set_up_unless_it_is_told_to() {
+    let home = Home::new();
+    fs::create_dir(home.path(".claude")).unwrap();
+    assert!(
+        command(&home, "setup --yes --no-service")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    // As if a version that does not exist yet had done it.
+    let file = home.data().join("setup.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["copies"]["version"] = "99.0.0".into();
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let before = fs::read(&file).unwrap();
+
+    let output = command(&home, "setup --yes --no-service").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let said = said(&output);
+    assert!(
+        said.contains("what setup put in place before is of 99.0.0"),
+        "{said}"
+    );
+    assert!(said.contains("--downgrade"), "{said}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    let output = command(&home, "setup --yes --no-service --downgrade")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", self::said(&output));
+}
