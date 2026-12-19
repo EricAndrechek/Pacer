@@ -14,6 +14,9 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/pacer` | the program: its [command line](docs/usage-json.md), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
+| `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |
+| `crates/sign` | `pacer-sign`, which writes and signs that feed |
+| `install` | the install script, the release build, and their tests in containers |
 | `xtask` | the checks below that the compiler cannot make |
 
 The crates still to come, and what each may use, are in `xtask/src/edges.rs`.
@@ -34,6 +37,14 @@ node --test plugins/tests/*.test.mjs
 
 On a Mac someone is using, put `taskpolicy -c utility` in front. CI runs the same on
 Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml`.
+
+The Linux program as it is released, its install script and its updates, with Docker:
+
+```sh
+install/build.sh linux-aarch64 FOLDER     # the same bytes wherever it runs
+install/test/run.sh FOLDER                # install, update, attack, in four Linuxes
+install/test/service.sh FOLDER            # after run.sh: the daemon under systemd
+```
 
 ## Rules that are enforced
 

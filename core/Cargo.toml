@@ -17,6 +17,7 @@ pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
 pacer-source-claude = { path = "crates/source-claude" }
 pacer-store-sqlite = { path = "crates/store-sqlite" }
+pacer-update = { path = "crates/update" }
 serde = { version = "1.0.230", features = ["derive"] }
 # float_roundtrip: a reading must come back as the exact number that was written.
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
@@ -35,6 +36,26 @@ libc = "0.2.191"
 # Splits a command line into its parts and nothing more: no dependency of its own, 17 kB
 # in the program, and no time to speak of. clap would be 230 kB.
 lexopt = "0.3.2"
+# The two signatures over the update feed, both of which must pass. Pure Rust, and
+# from different authors than each other and than the TLS below, so a mistake in
+# one of them opens nothing. dalek's curve code was audited (Quarkslab, 2019);
+# no ML-DSA in Rust has been, so ours is checked against OpenSSL's in both
+# directions (crates/update/src/signature/openssl.rs).
+ed25519-dalek = { version = "3.0.0", default-features = false }
+ml-dsa = { version = "0.1.3", default-features = false }
+# Signatures are bytes in a text file. ureq brings it already.
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+# HTTPS for updates, with proxies, redirects and time limits. rustls offers the
+# hybrid X25519MLKEM768 key exchange first; its aws-lc is C, and is the only
+# provider that has that exchange and runs on every processor we build for.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+# The certificates this machine trusts, so a company's own proxy works.
+rustls-native-certs = "0.8.5"
+# Reads the private keys that OpenSSL wrote. Only the signing tool uses it.
+pkcs8 = { version = "0.11.0", default-features = false, features = ["pem"] }
+# An HTTPS server for the updater's tests only, with certificates made on the spot.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 

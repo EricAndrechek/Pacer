@@ -1,0 +1,39 @@
+[package]
+name = "pacer-update"
+description = "How a Linux Pacer finds, checks and installs its next version."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Only our own release builds turn this on. Without it there is no network and
+# nothing that replaces a program: a Homebrew, distro or source build can say
+# what to run instead, and that is all.
+self-update = ["dep:pacer-ports", "dep:rustls-native-certs", "dep:ureq"]
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+ml-dsa.workspace = true
+pacer-domain.workspace = true
+pacer-ports = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq = { workspace = true, optional = true }
+
+[dev-dependencies]
+pacer-ports = { workspace = true, features = ["testing"] }
+proptest.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+
+[[example]]
+name = "stand_in"
+required-features = ["self-update"]
+
+[lints]
+workspace = true
