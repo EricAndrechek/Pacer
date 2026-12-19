@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, LimitId,
@@ -25,6 +25,8 @@ pub struct MemoryStore {
     id: WriterId,
     state: Mutex<State>,
     holder: Mutex<Option<WriterRole>>,
+    /// Takes nothing, as with a full disk.
+    pub is_full: AtomicBool,
 }
 
 impl Default for MemoryStore {
@@ -34,6 +36,7 @@ impl Default for MemoryStore {
             id: WriterId::new(format!("memory-{}", MADE.fetch_add(1, Ordering::Relaxed))),
             state: Mutex::default(),
             holder: Mutex::default(),
+            is_full: AtomicBool::new(false),
         }
     }
 }
@@ -94,6 +97,12 @@ impl Drop for MemoryLedger<'_> {
 
 impl Ledger for MemoryLedger<'_> {
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
+        if self.0.is_full.load(Ordering::Relaxed) {
+            return Err(StoreError::Failed {
+                what: "writing to a full disk",
+                code: None,
+            });
+        }
         batch.facts.iter().try_for_each(Fact::check)?;
         batch.settings.iter().try_for_each(SettingChange::check)?;
         let mut state = lock(&self.0.state);

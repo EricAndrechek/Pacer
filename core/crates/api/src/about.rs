@@ -26,6 +26,21 @@ pub struct About {
     /// Folders nobody has looked at yet, whose projects go by their paths until then.
     pub folders_left: usize,
     pub endpoints: Vec<Cow<'static, str>>,
+    /// Where agents may send what they say of themselves, once there is a door for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<Telemetry>,
+}
+
+/// For whoever wants to know whether telemetry arrives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Telemetry {
+    pub port: u16,
+    /// A [`Moment`](crate::Moment): when something came that could be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_received_at: Option<String>,
+    /// Messages not taken since the daemon runs, as with a wrong token.
+    pub refused: u64,
 }
 
 /// As in [`About::up_to_date`]: the source, and a number that stands for the folders it
@@ -50,6 +65,7 @@ impl About {
             up_to_date: vec![],
             folders_left: 0,
             endpoints: endpoints.iter().map(|path| Cow::from(*path)).collect(),
+            telemetry: None,
         }
     }
 }

@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pacer_api::source_name;
-use pacer_domain::UtcMs;
+use pacer_domain::{Fact, UtcMs};
 use pacer_engine::{Engine, Freshness, State, Work};
 use pacer_ports::{PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
 
+use crate::bell::MOST_PUSHED;
 use crate::hub::Hub;
 
 /// After a first change, for those that come with it: an agent writes several lines for
@@ -75,6 +76,8 @@ struct Following<'a> {
     with: &'a Follow<'a>,
     hub: &'a Arc<Hub>,
     sources: Vec<Source>,
+    /// What agents sent, until it is stored.
+    pushed: Vec<Fact>,
     /// The store does not take anything. Said once.
     trouble: bool,
     /// Nobody has looked at these yet. Commands come in between.
@@ -117,6 +120,7 @@ impl<'a> Following<'a> {
             with,
             hub,
             sources: sources.collect(),
+            pushed: vec![],
             trouble: false,
             folders_left: 0,
         }
@@ -165,14 +169,20 @@ impl<'a> Following<'a> {
         if heard.too_much {
             self.sources.iter_mut().for_each(|source| source.due = now);
         }
-        if heard.changed.is_empty() {
+        self.pushed.extend(heard.pushed);
+        // With a full disk it would grow for as long as that lasts.
+        self.pushed.truncate(MOST_PUSHED);
+        if heard.changed.is_empty() && self.pushed.is_empty() {
             return;
         }
         let changed: Vec<_> = heard.changed.into_iter().collect();
         let fresh = self.take_in(self.with.agents, Some(&changed));
         match fresh.state {
             // It may have looked before this changed.
-            State::OtherCommand | State::Daemon => self.hub.bell.ring(0, Ok(&changed)),
+            State::OtherCommand | State::Daemon => {
+                self.hub.bell.ring(0, Ok(&changed));
+                self.hub.bell.push(std::mem::take(&mut self.pushed));
+            }
             State::NotStored(_) => {
                 for source in &mut self.sources {
                     source.complete = false;
@@ -197,6 +207,7 @@ impl<'a> Following<'a> {
             agents,
             writer: WriterRole::Daemon,
             changed,
+            pushed: &self.pushed,
             patience: PATIENCE,
             looking: LOOKING,
             stopping: self.hub.bell.stopping(),
@@ -213,6 +224,7 @@ impl<'a> Following<'a> {
             }
             self.trouble = true;
         } else if fresh.state == State::CaughtUp {
+            self.pushed.clear();
             self.hub.bell.done();
             self.folders_left = fresh.folders_left;
             if self.trouble {

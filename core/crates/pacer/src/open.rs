@@ -16,7 +16,7 @@ use pacer_ports::{
     Batch, Clock, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Views, Wake,
     WriterRole,
 };
-use pacer_source_claude::{Inbox, Places, Transcripts};
+use pacer_source_claude::{Inbox, Places, Telemetry, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::Value;
 
@@ -107,7 +107,7 @@ impl Pacer {
             id: pacer_source_claude::provider(),
             name: "Claude Code".to_owned(),
             sources,
-            pushed: vec![],
+            pushed: vec![Arc::new(Telemetry::new(store.id().clone()))],
         };
         let saved = fs::read_to_string(here.data.join(PRICES)).ok();
         let (prices, prices_broken) = price_list(saved.as_deref());

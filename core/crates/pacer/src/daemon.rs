@@ -7,7 +7,9 @@ use std::time::Duration;
 use std::{fs, process};
 
 use pacer_api::{About, SOCKET, WindowName, WindowNames};
-use pacer_daemon::{Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, only_one, renew};
+use pacer_daemon::{
+    Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, only_one, renew, take_telemetry,
+};
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{SystemClock, SystemWatcher, signals};
 use pacer_ports::{Clock, Secret, Store, StoreError};
@@ -97,6 +99,11 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         let port = door.number().unwrap_or(port);
         open(&server, door)?;
         say(&format!("Answering at http://127.0.0.1:{port}."));
+    }
+
+    if let Err(error) = take_telemetry(&pacer.data, &pacer.agents, &hub) {
+        let failure = cannot("Telemetry is not taken in, as a thread cannot be started", &error);
+        say(&failure.message);
     }
 
     let renewing = here.and_then(|here| {
