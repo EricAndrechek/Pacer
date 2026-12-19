@@ -105,6 +105,7 @@ impl Asking {
             self.heard_from_files(around, now, &mut round);
             self.is_explained = false;
         }
+        self.set_right(now, &mut round);
         if let Some(web) = around.web {
             self.explain(now, &mut round);
             if let Some(id) = self.whose_turn(around, now) {
@@ -112,6 +113,17 @@ impl Asking {
             }
         }
         round
+    }
+
+    /// Nothing may wait for a time that only a wrong clock ever showed.
+    fn set_right(&mut self, now: UtcMs, round: &mut Round) {
+        self.files.set_right(now);
+        for at in self.taken.values_mut() {
+            *at = now.min(*at);
+        }
+        if self.kept.set_right(now) {
+            self.save(now, round);
+        }
     }
 
     /// What the files say without anybody being asked: when the switcher switched, whose
@@ -124,7 +136,7 @@ impl Asking {
         if self.kept.switched != before {
             self.save(now, round);
         }
-        let found = self.files.found(&self.kept, now);
+        let found = self.files.found(&self.kept);
         let owned: Vec<_> = found.iter().filter_map(Owned::new).collect();
         let owners = self
             .telling
@@ -153,7 +165,7 @@ impl Asking {
     /// The token to ask with now, if it is time for one.
     fn whose_turn(&self, around: &Around, now: UtcMs) -> Option<String> {
         let is_over = |id: &str| self.kept.tokens.get(id).is_some_and(|token| token.is_over);
-        let mut found = self.files.found(&self.kept, now);
+        let mut found = self.files.found(&self.kept);
         found.retain(|it| {
             let until = it.login.until.is_none_or(|until| until > now);
             it.login.may_ask && until && !is_over(it.id)
@@ -199,7 +211,7 @@ impl Asking {
         // Before it is asked: who is killed while waiting must not ask again at once.
         self.kept.tokens.entry(id.to_owned()).or_default().asked = Some(now);
         self.save(now, round);
-        let found = self.files.found(&self.kept, now);
+        let found = self.files.found(&self.kept);
         let Some(it) = found.iter().find(|it| it.id == id) else {
             return;
         };
@@ -220,7 +232,7 @@ impl Asking {
                 token.account.clone_from(&account);
                 self.save(now, round);
                 self.trouble.remove(id);
-                let found = self.files.found(&self.kept, now);
+                let found = self.files.found(&self.kept);
                 let it = found.iter().find(|it| it.id == id);
                 let owned: Vec<_> = it.and_then(Owned::new).into_iter().collect();
                 let links = self

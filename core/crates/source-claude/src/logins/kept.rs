@@ -9,6 +9,8 @@ use std::{fs, io};
 use pacer_domain::{AccountId, UtcMs};
 use serde::{Deserialize, Serialize};
 
+use super::schedule;
+
 /// Tokens last for hours. After this long one is gone.
 const FORGET_MS: i64 = 30 * 24 * 3_600_000;
 
@@ -45,6 +47,23 @@ impl Kept {
             file,
             ..kept.unwrap_or_default()
         }
+    }
+
+    /// Brings back what lies ahead of `now`: it was written by a clock that was wrong. Says
+    /// whether there was anything, which is then to be saved.
+    pub fn set_right(&mut self, now: UtcMs) -> bool {
+        let mut is_new = false;
+        for token in self.tokens.values_mut() {
+            let was = (token.asked, token.cooling);
+            let is = schedule::set_right(token.asked, token.cooling, token.times, now);
+            (token.asked, token.cooling) = is;
+            is_new |= was != is;
+        }
+        if let Some((_, at)) = self.switched.as_mut().filter(|(_, at)| *at > now) {
+            *at = now;
+            is_new = true;
+        }
+        is_new
     }
 
     pub fn save(&mut self, now: UtcMs) -> io::Result<()> {

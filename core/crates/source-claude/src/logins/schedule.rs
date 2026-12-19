@@ -29,6 +29,8 @@ const COOL: i64 = 5 * MINUTE;
 const COOL_MOST: i64 = 60 * MINUTE;
 /// After one that is about the account, such as that its organization does not allow it.
 const FORBIDDEN_MOST: i64 = 6 * 60 * MINUTE;
+/// No other program plans further ahead than this.
+const NEXT_MOST: i64 = 24 * 60 * MINUTE;
 
 const NEVER: i64 = i64::MIN / 2;
 
@@ -62,23 +64,46 @@ fn or_never(at: Option<UtcMs>) -> i64 {
     at.map_or(NEVER, |at| at.0)
 }
 
-impl Lane {
-    /// What lies ahead was written by a clock that was wrong since, and must not stop
-    /// anybody for longer than the rule does.
+/// When a token was asked with and until when it is left alone, if a clock that was ahead
+/// says so and is right by now: as if that had been just now. Whoever calls this keeps what
+/// comes out. Said at every look, "just now" would be true until the wrong time has come.
+#[must_use]
+pub fn set_right(
+    asked: Option<UtcMs>,
+    cooling: Option<UtcMs>,
+    times: u32,
+    now: UtcMs,
+) -> (Option<UtcMs>, Option<UtcMs>) {
+    let ahead = ahead(asked, now);
+    let cooling = cooling.map(
+        |until| match until.0.saturating_sub(ahead).saturating_sub(now.0) {
+            // The clock was set between the question and the answer.
+            FORBIDDEN_MOST.. => cooldown(now, times.max(1), false, None),
+            _ => UtcMs(until.0.saturating_sub(ahead)),
+        },
+    );
+    (asked.map(|at| at.min(now)), cooling)
+}
+
+fn ahead(at: Option<UtcMs>, now: UtcMs) -> i64 {
+    at.map_or(0, |at| at.0.saturating_sub(now.0).max(0))
+}
+
+impl Other {
+    /// The same for what another program wrote.
     #[must_use]
-    pub fn as_of(self, now: UtcMs) -> Self {
-        let past = |at: Option<UtcMs>| at.map(|at| at.min(now));
+    pub fn set_right(self, now: UtcMs) -> Self {
+        let ahead = ahead(self.asked.max(self.answered), now);
+        let next = |at: UtcMs| UtcMs(at.0.saturating_sub(ahead)).min(UtcMs(now.0 + NEXT_MOST));
         Self {
-            asked: past(self.asked),
-            cooling: self.cooling.map(|at| at.min(UtcMs(now.0 + FORBIDDEN_MOST))),
-            other: self.other.map(|other| Other {
-                asked: past(other.asked),
-                answered: past(other.answered),
-                next: other.next.map(|at| at.min(UtcMs(now.0 + 24 * 60 * MINUTE))),
-            }),
+            asked: self.asked.map(|at| at.min(now)),
+            answered: self.answered.map(|at| at.min(now)),
+            next: self.next.map(next),
         }
     }
+}
 
+impl Lane {
     /// When this token may be asked with again.
     fn ready(&self, now: i64) -> i64 {
         let (cooling, asked) = (or_never(self.cooling), or_never(self.asked));

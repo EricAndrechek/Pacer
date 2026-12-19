@@ -117,6 +117,14 @@ impl Files {
         }
     }
 
+    /// A switcher's clock was as wrong as ours, and it may never write again.
+    pub fn set_right(&mut self, now: UtcMs) {
+        let accounts = self.switcher.accounts.iter_mut();
+        for shared in accounts.filter_map(|it| it.shared.as_mut()) {
+            shared.other = shared.other.set_right(now);
+        }
+    }
+
     fn ordinary(&self) -> Option<&Login> {
         let (_, login) = self.own.first()?;
         login.as_ref().ok()
@@ -128,7 +136,7 @@ impl Files {
     }
 
     /// Every token there is, each once.
-    pub fn found(&self, kept: &Kept, now: UtcMs) -> Vec<Found<'_>> {
+    pub fn found(&self, kept: &Kept) -> Vec<Found<'_>> {
         let own = self.own.iter().enumerate();
         let own = own.map(|(nth, (folder, login))| match nth {
             // The switcher asks with the login in use, wherever its own copy is.
@@ -169,7 +177,7 @@ impl Files {
                 names: vec![name],
                 // The server's own word.
                 account: kept.account.or(account),
-                lane: lane.as_of(now),
+                lane,
             });
         }
         found

@@ -39,7 +39,9 @@ The rules are the Mac's ([`docs/oauth-usage-endpoint.md`](../../docs/oauth-usage
 each token once in five minutes at most, also across restarts (`limits-asked.json` in the
 data folder); ten minutes when nobody worked for a quarter of an hour; after a refusal five
 minutes, then twice as long each time, up to an hour, and up to six where an organization
-forbids it. claude-swap's own questions count like ours. Different from the Mac:
+forbids it. claude-swap's own questions count like ours. A time in that file, or in
+claude-swap's, that lies ahead is from a clock that was wrong: it is set to now once, and
+kept, so nobody waits longer than the rule says. Different from the Mac:
 
 - Idle means idle for every account. The Mac goes on asking quickly about those not in use.
 - With no connection it tries again after five minutes each time. Nobody was bothered, and a
