@@ -8,7 +8,7 @@ use pacer_domain::{LimitReading, SessionId, UtcMs, WriterId};
 use serde::Deserialize;
 
 use super::windows::Window;
-use super::{Origin, Seen, Told, Unreadable, first, seconds, share};
+use super::{Origin, Seen, Told, Unused, first, seconds, share};
 use crate::transcript::loose::{Amount, Count, Object, Text};
 
 #[derive(Debug, Default, Deserialize)]
@@ -61,7 +61,7 @@ pub fn read(
     received: UtcMs,
     writer: &WriterId,
     redraws: &mut Redraws,
-) -> Result<Told, Unreadable> {
+) -> Result<Told, Unused> {
     let input: Input = first(input)?;
     let session = input.session_id.get().map(SessionId::new);
     // Before its first answer a session has none, and that is no fault.

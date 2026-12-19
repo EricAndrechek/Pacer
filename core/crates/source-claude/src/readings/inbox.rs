@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use pacer_domain::{SourceId, UtcMs, WriterId};
 use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
 
-use super::{Decoder, Origin, Said};
+use super::{Decoder, Origin, Said, Unused, plugin};
 
 /// Younger than this, a file that cannot be read may be in the middle of being written,
 /// and a statusline's stays where it is: the step looks there for what it last said, and
@@ -23,6 +23,9 @@ const LONGEST: u64 = 1024 * 1024;
 
 /// Files that a Pacer began to read and could not store, before no more are taken.
 const MOST_TAKEN: usize = 2_000;
+
+/// How long a message that only a newer Pacer can read waits for it.
+const WAIT_FOR_UPDATE_MS: i64 = 30 * 24 * 3_600_000;
 
 /// Counts what this process took, for names that no two files have.
 static TAKEN: AtomicU64 = AtomicU64::new(0);
@@ -71,18 +74,44 @@ impl Inbox {
     /// Makes the folder, for its owner only. Its being there is what tells the plugin and
     /// the statusline step that there is a Pacer to write for, so only setup does this.
     pub fn make(&self) -> Result<(), SourceError> {
-        let mut builder = DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        let made = builder.create(self.taken());
-        made.map_err(failed("making the inbox"))
+        make(&self.taken())
     }
 
     /// Where a file goes that a Pacer has begun to read. What is found here was begun by
     /// one that did not finish, or is at it now: reading it again changes nothing.
     fn taken(&self) -> PathBuf {
         self.folder.join("taken")
+    }
+
+    /// Where messages wait that a Pacer could not read because they are newer than the
+    /// `form` it knows. The first one that knows more finds them by that, and until then
+    /// nobody reads them again.
+    fn newer_than(&self, form: u64) -> PathBuf {
+        self.folder.join(format!("newer-than-{form}"))
+    }
+
+    /// Keeps `messages` for a newer Pacer, and returns how many now wait.
+    fn keep_for_newer(&self, messages: &[&Path], now: UtcMs) -> Result<u64, SourceError> {
+        let folder = self.newer_than(plugin::FORM);
+        if !messages.is_empty() {
+            make(&folder)?;
+        }
+        for path in messages {
+            // Another Pacer may have been quicker.
+            let _ = fs::rename(path, folder.join(path.file_name().unwrap_or_default()));
+        }
+        let mut waiting = match list(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            waiting => waiting.map_err(failed("reading the inbox"))?,
+        };
+        waiting.sort_by_key(|file| std::cmp::Reverse(file.written));
+        let in_time = |file: &Waiting| now.0 - file.written.0 < WAIT_FOR_UPDATE_MS;
+        let kept = waiting.iter().take(MOST_TAKEN).take_while(|it| in_time(it));
+        let kept = kept.count();
+        for file in &waiting[kept..] {
+            let _ = fs::remove_file(&file.path);
+        }
+        Ok(kept as u64)
     }
 
     /// Makes what waits ours, so that a writer who uses a name again starts a new file.
@@ -92,11 +121,14 @@ impl Inbox {
         if list(&self.taken()).is_ok_and(|taken| taken.len() >= MOST_TAKEN) {
             return Ok(());
         }
+        let mut waiting = list(&self.folder).map_err(failed("reading the inbox"))?;
+        waiting.retain(|file| !file.stays(now));
+        // What an older Pacer could not read.
+        for form in 0..plugin::FORM {
+            waiting.extend(list(&self.newer_than(form)).unwrap_or_default());
+        }
         let mut made = false;
-        for waiting in list(&self.folder).map_err(failed("reading the inbox"))? {
-            if waiting.stays(now) {
-                continue;
-            }
+        for waiting in waiting {
             if !made {
                 self.make()?;
                 made = true;
@@ -161,7 +193,8 @@ impl UsageSource for Inbox {
         // themselves until the limit moves.
         let is_first = before.is_none();
         let mut decoder = before.unwrap_or_else(|| Decoder::new(self.writer.clone()));
-        let (mut said, mut done) = (Said::default(), Vec::new());
+        let mut said = Said::default();
+        let (mut done, mut newer) = (Vec::new(), Vec::new());
         for file in &files {
             let message = match read(&file.path) {
                 // Another Pacer was quicker.
@@ -170,11 +203,11 @@ impl UsageSource for Inbox {
                 read => read.unwrap_or_default(),
             };
             let skipped = said.pass.skipped;
-            let is_read = decoder.read(file.from, &message, file.written.min(now), &mut said);
-            if !is_read && file.is_young(now) {
-                said.pass.skipped = skipped;
-            } else if !file.stays(now) {
-                done.push(&file.path);
+            match decoder.read(file.from, &message, file.written.min(now), &mut said) {
+                Err(Unused::Newer) => newer.push(&*file.path),
+                Err(Unused::Unreadable) if file.is_young(now) => said.pass.skipped = skipped,
+                _ if file.stays(now) => {}
+                _ => done.push(&file.path),
             }
         }
         if is_first {
@@ -191,8 +224,19 @@ impl UsageSource for Inbox {
         for path in done {
             let _ = fs::remove_file(path);
         }
+        said.pass.newer = self.keep_for_newer(&newer, now)?;
         Ok(said.pass)
     }
+}
+
+/// For its owner only.
+fn make(folder: &Path) -> Result<(), SourceError> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let made = builder.create(folder);
+    made.map_err(failed("making the inbox"))
 }
 
 /// The messages in a folder. Names from sources this version does not know stay where

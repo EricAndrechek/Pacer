@@ -57,6 +57,11 @@ Ended at any moment, the next one does it again, and a fact stored twice is one 
 cannot be read is left for a minute, as its writer may be in the middle of it, then counted as
 skipped and deleted. While 2,000 files in `taken/` cannot be stored, no more are moved.
 
+**A message of a newer form** than this Pacer knows goes to `inbox/newer-than-<form>/`, named
+after the form that this Pacer does know. The first Pacer that knows a newer one takes it in from
+there. It waits for 30 days, and of more than 2,000 the oldest go. Until then every answer says
+that Pacer is older than its plugin.
+
 ## What a doctor must check
 
 Both programs are silent, so only Pacer can notice that nothing comes. The sign is an answer in

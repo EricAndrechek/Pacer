@@ -37,6 +37,17 @@ fn left_out(pass: &Pass, agent: &str) -> Vec<(&'static str, bool, String)> {
             format!("{files} of {agent} could not be opened, so requests may be missing here."),
         ));
     }
+    if pass.newer > 0 {
+        let messages = some(pass.newer, "message", "messages");
+        notes.push((
+            "older_than_plugin",
+            false,
+            format!(
+                "Pacer is older than its plugin for {agent}. {messages} about your limits will \
+                 be read once Pacer is updated."
+            ),
+        ));
+    }
     if !pass.uncounted.is_empty() {
         let mut names: Vec<_> = pass.uncounted.iter().map(String::as_str).collect();
         if names.len() > 3 {
@@ -122,4 +133,25 @@ pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note
         );
     }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_newer_than_pacer_is_said_and_makes_no_use_missing() {
+        let pass = |newer| Pass {
+            newer,
+            ..Pass::default()
+        };
+        assert_eq!(left_out(&pass(0), "Agent A"), []);
+        let [(code, behind, text)] = &left_out(&pass(3), "Agent A")[..] else {
+            panic!()
+        };
+        assert_eq!((*code, *behind), ("older_than_plugin", false));
+        let expected = "Pacer is older than its plugin for Agent A. 3 messages about your \
+                        limits will be read once Pacer is updated.";
+        assert_eq!(text, expected);
+    }
 }

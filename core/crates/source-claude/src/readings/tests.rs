@@ -34,8 +34,8 @@ impl Readings {
 
     fn read(&self, from: Origin, message: &[u8], received: UtcMs) -> (Vec<Fact>, Pass) {
         let mut said = Said::default();
-        let is_read = self.0.borrow_mut().read(from, message, received, &mut said);
-        assert!(is_read || said.facts.is_empty());
+        let read = self.0.borrow_mut().read(from, message, received, &mut said);
+        assert!(read.is_ok() || said.facts.is_empty());
         (said.facts, said.pass)
     }
 }
@@ -379,7 +379,7 @@ fn nothing_to_say_is_no_fault_and_what_cannot_be_read_is_counted() {
         (Origin::Statusline, cut),
         (Origin::Statusline, b"".as_slice()),
         (Origin::Plugin, b"[1,2]".as_slice()),
-        (Origin::Plugin, br#"{"v":2,"limits":{}}"#.as_slice()),
+        (Origin::Plugin, br#"{"v":1}"#.as_slice()),
         (Origin::Plugin, b"\xff\xfe".as_slice()),
     ] {
         let (facts, pass) = readings.read(from, message, RECEIVED);

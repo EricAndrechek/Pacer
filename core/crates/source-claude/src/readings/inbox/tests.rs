@@ -253,6 +253,70 @@ fn a_store_that_never_stores_does_not_fill_the_disk() {
     assert_eq!(files(&folder), 0);
 }
 
+/// What a newer plugin says waits for a newer Pacer, which takes it in with everything
+/// else.
+#[test]
+fn a_message_of_a_newer_form_waits_for_a_pacer_that_knows_it() {
+    let newer = || format!("newer-than-{}", plugin::FORM);
+    let folder = Folder::new();
+    let inbox = inbox(&folder, now());
+    let next = message(1_000_000, 41).replace("\"v\":1", "\"v\":2");
+    folder.file(
+        "inbox/plugin-7-a-b.json",
+        next.replace("\"limits\"", "\"bounds\""),
+    );
+    folder.file("inbox/plugin-8-a-b.json", message(2_000_000, 42));
+    let (facts, said) = pass(&inbox);
+    assert!(facts.iter().all(|fact| fact.at() == UtcMs(2_000_000)));
+    assert_eq!((facts.len(), said.skipped, said.newer), (5, 0, 1));
+    // It is not read again, and not forgotten.
+    let waiting = list(&folder.path().join("inbox").join(newer())).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        pass(&inbox),
+        (
+            vec![],
+            Pass {
+                newer: 1,
+                ..Pass::default()
+            }
+        )
+    );
+
+    // To a Pacer older still, this one was the newer.
+    folder.file(
+        "inbox/newer-than-0/plugin-3-a-b.json.1.2.3",
+        message(500_000, 12),
+    );
+    let updated = self::inbox(&folder, now());
+    let (facts, said) = pass(&updated);
+    assert!(facts.iter().all(|fact| fact.at() == UtcMs(500_000)));
+    assert_eq!((facts.len(), said.newer), (5, 1));
+    assert_eq!(pass(&updated).0, []);
+}
+
+#[test]
+fn what_waits_for_a_newer_pacer_is_bounded_in_time_and_number() {
+    let folder = Folder::new();
+    let inbox = inbox(&folder, now());
+    let wait = |name: &str, days: i64| {
+        let file = format!("inbox/newer-than-{}/{name}", plugin::FORM);
+        folder.file(&file, "{\"v\":2}");
+        written_ago(&folder, &file, days * 86_400);
+    };
+    wait("plugin-1-a-b.json.1.1.1", 31);
+    wait("plugin-1-a-b.json.1.1.2", 29);
+    assert_eq!(pass(&inbox).1.newer, 1);
+    for nth in 0..MOST_TAKEN {
+        wait(&format!("plugin-2-a-b.json.1.1.{nth}"), 1);
+    }
+    // The oldest goes first.
+    assert_eq!(pass(&inbox).1.newer, MOST_TAKEN as u64);
+    let left = list(&inbox.newer_than(plugin::FORM)).unwrap();
+    let day = 2 * 86_400_000;
+    assert!(left.iter().all(|file| now().0 - file.written.0 < day));
+}
+
 #[test]
 fn what_another_source_leaves_stays() {
     let folder = Folder::new();

@@ -11,7 +11,7 @@ use pacer_ports::Pass;
 use serde::Deserialize;
 
 use super::windows::Window;
-use super::{Origin, Seen, Told, Unreadable, first, seconds, share};
+use super::{Origin, Seen, Told, Unused, first, seconds, share};
 use crate::provider;
 use crate::transcript::loose::{Amount, Count, Flag, Object, Text};
 
@@ -19,7 +19,7 @@ use crate::transcript::loose::{Amount, Count, Flag, Object, Text};
 const REALM: &str = "anthropic";
 
 /// What is read here of a message's form. Another number is another form.
-const FORM: u64 = 1;
+pub const FORM: u64 = 1;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, bound(deserialize = "'de: 'a"))]
@@ -63,10 +63,12 @@ pub fn read(
     writer: &WriterId,
     scopes: &mut Scopes,
     pass: &mut Pass,
-) -> Result<Told, Unreadable> {
+) -> Result<Told, Unused> {
     let message: Message = first(message)?;
-    let (FORM, Some(limits)) = (message.v.get().unwrap_or_default(), message.limits.0.get()) else {
-        return Err(Unreadable);
+    let limits = match (message.v.get(), message.limits.0.get()) {
+        (Some(FORM), Some(limits)) => limits,
+        (Some(form), _) if form > FORM => return Err(Unused::Newer),
+        _ => return Err(Unused::Unreadable),
     };
     let taken = message.at.get().and_then(|at| i64::try_from(at).ok());
     let seen = Seen {
