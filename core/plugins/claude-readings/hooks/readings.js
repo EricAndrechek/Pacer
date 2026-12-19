@@ -89,6 +89,8 @@ export const register = on => {
   const accounts = new Map()
   // When an answer was last heard.
   let heard = -Infinity
+  // Whether anybody asked for anything yet.
+  let hasAsked = false
   let inbox
 
   /** Whether this is news. If it is, it counts as told. */
@@ -145,6 +147,13 @@ export const register = on => {
     return answer
   })
 
+  // At a prompt Claude Code asks for the limits as it starts, and no plugin hears that answer,
+  // whoever's login it is. Passed on, it would look as if all answers were kept from here.
+  on('turn.start', ($, e, next) => {
+    hasAsked = true
+    return next(e)
+  })
+
   // After each answer, once all of it is there.
   on('session.measure', async ($, e, next) => {
     const measured = await next(e)
@@ -153,7 +162,7 @@ export const register = on => {
       // Raised for other things too. An old level must not pass for one of now.
       const isOfAnAnswer = e.changed?.some(it => it === 'cost' || it === 'rateLimits')
       const at = await $.clock.now()
-      if (!isOfAnAnswer || !(usage?.length > 0) || at - heard < HEARD_FOR_MS) return measured
+      if (!hasAsked || !isOfAnAnswer || !(usage?.length > 0) || at - heard < HEARD_FOR_MS) return measured
       const session = await $.session.id().catch(() => undefined)
       if (!isNews(`${session}`, JSON.stringify(usage), at)) return measured
       inbox ??= await findInbox($)

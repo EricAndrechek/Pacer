@@ -57,6 +57,9 @@ given to every plugin is what the statusline has: the limits that all models sha
   because somebody can sign in to another account under a running session.
 - Only when the cost or a limit changed, which is after each answer and each refusal. An idle session
   and one just continued raise nothing.
+- Only once a turn has begun. At a terminal Claude Code asks for the limits as it starts
+  (`quota_check`), and no plugin hears that answer, whoever's login it is. Passed on, it would look
+  as if this login's answers were kept.
 - The plugin waits until it is written, and so does the end of a `claude -p`.
 - The source is `plugin-usage`. The readings have a session and no account, as a statusline's, and find
   it by their session if anything names it.
