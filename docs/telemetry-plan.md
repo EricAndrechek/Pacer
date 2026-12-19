@@ -78,10 +78,10 @@ made for this alone.
 | What | When | Fields besides |
 | --- | --- | --- |
 | a crash | a panic in the daemon or a command, at once, 10 a day | which command, which thread, the place in our code (`crates/engine/src/catch_up.rs:290`), what the language says of it as one of ten fixed sentences (or `other`), our own functions it was in, seconds since its start |
-| `The store cannot be used` | once a day | why (one of eight words), what was being done (a fixed phrase of ours), SQLite's code |
-| `Something that was used is not counted` | once a day | up to ten names of Claude Code's fields, if each looks like one |
+| `The store cannot be used` | once a day | why (one of eleven words), what was being done (a fixed phrase of ours), SQLite's code |
+| `Something that was used is not counted` | once a day | up to ten names of Claude Code's fields, if each looks like one, and the last version of Claude Code that wrote them |
 | `Claude Code writes fields this version does not know` | once a day | the same |
-| `Some lines of Claude Code's could not be read` | once a day | how many lines and files, as bands |
+| `Some lines of Claude Code's could not be read` | once a day | how many lines of a kind this version does not know and how many files it could not open, as bands, and the last version of Claude Code that wrote such lines |
 | `Taking in what is new does not end` | once a day | after half an hour (two for the very first); minutes |
 | `Taking in what is new is slow` | once a day | more than a minute, but for the first time; seconds as a power of two |
 | `An update failed` | once a day | which step (one of ten words), what was being done, the status or the system's code. Not when the server could not be reached |

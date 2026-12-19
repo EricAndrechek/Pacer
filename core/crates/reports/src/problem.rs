@@ -26,7 +26,12 @@ pub enum Problem {
         code: Option<i32>,
     },
     /// Something was used that this version does not count, so its totals are too small.
-    Uncounted { names: Vec<Field> },
+    Uncounted {
+        names: Vec<Field>,
+        /// The last version of Claude Code that did so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<Version>,
+    },
     /// A catch-up has not ended for this long.
     Stuck { minutes: u64 },
     /// One took this long, with nothing much to take in.
@@ -41,8 +46,14 @@ pub enum Problem {
     },
     /// Claude Code writes something else than this version knows. Names, never a value.
     Fields { names: Vec<Field> },
-    /// Lines and files that nobody could read.
-    Unreadable { lines: u64, files: u64 },
+    /// Lines about what was used in a form that this version does not know, and files that
+    /// could not be read. A line that was cut off is an accident and nothing to tell of.
+    Unreadable {
+        lines: u64,
+        files: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<Version>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +66,9 @@ pub enum StoreWhy {
     RulesChanged,
     Invalid,
     Damaged,
+    Full,
+    ReadOnly,
+    Locked,
     Failed,
 }
 
@@ -91,6 +105,9 @@ impl From<&StoreError> for Problem {
             StoreError::RulesChanged => (StoreWhy::RulesChanged, None, None),
             StoreError::Invalid(_) => (StoreWhy::Invalid, None, None),
             StoreError::Corrupt(what) => (StoreWhy::Damaged, Doing::of(what), None),
+            StoreError::Full => (StoreWhy::Full, None, None),
+            StoreError::ReadOnly => (StoreWhy::ReadOnly, None, None),
+            StoreError::Locked => (StoreWhy::Locked, None, None),
             StoreError::Failed { what, code } => (StoreWhy::Failed, Doing::of(what), *code),
         };
         Self::Store { why, doing, code }
@@ -104,16 +121,21 @@ impl Problem {
         (!names.is_empty()).then_some(Self::Fields { names })
     }
 
-    pub fn uncounted(names: &BTreeSet<String>) -> Option<Self> {
+    /// `client` is the version of Claude Code that wrote them, if it is known.
+    pub fn uncounted(names: &BTreeSet<String>, client: Option<&str>) -> Option<Self> {
         // That something is not counted is worth knowing when its name cannot be said too.
-        (!names.is_empty()).then(|| Self::Uncounted { names: said(names) })
+        (!names.is_empty()).then(|| Self::Uncounted {
+            names: said(names),
+            client: client.and_then(Version::read),
+        })
     }
 
-    pub fn unreadable(lines: u64, files: u64) -> Option<Self> {
+    pub fn unreadable(lines: u64, files: u64, client: Option<&str>) -> Option<Self> {
         let rough = |number: u64| bands::count(usize::try_from(number).unwrap_or(usize::MAX));
         (lines + files > 0).then(|| Self::Unreadable {
             lines: rough(lines),
             files: rough(files),
+            client: client.and_then(Version::read),
         })
     }
 
@@ -175,6 +197,10 @@ mod tests {
 
     use super::*;
 
+    fn names(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     #[test]
     fn a_problem_is_a_sentence_and_codes() {
         let problem = Problem::from(&StoreError::Failed {
@@ -195,7 +221,6 @@ mod tests {
 
     #[test]
     fn names_are_those_of_fields_or_are_left_out() {
-        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         let all = names(&[
             "limits.novel_window",
             "missing requestId",
@@ -208,10 +233,13 @@ mod tests {
         let odd = names(&["usage.alice@acme.example"]);
         assert_eq!(Problem::fields(&odd), None);
         assert_eq!(
-            Problem::uncounted(&odd),
-            Some(Problem::Uncounted { names: vec![] })
+            Problem::uncounted(&odd, Some("acme's own")),
+            Some(Problem::Uncounted {
+                names: vec![],
+                client: None
+            })
         );
-        assert_eq!(Problem::uncounted(&BTreeSet::new()), None);
+        assert_eq!(Problem::uncounted(&BTreeSet::new(), Some("2.1.9")), None);
     }
 
     #[test]
@@ -219,7 +247,7 @@ mod tests {
         let version = Version::read("0.1.0").unwrap();
         for problem in [
             Problem::from(&StoreError::CountedByNewer),
-            Problem::Uncounted { names: vec![] },
+            Problem::uncounted(&names(&["usage.audio"]), Some("2.1.349")).unwrap(),
             Problem::Stuck { minutes: 32 },
             Problem::Slow { seconds: 64 },
             Problem::Update {
@@ -228,7 +256,7 @@ mod tests {
                 code: Some(404),
             },
             Problem::Fields { names: vec![] },
-            Problem::unreadable(2_345, 0).unwrap(),
+            Problem::unreadable(2_345, 0, None).unwrap(),
         ] {
             let noticed = Noticed {
                 at: UtcMs(1),

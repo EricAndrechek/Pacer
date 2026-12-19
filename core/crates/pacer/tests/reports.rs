@@ -227,6 +227,13 @@ fn nothing_of_a_persons_is_in_any_byte() {
         let text = makers.all();
         text.contains("usage.novel_tokens")
     });
+    let events = makers.events();
+    let mut uncounted = events
+        .iter()
+        .filter(|event| event["logentry"]["formatted"] == "Something that was used is not counted");
+    let uncounted = uncounted.next().unwrap();
+    assert_eq!(uncounted["extra"]["names"], json!(["usage.novel_tokens"]));
+    assert_eq!(uncounted["tags"]["client"], "2.1.330");
     drop(daemon);
     let all = makers.all();
     let secrets = [

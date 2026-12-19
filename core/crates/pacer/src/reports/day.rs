@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use pacer_domain::price::Prices;
 use pacer_domain::{AccountLink, Day, ModelId, UtcMs};
+use pacer_engine::missing::{Missing, missing};
 use pacer_engine::price_list;
 use pacer_engine::usage::{Question, Report, usage};
 use pacer_platform_native::{Locations, SystemClock};
@@ -33,6 +34,11 @@ impl Asked {
     pub fn new(store: Arc<SqliteStore>) -> Option<Self> {
         let here = setup::Here::find().ok()?;
         Some(Self { store, here })
+    }
+
+    /// What there is and was not understood, of all time.
+    pub fn missing(&self) -> Option<Missing> {
+        missing(self.store.as_ref(), None, SystemClock.now()).ok()
     }
 
     /// `None` when the store does not answer. There is another day.

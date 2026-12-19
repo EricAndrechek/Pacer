@@ -8,12 +8,13 @@ use std::time::Duration;
 use std::{io, thread};
 
 use pacer_domain::{Day, UtcMs};
+use pacer_engine::missing::{Missing, What};
 use pacer_engine::{Freshness, State};
 use pacer_online::Https;
 use pacer_platform_native::files::make_folder;
 use pacer_platform_native::process::{Stopwatch, memory, random};
 use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Clock, Pass};
+use pacer_ports::{Clock, Pass, Topic};
 use pacer_reports::consent::Consent;
 use pacer_reports::daily::Daily;
 use pacer_reports::problem::Problem;
@@ -176,12 +177,14 @@ impl Known {
                 all += pass.clone();
             }
         }
-        let problems = [
-            Problem::fields(&all.drift),
-            Problem::uncounted(&all.uncounted),
-            Problem::unreadable(all.skipped, all.unread),
-        ];
-        problems.into_iter().flatten().for_each(problem);
+        // The store has it of all transcripts, also of those that a command took in.
+        let is_news = is_first || fresh.news.topics.contains(&Topic::Gaps);
+        let asked = self.asked.get().filter(|_| is_news);
+        let missing = asked.and_then(Asked::missing).unwrap_or_default();
+        not_understood(&all, &missing)
+            .into_iter()
+            .flatten()
+            .for_each(problem);
     }
 
     fn send(
@@ -239,6 +242,31 @@ impl Known {
             problem(Problem::Stuck { minutes: glances });
         }
     }
+}
+
+/// What was written and not understood: of `pass` what is in no transcript, as messages are,
+/// and of `missing` what is.
+fn not_understood(pass: &Pass, missing: &Missing) -> [Option<Problem>; 3] {
+    let (mut names, mut lines) = (pass.uncounted.clone(), pass.skipped);
+    let (mut of_names, mut of_lines) = (None, None);
+    for unknown in &missing.unknown {
+        let client = unknown.clients.last().map(String::as_str);
+        match &unknown.what {
+            What::Numbers(more) => {
+                names.extend(more.iter().cloned());
+                of_names = client;
+            }
+            What::Lines { .. } => {
+                lines += unknown.lines.lines;
+                of_lines = client;
+            }
+        }
+    }
+    [
+        Problem::fields(&pass.drift),
+        Problem::uncounted(&names, of_names),
+        Problem::unreadable(lines, pass.unread, of_lines),
+    ]
 }
 
 impl Knows for Known {
