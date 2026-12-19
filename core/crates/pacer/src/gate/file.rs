@@ -42,6 +42,9 @@ pub struct Verdict {
     /// A pause for a session that nothing is known of. It can be on another login than the
     /// one that was judged, and only its first answer tells.
     pub new_session: bool,
+    /// The limit is of the login that the session used before it was resumed, and nothing
+    /// tells whether it has that one now.
+    pub from_before: bool,
     pub note: String,
 }
 
@@ -99,6 +102,9 @@ impl Verdict {
         ];
         if self.new_session {
             members.push(("newSession", "true".to_owned()));
+        }
+        if self.from_before {
+            members.push(("loginFromBefore", "true".to_owned()));
         }
         let members = members.into_iter();
         members

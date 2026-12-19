@@ -554,6 +554,7 @@ impl Known for Mac {
             },
             may_still_bill: texts(&session["may_still_bill"]),
             may_still_bill_since: since("may_still_bill_since_ago"),
+            before: None,
         })
     }
 

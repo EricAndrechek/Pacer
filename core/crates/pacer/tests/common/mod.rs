@@ -4,6 +4,8 @@
 // a helper that fails is a failed test.
 #![allow(clippy::disallowed_methods, dead_code, clippy::unwrap_used)]
 
+pub mod limits;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;

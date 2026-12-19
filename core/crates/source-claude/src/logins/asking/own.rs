@@ -135,12 +135,11 @@ fn is_near(one: UtcMs, other: UtcMs) -> bool {
     !is_later(one, other) && !is_later(other, one)
 }
 
-/// Of a login in one of Claude Code's folders, in [`Kept::own`]: the ordinary one has none,
-/// and that of another does not say where somebody has it.
+/// Of a login in one of Claude Code's folders, in [`Kept::own`].
 fn own_name(nth: usize, folder: &Path) -> String {
     match nth {
-        0 => String::new(),
-        _ => file::hash_of(own_id(folder).as_str()),
+        0 => kept::ORDINARY.to_owned(),
+        _ => kept::own_name(folder),
     }
 }
 

@@ -10,8 +10,8 @@ use pacer_domain::{AccountId, UtcMs};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::schedule;
 use super::seen::{Seen, is_later};
+use super::{file, schedule};
 
 /// Tokens last for hours. After this long one is gone.
 const FORGET_MS: i64 = 30 * 24 * 3_600_000;
@@ -67,6 +67,14 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// The ordinary login in [`Kept::own`].
+pub const ORDINARY: &str = "";
+
+/// That of another folder, which does not say where somebody has it.
+pub fn own_name(folder: &Path) -> String {
+    file::hash_of(&folder.display().to_string())
+}
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
@@ -95,6 +103,12 @@ impl Kept {
             file,
             ..kept.unwrap_or_default()
         }
+    }
+
+    /// The login in one of Claude Code's folders at the last look, the ordinary one or not.
+    pub fn seen_in(&self, folder: &Path) -> Option<&Seen> {
+        let named = self.own.get(&own_name(folder));
+        named.or_else(|| self.own.get(ORDINARY))
     }
 
     /// See [`super::seen::Now::is_doubtful`].

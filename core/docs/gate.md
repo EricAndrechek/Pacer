@@ -188,6 +188,35 @@ suite fails on any difference.
 - **A session that nothing is known of** is judged on the login that is known, like on the Mac,
   and the verdict of its pause has `"newSession": true`. The agents' plugin lets its first
   request go, as the answer says whose it is.
+- **A session that was resumed** is a new program. It has the login that was there when it began,
+  and W2's doubt is only about one that still runs. The agents' plugin says when a run
+  (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
+  `PACE_OWN_LOGIN` that it has a token in its environment. What the session was heard on before
+  `PACE_BEGAN` is then of another program. Without these nothing is different.
+
+  | The run that began | Judged on |
+  | --- | --- |
+  | was heard since | that login, as ever. W2, if the machine's changed after it was |
+  | with the login file of before | it: at its limit the run waits |
+  | with another login file, whose name and limits are known | this one only: it goes on if that has room, and waits for *its* reset if not |
+  | while nobody looked, or before the file changed | nothing tells: as before |
+  | with a login whose name or limits nobody heard yet | nothing tells: as before, until they are heard. A wait sees that (A1) |
+  | with a token in its environment | nothing tells: as before |
+  | with no login file, an encrypted one, or `pacer online limits off` (then none is read) | nothing tells: as before |
+
+  *As before* is the login that the session used last, with W2: a wait too long is better than a
+  go at the limit. The verdict of its pause has `"loginFromBefore": true`, the line says whose
+  limit it is, and the plugin's says the way out: `--fork-session`, which makes it a new session.
+  Whose a login file is, is known by the mark of its token or of its sign-in
+  ([what the daemon keeps](online.md#logins)), compared when the gate is asked: an old answer of
+  the daemon is never taken for the login that is there now. It must also be sure that it was
+  there when the run began: the file is older, or the daemon looked since.
+
+  **A token in `CLAUDE_CODE_OAUTH_TOKEN` is not told from another.** Claude Code takes it out of
+  the environment of what it starts, gives plugins a name for the login that is another one each
+  time, and shows the same to both kinds. The plugin could read the token and pass on a piece of
+  its hash. It does not: it looks only whether there is one. So `claude -p --resume` with another
+  token waits for the login of before, at most six hours, and says so.
 - **W5** A window is looked for at the first look of a wait only. Later it can be gone, because it
   ended and nothing was asked since.
 - **T1** A wait inherits nothing from a gate that was refused (E2), as by a typo in `--account`,

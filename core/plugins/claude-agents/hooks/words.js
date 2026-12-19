@@ -75,7 +75,14 @@ export const runWaits = pause => `this run waits at the ${pause.limit} limit unt
  * gets it as `ui_log`. Plain `claude -p` text shows nothing, whatever a module does.
  */
 export const runBegins = pause =>
-  `Pacer: waiting for the ${pause.limit} limit${pause.when ? `, until ${pause.when}` : ''}. This run goes on by itself.`
+  `Pacer: waiting for the ${pause.limit} limit${pause.when ? `, until ${pause.when}` : ''}. This run goes on by itself.${ofBefore(pause)}`
+
+// A fork is a new session, and the first request of one is never kept back.
+const ofBefore = ({ before }) =>
+  before === undefined
+    ? ''
+    : ` The limit is of the login${before && ` ${before}`} that this session used before, and Pacer cannot tell which ` +
+      'login this run has. If it has another one, stop it and resume with --fork-session, which does not wait.'
 
 export const lifted = ({ limit, when }) =>
   `The pause is over. The ${limit} limit may still stop Claude${when ? ` until ${when}` : ''}.`

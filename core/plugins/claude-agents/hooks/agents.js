@@ -10,7 +10,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ask } from './pacer.js'
+import { LEAVE_ALONE_MS, ask, begins } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -245,6 +245,8 @@ export const register = on => {
       if (attended) {
         await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
       } else {
+        // At the prompt a session can change its login, and its first request is never kept back.
+        await begins($)
         // So that the first request need not wait for it.
         void pauseOf($, await $.session.model())
       }

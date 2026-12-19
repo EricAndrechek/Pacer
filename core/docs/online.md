@@ -56,6 +56,9 @@ when that was. It is written down when something changes, and every five minutes
 | limits are off | nobody's from the last look on. When they are on again, as in the other lines |
 | claude-swap's log says when it was put there | as the log has it |
 
+The gate uses the same marks to tell whether a run that was resumed has another login than the
+session had before ([gate](gate.md#where-the-core-differs)).
+
 A file's date counts where it can be right: after the last look and not after now. Else it is
 now that the login came. Where now is earlier than the last look was, either clock can be the
 wrong one, and a new login gets no name until the server's answer shows the same time

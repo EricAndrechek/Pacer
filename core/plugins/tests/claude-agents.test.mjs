@@ -24,9 +24,9 @@ const settled = async () => {
 }
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling } = {}) {
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token } = {}) {
   const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
-  const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling }
+  const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
   it.env = env
   const answer = async (file, code = 10) => {
     it.asked++
@@ -55,7 +55,10 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
       read: async path => it.files[path],
     },
     process: {
-      run: async argv => answer(argv[argv.indexOf('--state') + 1]),
+      run: async (argv, { env }) => {
+        it.told = env
+        return answer(argv[argv.indexOf('--state') + 1])
+      },
       spawn: ({ argv, env }) => {
         let finish
         const exit = new Promise(done => (finish = done))
@@ -243,6 +246,33 @@ test('a run that waits says so once, in one line', async () => {
   const attended = await claudeCode({ gate: { tripWindow: '5h', resetsInSeconds: 3600 } })
   await attended.request()
   assert.deepEqual(attended.logged, [])
+})
+
+test('a run says when it began, and of a token only that it has one', async () => {
+  const gate = { tripWindow: '5h', resetsInSeconds: 3600 }
+  const it = await claudeCode({ isInteractive: false, gate })
+  assert.equal(it.told.PACE_BEGAN, `${NOW}`)
+  assert.equal(it.told.PACE_OWN_LOGIN, undefined)
+  await it.request()
+  assert.equal(it.child('wait').env.PACE_BEGAN, `${NOW}`)
+  const token = 'sk-ant-oat01-MARKER'
+  const withToken = await claudeCode({ isInteractive: false, gate, token })
+  assert.equal(withToken.told.PACE_OWN_LOGIN, '1')
+  assert.doesNotMatch(JSON.stringify([withToken.told, withToken.logged, withToken.line]), /MARKER/)
+  // At the prompt somebody can sign in anew at any time.
+  const attended = await claudeCode({ gate })
+  await attended.tool()
+  assert.equal(attended.told.PACE_BEGAN, undefined)
+})
+
+test('a resumed run that waits for the login of before says whose limit it is, and the way out', async () => {
+  const gate = { tripWindow: '5h', resetsInSeconds: 3600, loginFromBefore: true, tripAccount: 'acme1234-5678' }
+  for (const [tripAccount, name] of [['acme1234-5678', ' acme1234'], ['', '']]) {
+    const it = await claudeCode({ isInteractive: false, gate: { ...gate, tripAccount } })
+    await it.request()
+    assert.match(it.logged[0], new RegExp(`The limit is of the login${name} that this session used before`))
+    assert.match(it.logged[0], /resume with --fork-session, which does not wait\.$/)
+  }
 })
 
 test('what the agent is told to commit is Pacer\'s note, and never the default branch', () => {

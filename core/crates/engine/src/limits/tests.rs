@@ -9,6 +9,7 @@ use super::*;
 use crate::testing::{HOUR, Machine, NOON, agent, request};
 
 mod logins;
+mod resumed;
 
 const MINUTE: i64 = 60_000;
 
@@ -120,6 +121,7 @@ impl World {
             now: UtcMs(NOON),
             switched_to: None,
             owners: &Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap(),
+            began: None,
         })
         .unwrap()
     }
@@ -407,6 +409,7 @@ fn what_is_not_stored_yet_counts_as_if_it_were() {
             now: UtcMs(NOON),
             switched_to: None,
             owners: &owners,
+            began: None,
         };
         (asked.limits().unwrap(), asked.session("s2").unwrap())
     };

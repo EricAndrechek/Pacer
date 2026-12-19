@@ -9,10 +9,10 @@ use std::ffi::OsString;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::{Errand, Looked, NowAndThen};
-use pacer_domain::{Day, SettingScope, UtcMs};
+use pacer_domain::{AccountId, Day, SettingScope, UtcMs};
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Clock, Store, StoreResult, Web};
-use pacer_source_claude::{Asking, LoginSeen, LoginState, logins};
+use pacer_source_claude::{Asking, LoginSeen, LoginState, logins, signed_in_at};
 use pacer_store_sqlite::SqliteStore;
 
 use crate::Failure;
@@ -135,6 +135,14 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
 /// Claude Code's logins here, with what came of the last question with each.
 pub fn logins_here(here: &Locations, now: UtcMs) -> Vec<LoginSeen> {
     logins(&places(here), &here.data.join(ASKED), now)
+}
+
+/// Whose login a Claude Code that began here at `at` found, where that is sure. With limits
+/// off no login is read, for this neither.
+pub fn login_at(pacer: &Pacer, here: &Locations, at: UtcMs) -> Option<AccountId> {
+    let may_be_read = CAN && Thing::Limits.is_on(pacer.store.as_ref());
+    let asked = pacer.data.join(ASKED);
+    may_be_read.then(|| signed_in_at(&places(here), &asked, at))?
 }
 
 /// For setup, before somebody says yes to a daemon: whether that one will ask for limits,
