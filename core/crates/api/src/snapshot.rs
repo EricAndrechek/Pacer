@@ -51,6 +51,15 @@ pub struct Window {
     pub resets_at: Option<Moment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_in_seconds: Option<i64>,
+    /// In points an hour over the past half hour, as the gate measures it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent_burn_percent_per_hour: Option<f64>,
+    /// The same over the ten minutes up to the last reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short_burn_percent_per_hour: Option<f64>,
+    /// For how long it has been read without a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading_coverage_seconds: Option<i64>,
     /// Never absent, and false while nothing forecasts: `dataSource.forecastFresh`
     /// tells the two apart.
     pub will_hit_limit: bool,

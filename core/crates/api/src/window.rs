@@ -1,6 +1,6 @@
 //! What the API calls a limit.
 
-use pacer_domain::{LimitReading, LimitScope};
+use pacer_domain::LimitReading;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -37,29 +37,11 @@ impl WindowNames {
         self.0.iter().position(|name| name == own)
     }
 
-    /// `window|model|group`, which stays the same from reading to reading.
-    pub fn identity(&self, reading: &LimitReading) -> String {
-        if let Some(own) = self.own(reading) {
-            return own.window.to_owned();
-        }
-        let window = reading.window.as_str();
-        let of = reading.scope_of.as_deref().unwrap_or_default();
-        match reading.scope {
-            LimitScope::Model => format!("{window}|{of}|"),
-            _ => format!("{window}||{of}"),
-        }
-    }
-
     pub fn label(&self, reading: &LimitReading) -> String {
-        if let Some(own) = self.own(reading) {
-            return own.label.to_owned();
+        match self.own(reading) {
+            Some(own) => own.label.to_owned(),
+            None => reading.name(),
         }
-        // What it counts says more than what the window is called, unless that is only
-        // a number.
-        let is_number = |of: &&str| of.chars().all(|c| c.is_ascii_digit());
-        let of = reading.scope_of.as_deref().filter(|of| !is_number(of));
-        let label = of.or(reading.label.as_deref());
-        label.unwrap_or(reading.window.as_str()).to_owned()
     }
 
     /// The word for how long it is, as clients take the length from it.
@@ -104,7 +86,7 @@ mod tests {
         let reading = reading(&json!({ "window": "week", "label": "7d" }));
         let names = names();
         assert_eq!(names.place(&reading), Some(0));
-        assert_eq!(names.identity(&reading), "week");
+        assert_eq!(reading.identity(), "week");
         assert_eq!(names.label(&reading), "Week");
     }
 
@@ -132,14 +114,14 @@ mod tests {
             ),
             (
                 json!({ "window": "month", "length_ms": 31 * DAY_MS }),
-                "month||",
+                "month",
                 "month",
                 "monthly",
             ),
         ] {
             let reading = reading(&fields);
             assert_eq!(names.place(&reading), None);
-            assert_eq!(names.identity(&reading), identity);
+            assert_eq!(reading.identity(), identity);
             assert_eq!(names.label(&reading), label);
             assert_eq!(names.group(&reading), group);
         }

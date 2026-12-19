@@ -7,7 +7,7 @@ use pacer_api::{
     seconds_between,
 };
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
-use pacer_engine::limits_now;
+use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_ports::StoreResult;
 
 use super::{Answers, Whose};
@@ -33,28 +33,21 @@ impl Answers<'_> {
         })
     }
 
-    pub(super) fn readings(&self, whose: Option<&Whose>) -> StoreResult<Vec<LimitReading>> {
-        let account = self.limited(whose)?;
-        let mut readings = limits_now(self.store, account.as_ref(), self.now)?;
-        // Asked for nobody's, the store gives everybody's too.
-        readings.retain(|reading| reading.account == account);
-        Ok(readings)
-    }
-
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {
         let mut limits = Limits::default();
         let mut source = DataSource::default();
-        let readings = self.readings(whose)?;
-        if let Some(newest) = readings.iter().max_by_key(|reading| reading.at) {
+        let account = self.limited(whose)?;
+        let mut now = limits_now(self.store, self.now)?;
+        now.retain(|limit| limit.reading.account == account);
+        let readings = now.iter().map(|limit| &limit.reading);
+        if let Some(newest) = readings.max_by_key(|reading| reading.at) {
             source.source = Some(newest.source.to_string());
             source.last_sample_at = Some(Moment(newest.at));
             source.age_seconds = Some(seconds_between(newest.at, self.now));
         }
-        for reading in &readings {
-            let Some(window) = self.window(reading) else {
-                continue;
-            };
-            match self.names.own(reading) {
+        for limit in &now {
+            let window = self.window(limit);
+            match self.names.own(&limit.reading) {
                 Some(own) => {
                     limits.own.insert(own.field, window);
                 }
@@ -65,20 +58,23 @@ impl Answers<'_> {
         Ok((limits, source))
     }
 
-    /// `None` for one that does not say how much is used.
-    fn window(&self, reading: &LimitReading) -> Option<Window> {
+    fn window(&self, limit: &LimitNow) -> Window {
+        let LimitNow { reading, window } = limit;
         let window = Window {
-            identity: self.names.identity(reading),
+            identity: reading.identity(),
             label: self.names.label(reading),
             group: self.names.group(reading),
-            used_percent: percent(reading.amount.used_fraction()?),
+            used_percent: window.percent,
             resets_at: reading.resets.map(Moment),
             resets_in_seconds: None,
+            recent_burn_percent_per_hour: window.half_hour,
+            short_burn_percent_per_hour: window.ten_minutes,
+            reading_coverage_seconds: window.read_for,
             will_hit_limit: false,
             sampled_at: Moment(reading.at),
             sample_age_seconds: 0,
         };
-        Some(window.at(self.now))
+        window.at(self.now)
     }
 
     /// `/v1/limits/history`.
@@ -107,7 +103,7 @@ impl Answers<'_> {
             let until_now = readings.into_iter().filter(|it| it.at <= self.now);
             let length = newest.length_ms.unwrap_or(USUAL_LENGTH_MS);
             windows.push(Series {
-                identity: self.names.identity(&newest),
+                identity: newest.identity(),
                 label: self.names.label(&newest),
                 group: self.names.group(&newest),
                 points: points(until_now, bucket, length),

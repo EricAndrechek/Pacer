@@ -1,0 +1,434 @@
+//! Waiting out a pause, one look at the limits after the other (T2 to T7, A1, A2).
+//!
+//! A [`Wait`] is told what each look found and answers what to say, what to write
+//! down and whether it is over. It never sleeps by itself, so a test can put days
+//! through it in a moment.
+
+mod far;
+mod say;
+
+use std::collections::BTreeMap;
+use std::mem;
+
+use super::hold::Anchor;
+use super::logins::headroom;
+use super::verdict::stop;
+use super::{
+    Bar, Heartbeat, Login, NextRoom, Outlook, Release, SECOND_MS, State, Stop, Why, Window, full,
+    named,
+};
+use crate::UtcMs;
+
+use far::{Far, Switching};
+pub use say::{End, Note, Paused, Resumed, RoomEnded, RoomGone, Say, Step, TooFar, Unread};
+
+/// How to wait. Times are in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaitRules {
+    pub bar: Bar,
+    /// `--resume-headroom`, when it is a number.
+    pub headroom: Option<i64>,
+    /// Between two looks.
+    pub interval: i64,
+    /// The furthest reset that is slept to (T5).
+    pub max_wait: i64,
+    /// For how long limits that cannot be read are waited for (T6).
+    pub max_age: i64,
+    /// For how long a switch is waited for (R1).
+    pub switch_grace: i64,
+    /// Begun before there is a pause (T7).
+    pub armed: bool,
+}
+
+/// What one look found.
+#[derive(Debug, Clone, Copy)]
+pub struct Look<'a> {
+    pub now: UtcMs,
+    /// Every window of the logins that are judged.
+    pub windows: &'a [Window],
+    /// Those of them that stop this work.
+    pub binding: &'a [Window],
+    /// The logins that are not judged.
+    pub others: &'a [Login],
+    /// This work bills whatever login the machine is on.
+    pub follows_login: bool,
+    pub heartbeat: Option<&'a Heartbeat>,
+    /// The login the machine moved to moments ago, when `windows` are still those of
+    /// the one before (A3).
+    pub login_ahead: Option<&'a str>,
+}
+
+impl Look<'_> {
+    fn accounts(&self) -> Vec<String> {
+        let mut accounts: Vec<String> = vec![];
+        for window in self.windows {
+            if !accounts.contains(&window.account) {
+                accounts.push(window.account.clone());
+            }
+        }
+        accounts
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Wait {
+    rules: WaitRules,
+    held: Option<Anchor>,
+    /// When a pause that says no time for its end began.
+    undated_since: Option<UtcMs>,
+    /// The pause held to was told of.
+    announced: bool,
+    /// So was that its window would pass by now.
+    rise_said: bool,
+    lag_said: bool,
+    patience: Patience,
+    /// When nobody answered for the first time since the last answer.
+    silent_since: Option<UtcMs>,
+    /// What was full at the last look.
+    full: Vec<Stop>,
+    /// The last burn of each window of each login that was seen, for when the work
+    /// moves away from it.
+    burns: BTreeMap<(String, String), f64>,
+    last_look: Option<UtcMs>,
+    switching: Switching,
+    /// In a pause that is too long, another full window that resets sooner, and since
+    /// when one is held to.
+    sooner: Option<Anchor>,
+    sooner_since: Option<UtcMs>,
+}
+
+/// How long to go on asking when there is no answer.
+#[derive(Debug, Clone, Default)]
+pub struct Patience {
+    answered: bool,
+    missed: i64,
+}
+
+impl Patience {
+    pub fn answer(&mut self) {
+        *self = Self {
+            answered: true,
+            missed: 0,
+        };
+    }
+
+    /// Whether to ask again after this miss. Not at all when there never was an
+    /// answer, or when the next can only be the same.
+    pub fn miss(&mut self, why: Unread, rules: &WaitRules) -> bool {
+        if !self.answered || why == Unread::BadToken {
+            return false;
+        }
+        self.missed += 1;
+        self.missed.saturating_mul(rules.interval) < rules.max_age
+    }
+}
+
+impl Wait {
+    /// `held` is the pause a gate wrote down just before (T2), if any.
+    pub fn new(rules: WaitRules, held: Option<Anchor>) -> Self {
+        Self {
+            rules,
+            held,
+            undated_since: None,
+            announced: false,
+            rise_said: false,
+            lag_said: false,
+            patience: Patience::default(),
+            silent_since: None,
+            full: vec![],
+            burns: BTreeMap::new(),
+            last_look: None,
+            switching: Switching::default(),
+            sooner: None,
+            sooner_since: None,
+        }
+    }
+
+    /// Limits that were read but are not judged: those of a login that was just left.
+    pub fn saw(&mut self, windows: &[Window]) {
+        for window in windows {
+            if let Some(burn) = window.burn() {
+                let key = (window.account.clone(), window.id.clone());
+                self.burns.insert(key, burn);
+            }
+        }
+    }
+
+    /// The limits could not be read (T6).
+    pub fn unread(&mut self, now: UtcMs, why: Unread) -> Step {
+        let mut step = Step::default();
+        // Only silence, and only towards a reset that may be slept to. Any answer
+        // decides, one without limits too.
+        if self.patience.answered
+            && why == Unread::Silent
+            && let Some(Anchor {
+                stop,
+                resets: Some(resets),
+            }) = &self.held
+        {
+            let first = self.silent_since.is_none();
+            let since = *self.silent_since.get_or_insert(now);
+            if resets.0 - since.0 <= self.rules.max_wait * SECOND_MS {
+                if now >= *resets {
+                    step.end = Some(End::Unconfirmed(stop.clone()));
+                } else if first {
+                    step.says.push(Say::SilentUntilReset);
+                }
+                return step;
+            }
+        }
+        let first = self.patience.missed == 0;
+        if !self.patience.miss(why, &self.rules) {
+            step.end = Some(End::Unread(why));
+        } else if first {
+            step.says.push(Say::Unread(why));
+        }
+        step
+    }
+
+    pub fn look(&mut self, look: &Look) -> Step {
+        self.patience.answer();
+        self.silent_since = None;
+        self.saw(look.windows);
+        let mut step = Step::default();
+        if let Some(login) = look.login_ahead {
+            if !mem::replace(&mut self.lag_said, true) {
+                step.says.push(Say::LoginMoved {
+                    to: login.to_owned(),
+                    was: look.accounts(),
+                });
+            }
+            return step;
+        }
+        self.lag_said = false;
+
+        let full_now = full(look.binding, self.rules.bar);
+        let pause = named(&full_now);
+        let full_before = mem::replace(&mut self.full, full_now);
+        let held = match (self.held.take(), &pause) {
+            (Some(held), _) => held,
+            (None, Some(stop)) => Anchor::new(stop.clone(), look.now),
+            (None, None) => {
+                step.end = (!self.rules.armed).then_some(End::Room);
+                return step;
+            }
+        };
+        let Some(held) = self.follow(held, pause.as_ref(), &full_before, look, &mut step) else {
+            return step;
+        };
+        self.hold(&held, pause.as_ref(), look, &mut step);
+        self.held = Some(held);
+        step
+    }
+
+    /// What there is to wait for after this look: the pause before it, or the one that
+    /// took its place. Nothing when it is over.
+    fn follow(
+        &mut self,
+        held: Anchor,
+        pause: Option<&Stop>,
+        full_before: &[Stop],
+        look: &Look,
+        step: &mut Step,
+    ) -> Option<Anchor> {
+        let from = held.stop.account.clone();
+        let moved = match &look.accounts()[..] {
+            [to] if !to.is_empty() && !from.is_empty() && *to != from => Some(to.clone()),
+            _ => None,
+        };
+        let release = held.release(look.windows, look.now);
+        if moved.is_some() {
+            // The switch came, so whatever comes now is a pause of its own.
+            self.switching.begin_again();
+            self.sooner = None;
+            self.sooner_since = None;
+        } else if release.is_none() {
+            return Some(held);
+        }
+        self.undated_since = None;
+        if let Some(pause) = pause {
+            // Over, and the rules still say stop: that is what to wait for now (T4).
+            self.announced = moved.is_some();
+            self.rise_said = false;
+            step.says.extend(moved.map(|to| Say::SwitchedFull {
+                from,
+                to,
+                stop: pause.clone(),
+            }));
+            return Some(Anchor::new(pause.clone(), look.now));
+        }
+        let Some(to) = moved else {
+            step.end = Some(End::Resumed(resumed(held.stop, release, look.windows)));
+            return None;
+        };
+        let Some((stop, needed)) = self.short_of_room(&to, &held, full_before, look) else {
+            step.end = Some(End::Resumed(Resumed::Switched { from, to }));
+            return None;
+        };
+        // Everyone who waits would go on at once and fill it within minutes.
+        self.announced = true;
+        self.rise_said = true;
+        step.says.push(Say::SwitchedShort {
+            from,
+            stop: stop.clone(),
+            needed,
+        });
+        Some(Anchor::new(stop, look.now))
+    }
+
+    /// The window of the login `to` that has less room than the work needs (A2). It is
+    /// the one that paused; of several that were full, the one that resets soonest.
+    fn short_of_room(
+        &self,
+        to: &str,
+        held: &Anchor,
+        full_before: &[Stop],
+        look: &Look,
+    ) -> Option<(Stop, super::Headroom)> {
+        let seconds = |stop: &Stop| stop.resets_in.unwrap_or(i64::MAX);
+        let held_for = held.left(look.now).unwrap_or(i64::MAX);
+        let sooner = full_before.iter().filter(|stop| seconds(stop) < held_for);
+        let left = sooner
+            .min_by_key(|stop| seconds(stop))
+            .unwrap_or(&held.stop);
+
+        let window = look.binding.iter().find(|window| window.is(to, &left.id))?;
+        let old_burn = self.burns.get(&(left.account.clone(), left.id.clone()));
+        let needed = headroom(window, self.rules.headroom, old_burn.copied());
+        let limit = window.limit(self.rules.bar);
+        if limit - window.percent >= needed.points as f64 {
+            return None;
+        }
+        let enough = limit - needed.points as f64;
+        Some((
+            stop(window, Why::Room(needed.points), enough, self.rules.bar),
+            needed,
+        ))
+    }
+
+    fn hold(&mut self, held: &Anchor, pause: Option<&Stop>, look: &Look, step: &mut Step) {
+        let now = look.now;
+        // As it reads now, where this look has it.
+        let shown = pause
+            .filter(|pause| pause.is(&held.stop))
+            .unwrap_or(&held.stop);
+        let left = held.left(now).or(shown.resets_in);
+        let slept = self
+            .last_look
+            .is_none_or(|last| now.0 - last.0 > (self.rules.interval + 60) * SECOND_MS);
+        self.last_look = Some(now);
+        let heartbeat = self.switching.heartbeat(look, slept);
+        let far = Far {
+            held,
+            shown,
+            left,
+            accounts: look.accounts(),
+            heartbeat,
+            slept,
+        };
+        let room = self.switching.next_room(&far, now, self.rules.max_wait);
+        let held_for_room = self.switching.begin_look();
+
+        // One that never says when it ends is slept to no longer than any other.
+        let since = match left {
+            Some(_) => None,
+            None => Some(*self.undated_since.get_or_insert(now)),
+        };
+        self.undated_since = since;
+        let too_long =
+            since.is_some_and(|since| now.0 - since.0 >= self.rules.max_wait * SECOND_MS);
+        if too_long || left.is_some_and(|left| left > self.rules.max_wait) {
+            return self.far(&far, room, held_for_room, look, step);
+        }
+
+        let outlook = if far.expects_switch() {
+            Outlook::Expected
+        } else if room.is_some() {
+            Outlook::Later
+        } else {
+            Outlook::None
+        };
+        let note = match held.stop.why {
+            Why::Room(_) => Note::ForRoom,
+            Why::Limit | Why::Refused => Note::ForReset,
+        };
+        step.record = Some(far.paused(outlook, note));
+        if !mem::replace(&mut self.announced, true) {
+            step.says.push(Say::Waiting {
+                stop: shown.clone(),
+                left,
+                room: room.map(|room| room.at),
+            });
+        }
+        if pause.is_none()
+            && !self.rise_said
+            && let Some(window) = find(look.windows, &held.stop)
+        {
+            self.rise_said = true;
+            step.says.push(Say::LimitRose {
+                label: window.label.clone(),
+                percent: window.percent,
+                limit: window.limit(self.rules.bar),
+                held: held.stop.limit,
+            });
+        }
+    }
+}
+
+fn find<'a>(windows: &'a [Window], stop: &Stop) -> Option<&'a Window> {
+    windows
+        .iter()
+        .find(|window| window.is(&stop.account, &stop.id))
+}
+
+fn resumed(stop: Stop, release: Option<Release>, windows: &[Window]) -> Resumed {
+    let percent = find(windows, &stop).map(|window| window.percent);
+    match (release, stop.why) {
+        (Some(Release::Fell), Why::Room(points)) => Resumed::RoomOnNew {
+            account: stop.account,
+            label: stop.label,
+            percent,
+            points,
+        },
+        (Some(Release::Fell), Why::Refused) => Resumed::Accepted {
+            label: stop.label,
+            percent,
+        },
+        (Some(Release::Fell), _) => Resumed::Fell {
+            label: stop.label,
+            percent,
+            limit: stop.limit,
+        },
+        _ => Resumed::Reset { label: stop.label },
+    }
+}
+
+/// What a switch would do for a pause that ends in `left` seconds (A5), and the room
+/// its switcher names, if any.
+pub fn outlook(look: &Look, left: Option<i64>, max_wait: i64) -> (Outlook, Option<NextRoom>) {
+    if !look.follows_login {
+        return (Outlook::None, None);
+    }
+    let now = look.now;
+    if let Some(heartbeat) = look.heartbeat.filter(|heartbeat| heartbeat.is_fresh(now)) {
+        if heartbeat.expects_switch(&look.accounts()) {
+            return (Outlook::Expected, None);
+        }
+        let reset = left.map(|left| super::hold::after(now, left));
+        let room = reset.and_then(|reset| heartbeat.room_before(reset, now, max_wait, None));
+        let later = room.is_some_and(|room| room.holds);
+        return (if later { Outlook::Later } else { Outlook::None }, room);
+    }
+    let room = look.others.iter().any(|login| login.state == State::Room);
+    (
+        if room {
+            Outlook::Possible
+        } else {
+            Outlook::None
+        },
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests;

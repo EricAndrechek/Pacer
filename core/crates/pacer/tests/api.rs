@@ -26,15 +26,9 @@ use serde::Deserialize;
 
 use common::Home;
 
-/// What the app says and the core cannot yet: `docs/api.md` has the reasons.
-const NOT_SERVED: [&str; 6] = [
-    "isActive",
-    "severity",
-    "burnPercentPerHour",
-    "recentBurnPercentPerHour",
-    "shortBurnPercentPerHour",
-    "readingCoverageSeconds",
-];
+/// What the app says of a window and the core cannot: `docs/api.md` has the reasons. An
+/// account has an `isActive` too, and the core says that.
+const NOT_SERVED: [&str; 3] = ["isActive", "severity", "burnPercentPerHour"];
 
 #[derive(Deserialize)]
 struct History {
@@ -186,13 +180,14 @@ fn facts(history: &History, writer: &WriterId) -> Vec<Fact> {
     facts
 }
 
-/// The lines that say something, without those the core does not serve.
-fn lines(answer: &str) -> Vec<&str> {
+/// The lines that say something, without those that the core does not serve of windows.
+fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
     let lines = answer.lines().map(|line| line.trim_end_matches(','));
+    let has_windows = question.starts_with("/v1/snapshot");
     let is_served = |line: &&str| {
         let field = line.trim_start().strip_prefix('"');
         let field = field.and_then(|rest| rest.split_once('"'));
-        !field.is_some_and(|(field, _)| NOT_SERVED.contains(&field))
+        !has_windows || !field.is_some_and(|(field, _)| NOT_SERVED.contains(&field))
     };
     lines.filter(is_served).collect()
 }
@@ -245,7 +240,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         let reply = pacer_daemon::reply(&answers, question).unwrap();
         assert_eq!(reply.status, 200, "{question}: {}", reply.body);
         let apps = read(&format!("api/{file}"));
-        let (ours, apps) = (lines(&reply.body), lines(&apps));
+        let (ours, apps) = (lines(&reply.body, question), lines(&apps, question));
         for (nth, (ours, apps)) in ours.iter().zip(&apps).enumerate() {
             assert!(
                 is_same(ours, apps),

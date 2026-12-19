@@ -1,126 +1,255 @@
-//! How much of each limit is used.
+//! Which limits there are now, how full, how fast they fill, and whose they are: one
+//! answer, for the commands that judge them ([`pacer_domain::gate`]) and for whoever
+//! shows them.
+//!
+//! All of it comes from what the store holds. Nobody can be asked for the level now, so
+//! what is here is what some session was told last, and an answer says how old that is.
 
-use std::collections::BTreeMap;
+mod owners;
+mod windows;
 
-use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs};
-use pacer_ports::{Store, StoreResult};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The last reading of each limit of `account`, or of every account, whichever source
-/// it is from. Limits that are no more are left out.
-pub fn limits_now(
-    store: &dyn Store,
-    account: Option<&AccountId>,
-    now: UtcMs,
-) -> StoreResult<Vec<LimitReading>> {
-    let readings = store.latest_limits(account, now)?.value;
-    let mut newest: BTreeMap<LimitId, &LimitReading> = BTreeMap::new();
-    for reading in readings
-        .iter()
-        .filter(|reading| !is_over(reading, &readings, now))
-    {
-        let best = newest.entry(reading.limit()).or_insert(reading);
-        // Two of the same moment differ by what they round. The higher is the safe one.
-        let order = |it: &LimitReading| (it.at, it.amount.used_fraction());
-        if order(reading) > order(best) {
-            *best = reading;
-        }
-    }
-    Ok(newest.into_values().cloned().collect())
+use pacer_domain::gate::{Window, same_login};
+use pacer_domain::{AccountId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId};
+use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
+
+pub use owners::Owners;
+pub use windows::LimitNow;
+
+/// Whoever worked within this time is taken to be at it still.
+const LATELY_MS: i64 = SLOT_MS;
+
+/// The question, and what is known besides the store.
+pub struct Asked<'a> {
+    pub views: &'a dyn Views,
+    pub agent: &'a ProviderId,
+    /// This machine, as its store is called.
+    pub here: &'a WriterId,
+    pub now: UtcMs,
+    /// The login that an account switcher says the machine is on.
+    pub switched_to: Option<&'a str>,
+    /// As of `now`.
+    pub owners: &'a Owners,
 }
 
-/// Whether `reading` is of a limit the account does not have any more, or one that
-/// counts nothing now. It has ended, and what the same source said after that does not
-/// name it. Plans lose windows: the last reading of one would be shown for good.
-fn is_over(reading: &LimitReading, all: &[LimitReading], now: UtcMs) -> bool {
-    let length = reading.length_ms.unwrap_or_default();
-    let ended = match reading.resets {
-        Some(resets) => resets,
-        None => UtcMs(reading.at.0.saturating_add(length)),
-    };
-    let same = |other: &&LimitReading| {
-        (&other.source, &other.provider, &other.account)
-            == (&reading.source, &reading.provider, &reading.account)
-    };
-    ended <= now && all.iter().filter(same).any(|other| other.at > ended)
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Limits {
+    /// By login, and the shortest first.
+    pub windows: Vec<Window>,
+    /// Every login that is known, with limits or without.
+    pub logins: Vec<Login>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    /// Without its realm. Empty for the one that nothing named.
+    pub account: String,
+    /// Empty when nobody knows.
+    pub plan: String,
+    /// The machine is signed in with it.
+    pub active: bool,
+    /// How many work with it now.
+    pub sessions: usize,
+}
+
+/// What is known of one session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Session {
+    /// Who pays for its next request.
+    pub account: Option<String>,
+    /// Since when the machine has been on that login. `None` for a session with a
+    /// login of its own, which no switch moves.
+    pub since: Option<UtcMs>,
+    /// The models it runs now, the latest first.
+    pub models: Vec<String>,
+    /// Logins it may still use, having begun before the last one changed.
+    pub may_still_bill: Vec<String>,
+    pub may_still_bill_since: Option<UtcMs>,
+}
+
+/// The login of sessions that have none of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultLogin {
+    pub account: String,
+    pub changed: UtcMs,
+}
+
+/// Every limit of every agent and login, for whoever shows them.
+pub fn limits_now(views: &dyn Views, now: UtcMs) -> StoreResult<Vec<LimitNow>> {
+    let newest = views.latest_limits(None, now)?.value;
+    let links = views.account_links()?.value;
+    let agents: BTreeSet<_> = newest.iter().map(|reading| &reading.provider).collect();
+    let mut all = vec![];
+    for agent in agents {
+        let owners = Owners::new(&newest, &links, &[], agent, now);
+        all.extend(windows::read(views, agent, now, &owners)?.limits);
+    }
+    Ok(all)
+}
+
+impl Asked<'_> {
+    /// Every limit of every login. None that is long over: it says nothing about now.
+    pub fn limits(&self) -> StoreResult<Limits> {
+        let owners = self.owners;
+        let found = windows::read(self.views, self.agent, self.now, owners)?;
+        let mut at_work = found.at_work;
+        let limits = found.limits.into_iter();
+        let mut windows: Vec<_> = limits.map(|limit| limit.window).collect();
+        for session in self.sessions_lately()? {
+            if let Some((account, _)) = owners.told_by(&session) {
+                at_work.entry(account).or_default().insert(session);
+            }
+        }
+        let active = self.active(&windows);
+
+        let mut accounts: BTreeSet<&str> = windows.iter().map(|w| &*w.account).collect();
+        accounts.extend(active.as_deref());
+        let mut logins: Vec<_> = accounts
+            .into_iter()
+            .map(|account| Login {
+                account: account.to_owned(),
+                plan: String::new(),
+                active: active.as_deref() == Some(account),
+                sessions: at_work.get(account).map_or(0, BTreeSet::len),
+            })
+            .collect();
+        logins.sort_by_key(|login| !login.active);
+        windows.sort_by_key(|window| logins.iter().position(|l| l.account == window.account));
+        Ok(Limits { windows, logins })
+    }
+
+    /// The login the machine is on. With one login there is no question which.
+    fn active(&self, windows: &[Window]) -> Option<String> {
+        if let Some(login) = self.default_login() {
+            return Some(login.account);
+        }
+        let accounts: BTreeSet<_> = windows.iter().map(|window| &window.account).collect();
+        let mut accounts = accounts.into_iter();
+        let found = match self.switched_to {
+            Some(to) => accounts.find(|account| same_login(account, to)),
+            None => accounts.next().filter(|_| accounts.next().is_none()),
+        };
+        found.cloned()
+    }
+
+    pub fn default_login(&self) -> Option<DefaultLogin> {
+        self.owners.default_login(self.here)
+    }
+
+    /// `None` when nothing was heard of it yet.
+    pub fn session(&self, id: &str) -> StoreResult<Option<Session>> {
+        let id = SessionId::new(id);
+        let owners = self.owners;
+        let told = owners.told_by(&id);
+        let models = self.models_of(&id, owners.last_heard_of(&id))?;
+        let mut session = Session {
+            models,
+            ..Session::default()
+        };
+        let Some((account, at)) = told else {
+            return Ok((!session.models.is_empty()).then_some(session));
+        };
+        match owners.default_login(self.here) {
+            Some(login) if login.account == account => session.since = Some(login.changed),
+            // It worked on the login that was the machine's before, and has had no answer
+            // since it changed. Whether it followed is not known.
+            Some(login) if at < login.changed && owners.was_default(self.here, &account) => {
+                session.since = Some(login.changed);
+                session.account = Some(login.account);
+                if !owners.all_moved(self.here) {
+                    session.may_still_bill_since = Some(login.changed);
+                    session.may_still_bill = vec![account];
+                }
+                return Ok(Some(session));
+            }
+            Some(_) => {}
+            None => {
+                let switched = self.switched_to.filter(|to| same_login(&account, to));
+                session.since = switched.map(|_| at);
+            }
+        }
+        session.account = Some(account);
+        Ok(Some(session))
+    }
+
+    /// The models a session asked lately, the latest first. Only if the store has its
+    /// requests up to now, as far as anyone can tell: they are in the transcripts, which
+    /// nobody reads for a question about limits. An old answer would be a wrong one.
+    fn models_of(&self, id: &SessionId, heard: Option<UtcMs>) -> StoreResult<Vec<String>> {
+        /// A limit that does not move is told of a minute late, and a request is stored
+        /// when it is done.
+        const APART_MS: i64 = 90_000;
+        let filter = Filter {
+            providers: Some([self.agent.clone()].into()),
+            sessions: Some([id.clone()].into()),
+            ..Filter::default()
+        };
+        let last = self.views.sessions(&SessionQuery {
+            filter: filter.clone(),
+            span: Some(self.lately()),
+            limit: 1,
+            after: None,
+        })?;
+        let last = last.value.first().map(|session| session.last);
+        let up_to = heard.unwrap_or(self.now);
+        if last.is_none_or(|last| last.0 < up_to.0 - APART_MS) {
+            return Ok(vec![]);
+        }
+        let used = self.views.usage(&UsageQuery {
+            filter,
+            span: Some(self.lately()),
+            grain: Grain::Slot,
+            zone: pacer_domain::Zone::utc(),
+            by: vec![Dim::Model],
+        })?;
+        let mut latest: BTreeMap<String, Slot> = BTreeMap::new();
+        for row in used.value {
+            if let (Bucket::Slot(slot), [Some(model)]) = (row.bucket, &row.by[..]) {
+                latest.insert(model.clone(), slot); // the earliest slot comes first
+            }
+        }
+        let mut models: Vec<_> = latest.into_iter().collect();
+        models.sort_by_key(|(_, slot)| std::cmp::Reverse(*slot));
+        Ok(models.into_iter().map(|(model, _)| model).collect())
+    }
+
+    fn sessions_lately(&self) -> StoreResult<Vec<SessionId>> {
+        const MOST: usize = 1_000;
+        let sessions = self.views.sessions(&SessionQuery {
+            filter: Filter {
+                providers: Some([self.agent.clone()].into()),
+                ..Filter::default()
+            },
+            span: Some(self.lately()),
+            limit: MOST,
+            after: None,
+        })?;
+        let since = self.now.0 - LATELY_MS;
+        let lately = sessions.value.into_iter();
+        let lately = lately.filter(|session| session.last.0 >= since);
+        Ok(lately.map(|session| session.session).collect())
+    }
+
+    /// The quarter of an hour it is and the one before.
+    fn lately(&self) -> SlotSpan {
+        SlotSpan {
+            from: UtcMs(self.now.0 - LATELY_MS).slot(),
+            to: Slot(self.now.slot().0 + 1),
+        }
+    }
+}
+
+/// What people and the verdict on file call an account. Empty for one without a name.
+fn name_of(account: Option<&AccountId>) -> String {
+    let name = account.map(|id| {
+        let inside = id.as_str().strip_prefix(id.realm());
+        inside
+            .and_then(|id| id.strip_prefix('/'))
+            .unwrap_or(id.as_str())
+    });
+    name.unwrap_or_default().to_owned()
 }
 
 #[cfg(test)]
-mod tests {
-    use pacer_domain::{
-        Amount, Extras, LimitScope, ProviderId, SourceId, WindowId, WindowKind, WriterId,
-    };
-    use pacer_ports::testing::{FlatRules, MemoryStore};
-    use pacer_ports::{Batch, WriterRole};
-
-    use super::*;
-
-    const HOUR: i64 = 3_600_000;
-
-    fn reading(window: &str, source: &str, at: i64, used: f64, resets: i64) -> LimitReading {
-        LimitReading {
-            provider: ProviderId::new("agent"),
-            writer: WriterId::new("w1"),
-            other_writers: vec![],
-            at: UtcMs(at * HOUR),
-            source: SourceId::new(source),
-            account: Some(AccountId::in_realm("acme", "one")),
-            session: None,
-            login: None,
-            window: WindowId::new(window),
-            label: None,
-            kind: WindowKind::Rolling,
-            length_ms: Some(5 * HOUR),
-            scope: LimitScope::Account,
-            scope_of: None,
-            amount: Amount::share(used),
-            step: None,
-            low_by: None,
-            starts: None,
-            resets: Some(UtcMs(resets * HOUR)),
-            at_end: vec![],
-            refusing: None,
-            extras: Extras::default(),
-        }
-    }
-
-    fn now(readings: Vec<LimitReading>, hour: i64) -> Vec<(String, f64)> {
-        let store = MemoryStore::default();
-        let facts = readings.into_iter().map(Into::into).collect();
-        let batch = Batch {
-            facts,
-            ..Batch::default()
-        };
-        let mut ledger = store.writer(WriterRole::Command).unwrap();
-        ledger.apply(batch, &FlatRules::default()).unwrap();
-        drop(ledger);
-        let found = limits_now(&store, None, UtcMs(hour * HOUR)).unwrap();
-        let found = found.into_iter();
-        found
-            .map(|it| (it.window.to_string(), it.amount.used_fraction().unwrap()))
-            .collect()
-    }
-
-    #[test]
-    fn the_newest_reading_of_each_limit_from_any_source() {
-        let readings = vec![
-            reading("short", "plugin", 1, 0.2, 5),
-            reading("short", "statusline", 2, 0.3, 5),
-            reading("long", "plugin", 1, 0.1, 100),
-        ];
-        assert_eq!(
-            now(readings, 3),
-            [("long".into(), 0.1), ("short".into(), 0.3)]
-        );
-    }
-
-    #[test]
-    fn a_window_that_ended_and_is_not_named_any_more_is_gone() {
-        let short = reading("short", "plugin", 1, 0.9, 5);
-        let long = |at| reading("long", "plugin", at, 0.1, 100);
-        // Nothing was said since: nobody knows that it is gone.
-        assert_eq!(now(vec![short.clone(), long(4)], 6).len(), 2);
-        // Said before it ended, when a limit that did not move was not repeated.
-        assert_eq!(now(vec![short.clone(), long(5)], 6).len(), 2);
-        assert_eq!(now(vec![short, long(6)], 6), [("long".into(), 0.1)]);
-    }
-}
+mod tests;

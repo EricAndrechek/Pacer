@@ -6,7 +6,9 @@
 //! sentence.
 
 mod args;
+mod clock;
 mod daemon;
+mod gate;
 mod open;
 mod progress;
 mod span;
@@ -25,6 +27,10 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     /// The command makes no sense, so trying again is pointless.
     pub fn misused(message: impl Into<String>) -> Self {
         Self {
@@ -44,13 +50,15 @@ impl Failure {
 
 fn main() -> ExitCode {
     let done = args::read(lexopt::Parser::from_env()).and_then(|command| match command {
+        // These end in more ways than two, and say why themselves.
+        Command::Gate(task, words) => Ok(gate::run(task, words)),
         Command::Help(text) => print(text),
         Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Usage(asked) => print(&usage::run(&asked)?),
-        Command::Daemon(asked) => daemon::run(&asked),
+        Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
     });
     match done {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(failure) => {
             // Nobody is left to tell when this fails too.
             let _ = writeln!(io::stderr(), "pacer: {}", failure.message);
@@ -59,12 +67,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn print(text: &str) -> Result<(), Failure> {
+fn print(text: &str) -> Result<u8, Failure> {
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         // `pacer usage | head` has what it wanted.
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(0),
         Err(_) => Err(Failure::no_answer("The answer could not be written out.")),
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(0),
     }
 }

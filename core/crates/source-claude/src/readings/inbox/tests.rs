@@ -189,6 +189,39 @@ fn the_first_pass_tells_the_last_repeat_too() {
 }
 
 #[test]
+fn what_waits_can_be_read_without_taking_it() {
+    let folder = Folder::new();
+    let inbox = inbox(&folder, now());
+    let name = |n: i64| format!("inbox/plugin-{n}-11111111-claude-haiku-5-5.json");
+    folder.file(&name(1), message(1_000_000, 41));
+    // Begun by another Pacer, and the first to be written.
+    folder.file("inbox/taken/plugin-0.json.1.2.3", message(900_000, 40));
+    folder.file("inbox/plugin-3-half.json", "{\"v\":1,");
+    // Says the same again, which is held back by one that goes on reading.
+    folder.file(&name(2), message(1_060_000, 41));
+    for (nth, file) in ["inbox/taken/plugin-0.json.1.2.3", &name(1), &name(2)]
+        .iter()
+        .enumerate()
+    {
+        written_ago(&folder, file, 30 - i64::try_from(nth).unwrap());
+    }
+    let waiting = inbox.waiting().unwrap();
+    assert_eq!(files(&folder), 4);
+    let hours = limits(&waiting).into_iter();
+    let hours = hours.filter(|limit| limit.window.as_str() == "five_hour");
+    let levels: Vec<_> = hours
+        .map(|limit| (limit.at.0, limit.amount.used_fraction()))
+        .collect();
+    let expected = [(900_000, 0.40), (1_000_000, 0.41), (1_060_000, 0.41)];
+    assert_eq!(levels, expected.map(|(at, used)| (at, Some(used))));
+
+    assert_eq!(pass(&inbox).0, waiting);
+    assert_eq!(inbox.waiting().unwrap(), []);
+    drop(folder);
+    assert_eq!(inbox.waiting().unwrap(), []);
+}
+
+#[test]
 fn a_message_in_the_middle_of_being_written_gets_its_time() {
     let folder = Folder::new();
     let written = now();

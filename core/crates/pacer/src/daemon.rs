@@ -11,7 +11,7 @@ use pacer_daemon::{Door, Follow, Hub, Parts, Server, endpoints, follow, only_one
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{SystemClock, SystemWatcher, signals};
 use pacer_ports::{Clock, Secret, Store};
-use pacer_source_claude::{API_WINDOWS, Inbox};
+use pacer_source_claude::API_WINDOWS;
 
 use crate::args::DaemonArgs;
 use crate::open::{Pacer, VERSION};
@@ -21,15 +21,12 @@ use crate::{Failure, usage};
 /// the next time, as after a power cut.
 const ENDING: Duration = Duration::from_millis(700);
 
-/// Where a plugin and the statusline step leave readings (`core/docs/inbox.md`).
-const INBOX: &str = "inbox";
-
 /// The zone is asked for anew after this long: a laptop travels.
 const ZONE_MS: i64 = 60 * 1000;
 
 pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let token = asked.token_file.as_deref().map(token).transpose()?;
-    let mut pacer = Pacer::for_usage()?;
+    let pacer = Pacer::for_daemon()?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let _only = only_one(&pacer.data)
         .map_err(|error| cannot("The data folder cannot be used", &error))?
@@ -39,14 +36,6 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
                 pacer.data.display()
             ))
         })?;
-    let inbox = Inbox::new(
-        pacer.data.join(INBOX),
-        pacer.store.id().clone(),
-        Arc::clone(&clock),
-    );
-    if let Some(claude) = pacer.agents.first_mut() {
-        claude.sources.push(Arc::new(inbox));
-    }
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
     let hub = Hub::new(Parts {
         about: About::new(VERSION, store.id().to_string(), &endpoints()),

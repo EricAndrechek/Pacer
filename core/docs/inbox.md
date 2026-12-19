@@ -3,7 +3,7 @@
 How what Claude Code shows of the limits gets to Pacer. Two small programs run inside Claude
 Code's own work and leave what they see in a folder: the plugin (`core/plugins/claude-readings`)
 and the statusline step (`core/crates/statusline`). The daemon watches the folder; without one,
-every `pacer` command looks there first.
+every `pacer` command that answers about use or limits takes in what is there first.
 
 Neither program understands what it passes on, waits for Pacer, or ever says anything. What it
 means is in `core/crates/source-claude/src/readings`.
@@ -52,6 +52,15 @@ stored. The daemon runs it at the start, when the folder changes, and every few 
    for the next redraw to look at.
 2. Read all of `taken/`, also what an earlier Pacer did not finish, and the files that stayed.
 3. Store it. Then delete what is in `taken/`.
+
+Whoever does this holds the store's right to write, so there are never two at it. The others do
+not wait: `pacer gate` and the commands around it read `inbox/` and then `taken/` without moving
+anything (`Inbox::waiting`), and then the store. That is all there is, as a file goes from the
+first to the second to the store. With a daemon that answers they only ever do that: it
+remembers what it stored, and one that others store behind its back it would not repeat.
+
+A level that stays is stored every five minutes, and a daemon knows of the times in between only
+itself. So with one, a level that did not move can look up to five minutes older than it is.
 
 Ended at any moment, the next one does it again, and a fact stored twice is one fact. A file that
 cannot be read is left for a minute, as its writer may be in the middle of it, then counted as
