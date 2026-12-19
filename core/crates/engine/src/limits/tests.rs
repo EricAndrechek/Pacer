@@ -60,6 +60,10 @@ fn of(account: &str, reading: LimitReading) -> LimitReading {
 }
 
 fn link(ago: i64, account: &str, session: Option<&str>) -> Fact {
+    moved(ago, account, session, Evidence::Response)
+}
+
+fn moved(ago: i64, account: &str, session: Option<&str>, evidence: Evidence) -> Fact {
     AccountLink {
         provider: agent(),
         writer: WriterId::new("w"),
@@ -67,7 +71,7 @@ fn link(ago: i64, account: &str, session: Option<&str>) -> Fact {
         account: AccountId::in_realm("acme.com", account),
         session: session.map(SessionId::new),
         login: None,
-        evidence: Evidence::Response,
+        evidence,
         extras: Extras::default(),
     }
     .into()
@@ -218,6 +222,35 @@ fn a_change_of_the_machines_login_leaves_its_sessions_in_doubt() {
     world.learn([link(400, "initech", Some("ci"))]);
     let ci = world.session("ci");
     assert_eq!((ci.account.as_deref(), ci.since), (Some("initech"), None));
+}
+
+#[test]
+fn of_two_sessions_in_one_second_the_higher_level_counts() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let [higher, lower] = order;
+        let told = [
+            day(1, 40.0, lower),
+            day(1, 99.0, higher),
+            week(1, 20.0, lower),
+        ];
+        assert_eq!(
+            World::new(told.map(Fact::from)).levels(),
+            [" d 99", " w 20"]
+        );
+    }
+}
+
+#[test]
+fn a_switcher_takes_the_sessions_along() {
+    let world = World::new([
+        of("acme", day(40, 60.0, "s1")).into(),
+        link(300, "acme", None),
+        link(240, "acme", Some("s1")),
+        moved(10, "globex", None, Evidence::Switcher),
+    ]);
+    let s1 = world.session("s1");
+    assert_eq!(s1.account.as_deref(), Some("globex"));
+    assert_eq!(s1.may_still_bill, [""; 0]);
 }
 
 #[test]

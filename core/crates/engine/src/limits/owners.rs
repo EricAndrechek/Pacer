@@ -133,6 +133,13 @@ impl Owners {
         })
     }
 
+    /// Whether sessions that were running followed the machine to its login. They do when
+    /// a tool for that moved it.
+    pub fn all_moved(&self, here: &WriterId) -> bool {
+        let last = self.default_links(here).last();
+        last.is_some_and(|link| link.evidence == Evidence::Switcher)
+    }
+
     pub fn was_default(&self, here: &WriterId, account: &str) -> bool {
         let mut links = self.default_links(here);
         links.any(|link| name_of(Some(&link.account)) == account)

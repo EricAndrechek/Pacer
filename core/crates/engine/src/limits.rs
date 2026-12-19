@@ -138,9 +138,11 @@ impl Asked<'_> {
             // since it changed. Whether it followed is not known.
             Some(login) if at < login.changed && owners.was_default(self.here, &account) => {
                 session.since = Some(login.changed);
-                session.may_still_bill_since = Some(login.changed);
-                session.may_still_bill = vec![account];
                 session.account = Some(login.account);
+                if !owners.all_moved(self.here) {
+                    session.may_still_bill_since = Some(login.changed);
+                    session.may_still_bill = vec![account];
+                }
                 return Ok(Some(session));
             }
             Some(_) => {}

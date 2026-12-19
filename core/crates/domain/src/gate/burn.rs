@@ -154,8 +154,10 @@ fn rate(from: &Reading, to: &Reading) -> f64 {
     per_hour(to.percent - from.percent, to.at.0 - from.at.0)
 }
 
+/// Without what is left over of a division: 40 points an hour are not 40.000000001, as
+/// that can be a point less of a safe limit.
 fn per_hour(points: f64, ms: i64) -> f64 {
-    points / (ms as f64 / 3_600_000.0)
+    (points / (ms as f64 / 3_600_000.0) * 1e6).round() / 1e6
 }
 
 fn longest_gap(run: &[Reading]) -> i64 {

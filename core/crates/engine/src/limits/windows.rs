@@ -114,7 +114,12 @@ fn history(
         history.extend(own.filter(|reading| owners.of(reading) == Some(account)));
     }
     history.retain(|reading| reading.at <= asked.now);
-    history.sort_by_key(|reading| reading.at);
+    // Statuslines tell whole seconds. Of two at once the higher one is the later.
+    let level = |reading: &LimitReading| reading.amount.used_fraction().unwrap_or(0.0);
+    history.sort_by(|a, b| {
+        let order = (a.at, a.resets).cmp(&(b.at, b.resets));
+        order.then_with(|| level(a).total_cmp(&level(b)))
+    });
     Ok(history)
 }
 
@@ -179,7 +184,7 @@ fn window(
 
 /// 0.57 is 56.99999999999999 hundredths.
 fn tidy(percent: f64) -> f64 {
-    (percent * 1e6).round() / 1e6
+    (percent * 1e9).round() / 1e9
 }
 
 /// The last word on whether requests go through, if it is that they do not and still
