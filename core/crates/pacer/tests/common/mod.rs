@@ -4,6 +4,7 @@
 // a helper that fails is a failed test.
 #![allow(clippy::disallowed_methods, dead_code, clippy::unwrap_used)]
 
+pub mod apps;
 pub mod history;
 pub mod limits;
 
@@ -168,38 +169,26 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn start(home: &Home) -> Self {
-        Self::with(home, "").0
-    }
-
-    /// And the port it has, if `options` ask for one.
-    pub fn with(home: &Home, options: &str) -> (Self, Option<u16>) {
-        Self::of(Path::new(PACER), home, options)
+        Self::of(Path::new(PACER), home)
     }
 
     /// The same of a copy of the program.
-    pub fn of(program: &Path, home: &Home, options: &str) -> (Self, Option<u16>) {
-        let command = home.command_of(program, &format!("daemon {options}"));
-        Self::started(command, home, options)
+    pub fn of(program: &Path, home: &Home) -> Self {
+        Self::started(home.command_of(program, "daemon"), home)
     }
 
     /// With a command that has more to it.
-    pub fn started(mut command: Command, home: &Home, options: &str) -> (Self, Option<u16>) {
+    pub fn started(mut command: Command, home: &Home) -> Self {
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut log = BufReader::new(process.stderr.take().unwrap());
-        let mut port = None;
-        for _ in 0..1 + usize::from(options.contains("--port")) {
-            let mut line = String::new();
-            log.read_line(&mut line).unwrap();
-            assert!(line.starts_with("Answering at "), "{line}");
-            let number = line.trim_end().trim_end_matches('.').rsplit(':').next();
-            port = number.and_then(|number| number.parse().ok());
-        }
-        let daemon = Self {
+        let mut line = String::new();
+        log.read_line(&mut line).unwrap();
+        assert!(line.starts_with("Answering at "), "{line}");
+        Self {
             process,
             socket: home.data().join("pacer.sock"),
             log: Some(log),
-        };
-        (daemon, port)
+        }
     }
 
     /// The body of the answer, which must be one.

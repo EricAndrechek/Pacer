@@ -140,10 +140,10 @@ fn it_adds_up_to_what_the_app_says() {
 }
 
 fn start(home: &Home, file: &Path) -> Daemon {
-    let options = format!("--widget-file {}", file.display());
-    let mut command = home.command_of(Path::new(PACER), &format!("daemon {options}"));
+    let options = format!("daemon --widget-file {}", file.display());
+    let mut command = home.command_of(Path::new(PACER), &options);
     command.env("PACER_TEST_WIDGETS_EVERY_MS", "20");
-    let (daemon, _) = Daemon::started(command, home, &options);
+    let daemon = Daemon::started(command, home);
     daemon.wait_until_up_to_date();
     daemon
 }

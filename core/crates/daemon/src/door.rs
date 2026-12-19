@@ -1,39 +1,55 @@
-//! The ways in: a socket in the data folder, and a port of this computer for those who
-//! want one.
+//! The ways in: a socket in the data folder, and a port for those who want one.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
-use std::net::{Ipv4Addr, Shutdown, TcpListener};
+use std::io::{self, ErrorKind};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-
-use pacer_ports::Secret;
-
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use pacer_domain::settings::ApiPort;
+use pacer_ports::Secret;
 
 use crate::hall::Hush;
 use crate::http::{self, Line, Request};
 use crate::routes::Reply;
+use crate::token::TokenFile;
 
 pub struct Door {
     listener: Listener,
-    /// What a request says about where it comes from matters.
-    is_open_to_all: bool,
-    key: Key,
-}
-
-/// What somebody has to show who comes in.
-enum Key {
-    None,
-    /// In `Authorization`, as the scheme `Bearer` has it.
-    Bearer(Secret),
-    /// In a header of its own, [`http::TOKEN`].
-    Token(Secret),
+    rules: Arc<Rules>,
 }
 
 enum Listener {
     #[cfg(unix)]
     Socket(std::os::unix::net::UnixListener),
     Port(TcpListener),
+}
+
+/// Who may come in by a door, for as long as it is open.
+pub struct Rules {
+    whom: Whom,
+    is_closed: AtomicBool,
+}
+
+enum Whom {
+    /// The socket's permissions keep everybody else out.
+    Owner,
+    /// Whoever gets there, and has the token if the person made one. Where they come from is
+    /// not looked at: an address, a proxy or a name that somebody chose is meant to work.
+    Anybody(TokenFile),
+    /// What sends telemetry on this computer. It is told this token and no web page is.
+    Agents(Secret),
+}
+
+/// Somebody who was let in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guest {
+    Owner,
+    /// They have the token.
+    Trusted,
+    Anybody,
 }
 
 impl Door {
@@ -49,45 +65,46 @@ impl Door {
         // which somebody else could use it.
         let new = path.with_extension("new");
         match std::fs::remove_file(&new) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
             _ => {}
         }
         let listener = std::os::unix::net::UnixListener::bind(&new)?;
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&new, path)?;
-        Ok(Self {
-            listener: Listener::Socket(listener),
-            is_open_to_all: false,
-            key: Key::None,
-        })
+        Ok(Self::new(Listener::Socket(listener), Whom::Owner))
     }
 
-    /// `port` of this computer, which every program on it can reach, web pages in a
-    /// browser included. With `token` only those that have it.
-    pub fn port(port: u16, token: Option<Secret>) -> io::Result<Self> {
-        Self::at(port, token.map_or(Key::None, Key::Bearer))
+    /// Where `at` says, for everybody who gets there. Or why not, without the address.
+    pub fn port(at: &ApiPort, token: TokenFile) -> Result<Self, String> {
+        let listener = listen(&at.address, at.port)?;
+        Ok(Self::new(Listener::Port(listener), Whom::Anybody(token)))
     }
 
-    /// The same, for what agents send by themselves.
+    /// For what agents send by themselves.
     pub fn for_telemetry(port: u16, token: Secret) -> io::Result<Self> {
-        Self::at(port, Key::Token(token))
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        Ok(Self::new(Listener::Port(listener), Whom::Agents(token)))
     }
 
-    fn at(port: u16, key: Key) -> io::Result<Self> {
-        Ok(Self {
-            listener: Listener::Port(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?),
-            is_open_to_all: true,
-            key,
-        })
+    fn new(listener: Listener, whom: Whom) -> Self {
+        let rules = Arc::new(Rules {
+            whom,
+            is_closed: AtomicBool::new(false),
+        });
+        Self { listener, rules }
     }
 
-    /// The port it has, if it is one. Not what was asked for when that was 0.
-    pub fn number(&self) -> Option<u16> {
+    /// The address and the port it has, if it is one.
+    pub fn at(&self) -> Option<SocketAddr> {
         match &self.listener {
-            Listener::Port(listener) => listener.local_addr().ok().map(|address| address.port()),
+            Listener::Port(listener) => listener.local_addr().ok(),
             #[cfg(unix)]
             Listener::Socket(_) => None,
         }
+    }
+
+    pub(crate) fn rules(&self) -> &Arc<Rules> {
+        &self.rules
     }
 
     pub(crate) fn next(&self) -> io::Result<(Box<dyn Line>, Hush)> {
@@ -108,57 +125,119 @@ impl Door {
             }
         })
     }
+}
+
+impl Rules {
+    /// Nobody comes in any more, and who listens for news is to go.
+    pub(crate) fn close(&self) {
+        self.is_closed.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.is_closed.load(Ordering::Relaxed)
+    }
 
     /// How long somebody may take to say what they want.
     pub(crate) fn wait(&self) -> Duration {
-        if self.is_open_to_all {
-            http::PORT_PATIENCE
-        } else {
-            http::PATIENCE
+        match self.whom {
+            Whom::Owner => http::PATIENCE,
+            Whom::Anybody(_) | Whom::Agents(_) => http::PORT_PATIENCE,
         }
     }
 
-    /// Says no to what a web page asks for.
-    ///
-    /// Any page can send a request here. It is told nothing of the answer, unless its own
-    /// name was made to mean this computer; then that name is in `Host`.
-    pub(crate) fn refuse(&self, request: &Request) -> Option<Reply> {
-        let is_foreign = |name: &Option<String>| name.as_deref().is_some_and(|it| !is_here(it));
-        let origin = request.origin.as_ref().map(|origin| {
-            let host = origin.split_once("://").map_or("", |(_, host)| host);
-            host.to_owned()
-        });
-        let is_refused = self.is_open_to_all && (is_foreign(&request.host) || is_foreign(&origin));
-        is_refused.then(|| Reply::text(403, "Forbidden\n"))
-    }
-
-    /// Whether only the owner comes through, or whom they gave the token.
-    pub(crate) fn is_private(&self) -> bool {
-        !self.is_open_to_all || !matches!(self.key, Key::None)
-    }
-
-    /// Says no to who does not have the token, if there is one.
-    pub(crate) fn unauthorized(&self, request: &Request) -> Option<Reply> {
-        let (given, token, wanted): (_, _, &[_]) = match &self.key {
-            Key::None => return None,
-            Key::Bearer(token) => {
-                let given = request.authorization.as_deref().unwrap_or_default();
-                // The scheme is not case sensitive (RFC 9110, 11.1); the token is.
-                let given = match given.split_once(' ') {
-                    Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") => token,
-                    _ => "",
-                };
-                (given, token, &[("WWW-Authenticate", "Bearer")])
-            }
-            Key::Token(token) => {
-                let given = request.token.as_deref().unwrap_or_default();
-                (given, token, &[("WWW-Authenticate", http::TOKEN)])
-            }
-        };
-        (!is_same(given, token.expose())).then(|| Reply {
-            headers: wanted,
+    /// Who it is that sent `request`, or what to say to who may not come in.
+    pub(crate) fn receive(&self, request: &Request) -> Result<Guest, Reply> {
+        let refused = |scheme| Reply {
+            headers: scheme,
             ..Reply::text(401, "Unauthorized\n")
-        })
+        };
+        match &self.whom {
+            Whom::Owner => Ok(Guest::Owner),
+            Whom::Anybody(token) => match token.read() {
+                Ok(None) => Ok(Guest::Anybody),
+                Ok(Some(token)) if is_same(bearer(request), token.expose()) => Ok(Guest::Trusted),
+                Ok(Some(_)) => Err(refused(&[("WWW-Authenticate", "Bearer")])),
+                // The log, `pacer doctor` and the setting say what is wrong with it.
+                Err(_) => Err(Reply::text(503, "The token of this API cannot be read\n")),
+            },
+            Whom::Agents(_) if is_of_a_web_page(request) => Err(Reply::text(403, "Forbidden\n")),
+            Whom::Agents(token) => {
+                let given = request.token.as_deref().unwrap_or_default();
+                match is_same(given, token.expose()) {
+                    true => Ok(Guest::Trusted),
+                    false => Err(refused(&[("WWW-Authenticate", http::TOKEN)])),
+                }
+            }
+        }
+    }
+}
+
+/// Listens there, or says why that cannot be. No sentence has the address in it: they are
+/// shown where people paste them into an issue.
+fn listen(address: &str, port: u16) -> Result<TcpListener, String> {
+    let found = (address, port).to_socket_addrs().map_err(|error| {
+        format!("The address that the API is to have cannot be found ({error}).")
+    })?;
+    let mut found: Vec<_> = found.collect();
+    // `localhost` has two, and a program that is told 127.0.0.1 never comes to the other.
+    found.sort_by_key(SocketAddr::is_ipv6);
+    let mut error = io::Error::from(ErrorKind::AddrNotAvailable);
+    for at in found {
+        match listen_at(at) {
+            Ok(listener) => return Ok(listener),
+            Err(why) if why.kind() == ErrorKind::AddrNotAvailable => error = why,
+            Err(why) => {
+                error = why;
+                break;
+            }
+        }
+    }
+    Err(match error.kind() {
+        ErrorKind::AddrInUse => format!(
+            "Port {port} is taken by another program.{}",
+            match cfg!(target_os = "macos") && port == ApiPort::default().port {
+                true => " The Mac app has it when its API is on.",
+                false => "",
+            }
+        ),
+        ErrorKind::AddrNotAvailable => {
+            "The address that the API is to have is none of this computer's at the moment."
+                .to_owned()
+        }
+        _ => format!("Port {port} cannot be used ({error})."),
+    })
+}
+
+/// For a program that is there to say that it is.
+const THERE: Duration = Duration::from_millis(200);
+
+fn listen_at(at: SocketAddr) -> io::Result<TcpListener> {
+    // Never to ask another computer, which can have the address by now.
+    TcpListener::bind((at.ip(), 0))?;
+    // A Mac lets one program listen at every address and another at one of them, and gives who
+    // comes there to the second. So whoever comes second has to look whether there is a first.
+    if TcpStream::connect_timeout(&at, THERE).is_ok() {
+        return Err(ErrorKind::AddrInUse.into());
+    }
+    TcpListener::bind(at)
+}
+
+/// Whether a web page sent it. Any page can send a request to this computer. It is told nothing of the answer, unless its
+/// own name was made to mean this computer; then that name is in `Host`.
+fn is_of_a_web_page(request: &Request) -> bool {
+    let origin = request.origin.as_deref();
+    let origin = origin.map(|origin| origin.split_once("://").map_or("", |(_, host)| host));
+    let mut from = request.host.as_deref().into_iter().chain(origin);
+    from.any(|host| !is_here(host))
+}
+
+/// What is shown in `Authorization`, as the scheme `Bearer` has it.
+fn bearer(request: &Request) -> &str {
+    let given = request.authorization.as_deref().unwrap_or_default();
+    // The scheme is not case sensitive (RFC 9110, 11.1); the token is.
+    match given.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") => token,
+        _ => "",
     }
 }
 
@@ -230,45 +309,80 @@ mod tests {
         }
     }
 
+    fn secret() -> Secret {
+        Secret::new("acme".to_owned())
+    }
+
+    fn rules(whom: Whom) -> Rules {
+        let is_closed = AtomicBool::new(false);
+        Rules { whom, is_closed }
+    }
+
+    /// A folder with a token in it, or with none.
+    fn api(test: &str, token: Option<&str>) -> Rules {
+        let folder = std::env::temp_dir().join(format!("pacer-door-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = TokenFile::of(&folder);
+        if let Some(token) = token {
+            file.write(token).unwrap();
+        }
+        rules(Whom::Anybody(file))
+    }
+
+    fn status(rules: &Rules, request: &Request) -> Option<u16> {
+        rules.receive(request).err().map(|reply| reply.status)
+    }
+
+    fn from(host: Option<&str>, origin: Option<&str>) -> Request {
+        Request {
+            host: host.map(str::to_owned),
+            origin: origin.map(str::to_owned),
+            token: Some("acme".to_owned()),
+            ..Request::default()
+        }
+    }
+
     #[test]
-    fn a_web_page_is_refused_and_a_program_is_not() {
-        let door = Door::port(0, None).unwrap();
-        let refused = |host: Option<&str>, origin: Option<&str>| {
-            let request = Request {
-                host: host.map(str::to_owned),
-                origin: origin.map(str::to_owned),
-                ..Request::default()
-            };
-            door.refuse(&request).is_some()
-        };
+    fn telemetry_is_not_taken_from_a_web_page() {
+        let here = Some("localhost:7223");
+        let rules = rules(Whom::Agents(secret()));
+        let refused = |host, origin| status(&rules, &from(host, origin)) == Some(403);
         assert!(!refused(None, None));
-        assert!(!refused(Some("localhost:7223"), None));
-        assert!(!refused(
-            Some("localhost:7223"),
-            Some("http://localhost:3000")
-        ));
+        assert!(!refused(here, None));
+        assert!(!refused(here, Some("http://localhost:3000")));
         assert!(refused(Some("evil.example"), None));
-        assert!(refused(
-            Some("localhost:7223"),
-            Some("https://evil.example")
-        ));
+        assert!(refused(here, Some("https://evil.example")));
         // A page from a file, or in a sandbox.
-        assert!(refused(Some("localhost:7223"), Some("null")));
+        assert!(refused(here, Some("null")));
+    }
+
+    /// Behind a proxy, at another name of this computer, or at an address that only some
+    /// other computers have: it is the person's to say who can come.
+    #[test]
+    fn the_api_does_not_look_at_where_somebody_comes_from() {
+        let rules = api("from", None);
+        for (host, origin) in [
+            (Some("pacer.acme.example"), None),
+            (Some("100.64.0.7:7223"), Some("https://dash.acme.example")),
+            (None, Some("null")),
+        ] {
+            let guest = rules.receive(&from(host, origin));
+            assert_eq!(guest.ok(), Some(Guest::Anybody));
+        }
     }
 
     #[test]
     fn a_token_has_to_be_the_whole_one() {
-        let door = Door::port(0, Some(Secret::new("acme".to_owned()))).unwrap();
-        let refused = |authorization: Option<&str>| {
-            let request = Request {
-                authorization: authorization.map(str::to_owned),
-                ..Request::default()
-            };
-            door.unauthorized(&request).is_some()
+        let rules = api("whole", Some("acme"));
+        let with = |authorization: Option<&str>| Request {
+            authorization: authorization.map(str::to_owned),
+            ..Request::default()
         };
-        assert!(!refused(Some("Bearer acme")));
-        assert!(!refused(Some("bearer acme")));
-        assert!(!refused(Some("BEARER acme")));
+        for right in ["Bearer acme", "bearer acme", "BEARER acme"] {
+            let guest = rules.receive(&with(Some(right))).ok();
+            assert_eq!(guest, Some(Guest::Trusted));
+        }
         for wrong in [
             "acme",
             "Bearer acm",
@@ -277,35 +391,72 @@ mod tests {
             "",
             "Basic acme",
         ] {
-            assert!(refused(Some(wrong)), "{wrong}");
+            assert_eq!(status(&rules, &with(Some(wrong))), Some(401), "{wrong}");
         }
-        assert!(refused(None));
+        assert_eq!(status(&rules, &with(None)), Some(401));
+    }
+
+    /// It was made to keep others out.
+    #[test]
+    fn a_token_that_cannot_be_used_lets_nobody_in() {
+        let rules = api("unusable", Some(" "));
+        assert_eq!(status(&rules, &Request::default()), Some(503));
     }
 
     #[test]
     fn each_door_has_a_header_of_its_own() {
-        let secret = || Secret::new("acme".to_owned());
         let request = |authorization: Option<&str>, token: Option<&str>| Request {
             authorization: authorization.map(str::to_owned),
             token: token.map(str::to_owned),
             ..Request::default()
         };
-        let (api, telemetry) = (
-            Door::port(0, Some(secret())).unwrap(),
-            Door::for_telemetry(0, secret()).unwrap(),
-        );
+        let (api, telemetry) = (api("own", Some("acme")), rules(Whom::Agents(secret())));
+        let is_in = |rules: &Rules, request: &Request| rules.receive(request).is_ok();
         let bearer = request(Some("Bearer acme"), None);
-        assert!(api.unauthorized(&bearer).is_none());
-        assert!(telemetry.unauthorized(&bearer).is_some());
+        assert!(is_in(&api, &bearer) && !is_in(&telemetry, &bearer));
         let token = request(None, Some("acme"));
-        assert!(api.unauthorized(&token).is_some());
-        assert!(telemetry.unauthorized(&token).is_none());
+        assert!(!is_in(&api, &token) && is_in(&telemetry, &token));
         // The collector of somebody's own wants the other one.
         let both = request(Some("Basic globex"), Some("acme"));
-        assert!(telemetry.unauthorized(&both).is_none());
+        assert!(is_in(&telemetry, &both));
         for wrong in ["", "acm", "acme1", "Acme", "Bearer acme"] {
-            let wrong = request(None, Some(wrong));
-            assert!(telemetry.unauthorized(&wrong).is_some());
+            assert!(!is_in(&telemetry, &request(None, Some(wrong))));
         }
+    }
+
+    #[test]
+    fn a_port_that_somebody_has_is_taken_whatever_address_they_have_it_at() {
+        for (theirs, ours) in [
+            ("127.0.0.1", "127.0.0.1"),
+            ("0.0.0.0", "127.0.0.1"),
+            ("127.0.0.1", "localhost"),
+        ] {
+            let other = TcpListener::bind((theirs, 0)).unwrap();
+            let port = other.local_addr().unwrap().port();
+            let why = listen(ours, port).unwrap_err();
+            let says = format!("Port {port} is taken by another program.");
+            assert!(why.starts_with(&says), "{theirs} and {ours}: {why}");
+            drop(other);
+            listen(ours, port).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_address_of_another_computer_is_said_to_be_none_of_ours_without_repeating_it() {
+        // For examples (RFC 5737).
+        let why = listen("192.0.2.1", 7223).unwrap_err();
+        assert!(why.contains("none of this computer's"), "{why}");
+        let why = listen("nobody.invalid", 7223).unwrap_err();
+        assert!(
+            why.contains("cannot be found") && !why.contains("nobody"),
+            "{why}"
+        );
+    }
+
+    /// Whoever was told 127.0.0.1 has to find what listens at `localhost`.
+    #[test]
+    fn localhost_is_the_older_address_first() {
+        let listener = listen("localhost", 0).unwrap();
+        assert!(listener.local_addr().unwrap().is_ipv4());
     }
 }
