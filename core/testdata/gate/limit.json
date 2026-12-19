@@ -831,8 +831,100 @@
       ]
     },
     {
+      "name": "a-cap-may-end-in-a-percent-sign",
+      "proves": "--cap 90% is --cap 90, and so is what status and a bare wait then read.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 91, "resets_in": 6000, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["gate", "--cap", "90%"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 91% >= cap 90%, resets in 1h 40m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "91",
+              "limit": "90",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "90"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 91% >= cap 90%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "91",
+              "limit": "90",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["status", "--cap", "90%"],
+          "expect": {
+            "exit": 10,
+            "reads": 0,
+            "out": ["paused: 5h at 91% >= cap 90%; resets in 1h 40m"],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "91",
+              "limit": "90",
+              "resets_in": "6000",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "args": ["gate", "--cap", "92.5%"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 91% (cap 92.5%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        }
+      ]
+    },
+    {
+      "name": "a-cap-over-100-is-100",
+      "proves": "--cap 101 was a way to say no limit but the real one: 99% is room, 100% is not.",
+      "rule": "L4",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 6000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 100, "resets_in": 5940, "read_ago": 60}]}}],
+      "steps": [
+        {
+          "args": ["gate", "--cap", "101"],
+          "expect": {"exit": 0, "out": ["pace: GO — 5h 99% (cap 100%)."], "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--cap", "250%"],
+          "expect": {
+            "exit": 10,
+            "out": ["pace: PAUSE — 5h at 100% >= cap 100%, resets in 1h 39m (Wed 10:40 AM)."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "100",
+              "limit": "100",
+              "resets_in": "5940",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "a-cap-that-is-not-a-percentage-is-refused",
-      "proves": "A --cap that is neither a number nor safe, or outside 0 to 100, is exit 1 and writes nothing, like a bad --margin; 0 and 100 are valid.",
+      "proves": "A --cap that is neither a number nor safe, or negative, or empty, is exit 1 and writes nothing, like a bad --margin; 0 and 100 are valid.",
       "rule": "L4",
       "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 3, "resets_in": 6000, "read_ago": 60}]},
       "steps": [
@@ -840,9 +932,15 @@
           "args": ["gate", "--cap", "high"],
           "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not 'high'"]}
         },
+        {"args": ["gate", "--cap", ""], "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not ''"]}},
+        {"args": ["gate", "--cap", "%"], "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '%'"]}},
         {
-          "args": ["gate", "--cap", "101"],
-          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '101'"]}
+          "args": ["gate", "--cap", "-5%"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '-5%'"]}
+        },
+        {
+          "args": ["gate", "--cap", "90%%"],
+          "expect": {"exit": 1, "out": [], "err": ["pace: --cap takes a percentage from 0 to 100, or safe, not '90%%'"]}
         },
         {
           "args": ["gate", "--cap", "-1"],

@@ -222,7 +222,8 @@ own `PACE_RUN`; that still works.)
 ## Parameters and policy
 
 - `--cap N` (default: the **safe limit**): pause when any watched window is at
-  or over N% (a number from 0 to 100, else exit 1). The safe limit is never
+  or over N% (`90` or `90%`; over 100 is 100; a word or a negative number is
+  exit 1). The safe limit is never
   under 50%. The default stops just before the limit, nothing earlier.
   When Pacer has a **live value** for a window (the last reading plus what
   the spend since it adds), the gate judges that, and the safe limit is 100%

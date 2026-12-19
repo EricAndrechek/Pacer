@@ -405,8 +405,8 @@ public enum Pace {
       --model NAME|auto|all  which per-model caps bind (account-wide windows
                              always do); default auto where
                              CLAUDE_CODE_SESSION_ID is set, else all
-      --cap N                pause at N%, 0 to 100 (default: each window's
-                             safe limit, see `safecap`)
+      --cap N                pause at N%, 0 to 100 (90 or 90%; default: each
+                             window's safe limit, see `safecap`)
       --margin N             stop N points below each window's safe limit;
                              with --cap, the lower of the two wins
       --eta DURATION         also pause when a window is projected to fill
@@ -723,14 +723,16 @@ final class PaceRun {
         return v
     }
 
-    /// A cap: `safe`, or a percentage from 0 to 100. Anything else is refused
-    /// as a bad `--margin` is, not read as 0, which would always pause.
+    /// A cap: `safe`, or a percentage, with or without its `%`. Over 100 is
+    /// 100, the real limit. Anything else is refused as a bad `--margin` is,
+    /// not read as 0, which would always pause.
     private func capValue(_ text: String) throws -> PaceRules.Cap {
         if text == "safe" { return .safe }
-        guard let v = Double(text), v.isFinite, v >= 0, v <= 100 else {
+        let number = text.hasSuffix("%") ? String(text.dropLast()) : text
+        guard let v = Double(number), v.isFinite, v >= 0 else {
             try die("--cap takes a percentage from 0 to 100, or safe, not '\(text)'")
         }
-        return .value(text)
+        return .value(v > 100 ? "100" : number)
     }
 
     /// `--resume-headroom`: whole points, or `auto` (nil) for the default.
