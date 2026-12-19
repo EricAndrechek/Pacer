@@ -761,7 +761,8 @@ same scenes on each SDK and diffing:
 ## The Rust core (`core/`)
 
 Pacer is moving onto a Rust core, in stages: `docs/core-design.md` (the items
-marked [decided] are the owner's), tracked in #682. `core/README.md` has the
+marked [decided] are the owner's), tracked in #682. The Mac app's own move is in
+`docs/mac-app-design.md`. `core/README.md` has the
 layout, the commands and the rules; `core/docs/record-format.md` the format
 facts are stored and exported in. Before changing anything there, know that:
 
