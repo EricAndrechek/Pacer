@@ -258,6 +258,12 @@ impl Engine<'_> {
             }
             progress(Progress::CountingAnew);
         }
+        // Before anything new is stored: what came in until now, and is dated after it, was
+        // dated by a clock that was ahead.
+        let moved = ledger.clock_says(self.clock.now(), self.rules)?;
+        // Requests may be another account's now, of any day.
+        let oldest = moved.topics.contains(&Topic::Usage);
+        fresh.news.add(&moved, oldest.then_some(UtcMs(i64::MIN)));
         self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
         if !work.pushed.is_empty() {

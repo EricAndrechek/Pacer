@@ -347,11 +347,10 @@ pub trait Views: Send + Sync {
     /// Sessions that made a request the query matches, the latest first.
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>>;
 
-    /// Every link, for [`pacer_domain::AccountLinks::new`].
     /// Every model that a reading ever told a numbered limit's number with, sorted. Also of
     /// readings that a better copy has replaced.
     fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>>;
-
+    /// Every link, for [`pacer_domain::AccountLinks::new`].
     fn account_links(&self) -> StoreResult<Answer<Vec<AccountLink>>>;
 
     /// Every folder that was looked at or that a request names, sorted by machine

@@ -1,0 +1,273 @@
+//! Whose a reading is when it names nobody, and what a wrong clock or a missing date
+//! makes of it.
+
+use super::*;
+
+/// The windows of another login reset at other moments.
+fn later(reading: LimitReading) -> LimitReading {
+    LimitReading {
+        resets: reading.resets.map(|at| UtcMs(at.0 + HOUR)),
+        ..reading
+    }
+}
+
+/// Of a session whose answers the plugin does not hear.
+fn unheard(reading: LimitReading) -> LimitReading {
+    LimitReading {
+        unheard: true,
+        source: SourceId::new("plugin-usage"),
+        ..reading
+    }
+}
+
+fn undated(reading: LimitReading) -> LimitReading {
+    LimitReading {
+        undated: true,
+        ..reading
+    }
+}
+
+/// Review, finding 3: the person signed in to another account under a session that runs, and
+/// only its statusline says so.
+#[test]
+fn a_session_is_not_on_its_account_when_the_windows_end_at_another_time() {
+    let acme = [
+        of("acme", day(40, 99.0, "s1")).into(),
+        of("acme", week(40, 60.0, "s1")).into(),
+        link(40, "acme", Some("s1")),
+    ];
+    let of_another = [
+        later(day(5, 3.0, "s1")).into(),
+        later(week(5, 8.0, "s1")).into(),
+    ];
+    let world = World::new(acme.clone().into_iter().chain(of_another.clone()));
+    let levels = ["acme d 99", "acme w 60", " d 3", " w 8"];
+    let mut found = world.levels();
+    found.sort_by_key(|level| levels.iter().position(|it| it == level));
+    assert_eq!(found, levels);
+    assert_eq!(world.session("s1").account.as_deref(), Some(""));
+    // Others on that account are not moved by it.
+    world.learn([link(300, "acme", Some("s2"))]);
+    assert_eq!(world.session("s2").account.as_deref(), Some("acme"));
+
+    // What it said before it changed stays where it was.
+    let before = [day(30, 99.5, "s1").into(), week(30, 61.0, "s1").into()];
+    let world = World::new(acme.into_iter().chain(of_another).chain(before));
+    assert!(world.levels().contains(&"acme w 61".to_owned()));
+
+    // It is Globex's, as soon as Globex was heard of.
+    world.learn([
+        of("globex", later(day(20, 2.0, "s3"))).into(),
+        of("globex", later(week(20, 8.0, "s3"))).into(),
+    ]);
+    assert_eq!(world.session("s1").account.as_deref(), Some("globex"));
+    let levels = world.levels();
+    assert!(levels.contains(&"globex d 3".to_owned()), "{levels:?}");
+    assert_eq!(levels.len(), 4);
+}
+
+/// The server writes the same moment a little differently each time.
+#[test]
+fn a_moment_that_jitters_is_the_same() {
+    let jitter = |reading: LimitReading| LimitReading {
+        resets: reading.resets.map(|at| UtcMs(at.0 - 1_013)),
+        ..reading
+    };
+    let world = World::new([
+        of("acme", day(40, 50.0, "s1")).into(),
+        of("acme", week(40, 60.0, "s1")).into(),
+        link(40, "acme", Some("s1")),
+        jitter(day(5, 55.0, "s1")).into(),
+        jitter(week(5, 61.0, "s1")).into(),
+    ]);
+    assert_eq!(world.levels(), ["acme d 55", "acme w 61"]);
+    assert_eq!(world.session("s1").account.as_deref(), Some("acme"));
+}
+
+/// A provider that gives all limits back starts new windows. The account says so itself.
+#[test]
+fn an_account_whose_windows_began_anew_is_still_one() {
+    let world = World::new([
+        of("acme", day(40, 99.0, "s1")).into(),
+        of("acme", week(40, 99.0, "s1")).into(),
+        link(40, "acme", Some("s1")),
+        day(38, 99.0, "s1").into(),
+        later(of(
+            "acme",
+            LimitReading {
+                length_ms: Some(2 * HOUR),
+                ..day(5, 1.0, "s2")
+            },
+        ))
+        .into(),
+    ]);
+    assert_eq!(world.session("s1").account.as_deref(), Some("acme"));
+    assert_eq!(world.levels(), ["acme d 1", "acme w 99"]);
+}
+
+/// Review, finding 3: the plugin tells of limits without an account only when it hears no
+/// answers any more.
+#[test]
+fn a_session_that_is_not_heard_has_lost_its_account() {
+    let facts = [
+        of("acme", day(40, 5.0, "s1")).into(),
+        of("acme", week(40, 6.0, "s1")).into(),
+        link(40, "acme", Some("s1")),
+        unheard(later(day(5, 99.0, "s1"))).into(),
+        unheard(later(week(5, 40.0, "s1"))).into(),
+    ];
+    let world = World::new(facts.clone());
+    assert_eq!(world.session("s1").account.as_deref(), Some(""));
+    let levels = world.levels();
+    assert!(levels.contains(&" d 99".to_owned()), "{levels:?}");
+    assert!(levels.contains(&"acme d 5".to_owned()), "{levels:?}");
+    // Also while all of it waits to be stored.
+    let [first, second, third, rest @ ..] = facts;
+    let behind = World::new([first, second, third]);
+    let here = behind.0.store.id().clone();
+    let waiting = rest.map(|mut fact| {
+        if let Fact::Limit(reading) = &mut fact {
+            reading.writer = here.clone();
+        }
+        fact
+    });
+    let store = &behind.0.store;
+    let owners = Owners::read(store, &waiting, &agent(), UtcMs(NOON)).unwrap();
+    let told = owners.told_by(&SessionId::new("s1"));
+    assert_eq!(told, Some((String::new(), UtcMs(NOON - 5 * MINUTE))));
+    // An answer that is heard again says whose it is.
+    world.learn([link(1, "acme", Some("s1"))]);
+    assert_eq!(world.session("s1").account.as_deref(), Some("acme"));
+}
+
+/// Review, finding 14: many windows of five hours begin with the hour.
+#[test]
+fn two_logins_are_one_only_when_the_week_agrees() {
+    let acme = [
+        Fact::from(of("acme", day(9, 10.0, "s1"))),
+        of("acme", week(9, 20.0, "s1")).into(),
+    ];
+    let short_one = |other: Option<LimitReading>| {
+        let told = [Some(day(1, 99.0, "s3")), other];
+        let told = told.into_iter().flatten().map(Fact::from);
+        World::new(acme.clone().into_iter().chain(told))
+    };
+    let whose = |world: &World| world.session("s3").account.unwrap();
+    assert_eq!(whose(&short_one(Some(later(week(1, 50.0, "s3"))))), "");
+    // Nobody knows about the week, and the account has one.
+    assert_eq!(whose(&short_one(None)), "");
+    let levels = [" d 99", "acme d 10", "acme w 20"];
+    assert_eq!(short_one(None).levels(), levels);
+    assert_eq!(whose(&short_one(Some(week(1, 21.0, "s3")))), "acme");
+    // Neither has another window.
+    let world = World::new([
+        of("acme", day(9, 10.0, "s1")).into(),
+        day(1, 12.0, "s3").into(),
+    ]);
+    assert_eq!(world.levels(), ["acme d 12"]);
+    // The week alone is enough.
+    let world = World::new(acme.into_iter().chain([week(1, 23.0, "s3").into()]));
+    assert_eq!(world.levels(), ["acme d 10", "acme w 23"]);
+}
+
+/// A window that ends says nothing against the others, and neither does one that only begins
+/// to be told of.
+#[test]
+fn a_login_without_a_name_goes_on_through_its_windows() {
+    let ended = |reading: LimitReading| LimitReading {
+        resets: Some(UtcMs(NOON - HOUR)),
+        ..reading
+    };
+    let world = World::new([
+        ended(day(200, 40.0, "s1")).into(),
+        ended(week(190, 98.0, "s1")).into(),
+        ended(day(180, 60.0, "s1")).into(),
+        day(50, 5.0, "s1").into(),
+        day(20, 10.0, "s1").into(),
+        week(20, 1.0, "s1").into(),
+        week(1, 2.0, "s1").into(),
+    ]);
+    assert_eq!(world.levels(), [" d 10", " w 2"]);
+    assert_eq!(world.limits().logins.len(), 1);
+}
+
+/// Two logins without a name are two all the same: one that has room says nothing about the
+/// one that has none.
+#[test]
+fn logins_without_a_name_are_told_apart() {
+    let world = World::new([
+        day(30, 99.0, "s1").into(),
+        week(30, 70.0, "s1").into(),
+        later(day(5, 3.0, "s2")).into(),
+        later(week(5, 4.0, "s2")).into(),
+    ]);
+    let of = |session: &str| world.session(session).account.unwrap();
+    assert_eq!([of("s1"), of("s2")], ["unnamed2", ""]);
+    let limits = world.ask(|asked| asked.limits());
+    let levels = limits.windows.iter().map(|w| (&*w.account, w.percent));
+    let expected = [("", 3.0), ("", 4.0), ("unnamed2", 99.0), ("unnamed2", 70.0)];
+    assert_eq!(levels.collect::<Vec<_>>(), expected);
+    // Nothing else says which one the machine is on.
+    let active = limits.logins.iter().find(|login| login.active);
+    assert_eq!(active.unwrap().account, "");
+    assert_eq!(world.shown().len(), 2, "the one heard last");
+}
+
+/// Review, finding 5: a statusline that is drawn again after a restart.
+#[test]
+fn a_reading_without_a_date_lowers_nothing() {
+    let world = World::new([
+        of("acme", day(20, 99.0, "s1")).into(),
+        link(20, "acme", Some("s1")),
+        undated(day(1, 40.0, "s1")).into(),
+    ]);
+    assert_eq!(world.levels(), ["acme d 99"]);
+    assert_eq!(world.limits().windows[0].read_ago, Some(20 * 60));
+    world.learn([undated(day(0, 99.5, "s1")).into()]);
+    assert_eq!(world.limits().windows[0].percent, 99.5);
+    // With nothing else it is all there is.
+    let world = World::new([undated(day(1, 40.0, "s1")).into()]);
+    assert_eq!(world.levels(), [" d 40"]);
+}
+
+/// What it shows can be from before its account was known, or from after it changed.
+#[test]
+fn a_reading_without_a_date_puts_the_account_in_doubt() {
+    let world = World::new([
+        of("acme", day(20, 10.0, "s1")).into(),
+        of("acme", week(20, 10.0, "s1")).into(),
+        link(20, "acme", Some("s1")),
+        undated(later(day(1, 99.0, "s1"))).into(),
+        undated(later(week(1, 40.0, "s1"))).into(),
+    ]);
+    let session = world.session("s1");
+    assert_eq!(session.account.as_deref(), Some("acme"));
+    assert_eq!(session.may_still_bill, [""]);
+}
+
+/// Review, finding 7.
+#[test]
+fn a_clock_that_was_ahead_is_not_believed_when_its_time_has_come() {
+    let world = World::new([
+        of("acme", day(100, 50.0, "s1")).into(),
+        link(100, "acme", Some("s1")),
+    ]);
+    // For a moment it was more than an hour later.
+    world.learn([
+        of("acme", day(1, 20.0, "s1")).into(),
+        link(1, "globex", Some("s1")),
+    ]);
+    let says = |ago: i64| {
+        let mut ledger = world.0.store.writer(WriterRole::Command).unwrap();
+        let now = UtcMs(NOON - ago * MINUTE);
+        ledger.clock_says(now, &world.0.rules).unwrap();
+    };
+    says(90);
+    world.learn([
+        of("acme", day(60, 99.0, "s1")).into(),
+        link(60, "acme", Some("s1")),
+    ]);
+    says(0);
+    assert_eq!(world.levels(), ["acme d 99"]);
+    assert_eq!(world.session("s1").account.as_deref(), Some("acme"));
+}

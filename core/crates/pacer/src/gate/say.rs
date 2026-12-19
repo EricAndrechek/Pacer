@@ -140,14 +140,20 @@ impl Told<'_> {
         if others.is_empty() || self.sight.accounts().len() < 2 {
             return String::new();
         }
-        let when = session.may_still_bill_since;
-        let when = when.map_or(String::new(), |at| format!(" at {}", utc_clock(at)));
+        let own = short(session.account.as_deref().unwrap_or_default());
+        let Some(when) = session.may_still_bill_since else {
+            return format!(
+                "judged on every login this session may be billing: it was last heard on {own}, \
+                 and since then it showed limits of {}, without a word on when they were read",
+                shorts(others),
+            );
+        };
+        let when = utc_clock(when);
         format!(
-            "judged on every login this session may be billing: the login moved to {}{when} \
+            "judged on every login this session may be billing: the login moved to {own} at {when} \
              without a switch that running sessions follow, and this session was running before \
              it, so it may still be on {}; switching away and back with an account switcher moves \
              every session",
-            short(session.account.as_deref().unwrap_or_default()),
             shorts(others),
         )
     }
