@@ -35,9 +35,10 @@ struct UpdateEligibilityTests {
         #expect(read(errSecSuccess, [
             kSecCodeInfoIdentifier: "app", kSecCodeInfoFlags: 0, kSecCodeInfoCertificates: ["leaf"],
         ]) == .noTeam)
-        // Not signed: no identifier, or the error.
-        #expect(read() == .noTeam)
-        #expect(read(errSecCSUnsigned) == .noTeam)
+        // Not signed, or nothing left to read it from: Security says the same.
+        #expect(read() == .unreadable(errSecCSUnsigned))
+        #expect(read(errSecSuccess, [kSecCodeInfoFlags: adhoc]) == .unreadable(errSecCSUnsigned))
+        #expect(read(errSecCSUnsigned) == .unreadable(errSecCSUnsigned))
         // Errors, and a success that left the signature out: not "no team".
         #expect(read(errSecCSStaticCodeNotFound) == .unreadable(errSecCSStaticCodeNotFound))
         #expect(read(errSecSuccess, [kSecCodeInfoIdentifier: "app", kSecCodeInfoFlags: 0x10000])
@@ -47,23 +48,54 @@ struct UpdateEligibilityTests {
         ]) == .unreadable(errSecCSSignatureFailed))
     }
 
+    private static func read(_ path: String) throws -> Signature {
+        var code: SecStaticCode?
+        let status = SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code)
+        // No file to open is an answer too.
+        guard status == errSecSuccess else { return .unreadable(status) }
+        return UpdateEligibility.signature(of: try #require(code))
+    }
+
     /// The real call, on files whose signature is known.
     @Test func readingRealFiles() throws {
-        func read(_ path: String) throws -> Signature {
-            var code: SecStaticCode?
-            let status = SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code)
-            try #require(status == errSecSuccess)
-            return UpdateEligibility.signature(of: try #require(code))
-        }
         let plain = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("unsigned-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: plain) }
         try Data("#!/bin/sh\n".utf8).write(to: plain)
-        #expect(try read(plain.path) == .noTeam)
+        #expect(UpdateEligibility.allowsUpdates(try Self.read(plain.path)))
         // Apple's own tools have certificates and no team.
-        #expect(try read("/bin/ls") == .noTeam)
+        #expect(try Self.read("/bin/ls") == .noTeam)
         // Whoever signed the test runner, its signature can be read.
         if case .unreadable(let status) = UpdateEligibility.runningSignature() {
             Issue.record("the running process's signature was not read: \(String(describing: status))")
+        }
+    }
+
+    /// A released app whose executable is damaged on disk must go on looking
+    /// for the update that repairs it.
+    @Test(arguments: ["intact", "missing", "empty", "cut short"])
+    func aDamagedExecutableLeavesUpdatesOn(_ damage: String) throws {
+        let app = URL(fileURLWithPath: TestSandbox.path).appendingPathComponent("\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        let folder = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let info = ["CFBundleExecutable": "example", "CFBundleIdentifier": "com.example.app", "CFBundlePackageType": "APPL"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        // A signed executable; its signature is at its end.
+        let signed = try Data(contentsOf: URL(fileURLWithPath: "/bin/ls"))
+        let executable = folder.appendingPathComponent("example")
+        switch damage {
+        case "missing": break
+        case "empty": try Data().write(to: executable)
+        case "cut short": try signed.prefix(signed.count / 2).write(to: executable)
+        default: try signed.write(to: executable)
+        }
+        let signature = try Self.read(app.path)
+        if damage == "intact" {
+            // Read, and no team: the one case here that may turn updates off.
+            #expect(signature == .noTeam)
+        } else {
+            #expect(UpdateEligibility.allowsUpdates(signature), "\(signature)")
         }
     }
 }

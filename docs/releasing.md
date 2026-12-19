@@ -151,10 +151,11 @@ and the release that writes it also checks it is being served.
 
 Only a Pacer signed by team `YZXWMJ5VBY` starts Sparkle
 (`UpdateEligibility.releaseTeam`, read from the running app's own signature at
-launch). A build made from source and signed by another team, ad hoc or not at
-all never reads the feed, and shows "Updates are off in builds made from source"
-where "Check for Updates…" would be. A signature that cannot be read leaves
-updates on, so a fault on a Mac cannot strand a release.
+launch). A build made from source and signed by another team or ad hoc never
+reads the feed, and shows "Updates are off in builds made from source" where
+"Check for Updates…" would be. A signature that cannot be read, or is not there,
+leaves updates on: that is also what a damaged executable looks like, and a fault
+on a Mac must not strand a release.
 
 Moving releases to another team means changing `releaseTeam` in the first release
 the new team signs: with the old team still in it, that release would never

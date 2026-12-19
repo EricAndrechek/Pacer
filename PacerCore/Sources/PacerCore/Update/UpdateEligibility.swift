@@ -13,9 +13,10 @@ import Security
 ///
 /// **A released Pacer must never be caught by this:** one that stops checking
 /// is stranded for good. So updates are off only for a signature that was read
-/// and names another team or none. One that could not be read, for whatever
-/// reason, checks for updates as every Pacer did before this rule; at worst a
-/// source build does too.
+/// and names another team or none. Anything less checks for updates as every
+/// Pacer did before this rule; at worst a source build does too. That includes
+/// an answer of "not signed": a bundle whose executable is missing or cut short
+/// (a disk fault, an update half written) reads exactly like one.
 public enum UpdateEligibility {
     /// The team that signs releases, and the owner's own `make install`.
     /// Moving releases to another team means changing it here in the release
@@ -26,11 +27,11 @@ public enum UpdateEligibility {
     /// Who signed a build, as far as its signature says.
     public enum Signature: Equatable, Sendable {
         case team(String)
-        /// Read, and it names no team: unsigned, signed ad hoc, or signed with
-        /// a certificate that is not Apple's.
+        /// Read, and it names no team: signed ad hoc, or with a certificate
+        /// that is not Apple's.
         case noTeam
-        /// Not read: the status Security gave, or nil when it gave no answer
-        /// in time.
+        /// Not read, or there is none to read: the status Security gave, or nil
+        /// when it gave no answer in time.
         case unreadable(OSStatus?)
     }
 
@@ -64,16 +65,18 @@ public enum UpdateEligibility {
     }
 
     /// What `SecCodeCopySigningInformation` answered. It reports success even
-    /// when part of the signature could not be read, so "no team" is only
-    /// believed when something else in the answer explains it.
+    /// when part of the signature could not be read, or none of it, so "no team"
+    /// is only believed when something else in the answer explains it.
     static func signature(status: OSStatus, information: [String: Any]) -> Signature {
-        if status == errSecCSUnsigned { return .noTeam }
         guard status == errSecSuccess else { return .unreadable(status) }
         if let team = information[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
             return .team(team)
         }
-        // No identifier is Security's way to say "not signed at all".
-        guard information[kSecCodeInfoIdentifier as String] != nil else { return .noTeam }
+        // Every signature has an identifier. Without one Security found none,
+        // which is also all it says of an executable that is gone.
+        guard let identifier = information[kSecCodeInfoIdentifier as String] as? String, !identifier.isEmpty else {
+            return .unreadable(errSecCSUnsigned)
+        }
         let flags = (information[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
         if SecCodeSignatureFlags(rawValue: flags).contains(.adhoc) { return .noTeam }
         // A certificate was read and it has no team: the builder's own.
