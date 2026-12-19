@@ -185,6 +185,8 @@ fn requests() -> impl Strategy<Value = Fact> {
         any::<bool>(),
         0u64..4,
         prop::option::of(0u64..3),
+        // With neither, nothing is known of what was read.
+        prop::option::weighted(0.7, Just(10u64)),
         prop::option::of(0u64..100),
     );
     (
@@ -201,7 +203,7 @@ fn requests() -> impl Strategy<Value = Fact> {
                 at,
                 ((source, id), reader),
                 (session_no, folder, model),
-                (finished, output, thinking, cache),
+                (finished, output, thinking, input, cache),
                 turn,
             )| {
                 let mut made = request(at, id, output);
@@ -212,6 +214,7 @@ fn requests() -> impl Strategy<Value = Fact> {
                 made.model = model.map(ModelId::new);
                 made.finished = finished;
                 made.tokens.thinking = thinking;
+                made.tokens.input = input;
                 made.tokens.cache_write_1h = cache;
                 made.turn = turn;
                 if output == 3 {

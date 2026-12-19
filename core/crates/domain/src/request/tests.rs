@@ -176,6 +176,70 @@ fn sources_are_not_merged_into_one_copy() {
     assert_eq!(settle(vec![pushed, odd])[0].tokens.output, Some(290));
 }
 
+/// A finished line that says nothing of its input, as its `usage` has another form. Cache is
+/// most of what is used, and the push has it.
+#[test]
+fn input_that_the_transcript_does_not_say_is_the_pushs() {
+    let mut said = pushed(10, true, 1000);
+    said.tokens = Tokens {
+        cache_read: Some(70),
+        cache_write_5m: Some(0),
+        cache_write_1h: Some(30),
+        ..said.tokens
+    };
+    let written = |tokens| Request {
+        tokens,
+        ..request(Some("m"), 11, true, 0)
+    };
+    let of = |tokens: Tokens| {
+        let settled = settle(vec![said.clone(), written(tokens.clone())]);
+        assert_eq!(settle(vec![written(tokens), said.clone()]), settled);
+        settled[0].tokens.clone()
+    };
+    assert_eq!(of(Tokens::default()), said.tokens);
+    let output = Some(999);
+    let only_output = Tokens {
+        output,
+        ..Tokens::default()
+    };
+    let expected = Tokens {
+        output,
+        ..said.tokens.clone()
+    };
+    assert_eq!(of(only_output), expected);
+
+    // Where it says one kind, the push may have the same tokens under another.
+    let zero = Some(0);
+    for some in [
+        Tokens {
+            input: zero,
+            ..Tokens::default()
+        },
+        Tokens {
+            input_mixed: zero,
+            ..Tokens::default()
+        },
+        Tokens {
+            cache_read: zero,
+            ..Tokens::default()
+        },
+        Tokens {
+            cache_write_5m: zero,
+            ..Tokens::default()
+        },
+        Tokens {
+            cache_write_1h: zero,
+            ..Tokens::default()
+        },
+    ] {
+        let expected = Tokens {
+            output: said.tokens.output,
+            ..some.clone()
+        };
+        assert_eq!(of(some), expected);
+    }
+}
+
 #[test]
 fn two_messages_of_one_request_both_count() {
     let copies = vec![

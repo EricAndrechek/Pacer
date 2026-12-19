@@ -116,8 +116,10 @@ What they come to together is worked out when they are counted (`settle` in
 
 1. The transcript's copy counts, else that of the first source by name. It is completed
    with what it does not say and the others do: how long the answer took, what it cost. Of
-   tokens only `out` and `thinking` are completed, as two sources may cut input up
-   differently and the same tokens would be counted twice.
+   its tokens `out` and `thinking` are, and the kinds of input only where it says none of
+   them, as with a line whose `usage` nobody could read. Then all of them are the other's:
+   two sources may cut input up differently, and one kind beside another could be the same
+   tokens twice.
 2. While it is unfinished and another copy is finished or has more output, the numbers are
    the other copy's.
 3. Only transcripts know the message. Of several messages of one request, the copy that

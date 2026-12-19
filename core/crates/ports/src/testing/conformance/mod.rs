@@ -48,6 +48,7 @@ pub fn check(open: Open) {
         usage::adds_up_by_hand,
         usage::a_request_seen_two_ways_counts_once,
         usage::telemetry_stands_in_for_what_no_transcript_has,
+        usage::telemetry_says_what_a_line_used_that_does_not,
         usage::a_folder_has_one_project_after_another,
         usage::links_and_looks_learned_late_move_it,
         usage::an_imported_copy_takes_nothing_away,

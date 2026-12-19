@@ -1,7 +1,7 @@
 //! One request out of what several sources stored about it.
 
 use super::{Request, TRANSCRIPT};
-use crate::SourceId;
+use crate::{SourceId, Tokens};
 use crate::fact::share_writers;
 
 /// The requests to count, given every stored copy of one [`Request::group`].
@@ -12,7 +12,7 @@ use crate::fact::share_writers;
 /// where a better rule can still change it. The transcript's copy is the one that
 /// counts, else that of the first source by name: its time, folder and session are the
 /// request's. It is completed with what the others know, and its tokens are replaced
-/// only while it is unfinished.
+/// only while it is unfinished, or where it says nothing of them.
 ///
 /// The transcript alone knows the message. Of several messages of one request, the copy
 /// that names none belongs to one, and which is unknown. It goes to the first finished
@@ -51,8 +51,8 @@ pub fn settle(mut copies: Vec<Request>) -> Vec<Request> {
 }
 
 impl Request {
-    /// Takes what only `pushed` knows. Its tokens are used only while this copy
-    /// is unfinished: the transcript is the record, a push is only sooner. Readers'
+    /// Takes what only `pushed` knows. What this copy says of its tokens counts, unless
+    /// it is unfinished: the transcript is the record, a push is only sooner. Readers'
     /// versions say nothing here: they are those of two different sources.
     fn absorb(&mut self, mut pushed: Self) {
         share_writers(self, &mut pushed);
@@ -84,8 +84,15 @@ impl Request {
         fill(&mut self.speed, speed);
         fill(&mut self.region, region);
         fill(&mut self.cost, cost);
-        // Not the kinds of input: sources cut it up differently, and filling one in
-        // could count the same tokens twice.
+        // The kinds of input all together or none of them: sources cut it up differently,
+        // and one filled in beside another could count the same tokens twice.
+        if !self.tokens.says_input() {
+            self.tokens = Tokens {
+                output: self.tokens.output,
+                thinking: self.tokens.thinking,
+                ..tokens
+            };
+        }
         fill(&mut self.tokens.output, tokens.output);
         fill(&mut self.tokens.thinking, tokens.thinking);
         self.extras.fill(&extras);
