@@ -3,22 +3,23 @@
 //! interesting way, which makes it the answer sheet for the others.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, FromLater,
-    LimitId, LimitModel, LimitReading, MachineObservation, ModelId, ProjectId, ProviderError,
-    ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange, SettingScope,
-    SourceId, StoreFile, Usage, UtcMs, WriterId, nobody_after, put_back, settle, settle_errors,
-    settle_limits,
+    LIMIT_BUCKET_MS, LimitId, LimitModel, LimitReading, MachineObservation, ModelId, ProjectId,
+    ProviderError, ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange,
+    SettingScope, SourceId, StoreFile, Usage, UtcMs, WriterId, nobody_after, put_back, settle,
+    settle_errors, settle_limits,
 };
 
 use super::lock;
 use crate::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Gap,
-    Gaps, Grain, Ledger, Missed, Rederive, Revision, SessionQuery, SessionSummary, Store,
+    Gaps, Grain, Ledger, Missed, Readings, Rederive, Revision, SessionQuery, SessionSummary, Store,
     StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 
@@ -78,6 +79,9 @@ struct Counted {
     project: Option<ProjectId>,
     model: Option<ModelId>,
     session: Option<SessionId>,
+    folder: Option<String>,
+    /// The agent's version, if the request says it. A total is no request.
+    client: Option<Option<String>>,
     usage: Usage,
 }
 
@@ -415,6 +419,8 @@ impl State {
                 }),
                 model: request.model.clone(),
                 session: request.session.clone(),
+                folder: request.folder.clone(),
+                client: Some(request.client.clone()),
                 usage: Usage::of_request(request, derive.cost(request)),
             })
             .collect();
@@ -434,6 +440,8 @@ impl State {
                 project: None,
                 model: total.model.clone(),
                 session: total.session.clone(),
+                folder: None,
+                client: None,
                 usage: Usage::of_total(total, None),
             });
         }
@@ -456,6 +464,7 @@ impl State {
                 && fits(&filter.projects, one.project.as_ref())
                 && fits(&filter.models, one.model.as_ref())
                 && fits(&filter.sessions, one.session.as_ref())
+                && fits(&filter.folders, one.folder.as_ref())
                 && span.is_none_or(|span| span.contains(one.at.slot()))
         })
     }
@@ -499,6 +508,7 @@ impl Counted {
             Dim::Project => self.project.as_ref().map(ToString::to_string),
             Dim::Model => self.model.as_ref().map(ToString::to_string),
             Dim::Session => self.session.as_ref().map(ToString::to_string),
+            Dim::Folder => self.folder.clone(),
         }
     }
 }
@@ -520,20 +530,41 @@ impl Views for MemoryStore {
 
     fn usage(&self, query: &UsageQuery) -> StoreResult<Answer<Vec<UsageRow>>> {
         self.answer(|state| {
-            let mut sums: BTreeMap<(Bucket, Vec<Option<String>>), Usage> = BTreeMap::new();
+            let mut groups: BTreeMap<(Bucket, Vec<Option<String>>), Vec<&Counted>> =
+                BTreeMap::new();
             for one in state.matching(&query.filter, query.span) {
                 let bucket = match query.grain {
                     Grain::Slot => Bucket::Slot(one.at.slot()),
+                    Grain::Hour => Bucket::Hour(query.zone.hour_of(one.at)),
                     Grain::Day => Bucket::Day(query.zone.day_of(one.at)),
                     Grain::Month => Bucket::Month(query.zone.day_of(one.at).month()),
                     Grain::Whole => Bucket::Whole,
                 };
-                let by = query.by.iter().map(|dim| one.name(*dim)).collect();
-                sums.entry((bucket, by)).or_default().add(&one.usage);
+                let name = |dim: &Dim| match (dim, &one.project) {
+                    (Dim::Project, Some(id)) => {
+                        Some(query.folded.get(id).unwrap_or(id).to_string())
+                    }
+                    _ => one.name(*dim),
+                };
+                let by = query.by.iter().map(name).collect();
+                groups.entry((bucket, by)).or_default().push(one);
             }
-            sums.into_iter()
-                .map(|((bucket, by), usage)| UsageRow { bucket, by, usage })
-                .collect()
+            let groups = groups.into_iter();
+            let rows = groups.filter_map(|((bucket, by), all)| {
+                let mut usage = Usage::default();
+                all.iter().for_each(|one| usage.add(&one.usage));
+                let session = |one: &&Counted| Some((one.provider.clone(), one.session.clone()?));
+                let sessions: BTreeSet<_> = all.iter().filter_map(session).collect();
+                Some(UsageRow {
+                    bucket,
+                    by,
+                    usage,
+                    first: all.iter().map(|one| one.at).min()?,
+                    last: all.iter().map(|one| one.at).max()?,
+                    sessions: sessions.len() as u64,
+                })
+            });
+            rows.collect()
         })
     }
 
@@ -579,9 +610,33 @@ impl Views for MemoryStore {
         })
     }
 
+    fn readings(
+        &self,
+        account: Option<&AccountId>,
+        time: Range<UtcMs>,
+        most: usize,
+    ) -> StoreResult<Answer<Readings>> {
+        self.answer(|state| {
+            let mut readings = state.readings(|at| time.contains(&at));
+            readings.retain(|reading| reading.account.as_ref() == account);
+            let minute = |reading: &LimitReading| reading.at.0.div_euclid(LIMIT_BUCKET_MS);
+            let full = readings.get(most.max(1) - 1).map(minute);
+            let end = readings
+                .iter()
+                .position(|it| full.is_some_and(|full| minute(it) > full));
+            let more_from = end.map(|end| readings[end].at);
+            readings.truncate(end.unwrap_or(usize::MAX));
+            Readings {
+                readings,
+                more_from,
+            }
+        })
+    }
+
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>> {
         self.answer(|state| {
             let mut sessions: BTreeMap<_, SessionSummary> = BTreeMap::new();
+            let mut clients = BTreeMap::new();
             for one in state.matching(&query.filter, query.span) {
                 let Some(session) = &one.session else {
                     continue;
@@ -591,6 +646,7 @@ impl Views for MemoryStore {
                     provider: one.provider.clone(),
                     session: session.clone(),
                     name: state.name_of(&one.provider, session),
+                    client: None,
                     first: one.at,
                     last: one.at,
                     usage: Usage::default(),
@@ -598,6 +654,15 @@ impl Views for MemoryStore {
                 summary.first = summary.first.min(one.at);
                 summary.last = summary.last.max(one.at);
                 summary.usage.add(&one.usage);
+                if let Some(client) = &one.client {
+                    let last = clients.entry(key).or_insert((one.at, client));
+                    *last = (*last).max((one.at, client));
+                }
+            }
+            for (key, (_, client)) in clients {
+                if let Some(summary) = sessions.get_mut(&key) {
+                    summary.client.clone_from(client);
+                }
             }
             let mut sessions: Vec<_> = sessions.into_values().collect();
             sessions.sort_by_cached_key(SessionSummary::place);

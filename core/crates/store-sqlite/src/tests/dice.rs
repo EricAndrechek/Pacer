@@ -3,6 +3,7 @@
 //! values. A 0 is the first choice everywhere, so a failure shrinks to a plain case.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use pacer_domain::{
     AccountId, AccountLink, Amount, AtEnd, ErrorKind, Evidence, Extras, Fact, FolderObservation,
@@ -466,12 +467,6 @@ impl Dice {
     }
 
     fn filter(&mut self) -> Filter {
-        let projects = [
-            "git:git.example/acme/app",
-            "w1:/w/acme",
-            "w2:/w/acme/app",
-            "w1:/tmp/x",
-        ];
         Filter {
             providers: self.rarely(4, |dice| {
                 dice.some_of(&["claude-code", "codex"].map(ProviderId::new))
@@ -479,9 +474,10 @@ impl Dice {
             accounts: self.rarely(4, |dice| {
                 dice.some_of(&ACCOUNTS.map(|id| AccountId::in_realm("anthropic", id)))
             }),
-            projects: self.rarely(4, |dice| dice.some_of(&projects.map(ProjectId::new))),
+            projects: self.rarely(4, |dice| dice.some_of(&PROJECTS.map(ProjectId::new))),
             models: self.rarely(4, |dice| dice.some_of(&MODELS.map(ModelId::new))),
             sessions: self.rarely(3, |dice| dice.some_of(&SESSIONS.map(SessionId::new))),
+            folders: self.rarely(4, |dice| dice.some_of(&FOLDERS.map(str::to_owned))),
         }
     }
 
@@ -502,17 +498,36 @@ impl Dice {
             Dim::Project,
             Dim::Model,
             Dim::Session,
+            Dim::Folder,
         ];
         UsageQuery {
             filter: self.filter(),
             span: self.span(),
-            grain: self.pick(&[Grain::Whole, Grain::Day, Grain::Month, Grain::Slot]),
+            grain: self.pick(&[
+                Grain::Whole,
+                Grain::Day,
+                Grain::Month,
+                Grain::Slot,
+                Grain::Hour,
+            ]),
             zone: self.pick(&[
                 Zone::utc(),
                 Zone::fixed(345),
                 Zone::with_changes(-300, [(UtcMs(1_772_953_200_000), -240)]),
             ]),
             by: (0..self.throw(4)).map(|_| self.pick(&dims)).collect(),
+            folded: match self.throw(3) {
+                0 => {
+                    // One of which nothing was ever used among them.
+                    let shown = self.pick(&[PROJECTS[0], PROJECTS[1], "git:git.example/none"]);
+                    let others = PROJECTS[1..].iter().filter(|id| **id != shown);
+                    let others = others.filter(|_| self.throw(2) == 0);
+                    others
+                        .map(|id| (ProjectId::new(*id), ProjectId::new(shown)))
+                        .collect()
+                }
+                _ => BTreeMap::new(),
+            },
         }
     }
 
@@ -524,6 +539,13 @@ impl Dice {
             limit,
             after: None,
         }
+    }
+
+    /// A stretch of time, and how much of it at once.
+    pub fn stretch(&mut self) -> (Range<UtcMs>, usize) {
+        let (from, to) = (self.at(), self.at());
+        let all = UtcMs(i64::MIN)..UtcMs(i64::MAX);
+        (self.pick(&[all, from..to]), self.pick(&[1, 2, 3, 100]))
     }
 
     pub fn limits(&mut self) -> (Option<AccountId>, UtcMs) {
@@ -539,6 +561,12 @@ const UUIDS: [&str; 2] = [
 ];
 const SESSIONS: [&str; 4] = [UUIDS[0], UUIDS[1], "s3", "t1"];
 const ACCOUNTS: [&str; 2] = ["acme", "globex"];
+const PROJECTS: [&str; 4] = [
+    "git:git.example/acme/app",
+    "w1:/w/acme",
+    "w2:/w/acme/app",
+    "w1:/tmp/x",
+];
 const FOLDERS: [&str; 4] = ["/w/acme", "/w/acme/app", "/tmp/x", "t1"];
 const MODELS: [&str; 3] = ["model-a", "model-b", FlatRules::UNPRICED];
 const SETTINGS: [&str; 2] = ["gate.safe_percent", "other"];

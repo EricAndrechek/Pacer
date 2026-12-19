@@ -49,5 +49,5 @@ pub use request::{ReportedCost, Request, RequestId, TRANSCRIPT, settle};
 pub use session::{SessionEvent, SessionEventKind};
 pub use setting::{SettingChange, SettingScope};
 pub use time::{Day, Month, SLOT_MS, Slot, SlotSpan, UtcMs, Zone};
-pub use tokens::{NanoUsd, Tally, TokenTotals, Tokens, Usage};
+pub use tokens::{Cost, NanoUsd, Tally, TokenTotals, Tokens, Usage};
 pub use total::UsageTotal;

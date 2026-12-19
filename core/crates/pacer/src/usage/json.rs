@@ -74,15 +74,10 @@ impl From<&Usage> for UsageOut {
             cache_write_1h_tokens: tokens.cache_write_1h.known(),
             input_mixed_tokens: tokens.input_mixed.known(),
             thinking_tokens: tokens.thinking.known(),
-            cost_usd: (!no_price(usage)).then(|| usage.cost.0 as f64 / 1e9),
+            cost_usd: usage.known_cost().map(|cost| cost.all().0 as f64 / 1e9),
             unpriced_requests: usage.unpriced,
         }
     }
-}
-
-/// Whether no request in it has a known price: that is no cost, and not one of zero.
-pub fn no_price(usage: &Usage) -> bool {
-    usage.unpriced > 0 && usage.unpriced >= usage.requests
 }
 
 /// Each thing has its id under its own word, and what people call it under
@@ -101,7 +96,7 @@ fn about(answer: &Answer, row: &Row) -> BTreeMap<&'static str, Option<String>> {
             Dim::Project => "project_name",
             Dim::Session => "session_name",
             Dim::Provider => "provider_name",
-            Dim::Model | Dim::Account => continue,
+            Dim::Model | Dim::Account | Dim::Folder => continue,
         };
         let called_so = name.and_then(|name| match dim {
             Dim::Provider => (answer.agent_name)(&name.id).map(str::to_owned),
@@ -116,7 +111,7 @@ fn time(bucket: Bucket) -> Option<String> {
     match bucket {
         Bucket::Day(day) => Some(day.to_string()),
         Bucket::Month(month) => Some(month.to_string()),
-        Bucket::Slot(_) | Bucket::Whole => None,
+        Bucket::Slot(_) | Bucket::Hour(_) | Bucket::Whole => None,
     }
 }
 

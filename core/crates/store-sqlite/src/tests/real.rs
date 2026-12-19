@@ -308,6 +308,7 @@ fn ask(store: &SqliteStore, span: Option<SlotSpan>, grain: Grain, by: Vec<Dim>) 
         grain,
         zone,
         by,
+        ..UsageQuery::default()
     };
     store.usage(&query).unwrap().value
 }

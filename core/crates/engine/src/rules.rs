@@ -5,7 +5,7 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use pacer_domain::price::{PriceFile, PriceFileError, Prices};
 use pacer_domain::{
-    FolderObservation, ModelId, NanoUsd, PROJECT_RULES, ProjectId, ProviderId, Request, UtcMs,
+    Cost, FolderObservation, ModelId, PROJECT_RULES, ProjectId, ProviderId, Request, UtcMs,
     WriterId, projects_of,
 };
 use pacer_ports::Deriver;
@@ -56,7 +56,7 @@ impl Deriver for Rules {
         PROJECT_RULES
     }
 
-    fn cost(&self, request: &Request) -> Option<NanoUsd> {
+    fn cost(&self, request: &Request) -> Option<Cost> {
         self.prices().cost(request)
     }
 

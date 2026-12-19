@@ -5,10 +5,11 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Barrier;
 
-use pacer_domain::{SourceId, UtcMs};
+use pacer_domain::{SourceId, UtcMs, Zone};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{
-    Batch, Checkpoint, Cursor, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole,
+    Batch, Checkpoint, Cursor, Dim, Filter, Grain, Ledger, Rederive, Revision, Store, StoreError,
+    UsageQuery, Views, WriterRole,
 };
 use rusqlite::Connection;
 
@@ -338,7 +339,21 @@ fn a_writer_brings_an_older_store_up_to_date() {
     agree(&store, &memory, &mut Dice::seeded(1, 800));
 }
 
-/// What the steps of `file.rs` made, undone.
+/// What the steps of `file.rs` made, undone. Sums of version 4 had one cost in them.
+const BACK_TO_4: &str = "DROP TABLE usage; DROP TABLE reprice; \
+     CREATE TABLE usage ( \
+         slot INTEGER NOT NULL, work INTEGER NOT NULL, account INTEGER NOT NULL, \
+         id INTEGER NOT NULL UNIQUE, items INTEGER NOT NULL, first INTEGER NOT NULL, \
+         last INTEGER NOT NULL, requests INTEGER NOT NULL, cost INTEGER NOT NULL, \
+         unpriced INTEGER NOT NULL, tokens BLOB NOT NULL, PRIMARY KEY (slot, work, account) \
+     ) STRICT, WITHOUT ROWID; \
+     CREATE INDEX usage_work ON usage (work); \
+     CREATE TABLE reprice ( \
+         used INTEGER PRIMARY KEY, upto INTEGER, cost INTEGER NOT NULL, \
+         unpriced INTEGER NOT NULL \
+     ) STRICT; \
+     INSERT INTO usage VALUES (1, 1, 0, 1, 1, 900000, 900000, 1, 45, 0, x'00'); \
+     PRAGMA user_version = 4;";
 const BACK_TO_3: &str = "DROP INDEX reading_at; DROP INDEX reading_resets; DROP TABLE limit_model; \
      ALTER TABLE reading DROP COLUMN dated; \
      CREATE INDEX reading_open ON reading (at) WHERE open; PRAGMA user_version = 3;";
@@ -375,8 +390,9 @@ fn a_store_of_version_2_goes_through_every_step() {
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
     ledger.apply(batch, &RULES).unwrap();
     drop(ledger);
-    db.execute_batch(BACK_TO_3).unwrap();
-    db.execute_batch(BACK_TO_2).unwrap();
+    for step in [BACK_TO_4, BACK_TO_3, BACK_TO_2] {
+        db.execute_batch(step).unwrap();
+    }
     assert!(store.gaps().is_err());
 
     drop(store.writer(WriterRole::Daemon).unwrap());
@@ -385,6 +401,7 @@ fn a_store_of_version_2_goes_through_every_step() {
     assert_eq!(store.gaps().unwrap().value, []);
     assert_eq!(facts(), before);
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger.rederive(&RULES, 1_000).unwrap();
     // What was read is read again, as only that can tell what was not understood in it.
     let left = |source| ledger.checkpoints(&SourceId::new(source), None).unwrap();
     assert_eq!(left("transcript"), []);
@@ -401,6 +418,7 @@ fn a_store_of_version_3_goes_on() {
     let db = connect(&folder);
     let limits = || store.latest_limits(None, UtcMs(i64::MAX));
     let (made_now, before) = (layout(&db), limits().unwrap());
+    db.execute_batch(BACK_TO_4).unwrap();
     db.execute_batch(BACK_TO_3).unwrap();
     assert!(limits().is_err());
 
@@ -409,10 +427,40 @@ fn a_store_of_version_3_goes_on() {
     assert_eq!(layout(&db), made_now);
     assert_eq!(limits().unwrap(), before);
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger.rederive(&RULES, 1_000).unwrap();
     ledger.clock_says(UtcMs(0), &RULES).unwrap();
     ledger
         .apply(Dice::seeded(3, 600).batch(10), &RULES)
         .unwrap();
+}
+
+/// Its totals do not say what each kind of token cost, and are made again.
+#[test]
+fn the_totals_of_a_store_of_version_4_are_counted_again() {
+    let folder = Folder::new();
+    let (store, memory) = filled(&folder);
+    let db = connect(&folder);
+    let made_now = layout(&db);
+    db.execute_batch(BACK_TO_4).unwrap();
+
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    assert_eq!(file::version(&db).unwrap(), SCHEMA);
+    assert_eq!(layout(&db), made_now);
+    let everything = UsageQuery {
+        filter: Filter::default(),
+        span: None,
+        grain: Grain::Day,
+        zone: Zone::utc(),
+        by: vec![Dim::Model, Dim::Project],
+        ..UsageQuery::default()
+    };
+    // Not that nothing was ever used.
+    assert!(store.usage(&everything).is_err());
+    assert_eq!(ledger.rederive(&RULES, 1), Ok(Rederive::Done));
+    drop(ledger);
+    let of = |views: &dyn Views| views.usage(&everything).unwrap().value;
+    assert!(of(&store).iter().any(|row| row.usage.cost.output.0 > 0));
+    assert_eq!(of(&store), of(&memory));
 }
 
 /// A daemon that still runs after an update, and a command of the new version.

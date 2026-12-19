@@ -153,6 +153,20 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
             };
             same!(|store: &dyn Views| store.limit_history(&reading.limit(), since));
         }
+        let (stretch, most) = dice.stretch();
+        let of = account.as_ref();
+        let whole = same!(|store: &dyn Views| store.readings(of, stretch.clone(), usize::MAX));
+        assert_eq!(whole.value.more_from, None);
+        // Where a page ends is each store's own.
+        for store in [mine, right] {
+            let (mut paged, mut from) = (Vec::new(), Some(stretch.start));
+            while let Some(start) = from {
+                let page = store.readings(of, start..stretch.end, most).unwrap();
+                paged.extend(page.value.readings);
+                from = page.value.more_from;
+            }
+            assert_eq!(paged, whole.value.readings);
+        }
         same!(|store: &dyn Views| store.open_limits(until));
         same!(|store: &dyn Views| store.errors(until));
     }

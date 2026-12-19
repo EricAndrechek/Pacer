@@ -17,15 +17,16 @@
 //! start together, the second finds nothing left to do.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use pacer_domain::{
-    AccountId, AccountLink, Day, Fact, FolderObservation, Invalid, LimitId, LimitModel,
-    LimitReading, MachineObservation, ModelId, Month, NanoUsd, ProjectId, ProviderError,
-    ProviderId, Record, Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId,
-    StoreFile, Usage, UtcMs, WriterId, Zone,
+    AccountId, AccountLink, Cost, Day, Fact, FolderObservation, Invalid, LimitId, LimitModel,
+    LimitReading, MachineObservation, ModelId, Month, ProjectId, ProviderError, ProviderId, Record,
+    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, StoreFile, Usage,
+    UtcMs, WriterId, Zone,
 };
 
 use crate::{Gaps, Missed, failed};
@@ -230,7 +231,7 @@ pub trait Deriver {
     /// What the request cost at the price in effect when it was made. `None`
     /// when its model is unknown or has no known price, which is never shown as
     /// zero.
-    fn cost(&self, request: &Request) -> Option<NanoUsd>;
+    fn cost(&self, request: &Request) -> Option<Cost>;
 
     /// The projects a folder was in, each with the time from which on it was. The
     /// first time is the beginning of time, and they are in order, so a request has
@@ -353,6 +354,16 @@ pub trait Views: Send + Sync {
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>>;
 
+    /// What was said in this stretch of time of every limit of `account`, or with `None` of
+    /// those no account is known for: the oldest first. A long stretch comes in pages of
+    /// about `most`, so that nobody has to hold all of it.
+    fn readings(
+        &self,
+        account: Option<&AccountId>,
+        time: Range<UtcMs>,
+        most: usize,
+    ) -> StoreResult<Answer<Readings>>;
+
     /// Sessions that made a request the query matches, the latest first.
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>>;
 
@@ -386,6 +397,15 @@ pub trait Views: Send + Sync {
     fn records_after(&self, cursor: Cursor, limit: usize) -> StoreResult<(Vec<Record>, Cursor)>;
 }
 
+/// A page of [`Views::readings`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Readings {
+    pub readings: Vec<LimitReading>,
+    /// Where the next page begins, if there is one. Copies of one reading are of one minute,
+    /// which a page never ends in the middle of.
+    pub more_from: Option<UtcMs>,
+}
+
 /// A place in a store's order of changes. Means nothing to another store.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cursor(pub u64);
@@ -400,6 +420,24 @@ pub struct UsageQuery {
     /// Whose days and months.
     pub zone: Zone,
     pub by: Vec<Dim>,
+    /// Projects that turned out to be one: what the first of two used is counted as the
+    /// second's. Not after the answer, as a session can have been in both.
+    /// [`Filter::projects`] goes by the names before that.
+    pub folded: BTreeMap<ProjectId, ProjectId>,
+}
+
+impl Default for UsageQuery {
+    /// Everything, as one sum.
+    fn default() -> Self {
+        Self {
+            filter: Filter::default(),
+            span: None,
+            grain: Grain::Whole,
+            zone: Zone::utc(),
+            by: vec![],
+            folded: BTreeMap::new(),
+        }
+    }
 }
 
 /// Only what matches every field that is set: any one of its ids, and nothing at
@@ -412,11 +450,15 @@ pub struct Filter {
     pub projects: Option<BTreeSet<ProjectId>>,
     pub models: Option<BTreeSet<ModelId>>,
     pub sessions: Option<BTreeSet<SessionId>>,
+    /// As the agent wrote them, on whichever machine.
+    pub folders: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grain {
     Slot,
+    /// [`Zone::hour_of`].
+    Hour,
     Day,
     Month,
     Whole,
@@ -429,11 +471,15 @@ pub enum Dim {
     Project,
     Model,
     Session,
+    /// The one a request was made in, exactly: not those within it.
+    Folder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Bucket {
     Slot(Slot),
+    /// The one it begins with.
+    Hour(Slot),
     Day(Day),
     Month(Month),
     Whole,
@@ -446,6 +492,12 @@ pub struct UsageRow {
     /// as the project of a request no transcript has confirmed yet.
     pub by: Vec<Option<String>>,
     pub usage: Usage,
+    /// When the first and the last of it were.
+    pub first: UtcMs,
+    pub last: UtcMs,
+    /// How many sessions made it. They cannot be added up from row to row: one can be in
+    /// several.
+    pub sessions: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,6 +531,8 @@ pub struct SessionSummary {
     pub provider: ProviderId,
     pub session: SessionId,
     pub name: Option<String>,
+    /// The version of the agent that made the last of these requests, if that says it.
+    pub client: Option<String>,
     pub first: UtcMs,
     pub last: UtcMs,
     pub usage: Usage,

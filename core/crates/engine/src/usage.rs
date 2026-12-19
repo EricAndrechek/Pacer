@@ -133,13 +133,14 @@ fn ask(store: &dyn Store, question: &Question) -> Result<Report, UsageError> {
         grain: question.grain,
         zone: question.zone.clone(),
         by: question.by.clone(),
+        folded: known
+            .as_ref()
+            .map(KnownProjects::folded)
+            .unwrap_or_default(),
     };
 
     let answer = store.usage(&query)?;
-    let rows = match &known {
-        Some(known) => known.fold(answer.value, &question.by),
-        None => answer.value,
-    };
+    let rows = answer.value;
     let mut total = Usage::default();
     rows.iter().for_each(|row| total.add(&row.usage));
 
@@ -183,7 +184,7 @@ fn ask(store: &dyn Store, question: &Question) -> Result<Report, UsageError> {
 /// What makes one group more than another: its cost, and where that is not known
 /// its tokens.
 pub fn weight(usage: &Usage) -> impl Ord + use<> {
-    (usage.cost, usage.tokens.all(), usage.requests)
+    (usage.cost.all(), usage.tokens.all(), usage.requests)
 }
 
 fn unpriced(store: &dyn Store, query: UsageQuery) -> StoreResult<Vec<(Option<String>, u64)>> {

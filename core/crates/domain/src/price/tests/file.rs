@@ -52,7 +52,7 @@ fn one_bad_entry_never_loses_the_list() {
             }
         );
         let prices = Prices::from(&file);
-        let cost = |model| prices.cost(&request(model, "2026-02-01", input(1)));
+        let cost = |model| total(&prices, &request(model, "2026-02-01", input(1)));
         assert_eq!(cost("claude-x"), Some(NanoUsd(2_000)));
         assert_eq!(cost("claude-bad"), None);
     }
@@ -111,7 +111,7 @@ fn each_part_comes_from_the_copy_that_has_it_newer() {
     assert_eq!(used.reviewed(), shipped.reviewed());
     assert_eq!(used.checked(), fetched.checked());
     let prices = Prices::from(&used);
-    let cost = |model| prices.cost(&request(model, "2026-02-01", input(1)));
+    let cost = |model| total(&prices, &request(model, "2026-02-01", input(1)));
     assert_eq!(cost("claude-x"), Some(NanoUsd(1_000)));
     assert_eq!(cost("claude-y"), Some(NanoUsd(2_000)));
     // Nothing read yet is older than anything.
@@ -129,6 +129,6 @@ fn the_copy_in_this_build_is_whole() {
     let prices = Prices::from(&file);
     for model in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
         let ask = request(model, "2026-12-01", input(1_000_000));
-        assert!(prices.cost(&ask) > Some(NanoUsd(0)), "{model}");
+        assert!(total(&prices, &ask) > Some(NanoUsd(0)), "{model}");
     }
 }
