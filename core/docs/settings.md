@@ -1,0 +1,174 @@
+# What people set up
+
+Everything a person says that decides a number or a notice is a setting in the store: which
+projects are one, colours, budgets, collections, alerts and a few switches. This page has every
+one of them. The types are in `crates/domain/src/settings`, and a test reads every example here.
+
+A setting is a record of the store ([`record-format.md`](record-format.md)): a name, where it
+holds, a value, when it was said and by which store. The latest change of a name stands, on every
+machine. It is not an event that can be read again somewhere, so **a name or a field here never
+changes its meaning**. One can be added.
+
+## Every setting
+
+- **The name** is a word, and after it, joined with `/`, what the setting is about. `%` and `/`
+  inside such a part are written `%25` and `%2F`, as in a record's key.
+- **Where it holds** goes with the name, and nobody chooses: _everywhere_, or on _this computer_
+  where a path or a switch means something on one only.
+- **The value** is an object, so that it can get more fields, or where it is only yes or no, or a
+  moment, just that. A field that is not there means that nothing was said about it.
+- **Fields nobody here knows are kept** and passed on. A value that cannot be used (a newer
+  Pacer's, or one that breaks a rule below) is kept too, and counts as if nothing was said.
+- **Removing a setting** is a change to the value `null`: what is the rule without it holds again.
+- `on` is `true` where it is missing. Something that is switched off keeps the rest of what was
+  typed.
+- Dollars are numbers above 0, percentages whole numbers from 1 to 100, moments UTC milliseconds
+  since 1970, colours `#` and six hexadecimal digits.
+
+## Projects
+
+A project is named by its id (`git:github.com/acme/app`, or `folder:<writer>:/w/notes`). Which one
+it is shown as can change: its repository moves, or somebody joins it with another. So a setting
+is looked up by every name of a project: what was said of the name it is shown as holds, and where
+nothing was ever said of that, what was said last of any other name of it. A removal was said too.
+
+What Claude Desktop's agents did is one project on each computer,
+`folder:<writer>:Claude Desktop (agent)`, and everything here works for it but a collection's
+folders, as it is in none.
+
+### `project.pair/<project>/<project>`: one project, or two
+
+```json
+{"name":"project.pair/folder:w1:%2Fw%2Fapp/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"project":"folder:w1:/w/app","other":"git:github.com/acme/app","one":true},"at":1766000000000,"writer":"w1"}
+```
+
+With `one`, `project` is part of `other`, and both are shown as that one. Without, they stay two,
+whatever Pacer would work out. In the name the two are sorted, so there is one word about a pair.
+The latest word about any pair is heard first, and an earlier one that goes against it is not.
+Removed, Pacer's own rule decides.
+
+### `project.color/<project>`
+
+```json
+{"name":"project.color/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"hex":"#2f80ed"},"at":1766000000000,"writer":"w1"}
+```
+
+Without one a client has a colour of its own making for each project.
+
+### `project.budget/<project>`
+
+```json
+{"name":"project.budget/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"on":true,"day_usd":20.0,"week_usd":80.0},"at":1766000000000,"writer":"w1"}
+```
+
+One of the two amounts, or both. A day is the calendar's, a week is today and the six days before
+it. The budget is used up when as much as it was spent.
+
+## Collections
+
+A collection is a way to look at some projects together. A project can be in several, and nothing
+is counted differently because of one. The `<id>` is made up by whoever makes the collection, at
+random and for good; the others refer to it.
+
+### `collection/<id>`
+
+```json
+{"name":"collection/c1","scope":"everywhere","value":{"name":"Acme","hex":"#eb5757","order":1,"projects":["git:github.com/acme/app"],"inside":["c2"],"except":["git:github.com/acme/legacy"]},"at":1766000000000,"writer":"w1"}
+```
+
+`name` is what it is called. They are listed by `order`, the smallest first and 0 where it is
+missing, and then by name. It holds `projects`, what the collections `inside` hold, and what its
+folders say, less `except`, which is taken out last. One that contains itself, around however many
+corners, gets nothing more by that, and an id that belongs to no collection holds nothing.
+
+### `collection.folders/<id>`
+
+```json
+{"name":"collection.folders/c1","scope":"machine","scope_of":"w1","value":{"folders":["/w/acme","/w/**/acme-*"]},"at":1766000000000,"writer":"w1"}
+```
+
+On this computer. Every project whose own folder is one of these, or is inside one, now or later.
+A project's folder is that of its repository; for a worktree that of the repository it belongs to.
+One with a `*` or `?` in it is a pattern for the whole of a project's folder: `*` is anything but
+`/`, `?` one such character, `**` anything, and `**/` any number of folders or none. Folders are
+whole paths: `~` means something to a shell only.
+
+## Alerts
+
+An alert is said once for each limit and account until the limit resets, or once a day. Whether a
+computer says any is its own matter (`alerts.on`); what there is to say holds everywhere.
+
+### `alert.limit/<agent>/<limit>`: how full a limit is
+
+```json
+{"name":"alert.limit/claude-code/seven_day","scope":"everywhere","value":{"on":true,"at":[75,90]},"at":1766000000000,"writer":"w1"}
+```
+
+`<limit>` is the `identity` that [the API](api.md) gives a limit: `seven_day`, or `week|Large|`
+for one that counts one model. It is for that limit of every account. `at` can be empty, which is
+as good as off. **Where nothing was said**, a limit that counts everything has `[75]` and one that
+counts only some models nothing. One whose limit is gone waits for it to come back.
+
+### `alert.rule/<id>`: a rule of somebody's own
+
+```json
+{"name":"alert.rule/r1","scope":"everywhere","value":{"name":"Busy week","on":true,"metric":"week_cost","above":300.0,"account":"anthropic/acme"},"at":1766000000000,"writer":"w1"}
+```
+
+| `metric` | `above` is |
+| --- | --- |
+| `day_cost` | dollars spent today |
+| `week_cost` | dollars spent today and in the six days before |
+| `day_tokens` | tokens of today that no cache had: `in` and `out` |
+
+It is said when `above` is reached. With `account` it is about that one, else about all together.
+The `<id>` is made as a collection's is. A metric of a newer Pacer's is kept and says nothing here.
+How full a limit is has one place, `alert.limit`, so that no two can disagree.
+
+### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`
+
+```json
+{"name":"alert.day_cost","scope":"everywhere","value":{"on":true,"usd":50.0},"at":1766000000000,"writer":"w1"}
+{"name":"alert.reset","scope":"everywhere","value":{"on":true},"at":1766000000000,"writer":"w1"}
+{"name":"alert.early_reset","scope":"everywhere","value":{"on":false},"at":1766000000000,"writer":"w1"}
+{"name":"alert.day_summary","scope":"everywhere","value":{"on":true,"hour":21},"at":1766000000000,"writer":"w1"}
+```
+
+| | Says | Where nothing was said |
+| --- | --- | --- |
+| `alert.day_cost` | that today cost as much as `usd` | off, 50 |
+| `alert.reset` | that a limit was reset when it was due | off |
+| `alert.early_reset` | that the provider reset a limit before that | on |
+| `alert.day_summary` | what today came to, once after `hour` (0 to 23) if there was anything | off, 21 |
+
+### `alerts.on` and `alerts.muted_until/<agent>/<account>/<limit>`
+
+```json
+{"name":"alerts.on","scope":"machine","scope_of":"w1","value":true,"at":1766000000000,"writer":"w1"}
+{"name":"alerts.muted_until/claude-code/anthropic%2Facme/seven_day","scope":"machine","scope_of":"w1","value":1766300000000,"at":1766000000000,"writer":"w1"}
+```
+
+On this computer. `alerts.on` is whether it says any alert at all: off where nothing was said, as a
+system asks the person first. The other is “mute until reset”, the button of an alert: nothing is
+said of that limit of that account before the moment. One that is over means nothing, and the next
+mute takes its place. The account's part is empty where nobody knows whose the limit is.
+
+## Switches
+
+On this computer, `true` or `false`. Each has a command that also says how things stand.
+
+```json
+{"name":"online.keychain","scope":"machine","scope_of":"w1","value":false,"at":1766000000000,"writer":"w1"}
+```
+
+| | | Where nothing was said |
+| --- | --- | --- |
+| `online.limits` | the daemon asks the provider how full the limits are | on |
+| `online.prices` | the daemon looks for new prices | on |
+| `online.keychain` | it may read Claude Code's login in a Mac's keychain for that | off |
+| `update.automatic` | the daemon installs new versions | on where the install script put Pacer |
+
+## Reading and changing them
+
+`pacer projects` and `pacer config` in a terminal, and the routes under
+[What people set up](api.md#what-people-set-up) for programs.
