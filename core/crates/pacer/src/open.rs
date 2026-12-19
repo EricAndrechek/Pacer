@@ -101,7 +101,8 @@ pub fn not_root_in_a_home_of_another(home: &Path, owner: u32, user: u32) -> Resu
     Ok(())
 }
 
-fn find_places() -> Result<Locations, Failure> {
+/// Of whoever runs this, and whether they may write there or not.
+pub fn find_places() -> Result<Locations, Failure> {
     Locations::by(variable).map_err(|unclear| match unclear {
         Unclear::NoHome => {
             Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")

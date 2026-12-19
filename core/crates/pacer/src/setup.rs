@@ -162,8 +162,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some(options) = options::read(words)? else {
         return print(options::HELP);
     };
+    // First, as what other commands say of root has a way out that setup does not have.
+    is_own(&crate::open::find_places()?.home)?;
     let here = find_with_its_service()?;
-    is_own_home(&here)?;
     fence::check(&here.places.home)?;
     // Taking back is never refused: what was put there has to come out.
     if !options.remove {
@@ -354,8 +355,7 @@ fn remember(data: &Path, what: impl FnOnce(&mut Record)) {
 
 /// With `sudo` the home folder can stay the person's, and what root writes there they
 /// could not change or delete.
-fn is_own_home(here: &Here) -> Result<(), Failure> {
-    let home = &here.places.home;
+fn is_own(home: &Path) -> Result<(), Failure> {
     let owner = fs::metadata(home).map(|found| found.uid());
     match owner {
         Ok(owner) => crate::open::not_root_in_a_home_of_another(home, owner, user()),
