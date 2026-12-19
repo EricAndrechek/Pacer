@@ -1,0 +1,22 @@
+[package]
+name = "pacer"
+description = "The program: its command line, and the one place where implementations are chosen."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+lexopt.workspace = true
+pacer-domain.workspace = true
+pacer-engine.workspace = true
+pacer-platform-native.workspace = true
+pacer-ports.workspace = true
+pacer-source-claude.workspace = true
+pacer-store-sqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

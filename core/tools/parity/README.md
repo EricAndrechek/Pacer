@@ -32,6 +32,17 @@ python3 -I core/tools/parity/test_parity.py           # fixture test, about a se
 `compare.py` prints counts by kind of difference and 12-digit hashes of a few
 example keys. Never a path, project, session id or message text.
 
+## Check the answers
+
+```sh
+export CLAUDE_CONFIG_DIR=<frozen folder> PACER_DATA_DIR=<an empty folder>
+python3 -I core/tools/parity/compare_usage.py --pacer core/target/release/pacer --swift swift.sqlite
+```
+
+Tokens and cost of every day and model, as `pacer usage` answers them and as the
+app's rollups hold them. Exit 0 only when tokens are equal and no cost differs
+by more than a hundredth of a cent.
+
 ## Export format (what the Rust side writes)
 
 UTF-8, tab-separated, `\n` line ends, no quoting (no field holds a tab or

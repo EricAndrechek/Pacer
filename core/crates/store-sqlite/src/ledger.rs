@@ -1,0 +1,305 @@
+//! The writer: batches of facts in, one transaction for each.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage};
+use pacer_ports::{
+    Batch, ChangeSet, Checkpoint, Deriver, Ledger, Rederive, Revision, StoreError, StoreResult,
+    Topic,
+};
+use rusqlite::types::Value;
+use rusqlite::{Connection, params};
+
+use crate::counting::{COUNTING, Memory, Writing};
+use crate::error::Result;
+use crate::lock::WriterLock;
+use crate::records::{self, Kept};
+use crate::{subject, works};
+
+pub struct SqliteLedger {
+    db: Connection,
+    memory: Memory,
+    /// Let go of last, when the connection is closed.
+    _lock: WriterLock,
+}
+
+impl SqliteLedger {
+    pub fn new(db: Connection, lock: WriterLock) -> Self {
+        Self {
+            db,
+            memory: Memory::default(),
+            _lock: lock,
+        }
+    }
+
+    fn transaction<T>(
+        &mut self,
+        what: &'static str,
+        derive: &dyn Deriver,
+        work: impl FnOnce(&mut Writing) -> Result<T>,
+    ) -> StoreResult<T> {
+        let Self { db, memory, .. } = self;
+        let result = (|| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let n = db.query_row("SELECT changes FROM meta", [], |row| row.get(0))?;
+            let done = ChangeSet::default();
+            let result = work(&mut Writing {
+                db,
+                memory,
+                derive,
+                n,
+                done,
+            })?;
+            db.execute_batch("COMMIT")?;
+            Ok(result)
+        })();
+        if result.is_err() {
+            if !db.is_autocommit() {
+                // Should this fail too, the next BEGIN does, and nothing is stored.
+                let _ = db.execute_batch("ROLLBACK");
+            }
+            *memory = Memory::default();
+        }
+        result.map_err(|error: crate::error::Error| error.during(what))
+    }
+}
+
+impl Drop for SqliteLedger {
+    /// Puts what is still in the log into the store, so that a copy of that one file
+    /// has everything. Waits for nobody: what a reader still needs stays in the log.
+    fn drop(&mut self) {
+        let _ = self.db.busy_timeout(Duration::ZERO);
+        let _ = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+}
+
+impl Ledger for SqliteLedger {
+    fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
+        batch.facts.iter().try_for_each(Fact::check)?;
+        batch.settings.iter().try_for_each(SettingChange::check)?;
+        self.transaction("storing a batch", derive, |writing| writing.apply(batch))
+    }
+
+    fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
+        self.transaction("working out the totals again", derive, |writing| {
+            writing.rederive(requests)
+        })
+    }
+
+    fn checkpoints(
+        &self,
+        source: &SourceId,
+        changed: Option<&[PathBuf]>,
+    ) -> StoreResult<Vec<Checkpoint>> {
+        let found = match changed {
+            None => checkpoints(&self.db, source, ""),
+            Some(paths) => paths
+                .iter()
+                .map(|path| checkpoints_below(&self.db, source, path))
+                .try_fold(Vec::new(), |mut all, found| {
+                    all.extend(found?);
+                    Ok(all)
+                }),
+        };
+        let mut found = found
+            .map_err(|error: crate::error::Error| error.during("reading where sources stopped"))?;
+        // A path and a folder it is in can both have changed.
+        found.sort_by(|one, other| one.item.cmp(&other.item));
+        found.dedup_by(|one, other| one.item == other.item);
+        Ok(found)
+    }
+}
+
+/// Those whose item begins with this text.
+fn checkpoints(db: &Connection, source: &SourceId, prefix: &str) -> Result<Vec<Checkpoint>> {
+    // They sort from that text on, and before the same one with its last character one
+    // higher. Before a blob, when there is no such text: every text sorts before it.
+    let mut end = prefix.to_owned();
+    let last = end
+        .pop()
+        .and_then(|last| char::from_u32(u32::from(last) + 1));
+    let end = last.map_or(Value::Blob(vec![]), |last| {
+        end.push(last);
+        Value::Text(end)
+    });
+    let sql = "SELECT item, state FROM checkpoint WHERE source = ?1 AND item >= ?2 AND item < ?3";
+    let mut select = db.prepare_cached(sql)?;
+    let found = select.query_map(params![source.as_str(), prefix, end], |row| {
+        Ok(Checkpoint {
+            source: source.clone(),
+            item: row.get(0)?,
+            state: Some(row.get(1)?),
+        })
+    })?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The item at `path` and those below it.
+fn checkpoints_below(db: &Connection, source: &SourceId, path: &Path) -> Result<Vec<Checkpoint>> {
+    // Without a slash at its end and whatever else does not change which path it is.
+    let path: PathBuf = path.components().collect();
+    let Some(name) = path.to_str() else {
+        return Ok(vec![]); // an item is text
+    };
+    if name.is_empty() {
+        return checkpoints(db, source, "");
+    }
+    let mut found: Vec<_> = checkpoints(db, source, name)?;
+    found.retain(|one| Path::new(&one.item).starts_with(&path));
+    Ok(found)
+}
+
+impl Writing<'_> {
+    /// Whether the sums follow the rules at hand.
+    fn follows(&mut self) -> Result<bool> {
+        let sql = "SELECT counting, projects FROM meta";
+        let mut select = self.db.prepare_cached(sql)?;
+        let (counting, projects): (i64, Option<i64>) =
+            select.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let version = self.derive.project_version().cast_signed();
+        let priced = self.memory.works.models(self.db)?.iter().all(|model| {
+            model.requests == 0
+                || model.version
+                    == self
+                        .derive
+                        .cost_version(&model.provider, &model.name)
+                        .cast_signed()
+        });
+        Ok(counting == COUNTING && projects.is_none_or(|known| known == version) && priced)
+    }
+
+    fn apply(&mut self, batch: Batch) -> Result<ChangeSet> {
+        if !self.follows()? {
+            return Err(StoreError::RulesChanged.into());
+        }
+        let before = self.n;
+        let mut topics = BTreeSet::new();
+
+        // What tells whose and where the others are comes first.
+        let tells = |fact: &Fact| matches!(fact, Fact::Account(_) | Fact::Folder(_));
+        let (telling, others): (Vec<_>, Vec<_>) = batch.facts.into_iter().partition(tells);
+        let (mut links, mut folders) = (Vec::new(), BTreeSet::new());
+        for fact in telling {
+            let of = Topic::of(&fact);
+            if self.record(Record::Fact(fact.clone()))? {
+                topics.extend(of);
+                match fact {
+                    Fact::Account(link) => links.push(link),
+                    Fact::Folder(look) => drop(folders.insert(look.folder)),
+                    _ => {}
+                }
+            }
+        }
+        if !links.is_empty() {
+            self.memory.owners.forget();
+        }
+        for folder in folders {
+            works::find_projects(self.db, &mut self.memory.texts, self.derive, Some(&folder))?;
+        }
+        for fact in others {
+            let of = Topic::of(&fact);
+            let changed = match fact {
+                Fact::Request(request) => self.request(request)?,
+                Fact::Limit(reading) => self.reading(reading)?,
+                other => self.record(Record::Fact(other))?,
+            };
+            if changed {
+                topics.extend(of);
+            }
+            self.make_room()?;
+        }
+        for link in &links {
+            self.follow(link)?;
+        }
+        self.settle_totals()?;
+        for change in batch.settings {
+            if self.record(Record::Setting(change))? {
+                topics.insert(Topic::Settings);
+            }
+        }
+        for checkpoint in &batch.checkpoints {
+            self.checkpoint(checkpoint)?;
+        }
+        self.memory.sums.write(self.db)?;
+        self.memory.works.write(self.db)?;
+        if self.n != before {
+            let sql = "UPDATE meta SET changes = ?1, projects = coalesce(projects, ?2)";
+            let projects = self.derive.project_version().cast_signed();
+            self.db.prepare_cached(sql)?.execute([self.n, projects])?;
+        }
+        self.done.revision = Revision(self.n.cast_unsigned());
+        self.done.topics = topics.into_iter().collect();
+        Ok(std::mem::take(&mut self.done))
+    }
+
+    fn follow(&mut self, link: &AccountLink) -> Result<()> {
+        self.move_requests(link)?;
+        self.move_readings(link)
+    }
+
+    /// Stores a fact there are few of, or a setting. Says whether that changed anything.
+    fn record(&mut self, record: Record) -> Result<bool> {
+        let about = match &record {
+            Record::Fact(fact) => subject::of(fact),
+            _ => None,
+        };
+        let about = self.memory.texts.id_or_none(self.db, about.as_deref())?;
+        let kept = records::keep(self.db, self.n + 1, about, &record)?;
+        let record = match kept {
+            Kept::Same => {
+                self.done.unchanged += 1;
+                return Ok(false);
+            }
+            Kept::New => {
+                self.done.added += 1;
+                record
+            }
+            Kept::Better { n, old, new } => {
+                self.done.improved += 1;
+                if let Record::Fact(Fact::Total(old)) = *old {
+                    self.memory.totals.gone(n);
+                    if let Some(used) = self.memory.totals.standing(self.db, n)? {
+                        self.memory.totals.lay_down(self.db, n)?;
+                        let usage = Usage::of_total(&old, None);
+                        self.memory
+                            .sums
+                            .take(self.db, used, old.counted_at(), &usage)?;
+                    }
+                }
+                *new
+            }
+        };
+        let n = self.next();
+        if let Record::Fact(Fact::Total(total)) = record {
+            self.memory.totals.stored(n, total);
+        }
+        Ok(true)
+    }
+
+    fn checkpoint(&self, checkpoint: &Checkpoint) -> Result<()> {
+        let Checkpoint {
+            source,
+            item,
+            state,
+        } = checkpoint;
+        match state {
+            Some(state) => {
+                let sql = "INSERT OR REPLACE INTO checkpoint VALUES (?1, ?2, ?3)";
+                self.db
+                    .prepare_cached(sql)?
+                    .execute(params![source.as_str(), item, state])?
+            }
+            None => {
+                let sql = "DELETE FROM checkpoint WHERE source = ?1 AND item = ?2";
+                self.db
+                    .prepare_cached(sql)?
+                    .execute(params![source.as_str(), item])?
+            }
+        };
+        Ok(())
+    }
+}

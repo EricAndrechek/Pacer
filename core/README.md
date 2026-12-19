@@ -8,7 +8,10 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/domain` | facts, ids, the [record format](docs/record-format.md), the pure rules: which copy wins, whose request it was, cycles, days |
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
 | `crates/source-claude` | Claude Code: its transcripts, so far; the only crate that knows what its files look like |
-| `crates/platform-native` | what the operating system does for Pacer; so far, what git says about a folder |
+| `crates/store-sqlite` | the store in one SQLite file, and the only SQL |
+| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, and what git says about a folder |
+| `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
+| `crates/pacer` | the program: its [command line](docs/usage-json.md), and the one place where implementations are chosen |
 | `xtask` | the checks below that the compiler cannot make |
 
 The crates still to come, and what each may use, are in `xtask/src/edges.rs`.
@@ -22,6 +25,7 @@ cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --check
 cargo xtask check
+PACER_DATA_DIR=/tmp/pacer cargo run --release -p pacer -- usage   # reads ~/.claude, writes only there
 cargo build -p pacer-domain --target wasm32-unknown-unknown   # needs rustup's cargo
 ```
 
@@ -35,7 +39,8 @@ Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml
 - **The system clock, sleeping and starting processes** belong to `platform-native`
   (`clippy.toml`). Everything else takes a `Clock`.
 - **No `unwrap`, `expect` or `panic`** outside tests.
-- **One provider's window names** appear only in `crates/source-claude`. A limit is data.
+- **One provider's window names** appear only in `crates/source-claude`, and in
+  `testdata/gate`, which records what the Mac app says. A limit is data.
 - **A store passes `pacer_ports::testing::conformance::check`:** any order and any repetition
   of batches gives the same answers as a count from scratch.
 

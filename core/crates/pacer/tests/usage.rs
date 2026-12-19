@@ -1,0 +1,220 @@
+//! `pacer usage` from transcripts to the printed answer, with the real program.
+
+mod common;
+
+use common::{Home, OPUS, line};
+use serde_json::{Value, json};
+
+/// Two days, two models, two folders.
+fn some_work() -> Home {
+    let home = Home::new();
+    home.transcript(
+        "acme/s1.jsonl",
+        &[
+            line("2026-03-01T12:00:00.000", "1", OPUS, "/work/acme"),
+            line("2026-03-01T13:00:00.000", "2", "model-x", "/work/acme"),
+            line("2026-03-02T23:30:00.000", "3", OPUS, "/work/globex"),
+        ],
+    );
+    home
+}
+
+#[test]
+fn the_first_run_reads_everything_and_the_next_only_what_is_new() {
+    let home = some_work();
+    let first = home.json("usage 2026-03");
+    let usage = |requests: u64, cost: Value, unpriced: u64| {
+        json!({
+            "requests": requests,
+            "input_tokens": requests * 10,
+            "output_tokens": requests * 20,
+            "cache_read_tokens": requests * 1000,
+            "cache_write_5m_tokens": requests * 100,
+            "cache_write_1h_tokens": requests * 200,
+            "thinking_tokens": null,
+            "cost_usd": cost,
+            "unpriced_requests": unpriced,
+        })
+    };
+    let day = |day: &str, mut usage: Value| {
+        usage["day"] = day.into();
+        usage
+    };
+    assert_eq!(
+        first,
+        json!({
+            "schema": 1,
+            "from": "2026-03-01",
+            "to": "2026-03-31",
+            "by": ["day"],
+            "only": {},
+            "rows": [
+                day("2026-03-01", usage(2, json!(0.003675), 1)),
+                day("2026-03-02", usage(1, json!(0.003675), 0)),
+            ],
+            "total": usage(3, json!(0.00735), 1),
+            "unpriced_models": [{"model": "model-x", "requests": 1}],
+            "up_to_date": true,
+            "notes": [],
+        })
+    );
+    assert_eq!(home.json("usage 2026-03"), first);
+
+    home.transcript(
+        "acme/s1.jsonl",
+        &[line("2026-03-02T23:45:00.000", "4", OPUS, "/work/acme")],
+    );
+    home.transcript(
+        "acme/s2.jsonl",
+        &[
+            // Another file tells again what is known already.
+            line("2026-03-01T12:00:00.000", "1", OPUS, "/work/acme"),
+            line("2026-03-03T12:00:00.000", "5", OPUS, "/work/acme"),
+        ],
+    );
+    assert_eq!(home.requests(), 5);
+}
+
+#[test]
+fn a_table_for_people() {
+    let home = some_work();
+    assert_eq!(
+        home.text("usage 2026-03 --by day,model"),
+        "\
+Usage from 2026-03-01 to 2026-03-31
+
+                                                     Cache  Cache
+Day, model                  Requests  Input  Output   read  write      Cost
+2026-03-01                         2     20      40  2.00k    600   <$0.01+
+  claude-opus-4-5-20251101         1     10      20  1.00k    300    <$0.01
+  model-x                          1     10      20  1.00k    300  no price
+2026-03-02                         1     10      20  1.00k    300    <$0.01
+  claude-opus-4-5-20251101         1     10      20  1.00k    300    <$0.01
+Total                              3     30      60  3.00k    900    $0.01+
+
+No price is known for model-x (1 request), so the costs leave that out.
+"
+    );
+}
+
+#[test]
+fn days_are_days_where_the_person_is() {
+    let home = some_work();
+    let days = |zone: &str| -> Vec<(String, u64)> {
+        let mut command = home.command("usage all --by day --json");
+        let answer = common::answer(&command.env("TZ", zone).output().unwrap());
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let rows = answer["rows"].as_array().unwrap().iter();
+        rows.map(|row| {
+            (
+                row["day"].as_str().unwrap().to_owned(),
+                row["requests"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+    };
+    let expect = |days: &[(&str, u64)]| -> Vec<(String, u64)> {
+        days.iter()
+            .map(|(day, n)| ((*day).to_owned(), *n))
+            .collect()
+    };
+    assert_eq!(
+        days("UTC0"),
+        expect(&[("2026-03-01", 2), ("2026-03-02", 1)])
+    );
+    // Kathmandu: 5:45 ahead.
+    assert_eq!(
+        days("<+0545>-5:45"),
+        expect(&[("2026-03-01", 2), ("2026-03-03", 1)])
+    );
+    // 12:00 UTC is the day before, 13:00 is not: twelve and a half hours behind.
+    assert_eq!(
+        days("<-1230>12:30"),
+        expect(&[("2026-02-28", 1), ("2026-03-01", 1), ("2026-03-02", 1)])
+    );
+    // A clock put forward at 2:00 on 2 March: 23:30 UTC is 23:30 before, and after
+    // it half past midnight.
+    assert_eq!(
+        days("AAA0BBB,60/2,300/2"),
+        expect(&[("2026-03-01", 2), ("2026-03-03", 1)])
+    );
+}
+
+#[test]
+fn the_title_says_which_days() {
+    let home = some_work();
+    for (words, title) in [
+        ("all", "All usage"),
+        ("2026-03-01", "Usage on 2026-03-01"),
+        (
+            "--since 2026-03-01 --until 2026-03-02",
+            "Usage from 2026-03-01 to 2026-03-02",
+        ),
+        ("--until 2026-03-02", "Usage up to 2026-03-02"),
+        ("all --model model-x", "All usage, only model model-x"),
+    ] {
+        let text = home.text(&format!("usage {words}"));
+        assert_eq!(text.lines().next(), Some(title));
+    }
+}
+
+#[test]
+fn by_everything_there_is() {
+    let home = some_work();
+    home.transcript(
+        "acme/s1.jsonl",
+        &[r#"{"type":"custom-title","customTitle":"Fix the build","sessionId":"s1"}"#.to_owned()],
+    );
+    let first = |by: &str| home.json(&format!("usage all --by {by}"))["rows"][0].clone();
+    assert_eq!(first("month")["month"], "2026-03");
+    assert_eq!(first("model")["model"], OPUS);
+    assert_eq!(first("session")["session"], "s1");
+    assert_eq!(first("session")["session_name"], "Fix the build");
+    assert_eq!(first("provider")["provider_name"], "Claude Code");
+    assert_eq!(first("account")["account"], Value::Null);
+    let project = first("project");
+    assert!(project["project"].is_string(), "{project}");
+    let names = home.text("usage all --by project");
+    assert!(
+        names.contains("acme") && names.contains("globex"),
+        "{names}"
+    );
+}
+
+#[test]
+fn only_what_was_asked_for() {
+    let home = some_work();
+    let count = |words: &str| home.json(&format!("usage all {words}"))["total"]["requests"].clone();
+    assert_eq!(count("--model opus"), 2);
+    assert_eq!(count("--model opus --model model-x"), 3);
+    assert_eq!(count("--project globex"), 1);
+    assert_eq!(count("--project globex --model model-x"), 0);
+    assert_eq!(
+        home.json("usage all --model opus")["only"],
+        json!({"model": [OPUS]})
+    );
+
+    let wrong = home.run("usage all --model opsu");
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(wrong.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&wrong.stderr),
+        format!("pacer: There is no model “opsu”. There is {OPUS}, model-x.\n")
+    );
+}
+
+#[test]
+fn a_command_that_makes_no_sense_leaves_nothing_behind() {
+    let home = some_work();
+    for line in ["usage --frob", "usage 31.12.2026", "frob", "usage --top no"] {
+        let output = home.run(line);
+        assert_eq!(output.status.code(), Some(1), "{line}");
+        assert!(output.stdout.is_empty());
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(said.lines().count(), 1, "{said}");
+    }
+    assert!(!home.data().exists());
+    assert_eq!(home.text("--version"), "pacer 0.1.0\n");
+    assert!(home.text("--help").contains("pacer usage"));
+    assert!(!home.data().exists());
+}

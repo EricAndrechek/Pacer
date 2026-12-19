@@ -1,6 +1,6 @@
 //! The transcripts in a projects folder, and what their place in it says.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, Metadata};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -47,18 +47,27 @@ impl Part {
 
 impl Transcript {
     /// The one at `path`, which is inside `root`. `None` when it is no transcript
-    /// or is not there any more.
-    fn at(root: &Path, path: &Path) -> Option<Self> {
+    /// or is not there any more. `real` when no link leads to it: finding that out
+    /// takes longer than everything else here together.
+    fn at(root: &Path, path: PathBuf, real: bool) -> Option<Self> {
         let inside = path.strip_prefix(root).ok()?;
         if path.extension()? != "jsonl" || hidden(inside) {
             return None;
         }
         // Follows a link, as a transcript kept elsewhere is still one.
-        let found = fs::metadata(path).ok().filter(Metadata::is_file)?;
+        let found = fs::metadata(&path).ok().filter(Metadata::is_file)?;
+        if real {
+            return Some(Self {
+                part: Part::of(inside),
+                stamp: Stamp::of(&found),
+                path,
+            });
+        }
+        let inside = inside.to_owned();
         let path = fs::canonicalize(path).ok()?;
         Some(Self {
             // The same part whether it is come upon by its link or by itself.
-            part: Part::of(path.strip_prefix(root).unwrap_or(inside)),
+            part: Part::of(path.strip_prefix(root).unwrap_or(&inside)),
             stamp: Stamp::of(&found),
             path,
         })
@@ -108,21 +117,27 @@ pub fn find(roots: &[PathBuf], changed: Option<&[PathBuf]>) -> Vec<Transcript> {
         let newest = b.stamp.modified.cmp(&a.stamp.modified);
         newest.then_with(|| (&a.path, &a.part).cmp(&(&b.path, &b.part)))
     });
-    let mut seen = BTreeSet::new();
-    found.retain(|transcript| seen.insert(transcript.path.clone()));
+    // As text: a path is compared name by name, which is slow for thousands.
+    let mut seen = HashSet::new();
+    found.retain(|transcript| seen.insert(transcript.path.as_os_str().to_owned()));
     found
 }
 
 fn look_at(root: &Path, path: &Path, found: &mut Vec<Transcript>) {
     if fs::symlink_metadata(path).is_ok_and(|path| path.is_dir()) {
-        walk(root, path, found);
+        // A link on the way can lead out of the root.
+        let path = fs::canonicalize(path).ok();
+        if let Some(path) = path.filter(|path| path.starts_with(root)) {
+            walk(root, &path, found);
+        }
     } else {
-        found.extend(Transcript::at(root, path));
+        found.extend(Transcript::at(root, path.to_owned(), false));
     }
 }
 
 /// A folder that cannot be read is passed over: the others still can. A link to a
 /// folder is not followed, because it can lead anywhere, its own parent included.
+/// So `folder`, a real path at first, stays one.
 fn walk(root: &Path, folder: &Path, found: &mut Vec<Transcript>) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
@@ -134,7 +149,7 @@ fn walk(root: &Path, folder: &Path, found: &mut Vec<Transcript>) {
                     walk(root, &entry.path(), found);
                 }
             }
-            Ok(_) => found.extend(Transcript::at(root, &entry.path())),
+            Ok(kind) => found.extend(Transcript::at(root, entry.path(), !kind.is_symlink())),
             Err(_) => {}
         }
     }

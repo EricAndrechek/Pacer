@@ -1,0 +1,18 @@
+[package]
+name = "pacer-engine"
+description = "What Pacer does with facts: takes them in, works out what they come to, answers questions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pacer-domain.workspace = true
+pacer-ports.workspace = true
+
+[dev-dependencies]
+pacer-ports = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

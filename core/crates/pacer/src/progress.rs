@@ -1,0 +1,66 @@
+//! What is going on, for whoever waits at a terminal. The first read of years of
+//! work takes a while, and silence looks like a program that hangs.
+
+use std::io::{self, IsTerminal, Write};
+
+use pacer_domain::UtcMs;
+use pacer_engine::Progress;
+use pacer_ports::Clock;
+
+use crate::usage::grouped;
+
+/// Most commands are done by then, and say nothing.
+const SILENT: i64 = 700;
+const EVERY: i64 = 100;
+
+pub struct Shown<'a> {
+    clock: &'a dyn Clock,
+    /// When to write next. `None`: nobody is there to read it.
+    next: Option<i64>,
+    written: bool,
+}
+
+impl<'a> Shown<'a> {
+    pub fn new(clock: &'a dyn Clock) -> Self {
+        let UtcMs(now) = clock.now();
+        Self {
+            clock,
+            next: io::stderr().is_terminal().then_some(now + SILENT),
+            written: false,
+        }
+    }
+
+    pub fn update(&mut self, progress: Progress) {
+        let UtcMs(now) = self.clock.now();
+        if self.next.is_none_or(|next| now < next) {
+            return;
+        }
+        self.next = Some(now + EVERY);
+        self.written = true;
+        // It is gone when the answer comes, and no answer depends on it.
+        let _ = write!(io::stderr(), "\r\x1b[2K{}", text(progress));
+    }
+}
+
+impl Drop for Shown<'_> {
+    fn drop(&mut self) {
+        if self.written {
+            let _ = write!(io::stderr(), "\r\x1b[2K");
+        }
+    }
+}
+
+fn text(progress: Progress) -> String {
+    match progress {
+        Progress::Waiting => "Waiting for another pacer command to finish reading…".to_owned(),
+        Progress::CountingAnew => "Prices or projects changed, counting again…".to_owned(),
+        Progress::Reading { requests } => format!(
+            "Reading what is new: {} requests so far…",
+            grouped(requests as u64)
+        ),
+        Progress::Looking { folders } => format!(
+            "Looking at {} folders to tell projects apart…",
+            grouped(folders as u64)
+        ),
+    }
+}
