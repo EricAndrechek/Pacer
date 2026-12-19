@@ -2,10 +2,11 @@
 //! after each answer, and every redraw of a statusline. Stored as they come they would
 //! outnumber the requests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{
-    AccountId, AccountLink, FactKey, LimitReading, SessionId, UtcMs, WindowKind, same_cycle,
+    AccountId, AccountLink, FactKey, LimitModel, LimitReading, SessionId, UtcMs, WindowKind,
+    same_cycle,
 };
 
 /// A limit that does not move is still written this often, to show it was watched.
@@ -35,6 +36,8 @@ const UNKNOWN_LENGTH_MS: i64 = 3_600_000;
 pub struct Repeats {
     limits: BTreeMap<FactKey, Last>,
     accounts: BTreeMap<SessionId, (UtcMs, AccountId)>,
+    /// Which models a limit's number was told with. A few, as there are few models.
+    models: BTreeSet<LimitModel>,
 }
 
 struct Last {
@@ -55,6 +58,9 @@ impl Repeats {
             self.accounts.remove(session);
         }
         self.forget(reading.at);
+        // Whose a number is, is news whatever the level.
+        let model = reading.model_of_number();
+        let names_model = model.is_some_and(|model| self.models.insert(model));
         let series = reading.series();
         let Some(last) = self.limits.get_mut(&series) else {
             let kept = reading.clone();
@@ -67,7 +73,7 @@ impl Repeats {
             *last = Last { kept, held: None };
             return vec![reading];
         }
-        if says_the_same(&last.kept, &reading) {
+        if !names_model && says_the_same(&last.kept, &reading) {
             if reading.at <= newest {
                 return vec![];
             }

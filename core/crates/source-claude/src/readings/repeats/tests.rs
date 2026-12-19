@@ -93,6 +93,22 @@ fn another_login_at_the_same_level_is_news() {
     assert_eq!(stored(taken), [(0, 41.0), (1, 41.0), (2, 41.0)]);
 }
 
+/// Two sessions at one level, and only the second one is of the model that it counts. Found
+/// by random days (`gate/tests/truth.rs`).
+#[test]
+fn the_model_of_a_number_is_news_at_the_same_level() {
+    let of = |minute: i64, label: Option<&str>| LimitReading {
+        scope: LimitScope::Model,
+        scope_of: Some("1".into()),
+        scope_is_number: true,
+        label: label.map(str::to_owned),
+        ..reading(minute * MINUTE, 100, None)
+    };
+    let model = Some("claude-opus-5-5");
+    let taken = [of(0, None), of(1, model), of(2, None), of(3, model)];
+    assert_eq!(stored(taken), [(0, 100.0), (1, 100.0)]);
+}
+
 #[test]
 fn a_refusal_at_the_same_level_is_news() {
     let refused = LimitReading {
