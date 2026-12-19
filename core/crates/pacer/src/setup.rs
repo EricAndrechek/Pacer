@@ -52,9 +52,14 @@ pub use differs::Differs;
 pub use folder::doubt as folder_doubt;
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
-pub use requests::{Other, address};
+pub use requests::{Other, address, headers};
 pub use say::ANSWERS_ARE_KEPT;
-pub use service::{LOG, NAME as SERVICE, STARTS, WITHIN, on_path, own_path};
+#[cfg(test)]
+pub use service::NO_PROGRAM;
+pub use service::{
+    NAME as SERVICE, RESTART, STARTS, WITHIN, is_in_app, keep_log_short, log_command, manager,
+    on_path, other_on_path, own_path, typed_out,
+};
 pub use trouble::{has_no_program, why as why_it_ended};
 
 /// What this computer is, as the store has it.
@@ -166,7 +171,7 @@ pub fn heard(views: &dyn Views, now: UtcMs) -> Option<Heard> {
 
 pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some(options) = options::read(words)? else {
-        return print(options::HELP);
+        return print(&options::help());
     };
     // First, as what other commands say of root has a way out that setup does not have.
     is_own(&crate::open::find_places()?.home)?;
@@ -381,7 +386,7 @@ fn moment(_name: &str) {
     }
 }
 
-/// Whether a test has set this, as for a background service where there is no systemd.
+/// Whether a test has set this, as for a background service where nothing could run one.
 /// Never in a build that anybody gets.
 fn is_test(name: &str) -> bool {
     cfg!(debug_assertions) && std::env::var_os(name).is_some()

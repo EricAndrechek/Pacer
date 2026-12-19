@@ -11,7 +11,7 @@ use pacer_source_claude::settings::{self, Change, InPlace, Plugin, Policy, Sends
 use pacer_source_claude::{ClientVersion, Used};
 
 use super::plan::places;
-use super::requests::{Apart, Other, Requests};
+use super::requests::{Other, Requests};
 use super::service::on_path;
 use super::{Here, carried, fence};
 use crate::Failure;
@@ -228,16 +228,12 @@ pub enum Need {
     },
 }
 
-/// Why this one's variables stay as they are, though others' may not.
-pub fn apart(found: &Settings, requests: &Requests, is_asked: bool) -> Option<Apart> {
+/// What is set up there for something else, so that Pacer stays out of it.
+pub fn apart(found: &Settings, requests: &Requests) -> Option<String> {
     let there = found.there.as_ref().ok()?;
-    if !matches!(requests, Requests::On(_)) || there.sending.to.is_some() {
-        return None;
-    }
-    if there.sending.is_somebody_elses() {
-        return there.sending.other.clone().map(Apart::Other);
-    }
-    (!is_asked && found.behind_link().is_some()).then_some(Apart::Link)
+    let is_wanted = matches!(requests, Requests::On(..));
+    let is_theirs = is_wanted && there.sending.is_somebody_elses();
+    is_theirs.then(|| there.sending.other.clone()).flatten()
 }
 
 /// What is wanted of every settings file: what was asked for, and that what is there
@@ -271,12 +267,7 @@ pub fn need(
         (there.step.as_ref() != Some(step)).then(|| step.before(own))
     };
     let by_hand = |why: String| {
-        // Without what Claude Code is to send: that has a token in it, which is for no
-        // screen. All else works without it.
-        let mut entries = Wanted {
-            sends: Sends::AsIs,
-            ..wanted.clone()
-        };
+        let mut entries = wanted.clone();
         let in_front = in_front(there);
         if in_front.is_some() {
             entries.step = None;
@@ -320,16 +311,11 @@ fn shown(path: &Path) -> String {
 }
 
 /// Puts the new text into the file, if it is still what it was, and makes its folder if
-/// there is none. It has `mode` afterwards. The only place in Pacer that writes to Claude
-/// Code's settings.
-pub fn change(place: &OwnPlace, new: Option<&str>, mode: u32) -> Result<(), Kept> {
+/// there is none. The only place in Pacer that writes to Claude Code's settings.
+pub fn change(place: &OwnPlace, new: Option<&str>) -> Result<(), Kept> {
     fence::check(&place.path).map_err(|_: Failure| Kept::ReadOnly)?;
     if let (Some(folder), Some(_)) = (place.path.parent(), new) {
         make_folder(folder)?;
     }
-    let place = OwnPlace {
-        mode,
-        ..place.clone()
-    };
     place.replace(new.map(str::as_bytes))
 }

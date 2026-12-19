@@ -17,6 +17,7 @@ mod updates;
 
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::path::Path;
 
 use lexopt::prelude::{Long, Short};
 use pacer_api::Moment;
@@ -25,7 +26,9 @@ use pacer_ports::Clock;
 use serde::Serialize;
 
 use crate::open::VERSION;
-use crate::setup::{Claude, Here, Record, find_with_its_service, machine};
+use crate::setup::{
+    Claude, Here, Record, find_with_its_service, machine, other_on_path, typed_out,
+};
 use crate::{Failure, print};
 
 const HELP: &str = "\
@@ -164,6 +167,10 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
     limits::asked(&here, pacer, now, &mut checks);
     time::look(&claude, now, &mut checks);
+    if let Some(other) = other_on_path() {
+        checks.insert(0, not_in_path(&here, &other));
+        by_path(&typed_out(&here.places), &mut checks);
+    }
 
     let machine = machine();
     let result = checks.iter().map(|check| check.state).max();
@@ -198,6 +205,30 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         State::Todo => 1,
         State::Unknown => 2,
     })
+}
+
+fn not_in_path(here: &Here, other: &Path) -> Check {
+    Check::note(
+        "program",
+        format!(
+            "`pacer` is another program here, {}. This one is started by its path, {}.",
+            here.short(other),
+            typed_out(&here.places)
+        ),
+    )
+}
+
+/// What is to be typed would go to the other program.
+fn by_path(own: &str, checks: &mut [Check]) {
+    for command in checks.iter_mut().flat_map(|check| &mut check.run) {
+        // systemd's unit has the same name, and stays it.
+        if command.starts_with("systemctl") || command.starts_with("journalctl") {
+            continue;
+        }
+        let words = command.split(' ');
+        let words = words.map(|word| if word == "pacer" { own } else { word });
+        *command = words.collect::<Vec<_>>().join(" ");
+    }
 }
 
 /// Whoever has to act on a path needs all of it; whoever pastes this somewhere may not want
@@ -265,6 +296,28 @@ pub fn wrapped(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_goes_to_this_program_where_pacer_is_another() {
+        let check = Check::todo("plugin", "It is off.")
+            .run("CLAUDE_CONFIG_DIR= pacer setup")
+            .run("claude update && pacer setup")
+            .run("systemctl --user restart pacer")
+            .run("journalctl --user -u pacer -n 20")
+            .run("ln -s ~/acme/pacer ~/.local/bin/pacer");
+        let mut checks = [check];
+        by_path("~/acme/pacer", &mut checks);
+        assert_eq!(
+            checks[0].run,
+            [
+                "CLAUDE_CONFIG_DIR= ~/acme/pacer setup",
+                "claude update && ~/acme/pacer setup",
+                "systemctl --user restart pacer",
+                "journalctl --user -u pacer -n 20",
+                "ln -s ~/acme/pacer ~/.local/bin/pacer",
+            ]
+        );
+    }
 
     #[test]
     fn a_report_is_read_from_top_to_bottom() {

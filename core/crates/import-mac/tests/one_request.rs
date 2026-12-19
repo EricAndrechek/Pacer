@@ -10,7 +10,7 @@ use pacer_domain::{
     Extras, Fact, ModelId, Request, RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs,
     WriterId,
 };
-use pacer_ports::{Dim, Filter, Grain, UsageQuery, Views};
+use pacer_ports::{Dim, UsageQuery, Views};
 use serde_json::Value;
 
 use common::{Mac, NOON};
@@ -18,11 +18,8 @@ use common::{Mac, NOON};
 /// The requests and their output, as every page counts them.
 fn counted(mac: &Mac) -> (u64, u64) {
     let query = UsageQuery {
-        filter: Filter::default(),
-        span: None,
-        grain: Grain::Whole,
-        zone: pacer_domain::Zone::utc(),
         by: vec![Dim::Provider],
+        ..UsageQuery::default()
     };
     let rows = mac.store.usage(&query).unwrap().value;
     rows.iter().fold((0, 0), |(requests, output), row| {

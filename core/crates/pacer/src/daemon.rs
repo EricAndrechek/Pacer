@@ -19,6 +19,7 @@ use pacer_source_claude::API_WINDOWS;
 use crate::args::DaemonArgs;
 use crate::open::{Pacer, VERSION, locations};
 use crate::reports::{self, Telling};
+use crate::setup::keep_log_short;
 use crate::update::{self, Here};
 use crate::{Failure, online, parts, usage};
 
@@ -37,6 +38,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let here = Here::find();
     update::after_an_update();
     let places = locations()?;
+    keep_log_short(&places.data);
     let socket = places.data.join(SOCKET);
     let answering = end_when_asked(socket.clone())?;
     // Before the store, which may be what there is to tell about.

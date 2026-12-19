@@ -241,6 +241,7 @@ impl Asked<'_> {
                 grain: Grain::Slot,
                 zone: pacer_domain::Zone::utc(),
                 by: vec![dim],
+                ..UsageQuery::default()
             })?;
             let mut latest = BTreeMap::new();
             for mut row in used.value {

@@ -8,8 +8,9 @@ use pacer_ports::{Cursor, Store};
 
 use crate::error::Result;
 
-/// Records read at once.
-const PAGE: usize = 5_000;
+/// Records read at once. Few, as macOS keeps more than a hundred of the larger pieces of
+/// memory that a program gave back, and counts them as the program's.
+const PAGE: usize = 1_000;
 
 /// Millions of requests as a number each. Two with one number would leave a row out that
 /// is needed, once in some millions of imports, and the check would find it.

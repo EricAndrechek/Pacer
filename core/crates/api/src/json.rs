@@ -67,15 +67,28 @@ impl AsTheApp {
     }
 }
 
+/// No spaces and no lines. Numbers are as [`to_json`] has them.
+pub(crate) struct Short;
+
+impl Formatter for Short {
+    fn write_f64<W: ?Sized + Write>(&mut self, out: &mut W, value: f64) -> io::Result<()> {
+        number(out, value)
+    }
+}
+
+fn number<W: ?Sized + Write>(out: &mut W, value: f64) -> io::Result<()> {
+    // Every whole number below this has one way to be written.
+    #[allow(clippy::cast_possible_truncation)]
+    if value.fract() == 0.0 && value.abs() < 9e15 {
+        write!(out, "{}", value as i64)
+    } else {
+        write!(out, "{value}")
+    }
+}
+
 impl Formatter for AsTheApp {
     fn write_f64<W: ?Sized + Write>(&mut self, out: &mut W, value: f64) -> io::Result<()> {
-        // Every whole number below this has one way to be written.
-        #[allow(clippy::cast_possible_truncation)]
-        if value.fract() == 0.0 && value.abs() < 9e15 {
-            write!(out, "{}", value as i64)
-        } else {
-            write!(out, "{value}")
-        }
+        number(out, value)
     }
 
     fn begin_array<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {

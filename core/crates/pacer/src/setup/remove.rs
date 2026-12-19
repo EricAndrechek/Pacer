@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 
 use pacer_daemon::Intake;
 use pacer_platform_native::files::{Kept, OwnPlace};
-use pacer_platform_native::systemd::{self, Systemd};
+use pacer_platform_native::services::{self, Manager};
 use pacer_source_claude::Places;
-use pacer_source_claude::settings::{self, Change, InPlace};
+use pacer_source_claude::settings::{self, Change};
 
 use super::claude::change;
 use super::record::{Record, leave, only_one};
-use super::service::{Found, NAME, Unit, own_path};
+use super::service::{self, Found, LOG_FILE, NAME, Unit, manager, own_path, remove_if_there};
 use super::{Here, carried, listed, moment};
 use crate::{Failure, prices, reports};
 
@@ -29,10 +29,12 @@ pub enum Back {
     To {
         place: OwnPlace,
         change: Change,
-        mode: u32,
     },
     /// There was none before setup.
-    Delete { place: OwnPlace, folder: bool },
+    Delete {
+        place: OwnPlace,
+        folder: bool,
+    },
     ByHand {
         why: String,
         /// Something of Pacer's is in it, and not only a file that cannot be read.
@@ -44,7 +46,7 @@ pub enum Back {
 pub struct Plan {
     pub settings: Vec<Settings>,
     pub unit: Option<Unit>,
-    /// The folder that the unit's are in was not there before.
+    /// The folder that the unit is below was not there before.
     pub made_config: bool,
     pub lingering: bool,
     /// Folders where Claude Code has us in its own lists.
@@ -142,7 +144,7 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
         settings,
         unit: unit.filter(|unit| matches!(unit.find(), Found::Same | Found::Old)),
         made_config: record_or_none.made_config,
-        lingering: record_or_none.lingering && systemd::lingers(),
+        lingering: record_or_none.lingering && services::lingers(),
         listed: listed.into_iter().collect(),
         copies: record.is_some()
             || carried::marketplace(&here.data).is_dir()
@@ -161,7 +163,11 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
 const FETCHED: [&str; 3] = [prices::FILE, "prices-looked", "prices-trouble.json"];
 
 /// By these it is seen in a file that cannot be read as settings.
-const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];
+const OURS: [&str; 3] = [
+    settings::MARKETPLACE,
+    "pacer-statusline",
+    settings::HEADERS_FILE,
+];
 
 fn by_hand(why: String) -> Back {
     Back::ByHand { why, ours: true }
@@ -191,15 +197,7 @@ fn back(place: OwnPlace, record: &Record) -> Option<Back> {
             folder: file.made_folder,
             place,
         },
-        _ => {
-            let mut file = file.cloned().unwrap_or_default();
-            let mode = file.mode_for(&place, &InPlace::default());
-            Back::To {
-                place,
-                change,
-                mode,
-            }
-        }
+        _ => Back::To { place, change },
     })
 }
 
@@ -218,12 +216,8 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     let mut done = Done::default();
     for settings in &plan.settings {
         let changed = match &settings.back {
-            Back::To {
-                place,
-                change: new,
-                mode,
-            } => change(place, Some(&new.text), *mode),
-            Back::Delete { place, folder } => change(place, None, place.mode).map(|()| {
+            Back::To { place, change: new } => change(place, Some(&new.text)),
+            Back::Delete { place, folder } => change(place, None).map(|()| {
                 if let (true, Some(above)) = (folder, place.path.parent()) {
                     // Claude Code has its own things in it, if it was used since.
                     let _ = fs::remove_dir(above);
@@ -244,12 +238,12 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         done.service = stop(unit).err();
         if plan.made_config && done.service.is_none() {
             // Somebody else may have something in it by now.
-            let _ = fs::remove_dir(&here.places.config);
+            let _ = fs::remove_dir(service::folder(&here.places));
         }
         moment("service");
     }
     if plan.lingering {
-        done.linger = systemd::set_linger(false).err();
+        done.linger = services::set_linger(false).err();
         moment("linger");
     }
     for folder in &plan.listed {
@@ -271,11 +265,8 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
             _ => {}
         }
-        for file in FETCHED {
-            match fs::remove_file(data.join(file)) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
-                _ => {}
-            }
+        for file in FETCHED.into_iter().chain([LOG_FILE]) {
+            remove_if_there(&data.join(file)).map_err(cannot)?;
         }
         done.keeps_no = reports::forget(&here.places).map_err(cannot)?;
         // Last: until here, a second try knows what there is to undo.
@@ -286,15 +277,15 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
 }
 
 fn stop(unit: &Unit) -> Result<(), String> {
-    let systemd = Systemd::find();
+    let manager = manager();
     // One of another file is not ours to end, and of ours it then knows nothing.
-    if let Systemd::Here(user) = &systemd
+    if let Manager::Here(user) = &manager
         && user.knows(NAME, &unit.path)?
     {
         user.disable(NAME)?;
     }
     unit.remove()?;
-    if let Systemd::Here(user) = &systemd {
+    if let Manager::Here(user) = &manager {
         user.reload()?;
     }
     Ok(())

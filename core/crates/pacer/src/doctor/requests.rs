@@ -1,13 +1,10 @@
 //! Whether Claude Code tells the background service of each request. Nobody sees it when it
 //! does not: what is missing then are requests that nothing else has.
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-
 use pacer_daemon::{Intake, is_free};
 
 use super::Check;
-use crate::setup::{Claude, Here, Other, Record, Settings, address};
+use crate::setup::{Claude, Here, Other, Record, Settings, address, headers};
 
 const ABOUT: &str = "requests";
 const SETUP: &str = "pacer setup";
@@ -21,7 +18,6 @@ pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut 
         let path = here.short(&settings.path);
         if let Some(port) = sending.to {
             checks.push(told(here, settings, port));
-            checks.extend(open_to_others(here, settings));
         } else if let Some(name) = sending.other.as_ref().filter(|_| is_wanted) {
             checks.push(Check::note(
                 ABOUT,
@@ -45,8 +41,8 @@ pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut 
 fn told(here: &Here, settings: &Settings, port: u16) -> Check {
     let path = here.short(&settings.path);
     let goes_there = |intake: &Intake| {
-        let there = settings.there.as_ref();
-        there.is_ok_and(|there| there.sending.goes_to(address(intake)))
+        let (there, headers) = (settings.there.as_ref(), headers(here));
+        there.is_ok_and(|there| there.sending.goes_to(address(intake, &headers)))
     };
     if !matches!(Intake::read(&here.data), Ok(Some(intake)) if goes_there(&intake)) {
         let text = format!("{path} has Claude Code send them where Pacer does not expect them.");
@@ -105,14 +101,4 @@ fn quiet(claude: &Claude) -> Option<Check> {
         other.name
     );
     Some(Check::todo(ABOUT, text).run("pacer setup --no-background-requests"))
-}
-
-/// Claude Code or a tool for dotfiles can have written the file again.
-fn open_to_others(here: &Here, settings: &Settings) -> Option<Check> {
-    let mode = fs::metadata(&settings.path).ok()?.permissions().mode();
-    let path = here.short(&settings.path);
-    (mode & 0o077 != 0).then(|| {
-        let text = format!("Others on this computer can read {path}, which has a token in it.");
-        Check::todo(ABOUT, text).run(format!("chmod 600 {path}"))
-    })
 }

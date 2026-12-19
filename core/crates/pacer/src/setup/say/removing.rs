@@ -59,10 +59,9 @@ pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
         if let Back::ByHand { why, ours } = &settings.back {
             text.part([
                 format!("{} stays as it is: {why}.", here.short(&settings.path)),
-                "Take out everything there with “pacer-” in it. If OTEL_EXPORTER_OTLP_LOGS_HEADERS"
+                "Take out everything there with “pacer-” in it. If otelHeadersHelper has it,"
                     .into(),
-                "has it, CLAUDE_CODE_ENABLE_TELEMETRY and what begins with OTEL_ are Pacer's too."
-                    .into(),
+                "CLAUDE_CODE_ENABLE_TELEMETRY and what begins with OTEL_ are Pacer's too.".into(),
                 if *ours {
                     HELD.into()
                 } else {
@@ -122,8 +121,9 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     if done.keeps_no {
         text.part(["What you turned off in `pacer telemetry` stays off."]);
     }
+    // On a Mac the app's commands keep theirs in the same folder.
     let notes = here.places.home.join(".claude/pace");
-    if notes.is_dir() {
+    if notes.is_dir() && !cfg!(target_os = "macos") {
         let both = if has_store {
             "Both can be deleted."
         } else {

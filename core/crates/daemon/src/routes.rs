@@ -68,9 +68,18 @@ pub fn reply(answers: &Answers, target: &str) -> StoreResult<Reply> {
     }
 }
 
-enum Refused {
+/// Why there is no answer.
+#[derive(Debug)]
+pub(crate) enum Refused {
     Reply(Reply),
     Store(StoreError),
+}
+
+impl Refused {
+    /// Of a question that makes no sense, with what would.
+    pub fn misasked(why: String) -> Self {
+        Self::Reply(Reply::text(400, why))
+    }
 }
 
 impl From<StoreError> for Refused {
@@ -93,8 +102,7 @@ fn answer(
         let Some(word) = word else {
             return Ok(None);
         };
-        let whose = answers.whose(word)?;
-        let whose = whose.map_err(|why| Refused::Reply(Reply::text(400, why)))?;
+        let whose = answers.whose(word)?.map_err(Refused::misasked)?;
         Ok(Some(whose))
     };
     Ok(match path {
@@ -126,6 +134,11 @@ fn answer(
 
 /// `a=1&b=2`. Of two with one name the last counts.
 fn parameters(query: &str) -> HashMap<String, String> {
+    pairs(query).into_iter().collect()
+}
+
+/// `a=1&b=2`, in that order.
+pub(crate) fn pairs(query: &str) -> Vec<(String, String)> {
     let pairs = query
         .split('&')
         .map(|pair| pair.split_once('=').unwrap_or((pair, "")));

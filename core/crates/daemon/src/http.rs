@@ -4,12 +4,13 @@
 //! there are (tiny_http, rouille) wait without end for a request that comes slowly, and
 //! the large ones bring an async runtime for what is a handful of connections.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::time::Duration;
 
 use pacer_ports::Clock;
+use serde::Serialize;
 
-use crate::routes::Reply;
+use crate::routes::{JSON, Reply};
 
 /// Both directions of a connection.
 pub trait Line: Read + Write + Send {
@@ -46,6 +47,11 @@ pub const PORT_PATIENCE: Duration = Duration::from_secs(2);
 const LONGEST: usize = 64 * 1024;
 const MOST_HEADERS: usize = 100;
 
+/// Where agents show the token for telemetry. Not `Authorization`: Claude Code sends the same
+/// headers to everybody it is to tell something, and a person's own collector may want theirs
+/// in that one.
+pub const TOKEN: &str = "x-pacer-token";
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
@@ -54,6 +60,8 @@ pub struct Request {
     pub host: Option<String>,
     pub origin: Option<String>,
     pub authorization: Option<String>,
+    /// [`TOKEN`].
+    pub token: Option<String>,
     pub content_type: Option<String>,
     pub content_encoding: Option<String>,
     pub content_length: Option<String>,
@@ -241,6 +249,7 @@ fn parse(head: &[u8]) -> Result<Option<Request>, Refused> {
             "host" => &mut read.host,
             "origin" => &mut read.origin,
             "authorization" => &mut read.authorization,
+            TOKEN => &mut read.token,
             "content-type" => &mut read.content_type,
             "content-encoding" => &mut read.content_encoding,
             "content-length" => &mut read.content_length,
@@ -275,6 +284,16 @@ pub fn write(line: &mut dyn Line, reply: &Reply) -> io::Result<()> {
     answer.push_str(body);
     line.patience(PATIENCE)?;
     line.write_all(answer.as_bytes())
+}
+
+/// An answer whose length nobody knows before its end. That is where the connection ends.
+pub fn write_long(line: &mut dyn Line, answer: &impl Serialize) -> io::Result<()> {
+    line.patience(PATIENCE)?;
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {JSON}\r\nConnection: close\r\n\r\n");
+    line.write_all(head.as_bytes())?;
+    let mut out = BufWriter::with_capacity(64 * 1024, line);
+    pacer_api::write(answer, &mut out)?;
+    out.flush()
 }
 
 fn reason(status: u16) -> &'static str {

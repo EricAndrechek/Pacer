@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use pacer_domain::{
     AccountId, AccountLinks, FolderObservation, ProjectId, Projects, Request, UtcMs,
 };
-use pacer_ports::{Deriver, Dim, Filter, Grain, Store, UsageQuery};
+use pacer_ports::{Deriver, Dim, Store, UsageQuery};
 use pacer_source_claude::mac;
 
 use crate::error::Result;
@@ -94,11 +94,8 @@ fn project(
 /// Every project that there is work in here, looked at or not.
 fn held(store: &dyn Store) -> Result<Vec<ProjectId>> {
     let query = UsageQuery {
-        filter: Filter::default(),
-        span: None,
-        grain: Grain::Whole,
-        zone: pacer_domain::Zone::utc(),
         by: vec![Dim::Project],
+        ..UsageQuery::default()
     };
     let rows = store.usage(&query)?.value.into_iter();
     Ok(rows

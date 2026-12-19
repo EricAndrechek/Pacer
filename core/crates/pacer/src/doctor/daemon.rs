@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use pacer_api::{About, SOCKET, source_name};
 use pacer_daemon::only_one;
 use pacer_platform_native::SystemWatcher;
-use pacer_platform_native::systemd::{self, Service, Systemd};
+use pacer_platform_native::services::{self, Manager, Service};
 use pacer_ports::{Store, Wake, Watcher};
 use pacer_store_sqlite::SCHEMA;
 use pacer_update::Version;
@@ -15,37 +15,46 @@ use super::{Check, State};
 use crate::MAKES_NO_SENSE;
 use crate::open::{Pacer, VERSION};
 use crate::setup::{
-    Differs, Here, LOG, Record, SERVICE, STARTS, WITHIN, has_no_program, is_in_windows,
-    why_it_ended,
+    Differs, Here, RESTART, Record, SERVICE, STARTS, WITHIN, has_no_program, is_in_app,
+    is_in_windows, log_command, manager, why_it_ended,
 };
 
 const ABOUT: &str = "daemon";
-const RESTART: &str = "systemctl --user restart pacer";
 /// Before that, where systemd has given up: it would say no.
 const FORGET: &str = "systemctl --user reset-failed pacer";
+
+/// The service, and what to type for its log.
+struct Seen {
+    service: Service,
+    log: String,
+}
 
 /// So often in one login is no accident.
 const MANY_RESTARTS: u32 = 5;
 
 pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks: &mut Vec<Check>) {
-    let systemd = Systemd::find();
-    let service = match &systemd {
-        Systemd::Here(user) => user.service(SERVICE).unwrap_or_default(),
-        _ => Service::default(),
+    let manager = manager();
+    let seen = Seen {
+        service: match &manager {
+            Manager::Here(user) => user.service(SERVICE).unwrap_or_default(),
+            _ => Service::default(),
+        },
+        log: log_command(&here.places),
     };
+    let service = &seen.service;
     let is_running = here.data.join("daemon.running").is_file()
         && only_one(&here.data).is_ok_and(|only| only.is_none());
     let (data, claude) = (Differs::data(), Differs::claude());
     let is_elsewhere = data.as_ref().is_some_and(Differs::is_named_here);
     match pacer_client::any_daemon(&here.data) {
-        Some(about) => answering(here, pacer, &about, &service, checks),
+        Some(about) => answering(here, pacer, &about, &seen, checks),
         None if is_running => checks.push(restart(
             Check::todo(ABOUT, "It runs and does not answer."),
-            &service,
+            &seen,
         )),
         // Started again, it would still not be one for this folder.
         None if is_elsewhere => {}
-        None => checks.push(absent(here, record, &systemd, &service)),
+        None => checks.push(absent(here, record, &manager, &seen)),
     }
     for differs in [data, claude].into_iter().flatten() {
         let shell = differs.for_this_shell();
@@ -65,20 +74,20 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
                 ABOUT,
                 format!("It ended {times} times and was started again."),
             )
-            .run(LOG),
+            .run(&seen.log),
         );
     }
     if service.is_loaded && !service.is_enabled {
         checks.push(Check::todo(ABOUT, "It does not start by itself.").run("pacer setup"));
     }
-    if service.is_running && !is_in_windows() && !systemd::has_screen() && !systemd::lingers() {
+    if service.is_running && !is_in_windows() && !services::has_screen() && !services::lingers() {
         checks.push(Check::note(ABOUT, "It ends when you log out.").run("loginctl enable-linger"));
     }
 }
 
 /// The daemon and this program are of different versions. Which one is older says what helps:
 /// starting an old program again changes nothing about it.
-fn other_version(theirs: &str, service: &Service) -> Check {
+fn other_version(theirs: &str, seen: &Seen) -> Check {
     let newer = match (theirs.parse::<Version>(), VERSION.parse::<Version>()) {
         (Ok(theirs), Ok(ours)) => theirs > ours,
         _ => false,
@@ -91,7 +100,7 @@ fn other_version(theirs: &str, service: &Service) -> Check {
         Check::todo(ABOUT, text).run("pacer update")
     } else {
         let text = format!("It is of version {theirs}, and this is {VERSION}.");
-        restart(Check::todo(ABOUT, text), service)
+        restart(Check::todo(ABOUT, text), seen)
     }
 }
 
@@ -110,31 +119,38 @@ fn raise_limit(check: Check, error: &str) -> Check {
         .run("sudo sysctl --system")
 }
 
-fn restart(check: Check, service: &Service) -> Check {
-    if service.is_loaded {
-        check.run(RESTART).run(LOG)
+fn restart(check: Check, seen: &Seen) -> Check {
+    if seen.service.is_loaded {
+        check.run(RESTART).run(&seen.log)
     } else {
         check
     }
 }
 
-fn absent(here: &Here, record: Option<&Record>, systemd: &Systemd, service: &Service) -> Check {
+fn absent(here: &Here, record: Option<&Record>, manager: &Manager, seen: &Seen) -> Check {
     let was_set_up = record.is_some_and(|record| record.service);
-    match systemd {
-        Systemd::None => Check::ok(
+    match manager {
+        Manager::None => Check::ok(
             ABOUT,
             "No background service, and none is needed. Every command reads what is new first.",
         ),
-        Systemd::NotForThisUser if was_set_up => Check::note(
+        Manager::NotForThisUser if was_set_up => Check::note(
             ABOUT,
-            "It starts when you log in: systemd has nothing running for you yet.",
+            format!(
+                "It starts when you log in: {} has nothing running for you yet.",
+                services::NAME
+            ),
         ),
-        Systemd::Here(user) if service.is_loaded => {
-            down(service, why_it_ended(here, user, service))
+        Manager::Here(user) if seen.service.is_loaded => {
+            down(seen, why_it_ended(here, user, &seen.service))
         }
-        Systemd::Here(_) if was_set_up => {
+        Manager::Here(_) if was_set_up => {
             Check::todo(ABOUT, "Its service is gone. Commands work without it.").run("pacer setup")
         }
+        _ if is_in_app() => Check::note(
+            ABOUT,
+            "It does not run. The app that this program is part of looks after it.",
+        ),
         _ => Check::note(
             ABOUT,
             "No background service. Every command reads what is new first. `pacer setup` starts one.",
@@ -143,7 +159,8 @@ fn absent(here: &Here, record: Option<&Record>, systemd: &Systemd, service: &Ser
 }
 
 /// It is there and does not run. `why` is how it ended.
-fn down(service: &Service, why: Option<String>) -> Check {
+fn down(seen: &Seen, why: Option<String>) -> Check {
+    let service = &seen.service;
     let is_final = service.ended_with == Some(i32::from(MAKES_NO_SENSE));
     let how = if service.is_given_up && !is_final {
         format!(
@@ -155,7 +172,7 @@ fn down(service: &Service, why: Option<String>) -> Check {
     } else {
         "It is not running".to_owned()
     };
-    // Where nobody knows more, at least systemd's word for it.
+    // Where nobody knows more, at least the word for it.
     let why = why.or_else(|| service.trouble.clone());
     let why = why.map_or(String::new(), |why| format!(" ({why})"));
     let check = Check::todo(ABOUT, format!("{how}{why}. Commands work without it."));
@@ -163,20 +180,20 @@ fn down(service: &Service, why: Option<String>) -> Check {
         return check.run("pacer setup");
     }
     if service.is_given_up {
-        return restart(check.run(FORGET), service);
+        return restart(check.run(FORGET), seen);
     }
-    restart(check, service)
+    restart(check, seen)
 }
 
 fn answering(
     here: &Here,
     pacer: Option<&Pacer>,
     about: &About,
-    service: &Service,
+    seen: &Seen,
     checks: &mut Vec<Check>,
 ) {
     if about.version != VERSION {
-        checks.push(other_version(&about.version, service));
+        checks.push(other_version(&about.version, seen));
         return;
     }
     // As two trials have it, or a build of one's own.
@@ -194,7 +211,7 @@ fn answering(
     let mode = fs::metadata(here.data.join(SOCKET)).map(|found| found.permissions().mode());
     if mode.is_ok_and(|mode| mode & 0o077 != 0) {
         let text = "Others on this computer can ask it.";
-        checks.push(restart(Check::todo(ABOUT, text), service));
+        checks.push(restart(Check::todo(ABOUT, text), seen));
     }
     let Some(pacer) = pacer else {
         checks.push(Check::ok(ABOUT, "It answers."));
@@ -202,7 +219,7 @@ fn answering(
     };
     if about.store != pacer.store.id().to_string() {
         let text = "It keeps another store than the one that is there now.";
-        checks.push(restart(Check::todo(ABOUT, text), service));
+        checks.push(restart(Check::todo(ABOUT, text), seen));
         return;
     }
     // It takes in the same, and what is in its way was said of the store.
@@ -260,13 +277,21 @@ fn reads(pacer: &Pacer, about: &About, is_in_trouble: bool) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup::NO_PROGRAM;
+
+    fn seen(service: Service) -> Seen {
+        Seen {
+            service,
+            log: "read the log".to_owned(),
+        }
+    }
 
     #[test]
     fn a_daemon_that_is_newer_is_not_helped_by_a_restart_of_it() {
-        let check = other_version("99.0.0", &Service::default());
+        let check = other_version("99.0.0", &seen(Service::default()));
         assert!(check.text.contains("Update this program"), "{}", check.text);
         assert_eq!(check.run, ["pacer update"]);
-        let check = other_version("0.0.1", &Service::default());
+        let check = other_version("0.0.1", &seen(Service::default()));
         assert!(check.text.contains("It is of version 0.0.1"));
     }
 
@@ -279,29 +304,29 @@ mod tests {
             ended_with: Some(101),
             ..Service::default()
         };
-        let check = down(&service, Some("a mistake in Pacer".into()));
+        let check = down(&seen(service.clone()), Some("a mistake in Pacer".into()));
         assert_eq!(
             check.text,
             "It ended more than 10 times within 10 minutes, so systemd does not start it any more \
              (a mistake in Pacer). Commands work without it."
         );
-        assert_eq!(check.run, [FORGET, RESTART, LOG]);
+        assert_eq!(check.run, [FORGET, RESTART, "read the log"]);
         // What makes no sense was tried once.
         let once = Service {
             ended_with: Some(1),
             ..service.clone()
         };
-        let check = down(&once, None);
+        let check = down(&seen(once), None);
         assert!(
             check
                 .text
                 .starts_with("It ended and is not started again (exit-code).")
         );
         let gone = Service {
-            ended_with: Some(203),
+            ended_with: Some(NO_PROGRAM),
             ..service
         };
-        assert_eq!(down(&gone, None).run, ["pacer setup"]);
+        assert_eq!(down(&seen(gone), None).run, ["pacer setup"]);
     }
 
     #[test]

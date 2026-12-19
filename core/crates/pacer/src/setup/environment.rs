@@ -1,9 +1,11 @@
-//! What the service is told of the shell that setup runs in, as systemd has none of it. A
+//! What the service is told of the shell that setup runs in, as it has none of it. A
 //! later setup from a shell that says nothing of a variable keeps what the service has: that
 //! shell may be another terminal, a script or `cron`, and the history would be another one
 //! from then on.
 
 use std::ffi::{OsStr, OsString};
+
+use super::service::{END, escaped, plain, start};
 
 /// Those of a line are one variable in two spellings.
 ///
@@ -57,7 +59,7 @@ impl Environment {
             for (name, value) in &said {
                 if !value.is_empty() {
                     let value = line(value).ok_or_else(|| {
-                        format!("what {name} is set to cannot be written into a unit")
+                        format!("what {name} is set to cannot be written into the service's file")
                     })?;
                     found.all.push((name, value));
                 }
@@ -81,10 +83,11 @@ impl Environment {
     }
 }
 
-/// What can be written into a unit: text that stays on its line.
+/// What can be written into a unit: text that stays on its line, and that XML can have.
 pub fn line(text: &OsStr) -> Option<String> {
     let text = text.to_str()?;
-    (!text.contains(['\n', '\r'])).then(|| text.to_owned())
+    let is_out = |letter: char| letter.is_control() && letter != '\t';
+    (!text.contains(is_out)).then(|| text.to_owned())
 }
 
 /// The lines of a unit for these.
@@ -94,25 +97,17 @@ pub fn lines(environment: &[(&str, String)]) -> String {
 }
 
 fn of(name: &str, value: &str) -> String {
-    format!("Environment={}\n", quoted(&format!("{name}={value}")))
+    format!("{}{}{END}\n", start(name), escaped(value))
 }
 
 /// What a unit that [`lines`] went into has for a variable.
 pub fn value_in(unit: &str, name: &str) -> Option<String> {
-    let start = format!("Environment=\"{name}=");
+    let start = start(name);
     let mut lines = unit.lines();
-    let rest = lines.find_map(|line| line.strip_prefix(&start)?.strip_suffix('"'))?;
-    let mut value = String::new();
-    let mut letters = rest.chars();
-    while let Some(letter) = letters.next() {
-        value.push(match letter {
-            '\\' | '%' => letters.next()?,
-            letter => letter,
-        });
-    }
+    let rest = lines.find_map(|line| line.strip_prefix(&start)?.strip_suffix(END))?;
+    let value = plain(rest)?;
     // Somebody may have written there by hand, and in another way.
-    (!value.is_empty() && of(name, &value).trim_end() == format!("{start}{rest}\""))
-        .then_some(value)
+    (!value.is_empty() && escaped(&value) == rest).then_some(value)
 }
 
 /// A unit for a screen, and the names of the variables whose values are not in it.
@@ -121,25 +116,16 @@ pub fn without_private(unit: &str) -> (Vec<String>, Vec<&'static str>) {
     let private: Vec<_> = names.filter(|name| is_private(name)).collect();
     let mut left_out = vec![];
     let lines = unit.lines().map(|line| {
-        let is_of = |name: &&&str| line.starts_with(&format!("Environment=\"{name}="));
+        let is_of = |name: &&&str| line.starts_with(&start(name));
         match private.iter().find(is_of) {
             Some(name) => {
                 left_out.push(*name);
-                format!("Environment=\"{name}=...\"")
+                format!("{}...{END}", start(name))
             }
             None => line.to_owned(),
         }
     });
     (lines.collect(), left_out)
-}
-
-/// As systemd reads a word, whatever is in it.
-pub fn quoted(word: &str) -> String {
-    let word = word
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
-    format!("\"{word}\"")
 }
 
 #[cfg(test)]
@@ -172,35 +158,48 @@ mod tests {
         assert_eq!(second.kept().len(), 2);
 
         let third = environment(&[("TZ", ""), ("CLAUDE_CONFIG_DIR", "/globex")], Some(&unit));
-        assert_eq!(text(&third), "Environment=\"CLAUDE_CONFIG_DIR=/globex\"\n");
+        assert_eq!(text(&third), of("CLAUDE_CONFIG_DIR", "/globex"));
         assert!(third.kept.is_empty());
     }
 
     #[test]
     fn a_value_comes_back_from_a_unit_as_it_was() {
         for value in ["/home/sam/50% \"own\"\\x", "a=b", "%%", "\\", "ü $x"] {
-            let unit = format!("[Service]\n{}Restart=always\n", of("TZ", value));
+            let unit = format!("first\n{}last\n", of("TZ", value));
             assert_eq!(value_in(&unit, "TZ").as_deref(), Some(value), "{unit}");
             assert_eq!(value_in(&unit, "T"), None);
         }
         // By somebody's hand, or cut off.
-        for line in [
+        #[cfg(target_os = "macos")]
+        let lines = [
+            "  <key>TZ</key><string>UTC</string>",
+            "<key>TZ</key>",
+            "<key>TZ</key><string>UTC",
+            "<key>TZ</key><string>a&#38;b</string>",
+            "<key>TZ</key><string></string>",
+        ];
+        #[cfg(not(target_os = "macos"))]
+        let lines = [
             "Environment=TZ=UTC",
             "Environment=\"TZ=UTC\" \"A=b\"",
             "Environment=\"TZ=%h\"",
             "Environment=\"TZ=UTC\\\"",
             "Environment=\"TZ=\"",
             "# Environment=\"TZ=UTC\"",
-        ] {
+        ];
+        for line in lines {
             assert_eq!(value_in(line, "TZ"), None, "{line}");
         }
     }
 
     #[test]
     fn a_value_that_would_end_the_line_is_refused_by_its_name() {
-        let shell = |name: &str| (name == "TZ").then(|| "UTC\nExecStartPre=x".into());
+        let shell = |name: &str| (name == "TZ").then(|| "UTC\nx".into());
         let why = Environment::of(shell, None).unwrap_err();
-        assert_eq!(why, "what TZ is set to cannot be written into a unit");
+        assert_eq!(
+            why,
+            "what TZ is set to cannot be written into the service's file"
+        );
     }
 
     #[test]
@@ -212,7 +211,7 @@ mod tests {
         assert_eq!(value_in(&unit, "https_proxy").as_deref(), Some(proxy));
         let (shown, left_out) = without_private(&unit);
         assert_eq!(left_out, ["https_proxy", "SSL_CERT_FILE"]);
-        assert_eq!(shown[0], "Environment=\"https_proxy=...\"");
+        assert_eq!(format!("{}\n", shown[0]), of("https_proxy", "..."));
         assert!(!shown.concat().contains("acme"), "{shown:?}");
 
         // Another spelling of it is the same one, or the old address would go first.

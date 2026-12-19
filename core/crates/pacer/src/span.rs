@@ -49,10 +49,10 @@ fn when(word: &str, today: Day) -> Result<Span, Failure> {
     {
         return days(today.0 - i64::from(number) + 1, today.0);
     }
-    if let Some(day) = day(&word) {
+    if let Some(day) = Day::read(&word) {
         return Ok(Some((day, day)));
     }
-    if let Some(first) = day(&format!("{word}-01")) {
+    if let Some(first) = Day::read(&format!("{word}-01")) {
         // The last day is the one before the first that is in another month.
         let next = (28..=31).map(|n| Day(first.0 + n));
         let last = next.take_while(|day| day.month() == first.month()).last();
@@ -61,24 +61,6 @@ fn when(word: &str, today: Day) -> Result<Span, Failure> {
     Err(Failure::misused(format!(
         "“{word}” is no time Pacer knows. It takes today, yesterday, all, 7d, 2026-12-18 and 2026-12."
     )))
-}
-
-/// `2026-12-18`. Counted from the date by Howard Hinnant's `days_from_civil`.
-fn day(text: &str) -> Option<Day> {
-    let mut parts = text.split('-').map(|part| part.parse::<i64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let day = Day(era * 146_097 + day_of_era - 719_468);
-    // Written back it must be the same text, which refuses the 31st of February and
-    // every other spelling at once.
-    (day.to_string() == text).then_some(day)
 }
 
 #[cfg(test)]

@@ -8,11 +8,12 @@ says what is behind them.
 | What | Where | Taken back by `--remove` |
 | --- | --- | --- |
 | two entries that turn the plugin on | `settings.json` of each Claude Code folder | to the byte; what was changed since stays |
-| nine variables with which Claude Code tells of its requests ([telemetry](telemetry.md)) | `env`, same file, which is for the person alone from then on | the same, and the mode |
+| eight variables and a command with which Claude Code tells of its requests ([telemetry](telemetry.md)) | `env` and `otelHeadersHelper`, same file | the same |
 | the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
+| the service [on a Mac](#the-service-on-a-mac) | `~/Library/LaunchAgents/com.ericandrechek.pacer.core.plist` | yes, with its log |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
-| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes |
+| the plugins, the step, `inbox/`, `telemetry.json`, `pacer-headers.json`, `setup.json` | Pacer's own folder | yes |
 | `reports/`, `prices.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
 | the store, which has the history, and `limits-asked.json`, which says [whose the work after it is](online.md) and when the server may be asked again | the same | no |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
@@ -26,8 +27,7 @@ without `--yes` nothing is changed and the exit code is 2.
 **`setup/claude.rs`, `change` is the only place in Pacer that writes to Claude Code's settings,**
 and only what the person has just seen: a file that changed in between is not written. A build for
 development also refuses to change anything outside the folder that `PACER_SETUP_ONLY_IN` names, so
-nobody's own Claude Code runs a build that is being tried out. So does every build on a Mac, where
-the app does this.
+nobody's own Claude Code runs a build that is being tried out.
 
 ## Where setup works
 
@@ -80,8 +80,10 @@ How a settings file is changed:
   `setup.json` as what was there and what is there now. `--remove` takes back exactly these, and where
   the text around them is another one by now, it takes out the entries themselves.
 - A file with comments, or one that is not JSON, is left alone, and setup prints what to add (without
-  the variables for telemetry: they have a token in them). So is one that is read-only or somebody
-  else's. A link stays, and the file behind it is changed.
+  what is for telemetry, as somebody else's could be in there). So is one that is read-only or somebody
+  else's, with all there is to add. A link stays, and the file behind it is changed.
+- Nothing secret goes into it, as people share these files: the token for telemetry is in Pacer's folder.
+  So its mode stays as it is.
 - The step goes in front of the person's line and never around it: `[ -x STEP ] && STEP DATA; ` and
   then their command as it was. It is offered where the plugin cannot work (an old Claude Code,
   settings that forbid plugins) or was on in a session that had answers and told nothing. Someone who
@@ -150,6 +152,35 @@ Without systemd there is no service, and nothing is said about it: every command
 systemd is asked for by its folder `/run/systemd/system` and the person's bus, so a WSL2 with it and
 one without it are told apart like any other.
 
+## The service on a Mac
+
+The same in all that is said above but for this (`platform-native/src/launchd.rs` and
+`setup/service/launchd.rs`, behind the interface that systemd's has):
+
+- A LaunchAgent of the person's own, started and ended with `launchctl bootstrap` and `bootout` in
+  `gui/<uid>`. It is for a `pacer` that is in no app. One in an app (`….app/Contents/…`) adds none, as
+  the app starts that (`SMAppService`), and setup says so.
+- It runs under `taskpolicy -c utility`, as low as what the Mac app does in the background.
+  launchd's `ProcessType` `Background` would keep it to the slow cores, where it hardly runs on a busy
+  Mac, and `Nice` changes next to nothing. So `taskpolicy` is the name that macOS may show among the
+  things that run in the background; it becomes `pacer` as it starts.
+- launchd starts it again ten seconds after it ended, however it ended and for ever: it can neither
+  leave out an exit code nor give up. So a second daemon for a folder is tried until the first one
+  ends. What the service says is in `daemon.log` in Pacer's folder, which starts anew at the first
+  start after it has grown to a megabyte.
+- launchd does not say that a file is another one than it read. So the old service is ended before the
+  file is written anew, and one that setup was ended in the middle of is started by the next setup.
+  A service of the same name from another file is neither ended nor replaced.
+- It runs while the person is logged in at the screen. There is nothing like lingering.
+
+**Beside the Mac app** it has nothing in common with it: no port of the app's API (it opens none), not
+the App Group, `~/Library/Application Support/Pacer`, its defaults, `~/.claude/skills/pacer`, nor a name
+that the app, its relauncher or its scripts look for. The app's command is `pacer` too. Where that (or
+any other) is what a shell finds, setup makes no link and says how this one is called, by its path;
+what `pacer doctor` says to type has that path. Setup does not offer the plugin that pauses work there,
+as that would ask the app's command, and the app has one of its own. `~/.claude/pace` is the one
+folder of both, for the commands of the gate, so a Mac is not told that it can be deleted.
+
 ## Taking it back
 
 `pacer setup --remove` first looks into its own unit for the folders that setup was given, as the
@@ -195,7 +226,9 @@ a folder of its own. It repairs nothing.
 
 `crates/pacer/tests/setup.rs` ends setup at each of its steps (`PACER_TEST_END_AT`, in builds for
 development), among others. `tests/requests.rs` does the same with telemetry, and
-`PACER_TEST_LISTENER` stands in for the service there. `install/test/setup.sh` runs the released program in Debian, Ubuntu,
+`PACER_TEST_LISTENER` stands in for the service there. `tests/launchd.rs` is for the service on a Mac,
+with a `launchctl` of its own: a build that is kept to a folder uses no other, as launchd would start
+its service for whoever runs the tests. `install/test/setup.sh` runs the released program in Debian, Ubuntu,
 Fedora and Alpine: with systemd as the first process and without, after a restart, killed at any
 moment, on a full disk, for another person's folder and with settings that are a link into a
 read-only store.

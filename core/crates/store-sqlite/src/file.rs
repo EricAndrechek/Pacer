@@ -21,13 +21,14 @@ const NEW: &str = "new.sqlite";
 const LOG: [&str; 2] = ["-wal", "-shm"];
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 
 /// Brings a store from version `from` to the one after it. Runs in the transaction
 /// of all the steps that are needed, so a store has one version or the other.
 ///
 /// A step that changes what counts, or that changes rows `usage` is made of, ends by
-/// setting `meta.counting` to 0: the totals are then counted again (counting.rs).
+/// setting `meta.counting` to 0: the totals are then counted again (counting.rs), and
+/// nobody is told any until that is done.
 pub struct Step {
     pub from: u32,
     pub run: fn(&Connection) -> Result<()>,
@@ -43,6 +44,10 @@ pub const STEPS: &[Step] = &[
     Step {
         from: 3,
         run: from_3,
+    },
+    Step {
+        from: 4,
+        run: from_4,
     },
 ];
 
@@ -77,6 +82,27 @@ fn from_3(db: &Connection) -> Result<()> {
              provider TEXT NOT NULL, number TEXT NOT NULL, model TEXT NOT NULL, \
              PRIMARY KEY (provider, number, model) \
          ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+/// What each kind of token cost, where there was one amount for all of them. Only the
+/// requests say it, so every total is made again from those.
+fn from_4(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "DROP TABLE usage; DROP TABLE reprice; \
+         CREATE TABLE usage ( \
+             slot INTEGER NOT NULL, work INTEGER NOT NULL, account INTEGER NOT NULL, \
+             id INTEGER NOT NULL UNIQUE, items INTEGER NOT NULL, first INTEGER NOT NULL, \
+             last INTEGER NOT NULL, requests INTEGER NOT NULL, unpriced INTEGER NOT NULL, \
+             tokens BLOB NOT NULL, costs BLOB NOT NULL, PRIMARY KEY (slot, work, account) \
+         ) STRICT, WITHOUT ROWID; \
+         CREATE INDEX usage_work ON usage (work); \
+         CREATE TABLE reprice ( \
+             used INTEGER PRIMARY KEY, upto INTEGER, costs BLOB NOT NULL, \
+             unpriced INTEGER NOT NULL \
+         ) STRICT; \
+         UPDATE meta SET counting = 0;",
     )?;
     Ok(())
 }

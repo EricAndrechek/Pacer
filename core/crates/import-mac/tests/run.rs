@@ -7,24 +7,22 @@ mod common;
 
 use std::fs;
 
-use pacer_domain::{Evidence, Fact, SourceId, Tokens, Zone};
+use pacer_domain::{Evidence, Fact, SourceId, Tokens};
 use pacer_import_mac::{Error, OldStore};
-use pacer_ports::{Filter, Grain, Store, UsageQuery, Views, WriterRole};
+use pacer_ports::{Grain, Store, UsageQuery, Views, WriterRole};
 
 use common::Mac;
 
 /// What every page is worked out from.
 fn totals(mac: &Mac) -> Vec<pacer_ports::UsageRow> {
     let query = UsageQuery {
-        filter: Filter::default(),
-        span: None,
         grain: Grain::Day,
-        zone: Zone::utc(),
         by: vec![
             pacer_ports::Dim::Model,
             pacer_ports::Dim::Account,
             pacer_ports::Dim::Project,
         ],
+        ..UsageQuery::default()
     };
     mac.store.usage(&query).unwrap().value
 }

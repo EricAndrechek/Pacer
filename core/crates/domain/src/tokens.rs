@@ -156,6 +156,60 @@ impl From<&Tokens> for TokenTotals {
 #[serde(transparent)]
 pub struct NanoUsd(pub i64);
 
+/// What requests cost, by the kind of token that was paid for. Each amount has the kind's
+/// own rate in it, and the speed and the region of the request.
+///
+/// Their sum is the cost. It is kept nowhere beside them, so that the two cannot differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Cost {
+    pub input: NanoUsd,
+    pub output: NanoUsd,
+    pub cache_read: NanoUsd,
+    pub cache_write_5m: NanoUsd,
+    pub cache_write_1h: NanoUsd,
+}
+
+impl Cost {
+    pub fn all(&self) -> NanoUsd {
+        let parts = self.parts().into_iter();
+        NanoUsd(parts.fold(0, |sum, NanoUsd(part)| sum.wrapping_add(part)))
+    }
+
+    /// In the order of the fields.
+    pub fn parts(&self) -> [NanoUsd; 5] {
+        let Self {
+            input,
+            output,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+        } = *self;
+        [input, output, cache_read, cache_write_5m, cache_write_1h]
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.combine(other, i64::wrapping_add);
+    }
+
+    fn combine(&mut self, other: &Self, money: fn(i64, i64) -> i64) {
+        let (mine, theirs) = (self.parts(), other.parts());
+        *self = std::array::from_fn(|kind| NanoUsd(money(mine[kind].0, theirs[kind].0))).into();
+    }
+}
+
+/// The opposite of [`Cost::parts`].
+impl From<[NanoUsd; 5]> for Cost {
+    fn from([input, output, cache_read, cache_write_5m, cache_write_1h]: [NanoUsd; 5]) -> Self {
+        Self {
+            input,
+            output,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+        }
+    }
+}
+
 /// What a group of requests used and cost. Adding and taking away are exact
 /// opposites, so a store can keep totals by small changes and still agree with a
 /// count from scratch.
@@ -164,22 +218,22 @@ pub struct Usage {
     pub requests: u64,
     pub tokens: TokenTotals,
     /// The cost of the requests that have a price.
-    pub cost: NanoUsd,
+    pub cost: Cost,
     /// Requests with no known price. They are missing from `cost`, and whoever
     /// shows it has to say so: an unpriced request is not a free one.
     pub unpriced: u64,
 }
 
 impl Usage {
-    pub fn of_request(request: &Request, cost: Option<NanoUsd>) -> Self {
+    pub fn of_request(request: &Request, cost: Option<Cost>) -> Self {
         Self::of(1, &request.tokens, cost)
     }
 
-    pub fn of_total(total: &UsageTotal, cost: Option<NanoUsd>) -> Self {
+    pub fn of_total(total: &UsageTotal, cost: Option<Cost>) -> Self {
         Self::of(total.requests.unwrap_or(0), &total.tokens, cost)
     }
 
-    fn of(requests: u64, tokens: &Tokens, cost: Option<NanoUsd>) -> Self {
+    fn of(requests: u64, tokens: &Tokens, cost: Option<Cost>) -> Self {
         let unpriced = if cost.is_none() { requests } else { 0 };
         Self {
             requests,
@@ -187,6 +241,13 @@ impl Usage {
             cost: cost.unwrap_or_default(),
             unpriced,
         }
+    }
+
+    /// What the requests with a price cost. `None` when there are requests and none of them
+    /// has one: that is no cost, and not one of zero.
+    pub fn known_cost(&self) -> Option<Cost> {
+        let is_unknown = self.unpriced > 0 && self.unpriced >= self.requests;
+        (!is_unknown).then_some(self.cost)
     }
 
     pub fn add(&mut self, other: &Self) {
@@ -216,7 +277,7 @@ impl Usage {
         }
         self.requests = count(self.requests, other.requests);
         self.unpriced = count(self.unpriced, other.unpriced);
-        self.cost = NanoUsd(money(self.cost.0, other.cost.0));
+        self.cost.combine(&other.cost, money);
     }
 }
 
@@ -257,12 +318,18 @@ mod tests {
             thinking,
             ..Tokens::default()
         };
-        let one = Usage::of(1, &tokens(3, None), Some(NanoUsd(7)));
+        let cost = |parts: [i64; 5]| Some(Cost::from(parts.map(NanoUsd)));
+        let one = Usage::of(1, &tokens(3, None), cost([1, 2, 3, 4, 5]));
         let two = Usage::of(1, &tokens(4, Some(1)), None);
+        let three = Usage::of(1, &tokens(5, None), cost([10, 0, 30, 0, 50]));
         let mut sum = one;
         sum.add(&two);
-        assert_eq!((sum.requests, sum.unpriced, sum.cost), (2, 1, NanoUsd(7)));
+        assert_eq!((sum.requests, sum.unpriced), (2, 1));
+        assert_eq!(sum.cost.all(), NanoUsd(15));
+        sum.add(&three);
+        assert_eq!(Some(sum.cost), cost([11, 2, 33, 4, 55]));
         sum.take_away(&two);
+        sum.take_away(&three);
         assert_eq!(sum, one);
     }
 }

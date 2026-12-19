@@ -1,6 +1,6 @@
 //! `pacer setup` as a person has it: what it shows, what it changes, and that all of it
-//! comes back out, wherever it was interrupted. The service has tests of its own, in
-//! `core/install/test`, as it takes a system with systemd.
+//! comes back out, wherever it was interrupted. The service has tests of its own: in
+//! `core/install/test`, as it takes a system with systemd, and for a Mac in `launchd.rs`.
 
 // These tests start the program, and a helper that fails is a failed test.
 #![allow(clippy::disallowed_methods, clippy::unwrap_used)]
@@ -643,13 +643,31 @@ fn claude_code_takes_us_out_of_its_own_lists() {
     }
 }
 
-/// As setup writes it where systemd runs, with these variables.
+/// Where the service's file is, below a folder that others have things in too.
+const UNIT: [&str; 2] = if cfg!(target_os = "macos") {
+    ["Library/LaunchAgents", "com.ericandrechek.pacer.core.plist"]
+} else {
+    [".config", "systemd/user/pacer.service"]
+};
+
+fn unit(home: &Home) -> PathBuf {
+    home.path(UNIT[0]).join(UNIT[1])
+}
+
+/// As setup writes it where a service can run, with these variables.
 fn with_unit(home: &Home, environment: &[(&str, &str)]) -> PathBuf {
-    let unit = home.path(".config/systemd/user/pacer.service");
+    let unit = unit(home);
     fs::create_dir_all(unit.parent().unwrap()).unwrap();
-    let mut text = "# Written by `pacer setup`, which writes it again\n[Service]\n".to_owned();
+    let (mut text, start, end) = if cfg!(target_os = "macos") {
+        let first =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Written by `pacer setup` -->\n";
+        (first.to_owned(), ("<key>", "</key><string>"), "</string>")
+    } else {
+        let first = "# Written by `pacer setup`, which writes it again\n[Service]\n";
+        (first.to_owned(), ("Environment=\"", "="), "\"")
+    };
     for (name, value) in environment {
-        text += &format!("Environment=\"{name}={value}\"\n");
+        text += &format!("{}{name}{}{value}{end}\n", start.0, start.1);
     }
     fs::write(&unit, text).unwrap();
     unit
@@ -667,12 +685,13 @@ fn a_folder_for_settings_goes_again_only_where_setup_made_it() {
         json["madeConfig"] = made_it.into();
         fs::write(&record, json.to_string()).unwrap();
         with_unit(&home, &[("PACER_DATA_DIR", home.data().to_str().unwrap())]);
+        let folder = home.path(UNIT[0]);
         if has_more {
-            fs::write(home.path(".config/acme"), "").unwrap();
+            fs::write(folder.join("acme"), "").unwrap();
         }
         text(&home, REMOVE);
-        assert!(!home.path(".config/systemd").exists());
-        assert_eq!(home.path(".config").exists(), !made_it || has_more);
+        assert!(!unit(&home).exists() && !folder.join("systemd").exists());
+        assert_eq!(folder.exists(), !made_it || has_more);
     }
 }
 
@@ -792,7 +811,7 @@ fn a_shell_that_says_nothing_of_the_folder_changes_nothing_about_it() {
     let said = of(REMOVE, &[]);
     assert!(said.contains("Everything is as it was"), "{said}");
     assert!(!claude.exists() && !data.join("setup.json").exists());
-    assert!(!home.path(".config/systemd").exists());
+    assert!(!unit(&home).exists());
 }
 
 #[cfg(feature = "online")]

@@ -1,0 +1,71 @@
+{
+  "account": "aaaaaaaa-1111-4111-8111-0000000000a1",
+  "from": "2026-10-15T19:00:00Z",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "readings": [
+    {
+      "at": "2026-10-15T19:40:00Z",
+      "resetsAt": "2026-10-15T21:00:00Z",
+      "source": "oauth",
+      "usedPercent": 29,
+      "window": "five_hour"
+    },
+    {
+      "at": "2026-10-15T19:40:00Z",
+      "resetsAt": "2026-10-19T15:00:00Z",
+      "source": "oauth",
+      "usedPercent": 43,
+      "window": "seven_day"
+    },
+    {
+      "at": "2026-10-15T19:40:00Z",
+      "resetsAt": "2026-10-19T15:00:00Z",
+      "source": "oauth",
+      "usedPercent": 14,
+      "window": "weekly_scoped|Fable|"
+    },
+    {
+      "at": "2026-10-15T19:55:00Z",
+      "resetsAt": "2026-10-15T21:00:00Z",
+      "source": "oauth",
+      "usedPercent": 37,
+      "window": "five_hour"
+    },
+    {
+      "at": "2026-10-15T19:55:00Z",
+      "resetsAt": "2026-10-19T15:00:00Z",
+      "source": "oauth",
+      "usedPercent": 44,
+      "window": "seven_day"
+    },
+    {
+      "at": "2026-10-15T19:55:00Z",
+      "resetsAt": "2026-10-19T15:00:00Z",
+      "source": "oauth",
+      "usedPercent": 16,
+      "window": "weekly_scoped|Fable|"
+    }
+  ],
+  "revision": 1,
+  "schemaVersion": 1,
+  "windows": [
+    {
+      "group": "session",
+      "identity": "five_hour",
+      "label": "5-hour",
+      "lengthSeconds": 18000
+    },
+    {
+      "group": "weekly",
+      "identity": "seven_day",
+      "label": "7-day",
+      "lengthSeconds": 604800
+    },
+    {
+      "group": "weekly",
+      "identity": "weekly_scoped|Fable|",
+      "label": "Fable",
+      "lengthSeconds": 604800
+    }
+  ]
+}

@@ -203,7 +203,8 @@ fn automatic_updates_can_be_turned_on_and_off() {
                    `pacer update --automatic on` turns them on.\n";
     assert_eq!(asks(), by_hand);
     assert!(!home.data().exists(), "asking makes nothing");
-    let nobody = match Path::new("/run/systemd/system").is_dir() {
+    let can_run_one = cfg!(target_os = "macos") || Path::new("/run/systemd/system").is_dir();
+    let nobody = match can_run_one {
         true => {
             "Automatic updates are on. It updates itself once `pacer setup` has added its \
              background service; until then, `pacer update` updates it.\n"

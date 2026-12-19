@@ -8,6 +8,19 @@ use serde::{Serialize, Serializer};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Moment(pub UtcMs);
 
+impl Moment {
+    /// One as it is written here, and no other way to write it.
+    pub fn read(text: &str) -> Option<Self> {
+        let (day, time) = text.strip_suffix('Z')?.split_once('T')?;
+        let mut parts = time.split(':').map(|part| part.parse::<i64>().ok());
+        let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+        let start = Zone::utc().slots_of(Day::read(day)?).from.start();
+        let moment = Self(UtcMs(start.0 + ((hour * 60 + minute) * 60 + second) * 1000));
+        // Which refuses the 25th hour and every other spelling.
+        (moment.to_string() == text).then_some(moment)
+    }
+}
+
 impl fmt::Display for Moment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let day: Day = Zone::utc().day_of(self.0);
@@ -38,6 +51,23 @@ mod tests {
         assert_eq!(at(0), "1970-01-01T00:00:00Z");
         assert_eq!(at(1_772_737_199_999), "2026-03-05T18:59:59Z");
         assert_eq!(at(-1), "1969-12-31T23:59:59Z");
+        for text in ["1970-01-01T00:00:00Z", "2026-03-05T18:59:59Z"] {
+            assert_eq!(
+                Moment::read(text).map(|at| at.to_string()).as_deref(),
+                Some(text)
+            );
+        }
+        for other in [
+            "2026-03-05T24:00:00Z",
+            "2026-03-05T18:60:00Z",
+            "2026-03-05T18:59:59",
+            "2026-03-05T18:59Z",
+            "2026-03-05T18:59:59.5Z",
+            "2026-03-05",
+            "T99999999999999999:0:0Z",
+        ] {
+            assert_eq!(Moment::read(other), None, "{other}");
+        }
         assert_eq!(seconds_between(UtcMs(1000), UtcMs(3999)), 2);
         assert_eq!(seconds_between(UtcMs(3999), UtcMs(1000)), 0);
     }

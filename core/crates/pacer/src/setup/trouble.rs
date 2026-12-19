@@ -1,14 +1,11 @@
 //! Why the background service does not run, in words for the person whose it is.
 
-use pacer_platform_native::systemd::{Service, User};
+use pacer_platform_native::services::{Service, User};
 
 use super::Here;
-use super::service::NAME;
+use super::service::{NAME, NO_PROGRAM};
 
-/// What systemd ends with when it could not start the program at all.
-const NO_PROGRAM: i32 = 203;
-
-/// How its last run ended, as far as systemd or its own last words say. Like a part of a
+/// How its last run ended, as far as what started it or its own last words say. Like a part of a
 /// sentence, without a full stop.
 pub fn why(here: &Here, user: &User, service: &Service) -> Option<String> {
     let why = match (service.trouble.as_deref()?, service.ended_with) {
@@ -31,8 +28,10 @@ pub fn has_no_program(service: &Service) -> bool {
 /// rest of it can hold anything.
 fn last_words(log: &str) -> Option<String> {
     let lines = log.lines().rev();
-    // As systemd says that a run begins.
-    let mut last_run = lines.take_while(|line| !line.starts_with("Started "));
+    // As systemd says that a run begins. launchd says nothing, but a run that answered did not
+    // end for what is said before that.
+    let is_start = |line: &&str| line.starts_with("Started ") || line.starts_with("Answering at ");
+    let mut last_run = lines.take_while(|line| !is_start(line));
     last_run.find_map(|line| {
         // As `main` says why it gives up.
         if let Some(why) = line.strip_prefix("pacer: ") {
@@ -66,5 +65,13 @@ mod tests {
         // Of an earlier run.
         let log = format!("{log}Started pacer.service - Pacer.\nAnswering at x.\n");
         assert_eq!(last_words(&log), None);
+        // launchd writes nothing of its own between two runs.
+        let log = "pacer: Pacer could not start.\nAnswering at x.\n";
+        assert_eq!(last_words(log), None);
+        let log = format!("{log}pacer: A daemon runs already for x.\n");
+        assert_eq!(
+            last_words(&log).as_deref(),
+            Some("A daemon runs already for x")
+        );
     }
 }

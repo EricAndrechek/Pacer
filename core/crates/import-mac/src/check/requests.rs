@@ -108,10 +108,10 @@ pub fn counted(store: &dyn Store, zone: Zone) -> Result<BTreeMap<Group<Day>, (Co
             providers: Some(BTreeSet::from([provider()])),
             ..Filter::default()
         },
-        span: None,
         grain: Grain::Day,
         zone,
         by: vec![Dim::Model],
+        ..UsageQuery::default()
     };
     let rows = store.usage(&query)?.value.into_iter().filter_map(|row| {
         let Bucket::Day(day) = row.bucket else {
@@ -131,7 +131,7 @@ pub fn counted(store: &dyn Store, zone: Zone) -> Result<BTreeMap<Group<Day>, (Co
         let model = row.by.into_iter().next().flatten();
         Some((
             (day, model),
-            (counts, usage.cost.0 as f64 / 1e9, usage.unpriced),
+            (counts, usage.cost.all().0 as f64 / 1e9, usage.unpriced),
         ))
     });
     Ok(rows.collect())

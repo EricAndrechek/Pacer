@@ -7,9 +7,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::{AccountId, ModelId, ProjectId, SessionId, Slot, SlotSpan, Usage, UtcMs, Zone};
+use pacer_domain::{AccountId, ModelId, ProjectId, SessionId, Slot, SlotSpan, Usage, UtcMs};
 use pacer_ports::{
-    Dim, Filter, Grain, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery,
+    Dim, Filter, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery, UsageRow,
 };
 
 const LATELY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -18,6 +18,10 @@ const LATELY_MS: i64 = 24 * 60 * 60 * 1000;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionNow {
     pub session: SessionId,
+    /// What a person calls it.
+    pub name: Option<String>,
+    /// The version of the agent that it ended with, if that says it.
+    pub client: Option<String>,
     pub last: UtcMs,
     /// All it ever used.
     pub usage: Usage,
@@ -65,25 +69,33 @@ pub fn session_now(store: &dyn Store, session: &SessionId) -> StoreResult<Option
     Ok(with_details(store, found)?.pop())
 }
 
+/// Every session that used something `filter` lets through in `span`, the last one first.
+/// What is told of each is of all it ever did.
+pub fn sessions_in(
+    store: &dyn Store,
+    filter: Filter,
+    span: Option<SlotSpan>,
+) -> StoreResult<Vec<SessionNow>> {
+    let found = find(store, filter, span, usize::MAX)?;
+    with_details(store, found)
+}
+
 /// The models `session` works with, the last one first, each with when that was.
 pub fn models_of(store: &dyn Store, session: &SessionId) -> StoreResult<Vec<(ModelId, UtcMs)>> {
-    let places = held(store, only(session), Dim::Project)?.into_iter();
-    let places: BTreeSet<_> = places.map(|(id, _)| ProjectId::new(id)).collect();
-    let at_work = Filter {
-        projects: (!places.is_empty()).then_some(places),
-        ..only(session)
-    };
-    let mut models = Vec::new();
-    for (model, _) in held(store, at_work.clone(), Dim::Model)? {
-        let model = ModelId::new(model);
-        let filter = Filter {
-            models: Some([model.clone()].into()),
-            ..at_work.clone()
-        };
-        if let Some(last) = last_use(store, filter)? {
-            models.push((model, last));
+    let mut rows = whole(store, only(session), &[Dim::Model, Dim::Project])?;
+    let is_at_work = |row: &UsageRow| row.by[1].is_some();
+    if rows.iter().any(is_at_work) {
+        rows.retain(is_at_work);
+    }
+    let mut last_of: BTreeMap<String, UtcMs> = BTreeMap::new();
+    for mut row in rows {
+        if let Some(model) = row.by.swap_remove(0) {
+            let last = last_of.entry(model).or_insert(row.last);
+            *last = row.last.max(*last);
         }
     }
+    let models = last_of.into_iter();
+    let mut models: Vec<_> = models.map(|(id, at)| (ModelId::new(id), at)).collect();
     models.sort_by_key(|(_, last)| Reverse(*last));
     Ok(models)
 }
@@ -110,24 +122,44 @@ fn find(
     Ok(store.sessions(&query)?.value)
 }
 
-fn last_use(store: &dyn Store, filter: Filter) -> StoreResult<Option<UtcMs>> {
-    let last = find(store, filter, None, 1)?;
-    Ok(last.first().map(|session| session.last))
-}
-
-/// What there is of `dim`, with what each used.
-fn held(store: &dyn Store, filter: Filter, dim: Dim) -> StoreResult<Vec<(String, Usage)>> {
+/// All there ever was, by `by`.
+fn whole(store: &dyn Store, filter: Filter, by: &[Dim]) -> StoreResult<Vec<UsageRow>> {
     let rows = store.usage(&UsageQuery {
         filter,
-        span: None,
-        grain: Grain::Whole,
-        zone: Zone::utc(),
-        by: vec![dim],
+        by: by.to_vec(),
+        ..UsageQuery::default()
     })?;
-    let rows = rows.value.into_iter();
-    Ok(rows
-        .filter_map(|mut row| Some((row.by.pop()??, row.usage)))
-        .collect())
+    Ok(rows.value)
+}
+
+/// What one session did, as its rows come in.
+#[derive(Default)]
+struct Did {
+    usage: Usage,
+    models: BTreeMap<String, u64>,
+    account: Option<(UtcMs, Option<String>)>,
+    /// Where it was when that was last known.
+    project: Option<(UtcMs, String)>,
+}
+
+impl Did {
+    /// `by` is the model, the account and the project.
+    fn add(&mut self, row: &UsageRow, by: [Option<String>; 3]) {
+        let [model, account, project] = by;
+        self.usage.add(&row.usage);
+        if let Some(model) = model {
+            *self.models.entry(model).or_default() += row.usage.tokens.all();
+        }
+        let is_later = self.account.as_ref().is_none_or(|(at, _)| *at < row.last);
+        if is_later {
+            self.account = Some((row.last, account));
+        }
+        if let Some(project) = project
+            && self.project.as_ref().is_none_or(|(at, _)| *at < row.last)
+        {
+            self.project = Some((row.last, project));
+        }
+    }
 }
 
 fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Vec<SessionNow>> {
@@ -135,100 +167,37 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
         return Ok(Vec::new());
     }
     let sessions = found.iter().map(|it| it.session.clone()).collect();
-    let rows = store.usage(&UsageQuery {
-        filter: Filter {
-            sessions: Some(sessions),
-            ..Filter::default()
-        },
-        span: None,
-        grain: Grain::Whole,
-        zone: Zone::utc(),
-        by: vec![Dim::Session, Dim::Model],
-    })?;
-    let mut used: BTreeMap<String, (Usage, Vec<(u64, String)>)> = BTreeMap::new();
-    for mut row in rows.value {
-        let (model, session) = (row.by.pop().flatten(), row.by.pop().flatten());
-        let Some(session) = session else {
-            continue;
-        };
-        let (all, models) = used.entry(session).or_default();
-        all.add(&row.usage);
-        models.extend(model.map(|model| (row.usage.tokens.all(), model)));
-    }
-    let mut sessions = Vec::new();
-    for SessionSummary { session, last, .. } in found {
-        let (usage, models) = used.remove(session.as_str()).unwrap_or_default();
-        let project = match of_last(store, &session, last, Dim::Project)? {
-            None => last_place(store, &session)?,
-            project => project.map(ProjectId::new),
-        };
-        sessions.push(SessionNow {
-            account: of_last(store, &session, last, Dim::Account)?.map(AccountId::new),
-            project,
-            top_model: models.into_iter().max().map(|(_, id)| ModelId::new(id)),
-            session,
-            last,
-            usage,
-        });
-    }
-    Ok(sessions)
-}
-
-/// Where `session` was when that was last known.
-fn last_place(store: &dyn Store, session: &SessionId) -> StoreResult<Option<ProjectId>> {
-    let mut last = None;
-    for (project, _) in held(store, only(session), Dim::Project)? {
-        let project = ProjectId::new(project);
-        let filter = Filter {
-            projects: Some([project.clone()].into()),
-            ..only(session)
-        };
-        last = last.max(last_use(store, filter)?.map(|at| (at, project)));
-    }
-    Ok(last.map(|(_, project)| project))
-}
-
-/// Whose, or where, the last request of `session` was, at `last`. `None` when that is
-/// not known of it.
-fn of_last(
-    store: &dyn Store,
-    session: &SessionId,
-    last: UtcMs,
-    dim: Dim,
-) -> StoreResult<Option<String>> {
-    // Most sessions have one of each. Of the others, what they did just then is enough
-    // to look through.
-    let slot = SlotSpan {
-        from: last.slot(),
-        to: Slot(last.slot().0 + 1),
+    let filter = Filter {
+        sessions: Some(sessions),
+        ..Filter::default()
     };
-    let rows = store.usage(&UsageQuery {
-        filter: only(session),
-        span: Some(slot),
-        grain: Grain::Whole,
-        zone: Zone::utc(),
-        by: vec![dim],
-    })?;
-    let mut ids: Vec<_> = rows
-        .value
-        .into_iter()
-        .filter_map(|mut row| row.by.pop())
-        .collect();
-    if ids.len() == 1 {
-        return Ok(ids.pop().flatten());
-    }
-    for id in ids.into_iter().flatten() {
-        let mut filter = only(session);
-        match dim {
-            Dim::Account => filter.accounts = Some([AccountId::new(&id)].into()),
-            _ => filter.projects = Some([ProjectId::new(&id)].into()),
-        }
-        let found = find(store, filter, Some(slot), 1)?;
-        if found.first().is_some_and(|it| it.last == last) {
-            return Ok(Some(id));
+    let by = [Dim::Session, Dim::Model, Dim::Account, Dim::Project];
+    let mut sessions: BTreeMap<String, Did> = BTreeMap::new();
+    for mut row in whole(store, filter, &by)? {
+        let by = std::mem::take(&mut row.by);
+        if let Ok([Some(session), model, account, project]) = <[_; 4]>::try_from(by) {
+            let did = sessions.entry(session).or_default();
+            did.add(&row, [model, account, project]);
         }
     }
-    Ok(None)
+    let found = found.into_iter().map(|summary| {
+        let did = sessions
+            .remove(summary.session.as_str())
+            .unwrap_or_default();
+        let models = did.models.into_iter().map(|(id, tokens)| (tokens, id));
+        let account = did.account.and_then(|(_, account)| account);
+        SessionNow {
+            session: summary.session,
+            name: summary.name,
+            client: summary.client,
+            last: summary.last,
+            usage: did.usage,
+            top_model: models.max().map(|(_, id)| ModelId::new(id)),
+            account: account.map(AccountId::new),
+            project: did.project.map(|(_, project)| ProjectId::new(project)),
+        }
+    });
+    Ok(found.collect())
 }
 
 #[cfg(test)]

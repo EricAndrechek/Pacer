@@ -82,10 +82,14 @@ impl Keep {
     }
 
     /// The projects, with `id` among them if the store has it.
-    pub fn projects(&self, store: &dyn Store, id: &ProjectId) -> StoreResult<Arc<KnownProjects>> {
+    pub fn projects(
+        &self,
+        store: &dyn Store,
+        id: Option<&ProjectId>,
+    ) -> StoreResult<Arc<KnownProjects>> {
         let mut kept = self.current(store)?;
         if let Some(projects) = &kept.projects
-            && projects.has(&projects.shown(id))
+            && id.is_none_or(|id| projects.has(&projects.shown(id)))
         {
             return Ok(Arc::clone(projects));
         }
