@@ -22,7 +22,11 @@ pub struct Known {
 impl Known {
     pub fn read(store: &dyn Store) -> Result<Self> {
         let mut known = Self::default();
-        every_request(store, |request| known.add(&request))?;
+        every_fact(store, |fact| {
+            if let Fact::Request(request) = fact {
+                known.add(&request);
+            }
+        })?;
         Ok(known)
     }
 
@@ -67,8 +71,9 @@ fn name(request: &Request) -> (Option<&str>, Option<&str>, Option<u32>) {
     (id.request(), id.message().or(id.stand_in()), id.index())
 }
 
-/// Every copy of every request in the store.
-pub fn every_request(store: &dyn Store, mut each: impl FnMut(Request)) -> Result<()> {
+/// Everything in the store, with every copy of it. Only a few thousand at a time are in
+/// memory.
+pub fn every_fact(store: &dyn Store, mut each: impl FnMut(Fact)) -> Result<()> {
     let mut cursor = Cursor::default();
     loop {
         let (records, next) = store.records_after(cursor, PAGE)?;
@@ -76,8 +81,8 @@ pub fn every_request(store: &dyn Store, mut each: impl FnMut(Request)) -> Result
             return Ok(());
         }
         for record in records {
-            if let Record::Fact(Fact::Request(request)) = record {
-                each(request);
+            if let Record::Fact(fact) = record {
+                each(fact);
             }
         }
         cursor = next;

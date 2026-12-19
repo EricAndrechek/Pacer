@@ -284,13 +284,16 @@ pub struct Series {
 pub struct Last {
     pub at: UtcMs,
     pub percent: (f64, f64),
+    /// When this store has the minute from, and the share then, once that was looked up.
+    pub here: Option<(UtcMs, f64)>,
 }
 
 /// By the number of the minute.
 pub type Minutes = BTreeMap<i64, Last>;
 
-/// What the old file says of every minute of each limit. Added up by SQLite, with nothing from the way readings are made but the
-/// names of the limits. The rows whose limit has no name here are counted.
+/// What the old file says of every minute of each limit. Added up by SQLite, with nothing
+/// from the way readings are made but the names of the limits. The rows whose limit has no
+/// name here are counted.
 pub fn minutes(
     old: &OldStore,
     mut owner: impl FnMut(&LimitReading) -> Option<pacer_domain::AccountId>,
@@ -357,6 +360,7 @@ pub fn minutes(
         let here = Last {
             at,
             percent: (percent, percent),
+            here: None,
         };
         let last = minutes.entry(at.0.div_euclid(60_000)).or_insert(here);
         if at > last.at {

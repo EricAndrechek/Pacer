@@ -7,13 +7,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::AddAssign;
 
-use pacer_domain::{Day, ModelId, Request, TRANSCRIPT, Tokens, UtcMs, Zone, settle};
+use pacer_domain::{Day, Fact, ModelId, Request, TRANSCRIPT, Tokens, UtcMs, Zone, settle};
 use pacer_ports::{Bucket, Dim, Filter, Grain, Store, UsageQuery};
 use pacer_source_claude::provider;
 
+use super::readings::Readings;
 use crate::SOURCE;
 use crate::error::Result;
-use crate::known::{Known, every_request, number};
+use crate::known::{Known, every_fact, number};
 use crate::old::{OldStore, REQUESTS, filled, int, ms_of};
 use crate::requests::{Taken, Why, samples};
 
@@ -209,7 +210,8 @@ struct Here {
 }
 
 impl Here {
-    fn read(store: &dyn Store) -> Result<Self> {
+    /// To go through a store takes long, so `readings` see theirs on the way.
+    fn read(store: &dyn Store, readings: &mut Readings) -> Result<Self> {
         let mut here = Self {
             requests: HashMap::new(),
             days: Days::new(),
@@ -219,22 +221,26 @@ impl Here {
         // Nearly all have one copy. Only the others have to be put together, so that no more
         // of them than those are ever here as they are.
         let (mut once, mut often) = (HashSet::new(), HashSet::new());
-        every_request(store, |request| {
-            here.known.add(&request);
-            let group = group(&request);
-            if is_ours(&request) && !once.insert(group) {
-                often.insert(group);
+        every_fact(store, |fact| match fact {
+            Fact::Request(request) => {
+                here.known.add(&request);
+                let group = group(&request);
+                if is_ours(&request) && !once.insert(group) {
+                    often.insert(group);
+                }
             }
+            Fact::Limit(reading) => readings.see(&reading),
+            _ => {}
         })?;
         drop(once);
         let mut copies: HashMap<_, Vec<Request>> = HashMap::new();
-        every_request(store, |request| {
-            if !is_ours(&request) {
-            } else if often.contains(&group(&request)) {
+        every_fact(store, |fact| match fact {
+            Fact::Request(request) if !is_ours(&request) => {}
+            Fact::Request(request) if often.contains(&group(&request)) => {
                 copies.entry(request.group()).or_default().push(request);
-            } else {
-                here.count(&request);
             }
+            Fact::Request(request) => here.count(&request),
+            _ => {}
         })?;
         for request in copies.into_values().flat_map(settle) {
             here.count(&request);
@@ -262,8 +268,8 @@ fn add(days: &mut Days, at: UtcMs, model: Option<&str>, counts: Counts) {
     *days.entry((day, model.map(str::to_owned))).or_default() += counts;
 }
 
-pub fn check(old: &OldStore, store: &dyn Store) -> Result<Requests> {
-    let mut here = Here::read(store)?;
+pub fn check(old: &OldStore, store: &dyn Store, readings: &mut Readings) -> Result<Requests> {
+    let mut here = Here::read(store, readings)?;
     let mut found = Requests::default();
     let mut theirs = Days::new();
     let mut last = UtcMs(i64::MIN);

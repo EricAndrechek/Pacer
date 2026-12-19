@@ -17,6 +17,8 @@ use crate::folders::folders;
 use crate::logins::Links;
 use crate::old::OldStore;
 
+use readings::Readings;
+
 pub use cost::Cost;
 pub use requests::Requests;
 pub use whose::{Landed, Whose};
@@ -66,13 +68,13 @@ pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver, zone: &Zone
     let here = store.account_links()?.value;
     let links = links(old, store, &here)?;
     let owners = AccountLinks::new(here);
-    let (readings, limits, unnamed) = readings::check(old, store, &owners)?;
     let (whose, projects) = whose::check(old, store, rules, &owners)?;
+    let mut readings = Readings::read(old, &owners, store.id())?;
     Ok(Check {
-        requests: requests::check(old, store)?,
-        readings,
-        limits,
-        unnamed,
+        requests: requests::check(old, store, &mut readings)?,
+        readings: readings.held(),
+        limits: readings.limits(),
+        unnamed: readings.unnamed,
         links,
         folders: looks(old, store)?,
         cost: cost::check(old, store, zone)?,

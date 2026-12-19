@@ -77,7 +77,11 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     };
     read_transcripts(&pacer, LOOKING)?;
     let zone = zone(SystemClock.now());
-    let check = check(&old, pacer.store.as_ref(), pacer.rules(), &zone).map_err(failed)?;
+    let check = {
+        let mut shown = Shown::new(&SystemClock);
+        shown.begin("Comparing with the old store…");
+        check(&old, pacer.store.as_ref(), pacer.rules(), &zone).map_err(failed)?
+    };
     print(&answer(&old, &taken, &check))?;
     Ok(if check.holds() { 0 } else { DOES_NOT_HOLD })
 }
