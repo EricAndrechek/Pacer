@@ -124,13 +124,11 @@ pub fn only_one(data: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// Deletes the lock and the folder, if nothing else is left in it.
+/// Deletes the lock, and the folder if nothing else is in it. Whoever waits for this one
+/// sees that it is gone and makes another.
 pub fn leave(data: &Path, only: File) {
-    let files = fs::read_dir(data).into_iter().flatten().flatten();
-    if files.map(|file| file.file_name()).all(|name| name == LOCK) {
-        let _ = fs::remove_file(data.join(LOCK));
-        let _ = fs::remove_dir(data);
-    }
+    let _ = fs::remove_file(data.join(LOCK));
+    let _ = fs::remove_dir(data);
     drop(only);
 }
 

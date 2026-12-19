@@ -172,4 +172,15 @@ for command in \
   [ $before = $gone ] || fail "without the step it ends with $gone, not $before: $command"
   cmp /tmp/before /tmp/after || fail "without the step: $command"
 done
+
+echo '  the install script takes all of it away'
+echo "$settings" | new_home /person
+cp -a /person /before2
+person sh -c 'mkdir -p ~/.local/bin ~/.local/share/pacer && cp /pacer ~/.local/bin/pacer &&
+  echo ~/.local/bin/pacer >~/.local/share/pacer/installed-by-script'
+exits 0 person /person/.local/bin/pacer setup --yes --statusline --agents
+exits 0 person sh /w/install.sh --uninstall
+says 'Removed /person/.local/bin/pacer.'
+[ -z "$(find /person/.local -type f)" ] || { find /person/.local; fail 'something is left'; }
+diff -r /before2/.claude /person/.claude
 echo '  fine'

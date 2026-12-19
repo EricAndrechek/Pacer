@@ -53,7 +53,8 @@ for image; do
   echo "== $image, without systemd"
   # /full has room for little, and that is taken away bit by bit.
   docker run --rm --name "$machine" --tmpfs /full:size=1m,mode=1777 \
-    -v "$program:/pacer:ro" -v "$here:/test:ro" "$image" sh /test/setup-plain.sh
+    -v "$program:/pacer:ro" -v "$here:/test:ro" -v "$here/..:/w:ro" "$image" \
+    sh /test/setup-plain.sh
   with_systemd "$image"
 done
 echo 'setup and doctor work everywhere'
