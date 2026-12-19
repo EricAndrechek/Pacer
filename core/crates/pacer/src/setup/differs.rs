@@ -23,7 +23,7 @@ const CLAUDE: [&str; 2] = ["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"];
 pub struct Differs {
     is_data: bool,
     /// The variable that makes the difference.
-    name: &'static str,
+    pub name: &'static str,
     /// What it is for the service, if this shell says nothing of it.
     kept: Option<String>,
     service: Vec<PathBuf>,

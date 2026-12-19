@@ -304,7 +304,9 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             "Set PACER_DATA_DIR to the same in both, and run `pacer setup` again.".into(),
         ]);
     }
-    if !plan.kept.is_empty() {
+    // Said below, with what it comes to.
+    let differs = plan.differs.as_ref().map(|differs| differs.name);
+    if plan.kept.iter().any(|name| Some(*name) != differs) {
         // Never what they are: an address can have a password in it.
         text.part([
             format!("Kept from last time: {}.", plan.kept.join(", ")),
