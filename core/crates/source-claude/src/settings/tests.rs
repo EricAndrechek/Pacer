@@ -191,6 +191,41 @@ fn another_data_folder_takes_the_place_of_the_first() {
 }
 
 #[test]
+fn a_statusline_that_became_nothing_is_left_as_it_is_and_the_rest_comes_out() {
+    let text = "{\n  \"model\": \"opus\",\n  \"statusLine\": {\"type\": \"command\", \"command\": \"~/line.sh\"}\n}\n";
+    let change = add(text, &all()).expect("JSON");
+    assert!(change.text.contains("pacer-statusline"));
+    for line in [
+        "null",
+        "{}",
+        "\"date\"",
+        "{\"type\": \"command\"}",
+        "{\"type\": \"command\", \"command\": [\"date\"]}",
+        "{\"type\": \"native\", \"command\": \"date\"}",
+    ] {
+        // Claude Code wrote the file anew, with what it makes of the line.
+        let start = change.text.find("\"statusLine\"").expect("the line");
+        // Its object has no brace of its own inside.
+        let end = change.text[start..].find('}').expect("its end") + start + 1;
+        let now = format!(
+            "{}\"statusLine\": {line}{}",
+            &change.text[..start],
+            &change.text[end..]
+        );
+        for made in [&change.splices[..], &[]] {
+            let out = take_out(&now, made).expect("it comes out").text;
+            assert!(!out.contains(MARKETPLACE), "{line}: {out}");
+            assert!(!out.contains(PLUGINS), "{line}: {out}");
+            assert_eq!(
+                value(&out),
+                json!({ "model": "opus", "statusLine": value(line) }),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn what_is_not_understood_is_refused() {
     let refused = |text: &str| add(text, &all()).expect_err(text);
     assert!(matches!(

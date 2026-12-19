@@ -81,6 +81,16 @@ impl Settings {
     }
 }
 
+/// What is in a file. A pipe or a device is not read: that would wait for whoever writes.
+pub(super) fn read_if_file(path: &Path) -> String {
+    let is_file = fs::metadata(path).is_ok_and(|found| found.is_file());
+    if is_file {
+        fs::read_to_string(path).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
 /// `None` when it is no text.
 fn text(place: &OwnPlace) -> Option<&str> {
     std::str::from_utf8(place.text.as_deref().unwrap_or_default()).ok()
@@ -94,7 +104,7 @@ impl Claude {
         let ours = ours.to_string_lossy();
         let (mut obstacles, mut telemetry) = (vec![], None);
         let mut look = |file: PathBuf, managed: bool| {
-            let text = fs::read_to_string(&file).unwrap_or_default();
+            let text = read_if_file(&file);
             if managed && telemetry.is_none() {
                 let there = settings::in_place(&text).unwrap_or_default();
                 let other = there.sending.other;
@@ -114,6 +124,7 @@ impl Claude {
         };
         look(Path::new(MANAGED).join("managed-settings.json"), true);
         let more = fs::read_dir(Path::new(MANAGED).join("managed-settings.d"));
+        // A pipe in there is no setting, and is not waited for.
         for file in more.into_iter().flatten().flatten() {
             look(file.path(), true);
         }

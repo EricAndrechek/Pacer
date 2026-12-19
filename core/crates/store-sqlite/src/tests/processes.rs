@@ -83,7 +83,14 @@ fn child() {
         crate::file::make_if_missing_and(Path::new(&folder), &mut || {
             left -= 1;
             if left == 0 {
-                std::process::abort();
+                // As a kill: an abort leaves a crash report on a Mac.
+                let pid = std::process::id().to_string();
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &pid])
+                    .status();
+                loop {
+                    std::thread::park();
+                }
             }
         })
         .unwrap();

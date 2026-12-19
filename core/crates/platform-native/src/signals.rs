@@ -51,3 +51,15 @@ fn failed(code: Option<i32>) -> PlatformError {
 pub fn on_end(_: impl Fn() + Send + 'static) -> Result<(), PlatformError> {
     Ok(())
 }
+
+/// Ends this process as a kill does, for a test that plays "ended right here". Not
+/// `abort`: that leaves a crash report on a Mac, which looks like a crash of the program.
+#[cfg(unix)]
+pub fn kill_self() -> ! {
+    // SAFETY: a signal to this very process; nothing is read or written through it.
+    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    // Delivered before the call returns or soon after; nothing runs on meanwhile.
+    loop {
+        std::thread::park();
+    }
+}

@@ -36,8 +36,8 @@ FILTER=APIVectorTests`.
 | 400 | No such account (the text lists those there are), a session without an id, or no HTTP. |
 | 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere. |
 | 404 | No such path, or no such session. |
-| 405, 408, 431 | Not a `GET`; not sent within 5 s; headers over 64 kB. |
-| 503 | The store cannot be read at the moment, or 64 connections are open. `Retry-After` says when to try again. |
+| 405, 408, 431 | Not a `GET`; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
+| 503 | The store cannot be read at the moment, or 64 connections are open at that door. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
 
 ## Routes
 

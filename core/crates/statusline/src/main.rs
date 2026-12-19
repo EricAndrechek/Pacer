@@ -87,6 +87,10 @@ extern "C" fn main(count: c_int, arguments: *const *const c_char) -> c_int {
     }
     // SAFETY: the system gives `count` C strings that live as long as the program.
     let folder = unsafe { CStr::from_ptr(*arguments.add(1)) }.to_bytes();
+    // A folder from wherever the step is run would be another in each repository.
+    if folder.first() != Some(&b'/') {
+        return 0;
+    }
     let seen = look();
     // The first redraw of a session says nothing of limits. There is nothing to keep.
     if let Some(limits) = object_after(seen, b"\"rate_limits\"") {

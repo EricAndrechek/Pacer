@@ -13,12 +13,11 @@ use pacer_daemon::{
 };
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{SystemClock, SystemWatcher, signals};
-use pacer_ports::{Clock, Secret, Store, StoreError};
+use pacer_ports::{Clock, Secret, Store};
 use pacer_source_claude::API_WINDOWS;
-use pacer_store_sqlite::SqliteStore;
 
 use crate::args::DaemonArgs;
-use crate::open::{Pacer, VERSION, cannot_open, locations};
+use crate::open::{Pacer, VERSION, locations};
 use crate::update::{self, Here};
 use crate::{Failure, online, usage};
 
@@ -35,24 +34,16 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let here = Here::find();
     update::after_an_update();
     let places = locations()?;
-    let data = &places.data;
-    if let (Ok(here), Err(error @ StoreError::NewerSchema { .. })) =
-        (&here, SqliteStore::open(data))
-    {
-        // A service would start this one again and again, for ever. It stays, and is out of
-        // the way of a newer daemon.
-        say(&cannot_open(&error, data).message);
-        while !here.is_replaced() {
-            SystemClock.sleep(GLANCE);
-        }
+    let Some(pacer) = open_when_it_can_be(here.as_ref().ok()) else {
         return Ok(());
-    }
-    let pacer = Pacer::for_daemon()?;
+    };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let _only = only_one(&pacer.data)
         .map_err(|error| cannot("The data folder cannot be used", &error))?
         .ok_or_else(|| {
-            Failure::no_answer(format!(
+            // Not a failure to try again: a service that did would start this every few
+            // seconds for as long as the other one runs.
+            Failure::misused(format!(
                 "A daemon runs already for {}.",
                 pacer.data.display()
             ))
@@ -138,6 +129,52 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     );
     let _ = fs::remove_file(&socket);
     Ok(())
+}
+
+/// How often a daemon looks again at a store that it cannot use.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+
+fn look_again() -> Duration {
+    // So that a test need not wait a minute.
+    #[cfg(debug_assertions)]
+    if let Some(millis) = std::env::var("PACER_TEST_LOOK_AGAIN_MS")
+        .ok()
+        .and_then(|millis| millis.parse().ok())
+    {
+        return Duration::from_millis(millis);
+    }
+    LOOK_AGAIN
+}
+
+/// The store and what is read with it, once the store can be used. A service starts a
+/// daemon again and again, for ever, if it ends over a store it cannot use (a newer one,
+/// a damaged file, a disk that is not there yet). This one stays, says why once, looks
+/// again now and then and goes on by itself when it can. `None` when its program was
+/// replaced meanwhile: the service starts the new one, which may have what it lacks.
+fn open_when_it_can_be(here: Option<&Here>) -> Option<Pacer> {
+    let mut said = String::new();
+    let wait = look_again();
+    // The program is looked at as often as it was before, and the store as often as that.
+    let step = wait.min(GLANCE);
+    loop {
+        match Pacer::for_daemon() {
+            Ok(pacer) => return Some(pacer),
+            Err(failure) => {
+                if failure.message != said {
+                    say(&failure.message);
+                    said = failure.message;
+                }
+            }
+        }
+        let mut waited = Duration::ZERO;
+        while waited < wait {
+            SystemClock.sleep(step);
+            waited += step;
+            if here.is_some_and(Here::is_replaced) {
+                return None;
+            }
+        }
+    }
 }
 
 fn open(server: &Server, door: Door) -> Result<(), Failure> {

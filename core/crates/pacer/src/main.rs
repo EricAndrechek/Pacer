@@ -24,6 +24,10 @@ use std::process::ExitCode;
 
 use args::Command;
 
+/// The exit code of a command that makes no sense. The service of `pacer setup` is told not
+/// to start Pacer again after it: it would end the same way each time.
+pub const MAKES_NO_SENSE: u8 = 1;
+
 /// Why a command did not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -39,7 +43,7 @@ impl Failure {
     /// The command makes no sense, so trying again is pointless.
     pub fn misused(message: impl Into<String>) -> Self {
         Self {
-            code: 1,
+            code: MAKES_NO_SENSE,
             message: message.into(),
         }
     }

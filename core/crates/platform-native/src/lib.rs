@@ -18,7 +18,7 @@ mod zone;
 
 pub use clock::SystemClock;
 pub use host::ThisHost;
-pub use locations::Locations;
+pub use locations::{Locations, Unclear};
 pub use programs::{ask, version_of};
 pub use watch::SystemWatcher;
 pub use zone::local_zone;

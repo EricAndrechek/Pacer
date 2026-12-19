@@ -24,6 +24,20 @@ development also refuses to change anything outside the folder that `PACER_SETUP
 nobody's own Claude Code runs a build that is being tried out. So does every build on a Mac, where
 the app does this.
 
+## Where setup works
+
+It refuses, in one line that says why and what to type, a data folder that is not the person's own,
+that its group or others may write in, or below a folder that others can change so that they could
+take it away and put theirs there (a folder with the sticky bit, like `/tmp`, is fine for one that
+is one's own). What goes in it is run by Claude Code (the plugins), so whoever can change it runs
+code as the person. `pacer doctor` says the same, and gives `chmod 700` only where the person may do
+it. A folder of one's own that others may look into is narrowed to 700, as the install script makes it.
+`PACER_DATA_DIR` has to be a whole path: from every command, a relative one is refused, as it would be
+another folder wherever the program is run (the statusline step and the plugins ignore it). As root
+with the home folder of somebody else, nothing that writes is run: root's files in it would not be the
+person's to change. A settings file that is a pipe, a device or a folder is "not a file", and is not
+read.
+
 ## Claude Code's settings
 
 The plugin is turned on as a plugin of a marketplace that is a folder:
@@ -86,7 +100,10 @@ in it comes from the shell setup runs in, so `pacer setup` renews it.
 A unit of the person's own systemd. It gets the variables of the shell setup runs in that decide which
 files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
 the daemon would keep another history than the commands. `Restart=always`, because the daemon ends
-well when its program was replaced, and the next start is the new one. Its path is the one that stays:
+well when its program was replaced, and the next start is the new one. A daemon that cannot use its
+store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
+it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the
+same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again. Its path is the one that stays:
 not a version's own folder at Homebrew. Whether that daemon will also update Pacer is said before the
 question, in the words of `pacer update --automatic`.
 
@@ -105,8 +122,12 @@ looked at). Exit code 0, 1 and 2 for the worst of them; a line with `--` is no f
 `about` are for programs; the texts may change.
 
 People paste it into issues. So an account is the first eight letters of its id, as `pacer accounts`
-has it; paths are below `~`; and no name, address, token, project or session is in it. The levels and
+has it; a path below the home folder is `~/…`; and no name, address, token, project or session is in it. The levels and
 whose they are come from the engine's `limits`, as in every other command.
+
+A path outside the home folder is written whole, as whoever has to act on it (a folder that others can
+write in, a data folder on another disk) needs all of it. When one was, the report ends with a line that
+says so, and to read it before pasting.
 
 It takes in what is new before it looks, as every command does, and tries the inbox and the step in
 a folder of its own. It repairs nothing.

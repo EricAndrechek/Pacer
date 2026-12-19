@@ -402,7 +402,13 @@ fn unset(change: &mut Change, object: &str, key: &str) -> Result<(), Unusable> {
 fn take_from_before(change: &mut Change, made: &[Splice]) -> Result<(), Unusable> {
     let text = change.text.clone();
     let root = json::read(&text)?;
-    let Some(line) = line(&text, &root)? else {
+    // What is not a command was changed since: Claude Code rewrites the file, and writes `null`
+    // or `{}` where there was a line. Nothing of ours is in it, and it stays.
+    let line = match line(&text, &root) {
+        Err(Unusable::StatusLine) => return Ok(()),
+        found => found?,
+    };
+    let Some(line) = line else {
         return Ok(());
     };
     let Some((step, length)) = Step::of(&line.command) else {

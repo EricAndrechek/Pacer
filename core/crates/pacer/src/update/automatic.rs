@@ -85,8 +85,8 @@ fn says(origin: Origin, set: Option<bool>, daemon_runs: bool) -> String {
         _ if daemon_runs => {
             format!("Automatic updates are on. The daemon looks every {hours} hours.")
         }
-        _ => "Automatic updates are on, but the daemon makes them and none runs. `pacer update` \
-              updates it."
+        _ => "Automatic updates are on. It updates itself once `pacer setup` has added its \
+              background service; until then, `pacer update` updates it."
             .to_owned(),
     }
 }
@@ -101,7 +101,7 @@ mod tests {
             instead: "Run `brew upgrade pacer`.",
         };
         let on = "Automatic updates are on. The daemon looks every 6 hours.";
-        let nobody = "Automatic updates are on, but the daemon makes them and none runs.";
+        let nobody = "Automatic updates are on. It updates itself once `pacer setup` has added its";
         let off = "Automatic updates are off.";
         let by_hand = "Automatic updates are off, as the install script did not";
         for (origin, set, daemon_runs, start) in [

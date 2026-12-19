@@ -138,7 +138,8 @@ fn there_is_one_for_a_folder_and_a_killed_one_is_no_obstacle() {
     home.transcript("acme/s1.jsonl", &many(0..10));
     let mut first = Daemon::start(&home);
     let second = home.run("daemon");
-    assert_eq!(second.status.code(), Some(2));
+    // The service is told not to start it again, over and over, for as long as the first runs.
+    assert_eq!(second.status.code(), Some(1));
     let said = String::from_utf8(second.stderr).unwrap();
     assert!(said.contains("A daemon runs already for "), "{said}");
     first.get("/healthz");
@@ -249,6 +250,41 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
     let mut answer = String::new();
     let _ = silent[0].read_to_string(&mut answer);
     assert_eq!(status(&answer).unwrap(), "408");
+}
+
+#[test]
+fn a_program_that_fills_the_port_takes_no_place_at_the_socket() {
+    let home = Home::new();
+    fs::write(home.path("token"), "acme-token\n").unwrap();
+    let options = format!("--port 0 --token-file {}", home.path("token").display());
+    let (daemon, port) = Daemon::with(&home, &options);
+    let port = port.unwrap();
+    // More than a door lets in, none of which says a word and none has the token.
+    let mut silent: Vec<_> = (0..100)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    for _ in 0..20 {
+        let answer = daemon.ask("GET /healthz HTTP/1.1\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+    // Its places come back after a short time, without anyone asking for them.
+    let start = Instant::now();
+    let mut told = String::new();
+    let _ = silent[0].read_to_string(&mut told);
+    assert!(told.starts_with("HTTP/1.1 408"), "{told}");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    wait_for("a place at the port", || {
+        let mut line = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        line.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        let _ = line.read_to_string(&mut answer);
+        answer.starts_with("HTTP/1.1 200")
+    });
 }
 
 #[test]
