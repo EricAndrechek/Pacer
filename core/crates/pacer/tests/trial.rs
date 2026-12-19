@@ -28,6 +28,7 @@ fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+#[cfg(feature = "self-update")]
 fn own_data(home: &Home) {
     fs::create_dir_all(home.data()).unwrap();
     fs::set_permissions(home.data(), fs::Permissions::from_mode(0o700)).unwrap();

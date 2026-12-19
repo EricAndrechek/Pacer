@@ -20,6 +20,7 @@ mod bell;
 mod door;
 mod errands;
 mod follow;
+mod hall;
 mod http;
 mod hub;
 mod intake;

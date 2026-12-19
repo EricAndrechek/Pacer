@@ -251,15 +251,40 @@ fn a_flood_fills_the_queue_and_is_told_that_all_is_well() {
     assert_eq!(world.dropped(), 2);
 }
 
+/// Any program on this computer can come and say nothing.
+#[test]
+fn who_says_nothing_keeps_out_nobody_who_has_the_token() {
+    let world = World::new();
+    let mut silent: Vec<_> = (0..3 * MOST).map(|_| world.connect()).collect();
+    // One that has got as far as that has no token.
+    let head = format!("POST /v1/logs HTTP/1.1\r\nContent-Length: {LARGEST}\r\n\r\n[");
+    for line in &mut silent[2 * MOST..] {
+        line.write_all(head.as_bytes()).unwrap();
+    }
+    for _ in 0..MOST {
+        assert_eq!(world.post(br#"["r1"]"#), 200);
+    }
+    assert_eq!(world.read(), MOST);
+    assert_eq!(world.dropped(), 0);
+    // The first had to go, and the clock here stands still.
+    assert_eq!(status(silent.swap_remove(0)), 408);
+}
+
 #[test]
 fn one_more_than_can_be_there_is_answered_at_once() {
     let world = World::new();
-    let begun: Vec<_> = (0..MOST).map(|_| world.connect()).collect();
-    let mut answer = String::new();
+    let head = format!("POST /v1/logs HTTP/1.1\r\n{GOOD}Content-Length: 9\r\n\r\n[");
+    let mut begun = vec![];
+    // Whether they have shown their token already cannot be seen from here.
+    while world.dropped() == 0 {
+        let mut line = world.connect();
+        line.write_all(head.as_bytes()).unwrap();
+        begun.push(line);
+    }
+    let dropped = world.dropped();
     // Without having said a word.
-    let _ = world.connect().read_to_string(&mut answer);
-    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
-    assert_eq!(world.dropped(), 1);
+    assert_eq!(status(world.connect()), 200);
+    assert!(world.dropped() > dropped);
     drop(begun);
 }
 

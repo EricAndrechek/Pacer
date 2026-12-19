@@ -37,7 +37,7 @@ FILTER=APIVectorTests`.
 | 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere. |
 | 404 | No such path, or no such session. |
 | 405, 408, 431 | Not a `GET`; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
-| 503 | The store cannot be read at the moment, or 64 connections are open at that door. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
+| 503 | The store cannot be read at the moment, or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
 
 ## Routes
 
@@ -54,7 +54,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `build` | The app's. |
 | `store` | New: which store it keeps. Two daemons never share one. |
 | `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to a second behind. |
-| `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than could be stored. |
+| `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than it can keep until they are stored. |
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 
