@@ -272,7 +272,7 @@ impl Letters {
             Err(Not::Room) => {
                 hub.dropped(1);
                 http::write(line, &taken())?;
-                http::hear_out(line, hub.clock(), &request, LARGEST);
+                http::hear_out(line, hub.clock(), &request);
                 return Ok(());
             }
             Err(Not::There) => return Ok(()),
@@ -283,7 +283,7 @@ impl Letters {
             }
         });
         http::write(line, &refused)?;
-        http::hear_out(line, hub.clock(), &request, LARGEST);
+        http::hear_out(line, hub.clock(), &request);
         Ok(())
     }
 

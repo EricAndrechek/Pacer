@@ -87,8 +87,8 @@ impl World {
         let length = body.len();
         let head = format!("{request} HTTP/1.1\r\n{headers}Content-Length: {length}\r\n\r\n");
         line.write_all(head.as_bytes()).unwrap();
-        // It need not have listened to the end.
-        let _ = line.write_all(body);
+        // All of it can be sent, whatever the answer is.
+        line.write_all(body).unwrap();
         status(line)
     }
 
@@ -206,8 +206,10 @@ fn what_cannot_be_read_is_refused_and_not_repeated() {
 #[test]
 fn a_message_too_large_is_told_so_although_it_is_still_being_sent() {
     let world = World::new();
-    let huge = vec![b' '; LARGEST + 1];
-    assert_eq!(world.post(&huge), 413);
+    // Also when there is far more to come than would ever be taken.
+    for size in [LARGEST + 1, 4 * LARGEST] {
+        assert_eq!(world.post(&vec![b' '; size]), 413);
+    }
     assert_eq!(world.read(), 0);
     // And one that is just small enough, in many pieces.
     let mut large = vec![b' '; LARGEST];

@@ -196,12 +196,14 @@ pub fn body(
     Ok(body)
 }
 
-/// Lets somebody finish who was told no and is still sending, up to `most` bytes. If the
-/// connection was closed on them, they would see that and not the answer, and come again.
-pub fn hear_out(line: &mut dyn Line, clock: &dyn Clock, request: &Request, most: usize) {
-    let length = match request.length(most) {
+/// Lets somebody finish who was told no and is still sending, for a second. If the connection
+/// was closed with as much as one byte of theirs unread, the system would break it off: they
+/// could see that and not the answer, and come again. So however much it is, all of it is
+/// read, and kept nowhere.
+pub fn hear_out(line: &mut dyn Line, clock: &dyn Clock, request: &Request) {
+    let length = match request.length(usize::MAX) {
         Ok(length) => length,
-        Err(Refused::TooLarge) => most,
+        Err(Refused::TooLarge) => usize::MAX,
         Err(_) => return,
     };
     let deadline = Deadline::after(Duration::from_secs(1), clock);
