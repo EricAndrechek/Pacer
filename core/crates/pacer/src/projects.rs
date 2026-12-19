@@ -18,8 +18,8 @@ use crate::setup::quoted;
 use crate::usage::{fit, plain};
 
 const HELP: &str = "\
-pacer projects [--json]: the projects that Pacer knows, where they are, and which
-may be one.
+pacer projects [--json]: the projects that Pacer knows, where they are, and
+which may be one.
 
   join PROJECT OTHER   PROJECT is part of OTHER from now on, and shown as that
   split PROJECT OTHER  they are two, whatever Pacer works out
