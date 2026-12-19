@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage};
 use pacer_ports::{
@@ -45,6 +44,9 @@ impl SqliteLedger {
     fn expect(&mut self, much: bool) -> StoreResult<()> {
         if self.much != much {
             file::expect(&self.db, much).map_err(|error| error.during("preparing to store"))?;
+            if !much {
+                file::empty_log(&self.db);
+            }
             self.memory = Memory::default();
             self.much = much;
         }
@@ -84,17 +86,12 @@ impl SqliteLedger {
 }
 
 impl Drop for SqliteLedger {
-    /// Puts a long log into the store and leaves a short one, which the next one to
-    /// open the store reads in a millisecond: a command that stored one line would
-    /// wait ten for the disk. Waits for nobody: what a reader still needs stays in it.
+    /// Leaves a short log, which the next one to open the store reads in a millisecond:
+    /// a command that stored one line would wait ten for the disk.
     fn drop(&mut self) {
-        if !self.much {
-            return;
+        if self.much {
+            file::empty_log(&self.db);
         }
-        let _ = self.db.busy_timeout(Duration::ZERO);
-        let _ = self
-            .db
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
 }
 

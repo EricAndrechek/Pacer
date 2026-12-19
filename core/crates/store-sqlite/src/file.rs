@@ -12,6 +12,9 @@ use crate::error::{Error, Result, UNREADABLE, io};
 use crate::lock::{self, WriterLock, private};
 
 const FILE: &str = "store.sqlite";
+/// How long to wait for SQLite's own locks, which it takes for a moment when a log is
+/// begun or put away. The right to write is a lock of ours.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// A store that is being made.
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
@@ -209,11 +212,17 @@ pub fn expect(db: &Connection, much: bool) -> Result<()> {
     Ok(())
 }
 
+/// Puts all that is in the log into the store. Waits for nobody: what a reader still
+/// needs stays in the log until SQLite does this again.
+pub fn empty_log(db: &Connection) {
+    let _ = db.busy_timeout(Duration::ZERO);
+    let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let _ = db.busy_timeout(PATIENCE);
+}
+
 fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {
     let db = Connection::open_with_flags(Path::new(path), flags)?;
-    // Not for the writer's right to write, which is a lock of ours. SQLite takes
-    // short ones of its own when a log is begun or put away.
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(PATIENCE)?;
     db.set_prepared_statement_cache_capacity(64);
     // Opening reads nothing, so a file that cannot be read would show only later.
     db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;

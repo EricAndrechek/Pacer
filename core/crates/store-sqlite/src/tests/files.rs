@@ -333,6 +333,32 @@ fn a_full_disk_stores_nothing_of_a_batch() {
     agree(&store, &memory, &mut Dice::seeded(2, 800));
 }
 
+/// What a fill leaves. The last batch is a small one, as it is when files are read to
+/// their end.
+#[test]
+fn a_fill_leaves_no_long_log() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let log = folder.path().join("store.sqlite-wal");
+    let size = || log.metadata().map_or(0, |log| log.len());
+    let some = |n: i64, size: i64| Batch {
+        facts: (0..size)
+            .map(|i| super::dice::request_named(UtcMs(i), format!("{n}-{i}")).into())
+            .collect(),
+        ..Batch::default()
+    };
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    for n in 0..40 {
+        ledger.apply(some(n, 600), &RULES).unwrap();
+    }
+    assert!(size() > 4_000_000, "{}", size()); // or this tests nothing
+    ledger.apply(some(40, 1), &RULES).unwrap();
+    assert!(size() < 200_000, "{}", size());
+    ledger.apply(some(41, 600), &RULES).unwrap();
+    drop(ledger);
+    assert_eq!(size(), 0);
+}
+
 /// A writer remembers the numbers of what it stored. Those of a batch that was taken
 /// back mean nothing, or soon something else.
 #[test]
