@@ -29,6 +29,10 @@ look. Use it for checks inside a loop, and `pacer gate` to start.
 
 ## When it is a pause
 
+If a message that begins with `Pacer:` already told you that work is paused, do what it says
+and end your turn. A message starts you again, and `pacer wait` is not needed.
+If `pacer gate` told you:
+
 1. Finish the edit you are in, and write down where you are and what is left.
 2. Commit only if you already commit this work as you go, and never on the default
    branch unless the user said to.
