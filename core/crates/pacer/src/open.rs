@@ -350,12 +350,11 @@ fn kept_by_an_older_build(folder: &Path) -> Option<Failure> {
     let daemon = pacer_client::any_daemon(folder)?;
     (daemon.store_version != Some(SCHEMA)).then(|| {
         Failure::no_answer(format!(
-            "The daemon that runs for {} is an older build of Pacer ({}) than this one ({VERSION}) \
-             and keeps the store in a form that this one cannot read. `pacer setup` starts the \
-             service with this program. If you started that daemon yourself, end it. The store is \
-             then brought up to date.",
+            "The daemon that runs for {} is an older build of Pacer than this one, and keeps the \
+             store in a form that this one cannot read. If Pacer was just updated, it ends by \
+             itself in a moment. If not, `pacer setup` starts the service with this program; one \
+             that you started yourself you have to end. The store is then brought up to date.",
             folder.display(),
-            daemon.version,
         ))
     })
 }
