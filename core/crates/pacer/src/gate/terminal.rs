@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use pacer_domain::UtcMs;
 use pacer_domain::gate::Unread;
-use pacer_domain::{ProviderId, UtcMs, WriterId};
-use pacer_engine::limits::{Asked, DefaultLogin, Limits, Session};
+use pacer_engine::limits::{Asked, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{State, Work};
 use pacer_platform_native::local_zone;
 use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views};
@@ -23,6 +23,8 @@ use crate::open::Pacer;
 const PATIENCE: Duration = Duration::from_secs(2);
 /// How often a wait looks whether there is anything new. Looking costs two small reads.
 const GLANCE: i64 = 2_000;
+/// One verdict asks several questions, and they are about one moment.
+const MOMENT: i64 = 1_000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
@@ -40,6 +42,7 @@ pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
         env: env.clone(),
         pacer: None,
         looked: None,
+        owners: None,
         seen: None,
         complaint: None,
     };
@@ -103,6 +106,8 @@ struct FromStore {
     pacer: Option<Pacer>,
     /// When what is new was last taken in.
     looked: Option<UtcMs>,
+    /// Whose the limits are, at the moment that was asked about last.
+    owners: Option<(UtcMs, Owners)>,
     seen: Option<Marks>,
     /// Something that the person at the terminal has to know, once.
     complaint: Option<String>,
@@ -119,7 +124,7 @@ impl FromStore {
 
     /// Takes in what is new, once for each moment somebody asks about.
     fn catch_up(&mut self, now: UtcMs) -> Result<(), Trouble> {
-        if self.looked == Some(now) {
+        if self.looked.is_some_and(|at| is_one_moment(at, now)) {
             return Ok(());
         }
         let pacer = self.open()?;
@@ -146,6 +151,7 @@ impl FromStore {
         }
         self.seen = Some(seen);
         self.looked = Some(now);
+        self.owners = None;
         Ok(())
     }
 
@@ -154,19 +160,31 @@ impl FromStore {
         now: UtcMs,
         question: impl Fn(&Asked<'_>) -> StoreResult<T>,
     ) -> Result<T, Trouble> {
+        let unread = |error| silent(&format!("The store cannot be read: {error}."));
         let heartbeat = rotation::read(&self.env, now);
+        let known = self.owners.take();
+        let known = known.filter(|(of, _)| is_one_moment(*of, now));
         let pacer = self.open()?;
-        let agent: &ProviderId = &pacer.agents[0].id;
-        let here: &WriterId = pacer.store.id();
-        let asked = Asked {
+        let agent = &pacer.agents[0].id;
+        let (of, owners) = match known {
+            Some(known) => known,
+            None => (now, Owners::read(&pacer.store, agent, now).map_err(unread)?),
+        };
+        let answer = question(&Asked {
             views: &pacer.store,
             agent,
-            here,
+            here: pacer.store.id(),
             now,
             switched_to: heartbeat.as_ref().map(|beat| beat.active.as_str()),
-        };
-        question(&asked).map_err(|error| silent(&format!("The store cannot be read: {error}.")))
+            owners: &owners,
+        });
+        self.owners = Some((of, owners));
+        answer.map_err(unread)
     }
+}
+
+fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
+    (0..MOMENT).contains(&(now.0 - before.0))
 }
 
 fn marks(pacer: &Pacer) -> Marks {
@@ -194,7 +212,7 @@ impl Known for FromStore {
     }
 
     fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin> {
-        self.ask(now, |asked| asked.default_login()).ok()?
+        self.ask(now, |asked| Ok(asked.default_login())).ok()?
     }
 
     /// No source tells yet which login a configuration folder has.

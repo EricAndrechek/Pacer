@@ -104,12 +104,14 @@ impl World {
     }
 
     fn ask<T>(&self, question: impl Fn(Asked) -> StoreResult<T>) -> T {
+        let store = &self.0.store;
         question(Asked {
-            views: &self.0.store,
+            views: store,
             agent: &agent(),
-            here: self.0.store.id(),
+            here: store.id(),
             now: UtcMs(NOON),
             switched_to: None,
+            owners: &Owners::read(store, &agent(), UtcMs(NOON)).unwrap(),
         })
         .unwrap()
     }
@@ -207,7 +209,7 @@ fn a_change_of_the_machines_login_leaves_its_sessions_in_doubt() {
     assert_eq!(world.limits().logins[0].account, "acme");
 
     world.learn([link(30, "globex", None), link(20, "globex", None)]);
-    let login = world.ask(|asked| asked.default_login()).unwrap();
+    let login = world.ask(|asked| Ok(asked.default_login())).unwrap();
     assert_eq!(login.account, "globex");
     assert_eq!(login.changed, UtcMs(NOON - 30 * MINUTE));
     let s1 = world.session("s1");

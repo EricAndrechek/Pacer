@@ -7,12 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{
-    AccountId, AccountLink, Evidence, LimitReading, LimitScope, LoginId, SessionId, UtcMs,
-    WindowId, WriterId,
+    AccountId, AccountLink, Evidence, LimitReading, LimitScope, LoginId, ProviderId, SessionId,
+    UtcMs, WindowId, WriterId,
 };
-use pacer_ports::StoreResult;
+use pacer_ports::{StoreResult, Views};
 
-use super::{Asked, DefaultLogin, name_of};
+use super::{DefaultLogin, name_of};
 
 /// Servers give the same moment a little differently each time.
 const SAME_MOMENT_MS: u64 = 60_000;
@@ -22,11 +22,13 @@ pub type Teller = (WriterId, Option<LoginId>, Option<SessionId>);
 /// One limit of whatever account.
 pub type Limit = (WindowId, LimitScope, Option<String>);
 
+/// What is known of them at one moment. It holds for every question about that moment, and
+/// to read it is most of the work.
 pub struct Owners {
     /// Oldest first.
     links: Vec<AccountLink>,
     /// The newest reading of each limit, from each source and each teller.
-    pub newest: Vec<LimitReading>,
+    pub(super) newest: Vec<LimitReading>,
     found: BTreeMap<Teller, AccountId>,
     /// They tell of windows that ended, and others are named: nothing to learn from.
     silent: BTreeSet<Teller>,
@@ -53,13 +55,13 @@ pub fn limit(reading: &LimitReading) -> Limit {
 }
 
 impl Owners {
-    pub fn read(asked: &Asked) -> StoreResult<Self> {
-        let mut newest = asked.views.latest_limits(None, asked.now)?.value;
-        newest.retain(|reading| reading.provider == *asked.agent);
-        let mut links = asked.views.account_links()?.value;
-        links.retain(|link| link.provider == *asked.agent && link.at <= asked.now);
+    pub fn read(views: &dyn Views, agent: &ProviderId, now: UtcMs) -> StoreResult<Self> {
+        let mut newest = views.latest_limits(None, now)?.value;
+        newest.retain(|reading| reading.provider == *agent);
+        let mut links = views.account_links()?.value;
+        links.retain(|link| link.provider == *agent && link.at <= now);
 
-        let open = |reading: &&LimitReading| reading.resets.is_some_and(|at| at > asked.now);
+        let open = |reading: &&LimitReading| reading.resets.is_some_and(|at| at > now);
         let mut named: BTreeMap<AccountId, BTreeMap<Limit, UtcMs>> = BTreeMap::new();
         let mut unnamed: BTreeMap<Teller, BTreeMap<Limit, UtcMs>> = BTreeMap::new();
         for reading in newest.iter().filter(|reading| reading.account.is_none()) {
@@ -93,7 +95,7 @@ impl Owners {
 
     /// `None` when there is nothing to learn from the reading, and an account of `None`
     /// when nobody knows it.
-    pub fn of<'a>(&'a self, reading: &'a LimitReading) -> Option<Option<&'a AccountId>> {
+    pub(super) fn of<'a>(&'a self, reading: &'a LimitReading) -> Option<Option<&'a AccountId>> {
         if reading.account.is_some() {
             return Some(reading.account.as_ref());
         }
@@ -102,7 +104,7 @@ impl Owners {
     }
 
     /// The login of a session's last answer, and when that was known.
-    pub fn told_by(&self, session: &SessionId) -> Option<(String, UtcMs)> {
+    pub(super) fn told_by(&self, session: &SessionId) -> Option<(String, UtcMs)> {
         let is_its = |link: &&AccountLink| link.session.as_ref() == Some(session);
         if let Some(link) = self.links.iter().rfind(is_its) {
             return Some((name_of(Some(&link.account)), link.at));
@@ -114,13 +116,13 @@ impl Owners {
     }
 
     /// When its last answer was, as far as the limits tell.
-    pub fn last_heard_of(&self, session: &SessionId) -> Option<UtcMs> {
+    pub(super) fn last_heard_of(&self, session: &SessionId) -> Option<UtcMs> {
         let readings = self.newest.iter();
         let readings = readings.filter(|reading| reading.session.as_ref() == Some(session));
         readings.map(|reading| reading.at).max()
     }
 
-    pub fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
+    pub(super) fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
         let links: Vec<_> = self.default_links(here).collect();
         let last = links.last()?;
         // The same login learned again is no change.
@@ -135,12 +137,12 @@ impl Owners {
 
     /// Whether sessions that were running followed the machine to its login. They do when
     /// a tool for that moved it.
-    pub fn all_moved(&self, here: &WriterId) -> bool {
+    pub(super) fn all_moved(&self, here: &WriterId) -> bool {
         let last = self.default_links(here).last();
         last.is_some_and(|link| link.evidence == Evidence::Switcher)
     }
 
-    pub fn was_default(&self, here: &WriterId, account: &str) -> bool {
+    pub(super) fn was_default(&self, here: &WriterId, account: &str) -> bool {
         let mut links = self.default_links(here);
         links.any(|link| name_of(Some(&link.account)) == account)
     }

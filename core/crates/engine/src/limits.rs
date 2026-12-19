@@ -13,7 +13,7 @@ use pacer_domain::gate::{Window, same_login};
 use pacer_domain::{AccountId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId};
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
-use owners::Owners;
+pub use owners::Owners;
 
 /// Whoever worked within this time is taken to be at it still.
 const LATELY_MS: i64 = SLOT_MS;
@@ -27,6 +27,8 @@ pub struct Asked<'a> {
     pub now: UtcMs,
     /// The login that an account switcher says the machine is on.
     pub switched_to: Option<&'a str>,
+    /// As of `now`.
+    pub owners: &'a Owners,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -74,15 +76,15 @@ pub struct DefaultLogin {
 impl Asked<'_> {
     /// Every limit of every login. None that is long over: it says nothing about now.
     pub fn limits(&self) -> StoreResult<Limits> {
-        let owners = Owners::read(self)?;
-        let found = windows::read(self, &owners)?;
+        let owners = self.owners;
+        let found = windows::read(self, owners)?;
         let mut at_work = found.at_work;
         for session in self.sessions_lately()? {
             if let Some((account, _)) = owners.told_by(&session) {
                 at_work.entry(account).or_default().insert(session);
             }
         }
-        let active = self.active(&owners, &found.windows);
+        let active = self.active(&found.windows);
 
         let mut accounts: BTreeSet<&str> = found.windows.iter().map(|w| &*w.account).collect();
         accounts.extend(active.as_deref());
@@ -102,8 +104,8 @@ impl Asked<'_> {
     }
 
     /// The login the machine is on. With one login there is no question which.
-    fn active(&self, owners: &Owners, windows: &[Window]) -> Option<String> {
-        if let Some(login) = owners.default_login(self.here) {
+    fn active(&self, windows: &[Window]) -> Option<String> {
+        if let Some(login) = self.default_login() {
             return Some(login.account);
         }
         let accounts: BTreeSet<_> = windows.iter().map(|window| &window.account).collect();
@@ -115,14 +117,14 @@ impl Asked<'_> {
         found.cloned()
     }
 
-    pub fn default_login(&self) -> StoreResult<Option<DefaultLogin>> {
-        Ok(Owners::read(self)?.default_login(self.here))
+    pub fn default_login(&self) -> Option<DefaultLogin> {
+        self.owners.default_login(self.here)
     }
 
     /// `None` when nothing was heard of it yet.
     pub fn session(&self, id: &str) -> StoreResult<Option<Session>> {
         let id = SessionId::new(id);
-        let owners = Owners::read(self)?;
+        let owners = self.owners;
         let told = owners.told_by(&id);
         let models = self.models_of(&id, owners.last_heard_of(&id))?;
         let mut session = Session {
