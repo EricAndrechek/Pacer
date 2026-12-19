@@ -9,11 +9,13 @@ use std::{fs, process, thread};
 
 use pacer_api::{About, SOCKET};
 use pacer_daemon::{
-    Door, Follow, GLANCE, Hub, Parts, Server, TokenFile, endpoints, follow, keep_port,
-    keep_widgets, only_one, renew, run_errands, take_telemetry,
+    Alerting, Door, Follow, GLANCE, Hub, Parts, Server, TokenFile, endpoints, follow, keep_port,
+    keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
 };
 use pacer_domain::{UtcMs, Zone};
-use pacer_platform_native::{SystemClock, SystemWatcher, background, files, signals};
+use pacer_platform_native::{
+    SystemClock, SystemNotifier, SystemWatcher, background, files, open_app, signals,
+};
 use pacer_ports::{Clock, Store};
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
@@ -92,6 +94,16 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         }
     }
 
+    let alerting = Alerting {
+        notifier: Arc::new(SystemNotifier::default()),
+        open: Box::new(open_app),
+        every: alerts_every(),
+    };
+    if let Err(error) = say_alerts(alerting, &hub) {
+        let what = "Nobody is told of limits, as a thread cannot be started";
+        say(&cannot(what, &error).message);
+    }
+
     if let Err(error) = take_telemetry(&pacer.data, &pacer.agents, &hub) {
         let failure = cannot(
             "Telemetry is not taken in, as a thread cannot be started",
@@ -159,6 +171,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(60);
 const PORT_AGAIN: Duration = Duration::from_secs(10);
 /// The app has no widget drawn again any sooner than this after the last time.
 const WIDGETS_EVERY: Duration = Duration::from_secs(15);
+/// Somebody who is told of a limit a few seconds later has missed nothing.
+const ALERTS_EVERY: Duration = Duration::from_secs(5);
 
 fn look_again() -> Duration {
     unless_tested(LOOK_AGAIN, "PACER_TEST_LOOK_AGAIN_MS")
@@ -170,6 +184,10 @@ fn port_again() -> Duration {
 
 fn widgets_every() -> Duration {
     unless_tested(WIDGETS_EVERY, "PACER_TEST_WIDGETS_EVERY_MS")
+}
+
+fn alerts_every() -> Duration {
+    unless_tested(ALERTS_EVERY, "PACER_TEST_ALERTS_EVERY_MS")
 }
 
 /// `usual`, but in a build for tests what `variable` says, so that none has to wait so long.
