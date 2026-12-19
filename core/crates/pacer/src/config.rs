@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use crate::Failure;
 use crate::args::misused;
 use crate::open::Pacer;
-use crate::projects::{known, one_called};
+use crate::projects::{known, one_called, with_projects};
 use crate::usage::plain;
 
 const HELP: &str = "\
@@ -57,9 +57,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     if task == Task::Help {
         return Ok(HELP.to_owned());
     }
-    let pacer = Pacer::for_limits(Arc::new(SystemClock))?;
     let (name, change) = match &task {
         Task::Help | Task::List => {
+            let pacer = Pacer::for_limits(Arc::new(SystemClock))?;
             let all = pacer.answers(|answers| answers.settings())?;
             return Ok(if json {
                 to_json(&all) + "\n"
@@ -71,7 +71,7 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::Set(name, said) => (name, Some(said)),
         Task::Unset(name) => (name, Some(&vec![])),
     };
-    let (word, about) = named(&pacer, name)?;
+    let (pacer, word, about) = named(name)?;
     let is_new = change.is_some_and(|said| !said.is_empty());
     let value = match change.filter(|_| is_new) {
         Some(said) => Some(value(
@@ -125,22 +125,24 @@ fn now(
 }
 
 /// The word and what comes after it, with the id of a project where somebody typed its name.
-fn named(pacer: &Pacer, name: &str) -> Result<(String, Vec<String>), Failure> {
+/// Only for that the projects have to be known.
+fn named(name: &str) -> Result<(Pacer, String, Vec<String>), Failure> {
     let mut parts = name.split('/').map(decoded);
     let word = parts.next().unwrap_or_default();
     let mut about: Vec<_> = parts.collect();
-    if ["project.color", "project.budget"].contains(&word.as_str()) && !about.is_empty() {
-        let project = about.join("/");
-        // One that is not here, as of another computer, has to be typed as it is.
-        let is_id = ["git:", "folder:"]
-            .iter()
-            .any(|kind| project.starts_with(kind));
-        about = vec![match is_id {
-            true => project,
-            false => one_called(&known(pacer)?, &project)?.to_string(),
-        }];
-    }
-    Ok((word, about))
+    let is_about_one = ["project.color", "project.budget"].contains(&word.as_str());
+    let project = about.join("/");
+    // One that is not here, as of another computer, has to be typed as it is.
+    let is_id = ["git:", "folder:"].iter().any(|it| project.starts_with(it));
+    let pacer = match is_about_one && !about.is_empty() && !is_id {
+        true => {
+            let pacer = with_projects()?;
+            about = vec![one_called(&known(&pacer)?, &project)?.to_string()];
+            pacer
+        }
+        false => Pacer::for_limits(Arc::new(SystemClock))?,
+    };
+    Ok((pacer, word, about))
 }
 
 /// What was typed, on top of what holds where it names fields.

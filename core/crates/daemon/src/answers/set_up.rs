@@ -190,6 +190,7 @@ impl Answers<'_> {
             id: held.id,
             name: held.is.name,
             hex: held.is.hex,
+            order: held.is.order,
             projects: ids(held.is.projects),
             inside: held.is.inside,
             except: ids(held.is.except),

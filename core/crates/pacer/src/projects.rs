@@ -45,16 +45,7 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     if task == Task::Help {
         return Ok(HELP.to_owned());
     }
-    let pacer = Pacer::for_usage()?;
-    pacer.catch_up(&Work {
-        agents: &pacer.agents,
-        writer: WriterRole::Command,
-        changed: None,
-        pushed: &[],
-        stopping: &NEVER,
-        patience: PATIENCE,
-        looking: LOOKING,
-    });
+    let pacer = with_projects()?;
     match task {
         Task::Help => Ok(HELP.to_owned()),
         Task::List { json } => {
@@ -81,6 +72,21 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
             })
         }
     }
+}
+
+/// With every project there is by now, for whoever names one.
+pub fn with_projects() -> Result<Pacer, Failure> {
+    let pacer = Pacer::for_usage()?;
+    pacer.catch_up(&Work {
+        agents: &pacer.agents,
+        writer: WriterRole::Command,
+        changed: None,
+        pushed: &[],
+        stopping: &NEVER,
+        patience: PATIENCE,
+        looking: LOOKING,
+    });
+    Ok(pacer)
 }
 
 pub fn known(pacer: &Pacer) -> Result<KnownProjects, Failure> {

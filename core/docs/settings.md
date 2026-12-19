@@ -101,10 +101,10 @@ computer says any is its own matter (`alerts.on`); what there is to say holds ev
 ### `alert.limit/<agent>/<limit>`: how full a limit is
 
 ```json
-{"name":"alert.limit/claude-code/seven_day","scope":"everywhere","value":{"at":[75,90],"on":true},"at":1766000000000,"writer":"w1"}
+{"name":"alert.limit/claude-code/week","scope":"everywhere","value":{"at":[75,90],"on":true},"at":1766000000000,"writer":"w1"}
 ```
 
-`<limit>` is the `identity` that [the API](api.md) gives a limit: `seven_day`, or `week|Large|`
+`<limit>` is the `identity` that [the API](api.md) gives a limit: `week`, or `week|Large|`
 for one that counts one model. It is for that limit of every account. `at` can be empty, which is
 as good as off. **Where nothing was said**, a limit that counts everything has `[75]` and one that
 counts only some models nothing. One whose limit is gone waits for it to come back.
@@ -145,7 +145,7 @@ How full a limit is has one place, `alert.limit`, so that no two can disagree.
 
 ```json
 {"name":"alerts.on","scope":"machine","scope_of":"w1","value":true,"at":1766000000000,"writer":"w1"}
-{"name":"alerts.muted_until/claude-code/anthropic%2Facme/seven_day","scope":"machine","scope_of":"w1","value":1766300000000,"at":1766000000000,"writer":"w1"}
+{"name":"alerts.muted_until/claude-code/anthropic%2Facme/week","scope":"machine","scope_of":"w1","value":1766300000000,"at":1766000000000,"writer":"w1"}
 ```
 
 On this computer. `alerts.on` is whether it says any alert at all: off where nothing was said, as a
@@ -155,7 +155,8 @@ mute takes its place. The account's part is empty where nobody knows whose the l
 
 ## Switches
 
-On this computer, `true` or `false`. Each has a command that also says how things stand.
+On this computer, `true` or `false`. One with any other value is off, as nobody here knows what
+that would turn on. Each has a command that also says how things stand.
 
 ```json
 {"name":"online.keychain","scope":"machine","scope_of":"w1","value":false,"at":1766000000000,"writer":"w1"}

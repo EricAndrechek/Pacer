@@ -18,13 +18,81 @@ use std::sync::Arc;
 
 use pacer_api::About;
 use pacer_daemon::{Door, Hub, Parts, Server};
-use pacer_domain::Zone;
-use pacer_ports::Store;
+use pacer_domain::price::PriceFile;
+use pacer_domain::settings::SettingName;
+use pacer_domain::{UtcMs, Zone};
+use pacer_engine::Rules;
 use pacer_ports::testing::ManualClock;
-use serde_json::Value;
+use pacer_ports::{Batch, Deriver, Store, WriterRole};
+use pacer_source_claude::API_WINDOWS;
+use pacer_store_sqlite::SqliteStore;
+use serde_json::{Value, json};
 
 use common::Home;
 use common::history::{history, ms, names, stored, testdata};
+
+/// What somebody set up in the last days of the history.
+fn set_up(store: &SqliteStore, rules: &dyn Deriver, now: i64) {
+    let id = |folder: &str| format!("folder:{}:{folder}", store.id());
+    let (site, api) = (id("/work/acme/site"), id("/work/globex/api"));
+    let account = "anthropic/bbbbbbbb-2222-4222-8222-0000000000b2";
+    let mut at = now - 10_000;
+    let said = [
+        ("project.color", vec![&*site], json!({ "hex": "#2f80ed" })),
+        (
+            "project.budget",
+            vec![&site],
+            json!({ "day_usd": 1.5, "week_usd": 10 }),
+        ),
+        (
+            "project.pair",
+            vec![&api, &site],
+            json!({ "project": api, "other": site, "one": false }),
+        ),
+        (
+            "collection",
+            vec!["c1"],
+            json!({ "name": "Work", "hex": "#eb5757", "order": 1, "inside": ["c2"],
+                    "except": [site] }),
+        ),
+        (
+            "collection",
+            vec!["c2"],
+            json!({ "name": "Acme", "order": 2, "projects": [site] }),
+        ),
+        (
+            "collection.folders",
+            vec!["c1"],
+            json!({ "folders": ["/work/*/api"] }),
+        ),
+        (
+            "alert.limit",
+            vec!["claude-code", API_WINDOWS[1].window],
+            json!({ "at": [75, 90] }),
+        ),
+        (
+            "alert.rule",
+            vec!["r1"],
+            json!({ "name": "Busy week", "metric": "week_cost", "above": 300,
+                    "account": account }),
+        ),
+        ("alerts.on", vec![], json!(true)),
+        // A newer Pacer's, which nobody here can use.
+        ("alert.day_summary", vec![], json!({ "hour": "evening" })),
+    ];
+    let said = said.map(|(word, about, value)| {
+        let about: Vec<_> = about.into_iter().map(str::to_owned).collect();
+        let name = SettingName::of(word, &about).unwrap();
+        at += 1000;
+        name.change(Some(value), UtcMs(at), store.id().clone())
+    });
+    let batch = Batch {
+        settings: said.into(),
+        ..Batch::default()
+    };
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    ledger.apply(batch, rules).unwrap();
+}
 
 /// Answers from the history, as at its end, for as long as the test runs.
 struct Window {
@@ -38,6 +106,8 @@ impl Window {
     fn open() -> Self {
         let (history, home) = (history(), Home::new());
         let store = stored(&history, &home);
+        let rules = Rules::new(&PriceFile::read(&testdata("prices/list.json")).unwrap());
+        set_up(&store, &rules, ms(&history.now).0);
         let writer = store.id().to_string();
         let hub = Hub::new(Parts {
             store: Arc::new(store),

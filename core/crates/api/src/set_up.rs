@@ -144,6 +144,7 @@ pub struct Collection {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hex: Option<String>,
+    pub order: i64,
     pub projects: Vec<String>,
     pub inside: Vec<String>,
     pub except: Vec<String>,
