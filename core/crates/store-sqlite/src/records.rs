@@ -5,7 +5,8 @@ use rusqlite::{Connection, Row, params};
 use serde::de::DeserializeOwned;
 
 use crate::error::{Result, UNREADABLE};
-use crate::{pack, texts};
+use crate::texts::{self, Texts};
+use crate::{pack, subject};
 
 /// What [`keep`] did with one.
 pub enum Kept {
@@ -23,8 +24,7 @@ pub enum Kept {
 const SETTING: &str = "setting";
 
 /// Stores a fact as change `n`, or makes one of it and the copy that is there.
-/// `about` is the number of its subject's text, 0 for none.
-pub fn keep(db: &Connection, n: i64, about: i64, record: &Record) -> Result<Kept> {
+pub fn keep(db: &Connection, texts: &mut Texts, n: i64, record: &Record) -> Result<Kept> {
     let key = key(record);
     let hash = pack::hash(&key);
     let mut same_hash = db.prepare_cached("SELECT n, kind, body FROM record WHERE hash = ?1")?;
@@ -39,7 +39,7 @@ pub fn keep(db: &Connection, n: i64, about: i64, record: &Record) -> Result<Kept
             let old_n = row.get(0)?;
             db.prepare_cached("DELETE FROM record WHERE n = ?1")?
                 .execute([old_n])?;
-            insert(db, n, hash, about, &merged)?;
+            insert(db, texts, n, hash, &merged)?;
             return Ok(Kept::Better {
                 n: old_n,
                 old: Box::new(old),
@@ -47,7 +47,7 @@ pub fn keep(db: &Connection, n: i64, about: i64, record: &Record) -> Result<Kept
             });
         }
     }
-    insert(db, n, hash, about, record)?;
+    insert(db, texts, n, hash, record)?;
     Ok(Kept::New)
 }
 
@@ -67,7 +67,14 @@ fn merge(old: Record, new: Record) -> Record {
     }
 }
 
-fn insert(db: &Connection, n: i64, hash: i64, about: i64, record: &Record) -> Result<()> {
+fn insert(db: &Connection, texts: &mut Texts, n: i64, hash: i64, record: &Record) -> Result<()> {
+    // Of what is stored, not of the copy that came: whether a total has a subject
+    // depends on which of the two was kept.
+    let about = match record {
+        Record::Fact(fact) => subject::of(fact),
+        _ => None,
+    };
+    let about = texts.id_or_none(db, about.as_deref())?;
     let (kind, at, body) = match record {
         Record::Fact(fact) => (fact.kind(), fact.at(), serde_json::to_string(fact)?),
         Record::Setting(change) => (SETTING, change.at, serde_json::to_string(change)?),
