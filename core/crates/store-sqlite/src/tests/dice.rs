@@ -183,6 +183,21 @@ impl Dice {
         }
     }
 
+    /// One of those that make up nearly all of a real history: they differ in little
+    /// but their numbers, so several are counted in one sum.
+    fn plain_request(&mut self) -> Request {
+        let id = self.pick(&["r1", "r2", "r3", "r4", "r5", "r6"]);
+        let mut request = request_named(UtcMs(START), id.to_owned());
+        request.at = UtcMs(START + i64::from(self.throw(6)) * 250_000);
+        request.session = Some(SessionId::new("s3"));
+        request.model = Some(ModelId::new(self.pick(&["model-a", "model-a", "model-b"])));
+        request.folder = Some(FOLDERS[0].to_owned());
+        request.finished = self.throw(3) < 2;
+        request.tokens = self.tokens();
+        request.cost = self.cost();
+        request
+    }
+
     fn reading(&mut self) -> LimitReading {
         let (provider, (writer, other_writers)) = (self.provider(), self.writers());
         let model = self.rarely(4, Self::model);
@@ -288,7 +303,8 @@ impl Dice {
 
     fn fact(&mut self) -> Fact {
         match self.throw(20) {
-            0..10 => self.request().into(),
+            0..5 => self.request().into(),
+            5..10 => self.plain_request().into(),
             10..13 => self.reading().into(),
             13..15 => self.link().into(),
             15 => self.look().into(),
