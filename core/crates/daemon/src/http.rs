@@ -123,7 +123,16 @@ impl<'a> Deadline<'a> {
 
 /// Reads up to the end of the headers. What comes after is for [`body`].
 pub fn read(line: &mut dyn Line, clock: &dyn Clock) -> Result<Request, Refused> {
-    let deadline = Deadline::after(PATIENCE, clock);
+    read_within(line, clock, PATIENCE)
+}
+
+/// [`read`], for a door that gives less time than the usual.
+pub fn read_within(
+    line: &mut dyn Line,
+    clock: &dyn Clock,
+    wait: Duration,
+) -> Result<Request, Refused> {
+    let deadline = Deadline::after(wait, clock);
     let mut head = Vec::new();
     let mut piece = [0; 4096];
     loop {

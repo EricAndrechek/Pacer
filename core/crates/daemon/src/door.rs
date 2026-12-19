@@ -8,8 +8,14 @@ use std::path::{Path, PathBuf};
 
 use pacer_ports::Secret;
 
-use crate::http::{Line, Request};
+use std::time::Duration;
+
+use crate::http::{self, Line, Request};
 use crate::routes::Reply;
+
+/// What the port gives a connection to say its request in. The owner's socket gives
+/// [`http::PATIENCE`].
+const PORT_WAIT: Duration = Duration::from_secs(2);
 
 pub struct Door {
     listener: Listener,
@@ -75,6 +81,16 @@ impl Door {
             Listener::Socket(listener) => Box::new(listener.accept()?.0),
             Listener::Port(listener) => Box::new(listener.accept()?.0),
         })
+    }
+
+    /// How long somebody may take to say what they want. Any program of this computer can
+    /// come to the port, and one that says nothing keeps a place that others need.
+    pub(crate) fn wait(&self) -> Duration {
+        if self.is_open_to_all {
+            PORT_WAIT
+        } else {
+            http::PATIENCE
+        }
     }
 
     /// Says no to what a web page asks for.

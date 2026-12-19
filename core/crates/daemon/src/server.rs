@@ -18,7 +18,9 @@ const STREAM: &str = "/v1/stream";
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
 
-/// More connections than this at once are somebody's mistake.
+/// More connections than this at once at one door are somebody's mistake. Each door has its
+/// own places: a program that fills those of the port, which every program on this computer
+/// can reach, takes none from the owner's socket.
 const MOST: usize = 64;
 
 /// Every path there is, for whoever asks at `/`.
@@ -31,21 +33,20 @@ pub fn endpoints() -> Vec<&'static str> {
 
 pub struct Server {
     hub: Arc<Hub>,
-    /// Connections there are now.
-    open: Arc<AtomicUsize>,
 }
 
 impl Server {
     pub fn new(hub: &Arc<Hub>) -> Self {
         Self {
             hub: Arc::clone(hub),
-            open: Arc::default(),
         }
     }
 
     /// Answers at `door`, on a thread of its own, for as long as the process runs.
     pub fn answer_at(&self, door: Door) -> io::Result<()> {
-        let (hub, open) = (Arc::clone(&self.hub), Arc::clone(&self.open));
+        let hub = Arc::clone(&self.hub);
+        // The connections there are now at this door.
+        let open = Arc::new(AtomicUsize::new(0));
         let thread = thread::Builder::new().name("door".to_owned());
         let house = House {
             serve,
@@ -133,7 +134,7 @@ impl Drop for Share {
 }
 
 fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
-    let request = match http::read(line, hub.clock()) {
+    let request = match http::read_within(line, hub.clock(), door.wait()) {
         Ok(request) => request,
         Err(refused) => {
             return refused
