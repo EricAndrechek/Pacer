@@ -390,6 +390,10 @@ pub trait Views: Send + Sync {
     /// The value set at exactly this scope.
     fn setting(&self, key: &str, scope: &SettingScope) -> StoreResult<Option<SettingChange>>;
 
+    /// The change that stands of every setting at every scope, sorted by
+    /// [`SettingChange::slot`]. One that was removed is among them, without a value.
+    fn settings(&self) -> StoreResult<Answer<Vec<SettingChange>>>;
+
     /// Facts and settings added or improved after `cursor`, in the order that
     /// happened, for export, backup and following changes. Call again with the
     /// cursor it returns; an empty page is the end. A record improved meanwhile

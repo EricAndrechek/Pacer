@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pacer_domain::settings::is_in;
 use pacer_domain::{FolderObservation, ProjectId, Projects, projects_of};
 use pacer_ports::{Dim, FolderLooks, Store, StoreResult};
 
-use crate::usage::held;
+use crate::set_up::choices;
+use crate::usage::{Name, called, held};
 
 /// A store counts by the name each folder gives;
 /// which of these are one project is found out here, so that nothing has to be
@@ -13,8 +15,15 @@ use crate::usage::held;
 pub struct KnownProjects {
     pub projects: Projects,
     names: BTreeMap<String, String>,
-    /// Where each is on this computer, and the folder that was looked at last.
-    here: BTreeMap<String, String>,
+    /// Where each is on this computer.
+    here: BTreeMap<ProjectId, Here>,
+}
+
+struct Here {
+    /// The folder that was looked at last.
+    folder: String,
+    /// That one, and where copies of it are.
+    all: BTreeSet<String>,
 }
 
 impl KnownProjects {
@@ -26,9 +35,7 @@ impl KnownProjects {
             .into_iter()
             .map(ProjectId::new)
             .collect();
-        // What a person says about two projects is kept as a setting
-        // (`ProjectChoice`). No command asks for it yet.
-        let projects = Projects::new(&looks, &held, &[]);
+        let projects = Projects::new(&looks, &held, &choices(store)?);
 
         let machines = store.machines()?.value;
         let called = |writer: &str| {
@@ -68,7 +75,27 @@ impl KnownProjects {
 
     /// The folder of project `id` on this computer: of its repository, when it has one.
     pub fn folder(&self, id: &str) -> Option<&str> {
-        self.here.get(id).map(String::as_str)
+        let here = self.here.get(&ProjectId::new(id))?;
+        Some(&here.folder)
+    }
+
+    /// The projects that are in one of these folders of this computer, or in one like a
+    /// pattern among them.
+    pub fn inside<'a>(&'a self, folders: &'a [String]) -> impl Iterator<Item = ProjectId> + 'a {
+        let is_in_one = |place: &String| folders.iter().any(|folder| is_in(place, folder));
+        let here = self.here.iter();
+        here.filter(move |(_, here)| here.all.iter().any(is_in_one))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Those that are called `word`, or else have it in what they are called or in their id.
+    pub fn called(&self, word: &str) -> Vec<Name> {
+        let names = self.names.iter().map(|(id, name)| Name {
+            id: id.clone(),
+            name: Some(name.clone()),
+        });
+        let there = names.collect();
+        called(&there, word).into_iter().cloned().collect()
     }
 
     /// Where the repository of project `id` comes from, as `host/path`.
@@ -104,36 +131,43 @@ impl KnownProjects {
 fn here<'f>(
     folders: impl Iterator<Item = &'f FolderLooks>,
     projects: &Projects,
-) -> BTreeMap<String, String> {
-    let mut newest = BTreeMap::new();
+) -> BTreeMap<ProjectId, Here> {
+    let mut found = BTreeMap::new();
     for folder in folders {
         let looks: Vec<_> = folder.looks.iter().collect();
         // What is there now. Where a project was before another took its place is no help.
         let Some((_, id)) = projects_of(&folder.writer, &folder.folder, &looks).pop() else {
             continue;
         };
-        let id = projects.shown_as(&id);
-        if id.is_of_agents() {
+        let (name, id) = (&id, projects.shown_as(&id));
+        if name.is_of_agents() {
             continue;
         }
         let seen = looks.iter().rev().find(|look| look.repository.is_some());
         let repository = seen.and_then(|look| look.repository.as_ref());
         let place = match repository {
             Some(repository) => repository.main.as_str(),
-            None => match id.on_machine() {
+            None => match name.on_machine() {
                 Some((_, place)) => place,
                 None => continue, // gone before anyone looked: others say where it is
             },
         };
         let lasting = !seen.is_some_and(|look| look.temporary);
-        let order = (lasting, seen.map(|look| look.at));
-        let best = newest
-            .entry(id.to_string())
-            .or_insert_with(|| (order, place.to_owned()));
-        if order > best.0 {
-            *best = (order, place.to_owned());
+        // One that somebody joined with it is somewhere else.
+        let order = (name == id, lasting, seen.map(|look| look.at));
+        let (best, here) = found.entry(id.clone()).or_insert_with(|| {
+            let here = Here {
+                folder: place.to_owned(),
+                all: BTreeSet::new(),
+            };
+            (order, here)
+        });
+        here.all.insert(place.to_owned());
+        if order > *best {
+            *best = order;
+            here.folder = place.to_owned();
         }
     }
-    let newest = newest.into_iter();
-    newest.map(|(id, (_, place))| (id, place)).collect()
+    let found = found.into_iter();
+    found.map(|(id, (_, here))| (id, here)).collect()
 }
