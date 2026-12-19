@@ -19,6 +19,7 @@ use crate::error::Result;
 use crate::folders::folders;
 use crate::logins::Links;
 use crate::old::OldStore;
+use crate::set_up;
 
 use days::Days;
 use readings::Readings;
@@ -55,6 +56,7 @@ pub struct Check {
     pub folders: Held,
     pub cost: Cost,
     pub whose: Whose,
+    pub settings: Held,
     /// For each project of the app's, in how many requests it is now which project.
     pub projects: BTreeMap<String, BTreeMap<Landed, u64>>,
 }
@@ -63,7 +65,8 @@ impl Check {
     /// Whether nothing is missing or wrong. What is worked out from the facts (cost, whose
     /// it was, the project) is only told: it can be worked out better at any time.
     pub fn holds(&self) -> bool {
-        self.requests.holds() && self.readings.holds() && self.links.holds() && self.folders.holds()
+        let held = [self.readings, self.links, self.folders, self.settings];
+        self.requests.holds() && held.iter().all(Held::holds)
     }
 }
 
@@ -84,6 +87,7 @@ pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver, zone: &Zone
         folders: looks(old, store)?,
         cost: cost::check(old, store, zone)?,
         whose,
+        settings: set_up::check(old, store, rules)?,
         projects,
     })
 }

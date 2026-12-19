@@ -29,6 +29,51 @@ pub struct Limit {
     pub is_active: bool,
 }
 
+/// Under which names the app's preferences have the percentages to tell somebody of, each
+/// with the window that they are of.
+pub const ALERTS_OF_WINDOWS: [(&str, &str); 2] = [
+    ("pacer.notifications.fiveHourThresholds", "five_hour"),
+    ("pacer.notifications.sevenDayThresholds", "seven_day"),
+];
+
+impl Limit {
+    /// One of the server's windows, by the name that its table has.
+    pub fn of_window(name: &str) -> Self {
+        Self {
+            window: Some(name.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// The one that an alert of the app's is about: `kind|model|surface`, where the last two
+    /// can be empty. `None` for another text.
+    pub fn of_alert(about: &str) -> Option<Self> {
+        let parts: Vec<_> = about.split('|').collect();
+        let [kind, model, surface] = parts[..] else {
+            return None;
+        };
+        let said = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+        Some(Self {
+            kind: Some(said(kind)?),
+            model_name: said(model),
+            surface: said(surface),
+            ..Self::default()
+        })
+    }
+
+    /// What this core calls it: [`LimitReading::identity`] of every reading of it.
+    pub fn identity(&self) -> Option<String> {
+        let poll = Poll {
+            writer: &WriterId::new("nobody"),
+            account: None,
+            at: UtcMs(0),
+            source: "oauth",
+            limits: std::slice::from_ref(self),
+        };
+        poll.readings().pop().map(|reading| reading.identity())
+    }
+}
+
 /// All rows of one answer: of one account, by one source, at one moment.
 #[derive(Debug, Clone, Copy)]
 pub struct Poll<'a> {
@@ -240,6 +285,34 @@ mod tests {
         assert_eq!(reading.window.as_str(), "weekly_scoped");
         // Nothing says of what it is.
         assert_eq!(readings("cswap", &[listed("weekly_scoped", 12.0)]), []);
+    }
+
+    #[test]
+    fn an_alert_is_about_the_limit_that_its_readings_are_of() {
+        let mut week = listed("weekly_scoped", 12.0);
+        week.model_name = Some("Saga".to_owned());
+        for (about, kept) in [
+            ("weekly_scoped|Saga|", week.clone()),
+            (
+                "weekly_scoped|Saga|web",
+                Limit {
+                    surface: Some("web".to_owned()),
+                    ..week
+                },
+            ),
+            ("session||", window("five_hour", 5.0)),
+        ] {
+            let [reading] = &readings("oauth", &[kept])[..] else {
+                panic!("{about}")
+            };
+            let limit = Limit::of_alert(about).unwrap();
+            assert_eq!(limit.identity(), Some(reading.identity()), "{about}");
+        }
+        let week = Limit::of_window("seven_day").identity();
+        assert_eq!(week, Limit::of_alert("weekly_all||").unwrap().identity());
+        for about in ["", "||", "weekly_scoped", "weekly_scoped|Saga"] {
+            assert_eq!(Limit::of_alert(about), None, "{about}");
+        }
     }
 
     #[test]

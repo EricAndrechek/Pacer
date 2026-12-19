@@ -2,13 +2,14 @@
 
 `pacer import mac-store [FILE]` reads the SwiftData file that the Mac app kept until it moved
 onto this core, and stores what only that file still knows: requests whose transcripts are
-gone, readings of the limits, who was logged in, and what git said about folders. The code is
-`crates/import-mac`; what is Claude's in it is `crates/source-claude/src/logins/mac.rs`.
+gone, readings of the limits, who was logged in, what git said about folders, and what
+somebody set up. The code is `crates/import-mac`; what is Claude's in it is
+`crates/source-claude/src/logins/mac.rs`.
 
-A stored fact cannot be taken back. So the rules are written here first, and one of them
-stands above the others: **what is not certain is left out and counted, never guessed.** The
-old file stays where it is, so a later version can still take in what this one left. What was
-stored wrongly stays for good.
+A stored fact cannot be taken back. (A setting can: it is said again.) So the rules are
+written here first, and one of them stands above the others: **what is not certain is left
+out and counted, never guessed.** The old file stays where it is, so a later version can
+still take in what this one left. What was stored wrongly stays for good.
 
 ## What every imported fact has in common
 
@@ -52,9 +53,11 @@ Code made up (`<synthetic>`) included though none of those is stored. The app's 
 tests and this crate's read the same answers for that (`testdata/mac-store/keys.json`).
 
 Telemetry knows no message. Of two messages of one request it belongs to the one a transcript
-has finished. When neither has one, `settle` gives it to the first, and its tokens are then
-counted for that one. It takes telemetry of work from before the import, of which the
-transcript is gone.
+has finished. None from here ever is, so beside these it is about all of the request: its
+numbers count, for all parts of it, only when it has more output than they have together.
+Otherwise the parts do, and it adds nothing. So no request is ever counted for more than the
+larger of the two. It takes telemetry of work from before the import, of which the transcript
+is gone.
 
 A key is read only when it is exactly that: two ids of letters, digits, `_`, `-` and `.`,
 one colon between them, and at most one `#` with a plain number at the end. Any other row
@@ -76,6 +79,9 @@ nothing in when it could not.
 
 **Left out as already known:** a row whose request this store has from a transcript as
 finished, or with the same output. Importing it would change no total and double the store.
+A copy with nothing but zeros knows nothing, also when it says that it is finished. A session
+that was forked begins with such copies of older answers, and the app may be the only one
+that still has the answer.
 
 **Left out for good:** a row of the model `<synthetic>`, and one that breaks a rule every
 fact has to keep (a negative number, a time before 1970).
@@ -127,9 +133,21 @@ a plan changes while its account is logged in, that is one more link.
 
 **Sessions on another login.** The app knew of some sessions that they were not on the
 ordinary login: those of Claude Desktop, and of profiles of their own. It kept that as the
-account of each request. When all rows of a session name one account and the links above say
-another for any of them, the session gets a link of its own from its first request on. A
-session whose rows name several accounts gets none; the check counts what differs.
+account of each request. Such a link counts for all of the session and all it does later, so
+it needs proof. A session gets one, from its first request on, when
+
+- all its rows name one account,
+- for **every** one of them the links above say another, and
+- for at least one of them the login had not changed for **an hour**.
+
+The last is because nothing is certain just after a switch: a session goes on with the login
+that it had, and the app learned of the new one some minutes late. In a real file sessions
+that did follow the login disagreed with it for up to a quarter of an hour. Each of those
+that never agreed with it had a request more than an hour after one.
+
+A session of which only some rows disagree, or whose rows name several accounts, gets none;
+the check counts what differs. And no session is ever linked to nobody, but those of Desktop's
+agents.
 
 A session of Claude Desktop's agents gets one also where the account is the same, and one
 without an account when the app knew none: Desktop signs in by itself. The app counted them
@@ -172,17 +190,23 @@ kept them with whatever password was in them.
 1. It reads what is new in the transcripts, as every command does.
 2. Folders, then logins, then readings, then requests: in that order each request finds its
    project and its account when it is stored.
-3. It looks at the folders that only these requests name, as at any others.
-4. It holds the result against the old file.
+3. It looks at the folders that only these requests name, right away and also beside a
+   daemon. Until then their projects go by their paths, and what somebody joined cannot be
+   found.
+4. It sets up what somebody had set up in the app.
+5. It holds the result against the old file.
 
 Each batch is stored together with how far it came, for that file (by the id Core Data gave
-it). Killed at any point, the next run goes on there. One that was finished begins from the
+it). Killed at any point, the next run goes on there, a millisecond before the last moment
+that it stored: the app's times are finer than that. One that was finished begins from the
 beginning: the app may have written since, and everything is stored once however often it
-comes.
+comes. So running it again heals whatever is missing, and it says so.
 
 ## The check
 
-It reads the old file once more, by itself, and compares with what this store answers.
+It reads the old file once more, by itself, and compares with what this store answers. What
+counts is added up a second way, which shares nothing with the code that made the facts: by
+SQL over the file's own columns, against the totals that every command shows.
 
 1. **Requests**, each one: its time, its model and its tokens. It is one of these, and how
    many are which is told:
@@ -195,22 +219,28 @@ It reads the old file once more, by itself, and compares with what this store an
    - **missing**, or imported and **not the same**.
 
    Those that only this store has are newer, or the app never read them, or are from another
-   old file. And for each UTC day and model the number of requests and the sum of each kind of
-   token are those that the store and the file give by themselves, so that none was passed
-   over.
+   old file.
+
+   Then what counts for each request, after all that other copies say of it: never less than
+   the app had, and never more than anybody says. And for each UTC day, model and account
+   the sum of each kind of token, which has to come out even.
 2. **Readings**: for each account, limit and source, every minute of the old file is here,
    with the same share, or with a later one of the same minute.
-3. **Links and folders**: every one that the old file gives is here.
-4. **Cost**, for each local day and model where the tokens are the same: against the app's
+3. **Links and folders**: every one that the old file gives is here. And each session that
+   was linked is looked up once more in the file's two tables: a link is **wrong** when a
+   request of it was made while that account was logged in, or when none was made an hour
+   after a switch.
+4. **Settings**: each one that the app has holds here, or somebody said otherwise.
+5. **Cost**, for each local day and model where the tokens are the same: against the app's
    own totals, to a hundredth of a cent.
-5. **Accounts**: how many requests have another one here than in the app.
-6. **Projects**: how the app's projects map to the projects here.
+6. **Accounts**: how many requests have another one here than in the app.
+7. **Projects**: how the app's projects map to the projects here.
 
-**It fails** when a request, a reading, a link or a folder that should be here is not, when an
-imported one says something else, or when a sum does not come out even. Then the command ends
-with exit code 3. The last three points are told and fail nothing: cost, accounts and
-projects are worked out from the facts, with newer prices or better rules at any time, and
-the old file was not always right about them.
+**It fails** when a request, a reading, a link, a folder or a setting that should be here is
+not, when an imported one says something else, or when a sum does not come out even. Then
+the command ends with exit code 3. The last three points are told and fail nothing: cost,
+accounts and projects are worked out from the facts, with newer prices or better rules at
+any time, and the old file was not always right about them.
 
 ## Versions of the old file
 
@@ -219,18 +249,69 @@ older file can lack some. A missing column is "not known", and a missing table h
 it; both are told. Without `TokenSample`, or without its time, session, model or tokens,
 the file is refused, and nothing is stored.
 
-## Not taken in
+## What somebody set up
 
-Settings, alerts, budgets, collections, and the projects somebody merged: another package,
-which finds the old file open and the map of projects ready (`crates/import-mac/src/lib.rs`).
-What the app worked out (totals, forecasts, prices) is worked out anew.
+As the settings of [settings.md](settings.md), each stored with the mark.
+
+**What was said here counts before what the app has**, whenever it was said, also that a
+setting is taken back, and for a project under any of its names. So an import never writes
+over anybody's word. Only what an earlier import wrote, and nobody changed here, is written
+anew when the app has something else by now: until it is gone somebody may still use it.
+What somebody removed in the app since then stays here, as nothing tells a removed setting
+from one that the file never had.
+
+`at` is when the app says that it was set, or 1970 where it did not keep that. So any other
+word about it, also one from another machine, counts before it. For two projects it is always
+1970, as the latest word about any pair is heard first. What holds without being said is not
+said.
+
+| The app's | Here |
+| --- | --- |
+| `ProjectPathAlias`, by hand and found by the app | `project.pair`, see below |
+| `ProjectMeta.colorHex`, which somebody picked | `project.color`. The colour that the app made up of a name is not one |
+| `ProjectBudget` | `project.budget` |
+| `ProjectCollection` | `collection`, with its id, its order, and its projects by their names here; its rules are `collection.folders`, with `~` written out |
+| `AlertRule` for a limit, one row for each percentage | `alert.limit`, all of them in one. Where each was switched off: all of them, with `on` false |
+| the other rows of `AlertRule` | `alert.rule` with its id |
+| thresholds of the 5 hours and the 7 days | `alert.limit` |
+| the day's cost, the day's summary, a reset, an early reset | `alert.day_cost`, `alert.day_summary`, `alert.reset`, `alert.early_reset` |
+
+The last two rows are from the app's preferences, a property list beside the store. Logins
+are in there too, so only these values are looked at. A store that was copied somewhere else
+has none beside it, which is told.
+
+**Projects.** The app named a project after a folder and could count the work of any folder
+for it. Here a repository's address is the project, or else the folder, and most of what the
+app had joined is one by that. For the rest, after all folders were looked at: where one
+project of the app's is several here, each part becomes part of what the app's folder is
+today. That covers folders that somebody joined by hand, ones that were gone before anybody
+looked, and a place that had another repository before.
+
+- **Two of the app's projects never become one by this.** Where a part is in another one of
+  them too, that stays as it is, and is counted: a request can only be moved with all of its
+  project.
+- **Two that somebody took apart** stay apart where they have two names here. Two copies of
+  one repository have one, and are one project: that cannot be said here, and is counted.
+
+**`alerts.on` is not touched**, whatever the app has. Until the app is gone it says its alerts
+itself, and somebody would hear everything twice. Whoever replaces the app switches it on
+where `pacer.notifications.enabled` is true.
+
+Not taken in, as nothing here has a place for it: an alert for a limit of one account (it
+would be one for all accounts; counted), warnings about the pace, whether alerts go by
+readings or estimates, and what was muted, which is over with the limit's next reset. Neither
+is how the app looks: its menu bar, its windows, the name somebody gave an account. What the
+app worked out (totals, forecasts, prices) is worked out anew.
 
 ## What is least certain
 
 1. **Rows without a key** where the transcript is gone. The app counted streamed copies of
-   one answer separately, and so do these rows.
+   one answer separately, and so do these rows. And should their transcript turn up after the
+   import, from a backup or another disk, what they say is counted twice: nothing in them
+   tells which of its lines they were.
 2. **A session's link holds from then on.** If such a session is gone on with later on
    another login, its new work counts for the old account until an answer names another. That
    it was Claude Desktop's is only concluded, from there being no profile with that login.
+   The hour is measured on one real file.
 3. **A session with a transcript loses its rows without a key**, also when the transcript of
    one of its subagents was deleted and only that had them.

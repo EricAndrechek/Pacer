@@ -27,27 +27,20 @@ pub struct Folders {
 }
 
 pub fn folders(old: &OldStore, writer: &WriterId) -> Result<Folders> {
-    let (mut looks, mut left) = (vec![], 0);
-    if !old.has(&FOLDERS) {
-        return Ok(Folders { looks, left });
-    }
-    let columns = old.columns(&FOLDERS, &["ZPROBEDAT", "ZPATH", "ZGITROOT", "ZORIGINURL"]);
-    let sql = format!("SELECT {columns} FROM {} ORDER BY Z_PK", FOLDERS.name);
-    old.each(&sql, [], |row| {
+    let columns = ["ZPROBEDAT", "ZPATH", "ZGITROOT", "ZORIGINURL"];
+    let looks = old.rows(&FOLDERS, &columns, |row| {
         let at = time(row, 0)?;
         let (folder, top, address) = (filled(row, 1)?, filled(row, 2)?, filled(row, 3)?);
-        let look = match (at, folder, top, address) {
+        Ok(match (at, folder, top, address) {
             (Some(at), Some(folder), Some(top), Some(address)) => {
                 look(writer, at, folder, top, &address)
             }
             _ => None,
-        };
-        match look {
-            Some(look) => looks.push(look),
-            None => left += 1,
-        }
-        Ok(true)
+        })
     })?;
+    let rows = looks.len();
+    let looks: Vec<_> = looks.into_iter().flatten().collect();
+    let left = (rows - looks.len()) as u64;
     Ok(Folders { looks, left })
 }
 

@@ -6,6 +6,7 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
 
 use pacer_domain::{Evidence, Fact, SourceId, Tokens};
 use pacer_import_mac::{Error, OldStore};
@@ -66,11 +67,11 @@ fn killed_after_each_batch(sql: &str) -> usize {
         }
         killed += 1;
         assert_eq!(places(&mac), 1);
-        // Killed between the last fact and the word that it was the last, all is there.
-        assert_eq!(mac.check().holds(), mac.facts() == whole.facts());
         mac.store
             .is_full
             .store(false, std::sync::atomic::Ordering::Relaxed);
+        // Killed between the last fact and the word that it was the last, all is there.
+        assert_eq!(mac.check().holds(), mac.facts() == whole.facts());
         let rest = mac.take_in();
         assert!(rest.went_on);
         assert_eq!(places(&mac), 0);
@@ -192,7 +193,7 @@ fn an_older_file_says_less_and_is_still_taken_in() {
 fn a_file_without_the_numbers_is_refused_before_anything_is_stored() {
     let mac = Mac::new();
     mac.change("ALTER TABLE ZTOKENSAMPLE DROP COLUMN ZCACHECREATION1HTOKENS");
-    let error = OldStore::open(&mac.file()).err();
+    let error = OldStore::open(&mac.file(), Path::new("/")).err();
     assert_eq!(error, Some(Error::Lacks("ZCACHECREATION1HTOKENS")));
 }
 
@@ -202,14 +203,14 @@ fn another_file_is_told_apart_from_an_old_store() {
     let open = |name: &str, bytes: &[u8]| {
         let path = mac.file().with_file_name(name);
         fs::write(&path, bytes).unwrap();
-        OldStore::open(&path).err()
+        OldStore::open(&path, Path::new("/")).err()
     };
     assert_eq!(
         open("notes.txt", b"not a database, and longer than a header"),
         Some(Error::NotTheApps)
     );
     assert_eq!(open("empty", b""), Some(Error::NotTheApps));
-    let missing = OldStore::open(&mac.file().with_file_name("none.sqlite")).err();
+    let missing = OldStore::open(&mac.file().with_file_name("none.sqlite"), Path::new("/")).err();
     assert!(matches!(missing, Some(Error::Old { .. })));
     // It is not made either.
     assert!(!mac.file().with_file_name("none.sqlite").exists());

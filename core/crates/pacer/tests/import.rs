@@ -97,7 +97,8 @@ fn folders_of_what_was_taken_in_are_looked_at_right_away() {
             "remote add origin https://git.example/globex/site.git",
         );
         let sql = format!(
-            "UPDATE ZTOKENSAMPLE SET ZORIGINALPROJECTPATH = '{}' WHERE ZSESSIONID = 's-gap'",
+            "UPDATE ZTOKENSAMPLE SET ZPROJECTPATH = '{0}', ZORIGINALPROJECTPATH = '{0}' \
+             WHERE ZSESSIONID = 's-gap'",
             site.display()
         );
         fs::remove_file(home.path(PLACE)).unwrap();
@@ -118,6 +119,32 @@ fn folders_of_what_was_taken_in_are_looked_at_right_away() {
             "{with_daemon}: {by}"
         );
     }
+}
+
+/// What somebody set up is said like anything that is set here, and the alerts stay off.
+#[test]
+fn it_sets_up_what_was_set_up_in_the_app() {
+    let home = home("");
+    let mine = r#"{"metric":"day_cost","above":5,"name":"Mine"}"#;
+    home.text(&format!("config set alert.rule/r1 {mine}"));
+    let said = home.text("import mac-store");
+    let expected = "Set up as in the app: 1 pair of projects, 1 color, 2 budgets, 2 collections, \
+                    2 lists of a collection's folders, 2 limits with alerts, 2 rules for \
+                    alerts, 4 alerts for days or resets.";
+    assert!(said.contains(expected), "{said}");
+    assert!(
+        said.contains("  1 that somebody set otherwise here, which counts\n"),
+        "{said}"
+    );
+    let config = home.text("config");
+    assert!(
+        config.contains("Busy week") && config.contains("Mine"),
+        "{config}"
+    );
+    assert!(!config.contains("Busy day"), "{config}");
+    let again = home.text("import mac-store");
+    assert!(!again.contains("Set up as in the app"), "{again}");
+    assert_eq!(home.text("config"), config);
 }
 
 #[test]

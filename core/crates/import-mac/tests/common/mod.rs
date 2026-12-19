@@ -7,10 +7,15 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pacer_domain::{Fact, LimitReading, Record, Request, UtcMs, WriterId, Zone};
-use pacer_import_mac::{AT_ONCE, Check, Error, OldStore, TakenIn, Target, check, take_in};
+use pacer_domain::{
+    Cost, Fact, FolderObservation, LimitReading, ModelId, PROJECT_RULES, ProjectId, ProviderId,
+    Record, Request, UtcMs, WriterId, Zone, projects_of,
+};
+use pacer_import_mac::{
+    AT_ONCE, Check, Error, OldStore, SetUp, TakenIn, Target, check, set_up, take_in,
+};
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Cursor, Store, UsageSource, Views, WriterRole};
+use pacer_ports::{Batch, Cursor, Deriver, Store, UsageSource, Views, WriterRole};
 use pacer_source_claude::{Places, Transcripts};
 use rusqlite::Connection;
 
@@ -20,6 +25,34 @@ pub const MINUTE: i64 = 60_000;
 pub const DAY: i64 = 24 * 60 * MINUTE;
 
 pub const OPUS: &str = "claude-opus-4-5-20251101";
+
+/// Simple prices, and projects by the real rule: what is a project here decides what somebody
+/// joined.
+#[derive(Default)]
+pub struct Rules(FlatRules);
+
+impl Deriver for Rules {
+    fn cost_version(&self, provider: &ProviderId, model: &ModelId) -> u64 {
+        self.0.cost_version(provider, model)
+    }
+
+    fn project_version(&self) -> u64 {
+        PROJECT_RULES
+    }
+
+    fn cost(&self, request: &Request) -> Option<Cost> {
+        self.0.cost(request)
+    }
+
+    fn projects(
+        &self,
+        writer: &WriterId,
+        folder: &str,
+        looks: &[&FolderObservation],
+    ) -> Vec<(UtcMs, ProjectId)> {
+        projects_of(writer, folder, looks)
+    }
+}
 
 pub struct Mac {
     home: PathBuf,
@@ -54,7 +87,17 @@ impl Mac {
             store: MemoryStore::with_id(WriterId::new("this-mac")),
         };
         mac.change(include_str!("../../../../testdata/mac-store/store.sql"));
+        let preferences = mac.preferences();
+        fs::create_dir_all(preferences.parent().unwrap()).unwrap();
+        let beside = include_bytes!("../../../../testdata/mac-store/preferences.plist");
+        fs::write(preferences, beside).unwrap();
         mac
+    }
+
+    /// What the app kept beside its store.
+    pub fn preferences(&self) -> PathBuf {
+        let name = "YZXWMJ5VBY.com.ericandrechek.pacer.plist";
+        self.home.join("Library/Preferences").join(name)
     }
 
     pub fn file(&self) -> PathBuf {
@@ -70,7 +113,7 @@ impl Mac {
     }
 
     pub fn old(&self) -> OldStore {
-        OldStore::open(&self.file()).unwrap()
+        OldStore::open(&self.file(), &self.home).unwrap()
     }
 
     /// Writes a transcript and reads it.
@@ -88,7 +131,7 @@ impl Mac {
         let mut ledger = self.store.writer(WriterRole::Command).unwrap();
         let known = ledger.checkpoints(&source.id(), None).unwrap();
         let pass = source.catch_up(None, &known, &mut |batch| {
-            ledger.apply(batch, &FlatRules::default()).unwrap();
+            ledger.apply(batch, &Rules::default()).unwrap();
             Ok(())
         });
         pass.unwrap();
@@ -101,7 +144,7 @@ impl Mac {
             ..Batch::default()
         };
         let mut ledger = self.store.writer(WriterRole::Command).unwrap();
-        ledger.apply(batch, &FlatRules::default()).unwrap();
+        ledger.apply(batch, &Rules::default()).unwrap();
     }
 
     pub fn take_in(&self) -> TakenIn {
@@ -114,7 +157,7 @@ impl Mac {
         let mut target = Target {
             store: &self.store,
             ledger: &mut *ledger,
-            rules: &FlatRules::default(),
+            rules: &Rules::default(),
             at_once,
         };
         let mut left = batches;
@@ -125,14 +168,25 @@ impl Mac {
         })
     }
 
+    pub fn set_up(&self) -> SetUp {
+        let mut ledger = self.store.writer(WriterRole::Command).unwrap();
+        let mut target = Target {
+            store: &self.store,
+            ledger: &mut *ledger,
+            rules: &Rules::default(),
+            at_once: AT_ONCE,
+        };
+        set_up(&self.old(), &mut target).unwrap()
+    }
+
+    /// After what somebody set up is here too, as the command does it.
     pub fn check(&self) -> Check {
-        check(
-            &self.old(),
-            &self.store,
-            &FlatRules::default(),
-            &Zone::utc(),
-        )
-        .unwrap()
+        self.set_up();
+        self.check_as_it_is()
+    }
+
+    pub fn check_as_it_is(&self) -> Check {
+        check(&self.old(), &self.store, &Rules::default(), &Zone::utc()).unwrap()
     }
 
     pub fn facts(&self) -> Vec<Fact> {

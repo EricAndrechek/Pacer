@@ -10,169 +10,16 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Params, Row};
 
 use crate::error::{Error, Result};
+use crate::preferences::Preferences;
+
+mod tables;
+
+pub use tables::*;
 
 /// Core Data counts seconds from 2001-01-01.
 const EPOCH_MS: i64 = 978_307_200_000;
 
 const PATIENCE: Duration = Duration::from_secs(10);
-
-/// What is read of one entity.
-pub struct Table {
-    pub name: &'static str,
-    /// What the app calls it, for people.
-    pub entity: &'static str,
-    /// Without one of these nothing is read at all.
-    pub needed: &'static [&'static str],
-    /// An older file can be without one of these. It is then as if the app had not known.
-    pub more: &'static [&'static str],
-}
-
-pub const REQUESTS: Table = Table {
-    name: "ZTOKENSAMPLE",
-    entity: "TokenSample",
-    needed: &[
-        "ZSAMPLEDAT",
-        "ZSESSIONID",
-        "ZMODEL",
-        "ZINPUTTOKENS",
-        "ZOUTPUTTOKENS",
-        "ZCACHEREADTOKENS",
-        "ZCACHECREATION5MTOKENS",
-        "ZCACHECREATION1HTOKENS",
-    ],
-    more: &[
-        "ZDEDUPKEY",
-        "ZTHINKINGTOKENS",
-        "ZORIGINALPROJECTPATH",
-        "ZCCVERSION",
-        "ZSPEED",
-        "ZINFERENCEGEO",
-        "ZSOURCECOSTUSD",
-        "ZACCOUNTID",
-        "ZPROJECTPATH",
-    ],
-};
-pub const WINDOWS: Table = Table {
-    name: "ZRATELIMITSAMPLE",
-    entity: "RateLimitSample",
-    needed: &[],
-    more: &[
-        "ZSAMPLEDAT",
-        "ZACCOUNTID",
-        "ZSOURCE",
-        "ZWINDOW",
-        "ZUSEDPERCENTAGE",
-        "ZRESETSAT",
-    ],
-};
-pub const LIMITS: Table = Table {
-    name: "ZUSAGELIMITSAMPLE",
-    entity: "UsageLimitSample",
-    needed: &[],
-    more: &[
-        "ZSAMPLEDAT",
-        "ZACCOUNTID",
-        "ZSOURCE",
-        "ZKIND",
-        "ZPERCENT",
-        "ZRESETSAT",
-        "ZMODELID",
-        "ZMODELDISPLAYNAME",
-        "ZSURFACE",
-        "ZSEVERITY",
-        "ZISACTIVE",
-    ],
-};
-pub const EXTRA_USAGE: Table = Table {
-    name: "ZEXTRAUSAGESAMPLE",
-    entity: "ExtraUsageSample",
-    needed: &[],
-    more: &["ZSAMPLEDAT", "ZACCOUNTID", "ZSOURCE", "ZAMOUNTCENTS"],
-};
-pub const ARCHIVE: Table = Table {
-    name: "ZACCOUNTUSAGEARCHIVE",
-    entity: "AccountUsageArchive",
-    needed: &[],
-    more: &[
-        "ZSAMPLEDAT",
-        "ZACCOUNTID",
-        "ZSOURCE",
-        "ZKIND",
-        "ZWINDOW",
-        "ZUSEDPERCENTAGE",
-        "ZRESETSAT",
-        "ZLIMITKIND",
-        "ZMODELID",
-        "ZMODELDISPLAYNAME",
-        "ZSURFACE",
-        "ZSEVERITY",
-        "ZISACTIVE",
-        "ZAMOUNTCENTS",
-    ],
-};
-pub const ACTIVATIONS: Table = Table {
-    name: "ZACCOUNTACTIVATION",
-    entity: "AccountActivation",
-    needed: &[],
-    more: &[
-        "ZSTARTEDAT",
-        "ZENDEDAT",
-        "ZACCOUNTID",
-        "ZROOTPATH",
-        "ZSOURCE",
-    ],
-};
-pub const ACCOUNTS: Table = Table {
-    name: "ZACCOUNT",
-    entity: "Account",
-    needed: &[],
-    more: &["ZID", "ZORGANIZATIONNAME"],
-};
-pub const PLANS: Table = Table {
-    name: "ZZ002ACCOUNTPLANEVENT",
-    entity: "AccountPlanEvent",
-    needed: &[],
-    more: &[
-        "ZOBSERVEDAT",
-        "ZACCOUNTID",
-        "ZSUBSCRIPTIONTYPE",
-        "ZRATELIMITTIER",
-    ],
-};
-pub const FOLDERS: Table = Table {
-    name: "ZPROJECTPATHPROBE",
-    entity: "ProjectPathProbe",
-    needed: &[],
-    more: &["ZPROBEDAT", "ZPATH", "ZGITROOT", "ZORIGINURL"],
-};
-pub const DAYS: Table = Table {
-    name: "ZDAILYAGGREGATE",
-    entity: "DailyAggregate",
-    needed: &[],
-    more: &[
-        "ZDATE",
-        "ZMODEL",
-        "ZINPUTTOKENS",
-        "ZOUTPUTTOKENS",
-        "ZCACHEREADTOKENS",
-        "ZCACHECREATION5MTOKENS",
-        "ZCACHECREATION1HTOKENS",
-        "ZTOTALCOSTUSD",
-    ],
-};
-
-const ALL: [&Table; 10] = [
-    &REQUESTS,
-    &WINDOWS,
-    &LIMITS,
-    &EXTRA_USAGE,
-    &ARCHIVE,
-    &ACTIVATIONS,
-    &ACCOUNTS,
-    &PLANS,
-    &FOLDERS,
-    &DAYS,
-];
 
 /// The Mac app's old store, open for reading. All that is read is of one moment, whatever
 /// the app writes meanwhile.
@@ -180,10 +27,14 @@ pub struct OldStore {
     db: Connection,
     id: String,
     columns: BTreeMap<&'static str, BTreeSet<String>>,
+    /// `None` where the file has none beside it, as a copy of it alone.
+    pub(crate) preferences: Option<Preferences>,
+    pub(crate) home: PathBuf,
 }
 
 impl OldStore {
-    pub fn open(path: &Path) -> Result<Self> {
+    /// `home` is the folder that the app wrote `~` for.
+    pub fn open(path: &Path, home: &Path) -> Result<Self> {
         let db = open(path)?;
         let id = db.query_row("SELECT Z_UUID FROM Z_METADATA", [], |row| row.get(0));
         let id = match id {
@@ -203,7 +54,13 @@ impl OldStore {
             let of = of.query_map([table.name], |row| row.get::<_, String>(0))?;
             columns.insert(table.name, of.collect::<rusqlite::Result<BTreeSet<_>>>()?);
         }
-        let old = Self { db, id, columns };
+        let old = Self {
+            db,
+            id,
+            columns,
+            preferences: Preferences::beside(path),
+            home: home.to_owned(),
+        };
         if !old.has(&REQUESTS) {
             return Err(Error::NotTheApps);
         }
@@ -218,6 +75,10 @@ impl OldStore {
     /// What Core Data calls this file. A copy has the same.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub fn has_preferences(&self) -> bool {
+        self.preferences.is_some()
     }
 
     /// What newer files have and this one does not, as the app calls it.
@@ -262,6 +123,26 @@ impl OldStore {
     pub(crate) fn columns(&self, table: &Table, columns: &[&str]) -> String {
         let columns = columns.iter().map(|column| self.column(table, column));
         columns.collect::<Vec<_>>().join(", ")
+    }
+
+    /// What `read` makes of every row of the table, from these columns in this order and as
+    /// the app made them. Nothing where the file has no such table.
+    pub(crate) fn rows<T>(
+        &self,
+        table: &Table,
+        columns: &[&str],
+        mut read: impl FnMut(&Row) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let mut rows = vec![];
+        if self.has(table) {
+            let columns = self.columns(table, columns);
+            let sql = format!("SELECT {columns} FROM {} ORDER BY Z_PK", table.name);
+            self.each(&sql, [], |row| {
+                rows.push(read(row)?);
+                Ok(true)
+            })?;
+        }
+        Ok(rows)
     }
 
     /// Until `each` says that it has enough.
@@ -351,6 +232,16 @@ pub fn real(row: &Row, column: usize) -> Result<Option<f64>> {
 
 pub fn time(row: &Row, column: usize) -> Result<Option<UtcMs>> {
     Ok(real(row, column)?.and_then(moment))
+}
+
+/// A list of texts, which the app kept as JSON in one column. `None` where it is another
+/// thing, which is not the same as an empty one.
+pub fn texts(row: &Row, column: usize) -> Result<Option<Vec<String>>> {
+    Ok(match row.get_ref(column)? {
+        ValueRef::Null => Some(vec![]),
+        ValueRef::Blob(json) | ValueRef::Text(json) => serde_json::from_slice(json).ok(),
+        _ => None,
+    })
 }
 
 /// SQLite keeps a whole number of seconds as one. The app had read milliseconds.

@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::{AccountId, AccountLink, ProviderId, SessionId, WriterId};
+use pacer_domain::{AccountId, AccountLink, SessionId, WriterId};
 use pacer_source_claude::mac;
 
-use crate::SOURCE;
 use crate::error::Result;
+use crate::is_marked;
 use crate::old::{ACTIVATIONS, OldStore, REQUESTS, filled, int};
 
 /// What the rows of one session have said so far.
@@ -30,10 +30,7 @@ pub fn unfounded(
     made: &[AccountLink],
     writer: &WriterId,
 ) -> Result<u64> {
-    let is_imported = |link: &&AccountLink| {
-        let mark = link.extras.get(&ProviderId::new(SOURCE), "reader");
-        link.writer == *writer && mark.is_some()
-    };
+    let is_imported = |link: &&AccountLink| link.writer == *writer && is_marked(&link.extras);
     let linked: BTreeMap<&str, Option<&AccountId>> = here
         .iter()
         .filter(is_imported)

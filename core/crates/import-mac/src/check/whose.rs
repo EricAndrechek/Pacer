@@ -2,14 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use pacer_domain::{
-    AccountId, AccountLinks, FolderObservation, ProjectId, Projects, Request, UtcMs,
-};
-use pacer_ports::{Deriver, Dim, Store, UsageQuery};
+use pacer_domain::{AccountId, AccountLinks, ProjectId, Request, UtcMs};
+use pacer_ports::{Deriver, Store};
 use pacer_source_claude::mac;
 
 use crate::error::Result;
 use crate::old::OldStore;
+use crate::projects::Here;
 use crate::requests::samples;
 
 /// Requests of the old file by whether the same account has them.
@@ -35,13 +34,7 @@ pub fn check(
     rules: &dyn Deriver,
     owners: &AccountLinks,
 ) -> Result<(Whose, Map)> {
-    let folders = store.folders()?.value;
-    let looks: Vec<_> = folders.iter().flat_map(|folder| &folder.looks).collect();
-    let projects = Projects::new(&looks, &held(store)?, &[]);
-    let here = folders.iter().filter(|it| it.writer == *store.id());
-    let here: HashMap<&str, Vec<&FolderObservation>> = here
-        .map(|it| (it.folder.as_str(), it.looks.iter().collect()))
-        .collect();
+    let here = Here::read(store, rules)?;
 
     // The same few for every row.
     let mut names: HashMap<String, Option<AccountId>> = HashMap::new();
@@ -65,11 +58,8 @@ pub fn check(
             (None, _) => whose.nobody_there += 1,
         }
 
-        let project = project(&request, &mut of_folder, |folder| {
-            let looks = here.get(folder).map_or(&[][..], Vec::as_slice);
-            rules.projects(store.id(), folder, looks)
-        });
-        let landed = project.map(|project| projects.shown_as(&project).clone());
+        let project = project(&request, &mut of_folder, |folder| here.names(folder));
+        let landed = project.map(|project| here.projects.shown_as(&project).clone());
         let of = map.entry(sample.project.unwrap_or_default()).or_default();
         *of.entry(landed).or_default() += 1;
         Ok(true)
@@ -89,17 +79,4 @@ fn project(
     let all = known.get(folder)?;
     let begun = all.partition_point(|(from, _)| *from <= request.at);
     Some(all[begun.checked_sub(1)?].1.clone())
-}
-
-/// Every project that there is work in here, looked at or not.
-fn held(store: &dyn Store) -> Result<Vec<ProjectId>> {
-    let query = UsageQuery {
-        by: vec![Dim::Project],
-        ..UsageQuery::default()
-    };
-    let rows = store.usage(&query)?.value.into_iter();
-    Ok(rows
-        .filter_map(|row| row.by.into_iter().next()?)
-        .map(ProjectId::new)
-        .collect())
 }

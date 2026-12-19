@@ -132,8 +132,9 @@ mod tests {
         };
         let cut = copy(TRANSCRIPT, Some("m1"), false, 500);
         let end = copy(TRANSCRIPT, Some("m1"), true, 500);
-        assert!(less(&[cut.clone(), row.clone()], &[cut.clone()]));
-        assert!(!less(&[cut, row.clone()], &[row.clone()]));
+        let copies = [cut.clone(), row.clone()];
+        assert!(less(&copies, &[cut]));
+        assert!(!less(&copies, std::slice::from_ref(&row)));
         assert!(!less(&[end.clone(), row.clone()], &[end]));
         // The end of another message says nothing of this one.
         let other = copy(TRANSCRIPT, Some("m2"), true, 500);
