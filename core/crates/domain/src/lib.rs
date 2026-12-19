@@ -24,6 +24,7 @@ mod record;
 mod request;
 mod session;
 mod setting;
+pub mod settings;
 mod time;
 mod tokens;
 mod total;
@@ -43,7 +44,9 @@ pub use limit::{
     same_cycle, settle_limits,
 };
 pub use machine::{MachineObservation, StoreFile};
-pub use project::{PROJECT_RULES, Project, ProjectChoice, Projects, Suggestion, Why, projects_of};
+pub use project::{
+    PROJECT_RULES, Project, ProjectChoice, ProjectPair, Projects, Suggestion, Why, projects_of,
+};
 pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};
 pub use request::{ReportedCost, Request, RequestId, TRANSCRIPT, settle};
 pub use session::{SessionEvent, SessionEventKind};

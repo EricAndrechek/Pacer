@@ -26,6 +26,7 @@ pub struct Answers {
     machines: Vec<MachineObservation>,
     errors: Vec<ProviderError>,
     settings: Vec<Option<SettingChange>>,
+    all_settings: Vec<SettingChange>,
     records: Vec<String>,
 }
 
@@ -145,6 +146,7 @@ pub fn answers(store: &dyn Views) -> Answers {
         machines: ok(store.machines()).value,
         errors: ok(store.errors(second_noon)).value,
         settings,
+        all_settings: ok(store.settings()).value,
         records,
     }
 }

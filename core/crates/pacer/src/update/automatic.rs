@@ -1,25 +1,19 @@
 //! The switch: whether the daemon updates Pacer by itself.
 
-use pacer_domain::SettingScope;
+use pacer_domain::settings::SettingName;
+use pacer_engine::holds;
 use pacer_platform_native::services::Manager;
 use pacer_ports::{Store, StoreResult};
 use pacer_store_sqlite::SqliteStore;
 use pacer_update::{Asked, CHECK_EVERY, Origin};
-use serde_json::Value;
 
 use super::{Here, not_itself};
 use crate::Failure;
 use crate::open::{Pacer, VERSION, cannot_open};
 
-/// For this computer alone: who looks after the program is different on each.
-const KEY: &str = "update.automatic";
-
 /// What somebody set it to, or `None`.
 pub fn setting(store: &dyn Store) -> StoreResult<Option<bool>> {
-    let set = store.setting(KEY, &SettingScope::Machine(store.id().clone()))?;
-    let value = set.and_then(|set| set.value);
-    // A word of a later version. What it turns on is not known, so nothing is done.
-    Ok(value.map(|value| value.as_bool().unwrap_or(false)))
+    Ok(holds(store, &SettingName::UpdateAutomatic)?.and_then(|on| on.as_bool()))
 }
 
 /// For the install script, after another version was put here: what becomes of the daemon
@@ -69,9 +63,7 @@ pub fn turn(here: &Here, on: bool) -> Result<String, Failure> {
     if let Origin::Managed { instead } = here.origin() {
         return Err(not_itself(instead));
     }
-    Pacer::for_usage()?
-        .set(KEY, Value::Bool(on))
-        .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))?;
+    Pacer::for_usage()?.set(&SettingName::UpdateAutomatic, Some(&on.into()))?;
     is_on(here)
 }
 

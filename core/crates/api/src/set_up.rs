@@ -1,0 +1,155 @@
+//! What people set up: `/v1/settings`, and what that comes to, `/v1/projects` and
+//! `/v1/collections`.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{Moment, ProjectIs};
+
+/// What the path of each setting begins with.
+pub const SETTING: &str = "/v1/settings/";
+
+/// Where the setting `name` about these is read and changed. A part can have anything in it.
+pub fn setting_path(name: &str, about: &[String]) -> String {
+    let mut path = format!("{SETTING}{name}");
+    for part in about {
+        path.push('/');
+        for byte in part.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte) {
+                path.push(char::from(byte));
+            } else {
+                path += &format!("%{byte:02X}");
+            }
+        }
+    }
+    path
+}
+
+/// `/v1/settings`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    pub settings: Vec<Setting>,
+}
+
+/// `/v1/settings/<name>/<about>…`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OneSetting {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    #[serde(flatten)]
+    pub setting: Setting,
+}
+
+/// A setting, as it stands.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setting {
+    /// One of the words of `core/docs/settings.md`.
+    pub name: &'static str,
+    /// What it is about, part by part. Nothing where there is one for everything.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<String>,
+    /// For this computer alone, or for every one.
+    pub here: bool,
+    /// What holds. Absent where nothing was said and no rule is the same for everybody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// When somebody said so. Absent where nobody did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<Moment>,
+    /// Why what was said is not what holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// `/v1/projects`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllProjects {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    pub projects: Vec<Project>,
+    /// What people said about two of them.
+    pub pairs: Vec<Pair>,
+    /// Two that may be one, and nobody said anything yet.
+    pub suggestions: Vec<MaybeOne>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Project {
+    #[serde(flatten)]
+    pub is: ProjectIs,
+    /// Every other name that counts for it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<Budget>,
+}
+
+/// In dollars, and what was used of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Budget {
+    pub on: bool,
+    #[serde(rename = "dayUSD", skip_serializing_if = "Option::is_none")]
+    pub day_usd: Option<f64>,
+    #[serde(rename = "weekUSD", skip_serializing_if = "Option::is_none")]
+    pub week_usd: Option<f64>,
+    #[serde(rename = "usedTodayUSD")]
+    pub used_today_usd: f64,
+    /// Today and on the six days before.
+    #[serde(rename = "usedInWeekUSD")]
+    pub used_in_week_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pair {
+    pub project: String,
+    /// What both are shown as, if they are one.
+    pub other: String,
+    pub one: bool,
+    pub said_at: Moment,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MaybeOne {
+    pub project: String,
+    pub other: String,
+    pub why: String,
+}
+
+/// `/v1/collections`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collections {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    pub collections: Vec<Collection>,
+}
+
+/// As it was set up, and what is in it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hex: Option<String>,
+    pub order: i64,
+    pub projects: Vec<String>,
+    pub inside: Vec<String>,
+    pub except: Vec<String>,
+    /// Of this computer.
+    pub folders: Vec<String>,
+    /// The id of every project in it.
+    pub holds: Vec<String>,
+}

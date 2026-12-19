@@ -269,6 +269,10 @@ impl Views for SqliteStore {
         Ok(found.value)
     }
 
+    fn settings(&self) -> StoreResult<Answer<Vec<SettingChange>>> {
+        self.answer("reading the settings", records::settings)
+    }
+
     fn records_after(&self, cursor: Cursor, limit: usize) -> StoreResult<(Vec<Record>, Cursor)> {
         let found = self.answer("reading records", |db| {
             let after = i64::try_from(cursor.0).unwrap_or(i64::MAX);

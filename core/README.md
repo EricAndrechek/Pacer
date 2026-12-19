@@ -5,7 +5,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 
 | Crate | Owns |
 | --- | --- |
-| `crates/domain` | facts, ids, the [record format](docs/record-format.md), the pure rules: which copy wins, whose request it was, cycles, days |
+| `crates/domain` | facts, ids, the [record format](docs/record-format.md), [what people set up](docs/settings.md), the pure rules: which copy wins, whose request it was, cycles, days |
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
 | `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
 | `crates/store-sqlite` | the store in one SQLite file, and the only SQL but for the next one |
@@ -15,7 +15,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them |
 | `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), and answering the API |
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
-| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, [`setup` and `doctor`](docs/setup.md), [`import`](docs/import-mac.md), and `daemon`), and the one place where implementations are chosen |
+| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), [`import`](docs/import-mac.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again |

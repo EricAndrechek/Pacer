@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use std::{fs, process, thread};
 
-use pacer_api::{About, SOCKET, WindowName, WindowNames};
+use pacer_api::{About, SOCKET};
 use pacer_daemon::{
     Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, only_one, renew, run_errands,
     take_telemetry,
@@ -15,10 +15,9 @@ use pacer_daemon::{
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{SystemClock, SystemWatcher, background, files, signals};
 use pacer_ports::{Clock, Secret, Store};
-use pacer_source_claude::API_WINDOWS;
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
-use crate::open::{Pacer, VERSION, locations};
+use crate::open::{Pacer, VERSION, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
@@ -71,12 +70,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         store,
         clock,
         zone: zone(),
-        names: WindowNames::new(API_WINDOWS.map(|it| WindowName {
-            window: it.window,
-            field: it.field,
-            label: it.label,
-            group: it.group,
-        })),
+        names: window_names(),
         say: Box::new(say),
     });
 

@@ -6,6 +6,7 @@ mod asked;
 mod limits;
 pub(crate) mod question;
 mod sessions;
+mod set_up;
 mod understood;
 mod usage;
 

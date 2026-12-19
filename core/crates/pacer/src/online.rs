@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::{Errand, Looked, NowAndThen};
-use pacer_domain::{AccountId, Day, SettingScope, UtcMs};
+use pacer_domain::settings::SettingName;
+use pacer_domain::{AccountId, Day, UtcMs};
+use pacer_engine::holds;
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Clock, Keychain, Store, StoreResult, Web};
 use pacer_source_claude::{Asking, LoginSeen, LoginState, NoLogin, logins, signed_in_at};
@@ -74,23 +76,16 @@ const THINGS: [(&str, Thing); 3] = [
 
 impl Thing {
     /// For this computer alone, as the logins and the daemon are.
-    const fn key(self) -> &'static str {
+    const fn name(self) -> SettingName {
         match self {
-            Self::Limits => "online.limits",
-            Self::Prices => "online.prices",
-            Self::Keychain => "online.keychain",
+            Self::Limits => SettingName::OnlineLimits,
+            Self::Prices => SettingName::OnlinePrices,
+            Self::Keychain => SettingName::OnlineKeychain,
         }
     }
 
-    /// The last is off until somebody turns it on, the others are on until turned off.
     fn setting(self, store: &dyn Store) -> StoreResult<bool> {
-        let scope = SettingScope::Machine(store.id().clone());
-        let set = store.setting(self.key(), &scope)?;
-        let value = set.and_then(|set| set.value);
-        // A word of a later version. What it turns on is not known, so nothing is done.
-        Ok(value.map_or(self != Self::Keychain, |value| {
-            value.as_bool().unwrap_or(false)
-        }))
+        Ok(holds(store, &self.name())? == Some(true.into()))
     }
 
     /// Somebody may have turned it off, and that cannot be read: then it is.
@@ -216,8 +211,7 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::Help => return Ok(HELP.to_owned()),
         Task::Show => {}
         Task::Turn(thing, on) => Pacer::for_limits(std::sync::Arc::new(SystemClock))?
-            .set(thing.key(), on.into())
-            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))?,
+            .set(&thing.name(), Some(&on.into()))?,
     }
     show()
 }
