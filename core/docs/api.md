@@ -23,7 +23,9 @@ FILTER=APIVectorTests`.
 ## How
 
 - `GET` and nothing else, one request for each connection, HTTP/1.1. Answers are JSON, fields in
-  alphabetical order, moments in ISO 8601, UTC and whole seconds.
+  alphabetical order, moments in ISO 8601, UTC and whole seconds. [What screens are drawn
+  from](#what-screens-are-drawn-from) is written while it is read: in one line, fields in the
+  order of the tables, and without a length.
 - **A field that is not there means "not known".** It is never sent as `null` or as 0 instead.
   Skip fields you do not know; new ones can appear.
 - `?account=` takes an id, the first four or more characters of one, or `unattributed`.
@@ -172,6 +174,126 @@ Server-sent events, one connection for as long as it is wanted.
 | `account` with `activeAccountId`, `since` | Served: another account is logged in. Not sent when nobody knows any more who is. |
 | `clients` | The app's. |
 | a comment, every 20 s | Served, so that both ends notice when the other is gone. |
+
+## What screens are drawn from
+
+Not in the app's API: what its windows read from its own store, and any other program that shows
+more than the routes above say. They are general on purpose. `/v1/usage` is the one question about
+use, `/v1/limits/readings` the one about limits, and `/v1/changes` says when to ask again. How
+things are now stays with `/v1/snapshot` and `/v1/accounts`.
+
+They refuse with 400 what they do not know, a misspelt parameter too, and the text says what there
+is. A parameter without a value is as one that is not there. **A long answer can break off**, when
+the store or the connection does: it has no length, and what came is then no JSON.
+
+### `/v1/usage?from=&to=&grain=&by=&agent=&account=&project=&model=&session=&folder=`
+
+What was used, in stretches of time and by whatever is asked for. Without a parameter it is one row
+with all there ever was.
+
+| Parameter | |
+| --- | --- |
+| `from`, `to` | A day of this computer's time zone, `2026-12-18`, and both are in it. Or a moment, `2026-12-18T09:00:00Z`, and `to` is the first one that is not. Use is kept by the quarter of an hour, so a moment within one means all of it; `from` and `to` of the answer say what it is about. |
+| `grain` | `all` (the usual), `month`, `day`, `hour` or `quarter`. Hours are those on the clock here, which can begin in the middle of one of UTC. |
+| `by` | Any of `agent`, `account`, `project`, `model`, `session` and `folder`, with commas. |
+| the same six names | Only what is of that one. Several of one add up: `model=a&model=b`. `account` as everywhere here; the others are whole ids, as the rows have them. A `folder` is one that an agent ran in, exactly, and not what is in it. |
+
+Claude Code's use of two days by model, `?from=2026-12-17&to=2026-12-18&grain=day&by=model`
+(shortened to one row and laid out to be read):
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
+  "from": "2026-12-17T05:00:00Z", "to": "2026-12-19T05:00:00Z", "grain": "day", "by": ["model"],
+  "rows": [
+    { "date": "2026-12-17", "model": "claude-opus-5", "requests": 412, "sessions": 9,
+      "firstAt": "2026-12-17T13:02:11Z", "lastAt": "2026-12-18T01:40:59Z",
+      "input": 51200, "output": 402113, "cacheRead": 61200345, "cacheCreation5m": 1804220,
+      "cacheCreation1h": 0, "thinking": 120034,
+      "costUSD": 52.1853725, "cost": { "input": 0.256, "output": 10.052825,
+        "cacheRead": 30.6001725, "cacheCreation5m": 11.276375, "cacheCreation1h": 0 },
+      "unpriced": 0 } ],
+  "allUnderstood": true }
+```
+
+| Field | |
+| --- | --- |
+| `revision` | Nothing that came to the store until then is missing. For `/v1/changes`. |
+| `rows[]` | The oldest first. A stretch in which nothing was used has none. |
+| `month`, `date` or `at` | The stretch, by `grain`: `2026-12`, `2026-12-18`, or when the hour or the quarter began. |
+| `agent`, `account`, `project`, `model`, `session`, `folder` | The id of each in `by`, absent where nobody knows it. `account` is then `unattributed`, as in `/v1/accounts`. |
+| `requests`, `firstAt`, `lastAt` | How many, and when the first and the last were. |
+| `sessions` | How many sessions made them. One can be in several rows, so these do not add up: ask with a wider `grain` or less in `by`. |
+| `input`, `output`, `cacheRead`, `cacheCreation5m`, `cacheCreation1h` | Tokens, as in `/v1/usage/daily`. |
+| `thinking` | How much of `output` it is, where the agent says it. |
+| `inputMixed` | Input of an agent that does not tell whether it came from a cache, which is in none of the others. |
+| `costUSD` | By the price at the time of each request. Absent when none of them has a known price. |
+| `cost` | What each kind of token cost. Together they are `costUSD`, to the last digit (add them as decimals, or rounded to nine places). |
+| `unpriced` | How many requests are in no cost, because nobody knows their price. |
+| `projects[]` with `id`, `name`, `path`, `repository` | There with `by=project` or `by=session`: what to show for the ids. `path` is the folder on this computer. A project that has several folders, or had another address, is one. |
+| `sessions[]` with `id`, `name`, `client`, `model`, `project` | There with `by=session`. `name` is what a person called it, `client` the version of the agent that it ended with, `model` the one that it used most, `project` the id of the one it was in last; the last two of all it ever did. |
+| `allUnderstood`, `notUnderstood` | As above, of that time. |
+
+Those are answers to: a chart of the days (`grain=day`), a heat map with a count of sessions
+(`grain=day`), the hours of one day (`grain=hour&from=<day>&to=<day>`), what a project's sessions
+cost (`by=session&project=`), the folders in a project (`by=folder&project=`), which accounts were
+used today (`by=account&from=<day>`), an export (`grain=day&by=model`).
+
+### `/v1/limits/readings?from=&to=&account=&window=`
+
+Every reading there is, as it came and not one for each bucket. Of the last 24 hours without
+`from`, up to now without `to`; both as above, to the second. `account` is the one that is logged in
+without it. `window` takes the `identity` of one, and several add up.
+
+`?from=2026-12-18T09:00:00Z&window=seven_day`:
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
+  "account": "0a1b2c3d-0000-4000-8000-000000000000", "from": "2026-12-18T09:00:00Z",
+  "readings": [
+    { "window": "seven_day", "at": "2026-12-18T09:00:41Z", "usedPercent": 41,
+      "resetsAt": "2026-12-21T17:00:00Z", "source": "plugin" } ],
+  "windows": [
+    { "identity": "seven_day", "label": "7-day", "group": "weekly", "lengthSeconds": 604800 } ] }
+```
+
+| Field | |
+| --- | --- |
+| `readings[]` | The oldest first, of all windows. One that says no number is left out. |
+| `window`, `at`, `usedPercent`, `resetsAt` | `resetsAt` is as the server said it, which differs by some seconds from one reading to the next of the same window. |
+| `source` | Who told: `plugin`, `statusline`, `oauth`. |
+| `undated` | `true` when nobody said of when it is, as with some of a statusline's: it was heard at `at` and can be an older one. Absent otherwise. |
+| `windows[]` with `identity`, `label`, `group`, `lengthSeconds` | Those that were read in that time, with the names that `/v1/snapshot` has for them. |
+
+What comes next can be asked for with the last `at` as `from`: the readings of that second come
+once more. Several sessions tell of one limit, at different times, and what one says can be older
+than what another just said. The level to believe is the snapshot's.
+
+### `/v1/changes?since=<revision>`
+
+Server-sent events, each with what answers can be wrong about since the one before. The first one
+comes at once: what changed since `since`, the `revision` of an earlier event or answer, and
+everything without it or when that is not known, as after the daemon began anew.
+
+```
+event: changes
+data: {"revision":48217,"topics":["usage","sessions"]}
+
+: keepalive
+```
+
+| Topic | Ask again |
+| --- | --- |
+| `usage` | `/v1/usage`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
+| `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
+| `limits` | `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot` |
+| `accounts` | `/v1/accounts`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
+| `projects` | What has names of projects in it: they can be called something else, or be one |
+| `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
+
+An event says no more than that, so that whoever shows one thing asks for one thing. While an agent
+works there is one every second or so. **The clock changes answers too, and nothing here tells of
+it:** that a day ended, a window reset, or how long ago something was. Topics that you do not know
+are for a newer Pacer's answers: skip them.
 
 ### Not here
 

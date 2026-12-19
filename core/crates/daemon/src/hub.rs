@@ -1,17 +1,18 @@
 //! What the thread that takes things in and those that answer have in common.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{About, Snapshot, Telemetry, WindowNames, seconds_between};
+use pacer_api::{About, Changed, Changes, Snapshot, Telemetry, WindowNames, seconds_between};
 use pacer_domain::{Fact, UtcMs, Zone};
-use pacer_engine::{self as engine, Current, Freshness};
-use pacer_ports::{Clock, Revision, Store, StoreResult};
+use pacer_engine::{self as engine, Current, Freshness, News};
+use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic};
 
 use crate::answers::Answers;
 use crate::bell::Bell;
 use crate::keep::Keep;
-use crate::routes::{self, Reply};
+use crate::routes::{self, Refused, Reply};
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
@@ -50,6 +51,12 @@ pub struct Hub {
 struct State {
     /// Counts the times there was something to tell.
     news: u64,
+    /// Up to which every change is in `changed`, and since when: from before that, or from
+    /// another process that wrote, nobody knows what it was.
+    revision: Revision,
+    known_from: Revision,
+    /// When each changed last.
+    changed: BTreeMap<Changed, Revision>,
     up_to_date: Vec<String>,
     folders_left: usize,
     telemetry: Option<Telemetry>,
@@ -69,6 +76,23 @@ struct Kept {
 pub struct Now {
     pub snapshot: Snapshot,
     pub account: Option<Current>,
+}
+
+fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
+    let topics = news.topics.iter().filter_map(|topic| match topic {
+        Topic::Usage => Some(Changed::Usage),
+        Topic::Sessions => Some(Changed::Sessions),
+        Topic::Limits => Some(Changed::Limits),
+        Topic::Accounts => Some(Changed::Accounts),
+        // A project of another machine can be called by that one's name.
+        Topic::Machines => Some(Changed::Projects),
+        Topic::Gaps => Some(Changed::Gaps),
+        // Every request names its folder. It is news once that was looked at.
+        Topic::Folders => None,
+        // In no answer.
+        Topic::Errors | Topic::Settings => None,
+    });
+    topics.chain((news.looked > 0).then_some(Changed::Projects))
 }
 
 impl Hub {
@@ -132,9 +156,33 @@ impl Hub {
         if fresh.state == engine::State::CaughtUp {
             self.bell.done();
         }
+        if state.revision != news.from {
+            state.known_from = news.from;
+        }
+        state.revision = news.to;
+        let changed = changed_by(news).map(|topic| (topic, news.to));
+        state.changed.extend(changed);
         if by_others || !news.topics.is_empty() || news.looked > 0 {
             state.news += 1;
             self.told.notify_all();
+        }
+    }
+
+    /// What answers of revision `since` can be wrong about by now: everything, when that is
+    /// not known.
+    pub(crate) fn changes_since(&self, since: Option<Revision>) -> Changes {
+        let state = self.state();
+        let known = state.known_from..=state.revision;
+        let topics = match since.filter(|since| known.contains(since)) {
+            Some(since) => {
+                let newer = state.changed.iter().filter(|(_, at)| **at > since);
+                newer.map(|(topic, _)| *topic).collect()
+            }
+            None => Changed::ALL.into(),
+        };
+        Changes {
+            revision: state.revision.0,
+            topics,
         }
     }
 
@@ -210,16 +258,32 @@ impl Hub {
     pub(crate) fn reply(&self, target: &str) -> Reply {
         let reply = match target {
             "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
-            _ => {
-                let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
-                self.with(self.clock().now(), |answers| routes::reply(answers, target))
-            }
+            _ => self.in_turn(|answers| routes::reply(answers, target)),
         };
-        reply.unwrap_or_else(|error| {
-            // For whoever runs it. Who asked can only try again.
-            self.say(&format!("A question could not be answered: {error}."));
-            Reply::not_yet()
+        reply.unwrap_or_else(|error| self.unanswered(&error))
+    }
+
+    /// What `ask` finds out, or what to say to whoever asked instead.
+    pub(crate) fn ask<T>(
+        &self,
+        ask: impl FnOnce(&Answers) -> Result<T, Refused>,
+    ) -> Result<T, Reply> {
+        self.in_turn(ask).map_err(|refused| match refused {
+            Refused::Reply(reply) => reply,
+            Refused::Store(error) => self.unanswered(&error),
         })
+    }
+
+    /// One answer after the other.
+    fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
+        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        self.with(self.clock().now(), ask)
+    }
+
+    fn unanswered(&self, error: &StoreError) -> Reply {
+        // For whoever runs it. Who asked can only try again.
+        self.say(&format!("A question could not be answered: {error}."));
+        Reply::not_yet()
     }
 
     /// How things are for everybody. One answer for all who ask.

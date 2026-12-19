@@ -6,15 +6,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use pacer_api::{AccountChange, FRESH, KEEPALIVE, Moment, frame, public_id};
+use pacer_api::{AccountChange, FRESH, KEEPALIVE, Moment, frame, public_id, short_frame};
+use pacer_ports::Revision;
 
 use crate::door::Door;
 use crate::hall::Hall;
 use crate::http::{self, Line};
 use crate::hub::Hub;
-use crate::routes::{FROM_THE_STORE, Reply};
+use crate::long;
+use crate::routes::{FROM_THE_STORE, Reply, pairs};
 
 const STREAM: &str = "/v1/stream";
+const CHANGES: &str = "/v1/changes";
 
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -31,7 +34,8 @@ pub const GUEST: &str = "guest";
 pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
-    all.push(STREAM);
+    all.extend(long::PATHS);
+    all.extend([STREAM, CHANGES]);
     all
 }
 
@@ -175,6 +179,10 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
         refused
     } else if path == STREAM {
         return stream(line, hub);
+    } else if path == CHANGES {
+        return changes(line, hub, query);
+    } else if long::PATHS.contains(&path) {
+        return long::answer(line, hub, path, query);
     } else if FROM_THE_STORE.contains(&path) {
         hub.reply(&request.target)
     } else {
@@ -183,13 +191,62 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
     http::write(line, &reply)
 }
 
-/// Says how things are, and again whenever there is news.
-fn stream(line: &mut dyn Line, hub: &Hub) -> io::Result<()> {
+fn begin_stream(line: &mut dyn Line) -> io::Result<()> {
     line.patience(http::PATIENCE)?;
     line.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\
           Connection: keep-alive\r\n\r\n",
-    )?;
+    )
+}
+
+/// Waits for news after `news`. `false` when there will be none, as the daemon ends.
+fn wait_for_news(line: &mut dyn Line, hub: &Hub, news: u64) -> io::Result<bool> {
+    while hub.news() == news {
+        hub.wait_for_news(news, KEEPALIVE_EVERY);
+        if hub.bell.is_stopping() {
+            return Ok(false);
+        }
+        if hub.news() == news {
+            line.write_all(KEEPALIVE.as_bytes())?;
+        }
+    }
+    Ok(true)
+}
+
+/// Says what changed since the revision in `?since=`, at once, and then again whenever
+/// something does.
+fn changes(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
+    let mut since = None;
+    for (name, value) in pairs(query) {
+        match (name.as_str(), value.parse().map(Revision)) {
+            ("since", _) if value.is_empty() => {}
+            ("since", Ok(revision)) => since = Some(revision),
+            _ => {
+                let why = "It takes \"since\" and the number of a revision, or nothing\n";
+                return http::write(line, &Reply::text(400, why));
+            }
+        }
+    }
+    begin_stream(line)?;
+    let mut is_first = true;
+    loop {
+        // Before looking, as in `stream`.
+        let news = hub.news();
+        let changes = hub.changes_since(since);
+        if is_first || !changes.topics.is_empty() {
+            line.write_all(short_frame("changes", &changes).as_bytes())?;
+        }
+        is_first = false;
+        since = Some(Revision(changes.revision));
+        if !wait_for_news(line, hub, news)? {
+            return Ok(());
+        }
+    }
+}
+
+/// Says how things are, and again whenever there is news.
+fn stream(line: &mut dyn Line, hub: &Hub) -> io::Result<()> {
+    begin_stream(line)?;
     let mut account = None;
     let mut is_first = true;
     loop {
@@ -214,14 +271,8 @@ fn stream(line: &mut dyn Line, hub: &Hub) -> io::Result<()> {
             }
             Err(error) => hub.say(&format!("The stream missed something: {error}.")),
         }
-        while hub.news() == news {
-            hub.wait_for_news(news, KEEPALIVE_EVERY);
-            if hub.bell.is_stopping() {
-                return Ok(());
-            }
-            if hub.news() == news {
-                line.write_all(KEEPALIVE.as_bytes())?;
-            }
+        if !wait_for_news(line, hub, news)? {
+            return Ok(());
         }
     }
 }
