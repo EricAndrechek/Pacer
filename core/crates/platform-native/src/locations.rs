@@ -16,11 +16,21 @@ pub struct Locations {
     pub config: PathBuf,
 }
 
+/// Why the places cannot be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unclear {
+    /// Nothing says where the home folder is.
+    NoHome,
+    /// PACER_DATA_DIR names a place from wherever the program happens to be run. Setup
+    /// would write that into Claude Code's settings, and any folder with such a path in it
+    /// would then be where Pacer's programs are looked for.
+    RelativeDataDir,
+}
+
 impl Locations {
-    /// `None` when nothing says where the home folder is.
-    pub fn find() -> Option<Self> {
-        let home = env::home_dir().filter(|home| !home.as_os_str().is_empty())?;
-        Some(Self::with(home, |name| env::var_os(name)))
+    pub fn find() -> Result<Self, Unclear> {
+        let home = env::home_dir().filter(|home| !home.as_os_str().is_empty());
+        Self::with(home.ok_or(Unclear::NoHome)?, |name| env::var_os(name))
     }
 
     /// Where the data is when no variable says otherwise. The plugin for Claude Code
@@ -29,23 +39,29 @@ impl Locations {
         default_data(home)
     }
 
-    fn with(home: PathBuf, variable: impl Fn(&str) -> Option<OsString>) -> Self {
+    fn with(home: PathBuf, variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, Unclear> {
         // As the XDG standard has it, a relative path in its variables is ignored.
         let xdg = |name| {
             let path = variable(name).map(PathBuf::from);
             path.filter(|path| path.is_absolute())
         };
         let own = variable("PACER_DATA_DIR").filter(|path| !path.is_empty());
+        if own
+            .as_ref()
+            .is_some_and(|own| !Path::new(own).is_absolute())
+        {
+            return Err(Unclear::RelativeDataDir);
+        }
         let usual_data = match xdg("XDG_DATA_HOME") {
             Some(data) => data.join("pacer"),
             None => default_data(&home),
         };
-        Self {
+        Ok(Self {
             data: own.map_or_else(|| usual_data.clone(), PathBuf::from),
             usual_data,
             config: xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             home,
-        }
+        })
     }
 }
 
@@ -70,7 +86,7 @@ mod tests {
             let found = variables.iter().find(|(known, _)| *known == name);
             found.map(|(_, value)| OsString::from(value))
         };
-        Locations::with("/home/sam".into(), of).data
+        Locations::with("/home/sam".into(), of).unwrap().data
     }
 
     #[test]
@@ -86,13 +102,25 @@ mod tests {
         let both = [("XDG_DATA_HOME", "/data"), ("PACER_DATA_DIR", "/own")];
         assert_eq!(data(&both), Path::new("/own"));
         let of = |name: &str| (name == "PACER_DATA_DIR").then(|| "/own".into());
-        assert_eq!(Locations::with("/home/sam".into(), of).usual_data, usual);
+        assert_eq!(
+            Locations::with("/home/sam".into(), of).unwrap().usual_data,
+            usual
+        );
 
         let config = |value: Option<&str>| {
             let of = |_: &str| value.map(OsString::from);
-            Locations::with("/home/sam".into(), of).config
+            Locations::with("/home/sam".into(), of).unwrap().config
         };
         assert_eq!(config(None), Path::new("/home/sam/.config"));
         assert_eq!(config(Some("/etc/sam")), Path::new("/etc/sam"));
+    }
+
+    #[test]
+    fn a_relative_data_folder_is_not_a_place() {
+        for relative in [".pacer", "pacer", "../x", "~/pacer"] {
+            let of = |name: &str| (name == "PACER_DATA_DIR").then(|| relative.into());
+            let found = Locations::with("/home/sam".into(), of);
+            assert_eq!(found, Err(Unclear::RelativeDataDir), "{relative}");
+        }
     }
 }

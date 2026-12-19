@@ -161,6 +161,7 @@ test('the folder is where Pacer has it', async () => {
     [{ PACER_DATA_DIR: '/own', XDG_DATA_HOME: '/x', HOME: '/h' }, '/own'],
     [{ PACER_DATA_DIR: '', XDG_DATA_HOME: '/x', HOME: '/h' }, '/x/pacer'],
     [{ XDG_DATA_HOME: 'x', HOME: '/h' }, usual],
+    [{ PACER_DATA_DIR: '.pacer', XDG_DATA_HOME: '/x', HOME: '/h' }, '/x/pacer'],
     [{ HOME: '/h' }, usual],
     [{ HOME: '/h' }, onMac],
   ]) {

@@ -64,7 +64,7 @@ function groupOf(session) {
 
 /** Where Pacer's data can be: as in `core/crates/platform-native/src/locations.rs`. */
 function foldersOf(own, shared, home) {
-  if (own) return [own]
+  if (own?.startsWith('/')) return [own]
   if (shared?.startsWith('/')) return [`${shared}/pacer`]
   return [`${home}/.local/share/pacer`, `${home}/Library/Application Support/pacer-core`]
 }

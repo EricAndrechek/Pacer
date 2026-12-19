@@ -252,6 +252,21 @@ fn it_makes_no_folder_and_minds_none_it_may_not_write() {
 }
 
 #[test]
+fn a_folder_that_is_not_a_whole_path_is_not_written_into() {
+    let pacer = Pacer::new("relative");
+    let seen = input("a", 0);
+    let output = shell(
+        &format!("cd '{}' && '{STEP}' inbox/..", pacer.0.display()),
+        &seen,
+    );
+    assert_eq!(output.stderr, vec![]);
+    assert_eq!(pacer.inbox(), []);
+    // The same folder, said whole, is where it writes.
+    shell(&format!("'{STEP}' '{}'", pacer.0.display()), &seen);
+    assert_eq!(pacer.inbox().len(), 1);
+}
+
+#[test]
 fn a_file_left_by_a_killed_step_is_in_the_way_once() {
     let pacer = Pacer::new("left");
     let line = format!("'{STEP}' '{}'", pacer.0.display());
