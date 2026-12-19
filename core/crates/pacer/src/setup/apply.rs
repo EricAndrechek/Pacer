@@ -74,10 +74,9 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     record.bring_copies(data).map_err(cannot)?;
     make_folder(&here.inbox().join("taken")).map_err(cannot)?;
     record.requests_declined = plan.requests_declined;
-    let mut modes = vec![];
     for (_, _, need) in &plan.settings {
         if let Need::Change { place, change, .. } = need {
-            modes.push(note(&mut record, place, change, now));
+            note(&mut record, place, change, now);
         }
     }
     record.service |= matches!(
@@ -94,20 +93,20 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
         moment("telemetry");
     }
     // Before Claude Code is told to send there.
-    if let (Requests::On(intake), true) = (&plan.requests, plan.intake) {
+    if let (Requests::On(intake, _), true) = (&plan.requests, plan.intake) {
         intake.write(data).map_err(cannot)?;
         moment("intake");
     }
 
     let mut done = Done::default();
-    let changes = plan.settings.iter().filter_map(|(path, _, need)| {
-        let Need::Change { place, change, .. } = need else {
-            return None;
+    for (path, _, need) in &plan.settings {
+        let Need::Change {
+            place, change: new, ..
+        } = need
+        else {
+            continue;
         };
-        Some((path, place, change))
-    });
-    for ((path, place, new), mode) in changes.zip(modes) {
-        if let Err(kept) = change(place, Some(&new.text), mode) {
+        if let Err(kept) = change(place, Some(&new.text)) {
             done.settings.push((path.clone(), kept));
         }
         moment("settings");
@@ -139,8 +138,8 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// What will be done to a settings file, before it is. Says the mode it is to have.
-fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) -> u32 {
+/// What will be done to a settings file, before it is.
+fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) {
     let text = String::from_utf8_lossy(place.text.as_deref().unwrap_or_default());
     let there = settings::in_place(&text).unwrap_or_default();
     let file = record.file(&place.path);
@@ -149,16 +148,13 @@ fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) -> u
         file.changes.clear();
         file.made_file = place.text.is_none();
         file.made_folder = !place.path.parent().is_some_and(Path::is_dir);
-        file.mode = None;
     }
     file.changes.extend(change.splices.iter().cloned());
     let new = settings::in_place(&change.text).unwrap_or_default();
-    let mode = file.mode_for(place, &new);
     let is_on = |plugins: &[Plugin]| plugins.contains(&Plugin::Readings);
     if is_on(&new.plugins) && !is_on(&there.plugins) {
         record.readings_since = Some(now.0);
     }
-    mode
 }
 
 /// Of the file that is there now, or ended here the next setup would not know that the old one
@@ -176,10 +172,14 @@ fn let_go(unit: &Unit) -> Result<(), String> {
 
 fn start(here: &Here, unit: &Unit, done: &mut Done) {
     match find() {
-        Manager::Here(user) => match user.enable(NAME, &unit.path) {
-            Ok(()) => done.silent = is_silent(here, &user),
-            Err(why) => done.service = Some(why),
-        },
+        Manager::Here(user) => {
+            let is_running = user.service(NAME).is_ok_and(|service| service.is_running);
+            let has_other = !is_running && pacer_client::any_daemon(&here.data).is_some();
+            match user.enable(NAME, &unit.path) {
+                Ok(()) => done.silent = is_silent(here, &user, has_other),
+                Err(why) => done.service = Some(why),
+            }
+        }
         _ => match unit.link() {
             Ok(()) => done.at_login = true,
             Err(error) => done.service = Some(error.to_string()),
@@ -187,14 +187,14 @@ fn start(here: &Here, unit: &Unit, done: &mut Done) {
     }
 }
 
-/// That it was started says little: one that ends at once was started too.
-fn is_silent(here: &Here, user: &User) -> Option<Silent> {
+/// That it was started says little: one that ends at once was started too. Nor does an answer
+/// say anything where another daemon gave one before, for which this one will end.
+fn is_silent(here: &Here, user: &User, has_other: bool) -> Option<Silent> {
     let since = Stopwatch::start();
     let mut ended = None;
     loop {
-        // Before the first look, too: another daemon may answer here, for which this one ends.
         SystemClock.sleep(Duration::from_millis(100));
-        let answers = pacer_client::any_daemon(&here.data).is_some();
+        let answers = !has_other && pacer_client::any_daemon(&here.data).is_some();
         let is_over = since.time() >= ANSWERS_WITHIN;
         let service = user.service(NAME).unwrap_or_default();
         match service.is_running {

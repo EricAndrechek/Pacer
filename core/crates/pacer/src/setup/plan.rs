@@ -14,7 +14,7 @@ use super::claude::{Claude, Need, Obstacle, apart, need};
 use super::environment::value_in;
 use super::options::Options;
 use super::record::{Copies, Record};
-use super::requests::{self, Apart, Listener, Requests};
+use super::requests::{self, Listener, Requests};
 use super::service::{
     Found, NAME, Unit, is_in_app, manager, other_on_path, own_path, passed_on, written,
 };
@@ -69,8 +69,8 @@ pub struct Plan {
     pub requests: Requests,
     /// And where Pacer cannot listen at all, why.
     pub requests_trouble: Option<String>,
-    /// Those that stay out of it.
-    pub apart: Vec<(PathBuf, Apart)>,
+    /// Those that stay out of it, and what is set there for something else.
+    pub apart: Vec<(PathBuf, String)>,
     /// What to remember of it.
     pub requests_declined: bool,
     /// Where Pacer listened has to go, or was not said yet.
@@ -169,20 +169,23 @@ pub fn make(
         _ if manager != Manager::None && has_unit(here) => Listener::Unknown,
         _ => Listener::None,
     };
-    let is_asked = options.background_requests == Some(true);
     let decided = requests::decide(here, options, claude, &record_or_none, listener);
     let (requests, requests_trouble) = match decided {
         Ok(requests) => (requests, None),
         Err(error) => (Requests::AsIs, Some(error.to_string())),
     };
-    let mut stays = vec![];
+    let (mut stays, mut is_somewhere) = (vec![], false);
     let settings = claude.settings.iter().map(|found| {
         let step = step.is_some() && !step_missing;
         let mut sends = requests.sends();
-        if let Some(why) = apart(found, &requests, is_asked) {
-            stays.push((found.path.clone(), why));
+        if let Some(other) = apart(found, &requests) {
+            stays.push((found.path.clone(), other));
+            sends = Sends::Nowhere;
+        } else if found.there.is_err() {
+            // Something else could be set up there for all that can be seen.
             sends = Sends::AsIs;
         }
+        is_somewhere |= matches!(sends, Sends::To(_));
         let need = need(found, (&plugins, off), step, sends, &here.data);
         let behind = found.behind_link().map(Path::to_owned);
         (found.path.clone(), behind, need)
@@ -194,11 +197,8 @@ pub fn make(
         step = None;
     }
     let saved = Intake::read(&here.data);
-    let is_somewhere = settings.iter().any(|(path, _, need)| {
-        !matches!(need, Need::ByHand { .. }) && !stays.iter().any(|(stays, _)| stays == path)
-    });
     let intake = match &requests {
-        Requests::On(wanted) => {
+        Requests::On(wanted, _) => {
             is_somewhere && !matches!(&saved, Ok(Some(saved)) if *saved == **wanted)
         }
         Requests::Off(_) => !matches!(saved, Ok(None)),

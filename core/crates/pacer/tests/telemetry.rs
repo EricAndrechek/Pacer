@@ -11,6 +11,7 @@ use std::path::Path;
 
 use common::{Daemon, Home, OPUS, line, wait_for};
 use pacer_daemon::Intake;
+use pacer_ports::Secret;
 use serde_json::{Value, json};
 
 mod common;
@@ -27,10 +28,9 @@ fn intake(home: &Home) -> Intake {
     let port = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = port.local_addr().unwrap().port();
     fs::create_dir_all(home.data()).unwrap();
-    let saved = json!({ "port": port, "token": "acme-token" }).to_string();
-    fs::write(home.data().join("telemetry.json"), saved).unwrap();
-    let intake = Intake::read(&home.data()).unwrap().unwrap();
-    assert_eq!(intake.port, port);
+    let token = Secret::new("acme-token".to_owned());
+    let intake = Intake { port, token };
+    intake.write(&home.data()).unwrap();
     intake
 }
 
@@ -43,7 +43,7 @@ fn start(home: &Home) -> Daemon {
 fn post(to: &Intake, message: &str) -> String {
     let mut line = TcpStream::connect(("127.0.0.1", to.port)).unwrap();
     let head = format!(
-        "POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\
+        "POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Pacer-Token: {}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         to.port,
         to.token.expose(),

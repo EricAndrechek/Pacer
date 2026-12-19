@@ -8,8 +8,8 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use pacer_platform_native::files::{OwnPlace, make_folder, put};
-use pacer_source_claude::settings::{InPlace, Splice};
+use pacer_platform_native::files::{make_folder, put};
+use pacer_source_claude::settings::Splice;
 use pacer_update::Version;
 use serde::{Deserialize, Serialize};
 
@@ -64,30 +64,9 @@ pub struct SettingsFile {
     pub made_file: bool,
     /// Nor the folder it is in.
     pub made_folder: bool,
-    /// The mode it had, if others could read it and setup has put a token there.
-    pub mode: Option<u32>,
     /// Every change, in order. Besides what Pacer put there they hold only the space
     /// that was in its place.
     pub changes: Vec<Splice>,
-}
-
-/// What nobody but the owner may do.
-const OTHERS: u32 = 0o077;
-
-impl SettingsFile {
-    /// The mode of this file once it is `new`: while a token of Pacer's is in it, it is for
-    /// the person alone, and then as it was, unless somebody has changed that too.
-    pub fn mode_for(&mut self, place: &OwnPlace, new: &InPlace) -> u32 {
-        if new.sending.has_token() {
-            if place.mode & OTHERS != 0 {
-                self.mode = Some(place.mode);
-            }
-            return place.mode & !OTHERS;
-        }
-        let before = self.mode.take();
-        let before = before.filter(|before| before & !OTHERS == place.mode);
-        before.unwrap_or(place.mode)
-    }
 }
 
 impl Copies {

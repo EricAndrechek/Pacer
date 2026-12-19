@@ -36,10 +36,15 @@ good, so it stays (`deleted` in the API).
 
 ## The door
 
-`telemetry.json` in Pacer's data folder has a port and a random token, and only its owner can read
-it (`pacer_daemon::Intake`). The daemon looks at it every ten seconds: it listens at that port of
-this computer while the file says so, and stops when the file is gone or says another. While it
-listens, `/` in the API has `telemetry` (see `api.md`).
+`telemetry.json` in Pacer's data folder has a port, and `pacer-headers.json` beside it a random token,
+as the header that Claude Code is to send: `{"x-pacer-token":"pacer-…"}`. Only their owner can read
+them (`pacer_daemon::Intake`), and the token is in no other file. The daemon looks at them every ten
+seconds: it listens at that port of this computer while they say so, and stops when they are gone or say
+another. While it listens, `/` in the API has `telemetry` (see `api.md`).
+
+The header is one of Pacer's own and not `Authorization`, as Claude Code sends the same headers with all
+its signals: a person's own metrics, which go to a collector of theirs, would lose the one they need.
+`Authorization` opens nothing here.
 
 One way in: `POST /v1/logs`, JSON, not compressed, with a `Content-Length`.
 
@@ -61,28 +66,42 @@ says how many.
 
 ## What setup does
 
-`crates/pacer/src/setup/requests.rs` decides, `pacer_source_claude::settings` writes nine variables
+`crates/pacer/src/setup/requests.rs` decides, `pacer_source_claude::settings` writes eight variables
 into `env` in `settings.json`. They turn on the exporter for logs and no other, by the variables that
-are for logs alone, with 250 ms as the longest wait.
+are for logs alone, with 250 ms as the longest wait. Beside `env` goes the command that gives the header:
+
+```json
+"otelHeadersHelper": "cat '…/pacer-headers.json' 2>/dev/null || echo '{}'"
+```
+
+**So there is no token in the settings**, which many people keep in a repository, some of them with a
+program that commits every change. Claude Code has `/bin/sh` run the command at its start and every 29
+minutes. From start to end `claude -p` took 94 ms with the token in a variable, 97 ms with a `cat` of
+the file and 100 ms with this command where there is no file: then no header is sent and nothing is
+printed, while a command that fails has Claude Code write a line each time (2.1.353).
 
 - Only together with the background service. Without one nobody listens, and what is there of it
   is taken out. Where systemd could not start it, they stay: setup is to try again, and doctor says
   that nobody listens.
 - Not where anything of `OTEL_*` or `CLAUDE_CODE_ENABLE_TELEMETRY` is in an organization's settings,
-  in the person's own or in their shell. Somebody set telemetry up, or turned it off, and adding to it
-  could send the event log, and Pacer's token with it, to a collector that only asked for metrics. One
-  line says that it is left alone. An organization's goes before what Pacer wrote earlier, which is
-  then taken out.
+  in the person's own or in their shell, nor another `otelHeadersHelper` in the first two: there is only
+  one for everything. Somebody set telemetry up, or turned it off, and adding to it could send the event
+  log, and Pacer's token with it, to a collector that only asked for metrics. One line says that it is
+  left alone. What Pacer wrote earlier is then taken out.
+- What is Pacer's is known by what it says: the command by the name of the file, and the variables by
+  the command, or by being all as Pacer writes them where another command took its place.
 - Setup sees only the shell that it runs in, and Claude Code's settings go before any shell. So where
   somebody turns telemetry on for one folder, with direnv perhaps, theirs would get nothing. There
   `pacer doctor` says so, and setup takes Pacer's out.
-- Not into a `settings.json` that is a link. It leads to dotfiles that several computers share, or
-  everybody, and the token is for one. `--background-requests` does it all the same.
+- Into a `settings.json` that is a link, too, or that a program copies to other computers. Where there is
+  no Pacer, nobody listens and the command gives nothing, which costs nothing. The port and the folder
+  are those of one computer, as the plugin's folder is: of two that share one file and both have a
+  Pacer, the one where setup ran last is right.
+- Into a file that only the person can change, setup shows this with the rest. Not where the file cannot
+  be read as settings, as something else could be set up in it.
 - Not for a Claude Code that is too old for the plugin. Those before 2.1.200 do not say which request
   they speak of.
 - `--no-background-requests` takes it out and is remembered. `--remove` takes it out to the byte.
-- **The file has a token in it from then on, so others may not read it any more** (it is 644 where
-  Claude Code made it). Its mode comes back when the token goes, unless somebody changed it since.
 - What a person changes in these variables stays as they have it.
 - A session that runs already goes on without it.
 
@@ -99,6 +118,8 @@ then is sent the events of sessions that go on: which models were asked and when
 ids of sessions and requests, an email address and the id of the account with a full login (so the
 documentation says), prompts and commands if the person turned those on, and the token. With that they
 can tell Pacer of requests that never were, until setup makes another. They cannot read anything of
-Pacer's. The service restarts the daemon within five seconds, so this takes somebody who waits for it.
+Pacer's. The service restarts the daemon within five seconds (a Mac's within ten), so this takes somebody
+who waits for it. On a computer that has the same settings and no Pacer it takes no waiting, and what is
+sent there has no token.
 `pacer doctor` says when another program has the port, and setup then takes another port and another
 token.

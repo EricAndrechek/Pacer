@@ -52,7 +52,7 @@ pub use differs::Differs;
 pub use folder::doubt as folder_doubt;
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
-pub use requests::{Other, address};
+pub use requests::{Other, address, headers};
 pub use say::ANSWERS_ARE_KEPT;
 #[cfg(test)]
 pub use service::NO_PROGRAM;

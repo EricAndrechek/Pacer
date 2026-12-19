@@ -15,7 +15,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
@@ -26,13 +26,16 @@ use pacer_ports::{Provider, PushSource, Secret};
 use serde::{Deserialize, Serialize};
 
 use crate::door::Door;
-use crate::http::{self, Line, Refused, Request};
+use crate::http::{self, Line, Refused, Request, TOKEN};
 use crate::hub::Hub;
 use crate::routes::Reply;
 use crate::server::{House, Share, stand_at};
 
-/// In the data folder. Its token is as good as what is in the folder, which is for the owner.
+/// In the data folder: the port, and beside it the token, as Claude Code reads it: the
+/// headers that it is to send, as JSON. The token is as good as what is in the folder, which
+/// is for the owner, and is in no other file.
 const FILE: &str = "telemetry.json";
+const HEADERS_FILE: &str = "pacer-headers.json";
 
 /// What OTLP calls the way in for logs. Claude Code's events are logs.
 const LOGS: &str = "/v1/logs";
@@ -66,7 +69,6 @@ pub struct Intake {
 #[derive(Serialize, Deserialize)]
 struct Saved {
     port: u16,
-    token: String,
 }
 
 impl Intake {
@@ -75,16 +77,27 @@ impl Intake {
         let saved = match fs::read(folder.join(FILE)) {
             Ok(saved) => saved,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) => return Err(of(FILE, &error)),
         };
+        let wrong = |file| of(file, &ErrorKind::InvalidData.into());
+        let saved: Option<Saved> = serde_json::from_slice(&saved).ok();
+        let saved = saved.filter(|it| it.port > 0);
+        let Saved { port } = saved.ok_or_else(|| wrong(FILE))?;
+        // One without the other is no way in, and setup makes both anew.
+        let headers = fs::read(folder.join(HEADERS_FILE)).map_err(|it| of(HEADERS_FILE, &it))?;
         // Without what serde says about it: it repeats what is there.
-        let saved = serde_json::from_slice(&saved).ok();
-        let saved = saved.filter(|it: &Saved| it.port > 0 && !it.token.is_empty());
-        let Saved { port, token } = saved.ok_or(ErrorKind::InvalidData)?;
+        let headers: Option<BTreeMap<String, String>> = serde_json::from_slice(&headers).ok();
+        let token = headers.and_then(|mut headers| headers.remove(TOKEN));
+        let token = token.filter(|token| !token.is_empty());
         Ok(Some(Self {
             port,
-            token: Secret::new(token),
+            token: Secret::new(token.ok_or_else(|| wrong(HEADERS_FILE))?),
         }))
+    }
+
+    /// The file with what is to be shown here, for whoever is to send it.
+    pub fn headers(folder: &Path) -> PathBuf {
+        folder.join(HEADERS_FILE)
     }
 
     /// One at a port that is free now. Each `user` of a computer begins to look at another
@@ -99,33 +112,45 @@ impl Intake {
 
     /// Decides on it. A daemon opens the door within [`AGAIN`].
     pub fn write(&self, folder: &Path) -> io::Result<()> {
-        let saved = Saved {
-            port: self.port,
-            token: self.token.expose().to_owned(),
-        };
-        // Whole or not at all, and never for others to read.
-        let (path, new) = (folder.join(FILE), folder.join("telemetry.new"));
-        match fs::remove_file(&new) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let mut options = OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&new)?;
-        file.write_all(&serde_json::to_vec(&saved)?)?;
-        file.sync_all()?;
-        fs::rename(&new, &path)
+        // In this order, and taken away in the other: ended in between, there is the file that
+        // says that there is something.
+        let saved = Saved { port: self.port };
+        put(folder, FILE, &serde_json::to_vec(&saved)?)?;
+        let headers = BTreeMap::from([(TOKEN, self.token.expose())]);
+        put(folder, HEADERS_FILE, &serde_json::to_vec(&headers)?)
     }
 
     /// Takes it back. A daemon closes the door within [`AGAIN`].
     pub fn remove(folder: &Path) -> io::Result<()> {
-        match fs::remove_file(folder.join(FILE)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        remove_if_there(&folder.join(HEADERS_FILE))?;
+        remove_if_there(&folder.join(FILE))
     }
+}
+
+/// Whole or not at all, and never for others to read.
+fn put(folder: &Path, name: &str, text: &[u8]) -> io::Result<()> {
+    let new = folder.join("telemetry.new");
+    remove_if_there(&new)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    fs::rename(&new, folder.join(name))
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The same, with the file that it is about.
+fn of(file: &str, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{file}: {error}"))
 }
 
 impl PartialEq for Intake {
@@ -200,14 +225,14 @@ fn wait_for_door(folder: &Path, hub: &Hub) -> Option<(Intake, Door)> {
 /// The door that was decided on, if one was, or why it cannot be had.
 fn open(folder: &Path) -> Result<Option<(Intake, Door)>, String> {
     let intake = Intake::read(folder).map_err(|error| {
-        let file = folder.join(FILE);
-        format!("{} cannot be read: {error}.", file.display())
+        let folder = folder.display();
+        format!("Where telemetry would come cannot be read in {folder}: {error}.")
     })?;
     let Some(intake) = intake else {
         return Ok(None);
     };
     let (port, token) = (intake.port, intake.token.expose());
-    let door = Door::port(port, Some(Secret::new(token.to_owned()))).map_err(|error| {
+    let door = Door::for_telemetry(port, Secret::new(token.to_owned())).map_err(|error| {
         format!("Port {port}, where telemetry would come, cannot be used: {error}.")
     })?;
     Ok(Some((intake, door)))

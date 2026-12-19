@@ -64,7 +64,7 @@ impl World {
             say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
         });
         let words = Arc::new(Words::default());
-        let door = Door::port(0, Some(Secret::new("acme".to_owned()))).unwrap();
+        let door = Door::for_telemetry(0, secret("acme")).unwrap();
         let port = door.number().unwrap();
         say_open(&hub, port);
         let readers: Arc<[Arc<dyn PushSource>]> = Arc::new([words.clone()]);
@@ -109,7 +109,7 @@ impl World {
     }
 }
 
-const GOOD: &str = "Host: 127.0.0.1:7224\r\nAuthorization: Bearer acme\r\n\
+const GOOD: &str = "Host: 127.0.0.1:7224\r\nX-Pacer-Token: acme\r\n\
                     Content-Type: application/json\r\n";
 
 fn status(mut line: TcpStream) -> u16 {
@@ -144,20 +144,22 @@ fn without_the_token_nothing_is_read_and_nothing_told() {
     let json = "Content-Type: application/json\r\n";
     for (request, headers, says) in [
         ("POST /v1/logs", "", 401),
-        ("POST /v1/logs", "Authorization: Bearer acm\r\n", 401),
-        ("POST /v1/logs", "Authorization: Bearer acme1\r\n", 401),
+        ("POST /v1/logs", "x-pacer-token: acm\r\n", 401),
+        ("POST /v1/logs", "x-pacer-token: acme1\r\n", 401),
+        // That one is for whoever else a person's telemetry goes to.
+        ("POST /v1/logs", "Authorization: Bearer acme\r\n", 401),
         // Not even what there is.
         ("GET /", "", 401),
         ("POST /v1/nope", "", 401),
         // A web page, also one that knows it.
         (
             "POST /v1/logs",
-            "Authorization: Bearer acme\r\nHost: evil.example\r\n",
+            "x-pacer-token: acme\r\nHost: evil.example\r\n",
             403,
         ),
         (
             "POST /v1/logs",
-            "Authorization: Bearer acme\r\nOrigin: https://evil.example\r\n",
+            "x-pacer-token: acme\r\nOrigin: https://evil.example\r\n",
             403,
         ),
     ] {
@@ -168,7 +170,7 @@ fn without_the_token_nothing_is_read_and_nothing_told() {
             "{request} {headers}"
         );
     }
-    assert_eq!(world.refused(), 7);
+    assert_eq!(world.refused(), 8);
     assert_eq!(world.read(), 0);
     // Nor is anything answered here that is asked at the other doors.
     assert_eq!(world.send("GET /v1/snapshot", GOOD, b""), 404);
@@ -323,27 +325,40 @@ fn an_intake_is_kept_for_nobody_else_to_read() {
             .is_some_and(|it| it == made)
     );
 
-    let file = folder.0.join(FILE);
+    let (port, headers) = (folder.0.join(FILE), Intake::headers(&folder.0));
+    let shown = fs::read_to_string(&headers).unwrap();
+    assert_eq!(shown, r#"{"x-pacer-token":"acme"}"#);
+    assert!(!fs::read_to_string(&port).unwrap().contains("acme"));
     #[cfg(unix)]
-    {
+    for file in [&port, &headers] {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        let mode = fs::metadata(file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
-    for broken in [
-        "",
-        "{",
-        "{}",
-        r#"{"port":0,"token":"a"}"#,
-        r#"{"port":1,"token":""}"#,
+    for (file, broken) in [
+        (&port, ""),
+        (&port, "{"),
+        (&port, "{}"),
+        (&port, r#"{"port":0}"#),
+        (&headers, ""),
+        (&headers, "{}"),
+        (&headers, r#"{"x-pacer-token":""}"#),
+        (&headers, r#"{"x-pacer-token":"acme", nobody reads this"#),
     ] {
-        fs::write(&file, broken).unwrap();
+        made.write(&folder.0).unwrap();
+        fs::write(file, broken).unwrap();
         let error = Intake::read(&folder.0).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{broken}");
+        assert!(!error.to_string().contains("acme"), "{error}");
     }
+    // Ended in the middle, it is not as if there were nothing.
+    fs::remove_file(&headers).unwrap();
+    assert!(Intake::read(&folder.0).is_err());
+    made.write(&folder.0).unwrap();
     Intake::remove(&folder.0).unwrap();
     Intake::remove(&folder.0).unwrap();
     assert!(Intake::read(&folder.0).unwrap().is_none());
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
 }
 
 #[test]

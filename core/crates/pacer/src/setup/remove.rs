@@ -9,7 +9,7 @@ use pacer_daemon::Intake;
 use pacer_platform_native::files::{Kept, OwnPlace};
 use pacer_platform_native::services::{self, Manager};
 use pacer_source_claude::Places;
-use pacer_source_claude::settings::{self, Change, InPlace};
+use pacer_source_claude::settings::{self, Change};
 
 use super::claude::change;
 use super::record::{Record, leave, only_one};
@@ -29,10 +29,12 @@ pub enum Back {
     To {
         place: OwnPlace,
         change: Change,
-        mode: u32,
     },
     /// There was none before setup.
-    Delete { place: OwnPlace, folder: bool },
+    Delete {
+        place: OwnPlace,
+        folder: bool,
+    },
     ByHand {
         why: String,
         /// Something of Pacer's is in it, and not only a file that cannot be read.
@@ -161,7 +163,11 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
 const FETCHED: [&str; 3] = [prices::FILE, "prices-looked", "prices-trouble.json"];
 
 /// By these it is seen in a file that cannot be read as settings.
-const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];
+const OURS: [&str; 3] = [
+    settings::MARKETPLACE,
+    "pacer-statusline",
+    settings::HEADERS_FILE,
+];
 
 fn by_hand(why: String) -> Back {
     Back::ByHand { why, ours: true }
@@ -191,15 +197,7 @@ fn back(place: OwnPlace, record: &Record) -> Option<Back> {
             folder: file.made_folder,
             place,
         },
-        _ => {
-            let mut file = file.cloned().unwrap_or_default();
-            let mode = file.mode_for(&place, &InPlace::default());
-            Back::To {
-                place,
-                change,
-                mode,
-            }
-        }
+        _ => Back::To { place, change },
     })
 }
 
@@ -218,12 +216,8 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     let mut done = Done::default();
     for settings in &plan.settings {
         let changed = match &settings.back {
-            Back::To {
-                place,
-                change: new,
-                mode,
-            } => change(place, Some(&new.text), *mode),
-            Back::Delete { place, folder } => change(place, None, place.mode).map(|()| {
+            Back::To { place, change: new } => change(place, Some(&new.text)),
+            Back::Delete { place, folder } => change(place, None).map(|()| {
                 if let (true, Some(above)) = (folder, place.path.parent()) {
                     // Claude Code has its own things in it, if it was used since.
                     let _ = fs::remove_dir(above);

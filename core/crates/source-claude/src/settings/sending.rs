@@ -1,26 +1,30 @@
-//! The variables that make Claude Code tell Pacer of its requests as they happen.
+//! The settings that make Claude Code tell Pacer of its requests as they happen: variables
+//! under `env`, and the command that gives the headers.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-use pacer_ports::Secret;
 use serde_json::Value;
+
+use super::statusline::{quoted, unquoted};
 
 /// Turns telemetry on. The only one that Claude Code passes on to the programs it starts.
 pub const ENABLE: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
 const ENDPOINT: &str = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT";
-const HEADERS: &str = "OTEL_EXPORTER_OTLP_LOGS_HEADERS";
-const BEARER: &str = "Authorization=Bearer ";
+/// An entry of the settings themselves and no variable. Claude Code has the shell run it at
+/// the start and every 29 minutes, and sends the headers that it prints with every signal.
+/// A variable would do too, with the token in it: then that went wherever the settings go,
+/// and many people keep those in a repository.
+pub(super) const HEADERS: &str = "otelHeadersHelper";
 
-/// What each token that Pacer makes for this begins with. By it the variables are known to
-/// be Pacer's, in whatever file they turn up.
-pub const TOKEN: &str = "pacer-";
+/// The file in Pacer's data folder that the headers are in. By its name the command is known
+/// to be Pacer's, in whatever settings it turns up.
+pub const HEADERS_FILE: &str = "pacer-headers.json";
 
-/// Where a Pacer of this machine listens, and what it lets in.
+/// Where a Pacer of this machine listens, and the file with the headers that it lets in.
 #[derive(Clone, Copy)]
 pub struct Address<'a> {
     pub port: u16,
-    pub token: &'a Secret,
+    pub headers: &'a str,
 }
 
 /// What [`super::add`] does about them.
@@ -36,7 +40,7 @@ pub enum Sends<'a> {
 
 /// Those that name logs, and not the general ones, so that a person's own metrics and traces
 /// go where they went. What a general one of theirs would change for the logs is said again.
-fn variables(port: u16, token: &str) -> [(&'static str, String); 9] {
+fn variables(port: u16) -> [(&'static str, String); 8] {
     [
         (ENABLE, "1".to_owned()),
         ("OTEL_LOGS_EXPORTER", "otlp".to_owned()),
@@ -44,13 +48,27 @@ fn variables(port: u16, token: &str) -> [(&'static str, String); 9] {
         ("OTEL_METRICS_EXPORTER", "none".to_owned()),
         ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json".to_owned()),
         (ENDPOINT, format!("http://127.0.0.1:{port}/v1/logs")),
-        (HEADERS, format!("{BEARER}{token}")),
         ("OTEL_EXPORTER_OTLP_LOGS_COMPRESSION", "none".to_owned()),
         // `claude -p` waits this long at its end for a Pacer that hangs. Its own 2 seconds
         // would be felt; one that is not there costs nothing either way.
         ("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT", "250".to_owned()),
         ("OTEL_LOGS_EXPORT_INTERVAL", "1000".to_owned()),
     ]
+}
+
+/// Without the file, as on another computer that has the same settings, it says that there are
+/// no headers: Claude Code complains of a command that fails.
+const OR_NONE: &str = " 2>/dev/null || echo '{}'";
+
+fn command(file: &str) -> String {
+    format!("cat {}{OR_NONE}", quoted(file))
+}
+
+/// The file, if [`command`] wrote this.
+fn file_of(command: &str) -> Option<String> {
+    let (file, rest) = unquoted(command.strip_prefix("cat ")?)?;
+    let name = file.rsplit('/').next();
+    (name == Some(HEADERS_FILE) && rest == OR_NONE).then_some(file)
 }
 
 /// Whether a variable of this name says that somebody has set telemetry up, or turned it
@@ -61,40 +79,36 @@ pub fn is_about_telemetry(name: &str) -> bool {
     name == ENABLE || name.starts_with("OTEL_")
 }
 
-/// What some settings have of all this. Their values are in no `Debug`: one is the token.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// What some settings have of all this.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sending {
     /// The port of this computer where Pacer is to listen, if the address is Pacer's.
     pub to: Option<u16>,
     /// One that is about telemetry and not as Pacer writes it.
     pub other: Option<String>,
+    /// The variables, and [`HEADERS`] among them.
     there: BTreeMap<String, String>,
 }
 
-impl fmt::Debug for Sending {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut shown = f.debug_struct("Sending");
-        let shown = shown.field("to", &self.to).field("other", &self.other);
-        shown.finish_non_exhaustive()
-    }
-}
-
 impl Sending {
-    /// `env` is the entry of that name.
-    pub(super) fn of(env: &Value) -> Self {
+    /// `env` and `headers` are the entries of these names.
+    pub(super) fn of(env: &Value, headers: &Value) -> Self {
         let there = env.as_object().into_iter().flatten();
         let there = there.filter(|(name, _)| is_about_telemetry(name));
+        let headers = (!headers.is_null()).then(|| (HEADERS.to_owned(), headers));
+        let there = there.map(|(name, value)| (name.clone(), value));
+        let there = there.chain(headers);
         let there = there.map(|(name, value)| {
             let text = value
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_owned);
-            (name.clone(), text)
+            (name, text)
         });
         let mut found = Self {
             there: there.collect(),
             ..Self::default()
         };
-        found.to = found.port().filter(|_| found.token().is_some());
+        found.to = found.port().filter(|_| found.has_headers());
         let ours = found.ours();
         let mut names = found.there.keys();
         found.other = names.find(|name| !ours.contains(&name.as_str())).cloned();
@@ -104,11 +118,6 @@ impl Sending {
     /// Whether telemetry is set up there, or turned off, and not by Pacer.
     pub fn is_somebody_elses(&self) -> bool {
         self.to.is_none() && self.other.is_some()
-    }
-
-    /// Whether others must not read the file for it.
-    pub fn has_token(&self) -> bool {
-        self.token().is_some()
     }
 
     /// Whether it is all as Pacer wants it, but for what the person has changed.
@@ -124,9 +133,10 @@ impl Sending {
         rest.strip_suffix("/v1/logs")?.parse().ok()
     }
 
-    fn token(&self) -> Option<&str> {
-        let token = self.there.get(HEADERS)?.strip_prefix(BEARER)?;
-        token.starts_with(TOKEN).then_some(token)
+    /// Whether the command for the headers is one of Pacer's.
+    fn has_headers(&self) -> bool {
+        let command = self.there.get(HEADERS);
+        command.is_some_and(|command| file_of(command).is_some())
     }
 
     fn has(&self, name: &str, value: &str) -> bool {
@@ -135,16 +145,17 @@ impl Sending {
 
     /// Those that are as Pacer writes them. One that the person has changed is theirs.
     pub(super) fn ours(&self) -> Vec<&'static str> {
-        match (self.port(), self.token()) {
-            (Some(port), Some(token)) => variables(port, token)
-                .into_iter()
-                .filter(|(name, value)| self.has(name, value))
-                .map(|(name, _)| name)
-                .collect(),
-            // They send their logs elsewhere now, and only what is secret has to go.
-            (None, Some(_)) => vec![HEADERS],
-            _ => vec![],
-        }
+        let headers = self.has_headers().then_some(HEADERS);
+        let Some(port) = self.port() else {
+            return headers.into_iter().collect();
+        };
+        let all = variables(port);
+        let ours = all.iter().filter(|(name, value)| self.has(name, value));
+        let ours: Vec<_> = ours.map(|(name, _)| *name).chain(headers).collect();
+        // Without Pacer's command, which may have had to make room for another, all of them
+        // say it: nobody else writes just these.
+        let is_pacers = headers.is_some() || ours.len() == all.len();
+        if is_pacers { ours } else { vec![] }
     }
 
     /// Those to set for it all to go to `address`. Where it does already, one that the
@@ -153,7 +164,9 @@ impl Sending {
         if self.is_somebody_elses() {
             return vec![];
         }
-        let wanted = variables(address.port, address.token.expose());
+        let headers = (HEADERS, command(address.headers));
+        let mut wanted = variables(address.port).to_vec();
+        wanted.push(headers);
         let is_there = [ENDPOINT, HEADERS].iter().all(|name| {
             let mut wanted = wanted.iter();
             wanted.any(|(it, value)| it == name && self.has(it, value))
@@ -164,15 +177,6 @@ impl Sending {
         });
         missing.collect()
     }
-}
-
-/// One of them as a person is shown it: the token stays in the file.
-pub(super) fn shown(name: &str, value: &str) -> String {
-    let value = match value.strip_prefix(BEARER) {
-        Some(_) => &format!("{BEARER}{TOKEN}…"),
-        None => value,
-    };
-    format!("\"{name}\": \"{value}\"")
 }
 
 #[cfg(test)]

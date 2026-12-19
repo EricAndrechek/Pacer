@@ -26,10 +26,15 @@ pub const PACER: &str = env!("CARGO_BIN_EXE_pacer");
 const NOWHERE: &str = "http://127.0.0.1:1";
 
 /// Removed when the test is done.
-pub struct Home(PathBuf);
+pub struct Home(PathBuf, &'static str);
 
 impl Home {
     pub fn new() -> Self {
+        Self::with_data("data")
+    }
+
+    /// With another name for the folder where the store is.
+    pub fn with_data(data: &'static str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "pacer-cli-{}-{}",
@@ -38,7 +43,7 @@ impl Home {
         );
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).unwrap();
-        Self(path.canonicalize().unwrap())
+        Self(path.canonicalize().unwrap(), data)
     }
 
     pub fn path(&self, inside: &str) -> PathBuf {
@@ -47,7 +52,7 @@ impl Home {
 
     /// Where the store of this home is.
     pub fn data(&self) -> PathBuf {
-        self.path("data")
+        self.path(self.1)
     }
 
     /// Adds lines to a transcript, below `.claude/projects` if not said otherwise.

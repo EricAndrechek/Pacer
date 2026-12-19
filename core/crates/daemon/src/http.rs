@@ -46,6 +46,11 @@ pub const PORT_PATIENCE: Duration = Duration::from_secs(2);
 const LONGEST: usize = 64 * 1024;
 const MOST_HEADERS: usize = 100;
 
+/// Where agents show the token for telemetry. Not `Authorization`: Claude Code sends the same
+/// headers to everybody it is to tell something, and a person's own collector may want theirs
+/// in that one.
+pub const TOKEN: &str = "x-pacer-token";
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
@@ -54,6 +59,8 @@ pub struct Request {
     pub host: Option<String>,
     pub origin: Option<String>,
     pub authorization: Option<String>,
+    /// [`TOKEN`].
+    pub token: Option<String>,
     pub content_type: Option<String>,
     pub content_encoding: Option<String>,
     pub content_length: Option<String>,
@@ -241,6 +248,7 @@ fn parse(head: &[u8]) -> Result<Option<Request>, Refused> {
             "host" => &mut read.host,
             "origin" => &mut read.origin,
             "authorization" => &mut read.authorization,
+            TOKEN => &mut read.token,
             "content-type" => &mut read.content_type,
             "content-encoding" => &mut read.content_encoding,
             "content-length" => &mut read.content_length,

@@ -8,12 +8,12 @@ says what is behind them.
 | What | Where | Taken back by `--remove` |
 | --- | --- | --- |
 | two entries that turn the plugin on | `settings.json` of each Claude Code folder | to the byte; what was changed since stays |
-| nine variables with which Claude Code tells of its requests ([telemetry](telemetry.md)) | `env`, same file, which is for the person alone from then on | the same, and the mode |
+| eight variables and a command with which Claude Code tells of its requests ([telemetry](telemetry.md)) | `env` and `otelHeadersHelper`, same file | the same |
 | the statusline step, if it is needed | in front of `statusLine.command`, same file | the same |
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | the service [on a Mac](#the-service-on-a-mac) | `~/Library/LaunchAgents/com.ericandrechek.pacer.core.plist` | yes, with its log |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
-| the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes |
+| the plugins, the step, `inbox/`, `telemetry.json`, `pacer-headers.json`, `setup.json` | Pacer's own folder | yes |
 | `reports/`, `prices.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
 | the store, which has the history, and `limits-asked.json`, which says [whose the work after it is](online.md) and when the server may be asked again | the same | no |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
@@ -80,8 +80,10 @@ How a settings file is changed:
   `setup.json` as what was there and what is there now. `--remove` takes back exactly these, and where
   the text around them is another one by now, it takes out the entries themselves.
 - A file with comments, or one that is not JSON, is left alone, and setup prints what to add (without
-  the variables for telemetry: they have a token in them). So is one that is read-only or somebody
-  else's. A link stays, and the file behind it is changed.
+  what is for telemetry, as somebody else's could be in there). So is one that is read-only or somebody
+  else's, with all there is to add. A link stays, and the file behind it is changed.
+- Nothing secret goes into it, as people share these files: the token for telemetry is in Pacer's folder.
+  So its mode stays as it is.
 - The step goes in front of the person's line and never around it: `[ -x STEP ] && STEP DATA; ` and
   then their command as it was. It is offered where the plugin cannot work (an old Claude Code,
   settings that forbid plugins) or was on in a session that had answers and told nothing. Someone who

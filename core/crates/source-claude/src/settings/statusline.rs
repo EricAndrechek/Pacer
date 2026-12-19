@@ -61,12 +61,12 @@ fn is_program_and_words(command: &str) -> bool {
 }
 
 /// As the shell reads it, whatever is in it.
-fn quoted(word: &str) -> String {
+pub(super) fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// The word that [`quoted`] wrote, and what comes after it.
-fn unquoted(text: &str) -> Option<(String, &str)> {
+pub(super) fn unquoted(text: &str) -> Option<(String, &str)> {
     let mut rest = text.strip_prefix('\'')?;
     let mut word = String::new();
     loop {

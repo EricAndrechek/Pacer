@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Deref;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -65,9 +65,13 @@ impl Deref for Alone {
 }
 
 fn home(text: &str) -> Alone {
+    home_with(text, "data")
+}
+
+fn home_with(text: &str, data: &'static str) -> Alone {
     static ONE: Mutex<()> = Mutex::new(());
     let only = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let home = Home::new();
+    let home = Home::with_data(data);
     fs::create_dir(home.path(".claude")).unwrap();
     fs::write(settings(&home), text).unwrap();
     fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o644)).unwrap();
@@ -85,13 +89,58 @@ fn variable(home: &Home, name: &str) -> Option<String> {
     settings["env"][name].as_str().map(str::to_owned)
 }
 
-/// Where Claude Code sends its events, and with what.
+/// Where Claude Code sends its events, and the command that gives it the headers.
 fn sends(home: &Home) -> Option<(String, String)> {
-    let headers = variable(home, "OTEL_EXPORTER_OTLP_LOGS_HEADERS")?;
+    let settings: Value = serde_json::from_str(&now(home).0).unwrap();
     Some((
         variable(home, "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")?,
-        headers.strip_prefix("Authorization=")?.to_owned(),
+        settings["otelHeadersHelper"].as_str()?.to_owned(),
     ))
+}
+
+/// What Claude Code has of such a command. It says nothing beside that, and never fails:
+/// Claude Code would complain.
+fn headers(command: &str) -> Value {
+    let ended = Command::new("/bin/sh").args(["-c", command]).output();
+    serde_json::from_str(&common::answer(&ended.unwrap())).unwrap()
+}
+
+/// What the door says to a message with these headers.
+fn post(to: &str, headers: &Value) -> String {
+    let to = to.strip_prefix("http://").unwrap();
+    let (address, path) = to.split_once('/').unwrap();
+    let headers = headers.as_object().unwrap().iter();
+    let headers = headers.map(|(name, value)| format!("{name}: {}\r\n", value.as_str().unwrap()));
+    let mut line = TcpStream::connect(address).unwrap();
+    let head = format!(
+        "POST /{path} HTTP/1.1\r\nHost: {address}\r\n{}\
+         Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+        headers.collect::<String>()
+    );
+    line.write_all(head.as_bytes()).unwrap();
+    let mut answer = String::new();
+    line.read_to_string(&mut answer).unwrap();
+    answer.lines().next().unwrap().to_owned()
+}
+
+/// Every file of the home with the token in it.
+fn with_token(home: &Home, folder: &Path) -> Vec<PathBuf> {
+    let kept = Intake::read(&home.data()).unwrap().unwrap();
+    let mut found = vec![];
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(with_token(home, &path));
+        } else if let Ok(text) = fs::read(&path) {
+            let token = kept.token.expose().as_bytes();
+            found.extend(
+                text.windows(token.len())
+                    .any(|it| it == token)
+                    .then_some(path),
+            );
+        }
+    }
+    found
 }
 
 fn says(home: &Home) -> (i32, Vec<(String, String)>) {
@@ -105,13 +154,12 @@ fn says(home: &Home) -> (i32, Vec<(String, String)>) {
 }
 
 #[test]
-fn it_is_shown_and_comes_out_to_the_byte_and_to_the_mode() {
+fn it_is_shown_and_comes_out_to_the_byte() {
     let home = home(SETTINGS);
     let shown = String::from_utf8(run(&home, "setup --no-service").stdout).unwrap();
     for entry in [
         "    +   \"CLAUDE_CODE_ENABLE_TELEMETRY\": \"1\",",
-        "\"OTEL_EXPORTER_OTLP_LOGS_HEADERS\": \"Authorization=Bearer pacer-…\"",
-        "only you can read the file from then on",
+        "    + \"otelHeadersHelper\": \"cat '",
         "--no-background-requests",
     ] {
         assert!(shown.contains(entry), "{entry}: {shown}");
@@ -119,17 +167,15 @@ fn it_is_shown_and_comes_out_to_the_byte_and_to_the_mode() {
     assert_eq!(now(&home), (SETTINGS.into(), 0o644));
     assert!(!home.data().exists());
 
-    let said = text(&home, YES);
-    let (to, token) = sends(&home).unwrap();
-    assert!(!said.contains(&token), "the token is on the screen");
-    assert_eq!(now(&home).1, 0o600);
+    text(&home, YES);
+    let (to, command) = sends(&home).unwrap();
     let kept = Intake::read(&home.data()).unwrap().unwrap();
     assert_eq!(to, format!("http://127.0.0.1:{}/v1/logs", kept.port));
-    assert_eq!(token, format!("Bearer {}", kept.token.expose()));
-    let kept = fs::metadata(home.data().join("telemetry.json")).unwrap();
-    assert_eq!(kept.permissions().mode() & 0o777, 0o600);
+    let shown = json!({ "x-pacer-token": kept.token.expose() });
+    assert_eq!(headers(&command), shown);
 
     let before = now(&home);
+    assert_eq!(before.1, 0o644);
     assert!(text(&home, YES).contains("nothing had to be changed"));
     assert_eq!(now(&home), before);
     text(&home, REMOVE);
@@ -137,15 +183,29 @@ fn it_is_shown_and_comes_out_to_the_byte_and_to_the_mode() {
     assert!(!home.data().exists());
 }
 
+/// Settings go into repositories, and what is on a screen into bug reports.
 #[test]
-fn a_mode_that_somebody_set_since_stays() {
+fn the_token_is_in_one_file_and_on_no_screen() {
     let home = home(SETTINGS);
-    text(&home, YES);
-    fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o660)).unwrap();
-    let (code, said) = says(&home);
-    assert_eq!((code, said.last().unwrap().0.as_str()), (1, "todo"));
+    let mut said = String::new();
+    for line in [
+        "setup --yes --no-service --statusline",
+        "setup --no-service --background-requests --agents",
+        "doctor",
+        "doctor --json",
+    ] {
+        let ended = run(&home, line);
+        said += &String::from_utf8([ended.stdout, ended.stderr].concat()).unwrap();
+    }
+    let file = home.data().join("pacer-headers.json");
+    let found = with_token(&home, &home.path(""));
+    assert_eq!(found, std::slice::from_ref(&file));
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let kept = Intake::read(&home.data()).unwrap().unwrap();
+    assert!(!said.contains(kept.token.expose()), "{said}");
     text(&home, REMOVE);
-    assert_eq!(now(&home), (SETTINGS.into(), 0o660));
+    assert!(!file.exists());
 }
 
 #[test]
@@ -158,8 +218,9 @@ fn a_no_is_remembered_and_a_yes_too() {
         "{said}"
     );
     assert_eq!(sends(&home), None);
-    assert_eq!(variable(&home, "CLAUDE_CODE_ENABLE_TELEMETRY"), None);
-    assert_eq!(now(&home).1, 0o644);
+    assert!(said.contains("    - otelHeadersHelper\n"), "{said}");
+    assert!(!now(&home).0.contains("CLAUDE_CODE_ENABLE_TELEMETRY"));
+    assert!(!now(&home).0.contains("otelHeadersHelper"));
     assert_eq!(Intake::read(&home.data()).unwrap(), None);
     assert!(text(&home, YES).contains("nothing had to be changed"));
     assert_eq!(sends(&home), None);
@@ -173,24 +234,20 @@ fn a_no_is_remembered_and_a_yes_too() {
 
 #[test]
 fn what_claude_code_is_told_works_and_another_program_at_the_port_is_seen() {
-    let home = home(SETTINGS);
+    // A shell would read much of this name as something else.
+    let home = home_with(SETTINGS, "it's $a");
     text(&home, YES);
-    let (to, token) = sends(&home).unwrap();
+    let (to, command) = sends(&home).unwrap();
+    let token = headers(&command);
     let port: u16 = to.split([':', '/']).nth(4).unwrap().parse().unwrap();
 
     let daemon = Daemon::start(&home);
     wait_for("the door", || daemon.json("/")["telemetry"].is_object());
-    let mut line = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let head = format!(
-        "POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {token}\r\n\
-         Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
-    );
-    line.write_all(head.as_bytes()).unwrap();
-    let mut answer = String::new();
-    line.read_to_string(&mut answer).unwrap();
-    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    assert_eq!(post(&to, &token), "HTTP/1.1 200 OK");
     let tells = "Claude Code tells of each as it is made.";
     assert_eq!(says(&home).1, [("ok".into(), tells.into())]);
+    assert_eq!(post(&to, &json!({})), "HTTP/1.1 401 Unauthorized");
+    assert_eq!(says(&home).1[0].0, "note");
     assert!(text(&home, YES).contains("nothing had to be changed"));
     drop(daemon);
     assert_eq!(says(&home).1[0].0, "note");
@@ -200,8 +257,9 @@ fn what_claude_code_is_told_works_and_another_program_at_the_port_is_seen() {
     let (code, said) = says(&home);
     assert_eq!((code, said[0].0.as_str()), (1, "todo"));
     text(&home, YES);
-    let (new, new_token) = sends(&home).unwrap();
-    assert!(new != to && new_token != token);
+    let (new, same) = sends(&home).unwrap();
+    assert!(new != to && same == command);
+    assert_ne!(headers(&command), token);
     assert_eq!(says(&home).1[0].0, "note");
     drop(other);
     text(&home, REMOVE);
@@ -217,11 +275,55 @@ fn what_is_set_up_for_something_else_stays() {
     assert!(said.contains(why), "{said}");
     assert_eq!(sends(&home), None);
     assert!(now(&home).0.contains("pacer-readings"));
-    assert_eq!(now(&home).1, 0o644);
     assert_eq!(Intake::read(&home.data()).unwrap(), None);
     assert!(text(&home, ASKED).contains(why));
     text(&home, REMOVE);
     assert_eq!(now(&home), (theirs, 0o644));
+}
+
+/// There is one command for all that Claude Code sends, wherever it goes.
+#[test]
+fn somebodys_own_command_for_the_headers_stays() {
+    let command = "/usr/local/bin/headers";
+    let theirs = json!({ "otelHeadersHelper": command }).to_string();
+    let home = home(&theirs);
+    let why = "“otelHeadersHelper” is set in ~/.claude/settings.json, so Pacer leaves";
+    for line in [YES, ASKED] {
+        let said = text(&home, line);
+        assert!(said.contains(why), "{said}");
+        assert!(now(&home).0.contains(command));
+        assert!(!now(&home).0.contains("OTEL_"));
+    }
+    assert_eq!(Intake::read(&home.data()).unwrap(), None);
+    text(&home, REMOVE);
+    assert_eq!(now(&home).0, theirs);
+
+    // It came after Pacer's, and in its place.
+    fs::write(settings(&home), SETTINGS).unwrap();
+    text(&home, YES);
+    let mut changed: Value = serde_json::from_str(&now(&home).0).unwrap();
+    changed["otelHeadersHelper"] = command.into();
+    fs::write(settings(&home), changed.to_string()).unwrap();
+    let said = text(&home, YES);
+    assert!(said.contains(why), "{said}");
+    assert!(said.contains("- OTEL_LOGS_EXPORTER"), "{said}");
+    assert!(now(&home).0.contains(command) && !now(&home).0.contains("OTEL_"));
+    text(&home, REMOVE);
+    let left: Value = serde_json::from_str(&now(&home).0).unwrap();
+    let mut before: Value = serde_json::from_str(SETTINGS).unwrap();
+    before["otelHeadersHelper"] = command.into();
+    assert_eq!(left, before);
+
+    // An organization's goes before Pacer's, which has nothing to do there then.
+    fs::write(settings(&home), SETTINGS).unwrap();
+    text(&home, YES);
+    assert!(sends(&home).is_some());
+    let managed = home.path(".claude/remote-settings.json");
+    fs::write(managed, theirs).unwrap();
+    let said = text(&home, YES);
+    let why = "“otelHeadersHelper” is set in ~/.claude/remote-settings.json";
+    assert!(said.contains(why), "{said}");
+    assert_eq!(sends(&home), None);
 }
 
 #[test]
@@ -260,27 +362,51 @@ fn a_shell_and_an_organization_have_a_say() {
         "{said}"
     );
     assert_eq!(sends(&home), None);
-    assert_eq!(now(&home).1, 0o644);
 }
 
-/// Dotfiles are shared between computers, and with everybody.
+/// Dotfiles are shared between computers, and with everybody. Where there is no Pacer, the
+/// command gives no headers and says nothing.
 #[test]
-fn no_token_goes_through_a_link_unless_asked_to() {
+fn it_goes_through_a_link_and_does_no_harm_where_there_is_no_pacer() {
     let home = home(SETTINGS);
     let real = home.path("dotfiles.json");
     fs::rename(settings(&home), &real).unwrap();
     symlink(&real, settings(&home)).unwrap();
-    let said = text(&home, YES);
-    assert!(said.contains("settings.json is a link"), "{said}");
-    assert_eq!(sends(&home), None);
-    text(&home, ASKED);
-    assert!(sends(&home).is_some());
-    let before = now(&home);
     text(&home, YES);
-    assert_eq!(now(&home), before);
+    let (_, command) = sends(&home).unwrap();
+    let elsewhere = command.replace("/data/", "/nowhere/");
+    assert!(elsewhere != command && headers(&elsewhere) == json!({}));
     text(&home, REMOVE);
     assert!(settings(&home).is_symlink());
     assert_eq!(now(&home), (SETTINGS.into(), 0o644));
+}
+
+/// The person adds it, and then it is as if setup had.
+#[test]
+fn what_is_shown_for_a_file_that_is_read_only_is_all_there_is_to_add() {
+    let home = home("{}");
+    fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o444)).unwrap();
+    let ended = run(&home, YES);
+    assert_eq!(ended.status.code(), Some(2));
+    let said = String::from_utf8(ended.stdout).unwrap();
+    let lines = said.lines().skip_while(|line| *line != "  {");
+    let mut shown: String = lines.take_while(|line| *line != "  }").collect();
+    shown.push('}');
+    fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(settings(&home), &shown).unwrap();
+    fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(text(&home, YES).contains("nothing had to be changed"));
+    let (to, command) = sends(&home).unwrap();
+    let kept = Intake::read(&home.data()).unwrap().unwrap();
+    assert!(to.contains(&kept.port.to_string()));
+    assert_eq!(headers(&command)["x-pacer-token"], kept.token.expose());
+
+    // What cannot be read could have somebody's own in it.
+    fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(settings(&home), "// mine\n{}").unwrap();
+    let said = String::from_utf8(run(&home, YES).stdout).unwrap();
+    assert!(said.contains("Add this to it yourself"), "{said}");
+    assert!(!said.contains("OTEL_"), "{said}");
 }
 
 #[test]
