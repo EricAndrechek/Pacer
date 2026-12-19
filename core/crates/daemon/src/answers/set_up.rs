@@ -1,0 +1,216 @@
+//! What people set up, and what it comes to.
+
+use pacer_api::{
+    AllProjects, Budget, Collection, Collections, MaybeOne, Moment, OneSetting, Pair, Project,
+    ProjectIs, SCHEMA_VERSION, Setting, Settings, public_id, usd,
+};
+use pacer_domain::settings::{ONE_OF_EACH, SettingName};
+use pacer_domain::{AccountId, ProjectId, SettingChange};
+use pacer_engine::{BudgetUse, SetUp, choices, settings_here};
+use pacer_ports::StoreResult;
+use serde_json::Value;
+
+use super::{Answers, Whose};
+
+/// The one kind of setting that names an account in its value.
+const ACCOUNT: &str = "account";
+
+impl Answers<'_> {
+    /// `/v1/settings`: all that was said, and where nothing was, the rule of those of which
+    /// there is one.
+    pub fn settings(&self) -> StoreResult<Settings> {
+        let revision = self.store.revision()?.0;
+        let said = settings_here(self.store)?.into_iter();
+        let mut said: Vec<_> = said.filter(|(_, it)| it.value.is_some()).collect();
+        let mut settings = Vec::new();
+        for name in ONE_OF_EACH {
+            let said = said.extract_if(.., |(it, _)| *it == name).next();
+            settings.push(self.setting(&name, said.map(|(_, change)| change).as_ref())?);
+        }
+        for (name, change) in said {
+            settings.push(self.setting(&name, Some(&change))?);
+        }
+        Ok(Settings {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            revision,
+            settings,
+        })
+    }
+
+    /// `/v1/settings/<name>/<about>…`
+    pub fn one_setting(&self, name: &SettingName) -> StoreResult<OneSetting> {
+        let revision = self.store.revision()?.0;
+        let scope = name.scope(self.store.id());
+        let said = self.store.setting(&name.key(), &scope)?;
+        Ok(OneSetting {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            revision,
+            setting: self.setting(name, said.as_ref())?,
+        })
+    }
+
+    fn setting(&self, name: &SettingName, said: Option<&SettingChange>) -> StoreResult<Setting> {
+        let said = said.filter(|change| change.value.is_some());
+        let value = said.and_then(|change| change.value.as_ref());
+        let problem = value.and_then(|value| name.settle(value).err());
+        let mut about = name.about();
+        if let SettingName::AlertsMutedUntil {
+            account: Some(account),
+            ..
+        } = name
+        {
+            about[1] = self.told(account)?;
+        }
+        let mut holds = name.holding(value);
+        if let Some(Value::String(account)) = holds.as_mut().and_then(|it| it.get_mut(ACCOUNT)) {
+            *account = self.told(&AccountId::new(account.as_str()))?;
+        }
+        Ok(Setting {
+            name: name.word(),
+            about,
+            here: name.is_of_this_computer(),
+            value: holds,
+            said_at: said.map(|change| Moment(change.at)),
+            problem: problem.map(|why| why.to_string()),
+        })
+    }
+
+    /// An account as every other answer has it. One that nobody knows here stays whole, so
+    /// that it is understood when it comes back.
+    fn told(&self, account: &AccountId) -> StoreResult<String> {
+        let accounts = self.keep.accounts(self.store, self.now)?;
+        Ok(match accounts.heard.contains_key(account) {
+            true => public_id(account).to_owned(),
+            false => account.to_string(),
+        })
+    }
+
+    /// The other way round: what a setting says of the account that somebody calls `word`.
+    fn meant(&self, word: &str) -> StoreResult<Result<AccountId, String>> {
+        if word.contains('/') {
+            return Ok(Ok(AccountId::new(word)));
+        }
+        Ok(match self.whose(word)? {
+            Ok(Whose::Account(account)) => Ok(account),
+            Ok(Whose::Nobody) => Err(format!("\"{word}\" is no account\n")),
+            Err(why) => Err(why),
+        })
+    }
+
+    /// The setting of these words and its value, with the accounts in them as they are stored.
+    pub fn understand(
+        &self,
+        word: &str,
+        mut about: Vec<String>,
+        mut value: Option<Value>,
+    ) -> StoreResult<Result<(SettingName, Option<Value>), String>> {
+        let name = match SettingName::of(word, &about) {
+            Ok(name) => name,
+            Err(why) => return Ok(Err(format!("{why}\n"))),
+        };
+        let name = match &name {
+            SettingName::AlertsMutedUntil {
+                account: Some(account),
+                ..
+            } => {
+                about[1] = match self.meant(account.as_str())? {
+                    Ok(account) => account.to_string(),
+                    Err(why) => return Ok(Err(why)),
+                };
+                SettingName::of(word, &about).unwrap_or(name)
+            }
+            _ => name,
+        };
+        if let SettingName::AlertRule(_) = name
+            && let Some(Value::String(account)) = value.as_mut().and_then(|it| it.get_mut(ACCOUNT))
+        {
+            *account = match self.meant(account)? {
+                Ok(account) => account.to_string(),
+                Err(why) => return Ok(Err(why)),
+            };
+        }
+        let value = value.map(|value| name.settle(&value)).transpose();
+        Ok(value
+            .map(|value| (name, value))
+            .map_err(|why| format!("{why}\n")))
+    }
+
+    /// `/v1/projects`
+    pub fn projects(&self) -> StoreResult<AllProjects> {
+        let revision = self.store.revision()?.0;
+        let known = self.keep.projects(self.store, None)?;
+        let set_up = SetUp::read(self.store)?;
+        let mut budgets = set_up.budgets(self.store, &known, self.zone, self.today())?;
+        let mut projects = Vec::new();
+        for (id, project) in known.projects.all() {
+            let names = project.names.iter().filter(|name| *name != id);
+            let budget = budgets.extract_if(.., |it| it.project == *id).next();
+            projects.push(Project {
+                is: ProjectIs {
+                    id: id.to_string(),
+                    name: known.name(id.as_str()).unwrap_or_else(|| id.to_string()),
+                    path: known.folder(id.as_str()).map(str::to_owned),
+                    repository: known.address(id.as_str()).map(str::to_owned),
+                },
+                also: names.map(ProjectId::to_string).collect(),
+                hex: set_up.color(&known, id).map(str::to_owned),
+                budget: budget.map(|it| budget_of(&it)),
+            });
+        }
+        let pairs = choices(self.store)?.into_iter().map(|choice| Pair {
+            project: choice.pair.project.to_string(),
+            other: choice.pair.other.to_string(),
+            one: choice.pair.one,
+            said_at: Moment(choice.at),
+        });
+        let suggestions = known.projects.suggestions().iter().map(|two| MaybeOne {
+            project: two.project.to_string(),
+            other: two.other.to_string(),
+            why: two.why.to_string(),
+        });
+        Ok(AllProjects {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            revision,
+            projects,
+            pairs: pairs.collect(),
+            suggestions: suggestions.collect(),
+        })
+    }
+
+    /// `/v1/collections`
+    pub fn collections(&self) -> StoreResult<Collections> {
+        let revision = self.store.revision()?.0;
+        let known = self.keep.projects(self.store, None)?;
+        let all = SetUp::read(self.store)?.collections(&known).into_iter();
+        let ids = |ids: Vec<ProjectId>| ids.iter().map(ProjectId::to_string).collect();
+        let collections = all.map(|held| Collection {
+            id: held.id,
+            name: held.is.name,
+            hex: held.is.hex,
+            projects: ids(held.is.projects),
+            inside: held.is.inside,
+            except: ids(held.is.except),
+            folders: held.folders,
+            holds: ids(held.projects.into_iter().collect()),
+        });
+        Ok(Collections {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            revision,
+            collections: collections.collect(),
+        })
+    }
+}
+
+fn budget_of(used: &BudgetUse) -> Budget {
+    Budget {
+        on: used.budget.on,
+        day_usd: used.budget.day_usd,
+        week_usd: used.budget.week_usd,
+        used_today_usd: usd(used.today),
+        used_in_week_usd: usd(used.week),
+    }
+}

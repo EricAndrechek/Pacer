@@ -1,0 +1,317 @@
+//! `pacer config`: every setting of `core/docs/settings.md` by its name, for whoever has no
+//! window to set it in, and for scripts.
+
+use std::ffi::OsString;
+use std::fmt::Write;
+use std::sync::Arc;
+
+use lexopt::prelude::{Long, Short, Value as Word, ValueExt};
+use pacer_api::{OneSetting, SETTING, Setting, Settings, setting_path, to_json};
+use pacer_daemon::decoded;
+use pacer_domain::settings::SettingName;
+use pacer_platform_native::SystemClock;
+use serde_json::{Map, Value};
+
+use crate::Failure;
+use crate::args::misused;
+use crate::open::Pacer;
+use crate::projects::{known, one_called};
+use crate::usage::plain;
+
+const HELP: &str = "\
+pacer config [--json]: everything that is set, and what holds where nothing is.
+
+  get NAME             what holds, as JSON
+  set NAME VALUE       sets it
+  set NAME FIELD=VALUE ...
+                       sets only these fields; `FIELD=` takes one out
+  unset NAME           takes back what was set
+
+VALUE is JSON, or on or off. These are all the names:
+
+  project.color/PROJECT        hex=#2f80ed
+  project.budget/PROJECT       day_usd=20 week_usd=80
+  collection/ID                name=Acme, and projects, inside, except
+  collection.folders/ID        folders=[\"/work/acme\"]
+  alert.limit/AGENT/LIMIT      at=[75,90], on=false
+  alert.rule/ID                name=Busy metric=day_cost above=100
+  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary
+  alerts.on, online.limits, online.prices, online.keychain, update.automatic
+
+`pacer projects` joins projects. What each means and which fields it has:
+https://github.com/EricAndrechek/Pacer/blob/main/core/docs/settings.md
+";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Task {
+    Help,
+    List,
+    Get(String),
+    Set(String, Vec<String>),
+    Unset(String),
+}
+
+/// What to print.
+pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
+    let (task, json) = read(words)?;
+    if task == Task::Help {
+        return Ok(HELP.to_owned());
+    }
+    let pacer = Pacer::for_limits(Arc::new(SystemClock))?;
+    let (name, change) = match &task {
+        Task::Help | Task::List => {
+            let all = pacer.answers(|answers| answers.settings())?;
+            return Ok(if json {
+                to_json(&all) + "\n"
+            } else {
+                list(&all)
+            });
+        }
+        Task::Get(name) => (name, None),
+        Task::Set(name, said) => (name, Some(said)),
+        Task::Unset(name) => (name, Some(&vec![])),
+    };
+    let (word, about) = named(&pacer, name)?;
+    let is_new = change.is_some_and(|said| !said.is_empty());
+    let value = match change.filter(|_| is_new) {
+        Some(said) => Some(value(
+            said,
+            now(&pacer, &word, &about, None)?.setting.value,
+        )?),
+        None => None,
+    };
+    // Accounts are stored by another name than they are called here.
+    let understood = pacer.answers(|answers| answers.understand(&word, about.clone(), value))?;
+    let (name, value) = understood.map_err(|why| Failure::misused(wrong(&why)))?;
+    if change.is_some() {
+        pacer.set(&name, value.as_ref())?;
+    }
+    let now = now(&pacer, &word, &about, Some(&name))?;
+    Ok(match (json, change) {
+        (true, _) => to_json(&now) + "\n",
+        (false, Some(_)) => line(&now.setting),
+        (false, None) => match &now.setting.value {
+            Some(value) => format!("{value}\n"),
+            None => {
+                let name = plain(&typed(&now.setting));
+                return Err(Failure::no_answer(format!("Nothing was set for {name}.")));
+            }
+        },
+    })
+}
+
+/// A sentence of the API's, as one of a command's.
+fn wrong(why: &str) -> String {
+    format!(
+        "That makes no sense: {}. `pacer config --help` has the names.",
+        why.trim_end()
+    )
+}
+
+fn now(
+    pacer: &Pacer,
+    word: &str,
+    about: &[String],
+    name: Option<&SettingName>,
+) -> Result<OneSetting, Failure> {
+    let name = match name {
+        Some(name) => name.clone(),
+        None => {
+            let understood = pacer.answers(|it| it.understand(word, about.to_vec(), None))?;
+            understood.map_err(|why| Failure::misused(wrong(&why)))?.0
+        }
+    };
+    pacer.answers(|answers| answers.one_setting(&name))
+}
+
+/// The word and what comes after it, with the id of a project where somebody typed its name.
+fn named(pacer: &Pacer, name: &str) -> Result<(String, Vec<String>), Failure> {
+    let mut parts = name.split('/').map(decoded);
+    let word = parts.next().unwrap_or_default();
+    let mut about: Vec<_> = parts.collect();
+    if ["project.color", "project.budget"].contains(&word.as_str()) && !about.is_empty() {
+        let project = about.join("/");
+        // One that is not here, as of another computer, has to be typed as it is.
+        let is_id = ["git:", "folder:"]
+            .iter()
+            .any(|kind| project.starts_with(kind));
+        about = vec![match is_id {
+            true => project,
+            false => one_called(&known(pacer)?, &project)?.to_string(),
+        }];
+    }
+    Ok((word, about))
+}
+
+/// What was typed, on top of what holds where it names fields.
+fn value(said: &[String], now: Option<Value>) -> Result<Value, Failure> {
+    let switch = |word: &str| ["off", "on"].iter().position(|it| *it == word);
+    if let [one] = said {
+        if let Some(on) = switch(one) {
+            let on = Value::Bool(on == 1);
+            return Ok(match now {
+                Some(Value::Object(mut fields)) => {
+                    fields.insert("on".to_owned(), on);
+                    fields.into()
+                }
+                _ => on,
+            });
+        }
+        if let Ok(value) = serde_json::from_str(one) {
+            return Ok(value);
+        }
+    }
+    let mut fields = match now {
+        Some(Value::Object(fields)) => fields,
+        _ => Map::new(),
+    };
+    for word in said {
+        let Some((field, value)) = word.split_once('=') else {
+            let word = plain(word);
+            return Err(Failure::misused(format!(
+                "“{word}” is neither JSON, nor `on` or `off`, nor FIELD=VALUE."
+            )));
+        };
+        if value.is_empty() {
+            fields.remove(field);
+            continue;
+        }
+        let value = match switch(value) {
+            Some(on) => Value::Bool(on == 1),
+            None => serde_json::from_str(value).unwrap_or_else(|_| value.into()),
+        };
+        fields.insert(field.to_owned(), value);
+    }
+    Ok(fields.into())
+}
+
+/// As it can be typed after `pacer config get`.
+fn typed(setting: &Setting) -> String {
+    let path = setting_path(setting.name, &setting.about);
+    path.trim_start_matches(SETTING).to_owned()
+}
+
+fn line(setting: &Setting) -> String {
+    let name = plain(&typed(setting));
+    let mut line = match &setting.value {
+        Some(value) => format!("{name} = {}\n", plain(&value.to_string())),
+        None if setting.name == SettingName::UpdateAutomatic.word() => {
+            format!("{name}: as Pacer was installed, see `pacer update --automatic`\n")
+        }
+        None => format!("{name}: nothing is set\n"),
+    };
+    if let Some(problem) = &setting.problem {
+        let _ = writeln!(line, "    What was set cannot be used: {problem}.");
+    }
+    line
+}
+
+fn list(all: &Settings) -> String {
+    let (said, rest): (Vec<_>, Vec<_>) = all.settings.iter().partition(|it| it.said_at.is_some());
+    let mut out = String::new();
+    for setting in &said {
+        out += &line(setting);
+    }
+    if !said.is_empty() {
+        out.push('\n');
+    }
+    out += "Where nothing is set:\n";
+    for setting in rest {
+        out += &line(setting);
+    }
+    out
+}
+
+fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
+    let mut words = lexopt::Parser::from_args(words);
+    let (mut said, mut json) = (vec![], false);
+    while let Some(word) = words.next().map_err(misused)? {
+        match word {
+            Short('h') | Long("help") => return Ok((Task::Help, false)),
+            Long("json") => json = true,
+            Word(word) => said.push(word.string().map_err(misused)?),
+            other => return Err(misused(other.unexpected())),
+        }
+    }
+    let words: Vec<_> = said.iter().map(String::as_str).collect();
+    let task = match words[..] {
+        [] | ["list"] => Task::List,
+        ["get", name] => Task::Get(name.to_owned()),
+        ["unset", name] => Task::Unset(name.to_owned()),
+        ["set", name, _, ..] => Task::Set(name.to_owned(), said[2..].to_vec()),
+        _ => {
+            return Err(Failure::misused(
+                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE` or `unset NAME`.",
+            ));
+        }
+    };
+    Ok((task, json))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_was_asked_is_read() {
+        let parse = |line: &str| read(line.split_whitespace().map(OsString::from).collect());
+        let name = || "alert.reset".to_owned();
+        for (line, task) in [
+            ("", (Task::List, false)),
+            ("--json", (Task::List, true)),
+            ("get alert.reset", (Task::Get(name()), false)),
+            ("unset alert.reset", (Task::Unset(name()), false)),
+            (
+                "set alert.reset a=1 b=2",
+                (
+                    Task::Set(name(), vec!["a=1".to_owned(), "b=2".to_owned()]),
+                    false,
+                ),
+            ),
+        ] {
+            assert_eq!(parse(line), Ok(task), "{line}");
+        }
+        for line in ["get", "set alert.reset", "alert.reset", "--all", "get a b"] {
+            assert_eq!(parse(line).expect_err(line).code, 1, "{line}");
+        }
+        assert!(HELP.lines().all(|line| line.chars().count() <= 80));
+    }
+
+    #[test]
+    fn a_value_is_json_or_a_switch_or_some_fields() {
+        let typed = |said: &str, now: Value| {
+            let said: Vec<_> = said.split(' ').map(str::to_owned).collect();
+            value(&said, Some(now).filter(|now| !now.is_null()))
+        };
+        let budget = json!({ "on": true, "day_usd": 20.0, "icon": "x" });
+        for (said, now, value) in [
+            ("on", json!(false), json!(true)),
+            (
+                "off",
+                budget.clone(),
+                json!({ "on": false, "day_usd": 20.0, "icon": "x" }),
+            ),
+            (
+                r##"{"hex":"#2f80ed"}"##,
+                json!({ "hex": "#000000" }),
+                json!({ "hex": "#2f80ed" }),
+            ),
+            ("1766300000000", Value::Null, json!(1_766_300_000_000_i64)),
+            (
+                "day_usd= week_usd=80 on=off",
+                budget,
+                json!({ "on": false, "week_usd": 80, "icon": "x" }),
+            ),
+            (
+                "name=Acme at=[75,90]",
+                Value::Null,
+                json!({ "name": "Acme", "at": [75, 90] }),
+            ),
+        ] {
+            assert_eq!(typed(said, now), Ok(value), "{said}");
+        }
+        assert_eq!(typed("maybe", json!(true)).unwrap_err().code, 1);
+    }
+}

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use pacer_api::to_json;
+use pacer_api::{SETTING, to_json};
 use pacer_ports::{StoreError, StoreResult};
 use serde::Serialize;
 
@@ -12,7 +12,7 @@ pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 7] = [
+pub const FROM_THE_STORE: [&str; 10] = [
     "/v1/snapshot",
     "/v1/accounts",
     "/v1/session",
@@ -20,7 +20,16 @@ pub const FROM_THE_STORE: [&str; 7] = [
     "/v1/limits/history",
     "/v1/usage/daily",
     "/v1/usage/models",
+    "/v1/settings",
+    "/v1/projects",
+    "/v1/collections",
 ];
+
+/// What people set up. It says where everything is, so whoever comes from anywhere does not
+/// hear of it.
+pub fn is_private(path: &str) -> bool {
+    ["/v1/settings", "/v1/projects", "/v1/collections"].contains(&path) || path.starts_with(SETTING)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -55,6 +64,17 @@ impl Reply {
         Self {
             headers: &[("Retry-After", "5")],
             ..Self::text(503, "No data yet\n")
+        }
+    }
+
+    /// For a change that was not made, and can be tried again.
+    pub fn not_now() -> Self {
+        Self {
+            headers: &[("Retry-After", "5")],
+            ..Self::text(
+                503,
+                "Nothing was changed: the store cannot be written now\n",
+            )
         }
     }
 }
@@ -128,6 +148,9 @@ fn answer(
         }
         "/v1/usage/daily" => Reply::json(&answers.daily(number("days"), whose()?.as_ref())?),
         "/v1/usage/models" => Reply::json(&answers.models(whose()?.as_ref())?),
+        "/v1/settings" => Reply::json(&answers.settings()?),
+        "/v1/projects" => Reply::json(&answers.projects()?),
+        "/v1/collections" => Reply::json(&answers.collections()?),
         _ => Reply::text(404, "Not Found\n"),
     })
 }
@@ -149,7 +172,7 @@ pub(crate) fn pairs(query: &str) -> Vec<(String, String)> {
 }
 
 /// `%2F` is a slash. What is no such code stays as it is.
-fn decoded(value: &str) -> String {
+pub fn decoded(value: &str) -> String {
     let mut bytes = Vec::with_capacity(value.len());
     let mut rest = value.as_bytes();
     while let Some((first, after)) = rest.split_first() {

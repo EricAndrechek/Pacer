@@ -45,6 +45,9 @@ const LOOKING: Duration = Duration::from_secs(2);
 /// What a command is taking in at this moment is in the store when it is done.
 const PATIENCE: Duration = Duration::from_millis(300);
 
+/// Somebody waits for what they set, and a command that writes is soon done.
+const TO_SET: Duration = Duration::from_secs(10);
+
 /// What there is to take in, and with what.
 pub struct Follow<'a> {
     pub engine: Engine<'a>,
@@ -63,12 +66,16 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
     let bell = &hub.bell;
     let mut earliest = UtcMs(i64::MIN);
     loop {
+        following.set_what_is_wanted();
         following.look();
         bell.wait(duration(
             following.due().0.saturating_sub(following.now().0),
         ));
         if bell.is_stopping() {
             return;
+        }
+        if bell.is_pausing() {
+            continue;
         }
         if bell.waiting_since().is_some() {
             let apart = earliest.0.saturating_sub(following.now().0);
@@ -148,11 +155,27 @@ impl<'a> Following<'a> {
         due.unwrap_or(UtcMs(i64::MAX))
     }
 
+    /// Only one thread writes, so what people set up is written here too, before all else.
+    fn set_what_is_wanted(&self) {
+        for wanted in self.hub.bell.take_wanted() {
+            let (name, value) = (&wanted.name, wanted.value.as_ref());
+            let stopping = self.hub.bell.stopping();
+            let engine = &self.with.engine;
+            let news = engine.change(name, value, WriterRole::Daemon, TO_SET, stopping);
+            // First, so that whoever asked finds it in every answer from now on.
+            if let Ok(news) = &news {
+                self.hub.announce(news);
+            }
+            // Nobody may be waiting any more.
+            let _ = wanted.answer.send(news);
+        }
+    }
+
     /// Looks at everything of the sources for which it is time.
     fn look(&mut self) {
         for nth in 0..self.sources.len() {
             let began = self.now();
-            if self.sources[nth].due > began || self.hub.bell.is_stopping() {
+            if self.sources[nth].due > began || self.hub.bell.is_pausing() {
                 continue;
             }
             // First watched and then looked at, or what changes in between is missed.
@@ -198,8 +221,8 @@ impl<'a> Following<'a> {
         let changed: Vec<_> = heard.changed.into_iter().collect();
         let fresh = self.take_in(self.with.agents, Some(&changed));
         match fresh.state {
-            // It may have looked before this changed.
-            State::OtherCommand | State::Daemon => {
+            // It may have looked before this changed, or not have come to it.
+            State::OtherCommand | State::Daemon | State::Stopped => {
                 self.hub.bell.ring(0, Ok(&changed));
                 self.hub.bell.again();
             }
@@ -214,7 +237,7 @@ impl<'a> Following<'a> {
                     source.complete &= !fresh.sources.iter().any(|it| source.is_in_need(it));
                 }
             }
-            State::CaughtUp | State::Stopped => {}
+            State::CaughtUp => {}
         }
         self.tell(&fresh);
     }
@@ -244,7 +267,7 @@ impl<'a> Following<'a> {
             pushed: if is_any { &[pushed] } else { &[] },
             patience: PATIENCE,
             looking: LOOKING,
-            stopping: self.hub.bell.stopping(),
+            stopping: self.hub.bell.pausing(),
         };
         let fresh = self.with.engine.catch_up(&work, &mut |_| {});
         (self.with.after)(&fresh);
@@ -332,7 +355,8 @@ impl Source {
         match state {
             State::OtherCommand | State::Daemon => return SECOND,
             State::NotStored(_) => return TRY_AGAIN,
-            State::CaughtUp | State::Stopped => {}
+            State::Stopped => return 0,
+            State::CaughtUp => {}
         }
         if self.watched.is_some() {
             return (took * WATCHED).clamp(2 * MINUTE, 30 * MINUTE);

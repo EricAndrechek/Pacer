@@ -89,13 +89,23 @@ impl KnownProjects {
     }
 
     /// Those that are called `word`, or else have it in what they are called or in their id.
+    /// The names that count for another project come last: only where no project is called so.
     pub fn called(&self, word: &str) -> Vec<Name> {
-        let names = self.names.iter().map(|(id, name)| Name {
+        let shown = self.names.iter().map(|(id, name)| Name {
             id: id.clone(),
             name: Some(name.clone()),
         });
-        let there = names.collect();
-        called(&there, word).into_iter().cloned().collect()
+        let shown = shown.collect();
+        let found = called(&shown, word);
+        if !found.is_empty() {
+            return found.into_iter().cloned().collect();
+        }
+        let others = self.folded().into_keys().map(|id| Name {
+            name: id.as_str().rsplit('/').next().map(str::to_owned),
+            id: id.to_string(),
+        });
+        let others = others.collect();
+        called(&others, word).into_iter().cloned().collect()
     }
 
     /// Where the repository of project `id` comes from, as `host/path`.

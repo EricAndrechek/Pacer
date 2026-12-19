@@ -295,6 +295,24 @@ impl SettingName {
         }
     }
 
+    /// What holds once `said` was said of it. A value that cannot be used counts as none,
+    /// but a switch with one is off: what some other word turns on nobody here knows.
+    pub fn holding(&self, said: Option<&Value>) -> Option<Value> {
+        let is_switch = matches!(
+            self,
+            Self::AlertsOn
+                | Self::OnlineLimits
+                | Self::OnlinePrices
+                | Self::OnlineKeychain
+                | Self::UpdateAutomatic
+        );
+        match said.map(|said| self.settle(said)) {
+            Some(Ok(value)) => Some(value),
+            Some(Err(_)) if is_switch => Some(false.into()),
+            Some(Err(_)) | None => self.unless_said(),
+        }
+    }
+
     /// `None` takes back whatever was said.
     pub fn change(&self, value: Option<Value>, at: UtcMs, writer: WriterId) -> SettingChange {
         SettingChange {

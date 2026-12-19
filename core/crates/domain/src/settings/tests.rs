@@ -327,3 +327,18 @@ fn a_folder_has_what_is_in_it_and_a_pattern_what_is_like_it() {
     let long = "/w/".to_owned() + &"a".repeat(2000);
     assert!(!is_in(&long, &("/w/".to_owned() + &"*a".repeat(50) + "b")));
 }
+
+#[test]
+fn what_cannot_be_used_counts_as_not_said_and_turns_nothing_on() {
+    let wrong = json!("sometimes");
+    assert_eq!(
+        SettingName::AlertDayCost.holding(Some(&wrong)),
+        SettingName::AlertDayCost.unless_said()
+    );
+    assert_eq!(SettingName::OnlineLimits.holding(None), Some(json!(true)));
+    for switch in [SettingName::OnlineLimits, SettingName::UpdateAutomatic] {
+        assert_eq!(switch.holding(Some(&wrong)), Some(json!(false)));
+        assert_eq!(switch.holding(Some(&json!(true))), Some(json!(true)));
+    }
+    assert_eq!(SettingName::UpdateAutomatic.holding(None), None);
+}

@@ -8,21 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use pacer_api::{About, source_name};
-use pacer_domain::{SettingChange, SettingScope, UtcMs};
-use pacer_engine::{Engine, Freshness, News, Rules, State, Work};
+use pacer_api::{About, WindowName, WindowNames, source_name};
+use pacer_daemon::Keep;
+use pacer_daemon::answers::Answers;
+use pacer_domain::settings::SettingName;
+use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work};
 use pacer_platform_native::files::user;
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock, ThisHost, Unclear};
-use pacer_ports::{
-    Batch, Clock, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Views, Wake,
-    WriterRole,
-};
-use pacer_source_claude::{Inbox, Places, Telemetry, Transcripts};
+use pacer_ports::{Clock, Provider, Store, StoreError, StoreResult, UsageSource, Wake, WriterRole};
+use pacer_source_claude::{API_WINDOWS, Inbox, Places, Telemetry, Transcripts};
 use pacer_store_sqlite::{SCHEMA, SqliteStore};
 use serde_json::Value;
 
 use crate::progress::Shown;
+use crate::usage::zone;
 use crate::{Failure, prices, reports};
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
@@ -34,9 +34,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// it would wait for minutes. It says that some is missing instead.
 const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
 
-/// To store a setting somebody waits this many times this long for whoever writes.
-const TRIES: u32 = 100;
-const BETWEEN: Duration = Duration::from_millis(100);
+/// For whoever writes at this moment, before a setting is stored.
+const PATIENCE_TO_SET: Duration = Duration::from_secs(10);
 
 /// What setup kept of the shell that it ran in the last time ([`also`]).
 static KEPT: OnceLock<Vec<(&str, String)>> = OnceLock::new();
@@ -256,35 +255,45 @@ impl Pacer {
             .catch_up(&work, &mut |progress| shown.update(progress))
     }
 
-    /// Changes a setting of this computer.
-    pub fn set(&self, key: &str, value: Value) -> StoreResult<()> {
-        let mut tries = 0;
-        let mut ledger = loop {
-            match self.store.writer(WriterRole::Command) {
-                Err(StoreError::Busy(_)) if tries < TRIES => self.clock.sleep(BETWEEN),
-                answer => break answer?,
-            }
-            tries += 1;
-        };
-        while ledger.rederive(&self.rules, usize::MAX)? == Rederive::More {}
-        let writer = self.store.id().clone();
-        let scope = SettingScope::Machine(writer.clone());
-        // The latest change counts, and the clock may have been ahead at the last one.
-        let last = self.store.setting(key, &scope)?;
-        let after_last = last.map_or(UtcMs(0), |last| UtcMs(last.at.0 + 1));
-        let change = SettingChange {
-            key: key.to_owned(),
-            scope,
-            value: Some(value),
-            at: self.clock.now().max(after_last),
-            writer,
-            extras: Default::default(),
-        };
-        let batch = Batch {
-            settings: vec![change],
-            ..Batch::default()
-        };
-        ledger.apply(batch, &self.rules).map(drop)
+    /// Sets `name`, or takes back with `None` what was said of it. A daemon does it where one
+    /// runs, so that whoever shows it hears of that at once.
+    pub fn set(&self, name: &SettingName, value: Option<&Value>) -> Result<(), Failure> {
+        // Here first, so that it is the same sentence with a daemon and without.
+        let value = value.map(|value| name.settle(value)).transpose();
+        let value =
+            value.map_err(|why| Failure::misused(format!("Nothing was changed: {why}.")))?;
+        if self.daemon().is_some() {
+            let text = value.as_ref().map(Value::to_string);
+            let answer =
+                pacer_client::change(&self.data, name.word(), &name.about(), text.as_deref());
+            return match answer {
+                Some((200, _)) => Ok(()),
+                Some((_, why)) => Err(Failure::no_answer(why.trim_end())),
+                None => Err(Failure::no_answer(
+                    "The daemon does not say whether it changed that. Look with `pacer config`, \
+                     and try again.",
+                )),
+            };
+        }
+        let engine = self.engine();
+        let role = WriterRole::Command;
+        let done = engine.change(name, value.as_ref(), role, PATIENCE_TO_SET, &NEVER);
+        done.map(drop)
+            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))
+    }
+
+    /// What the API says of this store, found out here.
+    pub fn answers<T>(&self, ask: impl FnOnce(&Answers) -> StoreResult<T>) -> Result<T, Failure> {
+        let now = self.clock.now();
+        let answer = ask(&Answers {
+            store: self.store.as_ref(),
+            names: &window_names(),
+            keep: &Keep::default(),
+            zone: &zone(now),
+            now,
+            lag: None,
+        });
+        answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
     }
 
     /// What people call an agent.
@@ -292,6 +301,16 @@ impl Pacer {
         let agent = self.agents.iter().find(|agent| agent.id.as_str() == id);
         agent.map(|agent| agent.name.as_str())
     }
+}
+
+/// What the API calls the limits that every plan has.
+pub fn window_names() -> WindowNames {
+    WindowNames::new(API_WINDOWS.map(|it| WindowName {
+        window: it.window,
+        field: it.field,
+        label: it.label,
+        group: it.group,
+    }))
 }
 
 /// Where Claude Code's files are.

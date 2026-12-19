@@ -9,6 +9,7 @@ use pacer_domain::settings::{
 };
 use pacer_domain::{Day, NanoUsd, ProjectChoice, ProjectId, SettingChange, SlotSpan, UtcMs, Zone};
 use pacer_ports::{Bucket, Dim, Filter, Grain, Store, StoreResult, UsageQuery};
+use serde_json::Value;
 
 use crate::KnownProjects;
 
@@ -59,8 +60,16 @@ pub fn settings_here(store: &dyn Store) -> StoreResult<Vec<(SettingName, Setting
         .collect())
 }
 
+/// What holds here of one setting. `None` where nothing was said and no rule is the same for
+/// everybody.
+pub fn holds(store: &dyn Store, name: &SettingName) -> StoreResult<Option<Value>> {
+    let said = store.setting(&name.key(), &name.scope(store.id()))?;
+    let said = said.and_then(|change| change.value);
+    Ok(name.holding(said.as_ref()))
+}
+
 /// What was said about pairs of projects.
-pub(crate) fn choices(store: &dyn Store) -> StoreResult<Vec<ProjectChoice>> {
+pub fn choices(store: &dyn Store) -> StoreResult<Vec<ProjectChoice>> {
     let all = settings_here(store)?;
     Ok(all
         .iter()

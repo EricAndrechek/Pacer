@@ -41,16 +41,9 @@ fn what_was_asked_is_read() {
 }
 
 fn turn(store: &MemoryStore, thing: Thing, value: serde_json::Value, at: i64) {
-    let change = pacer_domain::SettingChange {
-        key: thing.key().to_owned(),
-        scope: SettingScope::Machine(store.id().clone()),
-        value: Some(value),
-        at: UtcMs(at),
-        writer: store.id().clone(),
-        extras: Default::default(),
-    };
+    let name = thing.name();
     let batch = Batch {
-        settings: vec![change],
+        settings: vec![name.change(Some(value), UtcMs(at), store.id().clone())],
         ..Batch::default()
     };
     let rules = pacer_ports::testing::FlatRules::default();
