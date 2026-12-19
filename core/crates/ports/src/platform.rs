@@ -2,7 +2,7 @@
 //! whoever needs the time is not handed the credentials too.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::{LoginId, MachineObservation, ProviderId, UtcMs, WriterId};
@@ -92,6 +92,36 @@ pub struct CredentialRef {
 pub trait CredentialReader: Send + Sync {
     fn list(&self, provider: &ProviderId) -> Result<Vec<CredentialRef>, PlatformError>;
     fn read(&self, which: &CredentialRef) -> Result<Secret, PlatformError>;
+}
+
+/// A secret that some program put into a keychain: what it is called, and nothing of what
+/// is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeychainItem {
+    pub service: String,
+    /// `None` is the first one there is for the service, whoever it is for.
+    pub account: Option<String>,
+    /// To the second: what is written twice in one has the same date.
+    pub written: UtcMs,
+}
+
+/// Where the system keeps what programs must not leave in a file, as on a Mac. Only read.
+///
+/// A keychain can ask the person at the screen before it gives something away. So whoever
+/// was refused once must not come again by itself.
+pub trait Keychain: Send + Sync {
+    /// The file that changes when an item does, and at other times too. To look at it costs
+    /// nothing, so it can be done often.
+    fn file(&self) -> &Path;
+
+    /// The item for this service: the one of whoever runs this, else any. `None` if there is
+    /// none. Nobody is asked for leave for this.
+    fn find(&self, service: &str) -> Result<Option<KeychainItem>, PlatformError>;
+
+    /// What is in it. `None` if it is gone. [`PlatformError::Unavailable`] while the keychain
+    /// is locked and nobody can be asked to open it, which can be another time. Every other
+    /// error is a no.
+    fn read(&self, item: &KeychainItem) -> Result<Option<Secret>, PlatformError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
