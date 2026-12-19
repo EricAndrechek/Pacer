@@ -55,8 +55,10 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
             ))
         })?;
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
+    let mut about = About::new(VERSION, store.id().to_string(), &endpoints());
+    about.reports_off_by = reports::off_by_variable().map(Into::into);
     let hub = Hub::new(Parts {
-        about: About::new(VERSION, store.id().to_string(), &endpoints()),
+        about,
         store,
         clock,
         zone: zone(),

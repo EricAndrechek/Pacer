@@ -29,8 +29,13 @@ pub enum Unclear {
 
 impl Locations {
     pub fn find() -> Result<Self, Unclear> {
+        Self::by(|name| env::var_os(name))
+    }
+
+    /// By these variables, and not only by this process's own.
+    pub fn by(variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, Unclear> {
         let home = env::home_dir().filter(|home| !home.as_os_str().is_empty());
-        Self::with(home.ok_or(Unclear::NoHome)?, |name| env::var_os(name))
+        Self::with(home.ok_or(Unclear::NoHome)?, variable)
     }
 
     /// Where the data is when no variable says otherwise. The plugin for Claude Code

@@ -173,9 +173,12 @@ fn reads(pacer: &Pacer, about: &About, is_in_trouble: bool) -> Check {
                     ABOUT,
                     "It reads other folders than this shell does: CLAUDE_CONFIG_DIR, \
                      XDG_CONFIG_HOME or HOME is another one. Setup gives it those of the shell it \
-                     is run in.",
+                     is run in, and keeps what that one does not have. Set to nothing, it goes.",
                 )
-                .run("pacer setup");
+                .run(match std::env::var_os("CLAUDE_CONFIG_DIR") {
+                    Some(_) => "pacer setup",
+                    None => "CLAUDE_CONFIG_DIR= pacer setup",
+                });
             }
             return match SystemWatcher.watch(&folders, Box::new(|_| {})) {
                 Ok(_) if is_in_trouble => Check::ok(ABOUT, "It answers."),

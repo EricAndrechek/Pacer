@@ -1,10 +1,11 @@
 //! The one place that says which store, which agents and which system Pacer runs
 //! with.
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use pacer_api::{About, source_name};
@@ -36,6 +37,26 @@ const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
 /// To store a setting somebody waits this many times this long for whoever writes.
 const TRIES: u32 = 100;
 const BETWEEN: Duration = Duration::from_millis(100);
+
+/// What setup kept of the shell that it ran in the last time ([`also`]).
+static KEPT: OnceLock<Vec<(&str, String)>> = OnceLock::new();
+
+/// From now on these count as if they were set, unless they are. For setup, which works
+/// where its service does also from a shell that says nothing of it. Only the first call
+/// does anything.
+pub fn also(kept: Vec<(&'static str, String)>) {
+    let _ = KEPT.set(kept);
+}
+
+/// A variable that says where something is.
+fn variable(name: &str) -> Option<OsString> {
+    let kept = || {
+        let mut kept = KEPT.get()?.iter();
+        let (_, value) = kept.find(|(kept, _)| *kept == name)?;
+        Some(OsString::from(value))
+    };
+    std::env::var_os(name).or_else(kept)
+}
 
 pub fn locations() -> Result<Locations, Failure> {
     let places = find_places()?;
@@ -89,7 +110,7 @@ pub fn not_root_in_a_home_of_another(home: &Path, owner: u32, user: u32) -> Resu
 }
 
 fn find_places() -> Result<Locations, Failure> {
-    Locations::find().map_err(|unclear| match unclear {
+    Locations::by(variable).map_err(|unclear| match unclear {
         Unclear::NoHome => {
             Failure::no_answer("Nothing says where your home folder is. Set HOME to it.")
         }
@@ -276,7 +297,7 @@ impl Pacer {
 /// Where Claude Code's files are.
 pub fn places(here: &Locations) -> Places {
     Places {
-        config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+        config_dir: variable("CLAUDE_CONFIG_DIR"),
         xdg_config_home: Some(here.config.clone().into()),
         home: here.home.clone(),
     }

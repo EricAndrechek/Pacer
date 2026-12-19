@@ -18,7 +18,7 @@ use super::record::{Record, only_one};
 use super::requests::Requests;
 use super::service::{NAME, Unit};
 use super::{Here, moment};
-use crate::Failure;
+use crate::{Failure, reports};
 
 /// What did not work, for the person to read. Everything else was done.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,6 +68,11 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     );
     record.write(data).map_err(cannot)?;
     moment("record");
+    // Before there is a service that would tell.
+    if plan.telemetry_off.is_some() {
+        reports::turn_off(&here.places).map_err(cannot)?;
+        moment("telemetry");
+    }
     // Before Claude Code is told to send there.
     if let (Requests::On(intake), true) = (&plan.requests, plan.intake) {
         intake.write(data).map_err(cannot)?;

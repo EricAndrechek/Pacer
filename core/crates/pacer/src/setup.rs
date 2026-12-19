@@ -10,6 +10,7 @@
 mod apply;
 pub mod carried;
 mod claude;
+mod environment;
 mod fence;
 mod folder;
 mod listed;
@@ -159,7 +160,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some(options) = options::read(words)? else {
         return print(options::HELP);
     };
-    let here = Here::find()?;
+    let here = find_with_its_service()?;
     is_own_home(&here)?;
     fence::check(&here.places.home)?;
     // Taking back is never refused: what was put there has to come out.
@@ -213,6 +214,24 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         offer_agents(&here, options)?;
     }
     Ok(left)
+}
+
+/// Where setup works: where this shell says, and in what it does not say, where the service
+/// works that an earlier setup put there.
+fn find_with_its_service() -> Result<Here, Failure> {
+    let of_this_shell = crate::open::locations()?;
+    match service::passed_on(&of_this_shell) {
+        Ok(passed_on) => crate::open::also(passed_on.kept()),
+        // Or it would be set up for another place than the service is in.
+        Err(why) if service::written(&of_this_shell).is_some() => {
+            return Err(Failure::no_answer(format!(
+                "Nothing was changed: {why}. Set it to something else, or to nothing."
+            )));
+        }
+        // It is said where the service would be.
+        Err(_) => {}
+    }
+    Here::find()
 }
 
 /// The version of the copies in the data folder, if it is a newer one than this program.

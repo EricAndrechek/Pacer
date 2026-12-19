@@ -106,7 +106,9 @@ in it comes from the shell setup runs in, so `pacer setup` renews it.
 
 A unit of the person's own systemd. It gets the variables of the shell setup runs in that decide which
 files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
-the daemon would keep another history than the commands. `Restart=always`, because the daemon ends
+the daemon would keep another history than the commands. A later `pacer setup` from a shell that does
+not have one of them keeps what the unit has, works in that folder itself (`--remove` too), and names
+what it kept; `TZ= pacer setup` takes one away. Only of a unit that setup wrote. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. A daemon that cannot use its
 store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
 it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the

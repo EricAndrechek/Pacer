@@ -97,6 +97,11 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "    Otherwise the background service ends with your last session here.",
         ]);
     }
+    if let Some(variable) = plan.telemetry_off {
+        text.part([format!(
+            "  Tell Pacer's makers nothing, as {variable} says (`pacer telemetry on` undoes that)"
+        )]);
+    }
     if plan.copies {
         text.part([format!(
             "  Write Pacer's own files to {}",
@@ -110,7 +115,7 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "again when there is room. `pacer setup --agents` turns it on.",
         ]);
     }
-    if let Some(sending) = sending(here, &plan.service) {
+    if let Some(sending) = sending(here, plan) {
         text.part(sending);
     }
     text.part(["`pacer setup --remove` puts all of it back."]);
@@ -297,7 +302,28 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             "Set PACER_DATA_DIR to the same in both, and run `pacer setup` again.".into(),
         ]);
     }
-    if plan.elsewhere.is_empty() && here.is_moved() {
+    if !plan.kept.is_empty() {
+        // Never what they are: an address can have a password in it.
+        text.part([
+            format!("Kept from last time: {}.", plan.kept.join(", ")),
+            format!(
+                "This shell does not have that. `{}= pacer setup` takes it away.",
+                plan.kept[0]
+            ),
+        ]);
+    }
+    let folder = ["PACER_DATA_DIR", "XDG_DATA_HOME"];
+    if plan.kept.iter().any(|name| folder.contains(name)) {
+        text.part([
+            format!(
+                "So Pacer's folder is {}. Set the same for your shells, or",
+                here.data.display()
+            ),
+            "commands like `pacer usage` keep another history, and where Claude Code is started,"
+                .into(),
+            "or the plugin does not find it.".into(),
+        ]);
+    } else if plan.elsewhere.is_empty() && here.is_moved() {
         text.part([
             format!("Pacer's folder is {} in this shell.", here.data.display()),
             "Claude Code has to be started with the same PACER_DATA_DIR or XDG_DATA_HOME, or the"

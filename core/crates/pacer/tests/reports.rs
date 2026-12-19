@@ -410,6 +410,47 @@ fn turned_off_there_is_no_connection() {
     }
 }
 
+/// The service does not know what another shell has, so it goes on.
+#[test]
+fn what_is_said_is_what_the_service_does() {
+    let (home, makers) = (Home::new(), Makers::new());
+    somebody(&home);
+    let said = |words: &str| {
+        let mut command = makers.command(&home, words);
+        let output = command.env("DO_NOT_TRACK", "1").output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let but = "DO_NOT_TRACK is set here. This command would send nothing, but the service does.\n\
+               To turn it off everywhere: pacer telemetry off\n";
+    {
+        let _daemon = Daemon::answering(makers.command(&home, "daemon"));
+        for words in ["telemetry", "telemetry show"] {
+            let said = said(words);
+            assert!(said.contains(but), "{said}");
+            assert!(!said.contains("Nothing of this is sent"), "{said}");
+        }
+        wait_for("a day", || !makers.days().is_empty());
+        assert!(!said("telemetry off").contains(but));
+    }
+    let count = makers.count();
+    let _daemon = Daemon::answering(makers.command(&home, "daemon"));
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(makers.count(), count);
+
+    // One that was started with the variable is not turned on by a switch.
+    let home = Home::new();
+    let mut command = makers.command(&home, "daemon");
+    let _other = Daemon::answering({
+        command.env("DO_NOT_TRACK", "1");
+        command
+    });
+    let on = makers.run(&home, "telemetry on");
+    assert!(
+        on.contains("was started with DO_NOT_TRACK, so it sends nothing"),
+        "{on}"
+    );
+}
+
 #[test]
 fn turned_off_what_waits_is_gone_at_once() {
     let home = Home::new();

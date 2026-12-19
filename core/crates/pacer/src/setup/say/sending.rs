@@ -2,16 +2,17 @@
 //! yes to one. All of it is on until somebody turns it off, so it is said here and not only
 //! where it can be turned off. Short: it is read by somebody who knows nothing of Pacer.
 
-use super::{Here, Service};
+use super::{Here, Plan, Service};
 use crate::{online, reports};
 
 /// `None` without a service, as no command does any of this.
-pub fn sending(here: &Here, service: &Service) -> Option<Vec<&'static str>> {
-    if matches!(service, Service::None | Service::Impossible(_)) {
+pub fn sending(here: &Here, plan: &Plan) -> Option<Vec<&'static str>> {
+    if matches!(plan.service, Service::None | Service::Impossible(_)) {
         return None;
     }
     let asks = online::will_ask(&here.places);
-    Some(lines(asks, reports::is_told(&here.places))).filter(|lines| !lines.is_empty())
+    let tells = plan.telemetry_off.is_none() && reports::is_told(&here.places);
+    Some(lines(asks, tells)).filter(|lines| !lines.is_empty())
 }
 
 /// `asks`: for limits, which only a login can be asked with, and for prices.

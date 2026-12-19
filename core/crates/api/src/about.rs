@@ -33,6 +33,10 @@ pub struct About {
     /// Where agents may send what they say of themselves, once there is a door for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<Telemetry>,
+    /// The variable that this daemon was started with, as `DO_NOT_TRACK`, and tells
+    /// Pacer's makers nothing for, whatever the switches say. Another shell cannot see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_off_by: Option<Cow<'static, str>>,
 }
 
 /// For whoever wants to know whether telemetry arrives.
@@ -74,6 +78,7 @@ impl About {
             folders_left: 0,
             endpoints: endpoints.iter().map(|path| Cow::from(*path)).collect(),
             telemetry: None,
+            reports_off_by: None,
         }
     }
 }
