@@ -51,6 +51,7 @@ pub fn check(open: Open) {
         usage::telemetry_says_what_a_line_used_that_does_not,
         usage::a_folder_has_one_project_after_another,
         usage::links_and_looks_learned_late_move_it,
+        usage::who_is_not_known_gets_a_name_later,
         usage::an_imported_copy_takes_nothing_away,
         usage::a_total_that_is_not_counted_is_only_kept,
         usage::a_total_never_adds_to_requests_it_covers,

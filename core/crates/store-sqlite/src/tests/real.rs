@@ -438,7 +438,7 @@ fn real_history() {
         provider: last.provider.clone(),
         writer: last.writer.clone(),
         at: last.at,
-        account: AccountId::in_realm("anthropic", "acme"),
+        account: Some(AccountId::in_realm("anthropic", "acme")),
         session: busiest.by[0].clone().map(SessionId::new),
         login: None,
         evidence: Evidence::Response,

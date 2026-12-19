@@ -146,8 +146,8 @@ fn read(pacer: &Pacer, now: UtcMs) -> StoreResult<Found> {
     };
     let views = pacer.store.as_ref();
     for link in views.account_links()?.value {
-        if link.at <= now {
-            hear(Some(&link.account), None, link.at);
+        if link.at <= now && link.account.is_some() {
+            hear(link.account.as_ref(), None, link.at);
         }
     }
     for agent in &pacer.agents {

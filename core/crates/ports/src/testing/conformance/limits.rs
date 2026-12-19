@@ -219,6 +219,11 @@ pub fn a_clock_that_was_ahead_hides_nothing_later(open: Open) {
         link(ahead + 1, 1).into(),
         used(ahead + 2 * HOUR, "r1"),
     ];
+    // Before anybody was told of, and since: the last of these may be of either.
+    let dates = [START + 1, START + HOUR / 2, START + 2 * HOUR];
+    let names = ["r2", "r3", "r4"];
+    let used_right = dates.iter().zip(names).map(|(at, name)| used(*at, name));
+    apply(&*store, batch(used_right));
     apply(&*store, batch(wrong));
 
     let changed = says(&*store, START + 2 * HOUR);
@@ -244,11 +249,14 @@ pub fn a_clock_that_was_ahead_hides_nothing_later(open: Open) {
     let history = ok(store.limit_history(&mine(0, 0).limit(), UtcMs(0))).value;
     assert_eq!(shares(&history), [Some(0.5), Some(0.97), Some(0.41)]);
     let links = ok(store.account_links()).value;
+    // Who was told of by a wrong clock is not known from there on, until somebody is again.
     let accounts: Vec<_> = links.into_iter().map(|link| link.account).collect();
-    assert_eq!(accounts, [0, 1, 0].map(generate::account));
+    let expected = [Some(0), Some(1), None, Some(0)].map(|it| it.map(generate::account));
+    assert_eq!(accounts, expected);
     let whose = usage(&*store, Filter::default(), &[Dim::Account]);
-    assert_eq!(whose.len(), 1);
-    assert_eq!(whose[0].0, [Some(generate::account(0).to_string())]);
+    let whose: Vec<_> = whose.into_iter().map(|row| (row.0, row.1)).collect();
+    let acme = generate::account(0).to_string();
+    assert_eq!(whose, [(vec![None], 11), (vec![Some(acme)], 33)]);
 
     // What was said is kept as it was said.
     let (records, _) = ok(store.records_after(Cursor::default(), usize::MAX));

@@ -136,7 +136,11 @@ impl Asked<'_> {
         if let Some(login) = self.default_login() {
             return Some(login.account);
         }
-        let accounts: BTreeSet<_> = windows.iter().map(|window| &window.account).collect();
+        let mut accounts: BTreeSet<_> = windows.iter().map(|window| &window.account).collect();
+        if let Some(since) = self.owners.nobody_since(self.here) {
+            // Who is heard since can be it, and nobody else.
+            accounts.retain(|account| self.owners.is_heard_since(account, since));
+        }
         let mut accounts = accounts.into_iter();
         let found = match self.switched_to {
             Some(to) => accounts.find(|account| same_login(account, to)),

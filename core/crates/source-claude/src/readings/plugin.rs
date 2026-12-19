@@ -100,7 +100,7 @@ pub fn read(
         provider: provider(),
         writer: writer.clone(),
         at: seen.at,
-        account,
+        account: Some(account),
         session: Some(session),
         login: None,
         evidence: Evidence::Response,

@@ -334,6 +334,27 @@ fn an_idle_session_does_not_bring_its_login_back() {
     assert_eq!(active(&world), 99.0);
 }
 
+/// Of who is signed in nobody knows more than that it can be another one.
+#[test]
+fn a_login_that_is_not_known_is_not_the_one_that_was_there_before() {
+    let world = World::new([
+        of("acme", day(60, 99.0, "s1")).into(),
+        moved(60, "acme", None, Evidence::LoginFile),
+    ]);
+    let active = |world: &World| {
+        let logins = world.limits().logins.into_iter();
+        logins.map(|it| (it.account, it.active)).collect::<Vec<_>>()
+    };
+    assert_eq!(active(&world), [("acme".to_owned(), true)]);
+    world.learn([moved(30, "", None, Evidence::LoginFile)]);
+    assert_eq!(active(&world), [("acme".to_owned(), false)]);
+    assert!(world.ask(|asked| Ok(asked.default_login())).is_none());
+    // A session says whose it is.
+    world.learn([of("acme", day(10, 99.0, "s1")).into()]);
+    assert_eq!(active(&world), [("acme".to_owned(), true)]);
+    assert!(world.ask(|asked| Ok(asked.default_login())).is_none());
+}
+
 /// What it shows can be from before its account was known, or from after it changed.
 #[test]
 fn a_reading_without_a_date_puts_the_account_in_doubt() {

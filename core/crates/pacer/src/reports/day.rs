@@ -109,7 +109,7 @@ impl Asked {
             let mut of_it = links.iter().rev();
             of_it.find_map(|link| {
                 let plan = link.plan.as_deref()?;
-                (link.account.as_str() == account).then(|| Plan::of(plan))
+                (link.account.as_ref()?.as_str() == account).then(|| Plan::of(plan))
             })
         });
         plans.collect()

@@ -101,7 +101,7 @@ fn link(writer: &WriterId, at: UtcMs, id: &str, session: Option<&str>) -> Fact {
         provider: provider(),
         writer: writer.clone(),
         at,
-        account: account(id),
+        account: Some(account(id)),
         session: session.map(SessionId::new),
         login: None,
         evidence: Evidence::Response,

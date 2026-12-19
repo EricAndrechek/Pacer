@@ -120,7 +120,8 @@ fn what_a_clock_that_was_ahead_wrote_has_no_date() {
     let Fact::Account(last) = links.pop().unwrap() else {
         unreachable!()
     };
-    assert!(last.account.as_str().contains("11111111-"), "{links:?}");
+    let account = last.account.as_ref().unwrap();
+    assert!(account.as_str().contains("11111111-"), "{links:?}");
     assert_eq!(links.len(), 1);
 }
 

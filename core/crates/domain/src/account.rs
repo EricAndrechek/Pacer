@@ -27,7 +27,12 @@ open_enum! {
     }
 }
 
-/// From `at` on, the session or the login belonged to `account`.
+/// From `at` on, the session or the login belonged to `account`, or to somebody who is not
+/// known.
+///
+/// Work is never counted as somebody's who may not have done it. So whoever sees that a
+/// login is another one says so at once, without a name if it has none yet. Once it has,
+/// the link with the name has the same key and takes the place of the one without.
 ///
 /// An answer names the account every time. Whoever learns it asks
 /// [`AccountLinks::repeats`] and writes a link only for something new. A store
@@ -38,7 +43,9 @@ pub struct AccountLink {
     pub provider: ProviderId,
     pub writer: WriterId,
     pub at: UtcMs,
-    pub account: AccountId,
+    /// `None` ends what was known before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
     /// Set when the link is about one session. Otherwise it is about a login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
@@ -80,11 +87,15 @@ impl Kind for AccountLink {
     }
 
     fn check(&self) -> Result<(), Invalid> {
-        named("account", self.account.as_str())
+        match &self.account {
+            Some(account) => named("account", account.as_str()),
+            None => Ok(()),
+        }
     }
 
     fn beats(&self, other: &Self) -> bool {
-        (&self.evidence, spelled(self)) < (&other.evidence, spelled(other))
+        let rank = |link: &Self| (link.account.is_none(), link.evidence.clone(), spelled(link));
+        rank(self) < rank(other)
     }
 }
 
@@ -151,7 +162,7 @@ impl AccountLinks {
         let session = session.as_ref();
         let session = session.and_then(|id| self.of_session(provider, id, *at));
         let login = || self.of_login(provider, request.writers(), login.as_ref(), *at);
-        session.or_else(login).map(|link| &link.account)
+        session.or_else(login)?.account.as_ref()
     }
 
     /// The account a reading names, else the one a request of its session or login
@@ -178,7 +189,7 @@ impl AccountLinks {
             Some(link) => Some(link),
             None => login,
         };
-        link.map(|link| &link.account)
+        link?.account.as_ref()
     }
 
     /// Whether the account of readings changes with this one, which says that its session is
@@ -262,7 +273,7 @@ pub(crate) mod tests {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),
             at: UtcMs(at),
-            account: AccountId::in_realm("anthropic", account),
+            account: Some(AccountId::in_realm("anthropic", account)),
             session: session.map(SessionId::new),
             login: None,
             evidence,
@@ -363,6 +374,37 @@ pub(crate) mod tests {
         let first = || AccountLinks::new([link(100, "acme", Some("s1"), Evidence::Response)]);
         assert_eq!(of(&first(), 50), acme);
         assert_eq!(of(&first().and_unheard(unheard(&[40])), 50), None);
+    }
+
+    /// A login that somebody else has signed in to, and who that is comes later or never.
+    #[test]
+    fn nobody_is_known_from_a_link_without_an_account_on() {
+        let nobody = |at| AccountLink {
+            account: None,
+            ..link(at, "", None, Evidence::LoginFile)
+        };
+        let acme = || link(100, "acme", None, Evidence::Switcher);
+        let of = |links: &[AccountLink]| {
+            let links = AccountLinks::new(links.iter().cloned());
+            let of = |at| links.account_of(&request(at, "s", None)).cloned();
+            [150, 250, 350].map(|at| of(at).map(|account| account.to_string()))
+        };
+        let [a, g] = ["acme", "globex"].map(|name| Some(format!("anthropic/{name}")));
+        assert_eq!(of(&[acme(), nobody(200)]), [a.clone(), None, None]);
+        let named = link(300, "globex", None, Evidence::LoginFile);
+        let both = [nobody(300), acme(), nobody(200), named.clone()];
+        assert_eq!(of(&both), [a, None, g]);
+
+        // The name takes the place of none, whatever it is known by.
+        let nobody = AccountLink {
+            evidence: Evidence::Person,
+            ..nobody(300)
+        };
+        assert_eq!(nobody.check(), Ok(()));
+        let [nobody, named] = [nobody, named].map(Fact::from);
+        assert_eq!(nobody.key(), named.key());
+        assert_eq!(nobody.clone().merge(named.clone()), named);
+        assert_eq!(named.clone().merge(nobody), named);
     }
 
     #[test]

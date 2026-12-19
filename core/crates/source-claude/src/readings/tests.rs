@@ -85,7 +85,7 @@ fn an_answer_says_whose_limits_they_are_and_how_much_of_each_is_used() {
 
     let [link] = links(&facts)[..] else { panic!() };
     let account = AccountId::in_realm("anthropic", "11111111-2222-3333-4444-555555555555");
-    assert_eq!(link.account, account);
+    assert_eq!(link.account.as_ref(), Some(&account));
     assert_eq!(link.evidence, Evidence::Response);
     let session = SessionId::new("5e8a1257-e36c-4ec0-a01c-58cccce46016");
     assert_eq!(link.session.as_ref(), Some(&session));
@@ -334,7 +334,7 @@ fn a_session_that_changes_account_is_linked_again_and_only_then() {
         seen.extend(
             links(&facts)
                 .iter()
-                .map(|link| (minute, link.account.to_string())),
+                .map(|link| (minute, link.account.as_ref().unwrap().to_string())),
         );
     }
     let expected = [(0, "acme"), (2, "globex"), (4, "acme")];

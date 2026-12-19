@@ -3,7 +3,9 @@
 //! right again what is true now looks older than it. What tells the two apart is which
 //! came first, and that the store knows.
 
-use crate::{FactKey, LimitReading, UtcMs};
+use std::collections::BTreeMap;
+
+use crate::{AccountLink, Extras, FactKey, LimitReading, UtcMs};
 
 /// How far into the future a date is no sign of a wrong clock: two processes, or two
 /// machines that share a folder, do not agree to the second.
@@ -52,6 +54,34 @@ pub fn put_back(
         dates.extend(together.iter().map(|it| (it.key.clone(), at)));
     }
     dates
+}
+
+/// What to say besides when links were [`put_back`]. `links` have their new dates, and `last`
+/// is the latest that anything got.
+///
+/// Where a link was put it may be too early by weeks: nothing was said for so long, and
+/// whoever was there before worked on. So the one who came is known for what was said
+/// together with the link, and from then on nobody is, until somebody looks again. A session
+/// is left alone. It says whose it is with nearly all that it says.
+pub fn nobody_after(links: &[AccountLink], last: UtcMs) -> Vec<AccountLink> {
+    let mut latest = BTreeMap::new();
+    let logins = links.iter().filter(|link| link.session.is_none());
+    for link in logins {
+        let of = latest.entry((&link.provider, &link.login)).or_insert(link);
+        if (of.at, of.account.is_some()) < (link.at, link.account.is_some()) {
+            *of = link;
+        }
+    }
+    let known = latest.into_values().filter(|link| link.account.is_some());
+    let ends = known.map(|link| AccountLink {
+        at: UtcMs(last.0.saturating_add(1)),
+        account: None,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+        ..link.clone()
+    });
+    ends.collect()
 }
 
 impl LimitReading {

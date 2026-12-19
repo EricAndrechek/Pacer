@@ -20,6 +20,7 @@ mod files;
 mod kept;
 mod plan;
 mod schedule;
+mod seen;
 mod switcher;
 mod telling;
 
@@ -99,7 +100,7 @@ pub fn logins(places: &Places, asked: &Path, now: UtcMs) -> Vec<LoginSeen> {
             file: folder.join(file::FILE),
             plan: readable.and_then(|login| login.plan.name()),
             until: readable.and_then(|login| login.until),
-            last: readable.and_then(|login| kept.tokens.get(&login.id)?.last),
+            last: readable.and_then(|login| kept.tokens.get(&login.mark.id)?.last),
             state: state(&login, now),
         }
     });

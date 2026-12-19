@@ -11,7 +11,8 @@ use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, FromLater,
     LimitId, LimitModel, LimitReading, MachineObservation, ModelId, ProjectId, ProviderError,
     ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange, SettingScope,
-    SourceId, StoreFile, Usage, UtcMs, WriterId, put_back, settle, settle_errors, settle_limits,
+    SourceId, StoreFile, Usage, UtcMs, WriterId, nobody_after, put_back, settle, settle_errors,
+    settle_limits,
 };
 
 use super::lock;
@@ -180,9 +181,18 @@ impl Ledger for MemoryLedger<'_> {
         }
         let mut done = ChangeSet::default();
         let mut topics = BTreeSet::new();
+        let (mut links, mut last) = (vec![], UtcMs(i64::MIN));
         for (key, at) in put_back(later, before, now) {
-            topics.extend(Topic::of(&state.facts[&key].1));
+            let fact = &state.facts[&key].1;
+            topics.extend(Topic::of(fact));
+            if let Fact::Account(link) = fact {
+                links.push(AccountLink { at, ..link.clone() });
+            }
+            last = last.max(at);
             state.put_back.insert(key, at);
+        }
+        for link in nobody_after(&links, last) {
+            topics.extend(state.keep_fact(link.into(), &mut done));
         }
         if !topics.is_empty() {
             state.changes += 1;

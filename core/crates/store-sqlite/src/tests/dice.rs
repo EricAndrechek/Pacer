@@ -263,7 +263,7 @@ impl Dice {
             provider: self.provider(),
             writer: self.writers().0,
             at: self.at(),
-            account: self.account(),
+            account: (self.throw(4) > 0).then(|| self.account()),
             session,
             login: self.rarely(4, Self::login),
             evidence: self.pick(&[Evidence::Response, Evidence::ResetTime, Evidence::Person]),

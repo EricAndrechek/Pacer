@@ -150,7 +150,8 @@ pub trait Ledger: Send {
     /// dated by a clock that was ahead. From here on it counts as said right after the
     /// things that came in before it, so it does not become the newest when its date is
     /// reached: [`pacer_domain::put_back`]. That goes for readings of limits and for what
-    /// links an account. The facts stay as they were heard and are exported so; the
+    /// links an account. Of a login that got such a link nobody is known from there on, which
+    /// is a fact of its own: [`pacer_domain::nobody_after`]. The facts stay as they were heard and are exported so; the
     /// answers to questions have the date they count from. What other machines said is left
     /// alone: when it came in says nothing.
     fn clock_says(&mut self, now: UtcMs, derive: &dyn Deriver) -> StoreResult<ChangeSet>;

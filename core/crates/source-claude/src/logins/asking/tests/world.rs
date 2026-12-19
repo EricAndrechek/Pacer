@@ -1,14 +1,15 @@
 //! What the tests of the asking share: a home folder with logins, a server that answers for
 //! them, and a clock.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use pacer_domain::{Evidence, LoginId};
-use pacer_ports::testing::ManualClock;
+use pacer_domain::{Evidence, Extras, LoginId, Request, RequestId, SourceId, Tokens};
+use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
+use pacer_ports::{Batch, Store as _, Views as _, WriterRole};
 
 use super::super::*;
 use crate::logins::answer::tests::ANSWER;
@@ -26,6 +27,8 @@ pub const HOUR: i64 = 60 * MINUTE;
 pub struct Server {
     says: Mutex<BTreeMap<String, Result<Reply, NetworkError>>>,
     asked: Mutex<Vec<String>>,
+    /// What its own clock shows, if it says that.
+    pub now: Mutex<Option<UtcMs>>,
 }
 
 impl Server {
@@ -69,10 +72,23 @@ impl Web for Server {
         let token = question.token.unwrap().expose();
         self.asked.lock().unwrap().push(token.to_owned());
         let says = self.says.lock().unwrap();
-        says.get(token)
-            .cloned()
-            .unwrap_or(Err(NetworkError::Unreachable))
+        let mut reply = says.get(token).cloned();
+        if let (Some(Ok(reply)), Some(now)) = (&mut reply, *self.now.lock().unwrap()) {
+            reply.headers.push(("Date".into(), http_date(now)));
+        }
+        reply.unwrap_or(Err(NetworkError::Unreachable))
     }
+}
+
+/// In the form that [`answer::date`] reads.
+fn http_date(at: UtcMs) -> String {
+    let day = Zone::utc().day_of(at).to_string();
+    let (year, month, day) = (&day[..4], day[5..7].parse::<usize>().unwrap(), &day[8..]);
+    let names = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    let month = &names[3 * month - 3..3 * month];
+    let minute = Zone::utc().minute_of_day(at);
+    let (hour, minute, second) = (minute / 60, minute % 60, at.0 / 1000 % 60);
+    format!("Fri, {day} {month} {year} {hour:02}:{minute:02}:{second:02} GMT")
 }
 
 pub struct World {
@@ -80,9 +96,11 @@ pub struct World {
     pub clock: ManualClock,
     pub server: Server,
     pub asking: Asking,
-    pub links: RefCell<Vec<AccountLink>>,
+    pub store: MemoryStore,
     pub used: Cell<Option<UtcMs>>,
     pub is_online: bool,
+    /// How much later the clock here is than the server's.
+    pub ahead: i64,
     /// All that ever came out.
     pub facts: Vec<Fact>,
     pub says: Vec<String>,
@@ -97,9 +115,10 @@ impl World {
             home,
             clock: ManualClock::at(UtcMs(NOW)),
             server: Server::default(),
-            links: RefCell::default(),
+            store: MemoryStore::with_id(WriterId::new("w1")),
             used: Cell::new(None),
             is_online: true,
+            ahead: 0,
             facts: vec![],
             says: vec![],
         }
@@ -111,7 +130,9 @@ impl World {
             ..Places::default()
         };
         let kept = home.path().join("data/asked.json");
-        Asking::new(places, None, WriterId::new("w1"), kept)
+        let mut asking = Asking::new(places, None, WriterId::new("w1"), kept);
+        asking.files.placed = |_| None;
+        asking
     }
 
     pub fn restart(&mut self) {
@@ -157,21 +178,30 @@ impl World {
             clock: &self.clock,
             zone: &Zone::utc(),
             web: self.is_online.then_some(&self.server as &dyn Web),
-            links: &|| self.links.borrow().clone(),
+            links: &|| self.store.account_links().unwrap().value,
             last_use: &|| self.used.get(),
         };
+        *self.server.now.lock().unwrap() = Some(UtcMs(self.clock.now().0 - self.ahead));
         let round = self.asking.round(&around);
-        let mut links = self.links.borrow_mut();
-        for fact in &round.facts {
-            assert_eq!(fact.check(), Ok(()), "{fact:?}");
-            if let Fact::Account(link) = fact {
-                links.push(link.clone());
-            }
-        }
-        drop(links);
+        self.catch_up(&round.facts);
         self.facts.extend(round.facts.iter().cloned());
         self.says.extend(round.says);
         round.facts
+    }
+
+    /// As the daemon does, with what came in.
+    pub fn catch_up(&self, facts: &[Fact]) {
+        let mut ledger = self.store.writer(WriterRole::Daemon).unwrap();
+        let rules = FlatRules::default();
+        ledger.clock_says(self.now(), &rules).unwrap();
+        if !facts.is_empty() {
+            let facts = facts.to_vec();
+            let batch = Batch {
+                facts,
+                ..Batch::default()
+            };
+            ledger.apply(batch, &rules).unwrap();
+        }
     }
 
     /// As the daemon does: a look every five seconds. The tokens that were asked with, and
@@ -201,7 +231,10 @@ pub fn links(facts: &[Fact], now: UtcMs) -> Vec<Link> {
     let links = facts.iter().filter_map(|fact| match fact {
         Fact::Account(link) => Some((
             link.login.as_ref().map_or("", LoginId::as_str).to_owned(),
-            link.account.as_str().to_owned(),
+            link.account
+                .as_ref()
+                .map_or("", AccountId::as_str)
+                .to_owned(),
             (now.0 - link.at.0) / SECOND_MS,
             link.evidence.clone(),
             link.plan.clone().unwrap_or_default(),
@@ -222,4 +255,31 @@ pub fn accounts_read(facts: &[Fact]) -> Vec<(String, String)> {
     let mut all: Vec<_> = readings.collect();
     all.dedup();
     all
+}
+
+/// Of nothing but a time.
+pub fn request(at: UtcMs) -> Request {
+    Request {
+        provider: crate::provider(),
+        writer: WriterId::new("w1"),
+        other_writers: vec![],
+        source: SourceId::new("transcript"),
+        reader: 1,
+        at,
+        id: RequestId::new("r", None),
+        session: None,
+        other_sessions: vec![],
+        turn: None,
+        model: None,
+        folder: None,
+        other_folders: vec![],
+        login: None,
+        client: None,
+        finished: true,
+        tokens: Tokens::default(),
+        speed: None,
+        region: None,
+        cost: None,
+        extras: Extras::default(),
+    }
 }

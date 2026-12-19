@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use pacer_domain::{AccountId, UtcMs};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::schedule;
+use super::seen::{Seen, is_later};
 
 /// Tokens last for hours. After this long one is gone.
 const FORGET_MS: i64 = 30 * 24 * 3_600_000;
@@ -55,10 +57,14 @@ pub struct Token {
     pub last: Option<Last>,
 }
 
-/// `None` for a word of a later version: the rest of the file counts all the same.
-fn if_known<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Last>, D::Error> {
+/// Nothing for what a later version wrote: the rest of the file counts all the same.
+fn if_known<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
     let value = serde_json::Value::deserialize(from)?;
-    Ok(serde_json::from_value(value).ok())
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -67,6 +73,15 @@ pub struct Kept {
     pub tokens: BTreeMap<String, Token>,
     /// The last switch that was told of: as the log has it, and when it was.
     pub switched: Option<(String, UtcMs)>,
+    /// Claude Code's own logins at the last look. The ordinary one has no name here, and
+    /// another one does not say where somebody has it: this file is pasted into issues.
+    #[serde(
+        deserialize_with = "if_known",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub own: BTreeMap<String, Seen>,
+    /// The latest that it ever was, as far as the clock can be believed.
+    pub latest: Option<UtcMs>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -80,6 +95,11 @@ impl Kept {
             file,
             ..kept.unwrap_or_default()
         }
+    }
+
+    /// See [`super::seen::Now::is_doubtful`].
+    pub fn is_doubtful(&self, now: UtcMs) -> bool {
+        self.latest.is_some_and(|latest| is_later(latest, now))
     }
 
     /// Brings back what lies ahead of `now`: it was written by a clock that was wrong. Says
@@ -126,7 +146,10 @@ fn replace(file: &Path, text: &[u8]) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut new = options.open(&beside)?;
     new.write_all(text)?;
-    new.sync_all()?;
+    // The days that tests go through have thousands of these.
+    if !cfg!(test) {
+        new.sync_all()?;
+    }
     drop(new);
     fs::rename(&beside, file)
 }

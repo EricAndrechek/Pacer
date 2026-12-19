@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{
-    AccountLink, CLOCK_SLACK_MS, Fact, FactKey, FromLater, UtcMs, WriterId, put_back,
+    AccountLink, CLOCK_SLACK_MS, Fact, FactKey, FromLater, UtcMs, WriterId, nobody_after, put_back,
 };
-use pacer_ports::{ChangeSet, Topic};
+use pacer_ports::{Batch, ChangeSet, Topic};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::counting::Writing;
@@ -50,6 +50,7 @@ impl Writing<'_> {
         self.next();
         let mut topics = BTreeSet::new();
         let (mut links, mut readings) = (Vec::new(), Vec::new());
+        let last = dates.iter().map(|(_, at)| *at).max().unwrap_or(now);
         for (key, at) in dates {
             match said.remove(&key) {
                 Some(Said::Reading(mut stored)) => {
@@ -75,6 +76,10 @@ impl Writing<'_> {
             self.db.prepare_cached(sql)?.execute([*n, at.0])?;
             link.at = *at;
         }
+        let moved: Vec<_> = links
+            .iter()
+            .map(|(_, _, link)| link.as_ref().clone())
+            .collect();
         for (_, _, link) in links {
             let reach = owners::reach(self.db, &link)?;
             topics.extend(Topic::of(&Fact::Account(link.as_ref().clone())));
@@ -87,7 +92,19 @@ impl Writing<'_> {
             self.follow(link, reach)?;
         }
         self.settle_totals()?;
-        self.written(topics)
+        let done = self.written(topics)?;
+        let nobody = nobody_after(&moved, last).into_iter();
+        let facts: Vec<_> = nobody.map(Fact::from).collect();
+        if facts.is_empty() {
+            return Ok(done);
+        }
+        let mut more = self.apply(Batch {
+            facts,
+            ..Batch::default()
+        })?;
+        let topics: BTreeSet<_> = done.topics.into_iter().chain(more.topics).collect();
+        more.topics = topics.into_iter().collect();
+        Ok(more)
     }
 
     /// All that counts from after `now`, and when the last thing before it does.

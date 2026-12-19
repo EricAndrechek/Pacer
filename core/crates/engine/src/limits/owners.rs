@@ -147,7 +147,7 @@ impl Owners {
         match last {
             // When there is nothing to learn from it, what was known before is of another login.
             Some((reading, whose)) => Some((name_of(whose?), reading.at)),
-            None => link.map(|link| (account_name(&link.account), link.at)),
+            None => link.and_then(|link| Some((link_name(link)?, link.at))),
         }
     }
 
@@ -186,20 +186,32 @@ impl Owners {
     pub(super) fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
         let links: Vec<_> = self.default_links(here).collect();
         let last = links.last()?;
+        let account = last.account.as_ref()?; // see [`Self::nobody_since`]
         // The same login learned again is no change.
         let others = |link: &&AccountLink| link.account != last.account;
         let before = links.iter().rposition(others);
         let first = links.get(before.map_or(0, |before| before + 1))?;
         Some(DefaultLogin {
-            account: account_name(&last.account),
+            account: account_name(account),
             changed: first.at,
         })
+    }
+
+    /// Since when somebody is signed in of whom nobody knows who it is, if so.
+    pub(super) fn nobody_since(&self, here: &WriterId) -> Option<UtcMs> {
+        let last = self.default_links(here).last()?;
+        last.account.is_none().then_some(last.at)
+    }
+
+    pub(super) fn is_heard_since(&self, account: &str, since: UtcMs) -> bool {
+        let mut later = self.readings().rev().filter(|(it, _)| it.at >= since);
+        later.any(|(_, whose)| name_of(whose) == account)
     }
 
     /// What people call the plan of an account, if anything said it.
     pub(super) fn plan_of(&self, account: &str) -> Option<&str> {
         let its = self.links.iter().rev();
-        let mut its = its.filter(|link| account_name(&link.account) == account);
+        let mut its = its.filter(|link| link_name(link).as_deref() == Some(account));
         its.find_map(|link| link.plan.as_deref())
     }
 
@@ -210,7 +222,7 @@ impl Owners {
             link.session.is_none() && link.writer == *here && login == Some(folder)
         };
         let last = self.links.iter().rfind(is_it)?;
-        Some(account_name(&last.account))
+        link_name(last)
     }
 
     /// Whether sessions that were running followed the machine to its login. They do when
@@ -222,7 +234,7 @@ impl Owners {
 
     pub(super) fn was_default(&self, here: &WriterId, account: &str) -> bool {
         let mut links = self.default_links(here);
-        links.any(|link| account_name(&link.account) == account)
+        links.any(|link| link_name(link).as_deref() == Some(account))
     }
 
     /// Of the machine's ordinary login, from whoever can know it.
@@ -230,6 +242,10 @@ impl Owners {
         let links = self.links.iter();
         links.filter(move |link| is_of_machine(link, here))
     }
+}
+
+fn link_name(link: &AccountLink) -> Option<String> {
+    link.account.as_ref().map(account_name)
 }
 
 /// From when on `newest` and what came before it is needed, which are of one limit. The

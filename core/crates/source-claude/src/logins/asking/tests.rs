@@ -1,4 +1,6 @@
 mod clock;
+mod days;
+mod whose;
 mod world;
 
 use std::collections::BTreeSet;
@@ -130,10 +132,12 @@ fn a_file_that_changes_is_followed() {
     let began = world.now();
     assert_eq!(world.run(MINUTE), [(0, SECOND.to_owned())]);
     assert!(world.says.is_empty(), "{:?}", world.says);
-    // Whoever worked since the file changed worked for the new one.
+    // Whoever worked since the file changed worked for the new one. Of the seconds between
+    // the last look at the first and that, nobody knows.
     let told = links(&world.facts, began);
-    assert_eq!(told.len(), 2);
-    assert_eq!((told[1].1.as_str(), told[1].2), ("anthropic/globex", 5));
+    let told: Vec<_> = told.iter().map(|it| (it.1.as_str(), it.2)).collect();
+    let expected = [("anthropic/acme", 65), ("", 9), ("anthropic/globex", 5)];
+    assert_eq!(told, expected);
 
     // Signed out, and in again with the first, which was asked with lately.
     fs::remove_file(world.home.path().join(".claude/.credentials.json")).unwrap();
@@ -144,10 +148,8 @@ fn a_file_that_changes_is_followed() {
     assert_eq!(world.run(5 * MINUTE).len(), 1);
     let told = links(&world.facts, back);
     // Known without asking, as the server said it before.
-    assert_eq!(
-        (told.len(), told[2].1.as_str(), told[2].2),
-        (3, "anthropic/acme", 0)
-    );
+    let told: Vec<_> = told[3..].iter().map(|it| (it.1.as_str(), it.2)).collect();
+    assert_eq!(told, [("", 64), ("anthropic/acme", 0)]);
 }
 
 #[test]
@@ -271,7 +273,7 @@ fn parked_logins_are_asked_about_too_and_a_switch_is_followed() {
     // The files alone say whose all of them are, and who was in use before.
     world.is_online = false;
     let facts = world.round();
-    let day = (NOW - 1_796_112_000_000) / SECOND_MS;
+    let day = (NOW - 1_796_112_000_001) / SECOND_MS;
     let [acme, globex] = ["anthropic/acme", "anthropic/globex"].map(str::to_owned);
     let (first, second) = ("claude-swap/1".to_owned(), "claude-swap/2".to_owned());
     let expected = [
@@ -321,16 +323,21 @@ fn parked_logins_are_asked_about_too_and_a_switch_is_followed() {
     world.clock.set(UtcMs(switched.0 + 5 * SECOND_MS));
     let facts = world.round();
     let told = links(&facts, world.now());
-    assert_eq!(
-        told,
-        [(
-            String::new(),
-            globex.clone(),
-            5,
-            Evidence::LoginFile,
-            "Team".into()
-        )]
+    let nobody = (
+        String::new(),
+        String::new(),
+        9,
+        Evidence::LoginFile,
+        String::new(),
     );
+    let new = (
+        String::new(),
+        globex.clone(),
+        5,
+        Evidence::LoginFile,
+        "Team".into(),
+    );
+    assert_eq!(told, [nobody, new]);
     let line = "2026-12-18 12:01:01,000 - INFO - Switched from account 1 to 2\n";
     world.put(&swap("claude-swap.log"), &format!("{log}{line}"));
     let facts = world.round();
@@ -342,7 +349,7 @@ fn parked_logins_are_asked_about_too_and_a_switch_is_followed() {
     // Told once, also after a restart and in another zone.
     world.restart();
     world.round();
-    assert_eq!(links(&world.facts, world.now()).len(), 5);
+    assert_eq!(links(&world.facts, world.now()).len(), 6);
     assert!(world.says.is_empty(), "{:?}", world.says);
 }
 

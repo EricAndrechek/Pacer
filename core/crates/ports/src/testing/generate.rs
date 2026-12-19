@@ -63,7 +63,7 @@ pub fn link(at: i64, to: AccountId, session: Option<SessionId>) -> AccountLink {
         provider: provider(),
         writer: WriterId::new("w1"),
         at: UtcMs(at),
-        account: to,
+        account: Some(to),
         session,
         login: None,
         evidence: Evidence::Response,
@@ -305,7 +305,7 @@ pub fn facts() -> impl Strategy<Value = Fact> {
     let links = (
         writer(),
         at(),
-        0u8..2,
+        0u8..3,
         prop::option::of(0u8..4),
         login(),
         evidence,
@@ -315,6 +315,7 @@ pub fn facts() -> impl Strategy<Value = Fact> {
                 writer,
                 login,
                 evidence,
+                account: (whose < 2).then(|| account(whose)),
                 plan: of.is_none().then(|| format!("Plan {whose}")),
                 ..link(at, account(whose), of.map(session))
             })

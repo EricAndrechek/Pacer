@@ -34,11 +34,21 @@ pub struct Current {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+enum Login {
+    /// Nothing ever said anything of it.
+    #[default]
+    Unheard,
+    /// Somebody who is not known, from then on.
+    Nobody(UtcMs),
+    Of(Current),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnownAccounts {
     pub heard: BTreeMap<AccountId, Heard>,
     pub described: BTreeMap<AccountId, Described>,
     /// The last login of this computer that is not one of several.
-    login: Option<Current>,
+    login: Login,
     /// The last link of each session.
     sessions: BTreeMap<SessionId, (UtcMs, AccountId)>,
     /// The one that was heard of last.
@@ -59,19 +69,25 @@ impl KnownAccounts {
         links.retain(|link| link.at <= now); // or a wrong clock would be right for good
         links.sort_by_key(|link| link.at);
         for link in links {
-            known.describe(&link);
             let is_of_machine = is_of_machine(&link, store.id());
-            let AccountLink { account, at, .. } = link;
+            let at = link.at;
+            let Some(account) = link.account.clone() else {
+                match link.session {
+                    Some(session) => drop(known.sessions.remove(&session)),
+                    None if is_of_machine => known.login = Login::Nobody(at),
+                    None => {}
+                }
+                continue;
+            };
+            known.describe(&link, &account);
             known.hear(&account, at);
             if let Some(session) = link.session {
                 known.sessions.insert(session, (at, account));
             } else if is_of_machine {
                 // A link that says the same again does not begin anything.
-                if known.login.as_ref().is_none_or(|it| it.account != account) {
-                    known.login = Some(Current {
-                        account,
-                        since: Some(at),
-                    });
+                if !matches!(&known.login, Login::Of(it) if it.account == account) {
+                    let since = Some(at);
+                    known.login = Login::Of(Current { account, since });
                 }
             }
         }
@@ -88,7 +104,7 @@ impl KnownAccounts {
         Ok(known)
     }
 
-    fn describe(&mut self, link: &AccountLink) {
+    fn describe(&mut self, link: &AccountLink, account: &AccountId) {
         let words = WORDS.iter().filter_map(|name| {
             let word = link.extras.get(&link.provider, name)?.as_str()?;
             Some((*name, word.to_owned()))
@@ -97,7 +113,7 @@ impl KnownAccounts {
         if link.name.is_none() && link.plan.is_none() && words.is_empty() {
             return;
         }
-        let described = self.described.entry(link.account.clone()).or_default();
+        let described = self.described.entry(account.clone()).or_default();
         for (known, said) in [
             (&mut described.name, &link.name),
             (&mut described.plan, &link.plan),
@@ -119,27 +135,36 @@ impl KnownAccounts {
         heard.last = heard.last.max(at);
     }
 
-    /// Whose a new session would be: the one that is logged in. While nothing says who
-    /// that is, the one that answered last.
+    /// Whose a new session would be: the one that is logged in. While nothing says that
+    /// anybody is, the one that answered last.
     pub fn current(&self) -> Option<&Current> {
-        self.login.as_ref().or(self.last.as_ref())
+        match &self.login {
+            Login::Of(login) => Some(login),
+            Login::Nobody(_) => None,
+            Login::Unheard => self.last.as_ref(),
+        }
     }
 
     /// Whose the next request of `session` would be. One on the ordinary login goes
     /// along when that changes. One whose last answer was another account's has a login
     /// of its own.
     pub fn current_of(&self, session: &SessionId) -> Option<Current> {
-        let Some((at, account)) = self.sessions.get(session) else {
-            return self.login.clone();
-        };
-        let follows = |login: &&Current| {
-            login.account == *account || login.since.is_some_and(|since| since > *at)
-        };
-        let login = self.login.as_ref().filter(follows);
-        Some(login.cloned().unwrap_or_else(|| Current {
+        let own = self.sessions.get(session);
+        let is_newer = |since: UtcMs| own.is_none_or(|(at, _)| since > *at);
+        match (&self.login, own) {
+            (Login::Nobody(since), _) if is_newer(*since) => return None,
+            (Login::Of(login), None) => return Some(login.clone()),
+            (Login::Of(login), Some((_, account)))
+                if login.account == *account || login.since.is_some_and(is_newer) =>
+            {
+                return Some(login.clone());
+            }
+            _ => {}
+        }
+        own.map(|(_, account)| Current {
             account: account.clone(),
             since: None,
-        }))
+        })
     }
 }
 
@@ -163,7 +188,7 @@ mod tests {
                 provider: ProviderId::new("agent"),
                 writer: store.id().clone(),
                 at: UtcMs(*at),
-                account: account(whose),
+                account: (!whose.is_empty()).then(|| account(whose)),
                 session: session.map(SessionId::new),
                 login: login.map(LoginId::new),
                 evidence: Evidence::Response,
@@ -219,7 +244,7 @@ mod tests {
                 provider: ProviderId::new("agent"),
                 writer: WriterId::new("w"),
                 at: UtcMs(1),
-                account: account("one"),
+                account: Some(account("one")),
                 session: None,
                 login: None,
                 evidence: Evidence::LoginFile,
@@ -232,10 +257,11 @@ mod tests {
             }
             link
         };
-        known.describe(&link(None, None, None));
+        let one = account("one");
+        known.describe(&link(None, None, None), &one);
         assert!(known.described.is_empty());
-        known.describe(&link(Some("Small"), Some("Acme"), Some("small")));
-        known.describe(&link(Some("Large"), None, None));
+        known.describe(&link(Some("Small"), Some("Acme"), Some("small")), &one);
+        known.describe(&link(Some("Large"), None, None), &one);
         let expected = Described {
             name: Some("Acme".into()),
             plan: Some("Large".into()),
@@ -259,5 +285,23 @@ mod tests {
         assert_eq!(of("late"), since("one", None));
         assert_eq!(of("same"), since("two", Some(3)));
         assert_eq!(of("never heard of"), since("two", Some(3)));
+    }
+
+    #[test]
+    fn somebody_who_is_not_known_is_not_the_one_before() {
+        let mut links = vec![
+            (1, "one", None, None),
+            (2, "one", Some("early"), None),
+            (3, "", None, None),
+            (4, "one", Some("late"), None),
+        ];
+        let of = |known: &KnownAccounts, session| known.current_of(&SessionId::new(session));
+        let nobody = known(&links, 9);
+        assert_eq!(nobody.current(), None);
+        assert_eq!(of(&nobody, "early"), None);
+        assert_eq!(of(&nobody, "never heard of"), None);
+        assert_eq!(of(&nobody, "late"), since("one", None));
+        links.push((5, "one", None, None));
+        assert_eq!(known(&links, 9).current().cloned(), since("one", Some(5)));
     }
 }

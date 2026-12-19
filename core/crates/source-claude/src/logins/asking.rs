@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, UtcMs, WriterId, Zone};
+use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, LoginId, UtcMs, WriterId, Zone};
 use pacer_ports::{Clock, NetworkError, Question, Reply, Web};
 
 use super::answer::{self, Heard};
@@ -14,7 +14,8 @@ use super::file::{self, NoLogin};
 use super::files::{Files, Found, Name};
 use super::kept::{Kept, Last, Outcome};
 use super::schedule::{self, ACTIVE, Decision, IDLE};
-use super::telling::{Owned, Telling};
+use super::seen::{Look, Now, Seen, is_later};
+use super::telling::{Holder, Telling};
 use super::{LoginState, state, switcher};
 use crate::Places;
 
@@ -38,7 +39,8 @@ const FORBIDDEN: u32 = 3;
 pub struct Around<'a> {
     pub clock: &'a dyn Clock,
     pub zone: &'a Zone,
-    /// `None` when nobody is to be asked. What the files say is still taken in.
+    /// `None` when nobody is to be asked. Then Claude Code's logins are not read either, and
+    /// what a switcher says is still taken in.
     pub web: Option<&'a dyn Web>,
     /// Every link there is. Called only when there may be a new one.
     pub links: &'a dyn Fn() -> Vec<AccountLink>,
@@ -66,6 +68,13 @@ pub struct Asking {
     is_explained: bool,
     /// The tokens that do not work at the moment, and whether that was said.
     trouble: BTreeMap<String, bool>,
+    /// When `kept` was written last.
+    saved: Option<UtcMs>,
+    /// When the server's clock showed the same as the one here.
+    agreed: Option<UtcMs>,
+    /// Whether it looked before, and whether the clock was doubtful then.
+    is_begun: bool,
+    was_doubtful: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +102,10 @@ impl Asking {
             said: BTreeSet::new(),
             is_explained: false,
             trouble: BTreeMap::new(),
+            saved: None,
+            agreed: None,
+            is_begun: false,
+            was_doubtful: false,
         }
     }
 
@@ -101,11 +114,18 @@ impl Asking {
     pub fn round(&mut self, around: &Around) -> Round {
         let mut round = Round::default();
         let now = around.clock.now();
-        if self.files.look(around.zone) {
+        let is_new = self.files.look(around.web.is_some(), around.zone);
+        if !std::mem::replace(&mut self.is_begun, true) && !self.kept.own.is_empty() {
+            // What the last daemon saw, and perhaps nobody stored any more. Before anything
+            // is heard of what came after it.
+            self.tell(around, now, &mut round);
+        }
+        if is_new {
             self.heard_from_files(around, now, &mut round);
             self.is_explained = false;
         }
         self.set_right(now, &mut round);
+        self.look_at_own(around, now, is_new, &mut round);
         if let Some(web) = around.web {
             self.explain(now, &mut round);
             if let Some(id) = self.whose_turn(around, now) {
@@ -126,8 +146,8 @@ impl Asking {
         }
     }
 
-    /// What the files say without anybody being asked: when the switcher switched, whose
-    /// its logins are, the one in use too if it is one of those, and what it heard.
+    /// What the files say without anybody being asked: when the switcher switched, and what
+    /// it heard.
     fn heard_from_files(&mut self, around: &Around, now: UtcMs, round: &mut Round) {
         let before = self.kept.switched.clone();
         let switches = self
@@ -136,13 +156,7 @@ impl Asking {
         if self.kept.switched != before {
             self.save(now, round);
         }
-        let found = self.files.found(&self.kept);
-        let owned: Vec<_> = found.iter().filter_map(Owned::new).collect();
-        let owners = self
-            .telling
-            .owners(&owned, &mut self.files, around.links, now);
-        let links = switches.into_iter().chain(owners);
-        round.facts.extend(links.map(Fact::from));
+        round.facts.extend(switches.into_iter().map(Fact::from));
 
         for it in &self.files.switcher.accounts {
             let shared = it.shared.as_ref();
@@ -206,8 +220,9 @@ impl Asking {
 
     fn ask(&mut self, id: &str, web: &dyn Web, around: &Around, round: &mut Round) {
         // The file may have another by now.
-        self.files.read(around.zone);
+        self.files.read(true, around.zone);
         let now = around.clock.now();
+        self.look_at_own(around, now, false, round);
         // Before it is asked: who is killed while waiting must not ask again at once.
         self.kept.tokens.entry(id.to_owned()).or_default().asked = Some(now);
         self.save(now, round);
@@ -224,6 +239,9 @@ impl Asking {
             patience: PATIENCE,
         });
         let now = around.clock.now();
+        if let Ok(reply) = &reply {
+            self.agreed = own::is_clock_right(reply, now).then_some(now);
+        }
         match self.understand(reply, it.account.as_ref(), now) {
             Err(why) => self.refused(id, &names, why, now, round),
             Ok((account, readings)) => {
@@ -232,16 +250,16 @@ impl Asking {
                 let outcome = Outcome::Answered;
                 token.last = Some(Last { outcome, at: now });
                 token.account.clone_from(&account);
+                let own = self.kept.own.values_mut();
+                for seen in own.filter(|seen| seen.is_of(id)) {
+                    if let Some(account) = &account {
+                        seen.is_said(account, now);
+                    }
+                }
                 self.save(now, round);
                 self.trouble.remove(id);
-                let found = self.files.found(&self.kept);
-                let it = found.iter().find(|it| it.id == id);
-                let owned: Vec<_> = it.and_then(Owned::new).into_iter().collect();
-                let links = self
-                    .telling
-                    .owners(&owned, &mut self.files, around.links, now);
                 // First whose they are.
-                round.facts.extend(links.into_iter().map(Fact::from));
+                self.tell(around, now, round);
                 keep(readings, round);
             }
         }
@@ -329,6 +347,7 @@ impl Asking {
     }
 
     fn save(&mut self, now: UtcMs, round: &mut Round) {
+        self.saved = Some(now);
         if let Err(error) = self.kept.save(now) {
             let kind = error.kind();
             self.say(
@@ -379,5 +398,6 @@ fn keep(readings: Vec<LimitReading>, round: &mut Round) {
         .extend(facts.filter(|fact| fact.check().is_ok()));
 }
 
+mod own;
 #[cfg(test)]
 mod tests;
