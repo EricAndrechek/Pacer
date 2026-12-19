@@ -239,11 +239,21 @@ impl Kind for Request {
     /// A streamed answer is written down several times while it grows, and a
     /// resumed session writes old ones again. The finished copy is kept, else what
     /// the newer reader made of it, which may well be less than an older one counted,
-    /// else the larger output (a later snapshot always is), else the earliest.
+    /// else the larger output (a later snapshot always is), else the earliest. But a copy
+    /// with nothing but zeros comes after any other: a session that was forked begins with
+    /// such ones, finished like the answer was, and the answer may be in no other transcript
+    /// any more.
     fn beats(&self, other: &Self) -> bool {
         let rank = |copy: &Self| {
-            let output = copy.tokens.output;
-            (copy.finished, copy.reader, output, Reverse(copy.at))
+            let Self {
+                tokens,
+                finished,
+                reader,
+                at,
+                ..
+            } = copy;
+            let has_any = !tokens.is_only_zeros();
+            (has_any, *finished, *reader, tokens.output, Reverse(*at))
         };
         rank(self)
             .cmp(&rank(other))
