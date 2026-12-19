@@ -12,6 +12,7 @@ says what is behind them.
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
 | the plugins, the step, `inbox/`, `setup.json` | Pacer's own folder | yes; the store stays |
+| (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
 It shows all of it, and then asks once. `--yes` is the consent for scripts. Without a terminal and
 without `--yes` nothing is changed and the exit code is 2.
@@ -34,7 +35,21 @@ The plugin is turned on as a plugin of a marketplace that is a folder:
 Not with `env.CLAUDE_CODE_PLUGIN_DIRS`, though that is one entry: where an organization's settings
 have `disableSideloadFlags`, Claude Code then ends at its start with an error (2.1.321, 2.1.353).
 With a marketplace, no setting of an organization's that was tried does more than keep the plugin
-quiet. In a first session nothing is asked.
+quiet.
+
+Seen with 2.1.321 and 2.1.353, in a container without a network:
+
+- The first `claude -p` and the first session have the plugin. Nothing is asked or printed.
+- No copy is made. Each start reads the folder that the marketplace's file names, so new files run
+  from the next start on, whatever their version. `claude plugin install` does make a copy, and the
+  folder is what runs all the same.
+- The start took 650 ms with the plugin and 607 ms without (2.1.353, median of 15). By the variable
+  it took 641 ms.
+- Claude Code notes the marketplace and the plugin in two lists of its own. Without the settings that
+  does nothing. `--remove` asks Claude Code to take it out, after the settings are back: that left
+  them byte for byte as they were. Without a `claude` to ask, setup says what stays.
+
+How a settings file is changed:
 
 - The text of the file is changed in place, so order, indents and line ends stay. Every change is in
   `setup.json` as what was there and what is there now. `--remove` takes back exactly these, and where
@@ -45,8 +60,9 @@ quiet. In a first session nothing is asked.
   then their command as it was. It is offered where the plugin cannot work (an old Claude Code,
   settings that forbid plugins) or was on in a session that had answers and told nothing. Someone who
   says no is not asked again; `--statusline` is always possible.
-- The plugin for agents is another one, and only `--agents` turns it on. What is in `core/plugins`
-  is carried by the program; a folder called `claude-agents` is what that option needs.
+- The plugin for agents is another one, with a question of its own after the first is done. It is
+  asked once, and no is the default. `--agents` and `--no-agents` are for scripts; `--yes` alone
+  leaves the plugin as it is and says that there is one.
 
 ## One file
 
@@ -77,9 +93,10 @@ one without it are told apart like any other.
 Each line is `ok`, `--` (good to know), `!!` (something to do, with what to type) or `??` (could not be
 looked at). Exit code 0, 1 and 2 for the worst of them; a line with `--` is no fault.
 
-`--json`: `schemaVersion` 1, `version`, `system`, `result`, `checks` (`about`, `state` as `ok`, `note`,
-`todo` or `unknown`, `text`, `run`) and `accounts` (`name`, `sources` with the time of each source's last
-reading, `heardAt`). `state` and `about` are for programs; the texts may change.
+`--json`: `schemaVersion` 1, `version`, `system`, `kind` (`linux`, `wsl`, `container`, `mac`),
+`result`, `checks` (`about`, `state` as `ok`, `note`, `todo` or `unknown`, `text`, `run`) and
+`accounts` (`name`, `sources` with the time of each source's last reading, `heardAt`). `state` and
+`about` are for programs; the texts may change.
 
 People paste it into issues. So an account is the first eight letters of its id, as `pacer accounts`
 has it; paths are below `~`; and no name, address, token, project or session is in it. The levels and

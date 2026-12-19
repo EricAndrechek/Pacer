@@ -54,7 +54,7 @@ for image; do
   esac
   # /small has room for one program and not for two; nothing can be started in /noexec.
   docker run -d --rm --name "$network-machine" --platform $platform --network "$network" \
-    --tmpfs /small:size=5m,mode=1777,exec --tmpfs /noexec:mode=1777 \
+    --tmpfs /small:size=9m,mode=1777,exec --tmpfs /noexec:mode=1777 \
     -v "$site:/site:ro" -v "$work/keys:/keys:ro" -v "$here/..:/w:ro" "$image" sleep 7200 >/dev/null
   docker exec "$network-machine" sh -ec "
     $prepare >/dev/null 2>&1
