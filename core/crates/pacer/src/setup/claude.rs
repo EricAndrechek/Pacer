@@ -8,10 +8,11 @@ use std::time::Duration;
 use pacer_platform_native::commands::run;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
 use pacer_source_claude::settings::{self, Change, InPlace, Plugin, Policy, Step, Wanted};
-use pacer_source_claude::{ClientVersion, Places, Used};
+use pacer_source_claude::{ClientVersion, Used};
 
+use super::plan::places;
 use super::service::on_path;
-use super::{carried, fence};
+use super::{Here, carried, fence};
 use crate::Failure;
 
 /// Where an organization's settings are put on a computer, with more in a folder beside
@@ -83,12 +84,15 @@ fn text(place: &OwnPlace) -> Option<&str> {
 }
 
 impl Claude {
-    pub fn find(places: &Places) -> Self {
+    pub fn find(here: &Here) -> Self {
+        let places = places(here);
         let folders = places.settings();
+        let ours = carried::marketplace(&here.data);
+        let ours = ours.to_string_lossy();
         let mut obstacles = vec![];
         let mut look = |file: PathBuf, managed: bool| {
             let text = fs::read_to_string(&file).unwrap_or_default();
-            let policy = settings::what_is_off(&text, managed);
+            let policy = settings::what_is_off(&text, managed, &ours);
             if policy.is_any() {
                 obstacles.push(Obstacle {
                     file,
@@ -180,15 +184,16 @@ pub enum Need {
 
 /// What is wanted of every settings file: what was asked for, and that what is there
 /// already fits this data folder.
-pub fn need(found: &Settings, plugins: &[Plugin], step: bool, data: &Path) -> Need {
+pub fn need(found: &Settings, (on, off): (&[Plugin], &[Plugin]), step: bool, data: &Path) -> Need {
     let nothing = InPlace::default();
     let there = found.there.as_ref().unwrap_or(&nothing);
-    let mut plugins = plugins.to_vec();
-    plugins.extend(&there.plugins);
+    let mut plugins = on.to_vec();
+    plugins.extend(there.plugins.iter().filter(|plugin| !off.contains(plugin)));
     plugins.sort_unstable();
     plugins.dedup();
     let wanted = Wanted {
         plugins,
+        off: off.to_vec(),
         folder: shown(&carried::marketplace(data)),
         step: (step || there.step.is_some()).then(|| Step {
             program: shown(&carried::step(data)),

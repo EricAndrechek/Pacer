@@ -26,6 +26,8 @@ pub struct Record {
     pub settings: Vec<SettingsFile>,
     /// The statusline step was offered, and this person said no.
     pub step_declined: bool,
+    /// The same of the plugin that pauses work.
+    pub agents_declined: bool,
     /// When the plugin was turned on, in milliseconds since 1970: a session that began
     /// after it and says nothing means that it does not work.
     pub readings_since: Option<i64>,

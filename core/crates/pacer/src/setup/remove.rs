@@ -1,8 +1,9 @@
 //! `pacer setup --remove`: everything back as it was, but for the history.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pacer_platform_native::files::{Kept, OwnPlace};
 use pacer_platform_native::systemd::{self, Systemd};
@@ -12,7 +13,7 @@ use pacer_source_claude::settings::{self, Change};
 use super::claude::change;
 use super::record::{Record, leave, only_one};
 use super::service::{Found, NAME, Unit, own_path};
-use super::{Here, carried, moment};
+use super::{Here, carried, listed, moment};
 use crate::Failure;
 
 /// One settings file with something of Pacer's in it.
@@ -41,13 +42,18 @@ pub struct Plan {
     pub settings: Vec<Settings>,
     pub unit: Option<Unit>,
     pub lingering: bool,
+    /// Folders where Claude Code has us in its own lists.
+    pub listed: Vec<PathBuf>,
     /// Pacer's own files are there.
     pub copies: bool,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.settings.is_empty() && self.unit.is_none() && !self.lingering && !self.copies
+        self.settings.is_empty()
+            && self.unit.is_none()
+            && !(self.lingering || self.copies)
+            && self.listed.is_empty()
     }
 }
 
@@ -56,6 +62,8 @@ pub struct Done {
     pub settings: Vec<(PathBuf, Kept)>,
     pub service: Option<String>,
     pub linger: Option<String>,
+    /// Claude Code still lists us there, which does nothing.
+    pub listed: Vec<PathBuf>,
 }
 
 impl Done {
@@ -70,10 +78,16 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
     // Where they are now, and where they were when setup ran in another shell.
     let mut paths: Vec<(PathBuf, OwnPlace)> = vec![];
     let mut by_hand = vec![];
+    let mut listed = BTreeSet::new();
     let now = places.settings().into_iter();
     let now = now.map(|folder| folder.join("settings.json"));
     let then = record_or_none.settings.iter().map(|file| file.path.clone());
     for path in now.chain(then) {
+        listed.extend(
+            path.parent()
+                .filter(|it| listed::is_in(it))
+                .map(Path::to_owned),
+        );
         match OwnPlace::of(&path) {
             Ok(place) if paths.iter().any(|(_, known)| known.path == place.path) => {}
             Ok(place) => paths.push((path, place)),
@@ -100,6 +114,7 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
         settings,
         unit: unit.filter(|unit| matches!(unit.find(), Found::Same | Found::Old)),
         lingering: record_or_none.lingering && systemd::lingers(),
+        listed: listed.into_iter().collect(),
         copies: record.is_some()
             || carried::marketplace(&here.data).is_dir()
             || here.inbox().is_dir(),
@@ -172,6 +187,15 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     if plan.lingering {
         done.linger = systemd::set_linger(false).err();
         moment("linger");
+    }
+    for folder in &plan.listed {
+        // Where the settings still name us, it would change them.
+        let ours = |text: String| text.contains(settings::MARKETPLACE);
+        let is_named = fs::read_to_string(folder.join("settings.json")).is_ok_and(ours);
+        if is_named || !listed::take_out(here, folder) {
+            done.listed.push(folder.clone());
+        }
+        moment("listed");
     }
     if done.is_all() {
         // The readings that wait are history too.

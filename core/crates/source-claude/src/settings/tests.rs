@@ -14,6 +14,7 @@ fn step() -> Step {
 fn all() -> Wanted {
     Wanted {
         plugins: Plugin::ALL.to_vec(),
+        off: vec![],
         folder: FOLDER.into(),
         step: Some(step()),
     }
@@ -244,6 +245,31 @@ fn what_is_shown_is_what_is_added() {
                     .is_empty()
             );
         }
+    }
+}
+
+#[test]
+fn a_plugin_is_turned_off_again_and_leaves_nothing() {
+    let off = Wanted {
+        off: vec![Plugin::Agents],
+        ..readings()
+    };
+    for text in of_people() {
+        let on = add(&text, &all()).expect("JSON");
+        let there = in_place(&on.text).expect("JSON");
+        assert_eq!(
+            off.entries(&there),
+            ["\"enabledPlugins\": { \"pacer-agents@pacer-local\": false }"]
+        );
+        let change = add(&on.text, &off).expect("JSON");
+        let there = in_place(&change.text).expect("JSON");
+        assert_eq!(there.plugins, [Plugin::Readings]);
+        assert_eq!(there.turned_off, [Plugin::Agents]);
+        assert!(there.step.is_some());
+        let made = [on.splices, change.splices].concat();
+        assert_eq!(take_out(&change.text, &made).expect("JSON").text, text);
+        // Where it never was, there is nothing to say of it.
+        assert_eq!(add(&text, &off), add(&text, &readings()));
     }
 }
 

@@ -61,6 +61,8 @@ impl Plugin {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub plugins: Vec<Plugin>,
+    /// Turned off where they are on. No other file says anything of them.
+    pub off: Vec<Plugin>,
     /// The folder with the marketplace.
     pub folder: String,
     pub step: Option<Step>,
@@ -81,9 +83,11 @@ impl Wanted {
         }
         let new = self.plugins.iter();
         let new = new.filter(|plugin| !there.plugins.contains(plugin));
-        let new: Vec<_> = new
-            .map(|plugin| format!("{}: true", text(&plugin.key())))
-            .collect();
+        let new = new.map(|plugin| format!("{}: true", text(&plugin.key())));
+        let off = self.off.iter();
+        let off = off.filter(|plugin| there.plugins.contains(plugin));
+        let off = off.map(|plugin| format!("{}: false", text(&plugin.key())));
+        let new: Vec<_> = new.chain(off).collect();
         if !new.is_empty() {
             entries.push(format!("\"{PLUGINS}\": {{ {} }}", new.join(", ")));
         }
@@ -197,6 +201,10 @@ pub fn add(text: &str, wanted: &Wanted) -> Result<Change, Unusable> {
         for plugin in &wanted.plugins {
             set(&mut change, PLUGINS, &plugin.key(), &true)?;
         }
+    }
+    let there = in_place(&change.text)?;
+    for plugin in wanted.off.iter().filter(|it| there.plugins.contains(it)) {
+        set(&mut change, PLUGINS, &plugin.key(), &false)?;
     }
     if let Some(step) = &wanted.step {
         put_before(&mut change, step)?;

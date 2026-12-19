@@ -11,7 +11,8 @@ use crate::Failure;
 pub struct Options {
     pub yes: bool,
     pub remove: bool,
-    pub agents: bool,
+    /// The plugin that pauses work. `None` leaves it as it is.
+    pub agents: Option<bool>,
     /// `None` leaves it to what Pacer sees.
     pub statusline: Option<bool>,
     pub no_service: bool,
@@ -23,19 +24,21 @@ pacer setup [options]: connects Pacer to Claude Code, and keeps it up to date in
 the background where the system can do that. It shows what it would change and
 asks once. Running it again changes nothing that is right already.
 
-  --yes              changes it without asking, for scripts that set up computers
-  --remove           puts everything back as it was. Your history stays.
+  --yes             changes it without asking, for scripts that set up computers
+  --remove          puts everything back as it was. Your history stays.
 
-  --agents           also turns on the plugin that pauses Claude's work before a
-                     limit and goes on when there is room again
-  --statusline       also reads the limits from what Claude Code gives to the
-                     statusline, in front of yours and without changing it. Setup
-                     offers this by itself where the plugin cannot work.
-  --no-statusline    does not offer it
-  --no-service       adds no background service. Every command then takes in what
-                     is new before it answers.
-  --no-linger        does not ask systemd to run the service while you are logged
-                     out
+  --agents          also pauses Claude before a limit: a second plugin tells the
+                    agent to commit and stop, and starts it again when there is
+                    room. Setup asks about it once. Without a yes it is off.
+  --no-agents       turns that plugin off again
+  --statusline      also reads the limits from what Claude Code gives to the
+                    statusline, in front of yours and without changing it. Setup
+                    offers this by itself where the plugin cannot work.
+  --no-statusline   does not offer it
+  --no-service      adds no background service. Every command then takes in what
+                    is new before it answers.
+  --no-linger       does not ask systemd to run the service while you are logged
+                    out
 
 It changes ~/.claude/settings.json, or the one in CLAUDE_CONFIG_DIR, and the
 service is ~/.config/systemd/user/pacer.service. Everything else is in Pacer's
@@ -54,7 +57,8 @@ pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
             Short('h') | Long("help") => return Ok(None),
             Short('y') | Long("yes") => options.yes = true,
             Long("remove") => options.remove = true,
-            Long("agents") => options.agents = true,
+            Long("agents") => options.agents = Some(true),
+            Long("no-agents") => options.agents = Some(false),
             Long("statusline") => options.statusline = Some(true),
             Long("no-statusline") => options.statusline = Some(false),
             Long("no-service") => options.no_service = true,
@@ -97,7 +101,7 @@ mod tests {
             Ok(Some(Options {
                 yes: true,
                 remove: false,
-                agents: true,
+                agents: Some(true),
                 statusline: Some(false),
                 no_service: true,
                 no_linger: true,

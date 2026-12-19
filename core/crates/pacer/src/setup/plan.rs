@@ -60,6 +60,8 @@ pub struct Plan {
     /// It was asked for or would help, and this build does not have it.
     pub step_missing: bool,
     pub agents_missing: bool,
+    /// The plugin that pauses work is off, would work, and nobody said no to it.
+    pub can_offer_agents: bool,
     /// The plugin was left out for this.
     pub old_client: Option<ClientVersion>,
     /// And there is no statusline step in its place.
@@ -110,14 +112,20 @@ pub fn make(
     if old_client.is_none() {
         plugins.push(Plugin::Readings);
     }
-    let agents_missing = options.agents && carried::plugin(Plugin::Agents).is_none();
-    if options.agents && old_client.is_none() && !agents_missing {
+    let agents = options.agents == Some(true);
+    let agents_missing = agents && carried::plugin(Plugin::Agents).is_none();
+    if agents && old_client.is_none() && !agents_missing {
         plugins.push(Plugin::Agents);
     }
+    let off = match options.agents {
+        Some(false) => &[Plugin::Agents][..],
+        _ => &[],
+    };
     let mut step = why_step(options, claude, &record_or_none, now, heard);
     let step_missing = step.is_some() && carried::STEP.is_none();
     let settings = claude.settings.iter().map(|found| {
-        let need = need(found, &plugins, step.is_some() && !step_missing, &here.data);
+        let step = step.is_some() && !step_missing;
+        let need = need(found, (&plugins, off), step, &here.data);
         let behind = found.behind_link().map(Path::to_owned);
         (found.path.clone(), behind, need)
     });
@@ -138,6 +146,12 @@ pub fn make(
         step,
         step_missing,
         agents_missing,
+        can_offer_agents: options.agents.is_none()
+            && !record_or_none.agents_declined
+            && old_client.is_none()
+            && claude.plugins_are_off().is_none()
+            && carried::plugin(Plugin::Agents).is_some()
+            && !claude.has_plugin(Plugin::Agents),
         obstacle: claude.plugins_are_off().cloned(),
         old_client,
         tells_nothing,

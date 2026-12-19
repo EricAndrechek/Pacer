@@ -12,7 +12,7 @@ use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::Check;
-use crate::setup::{Claude, Here, Settings, carried, elsewhere};
+use crate::setup::{Claude, Here, Settings, carried, elsewhere, on_path, own_path};
 
 const ABOUT: &str = "claude";
 const PLUGIN: &str = "plugin";
@@ -77,6 +77,31 @@ pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
     if step {
         checks.push(try_step(here));
     }
+    if claude.has_plugin(Plugin::Agents) && !finds_pacer(here) {
+        let check = Check::todo(
+            PLUGIN,
+            "The one that pauses Claude does not find this program. It looks in PATH, \
+             ~/.local/bin, /usr/local/bin and /opt/homebrew/bin.",
+        );
+        checks.push(match own_path() {
+            Ok(own) => check.run(format!(
+                "mkdir -p ~/.local/bin && ln -s {} ~/.local/bin/pacer",
+                here.short(&own)
+            )),
+            Err(_) => check,
+        });
+    }
+}
+
+/// As in `core/plugins/claude-agents/hooks/pacer.js`. Claude Code can have another `PATH`
+/// than this shell; nothing here can know it.
+fn finds_pacer(here: &Here) -> bool {
+    let more = [
+        here.places.home.join(".local/bin"),
+        "/usr/local/bin".into(),
+        "/opt/homebrew/bin".into(),
+    ];
+    on_path("pacer").is_some() || more.iter().any(|folder| folder.join("pacer").exists())
 }
 
 fn entries(here: &Here, claude: &Claude, settings: &Settings) -> Check {
@@ -91,7 +116,7 @@ fn entries(here: &Here, claude: &Claude, settings: &Settings) -> Check {
     let is_our_step = step.is_some_and(|it| Path::new(&it.data) == here.data);
     let is_on = there.plugins.contains(&Plugin::Readings);
     let agents = if there.plugins.contains(&Plugin::Agents) {
-        ", and the one that pauses work"
+        ", and the one that pauses Claude"
     } else {
         ""
     };

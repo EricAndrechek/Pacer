@@ -11,6 +11,7 @@ mod apply;
 pub mod carried;
 mod claude;
 mod fence;
+mod listed;
 mod options;
 mod plan;
 mod record;
@@ -41,7 +42,7 @@ use crate::{Failure, print};
 pub use claude::{Claude, Settings};
 pub use plan::{elsewhere, is_silent, places};
 pub use record::{Record, refresh};
-pub use service::NAME as SERVICE;
+pub use service::{NAME as SERVICE, on_path, own_path};
 
 /// Where setup works.
 pub struct Here {
@@ -124,33 +125,68 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         return take_back(&here, options.yes, record.as_ref());
     }
 
-    let claude = claude::Claude::find(&plan::places(&here));
-    let now = SystemClock.now();
-    let plan = plan::make(&here, options, &claude, record.as_ref(), now, || {
-        here.heard()
-    });
-    let left = u8::from(plan.leaves_work()) * 2;
-    if plan.is_empty() {
+    let plan = find(&here, options, record.as_ref());
+    let will_ask = plan.can_offer_agents && !options.yes && is_at_terminal();
+    let left = if plan.is_empty() {
         print(&say::fine(&here, &plan))?;
-        return Ok(left);
-    }
-    print(&say::plan(&here, &plan).done())?;
-    match agreed(options.yes)? {
-        Answer::Yes => {}
-        Answer::No => {
-            if plan.step.is_some() {
-                decline(&here.data, record);
+        u8::from(plan.leaves_work()) * 2
+    } else {
+        print(&say::plan(&here, &plan, will_ask).done())?;
+        match agreed(options.yes, say::ASK)? {
+            Answer::Yes => {}
+            Answer::No => {
+                if plan.step.is_some() {
+                    remember(&here.data, |record| record.step_declined = true);
+                }
+                return print("Nothing was changed.\n");
             }
-            return print("Nothing was changed.\n");
+            Answer::Nobody => {
+                print(say::NOBODY_TO_ASK)?;
+                return Ok(2);
+            }
         }
-        Answer::Nobody => {
-            print(say::NOBODY_TO_ASK)?;
-            return Ok(2);
-        }
+        let done = apply::apply(&here, &plan, SystemClock.now())?;
+        print(&format!("\n{}", say::done(&here, &plan, &done)))?;
+        u8::from(!done.is_all() || plan.leaves_work()) * 2
+    };
+    if will_ask {
+        offer_agents(&here, options)?;
     }
-    let done = apply::apply(&here, &plan, now)?;
-    print(&format!("\n{}", say::done(&here, &plan, &done)))?;
-    Ok(if done.is_all() { left } else { 2 })
+    Ok(left)
+}
+
+/// What there is to do now.
+fn find(here: &Here, options: options::Options, record: Option<&Record>) -> plan::Plan {
+    let claude = Claude::find(here);
+    plan::make(here, options, &claude, record, SystemClock.now(), || {
+        here.heard()
+    })
+}
+
+/// A question of its own, after the rest is done and only once: pausing work is another
+/// thing than counting it.
+fn offer_agents(here: &Here, options: options::Options) -> Result<(), Failure> {
+    let with_agents = options::Options {
+        agents: Some(true),
+        ..options
+    };
+    let record = Record::read(&here.data).unwrap_or_default();
+    let plan = find(here, with_agents, record.as_ref());
+    let is_change = |need: &claude::Need| matches!(need, claude::Need::Change { .. });
+    if !plan.settings.iter().any(|(_, _, need)| is_change(need)) {
+        return Ok(());
+    }
+    if !matches!(agreed(false, &say::offer_agents(here, &plan))?, Answer::Yes) {
+        remember(&here.data, |record| record.agents_declined = true);
+        return print(say::AGENTS_OFF).map(drop);
+    }
+    let done = apply::apply(here, &plan, SystemClock.now())?;
+    if done.is_all() {
+        print(say::AGENTS_ON)?;
+    } else {
+        print(&format!("\n{}", say::done(here, &plan, &done)))?;
+    }
+    Ok(())
 }
 
 fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Failure> {
@@ -159,7 +195,7 @@ fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Fail
         return print(say::NOT_SET_UP);
     }
     print(&say::remove(here, &plan).done())?;
-    match agreed(yes)? {
+    match agreed(yes, say::ASK)? {
         Answer::Yes => {}
         Answer::No => return print("Nothing was changed.\n"),
         Answer::Nobody => {
@@ -181,14 +217,18 @@ enum Answer {
     Nobody,
 }
 
-fn agreed(yes: bool) -> Result<Answer, Failure> {
+fn is_at_terminal() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+fn agreed(yes: bool, question: &str) -> Result<Answer, Failure> {
     if yes {
         return Ok(Answer::Yes);
     }
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !is_at_terminal() {
         return Ok(Answer::Nobody);
     }
-    print(say::ASK)?;
+    print(question)?;
     let mut answer = String::new();
     let read = io::stdin().read_line(&mut answer);
     if !matches!(read, Ok(length) if length > 0) {
@@ -203,12 +243,12 @@ fn agreed(yes: bool) -> Result<Answer, Failure> {
     })
 }
 
-/// So that the statusline is offered once. The rest is shown each time setup is asked
-/// for, as it would be strange if it were not.
-fn decline(data: &Path, record: Option<Record>) {
+/// So that nothing is offered twice. What was shown as the plan is shown each time setup is
+/// asked for, as it would be strange if it were not.
+fn remember(data: &Path, what: impl FnOnce(&mut Record)) {
     if let Ok(Some(_only)) = record::only_one(data) {
-        let mut record = record.unwrap_or_default();
-        record.step_declined = true;
+        let mut record = Record::read(data).ok().flatten().unwrap_or_default();
+        what(&mut record);
         // It is offered again if this fails.
         let _ = record.write(data);
     }

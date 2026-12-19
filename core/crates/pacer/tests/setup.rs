@@ -457,3 +457,82 @@ fn silence_after_setup_is_noticed() {
     reading(&home, now() - 60 * 60_000);
     assert_eq!(doctor(&home).0, 0);
 }
+
+#[test]
+fn the_plugin_that_pauses_work_comes_and_goes_by_itself() {
+    let home = with_settings(SETTINGS);
+    let before = all(&home.path(""));
+    let first = text(&home, YES);
+    assert!(first.contains("`pacer setup --agents`"), "{first}");
+    let without = read(&settings(&home));
+    assert!(!without.contains("pacer-agents"));
+
+    text(&home, "setup --yes --no-service --agents");
+    let json: Value = serde_json::from_str(&read(&settings(&home))).unwrap();
+    assert_eq!(json["enabledPlugins"]["pacer-agents@pacer-local"], true);
+    // Setup without a word about it leaves it as it is.
+    assert!(text(&home, YES).contains("nothing had to be changed"));
+
+    text(&home, "setup --yes --no-service --no-agents");
+    let json: Value = serde_json::from_str(&read(&settings(&home))).unwrap();
+    assert_eq!(json["enabledPlugins"]["pacer-agents@pacer-local"], false);
+    assert_eq!(json["enabledPlugins"]["pacer-readings@pacer-local"], true);
+
+    text(&home, REMOVE);
+    assert_eq!(all(&home.path("")), before);
+}
+
+/// Claude Code as far as its lists go. It must not be the one of whoever runs the tests.
+const CLAUDE: &str = "#!/bin/sh
+echo \"$* in ${CLAUDE_CONFIG_DIR-the usual folder}\" >>\"$HOME/asked\"
+[ -e \"$HOME/broken\" ] && exit 1
+echo '{\"acme\":{}}' >\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_marketplaces.json\"
+";
+
+#[test]
+fn claude_code_takes_us_out_of_its_own_lists() {
+    for folder in [".claude", "other"] {
+        let home = Home::new();
+        let bin = home.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("claude"), CLAUDE).unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |line: &str| {
+            let mut command = command(&home, line);
+            command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            if folder != ".claude" {
+                command.env("CLAUDE_CONFIG_DIR", home.path(folder));
+            }
+            common::answer(&command.output().unwrap())
+        };
+        run(YES);
+        // As a first session leaves it.
+        let list = home.path(folder).join("plugins/known_marketplaces.json");
+        fs::create_dir_all(list.parent().unwrap()).unwrap();
+        fs::write(&list, "{\"pacer-local\":{},\"acme\":{}}").unwrap();
+
+        fs::write(home.path("broken"), "").unwrap();
+        let removed = run(REMOVE);
+        assert!(removed.contains("Claude Code still has Pacer"), "{removed}");
+        assert!(
+            removed.contains("  claude plugin marketplace remove pacer-local\n"),
+            "{removed}"
+        );
+        // Asked again, it is all that is left to do.
+        fs::remove_file(home.path("broken")).unwrap();
+        let removed = run(REMOVE);
+        assert!(removed.contains("Claude Code's own list"), "{removed}");
+        assert!(removed.contains("Everything is as it was"), "{removed}");
+        assert_eq!(read(&list), "{\"acme\":{}}\n");
+        assert!(run(REMOVE).contains("nothing to take back"));
+
+        let asked = read(&home.path("asked"));
+        let place = if folder == ".claude" {
+            "the usual folder".to_owned()
+        } else {
+            home.path(folder).display().to_string()
+        };
+        let line = format!("plugin marketplace remove pacer-local in {place}\n");
+        assert_eq!(asked, line.repeat(2));
+    }
+}

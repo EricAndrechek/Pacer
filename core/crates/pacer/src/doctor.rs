@@ -20,7 +20,7 @@ use pacer_ports::Clock;
 use serde::Serialize;
 
 use crate::open::VERSION;
-use crate::setup::{Claude, Here, Record, places};
+use crate::setup::{Claude, Here, Record};
 use crate::{Failure, print};
 
 const HELP: &str = "\
@@ -127,7 +127,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let here = Here::find()?;
     let now = SystemClock.now();
     let record = Record::read(&here.data).unwrap_or_default();
-    let claude = Claude::find(&places(&here));
+    let claude = Claude::find(&here);
     let mut checks = vec![];
     let store = store::look(&here, &mut checks);
     claude::look(&here, &claude, &mut checks);

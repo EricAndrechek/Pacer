@@ -9,7 +9,7 @@ use super::claude::{Need, Obstacle};
 use super::plan::{Plan, Service, Why};
 use super::remove::{self, Back};
 use super::service::NAME;
-use super::{Here, apply, carried};
+use super::{Here, apply, listed};
 use crate::open::Pacer;
 
 /// What Pacer sends anywhere, for the person to know before they say yes. Nothing today.
@@ -40,7 +40,8 @@ impl Text {
     }
 }
 
-pub fn plan(here: &Here, plan: &Plan) -> Text {
+/// `will_ask` about the plugin that pauses work, so it is not mentioned yet.
+pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
     let mut text = Text::default();
     text.part(["Pacer would do this:"]);
     for (path, behind, need) in &plan.settings {
@@ -85,10 +86,10 @@ pub fn plan(here: &Here, plan: &Plan) -> Text {
         )]);
     }
     notes(here, plan, &mut text);
-    if carried::plugin(Plugin::Agents).is_some() && !plan_has(plan, Plugin::Agents) {
+    if plan.can_offer_agents && !will_ask {
         text.part([
-            "Not turned on: a second plugin, which pauses Claude's work before a limit and goes",
-            "on when there is room. `pacer setup --agents` turns it on.",
+            "Not turned on: a second plugin, which pauses Claude before a limit and starts it",
+            "again when there is room. `pacer setup --agents` turns it on.",
         ]);
     }
     if let Some(sends) = SENDS {
@@ -98,12 +99,9 @@ pub fn plan(here: &Here, plan: &Plan) -> Text {
     text
 }
 
-fn plan_has(plan: &Plan, plugin: Plugin) -> bool {
-    plan.settings.iter().any(|(_, _, need)| match need {
-        Need::Change { entries, .. } => entries.iter().any(|it| it.contains(plugin.name())),
-        Need::ByHand { entries, .. } => entries.contains(plugin.name()),
-        Need::Nothing => false,
-    })
+/// Whether these entries turn it on.
+fn turns_on(entries: &str, plugin: Plugin) -> bool {
+    entries.contains(&format!("\"{}\": true", plugin.key()))
 }
 
 fn settings(
@@ -121,21 +119,18 @@ fn settings(
         lines.push(format!("  (a link to {}, which stays)", here.short(behind)));
     }
     lines.extend(entries.iter().map(|entry| format!("    + {entry}")));
-    if entries
-        .iter()
-        .any(|it| it.contains(Plugin::Readings.name()))
-    {
+    if entries.iter().any(|it| turns_on(it, Plugin::Readings)) {
         lines.push(
             "    A plugin that tells Pacer, on this computer, how much of your limits is".into(),
         );
         lines.push("    used. Claude does not see it.".into());
     }
-    if entries.iter().any(|it| it.contains(Plugin::Agents.name())) {
+    if entries.iter().any(|it| turns_on(it, Plugin::Agents)) {
         lines.push(
-            "    A plugin that pauses Claude's work before a limit, and goes on when there is"
+            "    A plugin that pauses Claude before a limit: it tells the agent to commit and"
                 .into(),
         );
-        lines.push("    room again.".into());
+        lines.push("    stop, and starts it again when there is room.".into());
     }
     if let Some(in_front) = in_front {
         lines
@@ -260,7 +255,7 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
         ]);
     }
     if plan.agents_missing {
-        text.part(["The plugin that pauses Claude's work is not in this build of Pacer."]);
+        text.part(["The plugin that pauses Claude is not in this build of Pacer."]);
     }
     match &plan.service {
         Service::NotOurs(path) => text.part([
@@ -290,6 +285,27 @@ fn user_name() -> String {
 }
 
 pub const ASK: &str = "\nGo ahead? [y/N] ";
+
+/// The second question, with all that a yes to it would change.
+pub fn offer_agents(here: &Here, plan: &Plan) -> String {
+    let mut text = Text::default();
+    text.part([
+        "Should Pacer also pause Claude before a limit? It tells the agent to commit and",
+        "stop, and starts it again when there is room.",
+    ]);
+    for (path, _, need) in &plan.settings {
+        if let Need::Change { entries, .. } = need {
+            let path = here.short(path);
+            let mut lines = vec![format!("  In {path}, that is")];
+            lines.extend(entries.iter().map(|entry| format!("    + {entry}")));
+            text.part(lines);
+        }
+    }
+    format!("\n{}\nTurn it on? [y/N] ", text.done())
+}
+
+pub const AGENTS_ON: &str = "\nDone. `pacer setup --no-agents` turns it off again.\n";
+pub const AGENTS_OFF: &str = "\nIt stays off. `pacer setup --agents` turns it on.\n";
 
 pub const NOBODY_TO_ASK: &str = "
 Nothing was changed, as there is no terminal to ask at.
@@ -323,7 +339,13 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
         ]);
     }
     if done.is_all() {
-        let has_plugin = plan_has(plan, Plugin::Readings) || plan_has(plan, Plugin::Agents);
+        let has_plugin = plan.settings.iter().any(|(_, _, need)| {
+            let Need::Change { entries, .. } = need else {
+                return false;
+            };
+            let on = |plugin: &Plugin| entries.iter().any(|it| turns_on(it, *plugin));
+            Plugin::ALL.iter().any(on)
+        });
         text.part(["Done."]);
         if has_plugin {
             text.0.truncate(text.0.len() - 1);
@@ -374,6 +396,12 @@ pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
             }
             Back::ByHand(_) => {}
         }
+    }
+    for folder in &plan.listed {
+        text.part([format!(
+            "  Pacer in Claude Code's own list of plugins, in {}",
+            here.short(&folder.join("plugins"))
+        )]);
     }
     if let Some(unit) = &plan.unit {
         text.part([format!(
@@ -430,6 +458,14 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     } else {
         "Everything is as it was before `pacer setup`."
     }]);
+    for folder in &done.listed {
+        let folder = here.short(&folder.join("plugins"));
+        text.part([
+            format!("Claude Code still has Pacer in its own list, in {folder}."),
+            "It does nothing there. This takes it out:".into(),
+            format!("  {}", listed::COMMAND),
+        ]);
+    }
     if Pacer::has_store(&here.data) {
         text.part([format!("Your history stays in {}.", here.short(&here.data))]);
     }
