@@ -332,10 +332,11 @@ pub fn facts() -> impl Strategy<Value = Fact> {
             })
         },
     );
-    let errors = (writer(), at(), 0u8..2).prop_map(|(writer, at, n)| {
+    let errors = (writer(), at(), 0u8..2, any::<bool>()).prop_map(|(writer, at, n, told)| {
         Fact::from(ProviderError {
             provider: provider(),
             writer,
+            source: told.then(|| SourceId::new("telemetry")),
             at: UtcMs(at),
             kind: ErrorKind::LimitReached,
             status: Some(429),

@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 
 use pacer_domain::{
     AccountId, AccountLink, Extras, LimitId, LimitReading, MachineObservation, ProviderError,
-    Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId,
+    Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
 };
 use pacer_ports::{
     Answer, Cursor, FolderLooks, Ledger, Revision, SessionQuery, SessionSummary, Store,
@@ -218,7 +218,8 @@ impl Views for SqliteStore {
 
     fn errors(&self, since: UtcMs) -> StoreResult<Answer<Vec<ProviderError>>> {
         self.answer("reading errors", |db| {
-            records::of_kind(db, "error", since.0)
+            let errors: Vec<ProviderError> = records::of_kind(db, "error", since.0)?;
+            Ok(settle_errors(errors))
         })
     }
 

@@ -29,7 +29,7 @@ mod total;
 
 pub use account::{AccountLink, AccountLinks, Evidence};
 pub use batch_file::{BatchError, BatchFile, BatchHeader, read_batch, write_batch};
-pub use error::{ErrorKind, ProviderError};
+pub use error::{ErrorKind, ProviderError, settle_errors};
 pub use fact::{Extras, Fact, FactKey, Invalid};
 pub use folder::{FolderObservation, FolderState, Remote, RemoteAddress, Repository};
 pub use ids::{

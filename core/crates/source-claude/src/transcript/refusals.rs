@@ -59,6 +59,7 @@ fn error(
     Ok(ProviderError {
         provider: provider(),
         writer: writer.clone(),
+        source: None,
         at: line.at().ok_or(Missing("timestamp"))?,
         kind,
         status: status.and_then(|status| u16::try_from(status).ok()),
@@ -90,7 +91,7 @@ fn kind(said: &Refusal) -> ErrorKind {
     }
 }
 
-fn kind_of_status(status: Option<u64>) -> ErrorKind {
+pub(crate) fn kind_of_status(status: Option<u64>) -> ErrorKind {
     match status {
         Some(401) => ErrorKind::Login,
         Some(429) => ErrorKind::TooFast,
