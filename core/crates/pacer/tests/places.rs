@@ -102,6 +102,35 @@ fn said_of(output: &Output) -> String {
 }
 
 #[test]
+fn a_folder_that_no_daemon_can_answer_in_is_refused_before_anything_is_written() {
+    let home = Home::new();
+    let long = home.path(&"a".repeat(100));
+    let mut run = command(&home, "setup --yes");
+    let output = run.env("PACER_DATA_DIR", &long).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let refused = said(&output);
+    assert_eq!(refused.lines().count(), 1, "{refused}");
+    assert!(
+        refused.contains("is too long a path for the socket"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("Set PACER_DATA_DIR to a folder with a shorter one."),
+        "{refused}"
+    );
+    assert!(!home.path(".claude").exists() && !long.exists());
+
+    // Somebody who starts it all the same: with 1, after which no service tries again. All
+    // else works there.
+    let mut run = command(&home, "daemon");
+    let output = run.env("PACER_DATA_DIR", &long).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", said_of(&output));
+    let mut run = command(&home, "usage");
+    let output = run.env("PACER_DATA_DIR", &long).output().unwrap();
+    assert!(output.status.success(), "{}", said_of(&output));
+}
+
+#[test]
 fn setup_refuses_a_folder_that_can_be_swapped_from_above() {
     let home = Home::new();
     let open = home.path("open");

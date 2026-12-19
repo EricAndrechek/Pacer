@@ -210,7 +210,11 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         }
         let done = apply::apply(&here, &plan, SystemClock.now())?;
         print(&format!("\n{}", say::done(&here, &plan, &done)))?;
-        u8::from(!done.is_all() || plan.leaves_work()) * 2
+        match done.silent {
+            // For a script, which would go on as if all were well.
+            Some(_) => 1,
+            None => u8::from(!done.is_all() || plan.leaves_work()) * 2,
+        }
     };
     if will_ask {
         offer_agents(&here, options)?;
@@ -286,15 +290,15 @@ fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Fail
         return print(say::NOT_SET_UP);
     }
     print(&say::remove(here, &plan).done())?;
+    if plan.is_only_by_hand() {
+        return Ok(2);
+    }
     match agreed(yes, say::ASK)? {
         Answer::Yes => {}
         Answer::No => return print("Nothing was changed.\n"),
         Answer::Nobody => {
             print(&say::NOBODY_TO_ASK.replace("setup --yes", "setup --remove --yes"))?;
             return Ok(2);
-    if plan.is_only_by_hand() {
-        return Ok(2);
-    }
         }
     }
     let done = remove::remove(here, &plan)?;

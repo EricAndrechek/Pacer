@@ -89,6 +89,48 @@ first() {
   wait_for is_another
   wait_for doctor_is_content
 
+  echo '  again and again: systemd gives up, doctor says so, and all else works'
+  quick=/person/.config/systemd/user/pacer.service.d
+  person mkdir $quick
+  printf '[Service]\nRestartSec=100ms\n' >$quick/quick.conf
+  user daemon-reload
+  state() { user show pacer --property ActiveState --value; }
+  n=0
+  until [ "$(state)" = failed ]; do
+    n=$((n + 1))
+    [ $n -lt 60 ] || fail 'it is started for ever'
+    user kill --signal=KILL pacer 2>/dev/null || :
+    sleep 0.2
+  done
+  person $pacer usage >/tmp/out 2>&1 || fail 'usage without the service'
+  person $pacer doctor >/tmp/out 2>&1 && fail 'doctor is content with a service that systemd has given up'
+  tr -s ' \n' ' ' </tmp/out >/tmp/words && mv /tmp/words /tmp/out
+  says 'It ended more than 10 times within 10 minutes, so systemd does not start it any more (something killed it).'
+  says '> systemctl --user reset-failed pacer > systemctl --user restart pacer'
+  rm -r $quick
+  user daemon-reload
+  user reset-failed pacer
+  user restart pacer
+  wait_for doctor_is_content
+
+  echo '  one that ends at once: setup does not say that it is done'
+  user stop pacer
+  # Not through `person`, so that this is the number of the daemon.
+  setpriv --reuid 1234 --regid 1234 --clear-groups env -i HOME=/person $pacer daemon 2>/dev/null &
+  by_hand=$!
+  wait_for person test -S /person/.local/share/pacer/pacer.sock
+  got=0
+  person $pacer setup --yes >/tmp/out 2>&1 || got=$?
+  [ $got = 1 ] || fail "setup ended with $got"
+  says 'The background service ended: A daemon runs already for ~/.local/share/pacer.'
+  says 'journalctl --user -u pacer'
+  grep -q '^Done' /tmp/out && fail 'it says that it is done'
+  kill $by_hand
+  wait $by_hand || :
+  person $pacer setup --yes >/tmp/out 2>&1 || fail 'once the other one is gone'
+  says 'Done.'
+  wait_for doctor_is_content
+
   echo '  another one is put in its place: the service starts that'
   before=$(user show pacer --property MainPID --value)
   install -o 1234 -g 1234 -m 755 /pacer /person/.local/bin/next

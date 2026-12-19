@@ -35,6 +35,8 @@ take it away and put theirs there (a folder with the sticky bit, like `/tmp`, is
 is one's own). What goes in it is run by Claude Code (the plugins), so whoever can change it runs
 code as the person. `pacer doctor` says the same, and gives `chmod 700` only where the person may do
 it. A folder of one's own that others may look into is narrowed to 700, as the install script makes it.
+A folder whose path is too long for the daemon's socket in it (over a hundred letters) is refused the
+same way, before anything is written.
 `PACER_DATA_DIR` has to be a whole path: from every command, a relative one is refused, as it would be
 another folder wherever the program is run (the statusline step and the plugins ignore it). As root
 with the home folder of somebody else, nothing that writes is run: root's files in it would not be the
@@ -116,7 +118,8 @@ they are. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. A daemon that cannot use its
 store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
 it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the
-same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again.
+same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again, and
+so does one whose folder has too long a path for a socket.
 
 Each part of the daemon (a thread with a name, as `errands` or `renew`) that panics ends all of it with
 101, and the service starts it again: a part that was only missing would mean no limits, prices or
@@ -126,9 +129,11 @@ be able to end the daemon. After 10 starts within 10 minutes systemd leaves it d
 a panic only the place, as the rest can hold anything), and has `reset-failed` before the restart,
 without which systemd would say no. Commands need no service and go on.
 
-Its path is the one that stays:
-not a version's own folder at Homebrew. Whether that daemon will also update Pacer is said before the
-question, in the words of `pacer update --automatic`.
+After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
+does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
+
+Its path is the one that stays: not a version's own folder at Homebrew. Whether that daemon will also
+update Pacer is said before the question, in the words of `pacer update --automatic`.
 
 Without systemd there is no service, and nothing is said about it: every command takes in what is new.
 systemd is asked for by its folder `/run/systemd/system` and the person's bus, so a WSL2 with it and

@@ -8,7 +8,8 @@ use pacer_daemon::Intake;
 use pacer_domain::UtcMs;
 use pacer_platform_native::SystemClock;
 use pacer_platform_native::files::{Kept, OwnPlace, keep_to_owner, make_folder};
-use pacer_platform_native::systemd::{self, Systemd};
+use pacer_platform_native::process::Stopwatch;
+use pacer_platform_native::systemd::{self, Systemd, User};
 use pacer_ports::Clock;
 use pacer_source_claude::settings::{self, Change, Plugin};
 
@@ -17,6 +18,7 @@ use super::plan::{Plan, Service};
 use super::record::{Record, only_one};
 use super::requests::Requests;
 use super::service::{NAME, Unit};
+use super::trouble::why;
 use super::{Here, moment};
 use crate::{Failure, reports};
 
@@ -26,16 +28,32 @@ pub struct Done {
     pub settings: Vec<(PathBuf, Kept)>,
     /// What systemd said.
     pub service: Option<String>,
+    /// It was started and does not answer.
+    pub silent: Option<Silent>,
     pub linger: Option<String>,
     /// It starts when the person logs in, and not before.
     pub at_login: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Silent {
+    /// And why, where somebody knows.
+    Ended(Option<String>),
+    /// It still runs. A slow computer takes its time.
+    NotYet,
+}
+
 impl Done {
     pub fn is_all(&self) -> bool {
-        self.settings.is_empty() && self.service.is_none() && self.linger.is_none()
+        self.settings.is_empty()
+            && self.service.is_none()
+            && self.silent.is_none()
+            && self.linger.is_none()
     }
 }
+
+/// So long setup looks whether the service that it started answers.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
 
 pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     let data = &here.data;
@@ -108,12 +126,12 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     match &plan.service {
         Service::Add(unit) | Service::Renew(unit) => {
             match unit.write() {
-                Ok(()) => start(unit, &mut done),
+                Ok(()) => start(here, unit, &mut done),
                 Err(why) => done.service = Some(why),
             }
             moment("service");
         }
-        Service::Start(unit) => start(unit, &mut done),
+        Service::Start(unit) => start(here, unit, &mut done),
         _ => {}
     }
     Ok(done)
@@ -141,13 +159,41 @@ fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) -> u
     mode
 }
 
-fn start(unit: &Unit, done: &mut Done) {
+fn start(here: &Here, unit: &Unit, done: &mut Done) {
     match find() {
-        Systemd::Here(user) => done.service = user.enable(NAME).err(),
+        Systemd::Here(user) => match user.enable(NAME) {
+            Ok(()) => done.silent = is_silent(here, &user),
+            Err(why) => done.service = Some(why),
+        },
         _ => match unit.link() {
             Ok(()) => done.at_login = true,
             Err(error) => done.service = Some(error.to_string()),
         },
+    }
+}
+
+/// That systemd started it says little: one that ends at once was started too.
+fn is_silent(here: &Here, user: &User) -> Option<Silent> {
+    let since = Stopwatch::start();
+    let mut ended = None;
+    loop {
+        // Before the first look, too: another daemon may answer here, for which this one ends.
+        SystemClock.sleep(Duration::from_millis(100));
+        let answers = pacer_client::any_daemon(&here.data).is_some();
+        let is_over = since.time() >= ANSWERS_WITHIN;
+        let service = user.service(NAME).unwrap_or_default();
+        match service.is_running {
+            true if answers => return None,
+            true if is_over => return Some(Silent::NotYet),
+            true => {}
+            // What it said last takes a moment to be in the log.
+            false => {
+                ended = why(here, user, &service).or(ended);
+                if ended.is_some() || is_over {
+                    return Some(Silent::Ended(ended));
+                }
+            }
+        }
     }
 }
 

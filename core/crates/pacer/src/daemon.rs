@@ -260,7 +260,8 @@ fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {
 
 fn no_socket(path: &Path, error: &io::Error) -> Failure {
     if error.kind() == ErrorKind::InvalidInput {
-        return Failure::no_answer(format!(
+        // Nor will it be any shorter the next time.
+        return Failure::misused(format!(
             "{} is too long a name for a socket. PACER_DATA_DIR can name a folder with a shorter \
              one.",
             path.display()

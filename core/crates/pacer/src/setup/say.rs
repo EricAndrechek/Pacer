@@ -9,7 +9,7 @@ use super::claude::{Need, Obstacle};
 use super::environment::without_private;
 use super::plan::{Plan, Service, Why};
 use super::requests::{Apart, Not, Other, Requests};
-use super::service::NAME;
+use super::service::{LOG, NAME};
 use super::{Here, apply};
 use crate::update::once_a_daemon_runs;
 
@@ -461,6 +461,20 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
         text.part([
             format!("The background service could not be started: {why}."),
             "Pacer works without it. `pacer setup` tries again.".into(),
+        ]);
+    }
+    if let Some(silent) = &done.silent {
+        let how = match silent {
+            apply::Silent::Ended(Some(why)) => format!("The background service ended: {why}."),
+            apply::Silent::Ended(None) => "The background service was started and ended.".into(),
+            apply::Silent::NotYet => {
+                "The background service was started and does not answer yet.".into()
+            }
+        };
+        text.part([
+            how,
+            "Pacer works without it. `pacer doctor` looks again, and its log is here:".into(),
+            format!("  {LOG}"),
         ]);
     }
     if let Some(why) = &done.linger {
