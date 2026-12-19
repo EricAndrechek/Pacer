@@ -1,0 +1,227 @@
+//! The file that the widgets of the Mac app are drawn from. `screens/widgets.json` is all of
+//! one, of the history that the app's own code answered from. One that is meant to be another
+//! is written down by a run with `PACER_RECORD=1`.
+
+#![cfg(unix)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::disallowed_methods,
+    clippy::cast_possible_truncation
+)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Lines, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use common::history::{history, ms, names, stored, testdata};
+use common::{Daemon, Home, OPUS, PACER, line, wait_for};
+use pacer_api::{Moment, write};
+use pacer_daemon::Keep;
+use pacer_daemon::answers::Answers;
+use pacer_domain::{UtcMs, Zone};
+use serde_json::Value;
+
+/// What is drawn of the history at its end, after this was asked at other times before.
+fn drawn_after(times: &[&str]) -> Value {
+    let (history, home) = (history(), Home::new());
+    let store = stored(&history, &home);
+    let keep = Keep::default();
+    let mut text = Vec::new();
+    for time in times.iter().chain([&&*history.now]) {
+        let answers = Answers {
+            store: &store,
+            names: &names(),
+            keep: &keep,
+            lag: None,
+            version: "0",
+            zone: &Zone::utc(),
+            now: ms(time),
+        };
+        text.clear();
+        write(&answers.widgets().unwrap(), &mut text).unwrap();
+    }
+    serde_json::from_slice(&text).unwrap()
+}
+
+fn drawn() -> Value {
+    drawn_after(&[])
+}
+
+#[test]
+fn all_that_a_widget_draws_is_in_it() {
+    let drawn = drawn();
+    let mut text = serde_json::to_string_pretty(&drawn).unwrap() + "\n";
+    // This store is another one each time, and with it what stands for a folder in it.
+    for project in drawn["projects"].as_array().unwrap() {
+        let [id, name] = ["id", "name"].map(|field| project[field].as_str().unwrap());
+        text = text.replace(id, &format!("id-of-{name}"));
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/screens/widgets.json");
+    if std::env::var_os("PACER_RECORD").is_some() {
+        fs::write(&file, &text).unwrap();
+    }
+    assert_eq!(text, fs::read_to_string(&file).unwrap());
+    assert!(!text.contains("/work"), "a path: {text}");
+}
+
+/// Most of it is kept from one time to the next, and only what is new is read.
+#[test]
+fn it_is_the_same_whenever_it_was_made_before() {
+    let windows = |drawn: Value| {
+        let accounts = drawn["accounts"].as_array().unwrap().iter();
+        accounts.map(|it| it["windows"].clone()).collect::<Vec<_>>()
+    };
+    let once = windows(drawn());
+    let times = [
+        "2026-10-15T16:20:00Z",
+        "2026-10-15T19:41:00Z",
+        "2026-10-15T19:56:00Z",
+    ];
+    for first in 0..times.len() {
+        assert_eq!(windows(drawn_after(&times[first..])), once);
+    }
+}
+
+/// The accounts, with what nobody is known for, are everything.
+#[test]
+fn it_adds_up_to_what_the_app_says() {
+    let mut sums: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for account in drawn()["accounts"].as_array().unwrap() {
+        for day in account["days"].as_array().unwrap() {
+            let of = |field: &str| -> f64 {
+                let all = day[field].as_object().unwrap().values();
+                all.map(|cost| cost.as_f64().unwrap()).sum()
+            };
+            let cost = day["costUSD"].as_f64().unwrap();
+            assert!((of("models") - cost).abs() < 1e-9, "{day}");
+            assert!((of("projects") - cost).abs() < 1e-9, "{day}");
+            let date = day["date"].as_str().unwrap().to_owned();
+            let sum = sums.entry(date).or_default();
+            sum.0 += cost;
+            sum.1 += day["totalTokens"].as_f64().unwrap();
+        }
+    }
+    let app: Value = serde_json::from_str(&testdata("api/usage-daily.json")).unwrap();
+    let mut apps: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let first = app["rows"][0]["date"].as_str().unwrap();
+    for row in app["rows"].as_array().unwrap() {
+        let sum = apps.entry(row["date"].as_str().unwrap().to_owned());
+        let sum = sum.or_default();
+        sum.0 += row["costUSD"].as_f64().unwrap_or(0.0);
+        for kind in [
+            "input",
+            "output",
+            "cacheRead",
+            "cacheCreation5m",
+            "cacheCreation1h",
+        ] {
+            sum.1 += row[kind].as_f64().unwrap();
+        }
+    }
+    // The app's answer is of 30 days, and this of 90.
+    sums.retain(|date, _| date.as_str() >= first);
+    assert!(apps.len() > 3);
+    assert_eq!(
+        sums.keys().collect::<Vec<_>>(),
+        apps.keys().collect::<Vec<_>>()
+    );
+    for (date, (cost, tokens)) in &sums {
+        let (apps_cost, apps_tokens) = apps[date];
+        assert!(
+            (cost - apps_cost).abs() < 1e-9,
+            "{date}: {cost}, the app {apps_cost}"
+        );
+        assert!((tokens - apps_tokens).abs() < 0.5, "{date}: {tokens}");
+    }
+}
+
+fn start(home: &Home, file: &Path) -> Daemon {
+    let options = format!("--widget-file {}", file.display());
+    let mut command = home.command_of(Path::new(PACER), &format!("daemon {options}"));
+    command.env("PACER_TEST_WIDGETS_EVERY_MS", "20");
+    let (daemon, _) = Daemon::started(command, home, &options);
+    daemon.wait_until_up_to_date();
+    daemon
+}
+
+struct Told(Lines<BufReader<UnixStream>>);
+
+impl Told {
+    fn by(daemon: &Daemon) -> Self {
+        let mut line = UnixStream::connect(&daemon.socket).unwrap();
+        line.write_all(b"GET /v1/changes HTTP/1.1\r\n\r\n").unwrap();
+        Self(BufReader::new(line).lines())
+    }
+
+    /// Waits for the next word of the file.
+    fn of_widgets(&mut self) {
+        let mut lines = self.0.by_ref().map(Result::unwrap);
+        assert!(lines.any(|line| line.starts_with("data: ") && line.contains("\"widgets\"")));
+    }
+}
+
+#[test]
+fn the_file_is_there_when_asked_for_and_changes_when_something_in_it_does() {
+    let home = Home::new();
+    // Not longer ago than what is drawn.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let ago = |ms| {
+        let moment = Moment(UtcMs(now.as_millis() as i64 - ms)).to_string();
+        moment.trim_end_matches('Z').to_owned()
+    };
+    let (first, second) = (&ago(60_000), &ago(30_000));
+    home.transcript("acme/s1.jsonl", &[line(first, "1", OPUS, "/work/acme")]);
+    let file: PathBuf = home.path("group/widgets.json");
+    let tokens = || -> Option<u64> {
+        let file: Value = serde_json::from_slice(&fs::read(&file).ok()?).unwrap();
+        file["accounts"][0]["session"]["totalTokens"].as_u64()
+    };
+
+    // Not without its folder, which is for whoever shares it to make. That is said once.
+    let mut daemon = start(&home, &file);
+    home.transcript("acme/s1.jsonl", &[line(second, "2", OPUS, "/work/acme")]);
+    wait_for("the second line", || home.requests() == 2);
+    assert!(!file.exists());
+    daemon.signal("-TERM");
+    let _ = daemon.process.wait();
+    let log = daemon.log();
+    let said = log.matches("The widgets' file cannot be written: ").count();
+    assert_eq!(said, 1, "{log}");
+
+    fs::create_dir(home.path("group")).unwrap();
+    let daemon = start(&home, &file);
+    let mut told = Told::by(&daemon);
+    told.of_widgets();
+    let once = tokens().unwrap();
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with(r#"{"version":1,"#), "{text}");
+    assert!(
+        text.contains(r#""name":"acme""#) && !text.contains("/work"),
+        "{text}"
+    );
+
+    home.transcript("acme/s1.jsonl", &[line(second, "3", OPUS, "/work/acme")]);
+    told.of_widgets();
+    assert_eq!(tokens(), Some(once / 2 * 3));
+
+    // Nothing in it is different for this one, so it stays the same file. Whoever comes is
+    // told of it all the same: they may not have seen it yet.
+    let number = || fs::metadata(&file).unwrap().ino();
+    let was = number();
+    drop(daemon);
+    let daemon = start(&home, &file);
+    Told::by(&daemon).of_widgets();
+    assert_eq!(number(), was);
+    let names = fs::read_dir(home.path("group")).unwrap();
+    assert_eq!(names.count(), 1);
+}

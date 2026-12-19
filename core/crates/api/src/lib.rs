@@ -19,6 +19,7 @@ mod snapshot;
 mod stream;
 mod understood;
 mod usage;
+mod widgets;
 mod window;
 
 pub use about::{About, FRESH, SOCKET, Telemetry, source_name};
@@ -34,6 +35,10 @@ pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayToken
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{DailyUsage, DayRow, ModelRow, ModelUsage};
+pub use widgets::{
+    WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject, WidgetSession,
+    WidgetWindow, Widgets,
+};
 pub use window::{WindowName, WindowNames};
 
 /// Bumped by a change that would break a reader. A new field is none.

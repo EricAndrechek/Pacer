@@ -24,6 +24,7 @@ pub struct SessionNow {
     pub name: Option<String>,
     /// The version of the agent that it ended with, if that says it.
     pub client: Option<String>,
+    pub first: UtcMs,
     pub last: UtcMs,
     /// All it ever used.
     pub usage: Usage,
@@ -188,6 +189,7 @@ impl<T> Last<T> {
 #[derive(Default)]
 struct Did {
     usage: Usage,
+    first: Option<UtcMs>,
     models: BTreeMap<String, u64>,
     account: Last<Option<String>>,
     /// Where it was when that was last known.
@@ -199,6 +201,7 @@ impl Did {
     fn add(&mut self, row: &UsageRow, by: [Option<String>; 3]) {
         let [model, account, project] = by;
         self.usage.add(&row.usage);
+        self.first = self.first.into_iter().chain([row.first]).min();
         if let Some(model) = model {
             *self.models.entry(model).or_default() += row.usage.tokens.all();
         }
@@ -237,6 +240,8 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
             session: summary.session,
             name: summary.name,
             client: summary.client,
+            // The summary knows no more than it was asked about.
+            first: did.first.unwrap_or(summary.first),
             last: summary.last,
             usage: did.usage,
             top_model: models.max().map(|(_, id)| ModelId::new(id)),

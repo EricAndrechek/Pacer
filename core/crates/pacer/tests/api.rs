@@ -57,6 +57,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         names: &names,
         keep: &Keep::default(),
         lag: None,
+        version: "0",
         zone: &Zone::utc(),
         now: ms(&history.now),
     };

@@ -294,6 +294,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `projects` | What has names of projects in it: they can be called something else, or be one |
 | `settings` | What people set up. No answer has it yet |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
+| `widgets` | No answer, but [the file that the widgets are drawn from](widget-file.md): it was written again. Only where the daemon keeps one, and then always in the first event |
 
 An event says no more than that, so that whoever shows one thing asks for one thing. While an agent
 works there is one every five seconds or so. **The clock changes answers too, and nothing here tells of

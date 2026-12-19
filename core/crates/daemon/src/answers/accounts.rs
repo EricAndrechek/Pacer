@@ -7,7 +7,7 @@ use pacer_api::{
 };
 use pacer_domain::{AccountId, UtcMs};
 use pacer_engine::limits::{LimitNow, limits_now};
-use pacer_engine::sessions_now;
+use pacer_engine::{KnownAccounts, sessions_now};
 use pacer_ports::StoreResult;
 
 use super::{Answers, Whose};
@@ -120,6 +120,15 @@ impl Answers<'_> {
         }
         limits
     }
+}
+
+/// What people call an account.
+pub(super) fn label(account: Option<&AccountId>, known: &KnownAccounts) -> String {
+    let Some(id) = account else {
+        return "Unattributed".to_owned();
+    };
+    let name = known.described.get(id).and_then(|it| it.name.clone());
+    name.unwrap_or_else(|| fallback_name(id))
 }
 
 /// As the app calls an account that nobody has named.

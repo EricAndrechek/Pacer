@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use pacer_api::{AccountChange, FRESH, KEEPALIVE, Moment, frame, public_id, short_frame};
+use pacer_api::{AccountChange, Changed, FRESH, KEEPALIVE, Moment, frame, public_id, short_frame};
 use pacer_ports::Revision;
 
 use crate::door::Door;
 use crate::hall::Hall;
 use crate::http::{self, Line};
-use crate::hub::Hub;
+use crate::hub::{Hub, Times};
 use crate::long;
 use crate::routes::{FROM_THE_STORE, Reply, pairs};
 
@@ -199,14 +199,15 @@ fn begin_stream(line: &mut dyn Line) -> io::Result<()> {
     )
 }
 
-/// Waits for news after `news`. `false` when there will be none, as the daemon ends.
-fn wait_for_news(line: &mut dyn Line, hub: &Hub, news: u64) -> io::Result<bool> {
-    while hub.news() == news {
-        hub.wait_for_news(news, KEEPALIVE_EVERY);
+/// Waits for as long as `is_old` says so of what there was to tell. `false` when there will
+/// be no more, as the daemon ends.
+fn wait_while(line: &mut dyn Line, hub: &Hub, is_old: impl Fn(Times) -> bool) -> io::Result<bool> {
+    while is_old(hub.times()) {
+        hub.wait_while(KEEPALIVE_EVERY, &is_old);
         if hub.bell.is_stopping() {
             return Ok(false);
         }
-        if hub.news() == news {
+        if is_old(hub.times()) {
             line.write_all(KEEPALIVE.as_bytes())?;
         }
     }
@@ -229,16 +230,23 @@ fn changes(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
     }
     begin_stream(line)?;
     let mut is_first = true;
+    let mut widgets = 0;
     loop {
         // Before looking, as in `stream`.
-        let news = hub.news();
-        let changes = hub.changes_since(since);
+        let times = hub.times();
+        let mut changes = hub.changes_since(since);
+        // It is written after the store, and not of every revision. So whoever comes hears of
+        // it once, whatever they knew before.
+        if times.widgets != widgets {
+            changes.topics.push(Changed::Widgets);
+            widgets = times.widgets;
+        }
         if is_first || !changes.topics.is_empty() {
             line.write_all(short_frame("changes", &changes).as_bytes())?;
         }
         is_first = false;
         since = Some(Revision(changes.revision));
-        if !wait_for_news(line, hub, news)? {
+        if !wait_while(line, hub, |now| now == times)? {
             return Ok(());
         }
     }
@@ -271,7 +279,7 @@ fn stream(line: &mut dyn Line, hub: &Hub) -> io::Result<()> {
             }
             Err(error) => hub.say(&format!("The stream missed something: {error}.")),
         }
-        if !wait_for_news(line, hub, news)? {
+        if !wait_while(line, hub, |now| now.news == news)? {
             return Ok(());
         }
     }

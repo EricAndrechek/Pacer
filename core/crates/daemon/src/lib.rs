@@ -5,9 +5,9 @@
 //! what a command does, only at once and without being asked: with no daemon every
 //! command still catches up for itself.
 //!
-//! Threads that wait, and no async runtime. There are seven at rest, or eight where
-//! telemetry comes in, and one more for each connection, of which this computer has a
-//! handful.
+//! Threads that wait, and no async runtime. There are seven at rest, one more where telemetry
+//! comes in and one where the Mac's widgets are drawn ([`keep_widgets`]), and one for each
+//! connection, of which this computer has a handful.
 //!
 //! [`follow`] takes in, on the thread it is called on. [`Server`] answers, on others.
 //! They meet in [`Hub`]. What an agent sends by itself comes through one more door
@@ -31,6 +31,7 @@ mod routes;
 mod server;
 #[cfg(test)]
 mod testing;
+mod widgets;
 
 pub use door::{Door, OnlyOne, only_one};
 pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};
@@ -41,3 +42,4 @@ pub use keep::Keep;
 pub use renew::{Renew, renew};
 pub use routes::{Reply, reply};
 pub use server::{GUEST, Server, endpoints};
+pub use widgets::{Put, keep_widgets};
