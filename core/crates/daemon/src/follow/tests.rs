@@ -168,6 +168,7 @@ impl World {
             engine: Engine::new(self.store.as_ref(), &rules, self.clock.as_ref(), &gone),
             agents: &self.agents,
             watcher: &self.watcher,
+            before: &|| {},
         };
         steps(&mut Following::new(&with, &self.hub));
     }
@@ -422,5 +423,39 @@ fn what_an_agent_sends_is_stored_whatever_comes_between() {
         following.look();
         assert_eq!(world.output(), 25);
         assert!(following.pushed.is_empty());
+    });
+}
+
+#[test]
+fn somebody_can_have_everything_looked_at_again() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let due = following.due();
+        world.hub.look_again();
+        assert!(world.hub.bell.waiting_since().is_some());
+        following.take_changes();
+        assert!(following.due() < due);
+        following.look();
+        assert_eq!(world.hub.bell.waiting_since(), None);
+    });
+}
+
+#[test]
+fn what_can_never_be_stored_is_in_nobodys_way() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let good = request(world.store.id(), "r1", NOW, None);
+        let mut bad = request(world.store.id(), "r2", NOW, None);
+        bad.other_writers = vec![bad.writer.clone()];
+        assert!(Fact::from(bad.clone()).check().is_err());
+        world.hub.push(vec![bad.into(), good.into()]).unwrap();
+        following.take_changes();
+        assert_eq!(world.output(), 5);
+        // More than fits is given back, to come again.
+        let one = Fact::from(request(world.store.id(), "r3", NOW, None));
+        let many = vec![one; MOST_PUSHED + 1];
+        assert_eq!(world.hub.push(many).unwrap_err().len(), MOST_PUSHED + 1);
     });
 }

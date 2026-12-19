@@ -34,6 +34,7 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 {"v":1,"t":"session","key":"session/claude-code/s1/named/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"session":"s1","event":"named","name":"Fix the build"}
 {"v":1,"t":"folder","key":"folder/w1/%2Fw%2Facme-fix%2Fapi/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"folder":"/w/acme-fix/api","state":"repository","repo":{"main":"/w/acme","top":"/w/acme-fix","subpath":"api","made":1765000000000,"remotes":[{"name":"origin","address":"git.example/acme/app"}],"first_commits":["4b825dc"]}}
 {"v":1,"t":"account","key":"account/claude-code/w1/session/s1/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"account":"anthropic/acme","session":"s1","evidence":"response"}
+{"v":1,"t":"account","key":"account/claude-code/w1/login/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"account":"anthropic/acme","evidence":"login_file","plan":"Team","name":"Acme"}
 {"v":1,"t":"total","key":"total/other-agent/bill/account/other%2Facme///1765929600000/1766016000000/","provider":"other-agent","writer":"w1","source":"bill","reader":1,"at":1766000000000,"from":1765929600000,"to":1766016000000,"account":"other/acme","requests":12,"out":900,"in_mixed":52000}
 {"v":1,"t":"total","key":"total/claude-code/transcript/writer/w1/s1//1765990000000//model-a","provider":"claude-code","writer":"w1","source":"transcript","reader":2,"at":1766000000000,"session":"s1","from":1765990000000,"model":"model-a","in":210,"out":4100,"cost":{"amount":0.31,"unit":"usd"},"counted":false}
 {"v":1,"t":"error","key":"error/claude-code/w1/s1/req_2/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"error":"limit_reached","status":429,"session":"s1","request":"req_2"}
@@ -64,7 +65,9 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   What a source says of an account and of none of its limits, such as how much was paid for
   beyond the plan, is in the extras of the first reading from each time it was said.
 - **account**: from `at` on, a session, or else a login (`login`; absent for the machine's
-  ordinary one), belonged to `account`.
+  ordinary one), belonged to `account`. `plan` is what people call the plan it was on then,
+  and `name` what the account is called, such as its organization's name; each only where
+  something said it. The provider's own words for the plan are extras.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a
   new clone does.
 - **error**: without `source` it is from the agent's own record. Another source's has it, and

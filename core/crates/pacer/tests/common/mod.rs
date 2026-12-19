@@ -19,6 +19,9 @@ pub const OPUS: &str = "claude-opus-4-5-20251101";
 
 pub const PACER: &str = env!("CARGO_BIN_EXE_pacer");
 
+/// Port 1 of this computer, where nobody answers.
+const NOWHERE: &str = "http://127.0.0.1:1";
+
 /// Removed when the test is done.
 pub struct Home(PathBuf);
 
@@ -72,6 +75,8 @@ impl Home {
             .env("HOME", &self.0)
             .env("PACER_DATA_DIR", self.data())
             .env("TZ", "UTC")
+            // Nobody is there: no test reaches a server, whatever login it has made up.
+            .env("ALL_PROXY", NOWHERE)
             .stdin(Stdio::null());
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path); // for git
@@ -146,7 +151,12 @@ impl Daemon {
 
     /// The same of a copy of the program.
     pub fn of(program: &Path, home: &Home, options: &str) -> (Self, Option<u16>) {
-        let mut command = home.command_of(program, &format!("daemon {options}"));
+        let command = home.command_of(program, &format!("daemon {options}"));
+        Self::started(command, home, options)
+    }
+
+    /// With a command that has more to it.
+    pub fn started(mut command: Command, home: &Home, options: &str) -> (Self, Option<u16>) {
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut log = BufReader::new(process.stderr.take().unwrap());
         let mut port = None;
@@ -202,12 +212,16 @@ impl Daemon {
         assert!(sent.unwrap().success());
     }
 
-    /// Everything it wrote to its log since it answers. It must have ended.
+    /// Everything it wrote to its log since it answers, but what each says in a home where
+    /// nobody signed in. It must have ended.
     pub fn log(&mut self) -> String {
         let mut log = String::new();
         let mut rest = self.log.take().unwrap();
         rest.read_to_string(&mut log).unwrap();
-        log
+        let lines = log.split_inclusive('\n');
+        lines
+            .filter(|line| !line.starts_with("No login of Claude Code's is in a file here"))
+            .collect()
     }
 }
 

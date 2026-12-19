@@ -18,7 +18,7 @@ mod sessions;
 mod testing;
 pub mod usage;
 
-pub use accounts::{Current, Heard, KnownAccounts};
+pub use accounts::{Current, Described, Heard, KnownAccounts};
 pub use catch_up::{Engine, Freshness, NEVER, News, Progress, SourceReport, State, Work};
 pub use projects::KnownProjects;
 pub use rules::{Rules, price_list};

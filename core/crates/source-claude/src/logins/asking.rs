@@ -1,0 +1,361 @@
+//! One look after the other: what changed in the files with logins, what that says of whose
+//! they are, and whether it is time to ask the server about one of them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, UtcMs, WriterId, Zone};
+use pacer_ports::{Clock, NetworkError, Question, Reply, Web};
+
+use super::answer::{self, Heard};
+use super::file::{self, NoLogin};
+use super::files::{Files, Found, Name};
+use super::kept::Kept;
+use super::schedule::{self, ACTIVE, Decision, IDLE};
+use super::telling::{Owned, Telling};
+use super::{LoginState, state, switcher};
+use crate::Places;
+
+const URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// Without this the server does not take a login's token.
+const BETA: (&str, &str) = ("anthropic-beta", "oauth-2025-04-20");
+/// Who asks, said openly. The same as the Mac's, whose questions were measured.
+const AGENT: &str = "pacer/1.0 (+https://github.com/ericandrechek/pacer)";
+/// The server names the account in this header of each answer.
+const ORGANIZATION: &str = "anthropic-organization-id";
+
+const PATIENCE: Duration = Duration::from_secs(30);
+/// An answer is about 2 KB.
+const LONGEST: u64 = 1 << 20;
+
+/// So often in a row may an account's organization say no before it is left alone for
+/// longer.
+const FORBIDDEN: u32 = 3;
+
+/// What it is given to know and to use.
+pub struct Around<'a> {
+    pub clock: &'a dyn Clock,
+    pub zone: &'a Zone,
+    /// `None` when nobody is to be asked. What the files say is still taken in.
+    pub web: Option<&'a dyn Web>,
+    /// Every link there is. Called only when there may be a new one.
+    pub links: &'a dyn Fn() -> Vec<AccountLink>,
+    /// When somebody last used Claude here.
+    pub last_use: &'a dyn Fn() -> Option<UtcMs>,
+}
+
+#[derive(Debug, Default)]
+pub struct Round {
+    /// To be stored.
+    pub facts: Vec<Fact>,
+    /// For the log: what does not work, each once.
+    pub says: Vec<String>,
+}
+
+pub struct Asking {
+    files: Files,
+    kept: Kept,
+    telling: Telling,
+    writer: WriterId,
+    /// The newest reading that was taken over from the switcher, by number.
+    taken: BTreeMap<u64, UtcMs>,
+    said: BTreeSet<String>,
+    /// Whether anything was to be said of the ordinary login as it is now.
+    is_explained: bool,
+    /// The tokens that do not work at the moment, and whether that was said.
+    trouble: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    NoAnswer,
+    /// And after how many seconds to ask again.
+    Status(u16, Option<i64>),
+    Odd,
+}
+
+impl Asking {
+    /// `kept` is a file for what must outlive it. `writer` is the store's id.
+    pub fn new(
+        places: Places,
+        xdg_data_home: Option<&OsString>,
+        writer: WriterId,
+        kept: PathBuf,
+    ) -> Self {
+        Self {
+            files: Files::new(places, xdg_data_home),
+            kept: Kept::load(kept),
+            telling: Telling::new(writer.clone()),
+            writer,
+            taken: BTreeMap::new(),
+            said: BTreeSet::new(),
+            is_explained: false,
+            trouble: BTreeMap::new(),
+        }
+    }
+
+    /// One look. At most one question is asked, so that nobody who wants to end it waits
+    /// for more than one.
+    pub fn round(&mut self, around: &Around) -> Round {
+        let mut round = Round::default();
+        let now = around.clock.now();
+        if self.files.look(around.zone) {
+            self.heard_from_files(around, now, &mut round);
+            self.is_explained = false;
+        }
+        if let Some(web) = around.web {
+            self.explain(now, &mut round);
+            if let Some(id) = self.whose_turn(around, now) {
+                self.ask(&id, web, around, &mut round);
+            }
+        }
+        round
+    }
+
+    /// What the files say without anybody being asked: when the switcher switched, whose
+    /// its logins are, the one in use too if it is one of those, and what it heard.
+    fn heard_from_files(&mut self, around: &Around, now: UtcMs, round: &mut Round) {
+        let before = self.kept.switched.clone();
+        let switches = self
+            .telling
+            .switches(&self.files, &mut self.kept, around.links, now);
+        if self.kept.switched != before {
+            self.save(now, round);
+        }
+        let found = self.files.found(&self.kept, now);
+        let owned: Vec<_> = found.iter().filter_map(Owned::new).collect();
+        let owners = self
+            .telling
+            .owners(&owned, &mut self.files, around.links, now);
+        let links = switches.into_iter().chain(owners);
+        round.facts.extend(links.map(Fact::from));
+
+        for it in &self.files.switcher.accounts {
+            let shared = it.shared.as_ref();
+            let answered = shared.and_then(|shared| Some((shared, shared.other.answered?)));
+            let Some((shared, at)) = answered.filter(|(_, at)| *at <= now) else {
+                continue;
+            };
+            let before = self.taken.insert(it.number, at);
+            if it.account.is_some() && before.is_none_or(|before| before < at) {
+                let heard = Heard {
+                    writer: &self.writer,
+                    account: it.account.as_ref(),
+                    at,
+                };
+                keep(answer::shared(&shared.windows, &heard), round);
+            }
+        }
+    }
+
+    /// The token to ask with now, if it is time for one.
+    fn whose_turn(&self, around: &Around, now: UtcMs) -> Option<String> {
+        let is_over = |id: &str| self.kept.tokens.get(id).is_some_and(|token| token.is_over);
+        let mut found = self.files.found(&self.kept, now);
+        found.retain(|it| {
+            let until = it.login.until.is_none_or(|until| until > now);
+            it.login.may_ask && until && !is_over(it.id)
+        });
+        // Those of one account take turns. One whose account is not known has its own.
+        let mut groups: BTreeMap<(Option<&AccountId>, &str), Vec<&Found>> = BTreeMap::new();
+        for it in &found {
+            let alone = if it.account.is_none() { it.id } else { "" };
+            let group = groups.entry((it.account.as_ref(), alone));
+            group.or_default().push(it);
+        }
+        // Only looked up when it makes a difference: it is a question to the store.
+        let mut is_active = None;
+        let mut due: Vec<&Found> = vec![];
+        for group in groups.values() {
+            let lanes: Vec<_> = group.iter().map(|it| it.lane).collect();
+            let soonest = schedule::decide(&lanes, schedule::turns(&lanes, now), now);
+            let Decision::Ask(nth) = soonest else {
+                continue;
+            };
+            let mut is_active = || {
+                *is_active.get_or_insert_with(|| {
+                    let last = (around.last_use)();
+                    last.is_some_and(|last| now.0 - last.0 <= ACTIVE)
+                })
+            };
+            if schedule::decide(&lanes, IDLE, now) == soonest || is_active() {
+                due.extend(group.get(nth));
+            }
+        }
+        // First the one that people work with.
+        let first = due.into_iter().min_by_key(|it| {
+            let is_ordinary = it.names.contains(&Name::Ordinary);
+            (!is_ordinary, it.lane.asked)
+        });
+        first.map(|it| it.id.to_owned())
+    }
+
+    fn ask(&mut self, id: &str, web: &dyn Web, around: &Around, round: &mut Round) {
+        // The file may have another by now.
+        self.files.read(around.zone);
+        let now = around.clock.now();
+        // Before it is asked: who is killed while waiting must not ask again at once.
+        self.kept.tokens.entry(id.to_owned()).or_default().asked = Some(now);
+        self.save(now, round);
+        let found = self.files.found(&self.kept, now);
+        let Some(it) = found.iter().find(|it| it.id == id) else {
+            return;
+        };
+        let names = it.names.clone();
+        let reply = web.ask(&Question {
+            url: URL,
+            token: Some(&it.login.token),
+            headers: &[BETA, ("accept", "application/json"), ("user-agent", AGENT)],
+            longest: LONGEST,
+            patience: PATIENCE,
+        });
+        let now = around.clock.now();
+        match self.understand(reply, it.account.as_ref(), now) {
+            Err(why) => self.refused(id, &names, why, now, round),
+            Ok((account, readings)) => {
+                let token = self.kept.tokens.entry(id.to_owned()).or_default();
+                (token.times, token.cooling) = (0, None);
+                token.account.clone_from(&account);
+                self.save(now, round);
+                self.trouble.remove(id);
+                let found = self.files.found(&self.kept, now);
+                let it = found.iter().find(|it| it.id == id);
+                let owned: Vec<_> = it.and_then(Owned::new).into_iter().collect();
+                let links = self
+                    .telling
+                    .owners(&owned, &mut self.files, around.links, now);
+                // First whose they are.
+                round.facts.extend(links.into_iter().map(Fact::from));
+                keep(readings, round);
+            }
+        }
+    }
+
+    /// Whose the limits are and which. `known` is for a server that does not say it.
+    fn understand(
+        &self,
+        reply: Result<Reply, NetworkError>,
+        known: Option<&AccountId>,
+        now: UtcMs,
+    ) -> Result<(Option<AccountId>, Vec<LimitReading>), Refused> {
+        let reply = reply.map_err(|_| Refused::NoAnswer)?;
+        if reply.status != 200 {
+            let wait = reply.header("retry-after");
+            let wait = wait.and_then(|seconds| seconds.trim().parse().ok());
+            return Err(Refused::Status(reply.status, wait));
+        }
+        let account = reply.header(ORGANIZATION).and_then(switcher::account);
+        let account = account.or_else(|| known.cloned());
+        let heard = Heard {
+            writer: &self.writer,
+            account: account.as_ref(),
+            at: now,
+        };
+        let readings = answer::read(&reply.body, &heard).ok_or(Refused::Odd)?;
+        Ok((account, readings))
+    }
+
+    fn refused(&mut self, id: &str, names: &[Name], why: Refused, now: UtcMs, round: &mut Round) {
+        let token = self.kept.tokens.entry(id.to_owned()).or_default();
+        let (forbidden, asked_to) = match why {
+            Refused::Status(403, _) => (token.times + 1 >= FORBIDDEN, None),
+            Refused::Status(_, seconds) => (false, seconds.map(|it| it.saturating_mul(1000))),
+            _ => (false, None),
+        };
+        // Where nobody was reached nobody was bothered, and a laptop is back any minute.
+        let times = match why {
+            Refused::NoAnswer => 1,
+            _ => {
+                token.times = token.times.saturating_add(1);
+                token.times
+            }
+        };
+        token.cooling = Some(schedule::cooldown(now, times, forbidden, asked_to));
+        token.is_over = matches!(why, Refused::Status(401, _));
+        let is_over = token.is_over;
+        self.save(now, round);
+        // One that fails once and then works is nothing to tell.
+        let was_said = self.trouble.get(id).copied();
+        if was_said == Some(true) || (was_said.is_none() && !is_over) {
+            self.trouble.entry(id.to_owned()).or_insert(false);
+            return;
+        }
+        self.trouble.insert(id.to_owned(), true);
+        let status;
+        let why = match why {
+            Refused::Status(401, _) => {
+                "it is not accepted any more. Pacer goes on when Claude Code has a new one"
+            }
+            Refused::Status(403, _) => "its organization does not allow it",
+            Refused::Status(429, _) => {
+                "it was asked too often, perhaps by another program. Pacer waits longer each time"
+            }
+            Refused::Status(number, _) => {
+                status = format!("HTTP {number}");
+                &status
+            }
+            Refused::NoAnswer => "no answer",
+            Refused::Odd => "the answer has another form than this version knows",
+        };
+        let whose = names.first().map(|name| self.files.describe(name));
+        let whose = whose.unwrap_or_default();
+        round.says.push(format!(
+            "The server does not say the limits of {whose}: {why}."
+        ));
+    }
+
+    fn save(&mut self, now: UtcMs, round: &mut Round) {
+        if let Err(error) = self.kept.save(now) {
+            let kind = error.kind();
+            self.say(
+                format!("When the server was asked cannot be written down ({kind})."),
+                round,
+            );
+        }
+    }
+
+    /// Once, for as long as this runs.
+    fn say(&mut self, sentence: String, round: &mut Round) {
+        if self.said.insert(sentence.clone()) {
+            round.says.push(sentence);
+        }
+    }
+
+    /// Why nobody is asked about the ordinary login, if so.
+    fn explain(&mut self, now: UtcMs, round: &mut Round) {
+        if std::mem::replace(&mut self.is_explained, true) {
+            return;
+        }
+        let Some((folder, login)) = self.files.own.first() else {
+            return;
+        };
+        let sentence = match state(login, now) {
+            LoginState::Usable => return,
+            LoginState::Not(NoLogin::Unreadable) if self.files.is_unsure => return,
+            LoginState::Not(NoLogin::Missing) => {
+                "No login of Claude Code's is in a file here, so the server is not asked for \
+                 limits. Pacer does not look for one in a keyring. Sessions on this computer \
+                 still say what they hear."
+                    .to_owned()
+            }
+            state => format!(
+                "{} {}. Until that changes, limits are what sessions on this computer hear.",
+                folder.join(file::FILE).display(),
+                state.sentence()
+            ),
+        };
+        self.say(sentence, round);
+    }
+}
+
+fn keep(readings: Vec<LimitReading>, round: &mut Round) {
+    let facts = readings.into_iter().map(Fact::from);
+    round
+        .facts
+        .extend(facts.filter(|fact| fact.check().is_ok()));
+}
+
+#[cfg(test)]
+mod tests;

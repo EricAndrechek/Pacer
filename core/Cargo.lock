@@ -604,6 +604,7 @@ dependencies = [
  "pacer-daemon",
  "pacer-domain",
  "pacer-engine",
+ "pacer-online",
  "pacer-platform-native",
  "pacer-ports",
  "pacer-source-claude",
@@ -639,7 +640,6 @@ dependencies = [
  "pacer-domain",
  "pacer-engine",
  "pacer-ports",
- "pacer-update",
  "serde",
  "serde_json",
 ]
@@ -660,6 +660,17 @@ version = "0.1.0"
 dependencies = [
  "pacer-domain",
  "pacer-ports",
+]
+
+[[package]]
+name = "pacer-online"
+version = "0.1.0"
+dependencies = [
+ "pacer-ports",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "ureq",
 ]
 
 [[package]]
@@ -728,15 +739,12 @@ dependencies = [
  "ed25519-dalek",
  "ml-dsa",
  "pacer-domain",
+ "pacer-online",
  "pacer-ports",
  "proptest",
- "rcgen",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2",
- "ureq",
 ]
 
 [[package]]

@@ -111,7 +111,7 @@ impl Asked<'_> {
             .into_iter()
             .map(|account| Login {
                 account: account.to_owned(),
-                plan: String::new(),
+                plan: owners.plan_of(account).unwrap_or_default().to_owned(),
                 active: active.as_deref() == Some(account),
                 sessions: at_work.get(account).map_or(0, BTreeSet::len),
             })
@@ -137,6 +137,11 @@ impl Asked<'_> {
 
     pub fn default_login(&self) -> Option<DefaultLogin> {
         self.owners.default_login(self.here)
+    }
+
+    /// The login that an agent finds in `folder`, when that is not the ordinary one.
+    pub fn login_of_folder(&self, folder: &str) -> Option<String> {
+        self.owners.of_folder(self.here, folder)
     }
 
     /// `None` when nothing was heard of it yet.

@@ -16,6 +16,7 @@ pacer-api = { path = "crates/api" }
 pacer-client = { path = "crates/client" }
 pacer-daemon = { path = "crates/daemon" }
 pacer-engine = { path = "crates/engine" }
+pacer-online = { path = "crates/online" }
 pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
 pacer-source-claude = { path = "crates/source-claude" }
@@ -48,7 +49,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false }
 ml-dsa = { version = "0.1.3", default-features = false }
 # Signatures are bytes in a text file. ureq brings it already.
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-# HTTPS for updates, with proxies, redirects and time limits. rustls offers the
+# HTTPS, with proxies, redirects and time limits. rustls offers the
 # hybrid X25519MLKEM768 key exchange first; its aws-lc is C, and is the only
 # provider that has that exchange and runs on every processor we build for.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
@@ -56,7 +57,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 rustls-native-certs = "0.8.5"
 # Reads the private keys that OpenSSL wrote. Only the signing tool uses it.
 pkcs8 = { version = "0.11.0", default-features = false, features = ["pem"] }
-# An HTTPS server for the updater's tests only, with certificates made on the spot.
+# An HTTPS server for tests only, with certificates made on the spot.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # Finds the parts of an HTTP request, and nothing more: what hyper reads them with,

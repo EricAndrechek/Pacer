@@ -109,6 +109,19 @@ impl Window {
         }
     }
 
+    /// The same for one that is named: `of` names the model for good, `label` for people.
+    pub fn of_model(of: &str, label: &str) -> Self {
+        Self {
+            label: Some(label.to_owned()),
+            ..Self::scoped(of, None)
+        }
+    }
+
+    /// Whether the server's word is the one for the week of one model.
+    pub fn is_weekly_of_model(kind: &str) -> bool {
+        kind == SCOPED
+    }
+
     /// `part` is the rest of its name and what it is of.
     fn known(
         (short, words, length, kind): &(&str, &str, i64, WindowKind),

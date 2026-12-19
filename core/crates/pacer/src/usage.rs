@@ -12,10 +12,10 @@ use pacer_engine::{NEVER, Work};
 use pacer_platform_native::{SystemClock, local_zone};
 use pacer_ports::{Clock, Dim, Grain, WriterRole};
 
-use crate::Failure;
 use crate::args::{By, UsageArgs};
 use crate::open::Pacer;
 use crate::span::{Span, span};
+use crate::{Failure, online};
 use notes::Note;
 
 pub use notes::left_out;
@@ -53,7 +53,8 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
     let now = SystemClock.now();
     let zone = zone(now);
     // Before anything is opened: a command that makes no sense leaves no trace.
-    let span = span(asked, zone.day_of(now))?;
+    let today = zone.day_of(now);
+    let span = span(asked, today)?;
     let by = match &asked.by[..] {
         [] => &[By::Day][..],
         by => by,
@@ -77,7 +78,11 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
         },
     });
     let report = usage(pacer.store.as_ref(), &question).map_err(failure)?;
-    let notes = notes::notes(&fresh, &pacer, about_projects);
+    let mut notes = notes::notes(&fresh, &pacer, about_projects);
+    let last = span.map_or(today, |(_, last)| last.min(today));
+    let checked = pacer.prices.checked();
+    let can_ask = online::CAN;
+    notes.extend(notes::old_prices(checked, last, today, &report, can_ask));
     let answer = Answer {
         report: &report,
         by,

@@ -16,7 +16,7 @@ use super::{DefaultLogin, name_of};
 use crate::accounts::is_of_machine;
 
 /// Servers give the same moment a little differently each time.
-const SAME_MOMENT_MS: u64 = 60_000;
+pub(super) const SAME_MOMENT_MS: u64 = 60_000;
 
 /// Who told something without saying of which account.
 pub type Teller = (WriterId, Option<LoginId>, Option<SessionId>);
@@ -177,6 +177,23 @@ impl Owners {
             account: name_of(Some(&last.account)),
             changed: first.at,
         })
+    }
+
+    /// What people call the plan of an account, if anything said it.
+    pub(super) fn plan_of(&self, account: &str) -> Option<&str> {
+        let its = self.links.iter().rev();
+        let mut its = its.filter(|link| name_of(Some(&link.account)) == account);
+        its.find_map(|link| link.plan.as_deref())
+    }
+
+    /// The account of the login that is in a folder of its own.
+    pub(super) fn of_folder(&self, here: &WriterId, folder: &str) -> Option<String> {
+        let is_it = |link: &&AccountLink| {
+            let login = link.login.as_ref().map(LoginId::as_str);
+            link.session.is_none() && link.writer == *here && login == Some(folder)
+        };
+        let last = self.links.iter().rfind(is_it)?;
+        Some(name_of(Some(&last.account)))
     }
 
     /// Whether sessions that were running followed the machine to its login. They do when

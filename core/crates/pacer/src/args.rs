@@ -22,6 +22,7 @@ pub enum Command {
     Daemon(DaemonArgs),
     /// Reads the rest itself.
     Update(Vec<OsString>),
+    Online(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -94,6 +95,7 @@ pacer keeps track of what coding agents use.
   pacer safecap   at how many percent each limit makes work stop
   pacer json      the limits, for programs
   pacer daemon    reads what is new as it comes, and answers other programs
+  pacer online    what the daemon asks servers for, and whether it does
   pacer update    looks for a newer version and installs it
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
@@ -159,6 +161,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("update") => Ok(Command::Update(rest(words)?)),
             Some("setup") => Ok(Command::Setup(rest(words)?)),
             Some("doctor") => Ok(Command::Doctor(rest(words)?)),
+            Some("online") => Ok(Command::Online(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {

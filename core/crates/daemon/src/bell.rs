@@ -99,6 +99,11 @@ impl Bell {
         })
     }
 
+    /// As if too much had changed to say what.
+    pub fn look_again(&self) {
+        self.hear(|heard| heard.too_much = true);
+    }
+
     fn hear<T>(&self, hear: impl FnOnce(&mut Heard) -> T) -> T {
         let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
         let was_empty = heard.is_empty();

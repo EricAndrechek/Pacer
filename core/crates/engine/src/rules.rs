@@ -1,6 +1,8 @@
 //! The rules that turn facts into totals: prices and projects, both from
 //! `pacer-domain`.
 
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
+
 use pacer_domain::price::{PriceFile, PriceFileError, Prices};
 use pacer_domain::{
     FolderObservation, ModelId, NanoUsd, PROJECT_RULES, ProjectId, ProviderId, Request, UtcMs,
@@ -11,9 +13,6 @@ use pacer_ports::Deriver;
 /// The prices to use: those this build carries, or newer ones from `saved`, the
 /// text of a copy that was downloaded before. A copy that cannot be read costs
 /// nothing but itself, and whoever shows the costs should say so.
-///
-/// Nothing downloads one yet. Whoever does writes it to the data folder, and the
-/// next command counts by it.
 pub fn price_list(saved: Option<&str>) -> (PriceFile, Option<PriceFileError>) {
     let bundled = PriceFile::bundled();
     match saved.map(PriceFile::read) {
@@ -25,20 +24,32 @@ pub fn price_list(saved: Option<&str>) -> (PriceFile, Option<PriceFileError>) {
 
 /// What a store is given to count by.
 pub struct Rules {
-    prices: Prices,
+    prices: RwLock<Prices>,
 }
 
 impl Rules {
     pub fn new(prices: &PriceFile) -> Self {
         Self {
-            prices: Prices::from(prices),
+            prices: RwLock::new(Prices::from(prices)),
         }
+    }
+
+    /// Other prices from now on. Only between two times that something is taken in: a store
+    /// takes nothing while its totals follow other rules than it is given. The next time
+    /// begins with counting anew what was used of the models whose prices changed.
+    pub fn count_by(&self, prices: &PriceFile) {
+        let prices = Prices::from(prices);
+        *self.prices.write().unwrap_or_else(PoisonError::into_inner) = prices;
+    }
+
+    fn prices(&self) -> RwLockReadGuard<'_, Prices> {
+        self.prices.read().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Deriver for Rules {
     fn cost_version(&self, provider: &ProviderId, model: &ModelId) -> u64 {
-        self.prices.cost_version(provider, model)
+        self.prices().cost_version(provider, model)
     }
 
     fn project_version(&self) -> u64 {
@@ -46,7 +57,7 @@ impl Deriver for Rules {
     }
 
     fn cost(&self, request: &Request) -> Option<NanoUsd> {
-        self.prices.cost(request)
+        self.prices().cost(request)
     }
 
     fn projects(

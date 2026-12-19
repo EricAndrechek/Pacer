@@ -1,5 +1,7 @@
 use std::fmt;
 
+use pacer_ports::NetworkError;
+
 use crate::Version;
 
 /// Why there was no update. Whatever it says, the program on disk is the one that
@@ -40,17 +42,6 @@ pub enum UpdateError {
         what: &'static str,
         code: Option<i32>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkError {
-    Unreachable,
-    TooSlow,
-    /// The certificate is not one this machine trusts, or there is no TLS.
-    NotSecure,
-    Status(u16),
-    /// The connection ended early, or there was more than there should be.
-    WrongSize,
 }
 
 #[cfg(feature = "self-update")]
@@ -106,15 +97,3 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
-
-impl fmt::Display for NetworkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreachable => f.write_str("no connection"),
-            Self::TooSlow => f.write_str("too slow"),
-            Self::NotSecure => f.write_str("no secure connection"),
-            Self::Status(status) => write!(f, "HTTP {status}"),
-            Self::WrongSize => f.write_str("wrong size"),
-        }
-    }
-}

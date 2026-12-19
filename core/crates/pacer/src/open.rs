@@ -1,15 +1,13 @@
 //! The one place that says which store, which agents and which system Pacer runs
 //! with.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use pacer_api::{About, source_name};
-use pacer_domain::price::PriceFileError;
 use pacer_domain::{SettingChange, SettingScope, UtcMs};
-use pacer_engine::{Engine, Freshness, News, Rules, State, Work, price_list};
+use pacer_engine::{Engine, Freshness, News, Rules, State, Work};
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock, ThisHost};
 use pacer_ports::{
@@ -20,11 +18,8 @@ use pacer_source_claude::{Inbox, Places, Telemetry, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::Value;
 
-use crate::Failure;
 use crate::progress::Shown;
-
-/// A newer price list than the one this build carries, if one was saved.
-const PRICES: &str = "prices.json";
+use crate::{Failure, prices};
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
 pub const INBOX: &str = "inbox";
@@ -57,8 +52,7 @@ pub struct Pacer {
     clock: Arc<dyn Clock>,
     folders: GitFolders,
     host: ThisHost,
-    /// The saved price list could not be used.
-    pub prices_broken: Option<PriceFileError>,
+    pub prices: prices::Saved,
 }
 
 /// What Pacer runs for, and so what it reads.
@@ -109,24 +103,29 @@ impl Pacer {
             sources,
             pushed: vec![Arc::new(Telemetry::new(store.id().clone()))],
         };
-        let saved = fs::read_to_string(here.data.join(PRICES)).ok();
-        let (prices, prices_broken) = price_list(saved.as_deref());
+        let (prices, rules) = prices::Saved::read(&here.data);
         Ok(Self {
             data: here.data,
             store: Arc::new(store),
             agents: vec![claude],
             inbox,
-            rules: Rules::new(&prices),
+            rules,
             clock,
             folders: GitFolders::default(),
             host: ThisHost::new(VERSION),
-            prices_broken,
+            prices,
         })
     }
 
     /// For who must not make one by asking.
     pub fn has_store(data: &Path) -> bool {
         data.join("store.sqlite").is_file()
+    }
+
+    /// Counts by the newest prices that are here. Whoever goes on for long calls it before
+    /// each time that something is taken in.
+    pub fn renew_prices(&self) {
+        self.prices.look_again(&self.rules);
     }
 
     pub fn engine(&self) -> Engine<'_> {

@@ -46,6 +46,9 @@ pub struct Follow<'a> {
     pub engine: Engine<'a>,
     pub agents: &'a [Provider],
     pub watcher: &'a dyn Watcher,
+    /// Called before anything is taken in, by whoever takes it in: for what may only change
+    /// between two times, such as the prices.
+    pub before: &'a dyn Fn(),
 }
 
 /// Goes on until [`Hub::stop`].
@@ -203,6 +206,7 @@ impl<'a> Following<'a> {
     }
 
     fn take_in(&self, agents: &[Provider], changed: Option<&[PathBuf]>) -> Freshness {
+        (self.with.before)();
         let work = Work {
             agents,
             writer: WriterRole::Daemon,

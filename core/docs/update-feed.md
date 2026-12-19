@@ -69,7 +69,8 @@ tries again every hour. Each reason why there was no update is in its log once.
 `pacer update --automatic on|off` is the switch, a setting of this computer
 (`update.automatic`). No other command goes to the network or waits for it, so without a
 daemon Pacer stays as it is until somebody types `pacer update`, and does not mention newer
-versions, as it cannot know of them.
+versions, as it cannot know of them. What else the daemon asks servers for has switches of
+its own: [`pacer online`](online.md).
 
 **The daemon ends when it was replaced,** by itself, the install script, Homebrew or a
 person: another file lies where it was started from, or the link it was started through

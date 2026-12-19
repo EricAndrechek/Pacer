@@ -39,6 +39,11 @@ impl Extras {
         self.0.remove(name);
     }
 
+    /// Takes what `other` has.
+    pub fn append(&mut self, other: &mut Self) {
+        self.0.append(&mut other.0);
+    }
+
     /// Adds what `other` has and this does not.
     pub(crate) fn fill(&mut self, other: &Self) {
         for (name, value) in &other.0 {

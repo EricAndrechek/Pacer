@@ -4,6 +4,7 @@
 //! It has two parts with a clock each: `records`, checked by a person, and
 //! `catalog`, merged from public catalogs by a job that runs every few hours.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::Deserialize;
@@ -21,6 +22,9 @@ use crate::UtcMs;
 const BUNDLED: &str = include_str!("../../../../../site/public/price-history.json");
 
 const SCHEMA: u64 = 1;
+
+/// So far apart may two clocks be, and the day it is in two places.
+const AHEAD_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 /// One copy of the price file, read.
 ///
@@ -57,6 +61,12 @@ pub enum PriceFileError {
     NotAPriceFile,
     /// Written for a newer Pacer, which changed what the fields mean.
     Newer,
+    /// It says that it was checked on a day that has not come yet. Kept, it would be taken
+    /// for newer than every true one until then.
+    Ahead,
+    /// Models that had a price have none in it. Whoever publishes it never takes one out,
+    /// as what was used last year is still shown with its cost.
+    Less,
 }
 
 impl fmt::Display for PriceFileError {
@@ -64,6 +74,8 @@ impl fmt::Display for PriceFileError {
         f.write_str(match self {
             Self::NotAPriceFile => "not a price file",
             Self::Newer => "a price file for a newer version of Pacer",
+            Self::Ahead => "dated in the future, or the clock of this computer is behind",
+            Self::Less => "without prices that were known before",
         })
     }
 }
@@ -129,6 +141,39 @@ impl PriceFile {
         }
     }
 
+    /// Whether this one, just downloaded, is kept in the place of `saved`. `used` is what is
+    /// counted by until now, from that one and what the build carries.
+    ///
+    /// # Errors
+    /// When it cannot be right. Its numbers were looked at when it was read.
+    pub fn replaces(
+        &self,
+        saved: Option<&Self>,
+        used: &Self,
+        now: UtcMs,
+    ) -> Result<bool, PriceFileError> {
+        let parts = |file: &Self| [file.curated.checked, file.catalog.checked];
+        let latest = Some(UtcMs(now.0.saturating_add(AHEAD_MS)));
+        if parts(self).iter().any(|checked| *checked > latest) {
+            return Err(PriceFileError::Ahead);
+        }
+        // Each part for itself: what a person has checked is not made up for by a catalog.
+        let has_all = |mine: &Part, theirs: &Part| {
+            let mine: BTreeSet<_> = mine.models().collect();
+            theirs.models().all(|model| mine.contains(model))
+        };
+        if !has_all(&self.curated, &used.curated) || !has_all(&self.catalog, &used.catalog) {
+            return Err(PriceFileError::Less);
+        }
+        let is_older = |than: &Self| {
+            let mut pairs = parts(self).into_iter().zip(parts(than));
+            pairs.any(|(mine, theirs)| mine < theirs)
+        };
+        let mut pairs = parts(self).into_iter().zip(parts(used));
+        let is_newer = pairs.any(|(mine, theirs)| mine > theirs);
+        Ok(is_newer && !saved.is_some_and(is_older))
+    }
+
     /// When a person last checked the curated prices.
     pub fn reviewed(&self) -> Option<UtcMs> {
         self.curated.checked
@@ -154,6 +199,12 @@ impl PriceFile {
 }
 
 impl Part {
+    fn models(&self) -> impl Iterator<Item = &str> {
+        self.records
+            .iter()
+            .map(|record| record.offer.model.as_str())
+    }
+
     fn read(
         rows: &[Value],
         checked: Option<UtcMs>,
