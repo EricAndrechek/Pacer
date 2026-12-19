@@ -96,7 +96,7 @@ feed on the site could change the install script too. So the script does not pre
 first install trusts the site over HTTPS.** It takes the size and SHA-256 from the feed
 there, so whoever only controls where the programs are stored (GitHub releases) gains
 nothing. From then on the program trusts the two keys alone. To check by hand, with
-OpenSSL 3.5 and the public keys in `crates/update/keys` (raw; put the 12 bytes
+OpenSSL 3.5 and the public keys in `crates/update/trusted` (raw; put the 12 bytes
 `302a300506032b6570032100`, or the 22 bytes `308207b2300b0609608648016503040312038207a100`,
 in front):
 

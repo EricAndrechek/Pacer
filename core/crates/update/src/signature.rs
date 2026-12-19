@@ -32,8 +32,8 @@ impl TrustedKeys {
     /// workflow, nowhere else.
     pub fn pacer() -> Self {
         Self {
-            ed25519: vec![*include_bytes!("../keys/ed25519.pub")],
-            ml_dsa_65: vec![*include_bytes!("../keys/ml-dsa-65.pub")],
+            ed25519: vec![*include_bytes!("../trusted/ed25519.pub")],
+            ml_dsa_65: vec![*include_bytes!("../trusted/ml-dsa-65.pub")],
         }
     }
 
