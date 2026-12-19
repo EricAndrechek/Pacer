@@ -239,13 +239,9 @@ fn a_setting_is_set_by_its_name_in_a_terminal() {
         "{listed}"
     );
 
-    // Through the daemon it is the same, and the switches' own commands say so too.
+    // Through the daemon it is the same.
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
-    home.text("config set online.prices off");
-    assert!(home.text("online").contains("Prices: off."));
-    home.text("online prices on");
-    assert_eq!(home.json("config get online.prices")["value"], true);
     home.text("config unset project.budget/acme");
     let none = home.run("config get project.budget/acme");
     assert_eq!(none.status.code(), Some(2));
@@ -256,4 +252,17 @@ fn a_setting_is_set_by_its_name_in_a_terminal() {
     assert_eq!(wrong.status.code(), Some(1));
     let said = String::from_utf8(wrong.stderr).unwrap();
     assert!(said.contains("usd is not more than 0"), "{said}");
+}
+
+#[cfg(feature = "online")]
+#[test]
+fn a_switch_and_its_own_command_say_the_same() {
+    let home = home();
+    for with_daemon in [false, true] {
+        let _daemon = with_daemon.then(|| Daemon::start(&home));
+        home.text("config set online.prices off");
+        assert!(home.text("online").contains("Prices: off."));
+        home.text("online prices on");
+        assert_eq!(home.json("config get online.prices")["value"], true);
+    }
 }
