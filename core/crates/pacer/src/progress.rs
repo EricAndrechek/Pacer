@@ -31,6 +31,17 @@ impl<'a> Shown<'a> {
     }
 
     pub fn update(&mut self, progress: Progress) {
+        self.say(|| text(progress));
+    }
+
+    /// Before something that always takes a while and cannot tell how far it is.
+    pub fn begin(&mut self, what: &str) {
+        self.next = self.next.map(|_| i64::MIN);
+        self.say(|| what.to_owned());
+    }
+
+    /// Only now and then, however often it is called.
+    pub fn say(&mut self, what: impl FnOnce() -> String) {
         let UtcMs(now) = self.clock.now();
         if self.next.is_none_or(|next| now < next) {
             return;
@@ -38,7 +49,7 @@ impl<'a> Shown<'a> {
         self.next = Some(now + EVERY);
         self.written = true;
         // It is gone when the answer comes, and no answer depends on it.
-        let _ = write!(io::stderr(), "\r\x1b[2K{}", text(progress));
+        let _ = write!(io::stderr(), "\r\x1b[2K{}", what());
     }
 }
 
