@@ -274,7 +274,8 @@ fn standing(
         percent: level.percent,
         low_by,
         refusing: refusing.is_some(),
-        resets_in: resets.map(|resets| (resets.0 - now.0).div_euclid(1000)),
+        // Not a moment early: with a part of a second to go it has not reset yet.
+        resets_in: resets.map(|resets| -(now.0 - resets.0).div_euclid(1000)),
         length_ms,
         half_hour: burn.half_hour,
         ten_minutes: burn.ten_minutes,

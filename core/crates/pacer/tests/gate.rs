@@ -189,12 +189,12 @@ fn a_wait_ends_when_room_is_read() {
 #[test]
 fn a_wait_ends_at_the_reset() {
     let home = home();
-    plugin(&home, "1-acme-opus", "s1", 99, now() + 5);
-    let began = Instant::now();
+    let resets = now() + 5;
+    plugin(&home, "1-acme-opus", "s1", 99, resets);
     let (exit, out, _) = within(start(&mut home.command("wait")), 20);
+    // Not a moment before, when a request would still be refused.
+    assert!(now() >= resets, "{out}");
     assert_eq!(exit, Some(0), "{out}");
-    // In whole seconds, what is left of five can be three and a bit.
-    assert!(began.elapsed() >= Duration::from_secs(3), "{out}");
     assert!(out.contains("reset"), "{out}");
 }
 

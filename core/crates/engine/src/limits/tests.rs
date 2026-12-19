@@ -161,6 +161,21 @@ impl World {
     }
 }
 
+/// With a part of a second to go a request would still be refused.
+#[test]
+fn a_window_is_not_over_a_moment_early() {
+    let in_ms = |ms: i64| LimitReading {
+        resets: Some(UtcMs(NOON + ms)),
+        ..day(5, 100.0, "s1")
+    };
+    let left = [400, 1_000, 0, -400].map(|ms| {
+        let window = World::new([in_ms(ms).into()]).limits().windows.remove(0);
+        (window.resets_in, window.is_due())
+    });
+    let expected = [(1, false), (1, false), (0, true), (0, true)];
+    assert_eq!(left, expected.map(|(seconds, due)| (Some(seconds), due)));
+}
+
 #[test]
 fn one_login_without_a_name_is_still_a_login() {
     let world = World::new([
