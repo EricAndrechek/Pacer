@@ -14,7 +14,8 @@ use crate::{SourceId, Tokens};
 /// request's. It is completed with what the others know, and its tokens are replaced
 /// only while it is unfinished, or where it says nothing of them.
 ///
-/// The transcript alone knows the message. Of several messages of one request, the copy
+/// Only what came from a transcript knows the message: the transcript itself, and a store
+/// that was filled from it. Telemetry never does. Of several messages of one request, the copy
 /// that names none belongs to one, and which is unknown. It goes to the first finished
 /// one, the same everywhere: an unfinished message would take its numbers, which are
 /// then counted beside the finished one's.

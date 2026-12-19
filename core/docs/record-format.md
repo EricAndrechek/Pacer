@@ -43,9 +43,11 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 {"v":1,"t":"setting","key":"setting/gate.safe_percent/account/anthropic%2Facme","name":"gate.safe_percent","scope":"account","scope_of":"anthropic/acme","value":null,"at":1766000000000,"writer":"w1"}
 ```
 
-- **request**: `source` says who read it (`transcript`, the agent's own record, or
-  `telemetry`), and `reader` which version of that source's reader. Only a transcript sets
-  `message`. Telemetry that names no `request` is dropped: the transcript has it too.
+- **request**: `source` says who read it (`transcript`, the agent's own record, `telemetry`,
+  or `mac-store`, the [Mac app's old store](import-mac.md)), and `reader` which version of
+  that source's reader. Only a transcript, or a store that was filled from one (`mac-store`),
+  sets `message`: what another source takes for its id may not be the same one. Telemetry that
+  names no `request` is dropped: the transcript has it too.
   `known_as` replaces `request` when the provider gave no id, and is made of nothing but
   the record that was read, so that every machine with that record makes the same one. The
   token kinds `in`, `out`, `cache_read`, `cache_5m`, `cache_1h` and `in_mixed` (input whose
@@ -68,13 +70,17 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   about this reading and those after it.
   What a source says of an account and of none of its limits, such as how much was paid for
   beyond the plan, is in the extras of the first reading from each time it was said.
+  A reading, a link or a folder with `mac-store.reader` is from the Mac app's old store; the
+  number is the version of what read it.
 - **account**: from `at` on, a session, or else a login (`login`; absent for the machine's
   ordinary one), belonged to `account`. `plan` is what people call the plan it was on then,
   and `name` what the account is called, such as its organization's name; each only where
   something said it. The provider's own words for the plan are extras. **Without `account`
   nobody is known from `at` on:** another one may have signed in. That is no name and no
   account of its own. What was used from there on is nobody's until the next link, and a
-  name that is heard later takes the same key.
+  name that is heard later takes the same key. `evidence` says how it became known, best
+  first: `person`, `response`, `login_file`, `switcher`, `reset_time`, and `imported` for what
+  the Mac app had worked out and nobody saw.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a
   new clone does.
 - **error**: without `source` it is from the agent's own record. Another source's has it, and
@@ -101,7 +107,7 @@ writers of both (a setting does not):
 | request | the finished one, else the higher `reader`, else the larger `out`, else the earliest |
 | limit | the latest, then the higher share |
 | total | the latest, then the higher `reader`, then the larger `out` |
-| account | the one with an `account`, then the better evidence: person, response, login_file, switcher, reset_time |
+| account | the one with an `account`, then the better evidence: person, response, login_file, switcher, reset_time, any other |
 | setting | the latest, then the larger `writer` |
 | any, still tied | write each one's fields, without `v`, `t`, `key` and the writers, as JSON sorted by name: the one that sorts first as bytes (setting: last) |
 
@@ -125,8 +131,8 @@ What they come to together is worked out when they are counted (`settle` in
    tokens twice.
 2. While it is unfinished and another copy is finished or has more output, the numbers are
    the other copy's.
-3. Only transcripts know the message. Of several messages of one request, the copy that
-   names none belongs to the first finished one.
+3. Only what came from a transcript knows the message. Of several messages of one request,
+   the copy that names none belongs to the first finished one.
 
 **A newer reader corrects an older one.** A reader that makes something else of the same
 line has a higher version. The program then reads every transcript that is still there

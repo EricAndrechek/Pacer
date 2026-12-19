@@ -87,10 +87,11 @@ pub struct ReportedCost {
 
 /// What tells one request from every other.
 ///
-/// Every source must name a request the same way, or it counts twice. Only the
-/// transcript sets the message: what another source takes for its id may not be
-/// the same one. Telemetry that names no request is dropped and not given another
-/// id, because the transcript has that request too.
+/// Every source must name a request the same way, or it counts twice. Only a
+/// transcript sets the message, or a store that was filled from one (the Mac app's
+/// old one): what another source takes for its id may not be the same one. Telemetry
+/// that names no request is dropped and not given another id, because the transcript
+/// has that request too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId {
     /// The provider's id. Missing on a few old or foreign records.
