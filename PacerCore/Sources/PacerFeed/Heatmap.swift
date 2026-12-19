@@ -123,8 +123,8 @@ public struct Heatmap: Equatable, Sendable {
                      total: used.reduce(0, +), days: used.count)
     }
 
-    /// Whose weeks begin on Monday.
-    private static let calendar = Calendar(identifier: .iso8601)
+    /// Whose weeks begin on Monday. Made anew, as it keeps the time zone that it was made in.
+    private static var calendar: Calendar { Calendar(identifier: .iso8601) }
     private static let monthNames =
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     /// Not changed after it is made, which makes it safe on any thread.
