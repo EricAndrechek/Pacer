@@ -135,8 +135,7 @@ impl Owners {
 
     /// The login of a session's last answer, and when that was known.
     pub(super) fn told_by(&self, session: &SessionId) -> Option<(String, UtcMs)> {
-        let is_its = |link: &&AccountLink| link.session.as_ref() == Some(session);
-        let link = self.links.iter().rfind(is_its);
+        let link = self.link_of(session);
         let all = self.told.iter().map(|(reading, _)| reading);
         let mut unheard = all.filter(|it| it.unheard && it.session.as_ref() == Some(session));
         let link = link.filter(|link| unheard.all(|it| it.at < link.at));
@@ -149,6 +148,30 @@ impl Owners {
             Some((reading, whose)) => Some((name_of(whose?), reading.at)),
             None => link.and_then(|link| Some((link_name(link)?, link.at))),
         }
+    }
+
+    /// The login that the requests of a session are counted for now, as in the use by account.
+    /// `last` is the last one that is in the store: when it was, and whose. Where the session
+    /// was linked to an account since, it made one that is not there yet.
+    ///
+    /// Use that no account is known for can still be of a login that tells of its limits.
+    pub(super) fn counted_for(
+        &self,
+        session: &SessionId,
+        last: Option<(UtcMs, Option<AccountId>)>,
+    ) -> Option<String> {
+        let link = self.link_of(session);
+        let link = link.map(|link| (link.at, link.account.clone()));
+        let last = last.into_iter().chain(link).max_by_key(|(at, _)| *at);
+        let account = last.and_then(|(_, account)| account);
+        let name = account.as_ref().map(account_name);
+        name.or_else(|| Some(self.told_by(session)?.0))
+    }
+
+    /// The last that was said of whose the session is.
+    fn link_of(&self, session: &SessionId) -> Option<&AccountLink> {
+        let mut links = self.links.iter();
+        links.rfind(|link| link.session.as_ref() == Some(session))
     }
 
     /// Whether a session has a login of its own, whatever the machine is on.

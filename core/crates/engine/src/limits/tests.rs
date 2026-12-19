@@ -8,7 +8,9 @@ use pacer_ports::{Batch, Store, WriterRole};
 use super::*;
 use crate::testing::{HOUR, Machine, NOON, agent, request};
 
+mod at_work;
 mod logins;
+mod numbered;
 mod resumed;
 
 const MINUTE: i64 = 60_000;
