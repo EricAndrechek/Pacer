@@ -43,6 +43,7 @@ pub fn judge(facts: &Facts, wants: &Wants, memory: &mut Memory, say: &mut Say) {
                 account: limit.account.clone(),
                 limit: shown.clone(),
                 length_ms: limit.length_ms,
+                since: facts.now,
                 level: limit.level,
                 ends: limit.level.resets,
                 said: BTreeMap::new(),
@@ -55,7 +56,7 @@ pub fn judge(facts: &Facts, wants: &Wants, memory: &mut Memory, say: &mut Say) {
     // Also of a limit that is not there any more.
     for known in &mut memory.limits {
         let until = known.showing.as_ref().and_then(|it| it.until);
-        if until.is_some_and(|until| until.0 + GRACE_MS <= facts.now.0) {
+        if until.is_some_and(|until| until.0.saturating_add(GRACE_MS) <= facts.now.0) {
             let gone = known.showing.take();
             say.withdraw.extend(gone.map(|it| it.id));
         }
@@ -75,6 +76,10 @@ impl Judged<'_> {
     fn look(&mut self) {
         let (level, before) = (self.limit.level, self.known.level);
         if level.at <= before.at {
+            return;
+        }
+        if level.at < self.known.since {
+            (self.known.level, self.known.ends) = (level, level.resets);
             return;
         }
         let length = self.limit.length_ms;

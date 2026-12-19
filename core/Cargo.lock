@@ -647,6 +647,7 @@ name = "pacer-daemon"
 version = "0.1.0"
 dependencies = [
  "httparse",
+ "pacer-alerts",
  "pacer-api",
  "pacer-domain",
  "pacer-engine",

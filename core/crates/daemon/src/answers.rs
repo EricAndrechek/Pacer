@@ -2,6 +2,7 @@
 //! what each field means.
 
 mod accounts;
+mod alerts;
 mod asked;
 mod limits;
 mod metrics;

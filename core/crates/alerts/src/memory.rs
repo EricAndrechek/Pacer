@@ -34,6 +34,9 @@ pub(crate) struct OfLimit {
     /// The identity it was shown by the last time.
     pub limit: String,
     pub length_ms: i64,
+    /// Since when somebody looks at it. What was read before that, as an import brings it,
+    /// is no news.
+    pub since: UtcMs,
     pub level: Level,
     /// When the window ends that the level is of, as was said last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +117,13 @@ impl Memory {
     pub fn showing(&self) -> Vec<String> {
         let showing = self.limits.iter().filter_map(|it| it.showing.as_ref());
         showing.map(|it| it.id.clone()).collect()
+    }
+
+    /// When the next of them is not true any more, as its limit is reset.
+    pub fn next_over(&self) -> Option<UtcMs> {
+        let showing = self.limits.iter().filter_map(|it| it.showing.as_ref());
+        let until = showing.filter_map(|it| it.until).min()?;
+        Some(UtcMs(until.0.saturating_add(GRACE_MS)))
     }
 
     /// What mutes the limit that the notice with this id is of, until it is reset: the

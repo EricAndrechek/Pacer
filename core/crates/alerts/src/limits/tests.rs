@@ -42,6 +42,18 @@ fn the_first_time_it_only_sees_where_it_stands() {
     assert!(told.hears(&in_window(1, 96.0)).is_empty());
 }
 
+/// The limits of years come in one after the other, of which the last ones may be of a window
+/// that is open.
+#[test]
+fn an_import_is_no_news() {
+    let mut told = Told::with(&[at_percent("week", &[75])]);
+    for (minute, percent) in [(-5000, 40.0), (-200, 60.0), (-100, 80.0), (-1, 70.0)] {
+        let say = told.judge(minutes(0), &[in_window(minute, percent)], None);
+        assert!(say.post.is_empty(), "{minute}");
+    }
+    assert_eq!(told.hears(&in_window(1, 80.0)), hit(80, 75));
+}
+
 #[test]
 fn nothing_is_read_twice_and_nothing_backwards() {
     let mut told = Told::with(&[at_percent("week", &[75])]);
@@ -176,7 +188,8 @@ fn a_notice_goes_when_its_limit_is_reset_and_what_comes_is_told_again() {
     let end = (END.0 - NOON.0) / MINUTE_MS;
     let say = told.judge(minutes(end - 20), &[in_window(end - 20, 80.0)], None);
     let id = say.post[0].id.clone();
-    assert_eq!(told.memory.showing(), [id.clone()]);
+    assert_eq!(told.memory.showing(), std::slice::from_ref(&id));
+    assert_eq!(told.memory.next_over(), Some(UtcMs(END.0 + GRACE_MS)));
 
     // Nothing new was read, but it is over. Not at once: clocks differ.
     let over = |minute| [in_window(end - 20, 80.0), week(level(minute, 0.0, None))];
@@ -221,7 +234,7 @@ fn what_was_reset_while_nobody_looked_is_not_told_of() {
         told.hears(&in_window(0, 70.0));
         told.hears(&in_window(end - 60, 90.0));
         let now = week(level(end + 8 * 60, percent, Some(NEXT)));
-        let say = told.judge(now.level.at, &[now.clone()], None);
+        let say = told.judge(now.level.at, std::slice::from_ref(&now), None);
         assert!(say.post.is_empty(), "{say:?}");
         assert_eq!(say.withdraw.len(), 1);
         // What comes from then on is.
@@ -251,7 +264,7 @@ fn it_says_that_a_limit_is_back_where_somebody_waited_for_that() {
         let mut told = Told::with(&[(SettingName::AlertReset, json!({ "on": on }))]);
         told.hears(&in_window(end - 10, before));
         let now = week(level(end + 1, after, resets));
-        let say = told.judge(now.level.at, &[now.clone()], None);
+        let say = told.judge(now.level.at, std::slice::from_ref(&now), None);
         assert!(say.post.iter().all(|it| it.is_quiet && !it.can_mute));
         assert!(
             told.hears(&Limit {
@@ -310,7 +323,7 @@ fn a_muted_limit_is_quiet_until_it_is_reset() {
     told.memory.limits[0].level.at = UtcMs(END.0 - 60_000);
     let say = told.judge(next.level.at, &[next], None);
     assert_eq!(say.post.len(), 1);
-    assert_eq!(say.unmute, [name.clone()]);
+    assert_eq!(say.unmute, std::slice::from_ref(&name));
 
     // Somebody took the mute back.
     let mut told = Told::with(&[at_percent("week", &[75]), (name, json!(null))]);

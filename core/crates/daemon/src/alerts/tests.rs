@@ -1,0 +1,500 @@
+//! One look after the other, under a clock that stands still, with a store and somebody who
+//! only writes down what they are told.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use pacer_api::{About, WindowName, WindowNames};
+use pacer_domain::settings::SettingName;
+use pacer_domain::{AccountId, Fact, ModelId, ProviderId, Request, WriterId, Zone};
+use pacer_engine::{Engine, News};
+use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore, RecordingNotifier};
+use pacer_ports::{Batch, Clock, Folders, Notice, PlatformError, Store, Topic, Views};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::hub::Parts;
+use crate::testing;
+
+/// 2026-03-07 12:00 UTC.
+const NOW: i64 = 1_772_884_800_000;
+const MINUTE: i64 = 60_000;
+const WEEK: i64 = 7 * 24 * HOUR_MS;
+
+/// A dollar for each token.
+const DEAR: FlatRules = FlatRules {
+    nano_per_token: 1_000_000_000,
+    nano_per_token_b: 1_000_000_000,
+    by_remote: true,
+};
+
+struct NoFolders;
+
+impl Folders for NoFolders {
+    fn look(
+        &self,
+        _: &ProviderId,
+        _: &WriterId,
+        _: UtcMs,
+        _: &str,
+    ) -> Option<pacer_domain::FolderObservation> {
+        None
+    }
+}
+
+struct World {
+    store: Arc<MemoryStore>,
+    clock: Arc<ManualClock>,
+    hub: Arc<Hub>,
+    notifier: Arc<RecordingNotifier>,
+    opened: Arc<AtomicU32>,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+impl World {
+    /// Where somebody turned alerts on, and all that is there was read.
+    fn new() -> Self {
+        let world = Self::silent();
+        world.hub.has_read_all();
+        world.set(SettingName::AlertsOn, json!(true));
+        world
+    }
+
+    fn silent() -> Self {
+        let store = Arc::new(MemoryStore::with_id(WriterId::new("w1")));
+        let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+        let names = WindowNames::new([WindowName {
+            window: "week",
+            field: "week",
+            label: "7-day",
+            group: "weekly",
+        }]);
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&said);
+        let hub = Hub::new(Parts {
+            store: store.clone(),
+            clock: clock.clone(),
+            zone: Box::new(|_| Zone::fixed(0)),
+            names,
+            about: About::new("0", "w1".to_owned(), &[]),
+            say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
+        });
+        Self {
+            store,
+            clock,
+            hub,
+            notifier: Arc::default(),
+            opened: Arc::default(),
+            said,
+        }
+    }
+
+    /// As when the daemon begins.
+    fn begin(&self) -> Telling {
+        let opened = Arc::clone(&self.opened);
+        let with = Alerting {
+            notifier: self.notifier.clone(),
+            open: Box::new(move || {
+                opened.fetch_add(1, Ordering::Relaxed);
+            }),
+            every: Duration::ZERO,
+        };
+        Telling::new(with, &self.hub)
+    }
+
+    fn store(&self, facts: impl IntoIterator<Item = Fact>) {
+        let from = self.store.revision().unwrap();
+        let batch = Batch {
+            facts: facts.into_iter().collect(),
+            ..Batch::default()
+        };
+        let mut ledger = self.store.writer(WriterRole::Daemon).unwrap();
+        ledger.apply(batch, &DEAR).unwrap();
+        drop(ledger);
+        self.hub.announce(&News {
+            from,
+            to: self.store.revision().unwrap(),
+            topics: [Topic::Limits, Topic::Usage, Topic::Accounts].into(),
+            ..News::default()
+        });
+    }
+
+    /// Does what only the thread that writes can do, while `then` runs.
+    fn writing<T>(&self, then: impl FnOnce() -> T) -> T {
+        let is_done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (store, clock) = (self.store.as_ref(), self.clock.as_ref());
+                let engine = Engine::new(store, &DEAR, clock, &NoFolders);
+                loop {
+                    let is_last = is_done.load(Ordering::Acquire);
+                    for wanted in self.hub.bell.take_wanted() {
+                        wanted(&engine, &self.hub);
+                    }
+                    if is_last {
+                        return;
+                    }
+                    self.hub.bell.wait(Duration::from_millis(1));
+                }
+            });
+            let answer = then();
+            is_done.store(true, Ordering::Release);
+            answer
+        })
+    }
+
+    fn set(&self, name: SettingName, value: Value) {
+        let value = Some(value).filter(|value| !value.is_null());
+        self.writing(|| self.hub.change(name, value)).ok().unwrap();
+    }
+
+    fn holds(&self, name: &SettingName) -> Option<Value> {
+        pacer_engine::holds(self.store.as_ref(), name).unwrap()
+    }
+
+    /// Looks once, and returns what was posted.
+    fn look(&self, telling: &mut Telling) -> Vec<Notice> {
+        self.writing(|| telling.look());
+        self.notifier.take_posted()
+    }
+
+    /// The same, after what was read of the week a moment ago, and some time after the last
+    /// time: a lower level is not believed at once.
+    fn reads(&self, telling: &mut Telling, percent: u32) -> Vec<String> {
+        self.wait(11 * MINUTE);
+        self.store([self.week("acme", percent)]);
+        let posted = self.look(telling);
+        posted.into_iter().map(|it| it.body).collect()
+    }
+
+    fn wait(&self, ms: i64) {
+        self.clock.sleep(Duration::from_millis(ms as u64));
+    }
+
+    fn week(&self, account: &str, percent: u32) -> Fact {
+        let now = self.clock.now().0;
+        let cycles = (now - NOW).div_euclid(WEEK);
+        limit(
+            json!({ "at": now, "account": format!("maker/{account}"), "window": "week",
+            "scope": "account", "fraction": f64::from(percent) / 100.0,
+            "resets": NOW + cycles * WEEK + 50 * HOUR_MS }),
+        )
+    }
+
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut *self.said.lock().unwrap())
+    }
+}
+
+fn limit(said: Value) -> Fact {
+    let mut reading = json!({ "provider": "agent-a", "writer": "w1", "source": "plugin",
+        "window_kind": "fixed", "length_ms": WEEK });
+    let fields = said.as_object().unwrap().clone();
+    reading.as_object_mut().unwrap().extend(fields);
+    Fact::Limit(serde_json::from_value(reading).unwrap())
+}
+
+fn request(world: &World, id: &str, dollars: u64) -> Fact {
+    let mut request: Request =
+        testing::request(world.store.id(), id, world.clock.now().0, Some("/w/app"));
+    request.tokens.output = Some(dollars);
+    request.model = Some(ModelId::new("model-a"));
+    request.into()
+}
+
+fn alert(limit: &str) -> SettingName {
+    SettingName::AlertLimit {
+        agent: ProviderId::new("agent-a"),
+        limit: limit.to_owned(),
+    }
+}
+
+fn muted() -> SettingName {
+    SettingName::AlertsMutedUntil {
+        agent: ProviderId::new("agent-a"),
+        account: Some(AccountId::new("maker/acme")),
+        limit: "week".to_owned(),
+    }
+}
+
+#[test]
+fn a_limit_that_fills_is_told_of_once_also_after_a_restart() {
+    let world = World::new();
+    world.set(alert("week"), json!({ "on": true, "at": [75, 90] }));
+    let mut telling = world.begin();
+    assert!(world.reads(&mut telling, 80).is_empty(), "it was so before");
+    assert!(world.reads(&mut telling, 85).is_empty());
+    let told = ["7-day usage hit 91% (threshold 90%)."];
+    assert_eq!(world.reads(&mut telling, 91), told);
+    assert_eq!(world.hub.about().notices.as_deref(), Some("shown"));
+    assert!(world.look(&mut telling).is_empty());
+
+    let mut telling = world.begin();
+    assert!(world.look(&mut telling).is_empty());
+    assert!(world.reads(&mut telling, 70).is_empty());
+    let told = ["7-day usage hit 93% (threshold 75%)."];
+    assert_eq!(world.reads(&mut telling, 93), told);
+    assert_eq!(world.notifier.showing().len(), 1);
+    assert_eq!(world.log(), [""; 0]);
+}
+
+#[test]
+fn it_is_off_until_somebody_turns_it_on_and_then_tells_of_what_comes() {
+    let world = World::silent();
+    world.hub.has_read_all();
+    world.set(alert("week"), json!({ "on": true, "at": [50, 75, 90] }));
+    let mut telling = world.begin();
+    assert!(world.reads(&mut telling, 40).is_empty());
+    assert!(world.reads(&mut telling, 60).is_empty());
+    assert_eq!(world.hub.about().notices, None);
+
+    world.set(SettingName::AlertsOn, json!(true));
+    assert!(world.reads(&mut telling, 80).is_empty());
+    assert_eq!(world.reads(&mut telling, 90).len(), 1);
+    assert_eq!(world.notifier.showing().len(), 1);
+
+    // Off again, it takes back what can be seen.
+    world.set(SettingName::AlertsOn, json!(false));
+    assert!(world.look(&mut telling).is_empty());
+    assert!(world.notifier.showing().is_empty());
+    assert_eq!(*telling.memory(), Memory::default());
+    world.reads(&mut telling, 10);
+    world.set(SettingName::AlertsOn, json!(null));
+    world.reads(&mut telling, 60);
+    world.set(SettingName::AlertsOn, json!(true));
+    assert!(world.reads(&mut world.begin(), 80).is_empty());
+}
+
+#[test]
+fn a_long_history_is_no_news() {
+    let world = World::silent();
+    world.set(SettingName::AlertsOn, json!(true));
+    world.set(alert("week"), json!({ "on": true, "at": [50, 75, 90] }));
+    let cost = json!({ "on": true, "usd": 10 });
+    world.set(SettingName::AlertDayCost, cost);
+    let mut telling = world.begin();
+    for (nth, percent) in [40, 60, 80].into_iter().enumerate() {
+        world.store([request(&world, &format!("r{nth}"), 5)]);
+        assert!(world.reads(&mut telling, percent).is_empty());
+    }
+    world.hub.has_read_all();
+    assert!(world.look(&mut telling).is_empty());
+    assert!(world.reads(&mut telling, 85).is_empty());
+    assert_eq!(world.reads(&mut telling, 91).len(), 1);
+}
+
+#[test]
+fn its_buttons_do_what_they_say() {
+    let world = World::new();
+    let mut telling = world.begin();
+    world.reads(&mut telling, 70);
+    world.reads(&mut telling, 76);
+    let id = world.notifier.showing()[0].id.clone();
+    world.notifier.press(Pressed::Open, &id);
+    assert_eq!(world.opened.load(Ordering::Relaxed), 1);
+
+    world.notifier.press(Pressed::Mute, "another");
+    world.writing(|| world.notifier.press(Pressed::Mute, &id));
+    let until = NOW + 50 * HOUR_MS + MINUTE;
+    assert_eq!(world.holds(&muted()), Some(json!(until)));
+    assert!(world.reads(&mut telling, 91).is_empty());
+
+    // Before its time. Nobody else is there to say whose doing it was.
+    world.reads(&mut telling, 0);
+    let told = world.reads(&mut telling, 0);
+    assert!(told[0].starts_with("Usage went from 91% to 0%"), "{told:?}");
+    world.writing(|| ()); // what nobody waits for
+    assert_eq!(world.holds(&muted()), None);
+    assert_eq!(world.reads(&mut telling, 80).len(), 1);
+}
+
+/// With another account that was not reset, this one used a reset of its own.
+#[test]
+fn the_other_accounts_say_whose_doing_a_reset_was() {
+    let told = |levels: [(u32, u32); 4]| {
+        let world = World::new();
+        let mut telling = world.begin();
+        let mut told = vec![];
+        for (percent, other) in levels {
+            world.store([world.week("globex", other)]);
+            told.extend(world.reads(&mut telling, percent));
+        }
+        told
+    };
+    assert_eq!(told([(60, 40), (0, 41), (0, 41), (1, 42)]), [""; 0]);
+    let both = told([(60, 40), (0, 0), (0, 0), (1, 1)]);
+    assert_eq!(both.len(), 1);
+    assert!(both[0].starts_with("Maker appears to have reset limits ahead"), "{both:?}");
+}
+
+#[test]
+fn a_notice_goes_at_the_reset_though_nobody_writes_anything() {
+    let world = World::new();
+    let mut telling = world.begin();
+    world.reads(&mut telling, 70);
+    world.wait(50 * HOUR_MS - 30 * MINUTE);
+    world.reads(&mut telling, 80);
+    assert_eq!(world.notifier.showing().len(), 1);
+    let most = world.writing(|| telling.look());
+    let left = NOW + 50 * HOUR_MS + MINUTE - world.clock.now().0;
+    assert_eq!(most, Duration::from_millis(left as u64));
+    world.wait(left);
+    assert!(world.look(&mut telling).is_empty());
+    assert!(world.notifier.showing().is_empty());
+}
+
+#[test]
+fn a_day_is_summed_up_at_its_hour_though_nobody_writes_anything() {
+    let world = World::new();
+    let summary = json!({ "on": true, "hour": 13 });
+    world.set(SettingName::AlertDaySummary, summary);
+    let cost = json!({ "on": true, "usd": 10 });
+    world.set(SettingName::AlertDayCost, cost);
+    let mut telling = world.begin();
+    world.look(&mut telling);
+    world.store([request(&world, "r1", 12)]);
+    let posted = world.look(&mut telling);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(
+        posted[0].body,
+        "Today's cost reached $12.00 (threshold $10.00)."
+    );
+    world.wait(55 * MINUTE);
+    let most = world.writing(|| telling.look());
+    assert_eq!(most, Duration::from_secs(5 * 60));
+    world.wait(5 * MINUTE);
+    let posted = world.look(&mut telling);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].body, "$12.00 today on model-a.");
+    assert!(world.look(&mut telling).is_empty());
+    assert_eq!(world.writing(|| telling.look()), AT_LEAST_EVERY);
+}
+
+#[test]
+fn a_project_is_told_of_by_its_name_and_a_rule_by_its_account() {
+    let world = World::new();
+    let mut telling = world.begin();
+    world.look(&mut telling);
+    world.store([request(&world, "r1", 3)]);
+    let known = pacer_engine::KnownProjects::read(world.store.as_ref()).unwrap();
+    let project = known.projects.all().keys().next().unwrap().clone();
+    let budget = SettingName::ProjectBudget(project);
+    let value = json!({ "on": true, "day_usd": 5, "week_usd": 50 });
+    world.set(budget.clone(), value.clone());
+    let rule = json!({ "name": "Busy", "metric": "day_tokens", "above": 6, "on": true });
+    world.set(SettingName::AlertRule("r1".into()), rule);
+    assert!(world.look(&mut telling).is_empty());
+    world.wait(MINUTE);
+    world.store([request(&world, "r2", 4)]);
+    let posted = world.look(&mut telling);
+    let told: Vec<_> = posted.iter().map(|it| (&*it.title, &*it.body)).collect();
+    assert_eq!(
+        told,
+        [
+            (
+                "Pacer project budget",
+                "app daily budget reached $7.00 (limit $5.00)."
+            ),
+            (
+                "Pacer alert: Busy",
+                "Today's uncached tokens reached 7 (threshold 6)."
+            )
+        ]
+    );
+    // One that is off says nothing.
+    world.wait(24 * HOUR_MS);
+    let mut off = value;
+    off["on"] = json!(false);
+    world.set(budget, off);
+    world.store([request(&world, "r3", 9)]);
+    assert_eq!(world.look(&mut telling).len(), 1);
+}
+
+/// The server only numbers a limit in the answer to another model, and names it when it is
+/// asked for all of them.
+#[test]
+fn what_was_said_of_a_number_holds_for_the_name() {
+    let world = World::new();
+    let (number, name) = ("week|264d05e766ec|", "week|Saga|");
+    world.set(alert(number), json!({ "on": true, "at": [50] }));
+    let read = |what: &str, percent: u32, more: Value| {
+        world.wait(MINUTE);
+        let mut reading = json!({ "at": world.clock.now().0, "account": "maker/acme",
+            "window": "week", "scope": "model", "scope_of": what,
+            "fraction": f64::from(percent) / 100.0, "resets": NOW + 50 * HOUR_MS });
+        let more = more.as_object().unwrap().clone();
+        reading.as_object_mut().unwrap().extend(more);
+        world.store([limit(reading)]);
+    };
+    let is_number = json!({ "scope_is_number": true, "label": "model-saga-5" });
+    let mut telling = world.begin();
+    read("264d05e766ec", 40, is_number.clone());
+    assert!(world.look(&mut telling).is_empty());
+    read("Saga", 60, json!({ "source": "poll", "label": "Saga" }));
+    let posted = world.look(&mut telling);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].body, "Saga usage hit 60% (threshold 50%).");
+    // It was told of already, by whatever name.
+    world.set(alert(name), json!({ "on": true, "at": [50, 70] }));
+    read("264d05e766ec", 65, is_number);
+    assert!(world.look(&mut world.begin()).is_empty());
+    let agent = ProviderId::new("agent-a");
+    assert_eq!(telling.memory().names(&agent).collect::<Vec<_>>(), [name]);
+}
+
+#[test]
+fn where_nothing_can_be_shown_the_log_says_so_once() {
+    let world = World::new();
+    let mut telling = world.begin();
+    world.reads(&mut telling, 40);
+    world.notifier.refuse(Some(PlatformError::Denied));
+    world.reads(&mut telling, 80);
+    world.reads(&mut telling, 95);
+    let said = world.log();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("A notice is not shown: "));
+    assert_eq!(world.hub.about().notices.as_deref(), Some("refused"));
+    let nowhere = PlatformError::Unavailable("there is no screen");
+    world.notifier.refuse(Some(nowhere));
+    world.reads(&mut telling, 96);
+    assert_eq!(world.hub.about().notices.as_deref(), Some("nowhere"));
+}
+
+/// The thread itself, with the one that writes.
+#[test]
+fn it_tells_by_itself() {
+    let world = World::new();
+    world.writing(|| {
+        let opened = Arc::clone(&world.opened);
+        let with = Alerting {
+            notifier: world.notifier.clone(),
+            open: Box::new(move || {
+                opened.fetch_add(1, Ordering::Relaxed);
+            }),
+            every: Duration::ZERO,
+        };
+        say_alerts(with, &world.hub).unwrap();
+        let until = |is_so: &dyn Fn() -> bool| {
+            for _ in 0..5000 {
+                if is_so() {
+                    return;
+                }
+                world.hub.bell.pause(Duration::from_millis(1));
+            }
+            panic!("it took too long");
+        };
+        until(&|| world.hub.about().notices.is_some());
+        world.store([world.week("acme", 40)]);
+        // It has to have seen that first.
+        let percent = |store: &MemoryStore| {
+            let ledger = store.writer(WriterRole::Daemon).ok()?;
+            let kept = ledger.checkpoints(&pacer_domain::SourceId::new(PART), None);
+            let state = kept.ok()?.into_iter().next()?.state?;
+            Some(String::from_utf8(state).ok()?.contains("40"))
+        };
+        until(&|| percent(&world.store) == Some(true));
+        world.wait(MINUTE);
+        world.store([world.week("acme", 80)]);
+        until(&|| !world.notifier.showing().is_empty());
+        world.hub.stop();
+    });
+}

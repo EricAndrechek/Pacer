@@ -41,7 +41,7 @@ pub fn judge(facts: &Facts, spent: &Spent, wants: &Wants, memory: &mut Memory, s
         });
     };
 
-    if let Some(usd) = Some(wants.day_cost.usd).filter(|_| wants.day_cost.on) {
+    if let Some(usd) = wants.day_cost.on.then_some(wants.day_cost.usd) {
         let key = format!("cost/{usd}");
         if of.rises_to(&key, spent.all.today, usd) {
             let today = spent.all.today;
