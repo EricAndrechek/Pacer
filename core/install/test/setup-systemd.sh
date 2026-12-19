@@ -136,5 +136,78 @@ after_a_restart() {
   [ "$(systemctl is-system-running)" = running ] || systemctl --failed --no-pager
 }
 
+# Nothing of ours is in Claude Code's settings, there is no service, and so nothing that
+# calls a program which is gone.
+nothing_is_left() {
+  for settings in /person/.claude/settings.json /person/acme-claude/settings.json; do
+    grep -qE 'pacer|OTEL_' "$settings" && fail "something is left in $settings"
+  done
+  [ ! -e /person/.config/systemd/user/pacer.service ] || fail 'the service is left'
+  user is-active pacer >/dev/null 2>&1 && fail 'the service still runs'
+  [ "$(user show pacer --property LoadState --value)" = not-found ] || fail 'systemd still knows the service'
+}
+uninstall() {
+  pacer=/person/.local/bin/pacer
+  put_there() {
+    person sh -c 'mkdir -p ~/.local/bin ~/.local/share && mkdir -p -m 700 ~/.local/share/pacer ~/.claude ~/acme-claude &&
+      cp /pacer ~/.local/bin/pacer && echo ~/.local/bin/pacer >~/.local/share/pacer/installed-by-script
+      echo "{}" | tee ~/.claude/settings.json >~/acme-claude/settings.json'
+  }
+  uninstalls() { person sh /w/install.sh --uninstall >/tmp/out 2>&1; }
+  set_up() { logged_in env PACER_DATA_DIR=/person/acme CLAUDE_CONFIG_DIR=/person/acme-claude "$1" setup --yes >/tmp/out 2>&1; }
+
+  echo '  the install script takes back what was set up in folders that its shell does not name'
+  put_there
+  set_up $pacer || fail 'setup in another folder'
+  wait_for user is-active pacer
+  grep -q OTEL_ /person/acme-claude/settings.json || fail 'the test sets up nothing'
+  uninstalls || fail 'uninstall'
+  nothing_is_left
+  [ ! -e $pacer ] || fail 'the program is left'
+  says 'Your history is still in /person/acme.'
+  uninstalls || fail 'a second time'
+  says 'Pacer is not installed.'
+
+  echo '  what cannot be taken back keeps the program, and all of it goes on working'
+  put_there
+  set_up $pacer || fail 'setup in another folder'
+  chown 0:0 /person/acme-claude/settings.json
+  uninstalls && fail 'it says that all went well'
+  says 'Pacer stays'
+  says "PACER_DATA_DIR='/person/acme' $pacer setup --remove"
+  [ -x $pacer ] || fail 'the program is gone'
+  chown 1234:1234 /person/acme-claude/settings.json
+  uninstalls || fail 'once it can be changed'
+  nothing_is_left
+  [ ! -e $pacer ] || fail 'the program is left'
+
+  echo '  another Pacer that the service runs keeps what it set up'
+  put_there
+  install -D -o 1234 -g 1234 -m 755 /pacer /person/brew/Cellar/pacer/1/bin/pacer
+  person mkdir -p /person/brew/opt
+  person ln -s ../Cellar/pacer/1 /person/brew/opt/pacer
+  brew=/person/brew/opt/pacer/bin/pacer
+  set_up $brew || fail 'setup of another program'
+  grep -q "ExecStart=\"$brew\"" /person/.config/systemd/user/pacer.service || fail 'another program in the service'
+  wait_for user is-active pacer
+  uninstalls || fail 'uninstall beside another program'
+  says "$brew is another Pacer"
+  [ ! -e $pacer ] || fail 'the program is left'
+  user is-active pacer >/dev/null || fail 'the service of the other one was ended'
+  uninstalls && fail 'a second time, with another Pacer there'
+  says "$brew setup --remove"
+
+  echo '  a program that somebody deleted by hand: it is said how to go on'
+  rm -r /person/brew
+  uninstalls && fail 'it says that all went well'
+  says 'Install it again with this script'
+  put_there_again() { put_there && cp /tmp/kept /person/acme-claude/settings.json; }
+  cp /person/acme-claude/settings.json /tmp/kept
+  put_there_again
+  uninstalls || fail 'after it was installed again'
+  nothing_is_left
+  rm -r /person/acme /person/acme-claude
+}
+
 "$1"
 echo '  fine'

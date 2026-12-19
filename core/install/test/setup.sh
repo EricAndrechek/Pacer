@@ -20,6 +20,12 @@ shift
 [ $# -gt 0 ] || set -- debian:13 ubuntu:24.04 fedora:43 alpine:3.23
 
 machine=pacer-setup-test-$$
+# The program is the real one. None of the servers that it would ask can be reached.
+nobody=
+for host in pacer.andrechek.com raw.githubusercontent.com github.com api.github.com \
+  objects.githubusercontent.com release-assets.githubusercontent.com api.anthropic.com; do
+  nobody="$nobody --add-host $host:127.0.0.1"
+done
 trap 'docker rm -fv "$machine" >/dev/null 2>&1' EXIT
 
 with_systemd() {
@@ -30,9 +36,10 @@ with_systemd() {
     fedora*) prepare='dnf -q -y install systemd dbus-broker polkit git-core diffutils >/dev/null 2>&1' ;;
     *) return 0 ;;
   esac
-  docker run -d --name "$machine" --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+  # shellcheck disable=SC2086 # several words
+  docker run -d --name "$machine" $nobody --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     --security-opt seccomp=unconfined --cgroupns private --tmpfs /run --tmpfs /tmp \
-    -v "$program:/pacer:ro" -v "$here:/test:ro" "$1" sh -euc "
+    -v "$program:/pacer:ro" -v "$here:/test:ro" -v "$here/..:/w:ro" "$1" sh -euc "
       [ -e /ready ] || { $prepare; useradd --uid 1234 --home-dir /person --create-home person; touch /ready; }
       mount -o remount,rw /sys/fs/cgroup
       exec /lib/systemd/systemd --unit=multi-user.target" >/dev/null
@@ -42,6 +49,7 @@ with_systemd() {
   docker restart -t 5 "$machine" >/dev/null
   is_up
   docker exec "$machine" sh /test/setup-systemd.sh after_a_restart
+  docker exec "$machine" sh /test/setup-systemd.sh uninstall
   docker rm -fv "$machine" >/dev/null
 }
 
@@ -57,7 +65,8 @@ is_up() {
 for image; do
   echo "== $image, without systemd"
   # /full has room for little, and that is taken away bit by bit.
-  docker run --rm --name "$machine" --tmpfs /full:size=1m,mode=1777 \
+  # shellcheck disable=SC2086 # several words
+  docker run --rm --name "$machine" $nobody --tmpfs /full:size=1m,mode=1777 \
     -v "$program:/pacer:ro" -v "$here:/test:ro" -v "$here/..:/w:ro" "$image" \
     sh /test/setup-plain.sh
   with_systemd "$image"

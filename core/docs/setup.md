@@ -124,6 +124,19 @@ Without systemd there is no service, and nothing is said about it: every command
 systemd is asked for by its folder `/run/systemd/system` and the person's bus, so a WSL2 with it and
 one without it are told apart like any other.
 
+## Taking it back
+
+`pacer setup --remove` first looks into its own unit for the folders that setup was given, as the
+next shell need not know them. While a settings file cannot be changed, the service stays: without it
+Claude Code would tell of its requests whoever takes that port next.
+
+`install.sh --uninstall` has the program do that, and takes the program away only if all of it came
+back; otherwise it stays and the script says what to run. It reads the data folder from the unit
+itself, and goes to the one of its own shell and the usual one after that, if there was a setup. A
+program that the script did not bring (Homebrew's, say) and that the service runs keeps its setup: the
+script takes its own program away and says how to have the rest taken back. If the program is gone and
+the setup is not, it says so and not "not installed".
+
 ## `pacer doctor`
 
 Each line is `ok`, `--` (good to know), `!!` (something to do, with what to type) or `??` (could not be

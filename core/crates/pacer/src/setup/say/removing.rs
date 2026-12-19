@@ -70,6 +70,9 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     for (path, kept) in &done.settings {
         text.part([format!("{} was not changed: {kept}.", here.short(path))]);
     }
+    if plan.unit.is_some() && !done.settings.is_empty() {
+        text.part(["The background service stays for now."]);
+    }
     if let Some(why) = &done.service {
         text.part([format!(
             "The background service could not be removed: {why}."

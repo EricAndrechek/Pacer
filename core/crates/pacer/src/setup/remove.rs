@@ -195,7 +195,10 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         }
         moment("settings");
     }
-    if let Some(unit) = &plan.unit {
+    // While Claude Code's settings could not be changed, all of it goes on working: without the
+    // service Claude Code would tell of its requests whoever takes that port next. And only
+    // the unit knows which folder is Pacer's, if the next shell does not.
+    if let Some(unit) = plan.unit.as_ref().filter(|_| done.settings.is_empty()) {
         done.service = stop(unit).err();
         moment("service");
     }

@@ -167,23 +167,70 @@ install_pacer() {
   [ -n "$before" ] || say "Next: $next setup"
 }
 
+# Whether `pacer setup` wrote a service for this person, as its first line says.
+has_unit() { head -n 1 "$unit" 2>/dev/null | grep -q '^# Written by .pacer setup'; }
+
+# in_unit LINE: what stands in the place of \(.*\) in such a line of it, as systemd reads it.
+in_unit() { sed -n "s|^$1\$|\1|p" "$unit" | head -n 1 | sed 's/%%/%/g; s/\\\(.\)/\1/g'; }
+
+is_same() { [ "$(readlink -f "$1")" = "$(readlink -f "$2")" ]; }
+
+# take_back FOLDER: has the program take back what setup did with that data folder. It finds
+# what is Pacer's in Claude Code's settings also where there is no such folder.
+take_back() (
+  # What this shell says of Claude Code's folder need not be what setup was told. The program
+  # looks into the unit for what is not said.
+  if has_unit; then unset CLAUDE_CONFIG_DIR; fi
+  PACER_DATA_DIR=$1 "$program" setup --remove --yes </dev/null && ! has_unit
+)
+
+stay() {
+  fail "Pacer stays, or Claude Code and systemd would go on looking for it. When what it says above \
+is done, run this again, or: PACER_DATA_DIR='$1' $program setup --remove"
+}
+
 uninstall_pacer() {
+  # Where setup was told to work, which this shell need not know.
+  folder=${PACER_DATA_DIR:-$data} runs=
+  if has_unit; then
+    runs=$(in_unit 'ExecStart="\(.*\)" daemon' | sed 's/\$\$/$/g')
+    folder=$(in_unit 'Environment="PACER_DATA_DIR=\(.*\)"')
+    above=$(in_unit 'Environment="XDG_DATA_HOME=\(.*\)"')
+    folder=${folder:-${above:-$HOME/.local/share}/pacer}
+  fi
+  # A program that came another way, as from Homebrew, and that the service runs: what it
+  # set up goes on working without this one, and is not this script's to take apart.
+  other=
+  if [ -x "$runs" ] && ! is_same "$runs" "$program"; then other=$runs; fi
+
   if ! is_ours; then
     [ ! -e "$program" ] || fail "$program was not put there by this script, so it stays."
     rm -f "$note" # of an installation that was killed
+    [ -z "$other" ] || fail "Pacer was not installed by this script, so $other stays. To have what it \
+set up taken back: $other setup --remove"
+    if has_unit || [ -f "$folder/setup.json" ]; then
+      fail "Pacer's program is gone, but not what \`pacer setup\` changed, which only the program can \
+take back. Install it again with this script, and then run this again."
+    fi
     say 'Pacer is not installed.'
     return
   fi
-  # The program has to do this itself, while there is one.
-  setup=${PACER_DATA_DIR:-$data}/setup.json
-  if [ -f "$setup" ]; then
-    "$program" setup --remove --yes || :
-    [ ! -f "$setup" ] || fail "Pacer stays, or Claude Code and systemd would go on looking for it."
+  if [ -z "$other" ]; then
+    take_back "$folder" || stay "$folder"
+    # Setup had another folder before that one, or this shell has.
+    for before in "${PACER_DATA_DIR:-$data}" "$data"; do
+      [ ! -f "$before/setup.json" ] || take_back "$before" || stay "$before"
+    done
   fi
   rm -f "$program" "$note"
   say "Removed $program."
   # Only if there is nothing in it.
-  rmdir "$data" 2>/dev/null || say "Your history is still in $data."
+  rmdir "$data" 2>/dev/null || :
+  if [ -n "$other" ]; then
+    say "$other is another Pacer, and what it set up stays. To have that taken back: $other setup --remove"
+  elif [ -d "$folder" ]; then
+    say "Your history is still in $folder."
+  fi
 }
 
 main() {
@@ -196,6 +243,7 @@ main() {
   program=$bin/pacer
   data=${XDG_DATA_HOME:-$HOME/.local/share}/pacer
   note=$data/installed-by-script
+  unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/pacer.service
   # Another channel, or a copy of your own.
   feed=${PACER_FEED:-https://pacer.andrechek.com/updates/stable.feed}
   case "${1:-}" in
