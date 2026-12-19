@@ -469,7 +469,7 @@ impl World {
             screen.out(&format!("{session:?}"));
         }
         drop(writer);
-        self.kept = Some(known).filter(|_| self.is_kept);
+        self.kept = self.is_kept.then_some(known);
         let said = screen.0.borrow().trim().to_owned();
         (exit, said)
     }
@@ -504,9 +504,10 @@ impl World {
         self.done.stopped += u32::from(is_full);
         self.done.stopped_after += u32::from(is_full && self.was_off);
         let all = binding(&self.all_words);
-        let is_sure = !all.is_empty() && !said.contains("may be billing");
-        let is_roomy = is_sure && all.iter().all(|(_, level)| *level <= ROOMY);
-        if exit == PAUSE && is_roomy {
+        let is_roomy = !all.is_empty() && all.iter().all(|(_, level)| *level <= ROOMY);
+        // It can be in doubt whose the session is, and then says so or names the login.
+        let is_sure = said.contains("this login") && !said.contains("may be billing");
+        if exit == PAUSE && is_sure && is_roomy {
             return Err(format!("paused, with {all:?} of login {login}"));
         }
         self.done.let_go += u32::from(is_roomy && exit == GO);
@@ -534,6 +535,11 @@ impl World {
             }
             58..62 if self.off == 0 => {
                 let is_behind = self.dice.is(25);
+                if is_behind {
+                    // What a clock that is behind finds waiting looks as if one that was
+                    // ahead wrote it. A daemon leaves nothing waiting.
+                    self.gate(nth, model, false);
+                }
                 let off = self.dice.between(5 * MINUTE, 30 * HOUR);
                 (self.off, self.was_off) = (if is_behind { -off } else { off }, true);
                 self.pass(0);
@@ -591,7 +597,12 @@ fn nobody_is_let_go_at_a_full_limit() {
         .iter()
         .min_by_key(|it| (it.contains(": paused"), it.len()))
     {
-        panic!("{} of {count} days go wrong:\n{first}", wrong.len());
+        let all: Vec<_> = wrong.iter().filter_map(|it| it.lines().next()).collect();
+        panic!(
+            "{} of {count} days go wrong:\n{}\nThe shortest:\n{first}",
+            wrong.len(),
+            all.join("\n")
+        );
     }
     let sum = |of: fn(&Done) -> u32| days.iter().flatten().map(of).sum::<u32>();
     let (stopped, after) = (sum(|it| it.stopped), sum(|it| it.stopped_after));

@@ -28,7 +28,8 @@ from the facts, so it can change at any time and correct what came before.
   they ask again.
 - **A clock that was wrong** (`pacer-domain`, `clock.rs`). One that was set back to before the
   running window began, and is right again: what was told meanwhile keeps its early date, so
-  something older can count until the limit is told again. One that was ahead, when no Pacer ran
+  something older can count until the limit is told again. And what waited in the inbox when it
+  was set back looks like written by a clock that was ahead. One that was ahead, when no Pacer ran
   between its being put right and the time that it had shown: those dates look like any other.
   What was seen of the machine and of folders keeps its date, and requests follow the links.
 - **A fall that was told once,** within ten minutes of a higher level by a longer request, is

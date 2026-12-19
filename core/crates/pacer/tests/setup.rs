@@ -399,11 +399,11 @@ fn now() -> i64 {
     now.as_millis().try_into().unwrap()
 }
 
-/// What the plugin leaves after an answer (`core/docs/inbox.md`).
 /// When its windows end, by the plugin's two ways of hearing of them. That they agree is
 /// what tells that both are about one account.
 const RESETS: (&str, i64) = ("2099-01-01T00:00:00.000Z", 4_070_908_800);
 
+/// What the plugin leaves after an answer (`core/docs/inbox.md`).
 fn reading(home: &Home, at: i64) {
     let message = serde_json::json!({
         "v": 1, "at": at, "session": "s1", "client": "2.1.330",
