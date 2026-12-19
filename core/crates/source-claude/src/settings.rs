@@ -88,7 +88,7 @@ impl Wanted {
             entries.push(format!("\"{PLUGINS}\": {{ {} }}", new.join(", ")));
         }
         if let Some(step) = &self.step
-            && !there.has_own_line
+            && there.own_line.is_none()
             && there.step.as_ref() != Some(step)
         {
             entries.push(format!(
@@ -411,8 +411,8 @@ pub struct InPlace {
     /// Where the marketplace is said to be.
     pub folder: Option<String>,
     pub step: Option<Step>,
-    /// The person has a statusline of their own.
-    pub has_own_line: bool,
+    /// The command of the person's own statusline, if they have one.
+    pub own_line: Option<String>,
     /// What the settings set for Claude Code's own processes, and so for the plugins:
     /// another data folder there than here, and the two do not meet.
     pub data_dir: Option<String>,
@@ -449,14 +449,13 @@ pub fn in_place(text: &str) -> Result<InPlace, Unusable> {
     let word = |value: &serde_json::Value| value.as_str().map(str::to_owned);
     let command = value[STATUSLINE][COMMAND].as_str().unwrap_or_default();
     let step = Step::of(command);
+    let own = &command[step.as_ref().map_or(0, |(_, length)| *length)..];
+    let has_own = !own.trim().is_empty() || step.is_none() && !value[STATUSLINE].is_null();
     Ok(InPlace {
         plugins: of(true),
         turned_off: of(false),
         folder: word(&value[MARKETPLACES][MARKETPLACE]["source"]["path"]),
-        has_own_line: match &step {
-            Some((_, length)) => !command[*length..].trim().is_empty(),
-            None => !value[STATUSLINE].is_null(),
-        },
+        own_line: has_own.then(|| own.to_owned()),
         step: step.map(|(step, _)| step),
         data_dir: word(&value["env"]["PACER_DATA_DIR"]),
         data_home: word(&value["env"]["XDG_DATA_HOME"]),

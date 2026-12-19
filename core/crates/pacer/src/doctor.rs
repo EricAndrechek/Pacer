@@ -130,7 +130,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let claude = Claude::find(&places(&here));
     let mut checks = vec![];
     let store = store::look(&here, &mut checks);
-    claude::look(&here, &claude, record.as_ref(), &mut checks);
+    claude::look(&here, &claude, &mut checks);
     let pacer = store.as_ref();
     daemon::look(&here, pacer, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);

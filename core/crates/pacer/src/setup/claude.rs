@@ -40,6 +40,8 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Obstacle {
     pub file: PathBuf,
+    /// An organization's, which the person cannot change.
+    pub managed: bool,
     pub policy: Policy,
 }
 
@@ -88,7 +90,11 @@ impl Claude {
             let text = fs::read_to_string(&file).unwrap_or_default();
             let policy = settings::what_is_off(&text, managed);
             if policy.is_any() {
-                obstacles.push(Obstacle { file, policy });
+                obstacles.push(Obstacle {
+                    file,
+                    managed,
+                    policy,
+                });
             }
         };
         look(Path::new(MANAGED).join("managed-settings.json"), true);
@@ -191,7 +197,8 @@ pub fn need(found: &Settings, plugins: &[Plugin], step: bool, data: &Path) -> Ne
     };
     let in_front = |there: &InPlace| {
         let step = wanted.step.as_ref()?;
-        (there.has_own_line && there.step.as_ref() != Some(step)).then(|| step.before("x"))
+        let own = there.own_line.as_ref()?;
+        (there.step.as_ref() != Some(step)).then(|| step.before(own))
     };
     let by_hand = |why: String| {
         let mut entries = wanted.clone();

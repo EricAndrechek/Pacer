@@ -233,9 +233,8 @@ fn what_is_shown_is_what_is_added() {
                     None => whole[key] = new.clone(),
                 }
             }
-            if let (true, Some(step)) = (there.has_own_line, &wanted.step) {
-                let command = whole[STATUSLINE][COMMAND].as_str().unwrap_or_default();
-                whole[STATUSLINE][COMMAND] = (step.before(command) + command).into();
+            if let (Some(command), Some(step)) = (there.own_line, &wanted.step) {
+                whole[STATUSLINE][COMMAND] = (step.before(&command) + &command).into();
             }
             let change = add(text, &wanted).expect("JSON");
             assert_eq!(value(&change.text), whole, "{text}");
@@ -259,7 +258,8 @@ fn what_is_in_place_is_seen() {
     assert_eq!(found.plugins, [Plugin::Agents]);
     assert_eq!(found.turned_off, [Plugin::Readings]);
     assert_eq!(found.data_dir.as_deref(), Some("/data/pacer"));
-    assert!(found.has_own_line && found.step.is_none() && found.is_any());
+    assert_eq!(found.own_line.as_deref(), Some("date"));
+    assert!(found.step.is_none() && found.is_any());
     assert!(!in_place("{}").expect("JSON").is_any());
     assert!(in_place("{").is_err());
 }

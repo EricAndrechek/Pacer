@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::claude::{Need, Obstacle};
@@ -208,10 +209,23 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
         text.part(lines);
     }
     if let Some(client) = plan.old_client {
-        text.part([
-            format!("Claude Code {client} was used here last, and plugins need 2.1.321 or later."),
-            "Run `pacer setup` again once it is updated.".to_owned(),
-        ]);
+        let first = ClientVersion::FIRST_WITH_PLUGINS;
+        let mut lines = vec![];
+        if !matches!(plan.step, Some(Why::Old(_))) {
+            lines.push(format!(
+                "Claude Code {client}, used here last, is too old for Pacer's plugin."
+            ));
+        }
+        lines.push(format!(
+            "Run `pacer setup` again once Claude Code is {first} or later."
+        ));
+        if plan.tells_nothing {
+            lines.push(
+                "Until then, `pacer setup --statusline` lets the statusline tell the limits."
+                    .into(),
+            );
+        }
+        text.part(lines);
     }
     if let (Some(obstacle), None) = (&plan.obstacle, plan.old_client) {
         text.part([

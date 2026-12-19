@@ -62,6 +62,8 @@ pub struct Plan {
     pub agents_missing: bool,
     /// The plugin was left out for this.
     pub old_client: Option<ClientVersion>,
+    /// And there is no statusline step in its place.
+    pub tells_nothing: bool,
     /// It is on, and does nothing while this is so.
     pub obstacle: Option<Obstacle>,
     /// Settings that make Claude Code look for Pacer somewhere else.
@@ -87,6 +89,7 @@ impl Plan {
                 self.service,
                 Service::ByHand(..) | Service::NotOurs(_) | Service::Impossible(_)
             )
+            || self.tells_nothing
             || self.agents_missing
             || self.step_missing && self.step == Some(Why::Asked)
     }
@@ -119,6 +122,8 @@ pub fn make(
         (found.path.clone(), behind, need)
     });
     let settings: Vec<_> = settings.collect();
+    let tells_nothing =
+        old_client.is_some() && !claude.has_step() && (step.is_none() || step_missing);
     if claude.has_step() && step != Some(Why::Asked) {
         step = None;
     }
@@ -135,6 +140,7 @@ pub fn make(
         agents_missing,
         obstacle: claude.plugins_are_off().cloned(),
         old_client,
+        tells_nothing,
         elsewhere: elsewhere(here, claude),
         not_logged_in: has_service && systemd == Systemd::NotForThisUser,
         linger: has_service

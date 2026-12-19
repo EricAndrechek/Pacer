@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use pacer_platform_native::commands::run_with;
 use pacer_platform_native::files::make_folder;
+use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::Check;
-use crate::setup::{Claude, Here, Record, Settings, carried, elsewhere};
+use crate::setup::{Claude, Here, Settings, carried, elsewhere};
 
 const ABOUT: &str = "claude";
 const PLUGIN: &str = "plugin";
@@ -19,7 +20,7 @@ const LINE: &str = "statusline";
 
 const SETUP: &str = "pacer setup";
 
-pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut Vec<Check>) {
+pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
     let step = claude.has_step();
     match (claude.used.first(), claude.is_old()) {
         (None, _) => checks.push(Check::note(ABOUT, "Claude Code was not used here yet.")),
@@ -32,8 +33,9 @@ pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut 
             Check::todo(
                 ABOUT,
                 format!(
-                    "{client} is too old for the plugin, which needs 2.1.321. Update it and run \
-                     setup again, or let the statusline report."
+                    "{client} is too old for the plugin, which needs {}. Update it and run setup \
+                     again, or let the statusline report.",
+                    ClientVersion::FIRST_WITH_PLUGINS
                 ),
             )
             .run("claude update && pacer setup")
@@ -57,7 +59,8 @@ pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut 
             ),
         ));
     }
-    if record.is_none() && !claude.has_plugin(Plugin::Readings) && !step {
+    let has_any = Plugin::ALL.iter().any(|plugin| claude.has_plugin(*plugin));
+    if !has_any && !step {
         return;
     }
     if carried::is_written(&here.data) {
@@ -123,13 +126,17 @@ fn obstacles(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
         let file = here.short(&obstacle.file);
         let policy = &obstacle.policy;
         checks.push(match (policy.plugins, policy.statusline) {
-            (Some(key), Some(_)) => Check::todo(
-                PLUGIN,
-                format!(
+            (Some(key), Some(_)) => {
+                let text = format!(
                     "“{key}” in {file} keeps every plugin and the statusline from working. Usage \
                      is counted, and limits are not known while that is so."
-                ),
-            ),
+                );
+                if obstacle.managed {
+                    Check::note(PLUGIN, text)
+                } else {
+                    Check::todo(PLUGIN, text)
+                }
+            }
             (Some(key), None) if claude.has_step() => Check::note(
                 PLUGIN,
                 format!("“{key}” in {file} keeps it from working. The statusline step reports."),
