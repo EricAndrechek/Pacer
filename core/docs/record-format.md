@@ -61,6 +61,8 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   names whose limit it is, its `window`, `scope`, `scope_of`, `source` and the minute.
   Whose: the `account`, else the `writer` and its `login`, else the `session`, else the
   `writer`.
+  What a source says of an account and of none of its limits, such as how much was paid for
+  beyond the plan, is in the extras of the first reading from each time it was said.
 - **account**: from `at` on, a session, or else a login (`login`; absent for the machine's
   ordinary one), belonged to `account`.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a

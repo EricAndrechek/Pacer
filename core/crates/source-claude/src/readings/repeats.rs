@@ -116,7 +116,11 @@ fn says_the_same(a: &LimitReading, b: &LimitReading) -> bool {
         (None, None) => true,
         _ => false,
     };
-    cycle && a.amount == b.amount && a.refusing == b.refusing && a.at_end == b.at_end
+    cycle
+        && a.amount == b.amount
+        && a.refusing == b.refusing
+        && a.at_end == b.at_end
+        && a.extras == b.extras
 }
 
 #[cfg(test)]
