@@ -76,6 +76,8 @@ pub struct AllProjects {
     pub generated_at: Moment,
     pub revision: u64,
     pub projects: Vec<Project>,
+    /// What to show for the ids of the other lists that are no project of their own.
+    pub others: Vec<ProjectIs>,
     /// What people said about two of them.
     pub pairs: Vec<Pair>,
     /// Two that may be one, and nobody said anything yet.
@@ -86,6 +88,10 @@ pub struct AllProjects {
 pub struct Project {
     #[serde(flatten)]
     pub is: ProjectIs,
+    /// What was at its folder on this computer when somebody looked last: `repository`,
+    /// `plain` or `gone`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     /// Every other name that counts for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,

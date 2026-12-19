@@ -12,6 +12,7 @@
 
 mod choice;
 mod groups;
+mod inside;
 mod name;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,7 @@ use crate::{FolderObservation, FolderState, ProjectId, UtcMs, WriterId};
 
 pub use choice::{ProjectChoice, ProjectPair};
 use groups::Groups;
+pub use inside::Inside;
 
 /// Raised with every change to what [`projects_of`] answers, so that a store
 /// knows its totals by project are out of date.

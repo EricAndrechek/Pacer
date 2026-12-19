@@ -206,6 +206,16 @@ fn two_projects_are_joined_and_split_with_a_daemon_and_without() {
             assert_eq!(all["projects"].as_array().unwrap().len(), 1);
             let all = daemon.json("/v1/projects");
             assert_eq!(all["pairs"][0]["one"], true);
+            let others = all["others"].as_array().unwrap();
+            assert_eq!(others.len(), 1, "{all}");
+            assert_eq!(others[0]["id"], all["pairs"][0]["project"]);
+            assert_eq!(others[0]["name"], "globex");
+            assert!(
+                others[0]["path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/work/globex")
+            );
         }
         // By a name that is not shown any more.
         home.text("projects split globex acme");
