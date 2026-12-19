@@ -193,7 +193,9 @@ impl Asked<'_> {
                 _ => session.before = Some(account.clone()),
             }
         }
+        let is_apart = owners.is_apart(&id);
         match owners.default_login(self.here) {
+            _ if is_apart => {}
             Some(login) if login.account == account => session.since = Some(login.changed),
             // It worked on the login that was the machine's before, and has had no answer
             // since it changed. Whether it followed is not known.

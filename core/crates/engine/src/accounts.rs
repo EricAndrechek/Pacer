@@ -1,6 +1,6 @@
 //! Which accounts there are, and which one is used now.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{AccountId, AccountLink, Evidence, SessionId, UtcMs, WriterId};
 use pacer_ports::{Store, StoreResult};
@@ -51,6 +51,8 @@ pub struct KnownAccounts {
     login: Login,
     /// The last link of each session.
     sessions: BTreeMap<SessionId, (UtcMs, AccountId)>,
+    /// Those that do not go along when the login of this computer changes.
+    apart: BTreeSet<SessionId>,
     /// The one that was heard of last.
     last: Option<Current>,
 }
@@ -62,6 +64,12 @@ pub(crate) fn is_of_machine(link: &AccountLink, here: &WriterId) -> bool {
     ordinary && link.writer == *here && link.evidence != Evidence::ResetTime
 }
 
+/// Whether `link` is of a session that never was on the login of the computer, such as one
+/// of a program that signs in by itself.
+pub(crate) fn is_apart(link: &AccountLink) -> bool {
+    link.session.is_some() && link.evidence == Evidence::SessionRecord
+}
+
 impl KnownAccounts {
     pub fn read(store: &dyn Store, now: UtcMs) -> StoreResult<Self> {
         let mut known = Self::default();
@@ -71,6 +79,9 @@ impl KnownAccounts {
         for link in links {
             let is_of_machine = is_of_machine(&link, store.id());
             let at = link.at;
+            if is_apart(&link) {
+                known.apart.extend(link.session.clone());
+            }
             let Some(account) = link.account.clone() else {
                 match link.session {
                     Some(session) => drop(known.sessions.remove(&session)),
@@ -150,6 +161,15 @@ impl KnownAccounts {
     /// of its own.
     pub fn current_of(&self, session: &SessionId) -> Option<Current> {
         let own = self.sessions.get(session);
+        let its_own = || {
+            own.map(|(_, account)| Current {
+                account: account.clone(),
+                since: None,
+            })
+        };
+        if self.apart.contains(session) {
+            return its_own();
+        }
         let is_newer = |since: UtcMs| own.is_none_or(|(at, _)| since > *at);
         match (&self.login, own) {
             (Login::Nobody(since), _) if is_newer(*since) => return None,
@@ -161,10 +181,7 @@ impl KnownAccounts {
             }
             _ => {}
         }
-        own.map(|(_, account)| Current {
-            account: account.clone(),
-            since: None,
-        })
+        its_own()
     }
 }
 
@@ -285,6 +302,41 @@ mod tests {
         assert_eq!(of("late"), since("one", None));
         assert_eq!(of("same"), since("two", Some(3)));
         assert_eq!(of("never heard of"), since("two", Some(3)));
+    }
+
+    /// Claude Desktop's: who signs in to Claude Code since then changes nothing.
+    #[test]
+    fn a_session_with_a_login_of_its_own_stays_on_it() {
+        let store = MemoryStore::default();
+        let link = |at, whose: &str, session: Option<&str>, evidence| AccountLink {
+            provider: ProviderId::new("agent"),
+            writer: store.id().clone(),
+            at: UtcMs(at),
+            account: (!whose.is_empty()).then(|| account(whose)),
+            session: session.map(SessionId::new),
+            login: None,
+            evidence,
+            plan: None,
+            name: None,
+            extras: Extras::default(),
+        };
+        let batch = Batch {
+            facts: vec![
+                link(1, "one", None, Evidence::LoginFile).into(),
+                link(2, "one", Some("its"), Evidence::SessionRecord).into(),
+                link(2, "", Some("nobodys"), Evidence::SessionRecord).into(),
+                link(3, "two", None, Evidence::LoginFile).into(),
+            ],
+            ..Batch::default()
+        };
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+        drop(ledger);
+        let known = KnownAccounts::read(&store, UtcMs(9)).unwrap();
+        let of = |session| known.current_of(&SessionId::new(session));
+        assert_eq!(of("its"), since("one", None));
+        assert_eq!(of("nobodys"), None);
+        assert_eq!(of("another"), since("two", Some(3)));
     }
 
     #[test]

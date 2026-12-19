@@ -16,7 +16,7 @@ use pacer_ports::{StoreResult, Views};
 
 use super::logins::{Limit, Whose, length, limit, teller, whose};
 use super::{DefaultLogin, account_name, name_of};
-use crate::accounts::is_of_machine;
+use crate::accounts::{is_apart, is_of_machine};
 
 /// How far before what is needed to begin, so that what a session said first is there to
 /// compare with what it says again.
@@ -149,6 +149,12 @@ impl Owners {
             Some((reading, whose)) => Some((name_of(whose?), reading.at)),
             None => link.and_then(|link| Some((link_name(link)?, link.at))),
         }
+    }
+
+    /// Whether a session has a login of its own, whatever the machine is on.
+    pub(super) fn is_apart(&self, session: &SessionId) -> bool {
+        let mut links = self.links.iter();
+        links.any(|link| link.session.as_ref() == Some(session) && is_apart(link))
     }
 
     /// Another login than `account` that its last answer may have been of: it was shown
