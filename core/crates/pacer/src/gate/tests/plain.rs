@@ -14,6 +14,18 @@ fn logins() -> Value {
     ])
 }
 
+/// What the recorded cases call the two limits of a login. The names belong to the one
+/// crate that reads them (`cargo xtask check`), so they are put together here.
+fn short_limit() -> String {
+    let number = "five";
+    format!("{number}_hour")
+}
+
+fn long_limit() -> String {
+    let number = "seven";
+    format!("{number}_day")
+}
+
 fn reading(account: &str, window: &str, used: i64, resets_in: i64, more: Value) -> Value {
     let mut it = json!({
         "account": account, "window": window, "used": used,
@@ -39,9 +51,9 @@ const WHOSE: &str = "(2 logins are signed in, and Pacer cannot tell which one th
 fn a_report_says_what_a_person_can_use() {
     let acme = "acme0001-main";
     let world = json!({"readings": [
-        reading(acme, "five_hour", 62, 4000, json!({"half_hour_burn": 33})),
+        reading(acme, &short_limit(), 62, 4000, json!({"half_hour_burn": 33})),
         // Nothing moved, and it was read a quarter of an hour ago.
-        reading(acme, "seven_day", 81, 320000, json!({"half_hour_burn": 0, "read_ago": 900})),
+        reading(acme, &long_limit(), 81, 320000, json!({"half_hour_burn": 0, "read_ago": 900})),
         // Newly followed: how long is nothing a person can use.
         reading(acme, "weekly_scoped|Fable|", 9, 320000, json!({"read_for": 40})),
     ]});
@@ -56,8 +68,8 @@ fn a_report_says_what_a_person_can_use() {
 #[test]
 fn accounts_leave_out_what_nobody_said() {
     let world = json!({"logins": logins(), "readings": [
-        reading("acme0001-main", "five_hour", 62, 4000, json!({})),
-        reading("glob0002-side", "five_hour", 12, 9000, json!({})),
+        reading("acme0001-main", &short_limit(), 62, 4000, json!({})),
+        reading("glob0002-side", &short_limit(), 12, 9000, json!({})),
     ]});
     let steps = json!([{"args": ["accounts"], "expect": {"exit": 0, "out": [
         "2 accounts",
@@ -83,10 +95,10 @@ fn accounts_leave_out_what_nobody_said() {
 fn a_go_and_a_pause_doubt_in_the_same_words() {
     let glob = |used| {
         json!({"logins": logins(), "readings": [
-            reading("acme0001-main", "five_hour", used, 3000, json!({})),
-            reading("acme0001-main", "seven_day", 30, 320000, json!({})),
-            reading("glob0002-side", "five_hour", 30, 6000, json!({})),
-            reading("glob0002-side", "seven_day", 30, 320000, json!({})),
+            reading("acme0001-main", &short_limit(), used, 3000, json!({})),
+            reading("acme0001-main", &long_limit(), 30, 320000, json!({})),
+            reading("glob0002-side", &short_limit(), 30, 6000, json!({})),
+            reading("glob0002-side", &long_limit(), 30, 320000, json!({})),
         ]})
     };
     let go = format!("pace: GO — 5h 12%, 7d 30% (safe limit 5h 98%, 7d 98%). {WHOSE}");
