@@ -12,7 +12,7 @@ use pacer_domain::gate::Unread;
 use pacer_domain::{Fact, UtcMs};
 use pacer_engine::limits::{Asked, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
-use pacer_platform_native::local_zone;
+use pacer_platform_native::{Locations, local_zone};
 use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
 
 use super::known::{Io, Known, Trouble};
@@ -27,6 +27,17 @@ const MOMENT: i64 = 1_000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
+    if let Ok(places) = Locations::find()
+        && let Err(refused) = crate::open::root_in_the_home_of_another(&places)
+    {
+        // Nothing is written, and nothing is judged: the work goes on.
+        let _ = writeln!(
+            io::stderr(),
+            "pace: no Pacer to read — {} Proceeding ungated.",
+            refused.message()
+        );
+        return 2;
+    }
     let all = std::env::vars_os();
     let texts =
         all.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));

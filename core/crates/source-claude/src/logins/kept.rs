@@ -57,9 +57,42 @@ impl Kept {
     }
 }
 
-/// Whoever reads the file, also after a power cut, finds all of the old or of the new one.
+/// Whoever reads the file, also after a power cut, finds all of the old or of the new one:
+/// it is on the disk before it takes the place of the old. For its owner alone, as the other
+/// files of Pacer's are.
 fn replace(file: &Path, text: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+
     let beside = file.with_extension("new");
-    fs::write(&beside, text)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut new = options.open(&beside)?;
+    new.write_all(text)?;
+    new.sync_all()?;
+    drop(new);
     fs::rename(&beside, file)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn what_is_kept_is_for_its_owner_alone_and_leaves_nothing_beside_it() {
+        let folder = std::env::temp_dir().join(format!("pacer-kept-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("limits-asked.json");
+        let mut kept = Kept::load(file.clone());
+        kept.save(UtcMs(1_000)).unwrap();
+        kept.save(UtcMs(2_000)).unwrap();
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let names: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1);
+        let _ = fs::remove_dir_all(&folder);
+    }
 }

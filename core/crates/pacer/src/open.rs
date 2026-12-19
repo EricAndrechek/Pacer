@@ -39,11 +39,17 @@ const BETWEEN: Duration = Duration::from_millis(100);
 
 pub fn locations() -> Result<Locations, Failure> {
     let places = find_places()?;
-    // Every command that can write: root's files in somebody's home stay theirs to deal with.
-    if let Ok(found) = fs::metadata(&places.home) {
-        not_root_in_a_home_of_another(&places.home, found.uid(), user())?;
-    }
+    root_in_the_home_of_another(&places)?;
     Ok(places)
+}
+
+/// Every command that can write: root's files in somebody's home stay theirs to deal with.
+/// The gate asks before it writes its own state, which is in that home too.
+pub fn root_in_the_home_of_another(places: &Locations) -> Result<(), Failure> {
+    match fs::metadata(&places.home) {
+        Ok(found) => not_root_in_a_home_of_another(&places.home, found.uid(), user()),
+        Err(_) => Ok(()),
+    }
 }
 
 /// With `sudo` the home folder can stay the person's, and what root writes there they
