@@ -616,6 +616,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pacer-alerts"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
+ "pacer-ports",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pacer-api"
 version = "0.1.0"
 dependencies = [

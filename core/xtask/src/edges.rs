@@ -45,6 +45,10 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-platform-native", PLAIN)
     },
     krate("pacer-engine", PLAIN),
+    Crate {
+        outside: Some(&["serde", "serde_json"]),
+        ..krate("pacer-alerts", PLAIN)
+    },
     krate("pacer-forecast", PLAIN),
     // Every server is asked through it, so that there is one TLS stack to look at.
     krate("pacer-online", PLAIN),
@@ -62,7 +66,13 @@ const CRATES: &[Crate] = &[
     krate("pacer-api", &["pacer-domain"]),
     krate(
         "pacer-daemon",
-        &["pacer-domain", "pacer-ports", "pacer-engine", "pacer-api"],
+        &[
+            "pacer-domain",
+            "pacer-ports",
+            "pacer-engine",
+            "pacer-alerts",
+            "pacer-api",
+        ],
     ),
     krate(
         "pacer-client",

@@ -11,6 +11,7 @@ publish = false
 
 # Every dependency of every crate is named here once, with the reason it exists.
 [workspace.dependencies]
+pacer-alerts = { path = "crates/alerts" }
 pacer-domain = { path = "crates/domain" }
 pacer-api = { path = "crates/api" }
 pacer-client = { path = "crates/client" }
