@@ -1,34 +1,73 @@
-//! The background service: what systemd is told about it.
+//! The background service: the file that says what it is, for systemd or for launchd on a
+//! Mac, which have a module each with what differs.
 
 use std::env;
 use std::ffi::OsString;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use pacer_platform_native::Locations;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
+use pacer_platform_native::services::Manager;
 
 use super::claude::read_if_file;
-use super::environment::{Environment, line, lines, quoted};
+use super::differs::typed;
+use super::environment::{Environment, line, lines};
 use super::fence;
-use crate::MAKES_NO_SENSE;
 
-pub const NAME: &str = "pacer.service";
+// Each is built on both systems, so that a change made on one does not break the other.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod launchd;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod systemd;
 
-/// What it said last, for a person to type.
-pub const LOG: &str = "journalctl --user -u pacer -n 20";
+#[cfg(target_os = "macos")]
+use launchd as system;
+#[cfg(not(target_os = "macos"))]
+use systemd as system;
 
-/// By this a file is known to be setup's, and may be written again and taken away.
-const OURS: &str = "# Written by `pacer setup`";
+pub use system::{END, NAME, NO_PROGRAM, RESTART, escaped, folder, log_command, plain, start};
+use system::{OURS, USUAL_PATH, place};
 
 /// So many starts within so many minutes, and systemd gives up: one that falls over each time
 /// would otherwise be started for ever, and nobody would be told. `doctor` says so.
 pub const STARTS: u32 = 10;
 pub const WITHIN: u32 = 10;
 
-/// Where programs are found without anybody saying so. The daemon runs git.
-const USUAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+/// In Pacer's folder, what the service says on a Mac. systemd keeps that itself.
+pub const LOG_FILE: &str = "daemon.log";
+
+/// launchd adds to it for ever, also where a daemon ends at once each time.
+const LONGEST_LOG: u64 = 1024 * 1024;
+
+/// For the daemon, as it starts.
+pub fn keep_log_short(data: &Path) {
+    let log = data.join(LOG_FILE);
+    if fs::metadata(&log).is_ok_and(|found| found.is_file() && found.len() > LONGEST_LOG) {
+        // It goes on as it is if this fails.
+        let _ = fs::File::options().write(true).truncate(true).open(&log);
+    }
+}
+
+/// What looks after services here, as far as this program may tell it anything (`fence`).
+pub fn manager() -> Manager {
+    if fence::may_start_services() {
+        Manager::find()
+    } else {
+        Manager::None
+    }
+}
+
+/// Whether this program is a part of the Mac app, which then starts the service itself.
+pub fn is_in_app() -> bool {
+    cfg!(target_os = "macos") && own_path().is_ok_and(|program| is_within_app(&program))
+}
+
+fn is_within_app(program: &Path) -> bool {
+    let is_app = |folder: &Path| folder.extension().is_some_and(|it| it == "app");
+    let mut above = program.ancestors();
+    above.any(|it| it.ends_with("Contents") && it.parent().is_some_and(is_app))
+}
 
 /// The unit's file, and what it is to hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +98,7 @@ impl Unit {
         let program = text(program)?;
         let passed_on = passed_on(here)?;
         let mut environment = passed_on.all;
-        // Where systemd looks is up to it, and git may be elsewhere.
+        // Where it looks by itself is up to the system, and git may be elsewhere.
         let git = on_path("git").and_then(|git| Some(git.parent()?.to_owned()));
         let path = match git.as_deref().map(text).transpose()? {
             Some(folder) if !USUAL_PATH.split(':').any(|usual| usual == folder) => {
@@ -70,7 +109,11 @@ impl Unit {
         environment.push(("PATH", path));
         Ok(Self {
             path: place(here),
-            text: unit(&program, &environment),
+            text: system::text(
+                &program,
+                &lines(&environment),
+                &text(&here.data.join(LOG_FILE))?,
+            ),
             kept: passed_on.kept,
         })
     }
@@ -111,51 +154,28 @@ impl Unit {
         place.replace(Some(self.text.as_bytes()))
     }
 
-    /// What `systemctl --user enable` does, for when there is nobody to tell.
+    /// What its manager would do for it to start at the next login, for when there is nobody to
+    /// tell.
     pub fn link(&self) -> io::Result<()> {
-        let at = self.wanted();
-        make_folder(at.parent().unwrap_or(Path::new("/")))?;
-        match symlink(&self.path, &at) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            linked => linked,
-        }
+        system::link(&self.path)
     }
 
     pub fn is_linked(&self) -> bool {
-        fs::symlink_metadata(self.wanted()).is_ok()
+        system::is_linked(&self.path)
     }
 
-    fn wanted(&self) -> PathBuf {
-        let wants = self.path.with_file_name("default.target.wants");
-        wants.join(NAME)
-    }
-
-    /// Takes the file away, and the folders that are empty then.
+    /// Takes the file away, and what was made for it.
     pub fn remove(&self) -> Result<(), String> {
         fence::check(&self.path).map_err(|error| error.message)?;
-        if let Err(error) = fs::remove_file(self.wanted())
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error.to_string());
-        }
-        if let Err(error) = fs::remove_file(&self.path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error.to_string());
-        }
-        if let Some(wants) = self.wanted().parent() {
-            let _ = fs::remove_dir(wants);
-        }
-        // `systemd/user` and `systemd`, if nothing else is in them.
-        for folder in self.path.ancestors().skip(1).take(2) {
-            let _ = fs::remove_dir(folder);
-        }
-        Ok(())
+        system::remove(&self.path).map_err(|error| error.to_string())
     }
 }
 
-fn place(here: &Locations) -> PathBuf {
-    here.config.join("systemd/user").join(NAME)
+pub fn remove_if_there(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 /// The unit that an earlier setup wrote, if there is one.
@@ -169,44 +189,13 @@ pub fn passed_on(here: &Locations) -> Result<Environment, String> {
     Environment::of(|name| env::var_os(name), written(here).as_deref())
 }
 
-/// It ends well when its program was replaced, to be started again as the new one. Not
-/// restricted by `PrivateTmp`, `ProtectHome` and the like: it looks at the folders that
-/// work is done in, wherever they are.
-fn unit(program: &str, environment: &[(&str, String)]) -> String {
-    let environment = lines(environment);
-    let seconds = WITHIN * 60;
-    // A dollar sign is a variable in a command and only there.
-    let program = quoted(program).replace('$', "$$");
-    format!(
-        "\
-{OURS}, which writes it again; `pacer setup --remove` takes it away.
-# For changes of your own: systemctl --user edit pacer
-[Unit]
-Description=Pacer, which keeps track of what coding agents use
-Documentation=https://pacer.andrechek.com
-StartLimitIntervalSec={seconds}
-StartLimitBurst={STARTS}
-
-[Service]
-ExecStart={program} daemon
-Restart=always
-RestartSec=5
-# A command that makes no sense makes none the next time, and a second daemon for the same
-# folder is one.
-RestartPreventExitStatus={MAKES_NO_SENSE}
-TimeoutStopSec=5
-# It has the token of a login in memory.
-LimitCORE=0
-{environment}
-[Install]
-WantedBy=default.target
-"
-    )
-}
-
 fn text(path: &Path) -> Result<String, String> {
-    line(path.as_os_str())
-        .ok_or_else(|| format!("the name {} cannot be written into a unit", path.display()))
+    line(path.as_os_str()).ok_or_else(|| {
+        format!(
+            "the name {} cannot be written into the service's file",
+            path.display()
+        )
+    })
 }
 
 /// The path of this program that will still be right after an update: not a version's
@@ -221,6 +210,22 @@ pub fn own_path() -> io::Result<PathBuf> {
     let known = homebrew.filter(is_running);
     let found = known.or_else(|| all_on_path("pacer".as_ref()).find(is_running));
     Ok(found.unwrap_or(running))
+}
+
+/// What a shell starts as `pacer`, if that is another program than this one: on a Mac with the
+/// app it is the app's.
+pub fn other_on_path() -> Option<PathBuf> {
+    let (first, running) = (on_path("pacer")?, env::current_exe().ok()?);
+    (first.canonicalize().ok()? != running.canonicalize().ok()?).then_some(first)
+}
+
+/// What to type for this program, whatever `pacer` is in a shell.
+pub fn typed_out(here: &Locations) -> String {
+    match (other_on_path(), own_path()) {
+        // A shell knows this sign too where a command begins, and people read it better.
+        (Some(_), Ok(own)) => typed(&own, &here.home).replacen("\"$HOME\"/", "~/", 1),
+        _ => "pacer".to_owned(),
+    }
 }
 
 pub fn on_path(name: &str) -> Option<PathBuf> {
@@ -242,33 +247,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_unit_says_what_the_daemon_needs() {
-        let environment = [
-            ("PACER_DATA_DIR", "/home/sam/50% \"own\"\\x".to_owned()),
-            ("PATH", USUAL_PATH.to_owned()),
-        ];
-        let text = unit("/home/sam/a $b/pacer", &environment);
-        let lines: Vec<_> = text.lines().collect();
-        assert!(lines[0].starts_with(OURS));
-        for line in [
-            "ExecStart=\"/home/sam/a $$b/pacer\" daemon",
-            "StartLimitIntervalSec=600",
-            "StartLimitBurst=10",
-            "Restart=always",
-            "RestartSec=5",
-            "RestartPreventExitStatus=1",
-            "TimeoutStopSec=5",
-            "LimitCORE=0",
-            "WantedBy=default.target",
-            "Environment=\"PACER_DATA_DIR=/home/sam/50%% \\\"own\\\"\\\\x\"",
-            "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"",
-        ] {
-            assert!(lines.contains(&line), "{line}\n{text}");
-        }
-        assert!(!text.contains("Protect") && !text.contains("Private"));
-    }
-
-    #[test]
     fn nobody_else_reads_a_unit_also_where_they_could_before() {
         use std::os::unix::fs::PermissionsExt;
         let folder = env::temp_dir().join(format!("pacer-unit-{}", std::process::id()));
@@ -276,7 +254,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let unit = Unit {
             path: path.clone(),
-            text: unit("/pacer", &[]),
+            text: system::text("/pacer", "", ""),
             kept: vec![],
         };
         let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -286,6 +264,36 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         unit.put().unwrap();
         assert_eq!((mode(), unit.find()), (0o600, Found::Same));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_program_in_an_app_is_known_by_its_place() {
+        let is_within = |path: &str| is_within_app(Path::new(path));
+        assert!(is_within("/Applications/Pacer.app/Contents/MacOS/pacerd"));
+        assert!(is_within("/Users/sam/Acme.app/Contents/Helpers/a/pacer"));
+        for path in [
+            "/Users/sam/.local/lib/pacer",
+            "/Users/sam/Contents/pacer",
+            "/Users/sam/Acme.app/pacer",
+        ] {
+            assert!(!is_within(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_log_that_has_grown_too_long_starts_anew() {
+        let folder = env::temp_dir().join(format!("pacer-log-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        // Nothing to do where there is none.
+        keep_log_short(&folder);
+        let log = folder.join(LOG_FILE);
+        assert!(!log.exists());
+        for (length, then) in [(LONGEST_LOG, LONGEST_LOG), (LONGEST_LOG + 1, 0)] {
+            fs::File::create(&log).unwrap().set_len(length).unwrap();
+            keep_log_short(&folder);
+            assert_eq!(fs::metadata(&log).unwrap().len(), then);
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

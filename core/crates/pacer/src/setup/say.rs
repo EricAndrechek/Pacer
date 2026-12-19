@@ -2,14 +2,15 @@
 
 use std::path::Path;
 
+use pacer_platform_native::services;
 use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::claude::{Need, Obstacle};
 use super::environment::without_private;
 use super::plan::{Plan, Service, Why};
-use super::requests::{Apart, Not, Other, Requests};
-use super::service::{LOG, NAME};
+use super::requests::{Not, Other, Requests};
+use super::service::{NAME, log_command, other_on_path, typed_out};
 use super::{Here, apply};
 use crate::doctor::wrapped;
 use crate::update::once_a_daemon_runs;
@@ -54,7 +55,6 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
     text.part(["Pacer would do this:"]);
     for (path, behind, need) in &plan.settings {
         if let Need::Change {
-            place,
             entries,
             gone,
             in_front,
@@ -68,7 +68,7 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
                 entries,
                 in_front.as_deref(),
             );
-            lines.extend(requests(plan, entries, gone, place.mode));
+            lines.extend(requests(plan, entries, gone));
             lines.push("    Everything else in the file stays as it is.".into());
             text.part(lines);
         }
@@ -174,29 +174,26 @@ fn settings(
 }
 
 /// What goes into the file or comes out of it for Claude Code to tell of its requests.
-fn requests(plan: &Plan, entries: &[String], gone: &[&str], mode: u32) -> Vec<String> {
+fn requests(plan: &Plan, entries: &[String], gone: &[&str]) -> Vec<String> {
     if !gone.is_empty() {
         let mut lines: Vec<String> = gone.iter().map(|name| format!("    - {name}")).collect();
         lines.push("    Claude Code does not tell Pacer of each request any more.".into());
         return lines;
     }
-    if !matches!(plan.requests, Requests::On(_))
+    if !matches!(plan.requests, Requests::On(..))
         || !entries.iter().any(|it| it.starts_with("\"env\""))
     {
         return vec![];
     }
-    let mut lines = vec![
+    vec![
         "    Claude Code tells the background service of each request: how long it took, and"
             .into(),
         "    those that no transcript has, as for titles and summaries. Pacer keeps nothing of"
             .into(),
-        "    what is said in them. To leave it out: `pacer setup --no-background-requests`.".into(),
-    ];
-    if mode & 0o077 != 0 {
-        lines
-            .push("    As there is a token in it, only you can read the file from then on.".into());
-    }
-    lines
+        "    what is said in them. The token that lets it in is in Pacer's folder and not in this"
+            .into(),
+        "    file. To leave all of it out: `pacer setup --no-background-requests`.".into(),
+    ]
 }
 
 fn why(here: &Here, why: Option<&Why>) -> Vec<String> {
@@ -384,7 +381,21 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             }
         }
         Service::Impossible(why) => text.part([format!("There is no background service: {why}.")]),
+        Service::OfTheApp => text.part([
+            "The background service is not added here: this program is part of an app, which looks",
+            "after it.",
+        ]),
         _ => {}
+    }
+    if let Some(other) = other_on_path() {
+        text.part([
+            format!(
+                "`pacer` is another program here, {}, and stays it.",
+                here.short(&other)
+            ),
+            "For this one, type its path wherever `pacer` is said:".into(),
+            format!("  {}", typed_out(&here.places)),
+        ]);
     }
 }
 
@@ -407,16 +418,8 @@ fn not_told(here: &Here, plan: &Plan) -> Vec<String> {
         ],
         _ => vec![],
     };
-    for (path, why) in &plan.apart {
-        let path = here.short(path);
-        lines.extend(match why {
-            Apart::Other(name) => other(name, &path),
-            Apart::Link => vec![
-                format!("{path} is a link, so the token of this computer that Claude"),
-                "Code would need to tell Pacer of each request is not put there.".into(),
-                "`pacer setup --background-requests` does it all the same.".into(),
-            ],
-        });
+    for (path, name) in &plan.apart {
+        lines.extend(other(name, &here.short(path)));
     }
     if let Some(why) = &plan.requests_trouble {
         lines.push(format!(
@@ -485,7 +488,7 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
         text.part([
             how,
             "Pacer works without it. `pacer doctor` looks again, and its log is here:".into(),
-            format!("  {LOG}"),
+            format!("  {}", log_command(&here.places)),
         ]);
     }
     if let Some(why) = &done.linger {
@@ -496,8 +499,11 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
     }
     if done.at_login {
         text.part([
-            "The background service starts when you next log in: systemd has nothing running for",
-            "you yet.",
+            format!(
+                "The background service starts when you next log in: {} has nothing running",
+                services::NAME
+            ),
+            "for you yet.".into(),
         ]);
     }
     if done.is_all() {
@@ -531,9 +537,10 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
                 .push_str(" Claude Code uses it in every session that you start from now on.\n");
         }
     }
+    let pacer = typed_out(&here.places);
     text.part([
-        "  pacer usage     what was used so far",
-        "  pacer doctor    whether everything works",
+        format!("  {pacer} usage     what was used so far"),
+        format!("  {pacer} doctor    whether everything works"),
     ]);
     text.done()
 }

@@ -24,7 +24,37 @@ pub struct Options {
     pub downgrade: bool,
 }
 
-pub const HELP: &str = "\
+/// Where the service's file and Pacer's own folder are.
+const PLACES: [&str; 2] = if cfg!(target_os = "macos") {
+    [
+        "~/Library/LaunchAgents/com.ericandrechek.pacer.core.plist",
+        "~/Library/Application Support/pacer-core",
+    ]
+} else {
+    [
+        "~/.config/systemd/user/pacer.service",
+        "~/.local/share/pacer",
+    ]
+};
+
+pub fn help() -> String {
+    let [service, own] = PLACES;
+    format!(
+        "\
+{HELP}
+It changes ~/.claude/settings.json, or the one in CLAUDE_CONFIG_DIR. The service
+is {service}.
+Everything else is in Pacer's own folder,
+{own}.
+
+Exit code 0: done, or nothing to do. 1: the command makes no sense, or all was
+done and the background service does not answer. 2: something was not done, and
+the text says what.
+"
+    )
+}
+
+const HELP: &str = "\
 pacer setup [options]: connects Pacer to Claude Code, and keeps it up to date in
 the background where the system can do that. It shows what it would change and
 asks once. Running it again changes nothing that is right already.
@@ -48,18 +78,10 @@ asks once. Running it again changes nothing that is right already.
   --no-service      adds no background service. Every command then takes in what
                     is new before it answers.
   --no-linger       does not ask systemd to run the service while you are logged
-                    out
+                    out. On a Mac there is nothing to ask.
   --downgrade       puts this version's plugin and service in place of a newer
                     one's. Without it setup stops: an older program is not the
                     one to set up what a newer one has.
-
-It changes ~/.claude/settings.json, or the one in CLAUDE_CONFIG_DIR, and the
-service is ~/.config/systemd/user/pacer.service. Everything else is in Pacer's
-own folder, ~/.local/share/pacer.
-
-Exit code 0: done, or nothing to do. 1: the command makes no sense, or all was
-done and the background service does not answer. 2: something was not done, and
-the text says what.
 ";
 
 /// `None` for someone who only wants to know.
@@ -131,6 +153,6 @@ mod tests {
         for line in ["--frob", "now", "--yes=no", "--remove --agents"] {
             assert_eq!(options(line).expect_err(line).code, 1, "{line}");
         }
-        assert!(HELP.lines().all(|line| line.chars().count() <= 80));
+        assert!(help().lines().all(|line| line.chars().count() <= 80));
     }
 }

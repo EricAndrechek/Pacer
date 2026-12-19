@@ -70,13 +70,16 @@ first() {
 
   echo '  Claude Code tells the service of its requests, until somebody says no'
   wait_for tells_of_requests
-  settings_are 600
-  token=$(sed -n 's/.*Bearer \(pacer-[0-9a-f]*\).*/\1/p' /person/.claude/settings.json)
-  [ ${#token} = 70 ] || fail 'no token in the settings'
+  settings_are 644
+  headers=/person/.local/share/pacer/pacer-headers.json
+  [ "$(stat -c %a $headers)" = 600 ] || fail 'others can read the token'
+  token=$(sed -n 's/.*"x-pacer-token":"\(pacer-[0-9a-f]*\)".*/\1/p' $headers)
+  [ ${#token} = 70 ] || fail 'no token'
   if grep -q "$token" /tmp/first; then fail 'the token was shown'; fi
+  if grep -q "$token" /person/.claude/settings.json; then fail 'the token is in the settings'; fi
   person $pacer setup --yes --no-background-requests >/tmp/out 2>&1 || fail 'no to requests'
   settings_are 644
-  grep -q OTEL_ /person/.claude/settings.json && fail 'something stayed in the settings'
+  grep -qi otel /person/.claude/settings.json && fail 'something stayed in the settings'
   port_is_closed() { ! ss -tln | grep -q 127.0.0.1:7258; }
   command -v ss >/dev/null && wait_for port_is_closed
   person $pacer setup --yes --background-requests >/tmp/out 2>&1 || fail 'yes to requests'

@@ -120,9 +120,10 @@ Rules the measurements impose:
 **OpenTelemetry setup.** The daemon listens on loopback only, on a Pacer
 port (not the standard 4318, which may be someone's collector), and each person
 on a computer has one of their own. Setup adds
-Claude Code's telemetry environment variables to `settings.json`, with a
-random token in the OTLP headers so another local user cannot post, and only
-together with the background service. If an
+Claude Code's telemetry environment variables to `settings.json`, and only
+together with the background service. A random token in the OTLP headers keeps
+another local user from posting. It is in Pacer's folder and never in the
+settings, which people keep in repositories. If an
 endpoint is already configured, Pacer offers to sit in front and forward
 everything unchanged, or to leave it alone. Prompt text is dropped at the
 receiver even if the user has turned prompt logging on. (Built as

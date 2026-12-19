@@ -12,7 +12,7 @@ use std::sync::Arc;
 use pacer_daemon::{Intake, is_free};
 use pacer_platform_native::files::user;
 use pacer_ports::Secret;
-use pacer_source_claude::settings::{Address, ENABLE, Sends, TOKEN, is_about_telemetry};
+use pacer_source_claude::settings::{Address, ENABLE, Sends, is_about_telemetry};
 
 use super::Here;
 use super::claude::Claude;
@@ -59,8 +59,11 @@ pub enum Requests {
     AsIs,
     /// Not told, and what is there of it goes.
     Off(Option<Not>),
-    On(Arc<Intake>),
+    On(Arc<Intake>, Headers),
 }
+
+/// The file with what Claude Code has to show, as its settings name it.
+pub type Headers = Arc<str>;
 
 /// The background service, as far as it matters here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +100,7 @@ pub fn decide(
     if let Some(other) = Other::here(claude) {
         return Ok(Requests::Off(Some(Not::Other(other))));
     }
-    intake(&here.data).map(|intake| Requests::On(Arc::new(intake)))
+    intake(&here.data).map(|intake| Requests::On(Arc::new(intake), headers(here)))
 }
 
 /// Where Pacer listens, or is to. It keeps its port, unless another program has that now:
@@ -117,25 +120,15 @@ fn is_ours(data: &Path, port: u16) -> bool {
     telemetry.is_some_and(|telemetry| telemetry.port == port)
 }
 
-/// As hard to guess as a key.
+/// As hard to guess as a key, and to be known for whose it is, wherever it turns up.
 fn token() -> io::Result<Secret> {
     let mut random = [0; 32];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let mut token = TOKEN.to_owned();
+    let mut token = "pacer-".to_owned();
     for byte in random {
         let _ = write!(token, "{byte:02x}");
     }
     Ok(Secret::new(token))
-}
-
-/// Why one file stays as it is, where the others may not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Apart {
-    /// Telemetry is set up there for something else.
-    Other(String),
-    /// It is a link. What it leads to is often shared by several computers, or with
-    /// everybody, and the token is for this one.
-    Link,
 }
 
 impl Requests {
@@ -143,15 +136,20 @@ impl Requests {
         match self {
             Self::AsIs => Sends::AsIs,
             Self::Off(_) => Sends::Nowhere,
-            Self::On(intake) => Sends::To(address(intake)),
+            Self::On(intake, headers) => Sends::To(address(intake, headers)),
         }
     }
 }
 
-pub fn address(intake: &Intake) -> Address<'_> {
+/// The data folder is checked to be text before anything else.
+pub fn headers(here: &Here) -> Headers {
+    Intake::headers(&here.data).to_string_lossy().into()
+}
+
+pub fn address<'a>(intake: &Intake, headers: &'a str) -> Address<'a> {
     Address {
         port: intake.port,
-        token: &intake.token,
+        headers,
     }
 }
 
@@ -163,7 +161,7 @@ mod tests {
     fn a_token_is_new_each_time_and_long() {
         let (one, two) = (token().unwrap(), token().unwrap());
         assert_ne!(one.expose(), two.expose());
-        assert_eq!(one.expose().len(), TOKEN.len() + 64);
+        assert_eq!(one.expose().len(), "pacer-".len() + 64);
     }
 
     #[test]

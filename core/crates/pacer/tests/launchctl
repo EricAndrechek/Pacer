@@ -1,0 +1,102 @@
+#!/bin/sh
+# Stands in for launchctl in the tests of a Mac, so that none of them reaches the launchd of
+# whoever runs them. It does what Pacer uses, with the words and the exit codes of the real one
+# (macOS 27), and starts a service again after a moment, not after ten seconds. What it knows is
+# in a folder beside it.
+set -u
+all=$(cd "$(dirname "$0")" && pwd)/launchd
+mkdir -p "$all"
+[ "$1" = keep ] || echo "$*" >> "$all/asked"
+me="gui/$(id -u)"
+name=${2#"$me"}
+name=${name#/}
+one="$all/$name"
+
+is_there() { [ -n "$name" ] && [ -d "$one" ]; }
+of_plist() { plutil -extract "$1" raw -o - "$2" 2> /dev/null; }
+shown() { [ ! -e "$one/$1" ] || printf '\t%s = %s\n' "$2" "$(cat "$one/$1")"; }
+
+case "$1" in
+print)
+    if [ -z "$name" ]; then
+        printf '%s = {\n\ttype = login\n\tdisabled services = {\n' "$me"
+        for off in "$all"/*.off; do
+            [ -e "$off" ] && printf '\t\t"%s" => disabled\n' "$(basename "$off" .off)"
+        done
+        printf '\t}\n}\n'
+    elif is_there; then
+        printf '%s = {\n\tactive count = 1\n' "$2"
+        shown path path
+        printf '\ttype = LaunchAgent\n'
+        if [ -e "$one/pid" ]; then
+            printf '\tstate = running\n\n'
+        else
+            printf '\tstate = spawn scheduled\n\n'
+        fi
+        shown log 'stderr path'
+        printf '\tenvironment = {\n\t\tstate => nothing of the service\n\t}\n\n'
+        shown runs runs
+        shown pid pid
+        shown code 'last exit code'
+        shown signal 'last terminating signal'
+        printf '}\n'
+    else
+        echo "Could not find service \"$name\" in domain for user gui: $(id -u)" >&2
+        exit 113
+    fi
+    ;;
+bootstrap)
+    name=$(of_plist Label "$3")
+    one="$all/$name"
+    if [ -z "$name" ] || is_there || [ -e "$one.off" ]; then
+        echo 'Bootstrap failed: 5: Input/output error' >&2
+        exit 5
+    fi
+    mkdir "$one"
+    echo "$3" > "$one/path"
+    of_plist StandardErrorPath "$3" > "$one/log"
+    echo 0 > "$one/runs"
+    "$0" keep "$name" > /dev/null 2>&1 < /dev/null &
+    ;;
+keep)
+    plist=$(cat "$one/path")
+    set --
+    i=0
+    while word=$(of_plist "ProgramArguments.$i" "$plist"); do
+        set -- "$@" "$word"
+        i=$((i + 1))
+    done
+    for key in $(of_plist EnvironmentVariables "$plist"); do
+        set -- "$key=$(of_plist "EnvironmentVariables.$key" "$plist")" "$@"
+    done
+    while [ ! -e "$one/ending" ]; do
+        echo $(($(cat "$one/runs") + 1)) > "$one/runs"
+        env -i HOME="$HOME" "$@" > /dev/null 2>> "$(cat "$one/log")" &
+        echo $! > "$one/pid"
+        wait $!
+        code=$?
+        rm -f "$one/pid" "$one/code" "$one/signal"
+        if [ $code -gt 128 ]; then
+            echo "Killed: $((code - 128))" > "$one/signal"
+        else
+            echo $code > "$one/code"
+        fi
+        sleep 0.2
+    done
+    rm -rf "$one"
+    ;;
+bootout)
+    if ! is_there; then
+        echo 'Boot-out failed: 3: No such process' >&2
+        exit 3
+    fi
+    touch "$one/ending"
+    [ ! -e "$one/pid" ] || kill "$(cat "$one/pid")"
+    ;;
+disable) touch "$one.off" ;;
+enable) rm -f "$one.off" ;;
+*)
+    echo "Unrecognized subcommand: $1" >&2
+    exit 64
+    ;;
+esac

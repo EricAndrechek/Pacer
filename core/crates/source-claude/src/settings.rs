@@ -7,7 +7,8 @@
 //! where an organization sets `disableSideloadFlags`, Claude Code then does not start
 //! (2.1.321 and 2.1.353), and an organization's settings come with the login.
 //!
-//! What tells Pacer of requests as they happen are variables under `env` ([`Sends`]).
+//! What tells Pacer of requests as they happen are variables under `env`, and a command for the
+//! headers ([`Sends`]).
 //!
 //! Nothing here reads or writes a file: [`add`] and [`take_out`] turn one text into
 //! another, so that it can be shown before it is done.
@@ -22,11 +23,11 @@ use std::fmt;
 use serde::Serialize;
 
 use json::{Node, Object};
-use sending::shown;
+use sending::HEADERS;
 
 pub use json::Splice;
 pub use policy::{Policy, what_is_off};
-pub use sending::{Address, ENABLE, Sending, Sends, TOKEN, is_about_telemetry};
+pub use sending::{Address, ENABLE, HEADERS_FILE, Sending, Sends, is_about_telemetry};
 pub use statusline::Step;
 
 /// The marketplace. Not `pacer`, which is the Mac app's plugin on GitHub.
@@ -99,12 +100,15 @@ impl Wanted<'_> {
             entries.push(format!("\"{PLUGINS}\": {{ {} }}", new.join(", ")));
         }
         if let Sends::To(address) = self.sends {
-            let missing = there.sending.missing(address);
-            let missing = missing.iter().map(|(name, value)| shown(name, value));
-            let missing: Vec<_> = missing.collect();
+            let missing = there.sending.missing(address).into_iter();
+            let missing =
+                missing.map(|(name, value)| (name, format!("\"{name}\": {}", text(&value))));
+            let (headers, missing): (Vec<_>, Vec<_>) = missing.partition(|it| it.0 == HEADERS);
+            let missing: Vec<_> = missing.into_iter().map(|(_, entry)| entry).collect();
             if !missing.is_empty() {
                 entries.push(format!("\"{ENV}\": {{\n  {}\n}}", missing.join(",\n  ")));
             }
+            entries.extend(headers.into_iter().map(|(_, entry)| entry));
         }
         if let Some(step) = &self.step
             && there.own_line.is_none()
@@ -118,7 +122,7 @@ impl Wanted<'_> {
         entries
     }
 
-    /// The variables that go out of settings that have `there`.
+    /// What goes out of settings that have `there`, of [`Sends`].
     pub fn taken_out(&self, there: &InPlace) -> Vec<&'static str> {
         match self.sends {
             Sends::Nowhere => there.sending.ours(),
@@ -220,22 +224,22 @@ pub fn add(text: &str, wanted: &Wanted) -> Result<Change, Unusable> {
     let before = change.splices.len();
     if !wanted.plugins.is_empty() {
         let marketplace = Marketplace::at(&wanted.folder);
-        set(&mut change, MARKETPLACES, MARKETPLACE, &marketplace)?;
+        set(&mut change, Some(MARKETPLACES), MARKETPLACE, &marketplace)?;
         for plugin in &wanted.plugins {
-            set(&mut change, PLUGINS, &plugin.key(), &true)?;
+            set(&mut change, Some(PLUGINS), &plugin.key(), &true)?;
         }
     }
     let there = in_place(&change.text)?;
     for plugin in wanted.off.iter().filter(|it| there.plugins.contains(it)) {
-        set(&mut change, PLUGINS, &plugin.key(), &false)?;
+        set(&mut change, Some(PLUGINS), &plugin.key(), &false)?;
     }
     if let Sends::To(address) = wanted.sends {
         for (name, value) in there.sending.missing(address) {
-            set(&mut change, ENV, name, &value)?;
+            set(&mut change, object_of(name), name, &value)?;
         }
     }
     for name in wanted.taken_out(&there) {
-        unset(&mut change, ENV, name)?;
+        unset(&mut change, object_of(name), name)?;
     }
     if let Some(step) = &wanted.step {
         put_before(&mut change, step)?;
@@ -246,19 +250,30 @@ pub fn add(text: &str, wanted: &Wanted) -> Result<Change, Unusable> {
     Ok(change)
 }
 
-/// Makes `key` in `object` be `value`.
+/// Where this one of [`Sending`] is.
+fn object_of(name: &str) -> Option<&'static str> {
+    (name != HEADERS).then_some(ENV)
+}
+
+/// Makes `key` in `object`, or in the settings themselves, be `value`.
 fn set(
     change: &mut Change,
-    object: &str,
+    object: Option<&str>,
     key: &str,
     value: &impl Serialize,
 ) -> Result<(), Unusable> {
     let text = change.text.clone();
     let root = json::read(&text)?;
-    let Some(inner) = root.object(object)? else {
-        let splice = json::insert(&text, &root, &root, object, &serde_json::json!({}));
-        change.make(splice);
-        return set(change, object, key, value);
+    let inner = match object {
+        None => &root,
+        Some(object) => match root.object(object)? {
+            Some(inner) => inner,
+            None => {
+                let empty = serde_json::json!({});
+                change.make(json::insert(&text, &root, &root, object, &empty));
+                return set(change, Some(object), key, value);
+            }
+        },
     };
     let splice = match inner.member(key)? {
         None => json::insert(&text, &root, inner, key, value),
@@ -370,36 +385,33 @@ pub fn take_out(text: &str, made: &[Splice]) -> Result<Change, Unusable> {
         off.contains(plugin) && !made.iter().any(|it| it.new.contains(&plugin.key()))
     };
     for plugin in Plugin::ALL.into_iter().filter(|plugin| !is_theirs(plugin)) {
-        unset(&mut change, PLUGINS, &plugin.key())?;
+        unset(&mut change, Some(PLUGINS), &plugin.key())?;
     }
-    unset(&mut change, MARKETPLACES, MARKETPLACE)?;
+    unset(&mut change, Some(MARKETPLACES), MARKETPLACE)?;
     for name in in_place(text)?.sending.ours() {
-        unset(&mut change, ENV, name)?;
+        unset(&mut change, object_of(name), name)?;
     }
     take_from_before(&mut change, made)?;
     Ok(change)
 }
 
-fn unset(change: &mut Change, object: &str, key: &str) -> Result<(), Unusable> {
+fn unset(change: &mut Change, object: Option<&str>, key: &str) -> Result<(), Unusable> {
     let text = change.text.clone();
     let root = json::read(&text)?;
-    let Some(inner) = root.object(object)? else {
+    let inner = match object {
+        None => Some(&root),
+        Some(object) => root.object(object)?,
+    };
+    let Some(inner) = inner else {
         return Ok(());
     };
-    let Some(splice) = json::remove(&text, inner, key) else {
-        return Ok(());
+    let splice = match (json::remove(&text, inner, key), object) {
+        // An empty one says nothing, whoever made it.
+        (Some(_), Some(object)) if inner.members.len() == 1 => json::remove(&text, &root, object),
+        (splice, _) => splice,
     };
-    // An empty one says nothing, whoever made it.
-    let (from, key) = match inner.members.len() {
-        1 => (&root, object),
-        _ => {
-            change.make(splice);
-            return Ok(());
-        }
-    };
-    change.splices.extend(json::remove(&text, from, key));
-    if let Some(splice) = change.splices.last() {
-        change.text = splice.apply(&text);
+    if let Some(splice) = splice {
+        change.make(splice);
     }
     Ok(())
 }
@@ -514,7 +526,7 @@ pub fn in_place(text: &str) -> Result<InPlace, Unusable> {
         step: step.map(|(step, _)| step),
         data_dir: word(&value[ENV]["PACER_DATA_DIR"]),
         data_home: word(&value[ENV]["XDG_DATA_HOME"]),
-        sending: Sending::of(&value[ENV]),
+        sending: Sending::of(&value[ENV], &value[HEADERS]),
     })
 }
 

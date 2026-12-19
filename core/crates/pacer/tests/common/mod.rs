@@ -6,6 +6,7 @@
 
 pub mod limits;
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -25,10 +26,15 @@ pub const PACER: &str = env!("CARGO_BIN_EXE_pacer");
 const NOWHERE: &str = "http://127.0.0.1:1";
 
 /// Removed when the test is done.
-pub struct Home(PathBuf);
+pub struct Home(PathBuf, &'static str);
 
 impl Home {
     pub fn new() -> Self {
+        Self::with_data("data")
+    }
+
+    /// With another name for the folder where the store is.
+    pub fn with_data(data: &'static str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "pacer-cli-{}-{}",
@@ -37,7 +43,7 @@ impl Home {
         );
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).unwrap();
-        Self(path.canonicalize().unwrap())
+        Self(path.canonicalize().unwrap(), data)
     }
 
     pub fn path(&self, inside: &str) -> PathBuf {
@@ -46,7 +52,7 @@ impl Home {
 
     /// Where the store of this home is.
     pub fn data(&self) -> PathBuf {
-        self.path("data")
+        self.path(self.1)
     }
 
     /// Adds lines to a transcript, below `.claude/projects` if not said otherwise.
@@ -80,9 +86,7 @@ impl Home {
             // Nobody is there: no test reaches a server, whatever login it has made up.
             .env("ALL_PROXY", NOWHERE)
             .stdin(Stdio::null());
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path); // for git
-        }
+        command.env("PATH", path());
         command
     }
 
@@ -123,6 +127,14 @@ impl Drop for Home {
         writable(&self.0, true);
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Of who runs the tests, for git. Not where they have a Pacer themselves: it is another
+/// program than the one that is tried here, and `setup` and `doctor` say so.
+fn path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders = std::env::split_paths(&path).filter(|it| !it.join("pacer").exists());
+    std::env::join_paths(folders).unwrap()
 }
 
 /// Puts a copy of `program` at `at`, to be started there. `cp` does it, as this process must

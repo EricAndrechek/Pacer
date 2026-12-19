@@ -117,7 +117,10 @@ impl Differs {
     /// What to type for the shell to have it as the service does, if it has nothing.
     pub fn for_this_shell(&self) -> Option<String> {
         let value = self.kept.as_ref()?;
-        Some(format!("export {}={}", self.name, typed(value, &self.home)))
+        let folders: Vec<_> = value.split(',').map(Path::new).collect();
+        let folders = folders.into_iter().map(|it| typed(it, &self.home));
+        let folders: Vec<_> = folders.collect();
+        Some(format!("export {}={}", self.name, folders.join(",")))
     }
 
     /// What to type for the service to have it as this shell does.
@@ -147,18 +150,16 @@ fn real(folders: &[PathBuf]) -> Vec<PathBuf> {
     folders.iter().map(real).collect()
 }
 
-/// For any shell to read as the value of a variable, without the name of the home folder:
-/// what doctor says is pasted into issues. Several folders have commas between them.
-fn typed(value: &str, home: &Path) -> String {
-    let of_one = |folder: &str| match Path::new(folder).strip_prefix(home) {
+/// For any shell to read as one word, without the name of the home folder: what doctor says is
+/// pasted into issues.
+pub fn typed(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
         Ok(inside) if !inside.as_os_str().is_empty() => {
             let inside = inside.display().to_string();
             format!("\"$HOME\"/{}", quoted(&inside))
         }
-        _ => quoted(folder),
-    };
-    let folders: Vec<_> = value.split(',').map(of_one).collect();
-    folders.join(",")
+        _ => quoted(&path.display().to_string()),
+    }
 }
 
 fn quoted(text: &str) -> String {
@@ -180,13 +181,11 @@ mod tests {
         for (value, expected) in [
             ("/home/acme/work", r#""$HOME"/work"#),
             ("/srv/claude", "/srv/claude"),
-            (
-                "/home/acme/a b,/srv/it's",
-                r#""$HOME"/'a b','/srv/it'\''s'"#,
-            ),
+            ("/home/acme/a b", r#""$HOME"/'a b'"#),
+            ("/srv/it's", r"'/srv/it'\''s'"),
             ("/home/acme", "/home/acme"),
         ] {
-            assert_eq!(typed(value, home), expected);
+            assert_eq!(typed(Path::new(value), home), expected);
         }
     }
 }
