@@ -24,7 +24,7 @@ pub struct Missing {
     /// Lines that are broken: cut off by a crash or a full disk, or two in one.
     pub broken: Option<Lines>,
     /// What agents say in a way that this Pacer does not know. For each agent at most one
-    /// about whole lines and one about numbers, in that order.
+    /// of each kind of [`What`], in that order.
     pub unknown: Vec<Unknown>,
 }
 
@@ -54,7 +54,11 @@ pub enum What {
         /// Nearly every line since then is one of them.
         nothing_since: Option<UtcMs>,
     },
-    /// Requests that are counted, but for the numbers by these names.
+    /// Requests that are counted, but for the tokens by these names.
+    Tokens(Vec<String>),
+    /// Numbers by these names about requests that are counted. They are new, and by their
+    /// names no tokens, such as how long something took. Nothing is missing as far as one
+    /// can tell.
     Numbers(Vec<String>),
 }
 
@@ -77,13 +81,6 @@ pub fn missing(store: &dyn Store, span: Option<SlotSpan>, now: UtcMs) -> StoreRe
         let of_it: Vec<&Missed> = asked.iter().filter(of_it).copied().collect();
         let (lines, rest): (Vec<_>, Vec<_>) =
             of_it.into_iter().partition(|it| it.gap.why == Why::Unknown);
-        let names = rest.iter().filter_map(|missed| match &missed.gap.why {
-            Why::Uncounted(name) => Some(name.clone()),
-            _ => None,
-        });
-        let names: BTreeSet<_> = names.collect();
-        let numbers = rest.into_iter().filter(|missed| missed.gap.why.is_new());
-        let numbers: Vec<_> = numbers.collect();
         if !lines.is_empty() {
             let since = nothing_since(store, agent, &all)?;
             // Of days before that some is counted.
@@ -91,10 +88,40 @@ pub fn missing(store: &dyn Store, span: Option<SlotSpan>, now: UtcMs) -> StoreRe
             let nothing_since = since.filter(is_asked).map(Slot::start);
             unknown.extend(Unknown::of(agent, What::Lines { nothing_since }, &lines));
         }
-        let what = What::Numbers(names.into_iter().collect());
-        unknown.extend(Unknown::of(agent, what, &numbers));
+        let (mut tokens, mut numbers) = (Named::default(), Named::default());
+        for missed in rest {
+            if let Why::Uncounted(name) = &missed.gap.why {
+                let of = if are_tokens(name) {
+                    &mut tokens
+                } else {
+                    &mut numbers
+                };
+                of.0.insert(name.clone());
+                of.1.push(missed);
+            }
+        }
+        let kinds: [(fn(Vec<String>) -> What, _); 2] =
+            [(What::Tokens, tokens), (What::Numbers, numbers)];
+        for (what, Named(names, missed)) in kinds {
+            let what = what(names.into_iter().collect());
+            unknown.extend(Unknown::of(agent, what, &missed));
+        }
     }
     Ok(Missing { broken, unknown })
+}
+
+/// The names of some numbers, and where they were.
+#[derive(Default)]
+struct Named<'a>(BTreeSet<String>, Vec<&'a Missed>);
+
+/// Whether a number by this name says that more was used. Decided here and not where it is
+/// read: what is in the store stays as it was, and a later Pacer may know better.
+fn are_tokens(name: &str) -> bool {
+    // What was written to a cache and what each call of several used are tokens, also where
+    // those fields hold something else than they did.
+    let of_tokens = ["cache_creation", "iterations"];
+    let mut parts = name.split('.');
+    parts.any(|part| part.contains("tokens") || of_tokens.contains(&part))
 }
 
 impl Lines {
@@ -116,6 +143,14 @@ impl Lines {
 }
 
 impl Unknown {
+    /// Whether more was used than an answer shows. Else it is only good to know.
+    pub fn is_use(&self) -> bool {
+        match self.what {
+            What::Lines { .. } | What::Tokens(_) => true,
+            What::Numbers(_) => false,
+        }
+    }
+
     fn of(agent: &ProviderId, what: What, missed: &[&Missed]) -> Option<Self> {
         let lines = Lines::of(missed.iter().copied())?;
         let clients = missed.iter().filter_map(|missed| missed.gap.client.clone());

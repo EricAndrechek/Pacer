@@ -81,8 +81,8 @@ fn what_is_new_is_said_of_the_days_it_is_of() {
     let gaps = vec![
         gap(NOON - 3 * DAY, Why::Unknown, "2.1.10", 1),
         gap(NOON - DAY, Why::Unknown, "2.1.9", 2),
-        gap(NOON - DAY, uncounted("usage.b"), "", 5),
-        gap(NOON - DAY, uncounted("usage.a"), "", 5),
+        gap(NOON - DAY, uncounted("usage.b_tokens"), "", 5),
+        gap(NOON - DAY, uncounted("usage.a_tokens"), "", 5),
     ];
     keep(&machine, "a", false, gaps);
     let of = |span| missing(&machine.store, span, UtcMs(NOON)).unwrap();
@@ -103,12 +103,48 @@ fn what_is_new_is_said_of_the_days_it_is_of() {
     };
     let first = unknown(lines(), 1, 3, 3, &["2.1.10"]);
     assert_eq!(of(day(3)).unknown, [first]);
-    let names = ["usage.a", "usage.b"].map(str::to_owned);
+    let names = ["usage.a_tokens", "usage.b_tokens"].map(str::to_owned);
     let all = [
         unknown(lines(), 3, 3, 1, &["2.1.9", "2.1.10"]),
-        unknown(What::Numbers(names.into()), 10, 1, 1, &[]),
+        unknown(What::Tokens(names.into()), 10, 1, 1, &[]),
     ];
     assert_eq!(of(None).unknown, all);
+}
+
+/// Every version of an agent may say something more about a request, such as how long it
+/// waited. Only of tokens follows that more was used than is shown.
+#[test]
+fn a_number_that_is_no_token_is_no_use_that_is_missing() {
+    let machine = Machine::new();
+    let tokens = [
+        "novel_cache_tokens",
+        "usage.audio_tokens.input",
+        "usage.cache_creation",
+        "usage.cache_creation.ephemeral_1d",
+        "usage.iterations",
+        "usage.output_tokens_details",
+    ];
+    let others = [
+        "usage.(not a plain name)",
+        "usage.cache_hit_ratio",
+        "usage.context_window",
+        "usage.queue_ms",
+        "usage.server_tool_use.code_runs",
+    ];
+    let all_names = tokens.iter().chain(&others);
+    let gaps = all_names.map(|name| gap(NOON, uncounted(name), "", 1));
+    keep(&machine, "a", false, gaps.collect());
+    let said: Vec<_> = all(&machine)
+        .unknown
+        .into_iter()
+        .map(|it| (it.lines.lines, it.is_use(), it.what))
+        .collect();
+    let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    let expected = [
+        (6, true, What::Tokens(names(&tokens))),
+        (5, false, What::Numbers(names(&others))),
+    ];
+    assert_eq!(said, expected);
 }
 
 #[test]
@@ -143,7 +179,7 @@ fn a_new_way_to_write_is_said_to_leave_out_everything() {
         let found = missing(&machine.store, span, UtcMs(NOON)).unwrap();
         found.unknown.into_iter().find_map(|it| match it.what {
             What::Lines { nothing_since } => nothing_since,
-            What::Numbers(_) => None,
+            What::Tokens(_) | What::Numbers(_) => None,
         })
     };
     let began = Some(UtcMs(NOON - DAY));

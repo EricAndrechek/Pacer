@@ -71,7 +71,7 @@ fn not_understood(of: &Unknown, agent: &str, zone: &Zone) -> Note {
     Note {
         code: match of.what {
             What::Lines { .. } => "not_understood",
-            What::Numbers(_) => "uncounted",
+            What::Tokens(_) | What::Numbers(_) => "uncounted",
         },
         lacks: Lacks::Understanding,
         text: format!("{what} {then}"),
@@ -129,7 +129,8 @@ pub fn notes(
             )),
         }
     }
-    let unknown = missing.unknown.iter();
+    // What is missing nowhere is for `pacer doctor`.
+    let unknown = missing.unknown.iter().filter(|it| it.is_use());
     notes.extend(unknown.map(|it| not_understood(it, &name(it.agent.as_str()), zone)));
     let mut add = |code, text| {
         notes.push(Note {

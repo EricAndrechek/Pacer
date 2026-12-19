@@ -1,8 +1,8 @@
 //! One request out of what several sources stored about it.
 
 use super::{Request, TRANSCRIPT};
-use crate::{SourceId, Tokens};
 use crate::fact::share_writers;
+use crate::{SourceId, Tokens};
 
 /// The requests to count, given every stored copy of one [`Request::group`].
 ///

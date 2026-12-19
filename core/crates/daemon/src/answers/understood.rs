@@ -2,19 +2,20 @@
 
 use pacer_api::{Moment, NotUnderstood, Understood};
 use pacer_domain::SlotSpan;
-use pacer_engine::missing::{What, missing};
+use pacer_engine::missing::{Unknown, What, missing};
 use pacer_ports::StoreResult;
 
 use super::Answers;
 
 impl Answers<'_> {
-    /// On those days, or ever.
+    /// What was used on those days, or ever, and is not shown.
     pub(super) fn understood(&self, span: Option<SlotSpan>) -> StoreResult<Understood> {
         let missing = missing(self.store, span, self.now)?;
-        let told = missing.unknown.into_iter().map(|unknown| {
+        let unknown = missing.unknown.into_iter().filter(Unknown::is_use);
+        let told = unknown.map(|unknown| {
             let (nothing_since, numbers) = match unknown.what {
                 What::Lines { nothing_since } => (nothing_since, vec![]),
-                What::Numbers(names) => (None, names),
+                What::Tokens(names) | What::Numbers(names) => (None, names),
             };
             NotUnderstood {
                 agent: unknown.agent.to_string(),

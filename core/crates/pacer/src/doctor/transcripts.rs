@@ -38,9 +38,12 @@ fn not_known(of: &Unknown, name: &str, zone: &Zone) -> Check {
     let what = unknown(of, name, zone);
     let code = match of.what {
         What::Lines { .. } => "not_understood",
-        What::Numbers(_) => "uncounted",
+        What::Tokens(_) => "uncounted",
+        What::Numbers(_) => "new_number",
     };
-    let check = if of.gone {
+    let check = if !of.is_use() {
+        Check::note(ABOUT, what)
+    } else if of.gone {
         let then = format!("{name} has deleted that since, so it stays so.");
         Check::note(ABOUT, format!("{what} {then}"))
     } else {
@@ -122,7 +125,7 @@ mod tests {
     fn what_an_update_may_mend_is_to_do() {
         let of = |gone| Unknown {
             agent: pacer_domain::ProviderId::new("agent-a"),
-            what: What::Numbers(vec!["usage.new".to_owned()]),
+            what: What::Tokens(vec!["usage.new_tokens".to_owned()]),
             lines: lines(2, 1, 0),
             clients: vec!["3.0.0".to_owned()],
             gone,

@@ -252,7 +252,7 @@ fn not_understood(pass: &Pass, missing: &Missing) -> [Option<Problem>; 3] {
     for unknown in &missing.unknown {
         let client = unknown.clients.last().map(String::as_str);
         match &unknown.what {
-            What::Numbers(more) => {
+            What::Tokens(more) | What::Numbers(more) => {
                 names.extend(more.iter().cloned());
                 of_names = client;
             }

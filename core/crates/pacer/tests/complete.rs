@@ -174,6 +174,46 @@ fn a_new_way_to_write_is_said_of_its_days_and_of_no_other() {
     );
 }
 
+/// A newer Claude Code says more about a request than what it used.
+#[test]
+fn a_new_number_that_is_no_token_is_for_doctor_alone() {
+    let home = Home::new();
+    let with = |place: &str, more: &str, hour| {
+        let new = format!("{place}{more},");
+        let lines = known(hour).into_iter();
+        let lines = lines.map(|line| line.replace(place, &new));
+        lines.collect::<Vec<_>>()
+    };
+    let more = r#""queue_ms":1234,"cache_hit_ratio":0.9,"context_window":1000000"#;
+    home.transcript("acme/s1.jsonl", &with(r#""usage":{"#, more, 10));
+    nothing_leaked(&home);
+    let (json, checks) = asked(&home, "usage all");
+    assert_eq!(
+        (&json["all_understood"], codes(&json)),
+        (&Value::Bool(true), vec![])
+    );
+    let [("note", counted)] = said(&checks)[..] else {
+        panic!("{checks:?}")
+    };
+    assert_eq!(
+        (&counted["what"], &counted["lines"]),
+        (&"new_number".into(), &120.into())
+    );
+    let text = checks.iter().find(|it| about(it) == "transcripts").unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("usage.queue_ms"), "{text}");
+    assert!(text.ends_with("so nothing is missing."), "{text}");
+
+    let written = with(r#""cache_creation":{"#, r#""ephemeral_1d":5"#, 11);
+    home.transcript("acme/s1.jsonl", &written);
+    let (json, _) = asked(&home, "usage all");
+    assert_eq!(
+        (&json["all_understood"], codes(&json)),
+        (&Value::Bool(false), vec!["uncounted"])
+    );
+}
+
 #[test]
 fn when_nothing_is_understood_any_more_it_says_so() {
     let home = Home::new();
