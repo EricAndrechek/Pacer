@@ -137,3 +137,21 @@ fn an_older_program_does_not_put_back_what_a_newer_one_set_up_unless_it_is_told_
         .unwrap();
     assert!(output.status.success(), "{}", self::said(&output));
 }
+
+#[test]
+fn what_the_gate_writes_in_the_pace_folder_is_for_the_person_alone() {
+    let home = Home::new();
+    let folder = home.path(".claude/pace");
+    fs::create_dir_all(&folder).unwrap();
+    let state = folder.join("state.json");
+    // As an older version left it.
+    fs::write(&state, "").unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o664)).unwrap();
+    home.command("gate").output().unwrap();
+    let mode = fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    for entry in fs::read_dir(&folder).unwrap().flatten() {
+        let mode = entry.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "{:?}", entry.file_name());
+    }
+}

@@ -25,6 +25,21 @@ const AGAIN: i64 = 60 * MINUTE;
 /// When it may not look, until it is asked whether it may now.
 const NOT_NOW: i64 = 10 * MINUTE;
 
+/// For the person alone, whatever the umask says.
+fn write_for_owner(path: &std::path::Path, text: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(text)
+}
+
 /// Looks whether it is time, and does it if so.
 pub type Errand = Box<dyn FnMut(&Hub) + Send>;
 
@@ -100,7 +115,7 @@ impl NowAndThen {
         let (says, wait) = match looked {
             Looked::Answered(says) => {
                 // Not written down, it is only asked sooner after the next start.
-                let _ = fs::write(&self.looked, now.to_string());
+                let _ = write_for_owner(&self.looked, now.to_string().as_bytes());
                 (says, self.every)
             }
             Looked::NoAnswer(why) => (Some(why), AGAIN),
