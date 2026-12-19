@@ -4,7 +4,7 @@
 use pacer_domain::gate::{Heartbeat, Level, Login, State};
 
 use super::sight::Sight;
-use super::words::{Clock, number, percent};
+use super::words::{Clock, number, percent, used_before};
 
 pub struct Others<'a> {
     logins: &'a [Login],
@@ -112,7 +112,12 @@ impl<'a> Others<'a> {
 }
 
 fn levels(windows: &[Level]) -> String {
-    let level = |window: &Level| format!("{} {}%", window.label, percent(window.percent));
+    let used = |window: &Level| match window.resets_in {
+        // The recorded cases have the number in the first minute, as the gate has.
+        Some(..=-60) => used_before(window.percent, window.resets_in),
+        _ => format!("{}%", percent(window.percent)),
+    };
+    let level = |window: &Level| format!("{} {}", window.label, used(window));
     let levels: Vec<_> = windows.iter().map(level).collect();
     levels.join(", ")
 }

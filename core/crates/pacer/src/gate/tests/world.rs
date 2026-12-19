@@ -407,7 +407,11 @@ impl World {
                     percent: number("used").unwrap(),
                     low_by: 0.0,
                     refusing: false,
-                    resets_in: number("resets_in").map(|left| whole(left - age)),
+                    // Less than nothing only where a case says so: the Mac app never did.
+                    resets_in: number("resets_in").map(|left| match left < 0.0 {
+                        true => left as i64,
+                        false => whole(left - age),
+                    }),
                     length_ms: hours * 3_600_000,
                     half_hour: number("half_hour_burn"),
                     ten_minutes: number("ten_minute_burn"),

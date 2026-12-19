@@ -4,10 +4,9 @@ use pacer_domain::gate::{Counts, State, Window, judge_logins, same_login, watche
 
 use super::others::{Others, or_null};
 use super::pacing::Pacing;
-use super::say::LONG_OVER;
 use super::settings::EVERY_LOGIN;
 use super::sight::{Sight, burns};
-use super::words::{exact, human, number, percent, short, signed, stamp};
+use super::words::{exact, human, number, percent, short, signed, stamp, used_before};
 use super::{Exit, GO, Gate, exit_of};
 
 const FOR_PEOPLE: &str = "pacer: These numbers are for answering the user's question. Do not let \
@@ -74,8 +73,8 @@ impl Gate<'_> {
         };
         let name = format!("{whose}{:<width$}", window.label);
         let used = percent(window.percent);
-        if let Some(over) = window.resets_in.filter(|seconds| *seconds < -LONG_OVER) {
-            return reset_since(&name, over, &used);
+        if window.is_due() {
+            return format!("{name} {}", used_before(window.percent, window.resets_in));
         }
         let mut rate = String::new();
         if let Some(burn) = window.half_hour {
@@ -245,8 +244,13 @@ impl Gate<'_> {
                 counted(sessions, "session")
             ));
             let own = windows.iter().filter(|window| window.account == *account);
+            let level = |window: &Window| match window.is_due() {
+                // Not a number beside "has room" that is of the window before.
+                true => used_before(window.percent, window.resets_in),
+                false => format!("{}%", (window.percent + 0.5).floor()),
+            };
             let levels: Vec<_> = own
-                .map(|window| format!("{} {}%", window.label, (window.percent + 0.5).floor()))
+                .map(|window| format!("{} {}", window.label, level(window)))
                 .collect();
             if !levels.is_empty() {
                 lines.push(format!("    {}", levels.join("  ")));
@@ -293,23 +297,4 @@ impl Gate<'_> {
 fn counted(number: usize, what: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {what}{plural}")
-}
-
-/// A limit that reset after it was last read. Nothing was read since, so what it was
-/// then is all anybody knows.
-fn reset_since(name: &str, over: i64, used: &str) -> String {
-    format!("{name} reset {} ago, was {used}%", human(-over))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_limit_that_reset_says_what_it_was() {
-        assert_eq!(
-            reset_since("5h           ", -600, "99"),
-            "5h            reset 10m ago, was 99%"
-        );
-    }
 }
