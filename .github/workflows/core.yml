@@ -5,15 +5,15 @@ name: Core
 # system out of it. On Linux, on drafts too, because that is cheap and builders open
 # drafts. The price history is built into the program, so a broken one must fail here.
 #
-# And once on a Mac, as the program is part of Pacer.app: its tests, and the build that
-# goes into the app. There is about one Mac runner for all of Pacer, so that one waits
-# for Linux to be content, and leaves out drafts and new prices. For a draft:
+# And on a Mac, as the program is part of Pacer.app: its tests, and the build that goes
+# into the app, 10 minutes in all. There is about one Mac runner for all of Pacer, so that
+# is once for each change that has landed on main, when Linux is content with it, and
+# never for new prices. For a branch:
 #
 #   gh workflow run core.yml --ref BRANCH
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
     paths: ["core/**", "site/public/price-history.json", ".github/workflows/core.yml"]
   push:
     branches: [main]
@@ -21,7 +21,8 @@ on:
 
 concurrency:
   group: core-${{ github.ref }}
-  cancel-in-progress: true
+  # On main new prices would end the run of a change that came just before them.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -44,16 +45,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      # What a pull request changes in all, or the last commit: main gets one for each.
+      # Main gets one commit for each change.
       - name: Whether the Mac has something to do
         id: mac
-        env:
-          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          needed=true
-          [ "$DRAFT" != true ] || needed=false
-          ! git diff --quiet HEAD^ HEAD -- . ../.github/workflows/core.yml || needed=false
-          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || needed=true
+          case $GITHUB_EVENT_NAME in
+            workflow_dispatch) needed=true ;;
+            pull_request) needed=false ;;
+            *) git diff --quiet HEAD^ HEAD -- . ../.github/workflows/core.yml && needed=false || needed=true ;;
+          esac
           echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
 
       # rustup reads core/rust-toolchain.toml: compiler, clippy, rustfmt, wasm32.

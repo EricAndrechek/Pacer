@@ -53,14 +53,13 @@ export DYLD_FALLBACK_LIBRARY_PATH
 # PROFILE PACKAGE FILE: the program of PACKAGE for each of $archs, in one FILE. One that is
 # the same already stays, or whatever has it inside would be built again.
 build() {
-  for arch in $archs; do
-    cargo build --locked --profile "$1" --package "$2" --bin "$2" --target "$(triple "$arch")"
-  done
-  for arch in $archs; do
-    set -- "$@" "$target/$(triple "$arch")/$1/$2"
-  done
-  file=$3
-  shift 3
+  profile=$1 name=$2 file=$3
+  # Both at once: most of the time goes into a last step that uses one core.
+  set --
+  for arch in $archs; do set -- "$@" --target "$(triple "$arch")"; done
+  cargo build --locked --profile "$profile" --package "$name" --bin "$name" "$@"
+  set --
+  for arch in $archs; do set -- "$@" "$target/$(triple "$arch")/$profile/$name"; done
   mkdir -p "$(dirname "$file")"
   lipo -create "$@" -output "$file.new"
   if cmp -s "$file.new" "$file"; then rm "$file.new"; else mv "$file.new" "$file"; fi

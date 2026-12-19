@@ -48,7 +48,7 @@ node --test plugins/tests/*.test.mjs
 
 On a Mac someone is using, put `taskpolicy -c utility` in front. CI runs the same on
 Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml`, and the tests
-once more on a Mac when a pull request is ready.
+once more on a Mac when a change is on main.
 
 The program as it is in Pacer.app, for Apple silicon and Intel:
 
