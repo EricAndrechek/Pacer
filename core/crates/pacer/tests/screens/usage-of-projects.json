@@ -8,12 +8,12 @@
   "grain": "all",
   "projects": [
     {
-      "id": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/acme/site",
+      "id": "folder:w1:/work/acme/site",
       "name": "site",
       "path": "/work/acme/site"
     },
     {
-      "id": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/globex/api",
+      "id": "folder:w1:/work/globex/api",
       "name": "api",
       "path": "/work/globex/api"
     }
@@ -37,7 +37,7 @@
       "input": 1718,
       "lastAt": "2026-10-15T19:58:00Z",
       "output": 20510,
-      "project": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/acme/site",
+      "project": "folder:w1:/work/acme/site",
       "requests": 9,
       "sessions": 4,
       "unpriced": 1
@@ -59,7 +59,7 @@
       "input": 822,
       "lastAt": "2026-10-15T19:20:00Z",
       "output": 3000,
-      "project": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/globex/api",
+      "project": "folder:w1:/work/globex/api",
       "requests": 3,
       "sessions": 2,
       "unpriced": 0

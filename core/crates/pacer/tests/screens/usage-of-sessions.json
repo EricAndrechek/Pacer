@@ -8,12 +8,12 @@
   "grain": "all",
   "projects": [
     {
-      "id": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/acme/site",
+      "id": "folder:w1:/work/acme/site",
       "name": "site",
       "path": "/work/acme/site"
     },
     {
-      "id": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/globex/api",
+      "id": "folder:w1:/work/globex/api",
       "name": "api",
       "path": "/work/globex/api"
     }
@@ -110,22 +110,22 @@
     {
       "id": "s-busy",
       "model": "claude-opus-5-5",
-      "project": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/acme/site"
+      "project": "folder:w1:/work/acme/site"
     },
     {
       "id": "s-other",
       "model": "claude-sonnet-5-5",
-      "project": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/globex/api"
+      "project": "folder:w1:/work/globex/api"
     },
     {
       "id": "s-tuesday",
       "model": "claude-opus-5-5",
-      "project": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/acme/site"
+      "project": "folder:w1:/work/acme/site"
     },
     {
       "id": "s-friday",
       "model": "claude-sonnet-5-5",
-      "project": "folder:1a6f873abdb0f352cf8adf4be87be4c2:/work/globex/api"
+      "project": "folder:w1:/work/globex/api"
     }
   ]
 }
