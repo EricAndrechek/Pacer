@@ -481,6 +481,17 @@ fn what_an_agent_sends_is_stored_whatever_comes_between() {
     });
 }
 
+#[test]
+fn what_was_sent_right_before_the_end_is_stored() {
+    let world = World::new();
+    let mut sent = request(world.store.id(), "r1", NOW, None);
+    sent.source = SourceId::new("telemetry");
+    assert!(world.hub.bell.push(vec![sent.into()]));
+    world.hub.stop();
+    world.follow(|following| follow(following.with, &world.hub));
+    assert_eq!(world.output(), 5);
+}
+
 /// What was sent once and not understood is in the store like what a transcript has, and
 /// gets there like the rest of what is sent.
 #[test]

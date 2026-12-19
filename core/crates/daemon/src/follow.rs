@@ -21,10 +21,11 @@ use missed::Gathered;
 /// one answer. Not while a command waits for it.
 const GATHER: i64 = 200;
 
-/// From one time that changes are taken in to the next. With [`GATHER`] and what both
-/// take, a line is in the store within a second, and an agent that writes all the time
-/// costs no more than this many small looks.
-const APART: i64 = 600;
+/// From one time that changes are taken in to the next, while agents write all the time.
+/// Most of what is written to the disk each time is the same dozen pages, whether one line
+/// came or fifty. Nobody waits for it: a command has what is new taken in at once
+/// ([`crate::bell::Bell::hurry`]).
+const APART: i64 = 5 * SECOND;
 
 const SECOND: i64 = 1000;
 const MINUTE: i64 = 60 * SECOND;
@@ -72,6 +73,8 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
             following.due().0.saturating_sub(following.now().0),
         ));
         if bell.is_stopping() {
+            // What was sent is sent once. A file is still there the next time.
+            following.take_changes();
             return;
         }
         if bell.is_pausing() {
