@@ -10,6 +10,7 @@ use super::files::Part;
 use super::lines::fingerprint;
 use super::loose::{Count, Object, Text};
 use super::wire::{CacheWrites, Call, Line, Message, Usage};
+use super::{READER, source};
 use crate::provider;
 
 /// The model named on lines that Claude Code wrote itself, such as an error shown
@@ -49,12 +50,16 @@ pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>
         provider: provider(),
         writer: around.writer.clone(),
         other_writers: vec![],
+        source: source(),
+        reader: READER,
         at,
         id: id.clone(),
         session: line.session().map(SessionId::new),
+        other_sessions: line.copied_into().map(SessionId::new).into_iter().collect(),
         turn: around.turn.map(TurnId::new),
         model: Some(ModelId::new(model)),
         folder: line.cwd.owned(),
+        other_folders: vec![],
         login: None,
         client: line.version.owned(),
         finished: message.stop_reason.is_given(),
@@ -154,22 +159,23 @@ fn for_the_whole_answer(last: &mut Request, line: &Line, usage: &Usage) {
     }
 }
 
-/// Without the provider's id every line counts, as nothing says which of them are
-/// copies. The line's own id then names it, the same in a copy of the transcript,
-/// and a line that has none is known by its content.
+/// Without the provider's id for the request, that of its message does: all copies of
+/// a streamed answer have it, in every transcript they are copied to. Of one that is
+/// not Anthropic's nobody knows that it is used once: a gateway may begin again at 1 for
+/// each session. With neither, every line counts, as nothing says which of them are
+/// copies. The line's own id then names it, the same in a copy of the transcript, and a
+/// line that has none is known by its content.
 fn identify(line: &Line, message: &Message, raw: &[u8], part: Option<u32>) -> RequestId {
-    if let Some(request) = line.request_id.get() {
-        let id = RequestId::new(request, message.id.owned());
-        return match part {
-            Some(part) => id.part(part),
-            None => id,
-        };
-    }
-    let id = line.uuid.owned().unwrap_or_else(|| fingerprint(raw));
-    RequestId::local(match part {
-        Some(part) => format!("{id}#{part}"),
+    let id = match (line.request_id.get(), message.id.get(), line.session()) {
+        (Some(request), message, _) => RequestId::new(request, message.map(str::to_owned)),
+        (None, Some(message), _) if message.starts_with("msg_") => RequestId::known_as(message),
+        (None, Some(message), Some(session)) => RequestId::known_as(format!("{session} {message}")),
+        _ => RequestId::known_as(line.uuid.owned().unwrap_or_else(|| fingerprint(raw))),
+    };
+    match part {
+        Some(part) => id.part(part),
         None => id,
-    })
+    }
 }
 
 fn tokens(
@@ -253,12 +259,6 @@ fn extras(line: &Line, message: &Message, usage: &Usage, part: &Part) -> Extras 
         }
     }
 
-    if line.request_id.get().is_none()
-        && let Some(id) = message.id.get()
-    {
-        // All there is to tell later which of those lines were one message.
-        set("message_id", id.into());
-    }
     // What is so for nearly every request is not said a million times: where a
     // flag or a count is absent, it is false, none, or one model call.
     if line.is_sidechain.is_set() {
@@ -317,6 +317,12 @@ impl Line<'_> {
     /// each answer whose request it was.
     pub fn session(&self) -> Option<&str> {
         self.copied_from().or(self.session_id.get())
+    }
+
+    /// The session that has this copy, when the work was done in another.
+    fn copied_into(&self) -> Option<&str> {
+        let from = self.copied_from()?;
+        self.session_id.get().filter(|session| *session != from)
     }
 
     fn is_copy(&self) -> bool {

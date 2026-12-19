@@ -39,6 +39,9 @@ pub enum StoreError {
     Busy(WriterRole),
     /// Written by a newer Pacer. Nothing here may guess at its contents.
     NewerSchema { found: u32, supported: u32 },
+    /// Written by a Pacer from before the first release. What its facts are missing
+    /// cannot be made up, so no later one brings such a store up to date.
+    TrialSchema { found: u32 },
     /// The totals follow other prices or project rules than the ones given. Apply
     /// under those, or run [`Ledger::rederive`] with these until it is done.
     RulesChanged,
@@ -65,6 +68,12 @@ impl fmt::Display for StoreError {
                 write!(
                     f,
                     "the store was written by a newer Pacer (schema {found}, this one reads {supported})"
+                )
+            }
+            Self::TrialSchema { found } => {
+                write!(
+                    f,
+                    "the store is of a trial version of Pacer (schema {found})"
                 )
             }
             Self::RulesChanged => f.write_str("the store's totals need working out again"),
@@ -178,7 +187,7 @@ pub trait Deriver {
     /// Different whenever any cost this gives for requests of `model` is.
     fn cost_version(&self, provider: &ProviderId, model: &ModelId) -> u64;
 
-    /// Different whenever [`Deriver::project`] answers differently.
+    /// Different whenever [`Deriver::projects`] answers differently.
     fn project_version(&self) -> u64;
 
     /// What the request cost at the price in effect when it was made. `None`
@@ -186,15 +195,22 @@ pub trait Deriver {
     /// zero.
     fn cost(&self, request: &Request) -> Option<NanoUsd>;
 
-    /// The project a folder is in. `looks` is everything observed about that
-    /// folder on that machine, oldest first, and may be empty. Projects that
-    /// turn out to be one, by a rename or the user's word, are folded together
+    /// The projects a folder was in, each with the time from which on it was. The
+    /// first time is the beginning of time, and they are in order, so a request has
+    /// the last one that had begun when it was made. `looks` is everything observed
+    /// about that folder on that machine, oldest first, and may be empty. Projects
+    /// that turn out to be one, by a rename or the user's word, are folded together
     /// over the answers and not here, so a merge can be undone.
     ///
     /// For a request that several machines have, `writer` is the first of
     /// [`Request::writers`] that found the folder there, else the first of all: a
     /// history copied to a new machine names folders that are gone on it.
-    fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId;
+    fn projects(
+        &self,
+        writer: &WriterId,
+        folder: &str,
+        looks: &[&FolderObservation],
+    ) -> Vec<(UtcMs, ProjectId)>;
 }
 
 /// Counts the changes to a store. Two equal revisions answer alike.

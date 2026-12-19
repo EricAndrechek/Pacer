@@ -189,7 +189,7 @@ fn latest(links: &[AccountLink], at: UtcMs) -> Option<&AccountLink> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Fact, RequestId, Tokens};
+    use crate::{Fact, RequestId, SourceId, Tokens};
 
     fn link(at: i64, account: &str, session: Option<&str>, evidence: Evidence) -> AccountLink {
         AccountLink {
@@ -209,12 +209,16 @@ mod tests {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),
             other_writers: vec![],
+            source: SourceId::new("transcript"),
+            reader: 1,
             at: UtcMs(at),
             id: RequestId::new("r", None),
             session: Some(SessionId::new(session)),
+            other_sessions: vec![],
             turn: None,
             model: None,
             folder: None,
+            other_folders: vec![],
             login: login.map(LoginId::new),
             client: None,
             finished: true,

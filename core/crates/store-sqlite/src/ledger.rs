@@ -15,7 +15,7 @@ use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
 use crate::lock::WriterLock;
 use crate::records::{self, Kept};
-use crate::{file, subject, works};
+use crate::{file, subject};
 
 /// From so many facts and checkpoints on, a batch is part of a lot of work: the first
 /// fill, or what weeks brought. What agents do while Pacer watches comes by the few.
@@ -219,7 +219,7 @@ impl Writing<'_> {
             self.memory.owners.forget();
         }
         for folder in folders {
-            works::find_projects(self.db, &mut self.memory.texts, self.derive, Some(&folder))?;
+            self.find_projects(Some(&folder))?;
         }
         for fact in others {
             let of = Topic::of(&fact);
@@ -246,6 +246,7 @@ impl Writing<'_> {
             self.checkpoint(checkpoint)?;
         }
         self.memory.sums.write(self.db)?;
+        self.memory.places.write(self.db)?;
         self.memory.works.write(self.db)?;
         if self.n != before {
             let sql = "UPDATE meta SET changes = ?1, projects = coalesce(projects, ?2)";

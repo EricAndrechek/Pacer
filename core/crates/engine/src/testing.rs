@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use pacer_domain::{
     Extras, FolderObservation, FolderState, ModelId, ProviderId, Remote, RemoteAddress, Repository,
-    Request, RequestId, SessionId, SourceId, Tokens, UtcMs, WriterId,
+    Request, RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WriterId,
 };
 use pacer_ports::testing::{FlatRules, ListSource, ManualClock, MemoryStore};
 use pacer_ports::{Batch, Clock, Folders, Provider, Store, UsageSource};
@@ -27,12 +27,16 @@ pub fn request(id: &str, at: i64, model: &str, folder: &str) -> Request {
         // Replaced by the store's own in `Machine::agent_with`.
         writer: WriterId::new("w"),
         other_writers: vec![],
+        source: SourceId::new(TRANSCRIPT),
+        reader: 1,
         at: UtcMs(at),
         id: RequestId::new(id, Some(format!("m-{id}"))),
         session: Some(SessionId::new("s1")),
+        other_sessions: vec![],
         turn: None,
         model: Some(ModelId::new(model)),
         folder: Some(folder.into()),
+        other_folders: vec![],
         login: None,
         client: None,
         finished: true,

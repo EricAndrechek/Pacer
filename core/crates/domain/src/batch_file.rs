@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::record::Head;
-use crate::{
-    FORMAT_VERSION, Fact, Record, RecordError, UtcMs, WriterId, read_record, write_record,
-};
+use crate::{FORMAT_VERSION, Record, RecordError, UtcMs, WriterId, read_record, write_record};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchHeader {
@@ -75,28 +73,20 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
-/// The batch as text, and its hash. It holds no request without a provider's id:
-/// no other machine could recognise one, so it would be counted again. Nor one that
-/// is not finished: it comes in a later batch once it is, so that a service that
-/// keeps the first copy of everything is right too.
+/// The batch as text, and its hash. Nothing is left out: a fifth of a real history are
+/// answers that were never finished, which the copy that has their end replaces on the
+/// other side as it does here.
 pub fn write_batch(header: &BatchHeader, records: &[Record]) -> (String, String) {
     let mut text = line("batch", header);
-    let mut count = 0;
     for record in records {
-        if let Record::Fact(Fact::Request(request)) = record
-            && (request.id.is_local() || !request.finished)
-        {
-            continue;
-        }
         text.push_str(&write_record(record));
         text.push('\n');
-        count += 1;
     }
     let hash = hash(&text);
     text.push_str(&line(
         "end",
         &Trailer {
-            count,
+            count: records.len() as u64,
             sha256: hash.clone(),
         },
     ));
@@ -193,20 +183,20 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_holds_only_requests_that_are_final_everywhere() {
+    fn a_batch_leaves_out_no_request() {
         let request = |id: &str, done: bool| {
             let line = format!(
-                r#"{{"v":1,"t":"request","provider":"claude-code","writer":"w1","at":5,{id},"done":{done}}}"#
+                r#"{{"v":1,"t":"request","provider":"claude-code","writer":"w1","source":"transcript","reader":1,"at":5,{id},"done":{done}}}"#
             );
             read_record(&line).unwrap()
         };
         let records = [
             request(r#""request":"r1""#, true),
             request(r#""request":"r2""#, false),
-            request(r#""local":"line-9""#, true),
+            request(r#""known_as":"line-9""#, true),
         ];
         let (text, _) = write_batch(&read_batch(&batch().0).unwrap().header, &records);
-        assert_eq!(read_batch(&text).unwrap().records, records[..1]);
+        assert_eq!(read_batch(&text).unwrap().records, records);
     }
 
     #[test]

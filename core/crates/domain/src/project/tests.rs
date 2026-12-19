@@ -13,6 +13,7 @@ struct See {
     main: Option<String>,
     remotes: Vec<(&'static str, &'static str)>,
     commits: Vec<&'static str>,
+    made: Option<i64>,
     state: FolderState,
     temporary: bool,
 }
@@ -25,6 +26,7 @@ fn see(at: i64, folder: &str) -> See {
         main: None,
         remotes: Vec::new(),
         commits: Vec::new(),
+        made: None,
         state: FolderState::Plain,
         temporary: false,
     }
@@ -56,6 +58,11 @@ impl See {
         self
     }
 
+    fn made(mut self, at: i64) -> Self {
+        self.made = Some(at);
+        self
+    }
+
     fn gone(mut self) -> Self {
         self.state = FolderState::Gone;
         self
@@ -82,6 +89,7 @@ impl See {
                     })
                     .collect(),
                 first_commits: self.commits.iter().map(|it| (*it).to_owned()).collect(),
+                made: self.made.map(UtcMs),
                 ..Repository::default()
             }),
             extras: Extras::default(),
@@ -296,6 +304,44 @@ fn which_folders_are_one_project() {
             &[],
         ),
         case(
+            "renamed in place, and how it began is not known",
+            vec![
+                see(1, "/w/app").repo(ACME, &[]).made(0),
+                see(2, "/w/app").repo(ACME_NEW, &[]).made(0),
+            ],
+            &[A2],
+            &[],
+        ),
+        case(
+            "renamed while a worktree was on a branch that began by itself",
+            vec![
+                see(1, "/w/app").repo(ACME, &["c1"]).made(0),
+                see(2, "/w/app-pages")
+                    .of("/w/app", ACME_NEW, &["pages"])
+                    .made(0),
+            ],
+            &[A2],
+            &[],
+        ),
+        case(
+            "removed, and a fork cloned in its place",
+            vec![
+                see(1, "/w/app").repo(ACME, &["c1"]).made(0),
+                see(4, "/w/app").repo(GLOBEX, &["c1"]).made(3),
+            ],
+            &[A, G],
+            &[(A, G, Why::SameStart)],
+        ),
+        case(
+            "one without an address, and another repository in its place",
+            vec![
+                see(1, "/w/app").repo("", &[]).made(0),
+                see(4, "/w/app").repo(GLOBEX, &[]).made(3),
+            ],
+            &["folder:w1:/w/app", G],
+            &[],
+        ),
+        case(
             "a repository that got its address later keeps what came before",
             vec![
                 see(1, "/w/app").repo("", &["c1"]),
@@ -438,17 +484,71 @@ fn which_folders_are_one_project() {
 }
 
 #[test]
-fn the_project_of_one_folder() {
+fn the_projects_of_one_folder() {
+    const ALWAYS: i64 = i64::MIN;
     let app = "/w/app";
+    let one = |project| vec![(ALWAYS, project)];
     for (what, seen, expected) in [
-        ("never looked at", vec![], "folder:w1:/w/app"),
+        ("never looked at", vec![], one("folder:w1:/w/app")),
+        (
+            "another repository, cloned there since: from then on",
+            vec![
+                see(10, app).repo(ACME, &["c1"]).made(1),
+                see(20, app).repo(ACME_NEW, &["c1"]).made(1),
+                see(50, app).repo(GLOBEX, &["c2"]).made(40),
+            ],
+            vec![(ALWAYS, A2), (40, G)],
+        ),
+        (
+            "moved there, so it is not known since when: from when it was seen",
+            vec![
+                see(10, app).repo(ACME, &["c1"]).made(5),
+                see(50, app).repo(GLOBEX, &["c2"]).made(2),
+            ],
+            vec![(ALWAYS, A), (50, G)],
+        ),
+        (
+            "told apart by how they began, when git did not say when",
+            vec![
+                see(10, app).repo(ACME, &["c1"]),
+                see(50, app).repo(GLOBEX, &["c2"]),
+            ],
+            vec![(ALWAYS, A), (50, G)],
+        ),
+        (
+            "they took turns",
+            vec![
+                see(10, app).repo(ACME, &["c1"]).made(1),
+                see(50, app).repo(GLOBEX, &["c1"]).made(40),
+                see(90, app).repo(ACME, &["c1"]).made(80),
+            ],
+            vec![(ALWAYS, A), (40, G), (80, A)],
+        ),
+        (
+            "cloned again",
+            vec![
+                see(10, app).repo(ACME, &["c1"]).made(1),
+                see(50, app).repo(ACME, &["c1"]).made(40),
+            ],
+            one(A),
+        ),
+        (
+            "no repository for a while, then the same one",
+            vec![
+                see(10, app),
+                see(20, app).repo("", &[]).made(15),
+                see(30, app),
+                see(50, app).repo(ACME, &["c1"]).made(15),
+            ],
+            one(A),
+        ),
         (
             "renamed: the last address",
             vec![
                 see(2, app).repo(ACME_NEW, &["c1"]),
                 see(1, app).repo(ACME, &["c1"]),
             ],
-            A2,
+            one(A2),
         ),
         (
             "its address was taken away",
@@ -456,7 +556,7 @@ fn the_project_of_one_folder() {
                 see(1, app).repo(ACME, &["c1"]),
                 see(2, app).repo("", &["c1"]),
             ],
-            A,
+            one(A),
         ),
         (
             "another repository, without an address, took its place",
@@ -464,12 +564,12 @@ fn the_project_of_one_folder() {
                 see(1, app).repo(ACME, &["c1"]),
                 see(2, app).repo("", &["c2"]),
             ],
-            "folder:w1:/w/app",
+            vec![(ALWAYS, A), (2, "folder:w1:/w/app")],
         ),
         (
             "it was a repository, and is gone",
             vec![see(1, app).repo(ACME, &["c1"]), see(2, app).gone()],
-            A,
+            one(A),
         ),
         (
             "a clone inside another checkout, seen again when only that was left",
@@ -477,18 +577,22 @@ fn the_project_of_one_folder() {
                 see(1, app).repo(ACME, &["c1"]),
                 see(2, app).of("/w", GLOBEX, &["c2"]).gone(),
             ],
-            A,
+            one(A),
         ),
         (
             "gone when first seen, but the checkout it lay in is there",
             vec![see(1, app).of("/w", GLOBEX, &["c2"]).gone()],
-            G,
+            one(G),
         ),
     ] {
         let looks: Vec<_> = seen.iter().map(See::look).collect();
         let looks: Vec<_> = looks.iter().collect();
-        let project = project_of(&WriterId::new("w1"), app, &looks);
-        assert_eq!(project.as_str(), expected, "{what}");
+        let projects = projects_of(&WriterId::new("w1"), app, &looks);
+        let projects: Vec<_> = projects
+            .iter()
+            .map(|(at, it)| (at.0, it.as_str()))
+            .collect();
+        assert_eq!(projects, expected, "{what}");
     }
 }
 
@@ -571,7 +675,8 @@ fn usage_from_folders_nobody_looked_at_is_folded_too() {
     let looks = [see(1, "/w/app")
         .repo("https://github.com/Acme/App.git", &["c1"])
         .look()];
-    let held = project_of(&WriterId::new("w1"), "/w/app/.worktrees/x", &[]);
+    let mut held = projects_of(&WriterId::new("w1"), "/w/app/.worktrees/x", &[]);
+    let (_, held) = held.remove(0);
     let projects = Projects::new(&looks.each_ref(), std::slice::from_ref(&held), &[]);
     assert_eq!(projects.shown_as(&held).as_str(), A);
     assert_eq!(projects.all()[&id(A)].place, "github.com/Acme/App");
@@ -585,26 +690,36 @@ const FOLDERS: [&str; 4] = ["/w/a", "/w/b", "/w/a/sub", "/w/a/.worktrees/x"];
 fn any_look() -> impl Strategy<Value = See> {
     let commits = prop::sample::subsequence(vec!["c1", "c2", "c3"], 0..=2);
     let remotes = (0..ADDRESSES.len(), 0..ADDRESSES.len(), commits);
-    (0i64..6, any::<bool>(), 0..FOLDERS.len(), 0u8..5, remotes).prop_map(
-        |(at, second, folder, kind, (origin, other, commits))| {
-            let mut look = see(at, FOLDERS[folder]);
-            if second {
-                look = look.on("w2");
-            }
-            match kind {
-                0 => look,
-                1 => look.gone(),
-                _ => {
-                    let main = if folder == 1 { "/w/b" } else { "/w/a" };
-                    let look = look.of(main, ADDRESSES[origin], &commits);
-                    match ADDRESSES[other] {
-                        "" => look,
-                        address => look.also("upstream", address),
+    let made = prop::option::of(0i64..3);
+    (
+        0i64..6,
+        any::<bool>(),
+        0..FOLDERS.len(),
+        0u8..5,
+        remotes,
+        made,
+    )
+        .prop_map(
+            |(at, second, folder, kind, (origin, other, commits), made)| {
+                let mut look = see(at, FOLDERS[folder]);
+                look.made = made;
+                if second {
+                    look = look.on("w2");
+                }
+                match kind {
+                    0 => look,
+                    1 => look.gone(),
+                    _ => {
+                        let main = if folder == 1 { "/w/b" } else { "/w/a" };
+                        let look = look.of(main, ADDRESSES[origin], &commits);
+                        match ADDRESSES[other] {
+                            "" => look,
+                            address => look.also("upstream", address),
+                        }
                     }
                 }
-            }
-        },
-    )
+            },
+        )
 }
 
 fn any_choice() -> impl Strategy<Value = ProjectChoice> {
@@ -636,8 +751,11 @@ proptest! {
         prop_assert_eq!(&first, &again);
 
         let w1 = WriterId::new("w1");
-        let of = |looks: &[&FolderObservation]| project_of(&w1, "/w/a", looks);
-        prop_assert_eq!(of(&looks.iter().collect::<Vec<_>>()), of(&other_looks));
+        let of = |looks: &[&FolderObservation]| projects_of(&w1, "/w/a", looks);
+        let projects = of(&looks.iter().collect::<Vec<_>>());
+        prop_assert_eq!(&projects, &of(&other_looks));
+        prop_assert_eq!(projects[0].0, UtcMs(i64::MIN));
+        prop_assert!(projects.windows(2).all(|two| two[0].0 < two[1].0 && two[0].1 != two[1].1));
     }
 
     /// Whatever Pacer sees later, and whatever else was said before.
@@ -664,7 +782,7 @@ proptest! {
         let looks: Vec<_> = sees.iter().map(See::look).collect();
         let projects = Projects::new(&looks.iter().collect::<Vec<_>>(), &[], &choices);
         for look in &looks {
-            let name = project_of(&look.writer, &look.folder, &[look]);
+            let (_, name) = projects_of(&look.writer, &look.folder, &[look]).remove(0);
             let shown = projects.shown_as(&name);
             prop_assert!(projects.all()[shown].names.contains(&name));
             prop_assert_eq!(projects.shown_as(shown), shown);

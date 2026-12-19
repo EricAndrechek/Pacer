@@ -1,4 +1,4 @@
--- Version 1 of the store. Sizes are of 1.3 million real requests.
+-- Version 2 of the store. Sizes are of 1.3 million real requests.
 --
 -- Facts are in `request`, `reading` and `record`. `n` counts every change to any of
 -- them: a fact that is replaced by a better copy gets a new `n`, so following the
@@ -29,7 +29,7 @@ CREATE TABLE request (
     settled INTEGER,                 -- when it is counted together with another copy: its time
     said INTEGER NOT NULL,
     at INTEGER NOT NULL,
-    request ANY,                     -- NULL: the provider gave none, and `message` is ours
+    request ANY,                     -- NULL: the provider gave none, `message` is `known_as`
     message ANY,
     turn INTEGER NOT NULL,
     input INTEGER,
@@ -104,14 +104,17 @@ CREATE TABLE model (
     target INTEGER,                  -- the one `reprice` is being worked out for
     UNIQUE (name, provider)
 ) STRICT;
--- A folder on the machines that know of it.
+-- A folder on the machines that know of it, and the project it was in from `since` on,
+-- until the next row for it begins. The first begins before all time, and counts the
+-- requests of all of them.
 CREATE TABLE place (
     id INTEGER PRIMARY KEY,
     folder INTEGER NOT NULL,
     writers INTEGER NOT NULL,        -- a JSON list
+    since INTEGER NOT NULL,
     project INTEGER NOT NULL,
-    requests INTEGER NOT NULL,       -- how many stored requests say this
-    UNIQUE (folder, writers)
+    requests INTEGER NOT NULL,       -- how many stored requests say this folder
+    UNIQUE (folder, writers, since)
 ) STRICT;
 
 -- Sums per quarter hour: 50,000 rows for those 1.3 million requests. `items` counts

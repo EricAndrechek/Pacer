@@ -1,5 +1,7 @@
 //! Usage known only as a total, and whether it is counted: only while no request is
 //! known that it covers. Few providers report any, so nearly always there are none.
+//! Those that are never counted (`UsageTotal::counted`) are only kept, as records with
+//! no subject, and nothing here sees them.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,13 +26,16 @@ impl Totals {
         if let Some(any) = self.any {
             return Ok(any);
         }
-        let sql = "SELECT 1 FROM record WHERE kind = 'total' LIMIT 1";
+        let sql = "SELECT 1 FROM record WHERE kind = 'total' AND about <> 0 LIMIT 1";
         let found: Option<i64> = db.query_row(sql, [], |row| row.get(0)).optional()?;
         Ok(*self.any.insert(found.is_some()))
     }
 
     /// To be called when a total was stored as change `n`.
     pub fn stored(&mut self, n: i64, total: UsageTotal) {
+        if !total.counted {
+            return;
+        }
         self.any = Some(true);
         self.known.clear();
         self.unsure.insert(n, total);
@@ -76,7 +81,9 @@ impl Totals {
 
     pub fn doubt_all(&mut self, db: &Connection) -> Result<()> {
         for (n, record) in records::after(db, 0, i64::MAX)? {
-            if let pacer_domain::Record::Fact(pacer_domain::Fact::Total(total)) = record {
+            if let pacer_domain::Record::Fact(pacer_domain::Fact::Total(total)) = record
+                && total.counted
+            {
                 self.unsure.insert(n, total);
             }
         }

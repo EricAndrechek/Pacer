@@ -247,9 +247,24 @@ fn a_newer_store_is_refused_and_says_so() {
     drop(store.writer(WriterRole::Daemon).unwrap());
 }
 
-/// An invented version 0, which kept the time of a setting in seconds.
+/// The first trial versions made stores whose facts lack what can no longer be known.
 #[test]
-fn only_a_writer_brings_an_older_store_up_to_date() {
+fn a_store_of_a_trial_version_is_refused_and_left_as_it_is() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let db = connect(&folder);
+    db.pragma_update(None, "user_version", 1).unwrap();
+    let trial = Some(StoreError::TrialSchema { found: 1 });
+    assert_eq!(store.revision().err(), trial);
+    assert_eq!(store.writer(WriterRole::Daemon).err(), trial);
+    assert_eq!(SqliteStore::open(folder.path()).err(), trial);
+    assert_eq!(file::version(&db).unwrap(), 1);
+}
+
+/// An invented older version, which kept the time of a setting in seconds.
+#[test]
+fn a_writer_brings_an_older_store_up_to_date() {
+    const OLDER: u32 = SCHEMA - 1;
     fn to_milliseconds(db: &Connection) -> Result<()> {
         db.execute_batch("UPDATE record SET at = at * 1000 WHERE kind = 'setting'")?;
         Ok(())
@@ -264,27 +279,23 @@ fn only_a_writer_brings_an_older_store_up_to_date() {
     let older = connect(&folder);
     let to_seconds = "UPDATE record SET at = at / 1000 WHERE kind = 'setting'";
     older.execute_batch(to_seconds).unwrap();
-    older.pragma_update(None, "user_version", 0).unwrap();
-
-    let refused = store.revision().err().unwrap();
-    assert!(refused.to_string().contains("older Pacer"), "{refused}");
-    assert_eq!(SqliteStore::open(folder.path()).unwrap().id(), store.id());
+    older.pragma_update(None, "user_version", OLDER).unwrap();
 
     // A step that fails leaves the store as it was, and so does a missing one.
     for steps in [
         &[Step {
-            from: 0,
+            from: OLDER,
             run: fail_half_way,
         }][..],
         &[],
     ] {
         assert!(file::bring_up_to_date(&older, steps).is_err());
-        assert_eq!(file::version(&older).unwrap(), 0);
+        assert_eq!(file::version(&older).unwrap(), OLDER);
     }
     file::bring_up_to_date(
         &older,
         &[Step {
-            from: 0,
+            from: OLDER,
             run: to_milliseconds,
         }],
     )

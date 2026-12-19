@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pacer_domain::{
-    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, RemoteAddress, Request, SourceId,
-    TokenTotals, UtcMs, WriterId,
+    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId, TokenTotals,
+    UtcMs, WriterId,
 };
 
 use super::lock;
@@ -34,7 +34,8 @@ impl Clock for ManualClock {
     }
 }
 
-/// One price for every token of a model, and a project for each remote.
+/// One price for every token of a model, and a project for each remote. What was made
+/// later than the one before it is another project from then on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlatRules {
     pub nano_per_token: i64,
@@ -83,17 +84,28 @@ impl Deriver for FlatRules {
         ))
     }
 
-    fn project(&self, writer: &WriterId, folder: &str, looks: &[&FolderObservation]) -> ProjectId {
+    fn projects(
+        &self,
+        writer: &WriterId,
+        folder: &str,
+        looks: &[&FolderObservation],
+    ) -> Vec<(UtcMs, ProjectId)> {
+        let by_folder = ProjectId::new(format!("{writer}:{folder}"));
+        let (mut projects, mut from) = (Vec::new(), UtcMs(i64::MIN));
+        let mut project = by_folder.clone();
         let looks = if self.by_remote { looks } else { &[] };
-        let remotes = looks
-            .iter()
-            .rev()
-            .filter_map(|look| look.repository.as_ref()?.remotes.first());
-        let known = |address: &&RemoteAddress| !address.as_str().is_empty();
-        match remotes.map(|remote| &remote.address).find(known) {
-            Some(address) => ProjectId::new(format!("git:{address}")),
-            None => ProjectId::new(format!("{writer}:{folder}")),
+        for repository in looks.iter().filter_map(|look| look.repository.as_ref()) {
+            if let Some(made) = repository.made.filter(|made| *made > from) {
+                projects.push((from, project));
+                (from, project) = (made, by_folder.clone());
+            }
+            let address = repository.remotes.first().map(|remote| &remote.address);
+            if let Some(address) = address.filter(|address| !address.as_str().is_empty()) {
+                project = ProjectId::new(format!("git:{address}"));
+            }
         }
+        projects.push((from, project));
+        projects
     }
 }
 

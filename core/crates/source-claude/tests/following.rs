@@ -6,7 +6,8 @@ mod common;
 use std::fs;
 
 use common::{Machine, answer, sum};
-use pacer_ports::{SourceError, UsageSource, Wake};
+use pacer_domain::Fact;
+use pacer_ports::{Batch, SourceError, UsageSource, Wake};
 
 #[test]
 fn only_new_lines_are_read() {
@@ -90,6 +91,41 @@ fn another_file_in_its_place_is_read_from_its_start() {
         machine.catch_up(None);
         assert_eq!(machine.ids().len(), 1 + new.lines().count());
     }
+}
+
+/// A reader that counted too much, and whose mistake is corrected: the transcript is
+/// read again, once, and what it says replaces what is stored.
+#[test]
+fn a_newer_reader_reads_again_and_replaces_what_an_older_one_made() {
+    let machine = Machine::new();
+    machine.write("acme/s1.jsonl", answer("r1", "10:00:00.000", 5, true));
+    let mut read = Vec::new();
+    let mut take = |batch: Batch| {
+        read.push(batch);
+        Ok(())
+    };
+    machine.source.catch_up(None, &[], &mut take).unwrap();
+    let [mut old] = read.try_into().unwrap();
+    for fact in &mut old.facts {
+        if let Fact::Request(request) = fact {
+            request.reader -= 1;
+            request.tokens.output = Some(5000);
+        }
+    }
+    for checkpoint in &mut old.checkpoints {
+        let state = checkpoint.state.take().unwrap();
+        let mut state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        state["reader"] = (state["reader"].as_u64().unwrap() - 1).into();
+        checkpoint.state = Some(state.to_string().into_bytes());
+    }
+    machine.keep(old);
+    let output = || machine.requests()[0].tokens.output;
+    assert_eq!(output(), Some(5000));
+
+    machine.catch_up(None);
+    assert_eq!((machine.ids().len(), output()), (1, Some(5)));
+    let (_, batches) = machine.catch_up(None);
+    assert!(batches.is_empty(), "it is read again once");
 }
 
 #[test]

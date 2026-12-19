@@ -4,7 +4,7 @@
 //! - `pack`, `texts`, `said`: what makes it small. Every text once, ids as bytes, and
 //!   what a fact says that others say too as one number.
 //! - `requests`, `limits`, `records`: facts as rows, and back, field for field.
-//! - `counting`, `totals`, `sums`, `works`, `owners`: what facts add up to, changed by
+//! - `counting`, `totals`, `sums`, `works`, `places`, `owners`: what facts add up to, changed by
 //!   the difference with every fact. `rederive`: the same by new prices.
 //! - `ledger`, `answers`: what `pacer_ports` asks for.
 
@@ -31,6 +31,7 @@ mod lock;
 mod number;
 mod owners;
 mod pack;
+mod places;
 mod records;
 mod rederive;
 mod requests;
@@ -71,9 +72,7 @@ impl SqliteStore {
         // An older store opens too: a writer can bring it up to date.
         let id = store.read("opening the store", |db| {
             file::check_mark(db)?;
-            if file::version(db)? > file::SCHEMA {
-                file::check_version(db)?;
-            }
+            file::usable(db, file::STEPS)?;
             Ok(db.query_row("SELECT id FROM meta", [], |row| row.get::<_, String>(0))?)
         })?;
         Ok(Self {
@@ -186,7 +185,7 @@ impl Views for SqliteStore {
     }
 
     fn folders(&self) -> StoreResult<Answer<Vec<FolderLooks>>> {
-        self.answer("reading folders", works::folders)
+        self.answer("reading folders", places::folders)
     }
 
     fn machines(&self) -> StoreResult<Answer<Vec<MachineObservation>>> {

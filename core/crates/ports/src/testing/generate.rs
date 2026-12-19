@@ -5,8 +5,8 @@ use pacer_domain::{
     AccountId, AccountLink, Amount, AtEnd, ErrorKind, Evidence, Extras, Fact, FolderObservation,
     FolderState, LimitReading, LimitScope, LoginId, MachineObservation, ModelId, ProviderError,
     ProviderId, Remote, RemoteAddress, Repository, Request, RequestId, SessionEvent,
-    SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, Tokens, TurnId, UsageTotal,
-    UtcMs, WindowId, WindowKind, WriterId,
+    SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, StoreFile, TRANSCRIPT,
+    Tokens, TurnId, UsageTotal, UtcMs, WindowId, WindowKind, WriterId,
 };
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -33,12 +33,16 @@ pub fn request(at: i64, id: RequestId, output: u64) -> Request {
         provider: provider(),
         writer: WriterId::new("w1"),
         other_writers: vec![],
+        source: SourceId::new(TRANSCRIPT),
+        reader: 1,
         at: UtcMs(at),
         id,
         session: Some(session(0)),
+        other_sessions: vec![],
         turn: None,
         model: Some(ModelId::new("model-a")),
         folder: None,
+        other_folders: vec![],
         login: None,
         client: None,
         finished: true,
@@ -124,6 +128,8 @@ pub fn total(at: i64, covers: u8, input: u64) -> UsageTotal {
         provider: provider(),
         writer: WriterId::new("w1"),
         other_writers: vec![],
+        source: SourceId::new("bill"),
+        reader: 1,
         at: UtcMs(at),
         session: (covers == 0).then(|| session(3)),
         turn: (covers == 1).then(|| TurnId::new("t1")),
@@ -137,6 +143,7 @@ pub fn total(at: i64, covers: u8, input: u64) -> UsageTotal {
             ..Tokens::default()
         },
         cost: None,
+        counted: true,
         extras: Extras::default(),
     }
 }
@@ -151,17 +158,18 @@ fn writer() -> impl Strategy<Value = WriterId> {
 }
 
 fn requests() -> impl Strategy<Value = Fact> {
-    let id = (0u8..5, 0u8..4, 0u8..6).prop_map(|(request, message, kind)| {
-        let id = RequestId::new(
-            format!("r{request}"),
-            (message > 1).then(|| format!("m{message}")),
-        );
+    // Only a transcript knows messages.
+    let id = (0u8..5, 0u8..4, 0u8..8).prop_map(|(request, message, kind)| {
+        let name = format!("r{request}");
+        let id = RequestId::new(&name, (message > 1).then(|| format!("m{message}")));
         match kind {
-            0 => RequestId::local(format!("line-{request}")),
-            1 => id.part(0),
-            _ => id,
+            0 => (TRANSCRIPT, RequestId::known_as(name)),
+            1 => (TRANSCRIPT, id.part(0)),
+            2 | 3 => ("telemetry", RequestId::new(name, None)),
+            _ => (TRANSCRIPT, id),
         }
     });
+    let id = (id, 1u32..3);
     let place = (
         0u8..4,
         prop::option::of(select(vec!["/w/acme", "/w/globex", "/tmp/x"])),
@@ -185,13 +193,14 @@ fn requests() -> impl Strategy<Value = Fact> {
             |(
                 writer,
                 at,
-                id,
+                ((source, id), reader),
                 (session_no, folder, model),
                 (finished, output, thinking, cache),
                 turn,
             )| {
                 let mut made = request(at, id, output);
                 made.writer = writer;
+                (made.source, made.reader) = (SourceId::new(source), reader);
                 made.session = Some(session(session_no));
                 made.folder = folder.map(String::from);
                 made.model = model.map(ModelId::new);
@@ -263,10 +272,14 @@ pub fn facts() -> impl Strategy<Value = Fact> {
             "git@git.example:acme/app",
             "https://git.example/globex/app",
         ])),
+        prop::option::of(0i64..3),
     )
-        .prop_map(|(writer, at, folder, remote)| {
+        .prop_map(|(writer, at, folder, remote, made)| {
             let mut look = look(at, folder, remote.unwrap_or_default());
             look.writer = writer;
+            if let Some(repository) = &mut look.repository {
+                repository.made = made.map(|n| UtcMs(START + n * 86_400_000));
+            }
             if remote.is_none() {
                 (look.state, look.repository) = (FolderState::Gone, None);
             }
@@ -297,15 +310,24 @@ pub fn facts() -> impl Strategy<Value = Fact> {
             name: Some(format!("acme-{n}")),
             os: Some("linux 6".into()),
             arch: None,
+            kind: Some("linux".into()),
+            pacer: Some("1.0.0".into()),
             zone: Some("Asia/Kathmandu".into()),
+            store: Some(StoreFile {
+                made: None,
+                inode: Some(at.cast_unsigned() % 2),
+                extras: Extras::default(),
+            }),
             extras: Extras::default(),
         })
     });
-    let totals = (writer(), at(), 0u8..3, 0u64..50, prop::option::of(0u8..2)).prop_map(
-        |(writer, at, covers, input, whose)| {
+    let whose = prop::option::of(0u8..2);
+    let totals = (writer(), at(), 0u8..3, 0u64..50, whose, 0u8..4).prop_map(
+        |(writer, at, covers, input, whose, kind)| {
             Fact::from(UsageTotal {
                 writer,
                 account: whose.map(account),
+                counted: kind > 0,
                 ..total(at, covers, input)
             })
         },

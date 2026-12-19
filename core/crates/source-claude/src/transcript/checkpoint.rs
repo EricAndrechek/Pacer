@@ -3,9 +3,7 @@
 use pacer_domain::UtcMs;
 use serde::{Deserialize, Serialize};
 
-/// Raised when a line gives more or other facts than before: every transcript is
-/// then read again from its start, which changes nothing that was right.
-const READER: u32 = 1;
+use super::READER;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -72,11 +70,12 @@ impl Saved {
         }
     }
 
-    /// `None` for one that another version wrote.
+    /// `None` for one that an older version wrote. What a newer one read needs no
+    /// second look by this one: its facts are the better ones.
     pub fn read(state: &[u8]) -> Option<Self> {
         serde_json::from_slice(state)
             .ok()
-            .filter(|saved: &Self| saved.reader == READER)
+            .filter(|saved: &Self| saved.reader >= READER)
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -90,14 +89,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_from_another_version_is_not_used() {
+    fn one_from_an_older_version_is_not_used() {
         let saved = Saved::new(7, "t".into(), Stamp::default(), SoFar::default());
         assert_eq!(Saved::read(&saved.write()), Some(saved.clone()));
-        let other = Saved {
-            reader: READER + 1,
-            ..saved
+        let of = |reader| Saved {
+            reader,
+            ..saved.clone()
         };
-        assert_eq!(Saved::read(&other.write()), None);
+        assert_eq!(Saved::read(&of(READER - 1).write()), None);
+        let newer = of(READER + 1);
+        assert_eq!(Saved::read(&newer.write()), Some(newer));
         assert_eq!(Saved::read(b"{}"), None);
         assert_eq!(Saved::read(b""), None);
     }

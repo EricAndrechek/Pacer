@@ -1,12 +1,12 @@
 use pacer_domain::{
-    AccountLink, Fact, FolderObservation, FolderState, ModelId, NanoUsd, ProjectId, Request,
-    RequestId, SlotSpan, UtcMs, WriterId, Zone,
+    AccountLink, Fact, FolderObservation, FolderState, ModelId, NanoUsd, ProjectId, Record,
+    Request, RequestId, SlotSpan, SourceId, UtcMs, WriterId, Zone,
 };
 
 use super::super::FlatRules;
 use super::super::generate::{self, START};
 use super::{Open, apply, batch, by_name, id, ok, usage};
-use crate::{Bucket, Cursor, Dim, Filter, Grain, SessionQuery, UsageQuery, UsageRow};
+use crate::{Bucket, Cursor, Dim, Filter, Grain, SessionQuery, UsageQuery, UsageRow, Views};
 
 pub fn adds_up_by_hand(open: Open) {
     let store = open();
@@ -76,24 +76,113 @@ fn day(row: &UsageRow) -> String {
     }
 }
 
-/// Telemetry does not know the message id and the transcript does, so the two
-/// have different keys. Both are kept, one is counted ([`pacer_domain::settle`]).
+fn pushed(at: i64, request: &str, output: u64) -> Request {
+    Request {
+        source: SourceId::new("telemetry"),
+        session: None,
+        ..generate::request(at, RequestId::new(request, None), output)
+    }
+}
+
+/// Telemetry does not know the message id and the transcript does. Both copies are
+/// kept, and one is counted ([`pacer_domain::settle`]): at the time the transcript
+/// says, also when that is another day and comes late.
 pub fn a_request_seen_two_ways_counts_once(open: Open) {
-    let pushed = generate::request(START, RequestId::new("r1", None), 5);
-    let mut written = generate::request(START + 40, id("r1"), 5);
+    let midnight = START + 12 * 3_600_000;
+    let pushed = pushed(midnight + 20, "r1", 5);
+    let mut written = generate::request(midnight - 20, id("r1"), 5);
     written.folder = Some("/w/acme".into());
-    for order in [[&pushed, &written], [&written, &pushed]] {
+    let days = |store: &dyn Views| {
+        let query = UsageQuery {
+            filter: Filter::default(),
+            span: None,
+            grain: Grain::Day,
+            zone: Zone::utc(),
+            by: vec![Dim::Project],
+        };
+        let rows = ok(store.usage(&query)).value.into_iter();
+        rows.map(|row| (day(&row), row.by[0].clone(), row.usage.tokens.all()))
+            .collect::<Vec<_>>()
+    };
+    let project = Some("w1:/w/acme".to_owned());
+    let first = ("2026-03-07".to_owned(), project, 15);
+    let second = ("2026-03-08".to_owned(), None, 15);
+    for (order, alone) in [
+        ([&pushed, &written], &second),
+        ([&written, &pushed], &first),
+    ] {
         let store = open();
-        for request in order {
-            apply(&*store, batch([Fact::from(request.clone())]));
-            assert_eq!(usage(&*store, Filter::default(), &[])[0].1, 15);
+        apply(&*store, batch([Fact::from(order[0].clone())]));
+        assert_eq!(days(&*store), std::slice::from_ref(alone));
+        for _ in 0..2 {
+            apply(&*store, batch([Fact::from(order[1].clone())]));
+            assert_eq!(days(&*store), std::slice::from_ref(&first));
         }
-        assert_eq!(
-            usage(&*store, Filter::default(), &[Dim::Project]),
-            [by_name("w1:/w/acme", 15)]
-        );
         assert_eq!(ok(store.records_after(Cursor::default(), 10)).0.len(), 2);
     }
+}
+
+/// The end of an answer that the transcript does not have is the telemetry's. One whose
+/// transcript never comes is counted all the same.
+pub fn telemetry_stands_in_for_what_no_transcript_has(open: Open) {
+    let mut cut = generate::request(START, id("r1"), 1);
+    cut.finished = false;
+    let store = open();
+    let facts = [pushed(START + 900_000, "r1", 8), pushed(START, "r2", 5)];
+    apply(&*store, batch(facts.map(Fact::from)));
+    assert_eq!(usage(&*store, Filter::default(), &[])[0].1, 33);
+    apply(&*store, batch([cut.into()]));
+    let sessions = usage(&*store, Filter::default(), &[Dim::Session]);
+    assert_eq!(sessions.len(), 2);
+    assert_eq!((&sessions[0].0, sessions[0].1), (&vec![None], 15));
+    assert_eq!(sessions[1], by_name("s0", 18));
+    // At the time the transcript says.
+    let query = UsageQuery {
+        filter: Filter::default(),
+        span: None,
+        grain: Grain::Slot,
+        zone: Zone::utc(),
+        by: vec![],
+    };
+    assert_eq!(ok(store.usage(&query)).value.len(), 1);
+    // And its end, when it comes late, over all of that.
+    apply(
+        &*store,
+        batch([generate::request(START, id("r1"), 9).into()]),
+    );
+    let sessions = usage(&*store, Filter::default(), &[Dim::Session]);
+    assert_eq!(sessions[1], by_name("s0", 19));
+}
+
+/// Another repository was cloned into a folder. What was done there before stays where
+/// it was, also when that is found out only later.
+pub fn a_folder_has_one_project_after_another(open: Open) {
+    let store = open();
+    let [old, new] = ["acme", "globex"].map(|name| format!("https://git.example/{name}/app"));
+    let request = |n: i64, output| {
+        let mut request = generate::request(START + n * 1000, id(&format!("r{n}")), output);
+        request.folder = Some("/w/app".into());
+        Fact::from(request)
+    };
+    let look = |at: i64, remote: &str, made: i64| {
+        let mut look = generate::look(START + at * 1000, "/w/app", remote);
+        if let Some(repository) = &mut look.repository {
+            repository.made = Some(UtcMs(START + made * 1000));
+        }
+        Fact::from(look)
+    };
+    let projects = || usage(&*store, Filter::default(), &[Dim::Project]);
+    apply(&*store, batch([request(2, 0), look(2, &old, -5)]));
+    apply(&*store, batch([request(3, 10), request(7, 100)]));
+    let (acme, globex) = ("git:git.example/acme/app", "git:git.example/globex/app");
+    assert_eq!(projects(), [by_name(acme, 140)]);
+    // All three were in one quarter of an hour.
+    apply(&*store, batch([look(9, &new, 5), request(8, 1000)]));
+    assert_eq!(projects(), [by_name(acme, 30), by_name(globex, 1120)]);
+    // A look from before that comes late, and one that changes nothing.
+    apply(&*store, batch([look(4, &old, -5), look(10, &new, 5)]));
+    assert_eq!(projects(), [by_name(acme, 30), by_name(globex, 1120)]);
+    assert_eq!(ok(store.folders()).value.len(), 1);
 }
 
 pub fn links_and_looks_learned_late_move_it(open: Open) {
@@ -136,6 +225,21 @@ pub fn links_and_looks_learned_late_move_it(open: Open) {
         ..Filter::default()
     };
     assert_eq!(usage(&*store, elsewhere, &[]), []);
+}
+
+/// It is there to be held against the requests, whether there are any or not.
+pub fn a_total_that_is_not_counted_is_only_kept(open: Open) {
+    let store = open();
+    let mut total = generate::total(START, 0, 100);
+    total.counted = false;
+    apply(&*store, batch([total.clone().into()]));
+    assert_eq!(usage(&*store, Filter::default(), &[]), []);
+    let mut of_it = generate::request(START, id("r1"), 5);
+    of_it.session.clone_from(&total.session);
+    apply(&*store, batch([of_it.into()]));
+    assert_eq!(usage(&*store, Filter::default(), &[])[0].1, 15);
+    let (records, _) = ok(store.records_after(Cursor::default(), 10));
+    assert_eq!(records[0], Record::Fact(total.into()));
 }
 
 pub fn a_total_never_adds_to_requests_it_covers(open: Open) {

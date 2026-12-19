@@ -26,10 +26,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io, thread};
 
-use pacer_domain::{SourceId, WriterId};
+use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake};
 
 pub use places::Places;
+
+/// The version of this reader, which every request it makes carries. **Raise it when a
+/// line gives more or other facts than before**: every transcript is then read again
+/// from its start, once, and what is read replaces what an older version made of it,
+/// even where that counted more. What is right does not change.
+pub const READER: u32 = 2;
 
 /// How often to look for a place to read when there is none yet.
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
@@ -64,7 +70,7 @@ impl Transcripts {
 }
 
 fn source() -> SourceId {
-    SourceId::new("transcript")
+    SourceId::new(TRANSCRIPT)
 }
 
 impl UsageSource for Transcripts {

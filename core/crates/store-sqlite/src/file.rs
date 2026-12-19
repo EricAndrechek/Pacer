@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// Brings a store from version `from` to the one after it. Runs in the transaction
 /// of all the steps that are needed, so a store has one version or the other.
@@ -31,7 +31,8 @@ pub struct Step {
     pub run: fn(&Connection) -> Result<()>,
 }
 
-/// None yet: nobody has a store older than version 1.
+/// None yet. Version 1 was never released, and its requests do not say who read them,
+/// so there is no step from it.
 pub const STEPS: &[Step] = &[];
 
 pub fn path(folder: &Path) -> PathBuf {
@@ -247,9 +248,8 @@ pub fn version(db: &Connection) -> Result<u32> {
 
 /// Refuses any version but this one's.
 pub fn check_version(db: &Connection) -> Result<()> {
-    match version(db)? {
+    match usable(db, STEPS)? {
         SCHEMA => Ok(()),
-        found if found > SCHEMA => Err(newer(found)),
         // Whoever writes next brings it up to date.
         found => Err(StoreError::Failed {
             what: "reading a store of an older Pacer, which only a writer can update,",
@@ -259,9 +259,16 @@ pub fn check_version(db: &Connection) -> Result<()> {
     }
 }
 
-fn newer(found: u32) -> Error {
-    let supported = SCHEMA;
-    StoreError::NewerSchema { found, supported }.into()
+/// The version of a store that can be read, if need be after a writer took `steps`.
+pub fn usable(db: &Connection, steps: &[Step]) -> Result<u32> {
+    let (found, supported) = (version(db)?, SCHEMA);
+    if found > SCHEMA {
+        return Err(StoreError::NewerSchema { found, supported }.into());
+    }
+    if found < steps.first().map_or(SCHEMA, |step| step.from) {
+        return Err(StoreError::TrialSchema { found }.into());
+    }
+    Ok(found)
 }
 
 /// Reads every page and looks for damage.
@@ -277,12 +284,9 @@ pub fn check(db: &Connection) -> Result<()> {
 /// Takes the steps a store needs to be of version [`SCHEMA`]: all of them or none.
 pub fn bring_up_to_date(db: &Connection, steps: &[Step]) -> Result<()> {
     // Stays true until the transaction below: only whoever has the lock changes it.
-    let found = version(db)?;
+    let found = usable(db, steps)?;
     if found == SCHEMA {
         return Ok(());
-    }
-    if found > SCHEMA {
-        return Err(newer(found));
     }
     // Once in the life of a version, and the last chance to say so before it is all
     // written anew.

@@ -87,6 +87,10 @@ fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
         StoreError::NewerSchema { .. } => format!(
             "The store in {folder} was written by a newer Pacer. Update this one to read it."
         ),
+        StoreError::TrialSchema { .. } => format!(
+            "The store in {folder} is from a trial version of Pacer, which this one cannot read. \
+             Move it away, and Pacer reads your history again."
+        ),
         StoreError::Corrupt(what) => {
             format!("The store in {folder} cannot be used: {what}. Nothing was changed.")
         }

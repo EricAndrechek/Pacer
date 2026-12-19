@@ -153,20 +153,40 @@ fn a_line_without_what_a_request_needs_is_counted() {
 }
 
 #[test]
-fn a_request_without_an_id_is_counted_once_for_each_line() {
+fn a_request_without_an_id_is_known_by_its_message() {
     let line = using(r#""output_tokens":5"#).replace(r#""requestId":"r1","#, r#""uuid":"u1","#);
-    let request = only(&line);
-    assert_eq!(request.id, RequestId::local("u1"));
-    assert_eq!(
-        request.extras.get(&provider(), "message_id"),
-        Some(&json!("m1"))
-    );
+    let id = |line: &str| only(line).id;
+    let anthropics = line.replace(r#""m1""#, r#""msg_01A""#);
+    assert_eq!(id(&anthropics), RequestId::known_as("msg_01A"));
+    // Wherever it was copied to, and whatever line it is on.
+    let copied = anthropics.replace("s1", "s2").replace("u1", "u2");
+    assert_eq!(id(&copied), RequestId::known_as("msg_01A"));
+    // A gateway may count from 1 again in the next session.
+    assert_eq!(id(&line), RequestId::known_as("s1 m1"));
+    assert_ne!(id(&line.replace("s1", "s2")), id(&line));
 
-    let nameless = line.replace(r#""uuid":"u1","#, "");
-    let local = only(&nameless).id;
-    assert!(local.is_local());
-    assert_eq!(only(&nameless).id, local);
-    assert_ne!(only(&nameless.replace(":5", ":6")).id, local);
+    let no_message = line.replace(r#""id":"m1","#, "");
+    assert_eq!(id(&no_message), RequestId::known_as("u1"));
+    let no_session = line.replace(r#""sessionId":"s1","#, "");
+    assert_eq!(id(&no_session), RequestId::known_as("u1"));
+    let nameless = no_message.replace(r#""uuid":"u1","#, "");
+    assert_eq!(id(&nameless), id(&nameless));
+    assert_ne!(id(&nameless.replace(":5", ":6")), id(&nameless));
+}
+
+/// Each of them once, though its last copy has the numbers.
+#[test]
+fn a_streamed_answer_without_an_id_is_one_request() {
+    let line = using(r#""output_tokens":5"#)
+        .replace(r#""requestId":"r1","#, "")
+        .replace(r#""m1""#, r#""msg_01A""#);
+    let partial = line.replace("end_turn", "").replace(":5", ":1");
+    let (facts, _) = read(&Part::Subagent, &[&partial, &line]);
+    let [partial, whole] = &facts[..] else {
+        panic!("{}", facts.len())
+    };
+    assert_eq!(partial.key(), whole.key());
+    assert_eq!(partial.clone().merge(whole.clone()), *whole);
 }
 
 #[test]
@@ -180,8 +200,11 @@ fn a_request_without_a_message_id_keeps_the_providers() {
 #[test]
 fn a_copied_line_is_credited_to_the_session_that_made_the_request() {
     let line = using(r#""output_tokens":5"#);
-    let from = |more: &str| only(&line.replace(r#""sessionId":"s1""#, more)).session;
-    let first = Some(SessionId::new("s0"));
+    let from = |more: &str| {
+        let request = only(&line.replace(r#""sessionId":"s1""#, more));
+        (request.session, request.other_sessions)
+    };
+    let first = (Some(SessionId::new("s0")), vec![SessionId::new("s1")]);
     assert_eq!(from(r#""sessionId":"s1","requestSessionId":"s0""#), first);
     assert_eq!(
         from(r#""sessionId":"s1","forkedFrom":{"sessionId":"s0","messageUuid":"u"}"#),
@@ -189,7 +212,7 @@ fn a_copied_line_is_credited_to_the_session_that_made_the_request() {
     );
     assert_eq!(
         from(r#""sessionId":"s1","forkedFrom":"s0""#),
-        Some(SessionId::new("s1"))
+        (Some(SessionId::new("s1")), vec![])
     );
 }
 
@@ -296,13 +319,20 @@ fn a_blanked_copy_says_the_same_as_the_line_it_is_a_copy_of() {
         let line = using(&format!("{blank},{more},{call}"));
         only(&line.replace(r#""sessionId":"s1""#, &format!(r#""sessionId":"s2"{from}"#)))
     };
-    assert_eq!(copied(r#","requestSessionId":"s1""#), original);
+    let mut marked = copied(r#","requestSessionId":"s1""#);
+    assert_eq!(marked.other_sessions, [SessionId::new("s2")]);
+    marked.other_sessions.clear();
+    assert_eq!(marked, original);
     assert_eq!(original.tokens.output, Some(90));
 
     // This one does not say that it is a copy, so it must lose to the original.
     let unmarked = copied("");
     assert_eq!(unmarked.tokens.output, Some(0));
     let kept = Fact::from(unmarked).merge(original.clone().into());
+    let original = Request {
+        other_sessions: vec![SessionId::new("s2")],
+        ..original
+    };
     assert_eq!(kept, Fact::from(original));
 }
 

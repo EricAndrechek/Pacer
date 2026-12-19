@@ -12,7 +12,6 @@ use rusqlite::{Connection, params};
 
 use crate::counting::{COUNTING, Writing};
 use crate::error::Result;
-use crate::works;
 
 impl Writing<'_> {
     pub fn rederive(&mut self, requests: usize) -> Result<Rederive> {
@@ -46,11 +45,13 @@ impl Writing<'_> {
              DELETE FROM reprice; \
              UPDATE model SET version = target, target = NULL WHERE target IS NOT NULL;",
         )?;
-        if moved {
-            works::find_projects(self.db, &mut self.memory.texts, self.derive, None)?;
-        }
         self.memory.sums = Default::default();
         self.memory.works = Default::default();
+        if moved {
+            self.find_projects(None)?;
+            self.settle_totals()?;
+            self.memory.sums.write(self.db)?;
+        }
         self.finish()?;
         Ok(Rederive::Done)
     }

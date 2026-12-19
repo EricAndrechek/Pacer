@@ -120,9 +120,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{kind:<22} {count}");
     }
     let finished = requests.iter().filter(|request| request.finished).count();
-    let local = requests.iter().filter(|r| r.id.is_local()).count();
+    let no_id = |request: &&Request| request.id.request().is_none();
+    let no_id = requests.iter().filter(no_id).count();
     println!("finished               {finished}");
-    println!("without an id          {local}");
+    println!("without an id          {no_id}");
     let mut sum = [0; 6];
     for request in &requests {
         add(&mut sum, request);
