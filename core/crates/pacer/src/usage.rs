@@ -42,9 +42,14 @@ struct Answer<'a> {
     agent_name: &'a dyn Fn(&str) -> Option<&'a str>,
 }
 
+/// This computer's, right for any day of use until a day after `now`.
+pub fn zone(now: UtcMs) -> Zone {
+    local_zone(LONG_AGO, UtcMs(now.0 + 2 * DAY))
+}
+
 pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
     let now = SystemClock.now();
-    let zone = local_zone(LONG_AGO, UtcMs(now.0 + 2 * DAY));
+    let zone = zone(now);
     // Before anything is opened: a command that makes no sense leaves no trace.
     let span = span(asked, zone.day_of(now))?;
     let by = match &asked.by[..] {
@@ -68,7 +73,7 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
             LOOKING
         },
     });
-    let report = usage(&pacer.store, &question).map_err(failure)?;
+    let report = usage(pacer.store.as_ref(), &question).map_err(failure)?;
     let notes = notes::notes(&fresh, &pacer, about_projects);
     let answer = Answer {
         report: &report,

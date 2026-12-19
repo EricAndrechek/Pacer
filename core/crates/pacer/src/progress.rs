@@ -52,7 +52,7 @@ impl Drop for Shown<'_> {
 
 fn text(progress: Progress) -> String {
     match progress {
-        Progress::Waiting => "Waiting for another pacer command to finish reading…".to_owned(),
+        Progress::Waiting => "Waiting for another pacer to finish reading…".to_owned(),
         Progress::CountingAnew => "Prices or projects changed, counting again…".to_owned(),
         Progress::Reading { requests } => format!(
             "Reading what is new: {} requests so far…",

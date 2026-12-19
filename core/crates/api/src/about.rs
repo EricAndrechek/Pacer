@@ -2,9 +2,13 @@
 
 use std::borrow::Cow;
 
+use pacer_domain::{ProviderId, SourceId};
 use serde::{Deserialize, Serialize};
 
 use crate::SCHEMA_VERSION;
+
+/// The name of the daemon's socket in Pacer's data folder.
+pub const SOCKET: &str = "pacer.sock";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +24,11 @@ pub struct About {
     /// Folders nobody has looked at yet, whose projects go by their paths until then.
     pub folders_left: usize,
     pub endpoints: Vec<Cow<'static, str>>,
+}
+
+/// As in [`About::up_to_date`].
+pub fn source_name(agent: &ProviderId, source: &SourceId) -> String {
+    format!("{}/{}", agent.as_str(), source.as_str())
 }
 
 impl About {

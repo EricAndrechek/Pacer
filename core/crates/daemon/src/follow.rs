@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pacer_api::source_name;
 use pacer_domain::UtcMs;
 use pacer_engine::{Engine, Freshness, State, Work};
 use pacer_ports::{PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
@@ -51,7 +52,7 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
     let sources = with.agents.iter().flat_map(|agent| {
         let sources = agent.sources.iter();
         sources.map(|source| Source {
-            id: format!("{}/{}", agent.id.as_str(), source.id().as_str()),
+            id: source_name(&agent.id, &source.id()),
             alone: [Provider {
                 id: agent.id.clone(),
                 name: agent.name.clone(),
@@ -98,7 +99,7 @@ struct Following<'a> {
 }
 
 struct Source {
-    /// Its agent's name and its own.
+    /// [`source_name`].
     id: String,
     /// The agent with this source and no other.
     alone: [Provider; 1],

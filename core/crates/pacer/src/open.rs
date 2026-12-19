@@ -2,10 +2,13 @@
 //! with.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
+use pacer_api::{About, source_name};
 use pacer_domain::price::PriceFileError;
-use pacer_engine::{Engine, Freshness, Rules, Work, price_list};
+use pacer_engine::{Engine, Freshness, News, Rules, State, Work, price_list};
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Provider, Store, StoreError};
@@ -18,8 +21,16 @@ use crate::progress::Shown;
 /// A newer price list than the one this build carries, if one was saved.
 const PRICES: &str = "prices.json";
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// While a daemon reads a long history for the first time, a command that wants all of
+/// it would wait for minutes. It says that some is missing instead.
+const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
+
 pub struct Pacer {
-    pub store: SqliteStore,
+    /// Where everything of Pacer's is.
+    pub data: PathBuf,
+    pub store: Arc<SqliteStore>,
     pub agents: Vec<Provider>,
     rules: Rules,
     folders: GitFolders,
@@ -44,16 +55,14 @@ impl Pacer {
         let claude = Provider {
             id: pacer_source_claude::provider(),
             name: "Claude Code".to_owned(),
-            sources: vec![std::sync::Arc::new(Transcripts::new(
-                places,
-                store.id().clone(),
-            ))],
+            sources: vec![Arc::new(Transcripts::new(places, store.id().clone()))],
             pushed: vec![],
         };
         let saved = fs::read_to_string(here.data.join(PRICES)).ok();
         let (prices, prices_broken) = price_list(saved.as_deref());
         Ok(Self {
-            store,
+            data: here.data,
+            store: Arc::new(store),
             agents: vec![claude],
             rules: Rules::new(&prices),
             folders: GitFolders::default(),
@@ -61,11 +70,36 @@ impl Pacer {
         })
     }
 
-    /// Takes in what is new, and shows on a terminal what it is waiting for.
+    pub fn engine(&self) -> Engine<'_> {
+        Engine::new(
+            self.store.as_ref(),
+            &self.rules,
+            &SystemClock,
+            &self.folders,
+        )
+    }
+
+    /// Takes in what is new, and shows on a terminal what it is waiting for. With a
+    /// daemon that does this all the time there is nothing to do.
     pub fn catch_up(&self, work: &Work) -> Freshness {
-        let engine = Engine::new(&self.store, &self.rules, &SystemClock, &self.folders);
+        let store = self.store.id().to_string();
+        let daemon = pacer_client::daemon(&self.data, VERSION, &store);
+        let mut patience = work.patience;
+        if let Some(daemon) = daemon {
+            if is_up_to_date(&daemon, work.agents) {
+                return Freshness {
+                    state: State::CaughtUp,
+                    sources: vec![],
+                    folders_left: daemon.folders_left,
+                    news: News::default(),
+                };
+            }
+            patience = patience.min(PATIENCE_WITH_DAEMON);
+        }
         let mut shown = Shown::new(&SystemClock);
-        engine.catch_up(work, &mut |progress| shown.update(progress))
+        let work = Work { patience, ..*work };
+        self.engine()
+            .catch_up(&work, &mut |progress| shown.update(progress))
     }
 
     /// What people call an agent.
@@ -73,6 +107,14 @@ impl Pacer {
         let agent = self.agents.iter().find(|agent| agent.id.as_str() == id);
         agent.map(|agent| agent.name.as_str())
     }
+}
+
+fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {
+    let mut sources = agents.iter().flat_map(|agent| {
+        let sources = agent.sources.iter();
+        sources.map(|source| source_name(&agent.id, &source.id()))
+    });
+    sources.all(|source| daemon.up_to_date.contains(&source))
 }
 
 /// In words for whoever typed the command, with what they can do about it.

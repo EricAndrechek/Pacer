@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 pacer-domain = { path = "crates/domain" }
 pacer-api = { path = "crates/api" }
+pacer-client = { path = "crates/client" }
 pacer-daemon = { path = "crates/daemon" }
 pacer-engine = { path = "crates/engine" }
 pacer-platform-native = { path = "crates/platform-native" }

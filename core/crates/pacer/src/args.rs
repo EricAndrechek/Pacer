@@ -1,6 +1,7 @@
 //! What was asked for, from the words of a command line.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_ports::Dim;
@@ -12,6 +13,13 @@ pub enum Command {
     Help(&'static str),
     Version,
     Usage(UsageArgs),
+    Daemon(DaemonArgs),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DaemonArgs {
+    pub port: Option<u16>,
+    pub token_file: Option<PathBuf>,
 }
 
 /// `pacer usage`, as it was typed. Dates are read later, when it is known what day
@@ -67,6 +75,7 @@ const HELP: &str = "\
 pacer keeps track of what coding agents use.
 
   pacer usage     tokens and cost, by day, month, model, project and more
+  pacer daemon    reads what is new as it comes, and answers other programs
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
 
@@ -105,12 +114,26 @@ Days are days in your time zone. Costs are what the tokens cost at the prices of
 the day for whoever pays by the token; a subscription costs what it costs.
 ";
 
+const DAEMON_HELP: &str = "\
+pacer daemon [options]: reads what is new as it comes, and answers other
+programs, until it is stopped. Every other command works without it.
+
+It answers at the socket pacer.sock in Pacer's data folder, which only you can
+use. The questions are described in core/docs/api.md.
+
+  --port N           answer at http://127.0.0.1:N too, where every program on
+                     this computer can ask. The Mac app uses 7223.
+  --token-file FILE  at the port, only answer programs that know what is in
+                     FILE: they send the header “Authorization: Bearer …”.
+";
+
 pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
     match words.next().map_err(misused)? {
         None | Some(Short('h') | Long("help")) => Ok(Command::Help(HELP)),
         Some(Short('V') | Long("version")) => Ok(Command::Version),
         Some(Value(word)) => match word.to_str() {
             Some("usage") => usage(words),
+            Some("daemon") => daemon(words),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             _ => Err(Failure::misused(format!(
@@ -120,6 +143,32 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
         },
         Some(other) => Err(misused(other.unexpected())),
     }
+}
+
+fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
+    let mut asked = DaemonArgs::default();
+    while let Some(word) = words.next().map_err(misused)? {
+        match word {
+            Short('h') | Long("help") => return Ok(Command::Help(DAEMON_HELP)),
+            Long("port") => {
+                let port = text("--port", words.value())?;
+                let port = port.parse().map_err(|_| {
+                    Failure::misused("--port takes a number from 0 to 65535. 0 is any free one.")
+                })?;
+                asked.port = Some(port);
+            }
+            Long("token-file") => {
+                asked.token_file = Some(words.value().map_err(misused)?.into());
+            }
+            other => return Err(misused(other.unexpected())),
+        }
+    }
+    if asked.token_file.is_some() && asked.port.is_none() {
+        return Err(Failure::misused(
+            "--token-file is for --port. The socket is yours alone without one.",
+        ));
+    }
+    Ok(Command::Daemon(asked))
 }
 
 fn usage(mut words: lexopt::Parser) -> Result<Command, Failure> {
@@ -254,6 +303,18 @@ mod tests {
     }
 
     #[test]
+    fn a_daemon_is_told_where_to_answer() {
+        assert_eq!(parse("daemon"), Ok(Command::Daemon(DaemonArgs::default())));
+        assert_eq!(
+            parse("daemon --port 7223 --token-file t"),
+            Ok(Command::Daemon(DaemonArgs {
+                port: Some(7223),
+                token_file: Some("t".into()),
+            }))
+        );
+    }
+
+    #[test]
     fn what_makes_no_sense_is_said_with_exit_code_1() {
         for line in [
             "usages",
@@ -273,6 +334,11 @@ mod tests {
             "usage --top many",
             "usage --top 5 --json",
             "usage --json=yes",
+            "daemon now",
+            "daemon --port",
+            "daemon --port many",
+            "daemon --port 65536",
+            "daemon --token-file t",
         ] {
             let failure = parse(line).expect_err(line);
             assert_eq!(failure.code, 1, "{line}");
@@ -286,7 +352,11 @@ mod tests {
         assert_eq!(parse("--help"), Ok(Command::Help(HELP)));
         assert_eq!(parse("usage 7d --help"), Ok(Command::Help(USAGE_HELP)));
         assert_eq!(parse("-V"), Ok(Command::Version));
-        for line in HELP.lines().chain(USAGE_HELP.lines()) {
+        assert_eq!(parse("daemon -h"), Ok(Command::Help(DAEMON_HELP)));
+        for line in [HELP, USAGE_HELP, DAEMON_HELP]
+            .into_iter()
+            .flat_map(str::lines)
+        {
             assert!(line.chars().count() <= 80, "{line}");
         }
     }

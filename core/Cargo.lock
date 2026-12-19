@@ -600,6 +600,7 @@ version = "0.1.0"
 dependencies = [
  "lexopt",
  "pacer-api",
+ "pacer-client",
  "pacer-daemon",
  "pacer-domain",
  "pacer-engine",
@@ -617,6 +618,14 @@ version = "0.1.0"
 dependencies = [
  "pacer-domain",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pacer-client"
+version = "0.1.0"
+dependencies = [
+ "pacer-api",
  "serde_json",
 ]
 
