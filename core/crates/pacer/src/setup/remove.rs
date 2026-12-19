@@ -44,6 +44,8 @@ pub enum Back {
 pub struct Plan {
     pub settings: Vec<Settings>,
     pub unit: Option<Unit>,
+    /// The folder that the unit's are in was not there before.
+    pub made_config: bool,
     pub lingering: bool,
     /// Folders where Claude Code has us in its own lists.
     pub listed: Vec<PathBuf>,
@@ -139,6 +141,7 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
     Plan {
         settings,
         unit: unit.filter(|unit| matches!(unit.find(), Found::Same | Found::Old)),
+        made_config: record_or_none.made_config,
         lingering: record_or_none.lingering && systemd::lingers(),
         listed: listed.into_iter().collect(),
         copies: record.is_some()
@@ -239,6 +242,10 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     }
     if let Some(unit) = &plan.unit {
         done.service = stop(unit).err();
+        if plan.made_config && done.service.is_none() {
+            // Somebody else may have something in it by now.
+            let _ = fs::remove_dir(&here.places.config);
+        }
         moment("service");
     }
     if plan.lingering {

@@ -38,6 +38,10 @@ from the facts, so it can change at any time and correct what came before.
   the next answer.
 - **A fall that was told once,** within ten minutes of a higher level by a longer request, is
   believed when it is told again.
+- **A reset that moves a little within one window,** with the percentage as it was, is taken for a
+  repeat up to half the window's length (`says_the_same`), so the old reset stays until the percentage
+  moves. No server is known to do that: seen with invented readings only. Told apart by the minute it
+  could store each answer anew where two sources round one reset differently.
 - **Who is logged in** the API takes from links, or from who was heard of last. The gate
   also asks an account switcher, and with several logins and no word on it judges all
   (W1). claude-swap's switches are links now; another switcher's are not.
@@ -89,7 +93,9 @@ from the facts, so it can change at any time and correct what came before.
   a clock that was wrong can give the work of that time, and of the hours that the clock was off
   by, to somebody who did not do it.
 - **A session with a login of its own**, from `CLAUDE_CODE_OAUTH_TOKEN` or with an API key, is
-  counted as the ordinary login's unless the plugin hears whose it is.
+  counted as the ordinary login's unless the plugin hears whose it is. And one token cannot be told
+  from another: a `claude -p --resume` with another token than before waits for the login of before,
+  and says so (`gate.md`). A piece of the token's hash, told by the plugin, would tell them apart.
 - **A session that is not heard any more** (`unheard`, as behind another base URL): its
   limits are nobody's then, and its requests stay with the last account that it named.
 - **An account that only the file knows.** Claude Code's login says the plan and not whose it

@@ -9,6 +9,7 @@ use pacer_ports::{Bucket, Dim};
 use super::json::no_price;
 use super::{Answer, Lacks};
 use crate::args::By;
+use crate::gate;
 use crate::span::BEGINNING;
 
 const WIDTH: usize = 80;
@@ -168,6 +169,8 @@ fn shown(answer: &Answer, dim: Dim, name: Option<&Name>) -> String {
     };
     plain(match dim {
         Dim::Provider => (answer.agent_name)(&name.id).unwrap_or(&name.id),
+        // As every other command has them.
+        Dim::Account => gate::short(&name.id),
         _ => name.shown(),
     })
 }

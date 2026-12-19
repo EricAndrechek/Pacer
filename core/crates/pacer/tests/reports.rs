@@ -168,10 +168,11 @@ fn somebody(home: &Home) {
             "isApiErrorMessage": true, "error": format!("{MARKER} failed"),
             "message": { "model": "<synthetic>", "content": [{ "type": "text", "text": MARKER }] } })
         .to_string(),
-        // A number of a kind that nobody knows yet, and one whose name is no name.
+        // A number of a kind that nobody knows yet, one whose name is no name, and one
+        // that is of no tokens.
         line(&day, "3", OPUS, cwd).replace(
             "\"input_tokens\":10",
-            &format!("\"input_tokens\":10,\"novel_tokens\":5,\"{MARKER} tokens\":5"),
+            &format!("\"input_tokens\":10,\"novel_tokens\":5,\"{MARKER} tokens\":5,\"queue_ms\":7"),
         ),
         format!("{{\"type\":\"assistant\",\"{MARKER}\":"),
     ];

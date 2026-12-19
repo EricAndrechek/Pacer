@@ -656,6 +656,27 @@ fn with_unit(home: &Home, environment: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
+fn a_folder_for_settings_goes_again_only_where_setup_made_it() {
+    for (made_it, has_more) in [(true, false), (true, true), (false, false)] {
+        let home = Home::new();
+        text(&home, YES);
+        // As setup writes it down before it adds a service.
+        let record = home.data().join("setup.json");
+        let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
+        assert_eq!(json["madeConfig"], false, "no service, no folder");
+        json["madeConfig"] = made_it.into();
+        fs::write(&record, json.to_string()).unwrap();
+        with_unit(&home, &[("PACER_DATA_DIR", home.data().to_str().unwrap())]);
+        if has_more {
+            fs::write(home.path(".config/acme"), "").unwrap();
+        }
+        text(&home, REMOVE);
+        assert!(!home.path(".config/systemd").exists());
+        assert_eq!(home.path(".config").exists(), !made_it || has_more);
+    }
+}
+
+#[test]
 fn where_the_service_reads_and_this_shell_does_not_is_said_by_all_and_is_no_circle() {
     let home = Home::new();
     let work = home.path("work");
