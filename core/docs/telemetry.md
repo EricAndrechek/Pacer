@@ -27,39 +27,61 @@ while the message is read. An error says its status and not its words.
 
 ## The door
 
-`telemetry.json` in Pacer's data folder has a port and a random token, and only its owner can
-read it. `pacer_daemon::Intake::make(folder, token)` writes it once: the first free port from
-7224 on. The daemon looks for it every ten seconds until it is there, so it need not be started
-again. Then it listens at that port of this computer, and `/` in the API has `telemetry` (see
-`api.md`).
+`telemetry.json` in Pacer's data folder has a port and a random token, and only its owner can read
+it (`pacer_daemon::Intake`). The daemon looks at it every ten seconds: it listens at that port of
+this computer while the file says so, and stops when the file is gone or says another. While it
+listens, `/` in the API has `telemetry` (see `api.md`).
 
 One way in: `POST /v1/logs`, JSON, not compressed, with a `Content-Length`.
 
 | Status | When |
 | --- | --- |
 | 200 `{}` | Taken. Also what another program sent, or an event of no use: a complaint would show there. |
+| 200 `{}`, counted as `dropped` | Too much: 32 connections are open, 16 MiB are being read, or 4096 facts wait to be stored. |
 | 401, 403 | Without the token; from a web page. Nothing of it was read. |
 | 400, 404, 405, 411, 413, 415 | No OTLP in JSON; elsewhere; not a `POST`; without a length; over 4 MiB; another form. |
-| 503 | 32 connections are open, 16 MiB are being read, or 4096 facts wait to be stored. |
 
-## What setup has to do
+**Nobody waits for it.** `claude -p` waits up to two seconds at its end for a receiver that hangs.
+So each is answered at once whatever the state of the rest, also where that means to throw it away:
+what is lost is the latency of an answer, or a small request of Claude Code's own. `pacer doctor`
+says how many.
 
-1. **Ask whether it may.** Not where `pacer_source_claude::telemetry_already_set` finds
-   something among the names of the variables in the managed settings (`env`), in the person's own
-   `settings.json` and in their shell: somebody set telemetry up or turned it off. Adding to it
-   could send the event log, and Pacer's token with it, to a collector that only asked for
-   metrics. What Pacer itself wrote before is no reason.
-2. `Intake::make` with 32 random bytes as text. An existing one is returned as it is, so
-   setting up again changes nothing.
-3. Add what `pacer_source_claude::telemetry_settings(port, token)` returns, nine variables, to
-   `env` in `settings.json`. **The file holds the token from then on: give it the mode 600 if
-   others can read it.** (The folder `~/.claude` is 755 where Claude Code made it.)
-4. Sessions that run already go on without it.
+## What setup does
 
-To undo it: take the nine out, delete `telemetry.json`, and start the daemon again, as an open
-door stays open until then.
+`crates/pacer/src/setup/requests.rs` decides, `pacer_source_claude::settings` writes nine variables
+into `env` in `settings.json`. They turn on the exporter for logs and no other, by the variables that
+are for logs alone, with 250 ms as the longest wait.
 
-Only with a daemon that a service keeps running. Where nobody listens nothing is lost and nothing
-is slower, but the port is free for another user of the computer, who would then be sent these
-events, with the texts in them if the person turned those on, and the token. With that they could
-tell Pacer of requests that never were, and nothing else.
+- Only together with the background service. Without one nobody listens, and what is there of it
+  is taken out.
+- Not where anything of `OTEL_*` or `CLAUDE_CODE_ENABLE_TELEMETRY` is in an organization's settings,
+  in the person's own or in their shell. Somebody set telemetry up, or turned it off, and adding to it
+  could send the event log, and Pacer's token with it, to a collector that only asked for metrics. One
+  line says that it is left alone. An organization's goes before what Pacer wrote earlier, which is
+  then taken out.
+- Not into a `settings.json` that is a link. It leads to dotfiles that several computers share, or
+  everybody, and the token is for one. `--background-requests` does it all the same.
+- Not for a Claude Code that is too old for the plugin. Those before 2.1.200 do not say which request
+  they speak of.
+- `--no-background-requests` takes it out and is remembered. `--remove` takes it out to the byte.
+- **The file has a token in it from then on, so others may not read it any more** (it is 644 where
+  Claude Code made it). Its mode comes back when the token goes, unless somebody changed it since.
+- What a person changes in these variables stays as they have it.
+- A session that runs already goes on without it.
+
+## Two people on one computer
+
+Each has a port and a token of their own. Setup takes the first free port from 7224 on, beginning at
+another one for each user, and keeps it.
+
+The token opens this door for posting and nothing else: no answer ever says what is stored, and the
+API has tokens of its own.
+
+**While the daemon does not run, the port is free for anybody on this computer.** Whoever listens there
+then is sent the events of sessions that go on: which models were asked and when, the tokens and the
+ids of sessions and requests, an email address and the id of the account with a full login (so the
+documentation says), prompts and commands if the person turned those on, and the token. With that they
+can tell Pacer of requests that never were, until setup makes another. They cannot read anything of
+Pacer's. The service restarts the daemon within five seconds, so this takes somebody who waits for it.
+`pacer doctor` says when another program has the port, and setup then takes another port and another
+token.

@@ -28,6 +28,11 @@ wait_for() {
 doctor_is_content() {
   person /person/.local/bin/pacer doctor >/tmp/out 2>&1 && grep -q 'It answers, and has read everything' /tmp/out
 }
+settings_are() { [ "$(stat -c %a /person/.claude/settings.json)" = "$1" ] || fail "the mode of the settings is $(stat -c %a /person/.claude/settings.json) and not $1"; }
+tells_of_requests() {
+  person /person/.local/bin/pacer doctor >/tmp/out 2>&1
+  grep -q 'Claude Code tells of each as it is made' /tmp/out
+}
 lingers() { [ -e /var/lib/systemd/linger/person ]; }
 
 first() {
@@ -35,6 +40,7 @@ first() {
   install -o 1234 -g 1234 -m 755 /pacer /person/.local/bin/pacer
   echo '{ "model": "opus" }' >/person/.claude/settings.json
   chown 1234:1234 /person/.claude/settings.json
+  chmod 644 /person/.claude/settings.json
   cp -a /person /before
   pacer=/person/.local/bin/pacer
 
@@ -61,6 +67,20 @@ first() {
   wait_for doctor_is_content
   person $pacer setup --yes >/tmp/out 2>&1 || fail 'a second time'
   says 'nothing had to be changed'
+
+  echo '  Claude Code tells the service of its requests, until somebody says no'
+  wait_for tells_of_requests
+  settings_are 600
+  token=$(sed -n 's/.*Bearer \(pacer-[0-9a-f]*\).*/\1/p' /person/.claude/settings.json)
+  [ ${#token} = 70 ] || fail 'no token in the settings'
+  if grep -q "$token" /tmp/first; then fail 'the token was shown'; fi
+  person $pacer setup --yes --no-background-requests >/tmp/out 2>&1 || fail 'no to requests'
+  settings_are 644
+  grep -q OTEL_ /person/.claude/settings.json && fail 'something stayed in the settings'
+  port_is_closed() { ! ss -tln | grep -q 127.0.0.1:7258; }
+  command -v ss >/dev/null && wait_for port_is_closed
+  person $pacer setup --yes --background-requests >/tmp/out 2>&1 || fail 'yes to requests'
+  wait_for tells_of_requests
 
   echo '  killed, it is started again'
   before=$(user show pacer --property MainPID --value)
@@ -106,6 +126,7 @@ after_a_restart() {
   user is-active pacer >/dev/null 2>&1 && fail 'the service still runs'
   ls -l /proc/[0-9]*/exe 2>/dev/null | grep -q /pacer && fail 'the daemon still runs'
   says 'Everything is as it was'
+  settings_are 644
   find /person/.local/share/pacer -type f | sort >/tmp/left
   rm -rf /person/.local/share/pacer
   # systemd keeps folders of its own there.

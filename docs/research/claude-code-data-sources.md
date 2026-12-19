@@ -17,7 +17,8 @@ reading near a safe limit.
 
 | Need | Source | Setup-token login | When it arrives |
 | --- | --- | --- | --- |
-| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | one export interval after the request (5 s, or as set), `-p` included; whatever is left flushes at exit |
+| Tokens and cost per request, cache tiers split | the transcript | works | 0.1–0.6 s after the answer, with Pacer's daemon watching |
+| The same of requests that no transcript has, and how long answers took | OpenTelemetry `claude_code.api_request` (OTLP push) | works | one export interval after the answer (5 s; 0.3–1.5 s measured with 1 s), `-p` included; whatever is left flushes at exit |
 | Tools, subagents, API errors | OpenTelemetry events | works | the same |
 | 5h / 7d limits, per-model limits **and the organization id** | a Claude Code plugin (hooks module) | works, interactive, `-p` and SDK | each response |
 | 5h / 7d limits | statusline `rate_limits`; headless `rate_limit_event` | works | on each render / each response |
@@ -209,7 +210,8 @@ Enable with `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_METRICS_EXPORTER=otlp`,
 intervals (`OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_INTERVAL`, in ms).
 
 - **Interactive sessions stream live over OTLP** (http/protobuf, the default
-  settings otherwise): each event reached a collector ~2 s after its action,
+  settings otherwise): each event reached a collector ~2 s after its action (the
+  transcript is sooner, see "As a source of Pacer's"),
   batched per export tick; nothing was held to exit. `-p` streams the same way:
   in a 21 s run, three of four `api_request` events arrived before it ended.
   A run shorter than the export interval sends everything at exit. With *console* exporters inside the terminal UI only

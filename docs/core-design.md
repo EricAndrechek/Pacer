@@ -18,9 +18,9 @@ client of it and optional.
   later, from the same code.
 - **Sources Claude Code itself offers.** A login made with `claude
   setup-token` cannot use the usage endpoint at all, and pushed data is
-  clearly permitted. The core takes tokens and limits from Claude Code's own
-  OpenTelemetry and a small plugin, and polls only where a full
-  login exists.
+  clearly permitted. The core takes limits from a small plugin inside Claude
+  Code and what no transcript has from its OpenTelemetry, and polls only where
+  a full login exists.
 - **Sync later.** The data is shaped so that combining two machines is a
   merge, without building any sync now.
 
@@ -67,8 +67,8 @@ command on PATH links to it.
 
 | Data | Source, in order of preference |
 | --- | --- |
-| Per-request tokens, cache tiers, cost, errors | JSONL transcripts, within a second with the daemon |
-| Latency, and requests no transcript has (titles, summaries, sessions that keep none) | OpenTelemetry push to the daemon, about a second after each answer, `claude -p` included |
+| Per-request tokens, cache tiers, cost, errors | JSONL transcripts, 0.1–0.6 s after each answer with the daemon (measured) |
+| Latency, and requests no transcript has (titles, summaries, sessions that keep none) | OpenTelemetry push to the daemon, 0.3–1.5 s after each answer (measured), `claude -p` included |
 | 5h / 7d limits, and which account | the plugin, or the statusline step (no account); usage endpoint with a full login |
 | Per-model weekly limits | the plugin; usage endpoint |
 | Other accounts' room, readings while nothing runs | usage endpoint, full login only |
@@ -98,19 +98,23 @@ Rules the measurements impose:
     login, the account switcher, then the reset time matched to a known
     account; a reading that fits none is kept without an account, not guessed.
   - *Neither runs* in safe mode, or where an organization allows only its own
-    hooks. Tokens and cost still arrive (OpenTelemetry, transcripts); limits
+    hooks. Tokens and cost still arrive (transcripts); limits
     then come from another session on the account or from the usage endpoint.
     `--bare` does not use subscription logins, so it has no limits to read.
   - A reading always shows its age. `pacer doctor` lists, per account, which
     source last reported and what is missing.
-- The JSONL stays the ground truth. Pushed data gives freshness; a scan on
-  start and on a slow cadence reconciles, so nothing missed while the daemon
-  was down is lost.
+- The JSONL stays the ground truth, and is the first to say anything, too.
+  OpenTelemetry only adds to it (decided 2026-12-18, when it turned out to be
+  later than the transcript): what no transcript has, and how long answers took.
+  A scan on start and on a slow cadence reconciles, so nothing that a transcript
+  has is lost while the daemon is down.
 
 **OpenTelemetry setup.** The daemon listens on loopback only, on a Pacer
-port (not the standard 4318, which may be someone's collector). Setup adds
+port (not the standard 4318, which may be someone's collector), and each person
+on a computer has one of their own. Setup adds
 Claude Code's telemetry environment variables to `settings.json`, with a
-random token in the OTLP headers so another local user cannot post. If an
+random token in the OTLP headers so another local user cannot post, and only
+together with the background service. If an
 endpoint is already configured, Pacer offers to sit in front and forward
 everything unchanged, or to leave it alone. Prompt text is dropped at the
 receiver even if the user has turned prompt logging on. (Built as
@@ -192,8 +196,8 @@ repository.
 - **No remote, or no repository:** the folder on that machine is the project. A
   parent folder holding several repositories is its own project; Pacer does not
   guess which one the work was for.
-- OpenTelemetry carries no folder, so a live request's project is provisional
-  until the transcript confirms it.
+- OpenTelemetry carries no folder, so a request that no transcript has belongs to
+  no project.
 
 ### Machines
 
@@ -441,7 +445,7 @@ From tests on macOS 15.7, 26.6, 27.0 and 27.3
   container, usually without systemd) every `pacer` command first takes in the
   inbox and the new transcript lines. Pausing works the same, and the agent plugin
   does its own waking. Only what needs a running process is lost:
-  OpenTelemetry (transcripts cover it), notifications, automatic updates and
+  OpenTelemetry (so the requests that no transcript has), notifications, automatic updates and
   polling other accounts. History lives as long as the container unless the
   data directory is on a volume.
 - One binary in `~/.local/bin` and a systemd user service; on a headless box,
