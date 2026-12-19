@@ -26,9 +26,11 @@ mkdir -p "$2"
 out=$(cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 
-# The whole repository, because prices come from site/public. Read-only: a build that
-# changed its own source would not be the source's build.
-set -- --rm --platform "$platform" -v "$repo:/src:ro" -v "$out:/out"
+# Only what the program is made of, because other people's build scripts see it all:
+# the source, and the price lists, which are built in. Read-only: a build that changed
+# its own source would not be the source's build.
+set -- --rm --platform "$platform" -v "$repo/core:/src/core:ro" \
+  -v "$repo/site/public:/src/site/public:ro" -v "$out:/out"
 if [ -n "${CORE_RELEASE_CACHE:-}" ]; then
   mkdir -p "$CORE_RELEASE_CACHE"
   set -- "$@" -v "$CORE_RELEASE_CACHE:/build"
@@ -39,14 +41,15 @@ fi
 docker run "$@" \
   -e RUSTUP_TOOLCHAIN="1.100.1-$triple" -e CARGO_TARGET_DIR=/build -e CARGO_INCREMENTAL=0 \
   -e PACER_VERSION="${PACER_VERSION:-}" -e WHAT="$what" -e TRIPLE="$triple" \
+  -e OWNER="$(id -u):$(id -g)" \
   -w /src/core "$image" sh -euc '
     [ -n "$PACER_VERSION" ] || unset PACER_VERSION
-    apk add --quiet --no-cache gcc musl-dev make
     # shellcheck disable=SC2086 # several words
-    cargo build --profile ship --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
+    cargo build --release --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
     # Where cargo put the one program it built.
     program=$(sed -n "s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" /tmp/built)
     cp "$program" /out/pacer
+    chmod 755 /out/pacer
+    chown "$OWNER" /out/pacer
   '
-chmod 755 "$out/pacer"
 ls -l "$out/pacer"

@@ -36,7 +36,7 @@ download() (
   if has curl; then
     curl --proto '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 900 -o "$2" "$1"
   elif has wget; then
-    wget -q -T 30 -O "$2" "$1"
+    wget -q -t 3 -T 30 -O "$2" "$1"
   else
     fail 'this needs curl or wget'
   fi
