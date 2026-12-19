@@ -132,9 +132,9 @@ another for any of them, the session gets a link of its own from its first reque
 session whose rows name several accounts gets none; the check counts what differs.
 
 A session of Claude Desktop's agents gets one also where the account is the same, and one
-without an account when the app knew none: Desktop signs in by itself. The app counted them all as one project by a name that is no
-path, and by that they are known. Their folder is stored as it was, and the one project
-follows from it by the rule of `pacer-domain`.
+without an account when the app knew none: Desktop signs in by itself. The app counted them
+all as one project by a name that is no path, and by that they are known. Their folder is
+stored as it was, and the one project follows from it by the rule of `pacer-domain`.
 
 The evidence is what the app had gone by, as far as that can be told:
 
