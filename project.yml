@@ -124,8 +124,6 @@ targets:
           - "Views/CollectionsManager.swift"                # projects
           - "Views/ModelsView.swift"                        # models
           - "Views/SessionDetailView.swift"                 # sheets
-          - "Views/DetailModalCards.swift"                  # sheets
-          - "Modal/PacerModalNavigation.swift"              # sheets
           - "Views/SettingsView.swift"                      # settings
           - "Settings/BulkMergeSheet.swift"                 # settings
           - "Background/AdminShell.swift"                   # settings

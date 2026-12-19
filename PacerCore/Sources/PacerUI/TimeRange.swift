@@ -7,7 +7,7 @@ import SwiftUI
 /// last choice across launches via App Group `UserDefaults` (the prior
 /// per-view `@State` reset to "90 days" on every launch, which the user
 /// flagged as annoying).
-public enum TimeRange: String, CaseIterable, Identifiable {
+public enum TimeRange: String, CaseIterable, Identifiable, Sendable {
     case sevenDays   = "7d"
     case thirtyDays  = "30d"
     case ninetyDays  = "90d"
