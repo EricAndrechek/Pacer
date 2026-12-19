@@ -30,6 +30,8 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
         Some("--version") => println!("pacer {VERSION}"),
+        // The install script asks this, and the real one has something to say.
+        Some("update") if arguments.iter().any(|it| it == "--finish") => {}
         Some("update") => {
             let has = |name: &str| arguments.iter().any(|argument| argument == name);
             let asked = if has("--by-itself") {

@@ -17,7 +17,8 @@ use crate::hub::Hub;
 
 const MINUTE: i64 = 60 * 1000;
 
-/// For this long an old daemon goes on at most. A look costs a few microseconds.
+/// For this long an old daemon goes on, or until a download it is in the middle of ends. A
+/// look costs a few microseconds.
 pub const GLANCE: Duration = Duration::from_secs(5);
 
 /// Not at once after a start: the computer may have no network yet, and a daemon that is

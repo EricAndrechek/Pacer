@@ -55,6 +55,33 @@ to hold machines back. A machine remembers the newest `issued` it has seen and r
 anything older. One that has seen nothing is protected by `expires`, 90 days: sign again
 before then (`pacer-sign renew`). An expired feed stops updates, not Pacer.
 
+## Who looks, and when
+
+| | Looks by itself | `pacer update` |
+| --- | --- | --- |
+| Put there by the install script | yes, unless turned off | installs |
+| One of our builds, put there by hand | only once turned on | installs |
+| Homebrew, a distro, Nix, built from source | never | says what to do instead |
+
+**Only the daemon looks by itself:** a minute after it starts and then every 6 hours, which
+it remembers over a restart (`update-looked` in the data folder). When nobody answers it
+tries again every hour. Each reason why there was no update is in its log once.
+`pacer update --automatic on|off` is the switch, a setting of this computer
+(`update.automatic`). No other command goes to the network or waits for it, so without a
+daemon Pacer stays as it is until somebody types `pacer update`, and does not mention newer
+versions, as it cannot know of them.
+
+**The daemon ends when it was replaced,** by itself, the install script, Homebrew or a
+person: another file lies where it was started from, or the link it was started through
+leads elsewhere. It looks every 5 seconds, finishes what it is storing, and ends with exit
+code 0. So its service has to start it again whenever it ends (`Restart=always`), and has to
+name a path that stays: `~/.local/bin/pacer` or Homebrew's `opt/pacer/bin/pacer`, never one
+with a version in it.
+
+**The first thing the new version does** is `after_an_update` in `crates/pacer/src/update.rs`:
+at each start of the daemon, and after `pacer update` and the install script through
+`pacer update --finish`, which every later version has to understand.
+
 ## Replacing a key
 
 Feeds may carry several signatures of a kind, and a program may trust several keys of a

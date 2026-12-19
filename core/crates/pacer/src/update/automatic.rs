@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Here, not_itself};
 use crate::Failure;
-use crate::open::{Pacer, cannot_open};
+use crate::open::{Pacer, VERSION, cannot_open};
 
 /// For this computer alone: who looks after the program is different on each.
 const KEY: &str = "update.automatic";
@@ -21,6 +21,21 @@ pub fn setting(store: &dyn Store) -> StoreResult<Option<bool>> {
     Ok(value.map(|value| value.as_bool().unwrap_or(false)))
 }
 
+/// For the install script, after another version was put here: what becomes of the daemon
+/// that runs, and whether there is a next time.
+pub fn from_now_on(here: &Here) -> Result<String, Failure> {
+    let daemon = pacer_client::any_daemon(&here.data);
+    let old = daemon.filter(|daemon| daemon.version != VERSION);
+    let old = old.map(|daemon| {
+        format!(
+            "The daemon of Pacer {} ends in a few seconds, and its service starts this version. \
+             Without a service, start it yourself.\n",
+            daemon.version
+        )
+    });
+    Ok(old.unwrap_or_default() + &is_on(here)?)
+}
+
 pub fn is_on(here: &Here) -> Result<String, Failure> {
     // Asking makes no store: the install script asks before there is one.
     let set = match SqliteStore::is_in(&here.data) {
@@ -28,7 +43,7 @@ pub fn is_on(here: &Here) -> Result<String, Failure> {
         false => Ok(None),
     };
     let set = set.map_err(|error| cannot_open(&error, &here.data))?;
-    let runs = pacer_client::is_running(&here.data);
+    let runs = pacer_client::any_daemon(&here.data).is_some();
     Ok(says(here.origin(), set, runs))
 }
 

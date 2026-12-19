@@ -49,7 +49,8 @@ enum Task {
     Install,
     Check,
     Automatic(Option<bool>),
-    /// For the program that was just replaced by this one, and for the install script.
+    /// For whoever has put this program here: the one that was here before, or the install
+    /// script, which shows what it says.
     Finish,
 }
 
@@ -59,7 +60,7 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::Help => return Ok(HELP.to_owned()),
         Task::Finish => {
             after_an_update();
-            return Ok(String::new());
+            automatic::from_now_on(&Here::find()?)?
         }
         Task::Install => newest(&Here::find()?, false)?,
         Task::Check => newest(&Here::find()?, true)?,
@@ -69,9 +70,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     Ok(says + "\n")
 }
 
-/// The first thing a new version does: called at each start of the daemon, and by
-/// `pacer update` in the program it has just installed. So it runs more often than there
-/// are updates, and must cost nothing when there is nothing to do.
+/// The first thing a new version does: called at each start of the daemon, and where there
+/// may be none by whoever has installed it (`pacer update --finish`). So it runs more often
+/// than there are updates, and must cost nothing when there is nothing to do.
 ///
 /// This is where the files that `pacer setup` wrote from inside the old program are
 /// written again from inside this one.

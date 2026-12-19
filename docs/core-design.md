@@ -469,9 +469,14 @@ files), toast notifications.
   built inside the Xcode release.
 - **One updater in the core** for Linux (and later Windows): the daemon checks
   a feed on the site every few hours; `pacer update` does it now. It verifies
-  Ed25519 **and** ML-DSA signatures, renames the new binary over the old in
-  one step, and asks systemd to restart the daemon. The feed supports phased
-  rollouts, and pulling a release is an edit to the feed.
+  Ed25519 **and** ML-DSA signatures and renames the new binary over the old in
+  one step. The daemon sees that another file lies where it was started from,
+  whoever put it there, ends between two batches, and its service starts the
+  new one. The feed supports phased rollouts, and pulling a release is an edit
+  to the feed. Details: [`core/docs/update-feed.md`](../core/docs/update-feed.md).
+- **Two versions on one store** (an old daemon, a newer command) must not
+  count it again in turns. The store remembers which Pacer counted it last; an
+  older one with other rules stores nothing, says so, and only reads.
 - **On the Mac, Sparkle replaces the whole signed bundle.** The daemon runs
   Sparkle's command-line updater when no window is open, notices the new
   version, finishes its work and exits; launchd starts the new one.

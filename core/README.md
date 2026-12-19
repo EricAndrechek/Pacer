@@ -36,6 +36,7 @@ cargo fmt --check
 cargo xtask check
 PACER_DATA_DIR=/tmp/pacer cargo run --release -p pacer -- usage   # reads ~/.claude, writes only there
 PACER_DATA_DIR=/tmp/pacer cargo run --release -p pacer -- daemon  # and goes on; Ctrl-C ends it
+cargo test -p pacer --test update   # as anybody else builds it: without network code
 cargo build -p pacer-domain --target wasm32-unknown-unknown   # needs rustup's cargo
 node --test plugins/tests/*.test.mjs
 ```
@@ -48,7 +49,8 @@ The Linux program as it is released, its install script and its updates, with Do
 ```sh
 install/build.sh linux-aarch64 FOLDER     # the same bytes wherever it runs
 install/test/run.sh FOLDER                # install, update, attack, in four Linuxes
-install/test/service.sh FOLDER            # after run.sh: the daemon under systemd
+install/test/real.sh OTHER                # two versions of Pacer and its daemon
+install/test/service.sh OTHER             # after real.sh: the daemon under systemd
 ```
 
 ## Rules that are enforced
