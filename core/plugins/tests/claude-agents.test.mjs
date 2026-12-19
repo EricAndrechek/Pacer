@@ -17,15 +17,17 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const NOW = new Date(2026, 0, 5, 10, 0).getTime()
 const MODEL = 'claude-haiku-5-5'
+const CEILING = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS'
 
 const settled = async () => {
   for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done))
 }
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0 } = {}) {
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling } = {}) {
   const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [] }
-  const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app }
+  const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling }
+  it.env = env
   const answer = async (file, code = 10) => {
     it.asked++
     if (it.gate instanceof Error) throw it.gate
@@ -44,7 +46,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
       },
     },
     command: { register: async command => void (it.command = command.name) },
-    env: { get: async name => env[name] },
+    env: { get: async name => env[name], set: async (name, value) => void (env[name] = value) },
     fs: {
       exists: async path => !it.isAbsent && path === '/opt/bin/pacer',
       read: async path => it.files[path],
@@ -306,6 +308,22 @@ test('a subagent that waits shows that it is alive', async () => {
     assert.deepEqual(request.shown, Array(3).fill({ kind: 'thinking', index: 0, text: '' }))
     assert.equal(request.isSent, false)
   }
+})
+
+// A run stops them ten minutes after its last turn.
+test('the subagents of a run have as much time as without the pause', async () => {
+  for (const [ceiling, then] of [[undefined, `${40 * MINUTE}`], ['60000', `${31 * MINUTE}`], ['0', '0'], ['x', 'x']]) {
+    const it = await run({ ceiling })
+    await it.request({ agentId: 'b' })
+    if (Number(ceiling ?? 1) > 0) assert.ok(it.env[CEILING] > 24 * HOUR)
+    it.now += 30 * MINUTE
+    it.gate = 0
+    await it.room()
+    assert.equal(it.env[CEILING], then)
+  }
+  const it = await session()
+  await it.tool()
+  assert.equal(it.env[CEILING], undefined)
 })
 
 test('/pacer-go ends this pause for good, and not the next', async () => {

@@ -155,12 +155,27 @@ async function outcome($, pause) {
   return 'lost'
 }
 
+/**
+ * A run stops the subagents that are still at work ten minutes after its last turn. A pause
+ * is not work, so that this is moved by its length.
+ */
+async function moveCeiling($, ms) {
+  const ceiling = Number((await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS')) ?? 10 * MINUTE_MS)
+  // At 0 a run waits for them without an end.
+  if (ceiling > 0) await $.env.set('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS', `${ceiling + ms}`)
+}
+
 /** Waits out a pause in the background, then starts the turn that was put off. */
 async function watchPause($, pause) {
   show($)
   if (pause.isWatched) return
   pause.isWatched = true
-  settle($, pause, await outcome($, pause).catch(() => 'lost'))
+  const began = await $.clock.now()
+  // Its length is known at its end. Until then, more than any.
+  if (!attended) await moveCeiling($, SESSION_WAITS_MS).catch(() => {})
+  const state = await outcome($, pause).catch(() => 'lost')
+  if (!attended) await moveCeiling($, (await $.clock.now()) - began - SESSION_WAITS_MS).catch(() => {})
+  settle($, pause, state)
   const text = words.wake[pause.state]
   if (text && pause.mustWake) await $.prompt.submit({ text: text(pause) }).catch(() => {})
 }
