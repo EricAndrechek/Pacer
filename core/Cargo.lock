@@ -255,6 +255,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pacer-statusline"
+version = "0.1.0"
+
+[[package]]
 name = "pacer-store-sqlite"
 version = "0.1.0"
 dependencies = [
