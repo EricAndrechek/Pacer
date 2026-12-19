@@ -248,6 +248,24 @@ test('a run that waits says so once, in one line', async () => {
   assert.deepEqual(attended.logged, [])
 })
 
+test('a run never promises to go on by itself at a reset that it does not wait for', async () => {
+  const it = await run({ gate: { tripWindow: '7d', resetsInSeconds: 50 * 3600 } })
+  await it.request()
+  assert.deepEqual(it.logged, [])
+  await it.child('wait').end(20)
+  assert.equal(it.logged.length, 1)
+  assert.match(it.logged[0], /^Pacer: the 7d limit .* too far off for a run to wait for\. This one goes on, and Claude may refuse/)
+  await it.pass(MINUTE)
+  assert.equal(it.logged.length, 1)
+
+  // A nearer limit is full too, and that is waited for.
+  const both = await run({ gate: { tripWindow: '7d', resetsInSeconds: 50 * 3600 } })
+  await both.request()
+  await both.pass(MINUTE)
+  assert.match(both.logged[0], /^Pacer: waiting, as the 7d limit .* After six hours at the most this run goes on/)
+  for (const line of [...it.logged, ...both.logged]) assert.doesNotMatch(line, /by itself/)
+})
+
 test('a run says when it began, and of a token only that it has one', async () => {
   const gate = { tripWindow: '5h', resetsInSeconds: 3600 }
   const it = await claudeCode({ isInteractive: false, gate })

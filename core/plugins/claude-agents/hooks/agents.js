@@ -179,25 +179,35 @@ async function moveCeiling($, ms) {
   if (ceiling > 0) await $.env.set('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS', `${ceiling + ms}`)
 }
 
+/** A line for whatever started a run that nobody sits at. */
+function say($, text) {
+  try {
+    $.ui.log(text)
+  } catch {
+    // A host without it still waits.
+  }
+}
+
 /** Waits out a pause in the background, then starts the turn that was put off. */
 async function watchPause($, pause) {
   show($)
   if (pause.isWatched) return
   pause.isWatched = true
   const began = await $.clock.now()
-  if (!attended) {
-    try {
-      $.ui.log(words.runBegins(pause))
-    } catch {
-      // A host without the line still waits.
-    }
-  }
+  // `pacer wait` ends at once for a reset that is too far off, unless a nearer limit is full
+  // too. Only then is there a wait to tell of.
+  const isFar = pause.until > began + RUN_WAITS_MS
+  let tell
+  if (!attended && isFar) tell = $.clock.after(ENDING_MS, () => void (pause.state === 'on' && say($, words.runWaitsAtMost(pause))))
+  else if (!attended) say($, words.runBegins(pause))
   // Its length is known at its end. Until then, more than any.
   if (!attended) await moveCeiling($, SESSION_WAITS_MS).catch(() => {})
   const state = await outcome($, pause).catch(() => 'lost')
   if (!attended) await moveCeiling($, (await $.clock.now()) - began - SESSION_WAITS_MS).catch(() => {})
   pause.lostAt = await $.clock.now().catch(() => began)
+  tell?.cancel()
   settle($, pause, state)
+  if (!attended && pause.state === 'far') say($, words.runGoesOn(pause))
   const text = words.wake[pause.state]
   if (text && pause.mustWake) await $.prompt.submit({ text: text(pause) }).catch(() => {})
 }

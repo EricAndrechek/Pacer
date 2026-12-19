@@ -77,6 +77,14 @@ export const runWaits = pause => `this run waits at the ${pause.limit} limit unt
 export const runBegins = pause =>
   `Pacer: waiting for the ${pause.limit} limit${pause.when ? `, until ${pause.when}` : ''}. This run goes on by itself.${ofBefore(pause)}`
 
+/** The same when the reset is further off than a run waits, and a nearer limit is full too. */
+export const runWaitsAtMost = pause =>
+  `Pacer: waiting, as ${nearlyFull(pause)}. After six hours at the most this run goes on, with room or without.${ofBefore(pause)}`
+
+/** When a run does not wait, or not any longer, for a reset that is too far off. */
+export const runGoesOn = pause =>
+  `Pacer: ${nearlyFull(pause)}, too far off for a run to wait for. This one goes on, and Claude may refuse its requests.`
+
 // A fork is a new session, and the first request of one is never kept back.
 const ofBefore = ({ before }) =>
   before === undefined
