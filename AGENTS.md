@@ -749,6 +749,14 @@ same scenes on each SDK and diffing:
       `LoginItemController` wrapping `SMAppService.mainApp`)
     - `Relauncher/` → `Contents/Helpers/PacerRelauncher`, the crash
       relauncher (a tool; its logic is `PacerRelaunch` in PacerCore)
+- `core/` → `Contents/MacOS/pacerd`, the Rust engine, which cargo builds and
+  Xcode only copies: `make vendor` (so every build target) runs
+  `bin/build-pacerd.sh`, for this Mac only; a release builds it for both kinds.
+  `Engine/` has its entitlements and the file by which macOS runs it at login
+  (`BackgroundAgent` in PacerCore; what it was measured to do is in
+  `docs/research/macos-background-agent.md`).
+- `bin/sign-app.sh` signs the bundle, for `make install` and for releases.
+  `bin/sign-app.sh <Pacer.app> -` does it for nobody, to check the seal.
 - Each non-package target has its own `.entitlements` file declaring the
   shared App Group `YZXWMJ5VBY.com.ericandrechek.pacer`. The App Group
   lets the app and widgets share a single SwiftData container at
@@ -947,7 +955,7 @@ keyed by the old paths, so it saves nothing).
 | --- | --- |
 | PacerCore tests only | `make test-changed`; `make test FILTER='<Suite>'` for the suite you are iterating on |
 | PacerCore sources | that, and `make verify-changed`: the app compiles PacerCore too, and recompiles only what a changed PacerCore interface touches |
-| App, Widgets, CLI, Relauncher, `project.yml` | `make verify-changed` |
+| App, Widgets, CLI, Relauncher, Engine, `project.yml` | `make verify-changed` |
 | docs, research, the site, CI config | nothing to build; both targets say so |
 
 Plus `make lint-hangs` for any Swift change; it also catches the shapes Xcode 16's type checker times out on or rejects in CI but newer compilers accept (`bin/lint-xcode16-shapes.py`, #580: long `UInt8(ascii:)` chains, big `??`/interpolation literals in untyped closures, long `withUTF8` closures, `(range).map` with a many-argument call; and one it rejects outright, whole-number arithmetic in an array literal beside `==`, which it makes `[Int]`). `make test-changed` runs the suites
