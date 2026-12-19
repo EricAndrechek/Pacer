@@ -2964,5 +2964,79 @@ colour, which had quietly flattened every stacked view.</p>]]></description>
                 sparkle:edSignature="NnbDonWgnGtWgHkfAoAPuwWbeCbvfUiY+Bybs3lOWb6VYQoVT6JVj+8KPaIGJ97C6zCiXpwoEFcV55Tz+xJfCA==" />
         </sparkle:deltas>
     </item>
+            <item>
+        <title>Version 0.9.23</title>
+        <description><![CDATA[<p>Clearer answers for agents, and no passwords kept from git addresses.</p>
+<h2>Pausing agents</h2>
+<ul>
+<li>When the 5-hour and weekly limits are both full, a pause now names the later reset. It used to say work resumes at the 5-hour reset, which it didn't.</li>
+<li>If Pacer stops answering while an agent waits, the agent now keeps waiting until the reset, when that is known and within <code class="notranslate">--max-wait</code> (6 hours by default). Otherwise it carries on after 15 minutes, as before.</li>
+<li>When nothing says when a limit resets, the agent stops after <code class="notranslate">--max-wait</code>. It used to wait forever.</li>
+<li><code class="notranslate">pacer status --model</code> accepts full model names such as <code class="notranslate">claude-opus-5-5</code>.</li>
+<li><code class="notranslate">--account all</code> checks every account, not only the active one.</li>
+<li>Several smaller fixes: rounding at <code class="notranslate">--cap</code>, old readings say how old they are, and a server error is tried again.</li>
+</ul>
+<h2>Projects and git addresses</h2>
+<ul>
+<li>Clones of one repository may now appear as one project where they were separate before, for example one cloned over ssh and one over https. To keep two apart, open Projects → Aliases… → Auto-detected and delete the entry.</li>
+<li>Deleting or changing an alias now also moves the past usage on record for that folder.</li>
+<li>Pacer no longer stores a password or token written in a repository's address, and removes any it stored before. A username stays only in an ssh address that points into that user's home folder, where it says which repository it is.</li>
+<li>A project changes color once if its address had a password, a token, or anything after a <code class="notranslate">?</code> or <code class="notranslate">#</code> in it, had a username over https, or can't be read.</li>
+<li>In the local API, a session's <code class="notranslate">repository</code> is now always <code class="notranslate">host/path</code>, and is left out for a folder on your Mac or an address Pacer can't read.</li>
+</ul>
+<h2>Builds made from source</h2>
+<p>A Pacer signed by another developer team no longer checks for official updates, which would have replaced it with a different app.</p>]]></description>
+        <pubDate>Sat, 19 Dec 2026 21:16:02 +0000</pubDate>
+        <sparkle:version>1797713694</sparkle:version>
+        <sparkle:shortVersionString>0.9.23</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        <enclosure
+            url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.23/Pacer-0.9.23.dmg"
+            length="163773308"
+            type="application/octet-stream"
+            sparkle:edSignature="XuYnGhlNomAD+dMcIjtimBn2T2sUGduQfoaMF+NX4SuDyczb8RddNiBuUYJAqKJ52u4c4UaDynx/w/BTmbZRDg==" />
+        <sparkle:deltas>
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.23/Pacer-0.9.23-from-0.9.22.delta"
+                sparkle:deltaFrom="1797574137"
+                length="5429566"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976496"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="atk+FSXxpXYN7oaTywDuTBfzVR586D6PvSuJharFVJ7YTwCvYRuiKmjOphmTxpUVHKM1Z1/HIULhjXBvt2JCDw==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.23/Pacer-0.9.23-from-0.9.21.delta"
+                sparkle:deltaFrom="1797518094"
+                length="5818186"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="bqy5EnEykMQdv/ENW3Wl5b+8fOE0ImwunyoXkr+da/Qu49N2eTVI4fyuUxPy2DiVoQ0JrrAEzN5V88pn/RJ2Ag==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.23/Pacer-0.9.23-from-0.9.20.delta"
+                sparkle:deltaFrom="1797405742"
+                length="5851866"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="gKrqfOOh6s0SwFkD8NZkwYM27duTdG0qW+hWesDKCg1QFQcvAHUou58LXJpnFQeP3WYry1gJ2+YK57+td9DgDg==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.23/Pacer-0.9.23-from-0.9.19.delta"
+                sparkle:deltaFrom="1797270280"
+                length="7062854"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="SZyVNmAGCxcZcDEQzafvNDN0P8dSfbDVQpn0Yg3mRwCLdYCv49Fc8+ZD6Jmx/LtYSl/XEgEBOpmF6uCeQGXjDQ==" />
+            <enclosure
+                url="https://github.com/EricAndrechek/Pacer/releases/download/v0.9.23/Pacer-0.9.23-from-0.9.18.delta"
+                sparkle:deltaFrom="1797084468"
+                length="7218262"
+                type="application/octet-stream"
+                sparkle:deltaFromSparkleExecutableSize="976432"
+                sparkle:deltaFromSparkleLocales="ar,ca,cs,da,de,el,es"
+                sparkle:edSignature="f4G+syJp+Gq+Gpe09RK5fdr9gv6i+7yeeaxOTvcntt415jbfTLEIJbs4eDMPyjTxoROtkgm5xVtiFSSovTzVBQ==" />
+        </sparkle:deltas>
+    </item>
         </channel>
 </rss>
