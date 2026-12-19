@@ -1,10 +1,11 @@
 //! `pacer daemon`: in the foreground, for systemd, launchd or a terminal to run.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
-use std::{fs, process};
+use std::{fs, process, thread};
 
 use pacer_api::{About, SOCKET};
 use pacer_daemon::{
@@ -12,13 +13,13 @@ use pacer_daemon::{
     take_telemetry,
 };
 use pacer_domain::{UtcMs, Zone};
-use pacer_platform_native::{SystemClock, SystemWatcher, signals};
+use pacer_platform_native::{SystemClock, SystemWatcher, background, files, signals};
 use pacer_ports::{Clock, Secret, Store};
 
-use crate::args::DaemonArgs;
+use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::open::{Pacer, VERSION, locations, window_names};
 use crate::reports::{self, Telling};
-use crate::setup::keep_log_short;
+use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
 use crate::{Failure, online, parts, usage};
 
@@ -30,6 +31,9 @@ const ENDING: Duration = Duration::from_millis(700);
 const ZONE_MS: i64 = 60 * 1000;
 
 pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
+    if asked.in_background {
+        go_to_the_background()?;
+    }
     parts::end_with_each();
     pacer_platform_native::process::keep_memory_private();
     let token = asked.token_file.as_deref().map(token).transpose()?;
@@ -39,7 +43,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let places = locations()?;
     keep_log_short(&places.data);
     let socket = places.data.join(SOCKET);
-    let answering = end_when_asked(socket.clone())?;
+    let answering = end_when_asked(socket.clone(), asked.while_stdin_open)?;
     // Before the store, which may be what there is to tell about.
     let telling = Telling::start(&places, say);
     let Some(pacer) = open_when_it_can_be(here.as_ref().ok()) else {
@@ -132,6 +136,26 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Nobody is there to be told by anything else than the log, so it is open before anything
+/// can go wrong, and what cannot be had is done without.
+fn go_to_the_background() -> Result<(), Failure> {
+    let data = locations()?.data;
+    let log = files::make_folder(&data).and_then(|()| background::say_into(&data.join(LOG_FILE)));
+    let flag = format!("--{IN_BACKGROUND}");
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let words = words.iter().map(OsString::as_os_str);
+    // Without the word that led here, or it would go on like this for ever.
+    let words: Vec<&OsStr> = words.filter(|word| *word != flag.as_str()).collect();
+    let error = background::make_way(&words);
+    if cfg!(target_os = "macos") {
+        say(&format!("This runs as any other program does: {error}."));
+    }
+    if let Err(error) = log {
+        say(&format!("{LOG_FILE} cannot be written: {error}."));
+    }
+    Ok(())
+}
+
 /// How often a daemon looks again at a store that it cannot use.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
@@ -183,12 +207,17 @@ fn open_when_it_can_be(here: Option<&Here>) -> Option<Pacer> {
 }
 
 /// Called before any thread is started, as this must be. What is told of `answering` has to
-/// finish something first.
-fn end_when_asked(socket: PathBuf) -> Result<Arc<OnceLock<Arc<Hub>>>, Failure> {
+/// finish something first. `while_stdin_open`: the end of that asks for the end too.
+fn end_when_asked(
+    socket: PathBuf,
+    while_stdin_open: bool,
+) -> Result<Arc<OnceLock<Arc<Hub>>>, Failure> {
+    let cannot = |error: &dyn std::fmt::Display| {
+        Failure::no_answer(format!("Pacer could not start: {error}."))
+    };
     let answering = Arc::new(OnceLock::new());
     let ending: Arc<OnceLock<Arc<Hub>>> = Arc::clone(&answering);
-    let watched = signals::on_end(move || {
-        reports::trial_panic("signals");
+    let end = Arc::new(move || {
         if let Some(hub) = ending.get() {
             hub.stop();
             SystemClock.sleep(ENDING);
@@ -196,7 +225,21 @@ fn end_when_asked(socket: PathBuf) -> Result<Arc<OnceLock<Arc<Hub>>>, Failure> {
         }
         process::exit(0);
     });
-    watched.map_err(|error| Failure::no_answer(format!("Pacer could not start: {error}.")))?;
+    let asked = Arc::clone(&end);
+    let watched = signals::on_end(move || {
+        reports::trial_panic("signals");
+        asked();
+    });
+    watched.map_err(|error| cannot(&error))?;
+    if while_stdin_open {
+        let thread = thread::Builder::new().name("stdin".to_owned());
+        let started = thread.spawn(move || {
+            // Nothing is ever said there. An error is an end too: nobody is known to be there.
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            end();
+        });
+        started.map_err(|error| cannot(&error))?;
+    }
     Ok(answering)
 }
 

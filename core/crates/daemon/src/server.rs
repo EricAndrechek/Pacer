@@ -176,7 +176,7 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
     } else if let Some(refused) = door.refuse(&request) {
         refused
     } else if path == "/healthz" {
-        Reply::text(200, "ok\n")
+        Reply::text(200, format!("ok {}\n", hub.about().version))
     } else if path == "/" {
         Reply::json(&match query == FRESH {
             true => hub.about_now(),

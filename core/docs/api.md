@@ -50,7 +50,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 
 ### `/` and `/healthz`
 
-`/healthz` says `ok`. `/` says who answers:
+`/healthz` says `ok` and the version, as `ok 0.1.0`. `/` says who answers:
 
 | Field | |
 | --- | --- |

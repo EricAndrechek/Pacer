@@ -57,8 +57,8 @@ pub use say::ANSWERS_ARE_KEPT;
 #[cfg(test)]
 pub use service::NO_PROGRAM;
 pub use service::{
-    NAME as SERVICE, RESTART, STARTS, WITHIN, is_in_app, keep_log_short, log_command, manager,
-    on_path, other_on_path, own_path, typed_out,
+    LOG_FILE, NAME as SERVICE, RESTART, STARTS, WITHIN, is_in_app, keep_log_short, log_command,
+    manager, on_path, other_on_path, own_path, typed_out,
 };
 pub use trouble::{has_no_program, why as why_it_ended};
 

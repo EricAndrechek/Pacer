@@ -55,6 +55,9 @@ impl Origin {
 }
 
 fn manager(program: &Path) -> Option<&'static str> {
+    if is_in_app(program) {
+        return Some("The app that it is a part of updates it.");
+    }
     if program
         .components()
         .any(|part| part.as_os_str() == "Cellar")
@@ -67,6 +70,14 @@ fn manager(program: &Path) -> Option<&'static str> {
     }
     (is_in(&["/usr", "/bin", "/sbin", "/lib"]) && !is_in(&["/usr/local"]))
         .then_some("Update it with your system's package manager.")
+}
+
+/// Whether it is a part of a Mac app, as `Pacer.app/Contents/MacOS/pacerd` is. Another file
+/// there would break the signature of the whole app.
+pub fn is_in_app(program: &Path) -> bool {
+    let is_app = |folder: &Path| folder.extension().is_some_and(|it| it == "app");
+    let mut above = program.ancestors();
+    above.any(|it| it.ends_with("Contents") && it.parent().is_some_and(is_app))
 }
 
 /// The folder may be reached through a link (`/home` is one on some systems). The
@@ -116,7 +127,14 @@ mod tests {
         assert_eq!(instead(brew), Some("Run `brew upgrade pacer`."));
         assert!(instead("/usr/bin/pacer").is_some());
         assert!(instead("/nix/store/abc-pacer-0.2.0/bin/pacer").is_some());
+        let app = "/Applications/Pacer.app/Contents/MacOS/pacerd";
+        assert_eq!(
+            instead(app),
+            Some("The app that it is a part of updates it.")
+        );
         for ours in [
+            "/home/a/notes.app/pacer",
+            "/home/a/Contents/pacer",
             "/usr/local/bin/pacer",
             "/home/a/.local/bin/pacer",
             "/opt/pacer",

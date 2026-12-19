@@ -34,7 +34,8 @@ use system::{OURS, USUAL_PATH, place};
 pub const STARTS: u32 = 10;
 pub const WITHIN: u32 = 10;
 
-/// In Pacer's folder, what the service says on a Mac. systemd keeps that itself.
+/// In Pacer's folder, what the service says on a Mac, and the one that the app starts. systemd
+/// keeps that itself.
 pub const LOG_FILE: &str = "daemon.log";
 
 /// launchd adds to it for ever, also where a daemon ends at once each time.
@@ -60,13 +61,7 @@ pub fn manager() -> Manager {
 
 /// Whether this program is a part of the Mac app, which then starts the service itself.
 pub fn is_in_app() -> bool {
-    cfg!(target_os = "macos") && own_path().is_ok_and(|program| is_within_app(&program))
-}
-
-fn is_within_app(program: &Path) -> bool {
-    let is_app = |folder: &Path| folder.extension().is_some_and(|it| it == "app");
-    let mut above = program.ancestors();
-    above.any(|it| it.ends_with("Contents") && it.parent().is_some_and(is_app))
+    cfg!(target_os = "macos") && own_path().is_ok_and(|program| pacer_update::is_in_app(&program))
 }
 
 /// The unit's file, and what it is to hold.
@@ -265,20 +260,6 @@ mod tests {
         unit.put().unwrap();
         assert_eq!((mode(), unit.find()), (0o600, Found::Same));
         fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn a_program_in_an_app_is_known_by_its_place() {
-        let is_within = |path: &str| is_within_app(Path::new(path));
-        assert!(is_within("/Applications/Pacer.app/Contents/MacOS/pacerd"));
-        assert!(is_within("/Users/sam/Acme.app/Contents/Helpers/a/pacer"));
-        for path in [
-            "/Users/sam/.local/lib/pacer",
-            "/Users/sam/Contents/pacer",
-            "/Users/sam/Acme.app/pacer",
-        ] {
-            assert!(!is_within(path), "{path}");
-        }
     }
 
     #[test]
