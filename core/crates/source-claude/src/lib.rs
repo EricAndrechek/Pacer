@@ -6,6 +6,7 @@
 //! (`pacer_domain::settle`).
 
 mod readings;
+pub mod settings;
 mod transcript;
 
 use pacer_domain::ProviderId;
