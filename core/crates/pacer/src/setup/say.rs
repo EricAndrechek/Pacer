@@ -20,6 +20,13 @@ use crate::update::once_a_daemon_runs;
 /// that makes it true: until then there is nothing to say.
 const SENDS: Option<&str> = None;
 
+/// Why a limit is missing, and which. The statusline has no more to tell.
+pub const ANSWERS_ARE_KEPT: [&str; 3] = [
+    "Claude Code keeps Claude's answers from plugins here, as it does for an",
+    "organization's login or settings. So Pacer knows the limits of five hours and of a",
+    "week, and not a model's own.",
+];
+
 /// Text that grows by paragraphs.
 #[derive(Default)]
 pub struct Text(String);
@@ -235,6 +242,9 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
                 .into(),
             "another account.".into(),
         ]);
+    }
+    if plan.answers_are_kept {
+        text.part(ANSWERS_ARE_KEPT);
     }
     for (path, data) in &plan.elsewhere {
         text.part([

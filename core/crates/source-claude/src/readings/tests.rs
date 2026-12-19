@@ -10,6 +10,9 @@ use super::*;
 pub const PLUGIN: &str = include_str!("tests/plugin-message.json");
 pub const STATUSLINE: &str = include_str!("tests/statusline-input.json");
 
+/// What the plugin sends where it does not see the answers: its test compares this too.
+pub const USAGE: &str = include_str!("tests/usage-message.json");
+
 /// When the plugin took its message, and a moment later.
 const TAKEN: i64 = 1_797_637_081_785;
 const RECEIVED: UtcMs = UtcMs(TAKEN + 40);
@@ -336,6 +339,28 @@ fn a_statusline_tells_the_account_windows_of_its_session() {
     assert_eq!(hours.at, UtcMs((1_797_640_134 - 3_600) * 1000));
 }
 
+/// Where an organization keeps the answers from plugins.
+#[test]
+fn what_every_plugin_may_know_is_of_no_account() {
+    let (facts, pass) = readings().read(Origin::Usage, USAGE.as_bytes(), RECEIVED);
+    assert_eq!(pass, Pass::default());
+    let told = limits(&facts);
+    assert_eq!((facts.len(), told.len()), (2, 2));
+    let (of_plugin, _) = readings().plugin(PLUGIN.as_bytes(), RECEIVED);
+    for limit in told {
+        assert_eq!(limit.source.as_str(), PLUGIN_USAGE);
+        assert_eq!((&limit.account, limit.refusing), (&None, None));
+        // As fine and as old as what the plugin hears itself.
+        let heard = by_window(&limits(&of_plugin), limit.window.as_str());
+        assert_eq!(
+            (limit.at, limit.resets, &limit.session, &limit.scope),
+            (heard.at, heard.resets, &heard.session, &heard.scope)
+        );
+        assert_eq!(limit.amount, heard.amount);
+        assert_eq!((limit.step, limit.low_by), (heard.step, heard.low_by));
+    }
+}
+
 /// An idle session drawn for an hour must not say the account is where it was.
 #[test]
 fn drawing_again_is_no_new_reading() {
@@ -381,6 +406,8 @@ fn nothing_to_say_is_no_fault_and_what_cannot_be_read_is_counted() {
         (Origin::Plugin, b"[1,2]".as_slice()),
         (Origin::Plugin, br#"{"v":1}"#.as_slice()),
         (Origin::Plugin, b"\xff\xfe".as_slice()),
+        (Origin::Usage, br#"{"v":1}"#.as_slice()),
+        (Origin::Usage, br#"{"v":1,"usage":7}"#.as_slice()),
     ] {
         let (facts, pass) = readings.read(from, message, RECEIVED);
         assert_eq!((facts.len(), pass.skipped), (0, 1));
@@ -394,7 +421,7 @@ fn nothing_to_say_is_no_fault_and_what_cannot_be_read_is_counted() {
 /// Every field given every kind of value: some readings may go, nothing else may happen.
 #[test]
 fn no_value_of_any_field_is_trusted() {
-    for fixture in [PLUGIN, STATUSLINE] {
+    for fixture in [PLUGIN, STATUSLINE, USAGE] {
         let message: Value = serde_json::from_str(fixture).unwrap();
         let mut places = Vec::new();
         collect(&message, String::new(), &mut places);
@@ -410,7 +437,7 @@ fn no_value_of_any_field_is_trusted() {
                 let mut message = message.clone();
                 *message.pointer_mut(&place).unwrap() = value;
                 let message = message.to_string();
-                for from in [Origin::Plugin, Origin::Statusline] {
+                for from in [Origin::Plugin, Origin::Statusline, Origin::Usage] {
                     let (facts, _) = readings().read(from, message.as_bytes(), RECEIVED);
                     assert!(facts.iter().all(|fact| fact.check().is_ok()), "{place}");
                 }

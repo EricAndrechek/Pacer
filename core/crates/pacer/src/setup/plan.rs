@@ -12,7 +12,7 @@ use super::claude::{Claude, Need, Obstacle, need};
 use super::options::Options;
 use super::record::{Copies, Record};
 use super::service::{Found, NAME, Unit, own_path};
-use super::{Here, carried};
+use super::{Heard, Here, carried};
 
 /// Why the statusline step is wanted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub struct Plan {
     pub tells_nothing: bool,
     /// It is on, and does nothing while this is so.
     pub obstacle: Option<Obstacle>,
+    /// The plugin hears less than it could ([`say::ANSWERS_ARE_KEPT`](super::say)).
+    pub answers_are_kept: bool,
     /// Settings that make Claude Code look for Pacer somewhere else.
     pub elsewhere: Vec<(PathBuf, String)>,
     pub service: Service,
@@ -97,16 +99,17 @@ impl Plan {
     }
 }
 
-/// `heard` is when the last reading came.
 pub fn make(
     here: &Here,
     options: Options,
     claude: &Claude,
     record: Option<&Record>,
     now: UtcMs,
-    heard: impl FnOnce() -> Option<UtcMs>,
+    heard: impl FnOnce() -> Option<Heard>,
 ) -> Plan {
     let record_or_none = record.cloned().unwrap_or_default();
+    let is_on = claude.has_plugin(Plugin::Readings);
+    let heard = is_on.then(heard).flatten();
     let old_client = claude.is_old();
     let mut plugins = vec![];
     if old_client.is_none() {
@@ -155,6 +158,7 @@ pub fn make(
         obstacle: claude.plugins_are_off().cloned(),
         old_client,
         tells_nothing,
+        answers_are_kept: heard.is_some_and(|heard| heard.answers_are_kept),
         elsewhere: elsewhere(here, claude),
         not_logged_in: has_service && systemd == Systemd::NotForThisUser,
         linger: has_service
@@ -171,7 +175,7 @@ fn why_step(
     claude: &Claude,
     record: &Record,
     now: UtcMs,
-    heard: impl FnOnce() -> Option<UtcMs>,
+    heard: Option<Heard>,
 ) -> Option<Why> {
     match options.statusline {
         Some(true) => return Some(Why::Asked),
@@ -194,7 +198,7 @@ fn why_step(
     }
     let since = UtcMs(record.readings_since?);
     let is_on = claude.has_plugin(Plugin::Readings);
-    (is_on && is_silent(&claude.used, since, heard(), now)).then_some(Why::Silent)
+    (is_on && is_silent(&claude.used, since, heard, now)).then_some(Why::Silent)
 }
 
 /// Passing a reading on takes a moment, and one that says the same as the last is
@@ -203,10 +207,10 @@ const SOON_MS: i64 = 2 * 60_000;
 const AGAIN_MS: i64 = 10 * 60_000;
 
 /// Whether a session that began with the plugin on had answers, and nothing came of them.
-pub fn is_silent(used: &[Used], since: UtcMs, heard: Option<UtcMs>, now: UtcMs) -> bool {
+pub fn is_silent(used: &[Used], since: UtcMs, heard: Option<Heard>, now: UtcMs) -> bool {
     let mut with_plugin = used.iter().filter(|it| it.began > since);
     with_plugin.any(|it| {
-        it.at.0 + SOON_MS < now.0 && heard.is_none_or(|heard| heard.0 + AGAIN_MS < it.at.0)
+        it.at.0 + SOON_MS < now.0 && heard.is_none_or(|heard| heard.at.0 + AGAIN_MS < it.at.0)
     })
 }
 
@@ -282,7 +286,11 @@ mod tests {
     fn silence_is_an_answer_with_the_plugin_on_and_nothing_heard() {
         let minute = |minute: i64| UtcMs(minute * 60_000);
         let silent = |used: &[Used], heard: Option<i64>| {
-            is_silent(used, minute(100), heard.map(minute), minute(200))
+            let heard = heard.map(|at| Heard {
+                at: minute(at),
+                answers_are_kept: true,
+            });
+            is_silent(used, minute(100), heard, minute(200))
         };
         assert!(silent(&[used(110, 120)], None));
         assert!(silent(&[used(110, 120)], Some(90)));

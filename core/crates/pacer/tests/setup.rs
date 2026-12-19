@@ -454,8 +454,32 @@ fn silence_after_setup_is_noticed() {
     let said = about(&report, "limits")[0].1;
     assert!(said.contains("nothing came of it"), "{report:#}");
 
-    reading(&home, now() - 60 * 60_000);
-    assert_eq!(doctor(&home).0, 0);
+    // Where an organization keeps the answers from plugins, the statusline has no more.
+    let usage = serde_json::json!({
+        "v": 1, "at": now() - 60 * 60_000, "session": "s1",
+        "usage": [{ "kind": "five_hour", "percentUsed": 41, "resetsAt": "2099-01-01T00:00:00.000Z" }],
+    });
+    fs::write(home.path("data/inbox/usage-1-1.json"), usage.to_string()).unwrap();
+    let (code, report) = doctor(&home);
+    assert_eq!(code, 0, "{report:#}");
+    let said = about(&report, "limits");
+    assert!(said[0].1.ends_with("and not a model's own."), "{report:#}");
+    assert!(
+        said[1].1.contains("5h 41%. Told by plugin-usage"),
+        "{report:#}"
+    );
+    let shown = text(&home, YES);
+    assert!(shown.contains("and not a model's own."), "{shown}");
+    assert!(!shown.contains("statusline"), "{shown}");
+
+    // Its answers are heard again, and say whose the session always was.
+    reading(&home, now());
+    let (_, report) = doctor(&home);
+    let [(_, said)] = about(&report, "limits")[..] else {
+        panic!("{report:#}")
+    };
+    assert!(said.starts_with("Account 0f0f0f0f: "), "{said}");
+    assert!(!text(&home, YES).contains("model's own"));
 }
 
 #[test]

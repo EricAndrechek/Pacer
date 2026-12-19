@@ -1,8 +1,13 @@
 // After each answer from Claude, tells Pacer what its headers say about the limits and
 // whose they are. Nothing else leaves: no prompt, no answer, no address.
 //
+// For an organization's login, and where an organization has settings on this computer,
+// Claude Code keeps the answers from plugins, and that is respected: nothing here looks for
+// them, or for whose they are, in another way. What it gives to every plugin is what the
+// statusline has, two limits without an account. That is told then, and only then.
+//
 // Rules: say nothing, anywhere, whatever happens; never make the request wait; send the
-// words of the headers and leave their meaning to Pacer. `core/docs/inbox.md` is the format.
+// words as they came and leave their meaning to Pacer. `core/docs/inbox.md` is the format.
 //
 // Works from Claude Code 2.1.321 on, the first that shows a plugin these headers.
 
@@ -21,6 +26,14 @@ const SLOTS = 288
 // it says whose the session's requests are, and that must not be written over. Once this
 // many files wait, nobody has read them for days, and no more are added.
 const MOST_WAITING = 2_000
+// What has no account is named after its session, and as many names as the statusline step
+// has come round again: five minutes of an hour, and one of 64 groups of sessions.
+const SLOTS_OF_SESSIONS = 12
+const GROUPS = 64
+
+// Longer than any answer takes. After this long without one that was heard, they are kept
+// from here now: somebody can sign in to another account under a running session.
+const HEARD_FOR_MS = 60 * 60_000
 
 /** The headers Pacer wants, or nothing when an answer has no limits. */
 function wanted(headers) {
@@ -42,11 +55,30 @@ function plain(word, most) {
   return (word ?? '').replace(/[^0-9A-Za-z-]/g, '').slice(0, most) || 'unknown'
 }
 
+/** One of the groups, the same one for a session each time. */
+function groupOf(session) {
+  let group = 0
+  for (const letter of session ?? '') group = (group * 31 + letter.charCodeAt(0)) % GROUPS
+  return group
+}
+
 /** Where Pacer's data can be: as in `core/crates/platform-native/src/locations.rs`. */
 function foldersOf(own, shared, home) {
   if (own) return [own]
   if (shared?.startsWith('/')) return [`${shared}/pacer`]
   return [`${home}/.local/share/pacer`, `${home}/Library/Application Support/pacer-core`]
+}
+
+/** Pacer makes the inbox. Without it there is no Pacer to write for, and writing would create it. */
+async function findInbox($) {
+  const folders = foldersOf(
+    await $.env.get('PACER_DATA_DIR'),
+    await $.env.get('XDG_DATA_HOME'),
+    await $.env.get('HOME'),
+  )
+  for (const folder of folders) {
+    if (await $.fs.exists(`${folder}/inbox`)) return `${folder}/inbox`
+  }
 }
 
 export const register = on => {
@@ -55,35 +87,31 @@ export const register = on => {
   const told = new Map()
   // The account last told of each session.
   const accounts = new Map()
-  let folders
+  // When an answer was last heard.
+  let heard = -Infinity
+  let inbox
+
+  /** Whether this is news. If it is, it counts as told. */
+  const isNews = (subject, levels, at) => {
+    const last = told.get(subject)
+    const since = at - (last?.at ?? -Infinity)
+    if (last?.levels === levels && since >= 0 && since < AGAIN_AFTER_MS) return false
+    told.set(subject, { at, levels })
+    return true
+  }
 
   on('http.fetch', async ($, e, next) => {
     const answer = await next(e)
     const handOver = async limits => {
       try {
         const at = await $.clock.now()
+        heard = at
         const { status, headers } = answer.value
         const account = headers[ACCOUNT]
         const model = modelOf(e.init?.body)
         const session = await $.session.id().catch(() => undefined)
-        const subject = `${session} ${account} ${model}`
-        const levels = JSON.stringify([status, limits])
-        const last = told.get(subject)
-        const since = at - (last?.at ?? -Infinity)
-        if (last?.levels === levels && since >= 0 && since < AGAIN_AFTER_MS) return
-        told.set(subject, { at, levels })
-
-        folders ??= foldersOf(
-          await $.env.get('PACER_DATA_DIR'),
-          await $.env.get('XDG_DATA_HOME'),
-          await $.env.get('HOME'),
-        )
-        // Pacer makes the inbox. Without it there is no Pacer to write for, and writing
-        // would create it.
-        let inbox
-        for (const folder of folders) {
-          if (!inbox && (await $.fs.exists(`${folder}/inbox`))) inbox = `${folder}/inbox`
-        }
+        if (!isNews(`${session} ${account} ${model}`, JSON.stringify([status, limits]), at)) return
+        inbox ??= await findInbox($)
         if (!inbox) return
         const client = await $.session.version().then(it => it.version, () => undefined)
         const message = `${JSON.stringify({ v: 1, at, session, client, account, model, status, limits })}\n`
@@ -115,5 +143,28 @@ export const register = on => {
       // Headers in a shape never seen. The answer is not touched.
     }
     return answer
+  })
+
+  // After each answer, once all of it is there.
+  on('session.measure', async ($, e, next) => {
+    const measured = await next(e)
+    try {
+      const usage = e.rateLimits
+      // Raised for other things too. An old level must not pass for one of now.
+      const isOfAnAnswer = e.changed?.some(it => it === 'cost' || it === 'rateLimits')
+      const at = await $.clock.now()
+      if (!isOfAnAnswer || !(usage?.length > 0) || at - heard < HEARD_FOR_MS) return measured
+      const session = await $.session.id().catch(() => undefined)
+      if (!isNews(`${session}`, JSON.stringify(usage), at)) return measured
+      inbox ??= await findInbox($)
+      if (!inbox) return measured
+      const client = await $.session.version().then(it => it.version, () => undefined)
+      const name = `${Math.floor(at / SLOT_MS) % SLOTS_OF_SESSIONS}-${groupOf(session)}`
+      // Awaited: nothing waits for this event but the end of a `claude -p`.
+      await $.fs.write(`${inbox}/usage-${name}.json`, `${JSON.stringify({ v: 1, at, session, client, usage })}\n`)
+    } catch {
+      // As above.
+    }
+    return measured
   })
 }
