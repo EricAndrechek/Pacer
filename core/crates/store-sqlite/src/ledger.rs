@@ -13,9 +13,9 @@ use rusqlite::{Connection, params};
 
 use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
+use crate::file;
 use crate::lock::WriterLock;
 use crate::records::{self, Kept};
-use crate::{file, subject};
 
 /// From so many facts and checkpoints on, a batch is part of a lot of work: the first
 /// fill, or what weeks brought. What agents do while Pacer watches comes by the few.
@@ -286,12 +286,7 @@ impl Writing<'_> {
 
     /// Stores a fact there are few of, or a setting. Says whether that changed anything.
     fn record(&mut self, record: Record) -> Result<bool> {
-        let about = match &record {
-            Record::Fact(fact) => subject::of(fact),
-            _ => None,
-        };
-        let about = self.memory.texts.id_or_none(self.db, about.as_deref())?;
-        let kept = records::keep(self.db, self.n + 1, about, &record)?;
+        let kept = records::keep(self.db, &mut self.memory.texts, self.n + 1, &record)?;
         let record = match kept {
             Kept::Same => {
                 self.done.unchanged += 1;

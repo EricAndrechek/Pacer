@@ -53,6 +53,7 @@ pub fn check(open: Open) {
         usage::an_imported_copy_takes_nothing_away,
         usage::a_total_that_is_not_counted_is_only_kept,
         usage::a_total_never_adds_to_requests_it_covers,
+        usage::a_total_is_what_its_kept_copy_says,
         usage::projects_that_are_one_make_one_list,
         usage::folders_nobody_has_looked_at_are_listed,
         limits::one_window_can_hold_several,

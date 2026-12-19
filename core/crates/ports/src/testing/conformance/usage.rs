@@ -1,12 +1,12 @@
 use pacer_domain::{
     AccountLink, Fact, FolderObservation, FolderState, ModelId, NanoUsd, ProjectId, Record,
-    Request, RequestId, SlotSpan, SourceId, UtcMs, WriterId, Zone,
+    Request, RequestId, SlotSpan, SourceId, TurnId, UsageTotal, UtcMs, WriterId, Zone,
 };
 
 use super::super::FlatRules;
 use super::super::generate::{self, START};
 use super::{Open, apply, batch, by_name, id, ok, usage};
-use crate::{Bucket, Cursor, Dim, Filter, Grain, SessionQuery, UsageQuery, UsageRow, Views};
+use crate::{Bucket, Cursor, Dim, Filter, Grain, SessionQuery, Store, UsageQuery, UsageRow, Views};
 
 pub fn adds_up_by_hand(open: Open) {
     let store = open();
@@ -250,6 +250,45 @@ pub fn a_total_never_adds_to_requests_it_covers(open: Open) {
     covered.session = Some(generate::session(3));
     apply(&*store, batch([covered.into()]));
     assert_eq!(usage(&*store, Filter::default(), &[])[0].1, 15);
+}
+
+/// Another machine's copy of a total can say that it is not counted, and which of the two
+/// is kept goes by their times. It is found by the requests it covers, whichever came last.
+pub fn a_total_is_what_its_kept_copy_says(open: Open) {
+    let copy = |writer: &str, at: i64, counted: bool| UsageTotal {
+        writer: WriterId::new(writer),
+        account: Some(generate::account(0)),
+        counted,
+        ..generate::total(at, 1, 100)
+    };
+    let of_the_turn = |id: &str| Request {
+        turn: Some(TurnId::new("t1")),
+        session: Some(generate::session(1)),
+        ..generate::request(START, self::id(id), 5)
+    };
+    let sums = |store: &dyn Store| {
+        let all = usage(store, Filter::default(), &[]);
+        all.first().map_or(0, |row| row.1)
+    };
+
+    // The older copy comes last and is not counted.
+    let store = open();
+    apply(&*store, batch([copy("w1", START + 9, true).into()]));
+    apply(&*store, batch([copy("w2", START, false).into()]));
+    assert_eq!(sums(&*store), 100);
+    apply(&*store, batch([of_the_turn("r1").into()]));
+    assert_eq!(sums(&*store), 15);
+
+    // The older copy comes last and is the one that would be counted.
+    let store = open();
+    apply(&*store, batch([copy("w2", START + 9, false).into()]));
+    apply(&*store, batch([copy("w1", START, true).into()]));
+    apply(&*store, batch([of_the_turn("r1").into()]));
+    assert_eq!(sums(&*store), 15);
+    // It turns out to be another account's, and the total covers nothing any more.
+    let whose = generate::link(START - 1, generate::account(1), Some(generate::session(1)));
+    apply(&*store, batch([whose.into()]));
+    assert_eq!(sums(&*store), 15);
 }
 
 /// Two machines can have the same transcript. One of them knows whose login it was
