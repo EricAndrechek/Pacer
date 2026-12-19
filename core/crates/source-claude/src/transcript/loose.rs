@@ -136,6 +136,34 @@ impl<'de> Deserialize<'de> for Count {
     }
 }
 
+/// A count that may be written as a text, as some write what can have 64 bits.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Whole(pub Option<u64>);
+
+impl<'de> Deserialize<'de> for Whole {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Wanted;
+        impl<'de> Visitor<'de> for Wanted {
+            type Value = Whole;
+            expecting!("a whole number");
+            fn visit_u64<E>(self, number: u64) -> Result<Whole, E> {
+                Ok(Whole(Some(number)))
+            }
+            fn visit_str<E>(self, number: &str) -> Result<Whole, E> {
+                Ok(Whole(number.parse().ok()))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Whole, E> {
+                Ok(Whole(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Whole, E> {
+                Ok(Whole(None))
+            }
+            instead!(Whole(None); null flag list object);
+        }
+        from.deserialize_any(Wanted)
+    }
+}
+
 /// An amount of money.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Amount(pub Option<f64>);
@@ -203,6 +231,13 @@ impl<T> Loose<T> {
         }
     }
 
+    pub fn given(self) -> Option<T> {
+        match self {
+            Self::Given(value) => Some(value),
+            Self::NotGiven | Self::Odd => None,
+        }
+    }
+
     pub fn is_odd(&self) -> bool {
         matches!(self, Self::Odd)
     }
@@ -262,6 +297,42 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for List<T> {
         }
         from.deserialize_any(Wanted(PhantomData))
     }
+}
+
+/// What `take` makes of the elements of a list, at most `most`. Each is dropped before the
+/// next is read, so a long list takes no more room than what is kept of it.
+pub fn pick<'de, D, T, U>(
+    from: D,
+    most: usize,
+    take: impl FnMut(T) -> Option<U>,
+) -> Result<Vec<U>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Wanted<T, F>(usize, F, PhantomData<T>);
+    impl<'de, T, U, F> Visitor<'de> for Wanted<T, F>
+    where
+        T: Deserialize<'de>,
+        F: FnMut(T) -> Option<U>,
+    {
+        type Value = Vec<U>;
+        expecting!("a list");
+        fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Vec<U>, A::Error> {
+            let Self(most, mut take, _) = self;
+            let mut picked = vec![];
+            while picked.len() < most {
+                let Some(one) = list.next_element()? else {
+                    return Ok(picked);
+                };
+                picked.extend(take(one));
+            }
+            while list.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(picked)
+        }
+        instead!(vec![]; null flag number text object);
+    }
+    from.deserialize_any(Wanted(most, take, PhantomData))
 }
 
 #[cfg(test)]
