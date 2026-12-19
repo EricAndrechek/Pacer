@@ -1,0 +1,182 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use pacer_domain::UtcMs;
+use pacer_ports::testing::{FlatRules, ManualClock};
+use pacer_ports::{Batch, Checkpoint, Dim, UsageSource, Views, Wake};
+
+use super::*;
+use crate::testing::{HOUR, Machine, NOON, request};
+use crate::usage::{Question, usage};
+
+fn requests(machine: &Machine) -> u64 {
+    let everything = Question {
+        days: None,
+        grain: pacer_ports::Grain::Whole,
+        zone: pacer_domain::Zone::utc(),
+        by: vec![Dim::Model],
+        only: vec![],
+    };
+    usage(&machine.store, &everything).unwrap().total.requests
+}
+
+/// A source that always ends in the same way, after handing something over.
+struct Ends(Vec<Batch>, Result<Pass, SourceError>);
+
+impl UsageSource for Ends {
+    fn id(&self) -> SourceId {
+        SourceId::new("ends")
+    }
+    fn wake(&self) -> Wake {
+        Wake::Every(Duration::from_secs(60))
+    }
+    fn catch_up(
+        &self,
+        _: Option<&[PathBuf]>,
+        _: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        for batch in &self.0 {
+            out(batch.clone())?;
+        }
+        self.1.clone()
+    }
+}
+
+#[test]
+fn each_source_goes_on_from_where_it_stopped() {
+    let mut machine = Machine::new();
+    let (one, two) = (
+        request("r1", NOON, "model-a", "/w/acme"),
+        request("r2", NOON + HOUR, "model-b", "/w/acme"),
+    );
+    machine.agent_did(&[std::slice::from_ref(&one)]);
+    let fresh = machine.catch_up();
+    assert_eq!(fresh.state, State::CaughtUp);
+    assert_eq!(fresh.sources[0].outcome, Ok(Pass::default()));
+    assert_eq!(requests(&machine), 1);
+
+    let before = machine.store.revision().unwrap();
+    machine.catch_up();
+    assert_eq!(machine.store.revision().unwrap(), before);
+
+    machine.agent_did(&[&[one], &[two]]);
+    let mut seen = Vec::new();
+    machine
+        .engine()
+        .catch_up(&machine.work(), &mut |progress| seen.push(progress));
+    assert_eq!(requests(&machine), 2);
+    // Only what is new was read.
+    assert_eq!(seen[0], Progress::Reading { requests: 1 });
+}
+
+#[test]
+fn a_source_that_fails_is_reported_and_keeps_no_other_from_being_read() {
+    let mut machine = Machine::new();
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    let broken = SourceError::Failed {
+        what: "reading",
+        code: Some(5),
+    };
+    machine.agents[0]
+        .sources
+        .insert(0, Arc::new(Ends(vec![], Err(broken.clone()))));
+    let fresh = machine.catch_up();
+    assert_eq!(fresh.state, State::CaughtUp);
+    let outcomes: Vec<_> = fresh.sources.iter().map(|it| it.outcome.clone()).collect();
+    assert_eq!(outcomes, [Err(broken), Ok(Pass::default())]);
+    assert_eq!(requests(&machine), 1);
+}
+
+#[test]
+fn what_the_store_refuses_is_said_and_the_next_source_still_read() {
+    let mut machine = Machine::new();
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    // From before 1970, so the store takes none of its batch.
+    let wrong = Batch {
+        facts: vec![request("r2", -1, "model-a", "/w/acme").into()],
+        ..Batch::default()
+    };
+    let source = Ends(vec![wrong], Ok(Pass::default()));
+    machine.agents[0].sources.insert(0, Arc::new(source));
+    let fresh = machine.catch_up();
+    assert!(matches!(
+        fresh.state,
+        State::NotStored(StoreError::Invalid(_))
+    ));
+    assert_eq!(fresh.sources[0].outcome, Err(SourceError::Stopped));
+    assert_eq!(requests(&machine), 1);
+}
+
+#[test]
+fn a_daemon_is_never_waited_for() {
+    let mut machine = Machine::new();
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    let held = machine.store.writer(WriterRole::Daemon).unwrap();
+    let fresh = machine.catch_up();
+    assert_eq!(fresh.state, State::Daemon);
+    assert_eq!(machine.clock.now(), UtcMs(NOON));
+    drop(held);
+}
+
+#[test]
+fn another_command_is_waited_for_but_not_forever() {
+    let mut machine = Machine::new();
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    let held = machine.store.writer(WriterRole::Command).unwrap();
+    let mut waited = 0;
+    let fresh = machine.engine().catch_up(&machine.work(), &mut |progress| {
+        assert_eq!(progress, Progress::Waiting);
+        waited += 1;
+    });
+    assert_eq!(fresh.state, State::OtherCommand);
+    assert_eq!(waited, 40);
+    assert_eq!(machine.clock.now(), UtcMs(NOON + 2000));
+    drop(held);
+
+    /// The other command is done the third time somebody asks.
+    struct LetsGo<'a>(Mutex<Vec<Box<dyn Ledger + 'a>>>, &'a ManualClock);
+    impl Clock for LetsGo<'_> {
+        fn now(&self) -> UtcMs {
+            self.1.now()
+        }
+        fn sleep(&self, time: Duration) {
+            self.1.sleep(time);
+            if self.1.now() >= UtcMs(NOON + 2150) {
+                self.0.lock().unwrap().clear();
+            }
+        }
+    }
+    let held = machine.store.writer(WriterRole::Command).unwrap();
+    let clock = LetsGo(Mutex::new(vec![held]), &machine.clock);
+    let engine = Engine {
+        clock: &clock,
+        ..machine.engine()
+    };
+    let fresh = engine.catch_up(&machine.work(), &mut |_| {});
+    assert_eq!(fresh.state, State::CaughtUp);
+    assert_eq!(requests(&machine), 1);
+}
+
+#[test]
+fn new_prices_are_worked_out_before_anything_is_added() {
+    let mut machine = Machine::new();
+    let one = request("r1", NOON, "model-a", "/w/acme");
+    machine.agent_did(&[std::slice::from_ref(&one)]);
+    machine.catch_up();
+
+    machine.rules = FlatRules {
+        nano_per_token: 100,
+        ..machine.rules
+    };
+    machine.agent_did(&[&[one], &[request("r2", NOON, "model-a", "/w/acme")]]);
+    assert_eq!(machine.catch_up().state, State::CaughtUp);
+    let rows = machine.store.usage(&pacer_ports::UsageQuery {
+        filter: pacer_ports::Filter::default(),
+        span: None,
+        grain: pacer_ports::Grain::Whole,
+        zone: pacer_domain::Zone::utc(),
+        by: vec![],
+    });
+    assert_eq!(rows.unwrap().value[0].usage.cost.0, 2 * 15 * 100);
+}

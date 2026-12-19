@@ -20,6 +20,8 @@ mod testing;
 mod time;
 mod wire;
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io, thread};
@@ -92,9 +94,14 @@ impl UsageSource for Transcripts {
                 "no folder with Claude Code transcripts",
             ));
         }
+        let found = files::find(&folders, changed);
+        // What was found is there, and that is nearly all of them.
+        let there: HashSet<_> = found.iter().map(|file| file.path.as_os_str()).collect();
         let gone: Vec<_> = from
             .iter()
-            .filter(|known| known.state.is_some() && is_gone(Path::new(&known.item)))
+            .filter(|known| known.state.is_some())
+            .filter(|known| !there.contains(OsStr::new(&known.item)))
+            .filter(|known| is_gone(Path::new(&known.item)))
             .map(|known| Checkpoint {
                 state: None,
                 ..known.clone()
@@ -106,7 +113,6 @@ impl UsageSource for Transcripts {
                 ..Batch::default()
             })?;
         }
-        let found = files::find(&folders, changed);
         batches::read(&found, from, &self.writer, self.readers, out)
     }
 }
