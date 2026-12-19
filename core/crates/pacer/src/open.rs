@@ -27,7 +27,7 @@ use crate::progress::Shown;
 const PRICES: &str = "prices.json";
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
-const INBOX: &str = "inbox";
+pub const INBOX: &str = "inbox";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -98,7 +98,10 @@ impl Pacer {
             sources.push(inbox.clone());
         }
         if what != For::Limits {
-            sources.push(Arc::new(Transcripts::new(places(&here), store.id().clone())));
+            sources.push(Arc::new(Transcripts::new(
+                places(&here),
+                store.id().clone(),
+            )));
         }
         let claude = Provider {
             id: pacer_source_claude::provider(),

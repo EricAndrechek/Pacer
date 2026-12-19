@@ -419,13 +419,13 @@ fn doctor_tells_who_reported_limits_and_gives_nobody_away() {
     assert_eq!(code, 0, "{report:#}");
     let said = about(&report, "limits")[0];
     assert!(
-        said.1.starts_with("Account abcd: 5-hour 25%."),
+        said.1.starts_with("Account 0f0f0f0f: 5h 25%."),
         "{report:#}"
     );
     assert!(said.1.contains("5 min ago"), "{report:#}");
-    assert_eq!(report["accounts"][0]["name"], "abcd");
+    assert_eq!(report["accounts"][0]["name"], "0f0f0f0f");
     let all = report.to_string() + &text(&home, "doctor");
-    assert!(!all.contains("0f0f0f0f"), "{all}");
+    assert!(!all.contains("0f0f0f0f-"), "{all}");
 }
 
 /// The plugin says nothing whatever happens, so its silence has to be noticed, and then

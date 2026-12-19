@@ -81,8 +81,9 @@ looked at). Exit code 0, 1 and 2 for the worst of them; a line with `--` is no f
 `todo` or `unknown`, `text`, `run`) and `accounts` (`name`, `sources` with the time of each source's last
 reading, `heardAt`). `state` and `about` are for programs; the texts may change.
 
-People paste it into issues. So an account is the last four characters of its id, as `Account …` in
-the API; paths are below `~`; and no name, address, token, project or session is in it.
+People paste it into issues. So an account is the first eight letters of its id, as `pacer accounts`
+has it; paths are below `~`; and no name, address, token, project or session is in it. The levels and
+whose they are come from the engine's `limits`, as in every other command.
 
 It takes in what is new before it looks, as every command does, and tries the inbox and the step in
 a folder of its own. It repairs nothing.

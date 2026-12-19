@@ -1,9 +1,9 @@
 //! `pacer doctor`: looks at everything that has to be right, and says what to do where it
 //! is not. It repairs nothing itself.
 //!
-//! What it says gets pasted into issues. So accounts are named by the last characters of
-//! their ids, as the API does, files by their place in the home folder, and nothing is
-//! quoted that Pacer did not write.
+//! What it says gets pasted into issues. So accounts are named by the first letters of
+//! their ids, as `pacer accounts` does, files by their place in the home folder, and
+//! nothing is quoted that Pacer did not write.
 
 mod claude;
 mod daemon;
@@ -32,8 +32,9 @@ to type where something is wrong. It repairs nothing itself.
   !!  something to do
   ??  could not be looked at
 
-Accounts are named by the last four characters of their ids, and there is no
-name, address or token in it, so it can go into an issue as it is.
+Accounts are named by the first eight letters of their ids, as `pacer accounts`
+has them, and there is no name, address or token in it, so it can go into an issue
+as it is.
 
 Exit code 0: all is right. 1: there is something to do. 2: something could not be
 looked at.

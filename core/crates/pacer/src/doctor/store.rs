@@ -2,15 +2,13 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use pacer_engine::{State, Work};
+use pacer_platform_native::SystemWatcher;
 use pacer_platform_native::files::may_write;
-use pacer_platform_native::{SystemClock, SystemWatcher};
-use pacer_ports::{SourceError, Store, Watcher, WriterRole};
-use pacer_source_claude::Inbox;
+use pacer_ports::{SourceError, Watcher, WriterRole};
 
 use super::Check;
 use crate::open::Pacer;
@@ -58,7 +56,7 @@ pub fn look(here: &Here, checks: &mut Vec<Check>) -> Option<Pacer> {
         ));
         return None;
     }
-    let mut pacer = match Pacer::for_usage() {
+    let pacer = match Pacer::for_usage() {
         Ok(pacer) => pacer,
         Err(failure) => {
             checks.push(Check::unknown(ABOUT, failure.message));
@@ -75,18 +73,11 @@ pub fn look(here: &Here, checks: &mut Vec<Check>) -> Option<Pacer> {
         ));
         return Some(pacer);
     }
-    take_in(here, &mut pacer, checks);
+    take_in(here, &pacer, checks);
     Some(pacer)
 }
 
-fn take_in(here: &Here, pacer: &mut Pacer, checks: &mut Vec<Check>) {
-    if here.inbox().is_dir()
-        && let Some(claude) = pacer.agents.first_mut()
-    {
-        let id = pacer.store.id().clone();
-        let inbox = Inbox::new(here.inbox(), id, Arc::new(SystemClock));
-        claude.sources.push(Arc::new(inbox));
-    }
+fn take_in(here: &Here, pacer: &Pacer, checks: &mut Vec<Check>) {
     let fresh = pacer.catch_up(&Work {
         agents: &pacer.agents,
         writer: WriterRole::Command,

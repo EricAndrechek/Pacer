@@ -32,11 +32,10 @@ use pacer_domain::UtcMs;
 use pacer_engine::Work;
 use pacer_platform_native::files::user;
 use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Clock, Store, Views, WriterRole};
-use pacer_source_claude::Inbox;
+use pacer_ports::{Clock, Views, WriterRole};
 use pacer_store_sqlite::SqliteStore;
 
-use crate::open::Pacer;
+use crate::open::{INBOX, Pacer};
 use crate::{Failure, print};
 
 pub use claude::{Claude, Settings};
@@ -61,7 +60,7 @@ impl Here {
     }
 
     pub fn inbox(&self) -> PathBuf {
-        self.data.join("inbox")
+        self.data.join(INBOX)
     }
 
     /// As people write it.
@@ -77,16 +76,10 @@ impl Here {
         self.data != Locations::default_data(&self.places.home)
     }
 
-    /// When the last reading came. `None` also when there is no store: asking must not
-    /// make one.
+    /// [`heard`], with what waits in the inbox. `None` also when there is no store:
+    /// asking must not make one.
     fn heard(&self) -> Option<UtcMs> {
-        let store = self.take_in_inbox()?;
-        let now = SystemClock.now();
-        let readings = store.latest_limits(None, now).ok()?.value;
-        let links = store.account_links().ok()?.value;
-        let from_sessions = links.iter().filter(|link| link.session.is_some());
-        let times = from_sessions.map(|link| link.at);
-        times.chain(readings.iter().map(|reading| reading.at)).max()
+        heard(self.take_in_inbox()?.as_ref(), SystemClock.now())
     }
 
     /// Stores the readings that wait, and only those.
@@ -94,15 +87,7 @@ impl Here {
         if !Pacer::has_store(&self.data) {
             return None;
         }
-        let mut pacer = Pacer::for_usage().ok()?;
-        let clock = Arc::new(SystemClock);
-        let inbox = Inbox::new(self.inbox(), pacer.store.id().clone(), clock);
-        for agent in &mut pacer.agents {
-            agent.sources.clear();
-        }
-        if let Some(claude) = pacer.agents.first_mut() {
-            claude.sources.push(Arc::new(inbox));
-        }
+        let pacer = Pacer::for_limits(Arc::new(SystemClock)).ok()?;
         pacer.catch_up(&Work {
             agents: &pacer.agents,
             writer: WriterRole::Command,
@@ -113,6 +98,16 @@ impl Here {
         });
         Some(pacer.store)
     }
+}
+
+/// When the plugin or the step last told of an answer, with limits or without.
+pub fn heard(views: &dyn Views, now: UtcMs) -> Option<UtcMs> {
+    let readings = views.latest_limits(None, now).ok()?.value;
+    let links = views.account_links().ok()?.value;
+    let from_sessions = links.iter().filter(|link| link.session.is_some());
+    let times = from_sessions.map(|link| link.at);
+    let readings = readings.iter().filter(|it| it.session.is_some());
+    times.chain(readings.map(|reading| reading.at)).max()
 }
 
 pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
