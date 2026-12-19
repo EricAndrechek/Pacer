@@ -214,6 +214,8 @@ impl Seen<'_> {
             resets: None,
             at_end: vec![],
             refusing: None,
+            binding: None,
+            severity: None,
             extras: Extras::default(),
         }
     }

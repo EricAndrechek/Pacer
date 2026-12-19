@@ -123,6 +123,8 @@ pub fn reading(at: i64, percent: u32) -> LimitReading {
         resets: Some(UtcMs(START + 4 * 24 * 3_600_000 + at % 900)),
         at_end: vec![AtEnd::Blocked],
         refusing: None,
+        binding: None,
+        severity: None,
         extras: Extras::default(),
     }
 }

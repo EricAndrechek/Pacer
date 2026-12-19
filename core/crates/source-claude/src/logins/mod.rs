@@ -31,7 +31,7 @@ use std::path::Path;
 use pacer_domain::{AccountId, UtcMs};
 use pacer_ports::Keychain;
 
-pub use asking::{Around, Asking, Round};
+pub use asking::{Around, Asking, Hindrance, Round};
 pub use file::NoLogin;
 pub use files::Place;
 pub use kept::{Last, Outcome};

@@ -17,6 +17,7 @@ use pacer_domain::{AccountId, Day, UtcMs, Zone};
 use pacer_ports::{Store, StoreResult};
 
 use crate::keep::Keep;
+use crate::online::LimitsOnline;
 pub use widgets::{Filled, Past};
 
 /// What to answer from, at one moment.
@@ -28,6 +29,7 @@ pub struct Answers<'a> {
     pub now: UtcMs,
     /// For how many seconds a change has been waiting to be taken in, if anyone knows.
     pub lag: Option<i64>,
+    pub online: &'a LimitsOnline,
     /// Of this Pacer.
     pub version: &'a str,
 }

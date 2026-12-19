@@ -57,6 +57,7 @@ impl Answers<'_> {
             source.last_sample_at = Some(Moment(newest.at));
             source.age_seconds = Some(seconds_between(newest.at, self.now));
         }
+        source.trouble = self.online.trouble(account);
         for limit in now() {
             let window = self.window(limit);
             match self.names.own(&limit.reading) {
@@ -76,6 +77,9 @@ impl Answers<'_> {
             identity: reading.identity(),
             label: self.names.label(reading),
             group: self.names.group(reading),
+            length_seconds: reading.length_ms.map(|length| length / 1000),
+            is_active: reading.binding,
+            severity: reading.severity.clone(),
             used_percent: window.percent,
             resets_at: reading.resets.map(Moment),
             resets_in_seconds: None,
