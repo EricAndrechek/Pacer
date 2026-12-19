@@ -399,6 +399,10 @@ fn now() -> i64 {
     now.as_millis().try_into().unwrap()
 }
 
+/// When its windows end, by the plugin's two ways of hearing of them. That they agree is
+/// what tells that both are about one account.
+const RESETS: (&str, i64) = ("2099-01-01T00:00:00.000Z", 4_070_908_800);
+
 /// What the plugin leaves after an answer (`core/docs/inbox.md`).
 fn reading(home: &Home, at: i64) {
     let message = serde_json::json!({
@@ -406,7 +410,9 @@ fn reading(home: &Home, at: i64) {
         "account": "0f0f0f0f-0000-4000-8000-00000000abcd", "status": 200,
         "limits": {
             "unified-5h-utilization": "0.25",
-            "unified-5h-reset": (at / 1000 + 3600).to_string(),
+            "unified-5h-reset": RESETS.1.to_string(),
+            "unified-7d-utilization": "0.77",
+            "unified-7d-reset": RESETS.1.to_string(),
         },
     });
     fs::write(
@@ -429,7 +435,7 @@ fn doctor_tells_who_reported_limits_and_gives_nobody_away() {
     assert_eq!(code, 0, "{report:#}");
     let said = about(&report, "limits")[0];
     assert!(
-        said.1.starts_with("Account 0f0f0f0f: 5h 25%."),
+        said.1.starts_with("Account 0f0f0f0f: 5h 25%, 7d 77%."),
         "{report:#}"
     );
     assert!(said.1.contains("5 min ago"), "{report:#}");
@@ -469,7 +475,7 @@ fn silence_after_setup_is_noticed() {
     usage["at"] = (now() - 60 * 60_000).into();
     usage["session"] = "s1".into();
     for level in usage["usage"].as_array_mut().unwrap() {
-        level["resetsAt"] = "2099-01-01T00:00:00.000Z".into();
+        level["resetsAt"] = RESETS.0.into();
     }
     fs::write(home.path("data/inbox/usage-1-1.json"), usage.to_string()).unwrap();
     let (code, report) = doctor(&home);
@@ -484,7 +490,7 @@ fn silence_after_setup_is_noticed() {
     assert!(shown.contains("and not a model's own."), "{shown}");
     assert!(!shown.contains("statusline"), "{shown}");
 
-    // Its answers are heard again, and say whose the session always was.
+    // Its answers are heard again, of a login whose windows are the same.
     reading(&home, now());
     let (_, report) = doctor(&home);
     let [(_, said)] = about(&report, "limits")[..] else {

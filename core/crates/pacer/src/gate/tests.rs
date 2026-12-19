@@ -1,5 +1,6 @@
 //! Every recorded case of the Mac app's `pacer`, run through the commands.
 
+mod truth;
 mod world;
 
 use std::path::PathBuf;

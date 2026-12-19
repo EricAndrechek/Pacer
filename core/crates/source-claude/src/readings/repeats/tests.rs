@@ -13,9 +13,12 @@ fn reading(at: i64, percent: u32, resets: Option<i64>) -> LimitReading {
         writer: WriterId::new("w1"),
         other_writers: vec![],
         at: UtcMs(at),
+        undated: false,
         source: SourceId::new("plugin"),
         account: Some(AccountId::in_realm("anthropic", "acme")),
+        linked: false,
         session: None,
+        unheard: false,
         login: None,
         window: WindowId::new("five_hour"),
         label: None,
@@ -23,6 +26,7 @@ fn reading(at: i64, percent: u32, resets: Option<i64>) -> LimitReading {
         length_ms: Some(HOURS_5),
         scope: LimitScope::Account,
         scope_of: None,
+        scope_is_number: false,
         amount: Amount::share(f64::from(percent) / 100.0),
         step: None,
         low_by: None,
@@ -77,6 +81,34 @@ fn the_last_reading_before_a_reset_is_kept() {
     assert_eq!(stored(taken), [(296, 99.0), (299, 99.0), (301, 99.0)]);
 }
 
+/// Review, finding 3: what tells it from the login before is when its windows reset.
+#[test]
+fn another_login_at_the_same_level_is_news() {
+    let nameless = |minute: i64, resets: i64| LimitReading {
+        account: None,
+        session: Some(SessionId::new("s1")),
+        ..reading(minute * MINUTE, 41, Some(resets * MINUTE))
+    };
+    let taken = [nameless(0, 200), nameless(1, 200), nameless(2, 260)];
+    assert_eq!(stored(taken), [(0, 41.0), (1, 41.0), (2, 41.0)]);
+}
+
+/// Two sessions at one level, and only the second one is of the model that it counts. Found
+/// by random days (`gate/tests/truth.rs`).
+#[test]
+fn the_model_of_a_number_is_news_at_the_same_level() {
+    let of = |minute: i64, label: Option<&str>| LimitReading {
+        scope: LimitScope::Model,
+        scope_of: Some("1".into()),
+        scope_is_number: true,
+        label: label.map(str::to_owned),
+        ..reading(minute * MINUTE, 100, None)
+    };
+    let model = Some("claude-opus-5-5");
+    let taken = [of(0, None), of(1, model), of(2, None), of(3, model)];
+    assert_eq!(stored(taken), [(0, 100.0), (1, 100.0)]);
+}
+
 #[test]
 fn a_refusal_at_the_same_level_is_news() {
     let refused = LimitReading {
@@ -97,6 +129,45 @@ fn an_answer_that_was_overtaken_does_not_become_the_latest() {
         reading(4 * MINUTE, 44, None),
     ];
     assert_eq!(stored(taken), [(2, 43.0), (1, 42.0), (3, 43.0), (4, 44.0)]);
+}
+
+/// A clock that was ahead told the first two. What comes after it was set back is new,
+/// and told as new.
+#[test]
+fn a_clock_that_was_set_back_holds_nothing_back() {
+    let taken = [
+        reading(900 * MINUTE, 41, None),
+        reading(901 * MINUTE, 41, None),
+        reading(100 * MINUTE, 41, None),
+        reading(101 * MINUTE, 41, None),
+        reading(102 * MINUTE, 42, None),
+    ];
+    assert_eq!(
+        stored(taken),
+        [(900, 41.0), (100, 41.0), (101, 41.0), (102, 42.0)]
+    );
+    // Nor is the statusline silent until the day comes that the clock named.
+    let mut repeats = Repeats::default();
+    let session = Some(SessionId::new("s1"));
+    repeats.is_new_link(&AccountLink {
+        provider: ProviderId::new("claude-code"),
+        writer: WriterId::new("w1"),
+        at: UtcMs(900 * MINUTE),
+        account: AccountId::in_realm("anthropic", "acme"),
+        session: session.clone(),
+        login: None,
+        evidence: pacer_domain::Evidence::Response,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    });
+    let drawn = |at: i64| LimitReading {
+        account: None,
+        session: session.clone(),
+        ..reading(at * MINUTE, 41, None)
+    };
+    assert_eq!(repeats.take(drawn(902)), []);
+    assert_eq!(repeats.take(drawn(100)).len(), 1);
 }
 
 #[test]

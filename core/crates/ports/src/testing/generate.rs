@@ -102,9 +102,12 @@ pub fn reading(at: i64, percent: u32) -> LimitReading {
         writer: WriterId::new("w1"),
         other_writers: vec![],
         at: UtcMs(at),
+        undated: false,
         source: SourceId::new("statusline"),
         account: Some(account(0)),
+        linked: false,
         session: None,
+        unheard: false,
         login: None,
         window: WindowId::new("week"),
         label: None,
@@ -112,6 +115,7 @@ pub fn reading(at: i64, percent: u32) -> LimitReading {
         length_ms: Some(7 * 24 * 3_600_000),
         scope: LimitScope::Account,
         scope_of: None,
+        scope_is_number: false,
         amount: Amount::share(f64::from(percent) / 100.0),
         step: Some(0.01),
         low_by: None,
@@ -227,6 +231,7 @@ pub fn facts() -> impl Strategy<Value = Fact> {
         prop::option::of(0u8..2),
         prop::option::of(0u8..4),
         login(),
+        prop::option::of(select(vec!["model-a", "model-b", "7"])),
         prop::option::of(select(vec!["model-a", "model-b"])),
     );
     let limits = (
@@ -234,20 +239,26 @@ pub fn facts() -> impl Strategy<Value = Fact> {
         at(),
         40u32..60,
         whose,
-        select(vec!["statusline", "plugin"]),
+        select(vec!["statusline", "plugin", "undated", "unheard"]),
     )
-        .prop_map(|(writer, at, percent, (whose, of, login, model), source)| {
-            Fact::from(LimitReading {
-                writer,
-                account: whose.map(account),
-                session: of.map(session),
-                login,
-                scope: model.map_or(LimitScope::Account, |_| LimitScope::Model),
-                scope_of: model.map(String::from),
-                source: SourceId::new(source),
-                ..reading(at, percent)
-            })
-        });
+        .prop_map(
+            |(writer, at, percent, (whose, of, login, model, label), source)| {
+                Fact::from(LimitReading {
+                    writer,
+                    undated: source == "undated",
+                    account: whose.map(account),
+                    session: of.map(session),
+                    unheard: source == "unheard",
+                    login,
+                    label: label.map(String::from),
+                    scope: model.map_or(LimitScope::Account, |_| LimitScope::Model),
+                    scope_of: model.map(String::from),
+                    scope_is_number: model == Some("7"),
+                    source: SourceId::new(source),
+                    ..reading(at, percent)
+                })
+            },
+        );
     let events =
         (writer(), at(), 0u8..4, prop::option::of("[a-c]")).prop_map(|(writer, at, n, name)| {
             Fact::from(SessionEvent {

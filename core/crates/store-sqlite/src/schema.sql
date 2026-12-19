@@ -1,4 +1,4 @@
--- Version 3 of the store. Sizes are of 1.3 million real requests.
+-- Version 4 of the store. Sizes are of 1.3 million real requests.
 --
 -- Facts are in `request`, `reading` and `record`. `n` counts every change to any of
 -- them: a fact that is replaced by a better copy gets a new `n`, so following the
@@ -46,7 +46,9 @@ CREATE INDEX request_grp ON request (grp);
 CREATE INDEX request_used ON request (used) WHERE used IS NOT NULL;
 
 -- Readings of limits. Those that name no account are `open`: whose they are depends
--- on links that may come later, and `series` follows that.
+-- on links that may come later, and `series` follows that. 2 is for one that ends what
+-- links said of its session (LimitReading::unheard). `at` is when it counts from, and
+-- `dated` what it says itself, if a clock was wrong (clock.rs).
 CREATE TABLE reading (
     n INTEGER PRIMARY KEY,
     hash INTEGER NOT NULL,           -- of its key, by time (limits.rs)
@@ -57,12 +59,14 @@ CREATE TABLE reading (
     fraction ANY,
     resets INTEGER,
     rest TEXT,
-    open INTEGER NOT NULL
+    open INTEGER NOT NULL,
+    dated INTEGER
 ) STRICT;
 CREATE INDEX reading_hash ON reading (hash);
 CREATE INDEX reading_series ON reading (series, at);
+CREATE INDEX reading_resets ON reading (resets, series, at);
 CREATE INDEX reading_open_session ON reading (session, at) WHERE open;
-CREATE INDEX reading_open ON reading (at) WHERE open;
+CREATE INDEX reading_at ON reading (at);
 
 -- One limit as one source sees it.
 CREATE TABLE series (
@@ -73,13 +77,21 @@ CREATE TABLE series (
 ) STRICT;
 CREATE INDEX series_limit ON series ("limit");
 
+-- Every model that a reading told a limit's number with.
+CREATE TABLE limit_model (
+    provider TEXT NOT NULL,
+    number TEXT NOT NULL,
+    model TEXT NOT NULL,
+    PRIMARY KEY (provider, number, model)
+) STRICT, WITHOUT ROWID;
+
 -- Facts there are few of, and settings, as JSON.
 CREATE TABLE record (
     n INTEGER PRIMARY KEY,
     hash INTEGER NOT NULL,           -- of its key
     kind TEXT NOT NULL,
     about INTEGER NOT NULL,          -- a text that names the session, login or folder
-    at INTEGER NOT NULL,
+    at INTEGER NOT NULL,             -- when it counts from, as of a reading
     body TEXT NOT NULL
 ) STRICT;
 CREATE INDEX record_hash ON record (hash);

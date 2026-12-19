@@ -2,18 +2,29 @@
 //! after each answer, and every redraw of a statusline. Stored as they come they would
 //! outnumber the requests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::{AccountId, AccountLink, FactKey, LimitReading, SessionId, UtcMs, same_cycle};
+use pacer_domain::{
+    AccountId, AccountLink, FactKey, LimitModel, LimitReading, SessionId, UtcMs, WindowKind,
+    same_cycle,
+};
 
 /// A limit that does not move is still written this often, to show it was watched.
 /// Meanwhile it moved by less than one step, so nothing is wrong by more.
 const STILL_THERE_MS: i64 = 5 * 60_000;
 
+/// An answer does not arrive so late. What is older came after the clock was set back, and
+/// what was read before is of no time that can be compared.
+const SET_BACK_MS: i64 = 10 * 60_000;
+
 /// What to remember of what is not heard of any more: longer than any pause in a day's
 /// work. Looked at only when there is more than a day's work leaves.
 const FORGET_AFTER_MS: i64 = 24 * 3_600_000;
 const MANY: usize = 2_000;
+
+/// Two sessions, or one that changed its login, can be at one level of two accounts. Those
+/// differ in when they reset. Servers give one moment a little differently each time.
+const SAME_MOMENT_MS: u64 = 60_000;
 
 /// What a window without a length is taken for when two resets are compared.
 const UNKNOWN_LENGTH_MS: i64 = 3_600_000;
@@ -25,6 +36,8 @@ const UNKNOWN_LENGTH_MS: i64 = 3_600_000;
 pub struct Repeats {
     limits: BTreeMap<FactKey, Last>,
     accounts: BTreeMap<SessionId, (UtcMs, AccountId)>,
+    /// Which models a limit's number was told with. A few, as there are few models.
+    models: BTreeSet<LimitModel>,
 }
 
 struct Last {
@@ -38,7 +51,16 @@ impl Repeats {
         if self.is_told_by_plugin(&reading) {
             return vec![];
         }
+        // Something else than its answers speaks for this session now. Its next one says
+        // again whose it is.
+        let is_unheard = reading.account.is_none() && !reading.undated;
+        if let Some(session) = reading.session.as_ref().filter(|_| is_unheard) {
+            self.accounts.remove(session);
+        }
         self.forget(reading.at);
+        // Whose a number is, is news whatever the level.
+        let model = reading.model_of_number();
+        let names_model = model.is_some_and(|model| self.models.insert(model));
         let series = reading.series();
         let Some(last) = self.limits.get_mut(&series) else {
             let kept = reading.clone();
@@ -46,7 +68,12 @@ impl Repeats {
             return vec![reading];
         };
         let newest = last.held.as_ref().map_or(last.kept.at, |held| held.at);
-        if says_the_same(&last.kept, &reading) {
+        if reading.at.0 < newest.0 - SET_BACK_MS {
+            let kept = reading.clone();
+            *last = Last { kept, held: None };
+            return vec![reading];
+        }
+        if !names_model && says_the_same(&last.kept, &reading) {
             if reading.at <= newest {
                 return vec![];
             }
@@ -89,12 +116,15 @@ impl Repeats {
     }
 
     /// The statusline shows the session's limits again, coarser and without the
-    /// account, just after the plugin reported them.
+    /// account, just after the plugin reported them. Not so what the plugin sends when it
+    /// hears no answers: that is of an account it cannot name.
     fn is_told_by_plugin(&self, reading: &LimitReading) -> bool {
         reading.account.is_none()
+            && !reading.unheard
             && reading.session.as_ref().is_some_and(|session| {
                 let told = self.accounts.get(session);
-                told.is_some_and(|(at, _)| reading.at.0 - at.0 < STILL_THERE_MS)
+                let just_after = -SET_BACK_MS..STILL_THERE_MS;
+                told.is_some_and(|(at, _)| just_after.contains(&(reading.at.0 - at.0)))
             })
     }
 
@@ -111,7 +141,10 @@ impl Repeats {
 
 fn says_the_same(a: &LimitReading, b: &LimitReading) -> bool {
     let length = a.length_ms.unwrap_or(UNKNOWN_LENGTH_MS);
+    let has_cycles = !matches!(a.kind, WindowKind::Continuous | WindowKind::None);
+    let is_nameless = a.account.is_none() && has_cycles;
     let cycle = match (a.resets, b.resets) {
+        (Some(a), Some(b)) if is_nameless => a.0.abs_diff(b.0) < SAME_MOMENT_MS,
         (Some(a), b @ Some(_)) => same_cycle(b, a, length),
         (None, None) => true,
         _ => false,

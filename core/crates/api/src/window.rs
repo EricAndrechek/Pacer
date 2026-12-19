@@ -101,7 +101,8 @@ mod tests {
                 "weekly",
             ),
             (
-                json!({ "window": "scoped", "scope": "model", "scope_of": "3", "label": "large-5" }),
+                json!({ "window": "scoped", "scope": "model", "scope_of": "3", "scope_is_number": true,
+                    "label": "large-5" }),
                 "scoped|3|",
                 "large-5",
                 "weekly",

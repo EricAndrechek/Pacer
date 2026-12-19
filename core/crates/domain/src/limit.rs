@@ -94,6 +94,11 @@ impl Amount {
     }
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // as serde wants it
+fn is_not(flag: &bool) -> bool {
+    !flag
+}
+
 /// What one source said about one limit at one moment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LimitReading {
@@ -103,14 +108,25 @@ pub struct LimitReading {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_writers: Vec<WriterId>,
     pub at: UtcMs,
+    /// `at` is when it was heard, and the provider may have said it long before. It can
+    /// show that more is used than was known, and never that less is.
+    #[serde(default, skip_serializing_if = "is_not")]
+    pub undated: bool,
     pub source: SourceId,
     /// `None` when nothing said whose limit this is. Kept, never guessed: it is
     /// worked out when asked for, from the session or the login ([`settle_limits`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountId>,
+    /// Nothing here says it: `account` was worked out, when the reading was asked for.
+    #[serde(skip)]
+    pub linked: bool,
     /// The session whose answer carried it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// The session's answers do not name the account any more. So whose it was before
+    /// says nothing about this one and those after it ([`AccountLinks::and_unheard`]).
+    #[serde(default, skip_serializing_if = "is_not")]
+    pub unheard: bool,
     /// Which of the machine's logins it is for, when the source can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginId>,
@@ -126,6 +142,10 @@ pub struct LimitReading {
     /// The model, group or pool; nothing for an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_of: Option<String>,
+    /// `scope_of` is the provider's number for it and no name. Only the source can tell:
+    /// a number may have letters.
+    #[serde(default, skip_serializing_if = "is_not")]
+    pub scope_is_number: bool,
     #[serde(flatten)]
     pub amount: Amount,
     /// The smallest difference this source can show, in the terms of `amount`:
@@ -161,7 +181,33 @@ pub struct LimitId {
     pub scope_of: Option<String>,
 }
 
+/// A model that was seen to count towards a limit that its provider only numbers. The two
+/// belong together for good, and for every account.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LimitModel {
+    pub provider: ProviderId,
+    pub number: String,
+    pub model: String,
+}
+
 impl LimitReading {
+    /// What the reading tells of a number: the request it came with was one of that model.
+    pub fn model_of_number(&self) -> Option<LimitModel> {
+        let is_one = self.scope == LimitScope::Model && self.scope_is_number;
+        Some(LimitModel {
+            provider: self.provider.clone(),
+            number: self.scope_of.clone().filter(|_| is_one)?,
+            model: self.label.clone()?,
+        })
+    }
+
+    /// The session whose account nobody knows from `at` on, if the reading says so.
+    pub fn unheard_session(&self) -> Option<(ProviderId, SessionId, UtcMs)> {
+        let says_so = self.unheard && self.account.is_none();
+        let session = self.session.clone().filter(|_| says_so)?;
+        Some((self.provider.clone(), session, self.at))
+    }
+
     /// See [`crate::Request::writers`].
     pub fn writers(&self) -> impl Iterator<Item = &WriterId> {
         std::iter::once(&self.writer).chain(&self.other_writers)
@@ -193,14 +239,11 @@ impl LimitReading {
     /// counts: the window beside it that does can have the same label. A provider that
     /// only numbers what it counts has a label for it, or nobody has a name.
     pub fn name(&self) -> String {
-        let is_number = |of: &str| of.chars().all(|c| c.is_ascii_digit());
-        match self.scope_of.as_deref() {
-            Some(of) if !is_number(of) => of.to_owned(),
-            of => match (&self.label, of) {
-                (Some(label), _) => label.clone(),
-                (None, Some(of)) => format!("scope {of}"),
-                (None, None) => self.window.to_string(),
-            },
+        match (self.scope_of.as_deref(), &self.label) {
+            (Some(of), _) if !self.scope_is_number => of.to_owned(),
+            (_, Some(label)) => label.clone(),
+            (Some(of), None) => format!("scope {of}"),
+            (None, None) => self.window.to_string(),
         }
     }
 
@@ -226,6 +269,12 @@ impl LimitReading {
             self.scope_of.as_deref().unwrap_or_default(),
             self.source.as_str(),
         ]);
+        // Beside those that have a date, or it would take the place of one. And each
+        // session's alone, as the later of two says nothing about the other.
+        if self.undated {
+            let session = self.session.as_ref().map(SessionId::as_str);
+            parts.extend(["undated", session.unwrap_or_default()]);
+        }
         FactKey::join(&parts)
     }
 }
@@ -242,7 +291,10 @@ pub fn settle_limits(
 ) -> Vec<LimitReading> {
     let mut kept: BTreeMap<FactKey, LimitReading> = BTreeMap::new();
     for mut reading in readings {
-        reading.account = links.account_of_reading(&reading).cloned();
+        if reading.account.is_none() {
+            reading.account = links.account_of_reading(&reading).cloned();
+            reading.linked = reading.account.is_some();
+        }
         let key = Kind::key(&reading);
         if let Some(copy) = kept.remove(&key) {
             reading = keep(copy, reading);
@@ -304,6 +356,8 @@ impl Kind for LimitReading {
             .partial_cmp(&rank(other))
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| spelled(other).cmp(&spelled(self)))
+            // Of two that say the same, the one that names the account.
+            .then_with(|| other.linked.cmp(&self.linked))
             .is_gt()
     }
 }
@@ -323,7 +377,7 @@ pub fn same_cycle(reading: Option<UtcMs>, cycle: UtcMs, length_ms: i64) -> bool 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::Fact;
+    use crate::{Evidence, Fact};
 
     pub(crate) fn reading(at: i64, percent: f64) -> LimitReading {
         LimitReading {
@@ -331,9 +385,12 @@ pub(crate) mod tests {
             writer: WriterId::new("w1"),
             other_writers: vec![],
             at: UtcMs(at),
+            undated: false,
             source: SourceId::new("statusline"),
             account: Some(AccountId::in_realm("anthropic", "acme")),
+            linked: false,
             session: None,
+            unheard: false,
             login: None,
             window: WindowId::new("week"),
             label: None,
@@ -341,6 +398,7 @@ pub(crate) mod tests {
             length_ms: Some(7 * 24 * 3_600_000),
             scope: LimitScope::Account,
             scope_of: None,
+            scope_is_number: false,
             amount: Amount::share(percent / 100.0),
             step: Some(0.01),
             low_by: Some(0.01),
@@ -400,6 +458,63 @@ pub(crate) mod tests {
             ..reading(5, 1.0)
         };
         assert_eq!(Kind::key(&known("w1")), Kind::key(&known("w2")));
+    }
+
+    /// Beside a dated one of the same minute, and beside another session's.
+    #[test]
+    fn a_reading_without_a_date_takes_no_place_of_another() {
+        let undated = |session| LimitReading {
+            undated: true,
+            session: Some(SessionId::new(session)),
+            ..reading(5, 1.0)
+        };
+        let keys = [reading(5, 1.0), undated("a"), undated("b")].map(|it| Kind::key(&it));
+        let different: std::collections::BTreeSet<_> = keys.iter().collect();
+        assert_eq!(different.len(), 3);
+    }
+
+    /// Only the source knows a number from a name, and the ones Claude gives have letters.
+    #[test]
+    fn a_number_is_never_a_name() {
+        let of = |scope_of: &str, scope_is_number, label: Option<&str>| {
+            let reading = LimitReading {
+                scope: LimitScope::Model,
+                scope_of: Some(scope_of.into()),
+                scope_is_number,
+                label: label.map(str::to_owned),
+                ..reading(5, 1.0)
+            };
+            reading.name()
+        };
+        assert_eq!(of("0123456789ab", true, Some("large-5")), "large-5");
+        assert_eq!(of("0123456789ab", true, None), "scope 0123456789ab");
+        assert_eq!(of("large", false, Some("7d")), "large");
+        assert_eq!(of("4711", false, Some("7d")), "4711");
+    }
+
+    #[test]
+    fn an_account_that_was_worked_out_is_marked() {
+        let link = crate::account::tests::link(1, "acme", Some("s"), Evidence::Response);
+        let links = AccountLinks::new([link]);
+        let unnamed = LimitReading {
+            account: None,
+            session: Some(SessionId::new("s")),
+            ..reading(5, 1.0)
+        };
+        let said = LimitReading {
+            account: reading(5, 1.0).account,
+            ..unnamed.clone()
+        };
+        let linked = |readings: Vec<LimitReading>| {
+            let settled = settle_limits(readings, &links);
+            assert_eq!(settled.len(), 1);
+            assert_eq!(settled[0].account, said.account);
+            settled[0].linked
+        };
+        assert!(linked(vec![unnamed.clone()]));
+        // Said by one of two copies, in any order.
+        assert!(!linked(vec![unnamed.clone(), said.clone()]));
+        assert!(!linked(vec![said.clone(), unnamed]));
     }
 
     #[test]

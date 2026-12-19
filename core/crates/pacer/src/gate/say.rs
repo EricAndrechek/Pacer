@@ -2,7 +2,9 @@
 //! decide every word of them.
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{NextRoom, Outlook, Stop, Why, Window, go_end};
+use pacer_domain::gate::{
+    Counts, Model, NextRoom, Outlook, Stop, Why, Window, full, go_end, watches,
+};
 
 use super::options::CapText;
 use super::others::Others;
@@ -46,6 +48,7 @@ impl Told<'_> {
             self.doubt_note(),
             self.guess_note(),
             self.ahead_note(),
+            self.full_of_another_model(),
             self.old_readings(),
         ]
         .concat();
@@ -64,6 +67,9 @@ impl Told<'_> {
 
     /// `5h 41%, 7d 30% (safe limit 5h 98%, 7d 98%)`
     pub fn levels(&self) -> String {
+        if self.sight.binding.is_empty() {
+            return self.summary();
+        }
         format!("{} ({})", self.summary(), self.limits())
     }
 
@@ -77,6 +83,9 @@ impl Told<'_> {
             format!("{name} {:.0}%", window.percent)
         };
         let all: Vec<_> = self.sight.binding.iter().map(one).collect();
+        if all.is_empty() {
+            return "no level of a window that counts".to_owned();
+        }
         all.join(", ")
     }
 
@@ -140,14 +149,20 @@ impl Told<'_> {
         if others.is_empty() || self.sight.accounts().len() < 2 {
             return String::new();
         }
-        let when = session.may_still_bill_since;
-        let when = when.map_or(String::new(), |at| format!(" at {}", utc_clock(at)));
+        let own = short(session.account.as_deref().unwrap_or_default());
+        let Some(when) = session.may_still_bill_since else {
+            return format!(
+                "judged on every login this session may be billing: it was last heard on {own}, \
+                 and since then it showed limits of {}, without a word on when they were read",
+                shorts(others),
+            );
+        };
+        let when = utc_clock(when);
         format!(
-            "judged on every login this session may be billing: the login moved to {}{when} \
+            "judged on every login this session may be billing: the login moved to {own} at {when} \
              without a switch that running sessions follow, and this session was running before \
              it, so it may still be on {}; switching away and back with an account switcher moves \
              every session",
-            short(session.account.as_deref().unwrap_or_default()),
             shorts(others),
         )
     }
@@ -191,6 +206,24 @@ impl Told<'_> {
             short(login),
             short(&judged)
         )
+    }
+
+    /// That a limit is full which this work may not draw on, for all anyone knows. It would
+    /// be refused if it does.
+    fn full_of_another_model(&self) -> String {
+        let windows = self.sight.windows.iter();
+        let windows = windows.filter(|window| window.counts == Counts::SomeModel);
+        let chosen = windows.filter(|it| watches(&self.settings.window, &it.label, &it.id));
+        let unknown: Vec<_> = chosen.cloned().collect();
+        if unknown.is_empty() || self.settings.model() == Model::Any {
+            return String::new();
+        }
+        let full = full(&unknown, self.settings.bar());
+        aside(match full.len() {
+            0 => "",
+            1 => "a limit of one model is full, and Pacer does not know which model it is",
+            _ => "limits of single models are full, and Pacer does not know which models they are",
+        })
     }
 
     /// That a limit was not read for longer than a verdict lasts.

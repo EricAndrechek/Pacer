@@ -2,60 +2,35 @@
 //!
 //! A provider names the account in an answer, when there is somebody to hear it. A
 //! statusline only says which session it belongs to. Such a session's account is known by
-//! its limits: two logins whose windows all reset in the same minute are one login.
+//! what was heard of it before, as long as its limits do not say otherwise, and else by
+//! its limits: [`super::logins`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use pacer_domain::gate::reach_ms;
 use pacer_domain::{
-    AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitReading, LimitScope, LoginId,
-    ProviderId, SessionId, SourceId, UtcMs, WindowId, WriterId, settle_limits,
+    AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitId, LimitReading, LoginId,
+    ProviderId, SessionId, SourceId, UtcMs, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::{DefaultLogin, name_of};
+use super::logins::{Limit, Whose, length, limit, teller, whose};
+use super::{DefaultLogin, account_name, name_of};
 use crate::accounts::is_of_machine;
 
-/// Servers give the same moment a little differently each time.
-pub(super) const SAME_MOMENT_MS: u64 = 60_000;
-
-/// Who told something without saying of which account.
-pub type Teller = (WriterId, Option<LoginId>, Option<SessionId>);
-/// One limit of whatever account.
-pub type Limit = (WindowId, LimitScope, Option<String>);
+/// How far before what is needed to begin, so that what a session said first is there to
+/// compare with what it says again.
+const BEFORE_MS: i64 = 30 * 60_000;
 
 /// What is known of them at one moment. It holds for every question about that moment, and
 /// to read it is most of the work.
 pub struct Owners {
     /// Oldest first.
     links: Vec<AccountLink>,
-    /// The newest reading of each limit, from each source and each teller, and all that
-    /// the store does not have.
-    pub(super) newest: Vec<LimitReading>,
-    /// Those that the store does not have.
-    pub(super) waiting: Vec<LimitReading>,
-    found: BTreeMap<Teller, AccountId>,
-    /// They tell of windows that ended, and others are named: nothing to learn from.
-    silent: BTreeSet<Teller>,
-}
-
-pub fn teller(reading: &LimitReading) -> Teller {
-    let LimitReading {
-        writer,
-        login,
-        session,
-        ..
-    } = reading;
-    (writer.clone(), login.clone(), session.clone())
-}
-
-pub fn limit(reading: &LimitReading) -> Limit {
-    let LimitReading {
-        window,
-        scope,
-        scope_of,
-        ..
-    } = reading;
-    (window.clone(), scope.clone(), scope_of.clone())
+    /// What was told of the limits, as far back as anything asks for, and however old it is
+    /// the newest of each source and each teller, and their last of each open window. Oldest
+    /// first, with whose it is. `None` is what there is nothing to learn from.
+    told: Vec<(LimitReading, Option<Whose>)>,
 }
 
 impl Owners {
@@ -68,17 +43,18 @@ impl Owners {
     ) -> StoreResult<Self> {
         let newest = views.latest_limits(None, now)?.value;
         let links = views.account_links()?.value;
-        Ok(Self::new(&newest, &links, waiting, agent, now))
+        Self::new(views, &newest, &links, waiting, agent, now)
     }
 
     /// From [`Views::latest_limits`] and [`Views::account_links`].
     pub(super) fn new(
+        views: &dyn Views,
         newest: &[LimitReading],
         links: &[AccountLink],
         waiting: &[Fact],
         agent: &ProviderId,
         now: UtcMs,
-    ) -> Self {
+    ) -> StoreResult<Self> {
         let (mut readings, mut links) = (vec![], links.to_vec());
         for fact in waiting {
             match fact {
@@ -90,80 +66,121 @@ impl Owners {
         links.retain(|link| link.provider == *agent && link.at <= now);
         links.sort_by_key(|link| link.at);
         readings.retain(|reading| reading.provider == *agent && reading.at <= now);
+        let newest = newest.iter().filter(|reading| reading.provider == *agent);
+        let newest: Vec<_> = newest.cloned().collect();
         if !readings.is_empty() {
-            readings = settle_limits(readings, &AccountLinks::new(links.iter().cloned()));
+            let all = newest.iter().chain(&readings);
+            let unheard: Vec<_> = all.filter_map(LimitReading::unheard_session).collect();
+            let links = AccountLinks::new(links.iter().cloned()).and_unheard(unheard);
+            readings = settle_limits(readings, &links);
         }
-        let its = newest.iter().filter(|reading| reading.provider == *agent);
-        let mut newest: Vec<_> = its.chain(&readings).cloned().collect();
-        newest.sort_by_key(|reading| reading.at);
 
-        let open = |reading: &&LimitReading| reading.resets.is_some_and(|at| at > now);
-        let mut named: BTreeMap<AccountId, BTreeMap<Limit, UtcMs>> = BTreeMap::new();
-        let mut unnamed: BTreeMap<Teller, BTreeMap<Limit, UtcMs>> = BTreeMap::new();
-        for reading in newest.iter().filter(|reading| reading.account.is_none()) {
-            unnamed.entry(teller(reading)).or_default();
+        let mut limits: BTreeMap<LimitId, Vec<&LimitReading>> = BTreeMap::new();
+        for reading in newest.iter().chain(&readings) {
+            limits.entry(reading.limit()).or_default().push(reading);
         }
-        for reading in newest.iter().filter(open) {
-            let resets = match &reading.account {
-                Some(account) => named.entry(account.clone()).or_default(),
-                None => unnamed.entry(teller(reading)).or_default(),
-            };
-            resets.extend(reading.resets.map(|at| (limit(reading), at)));
+        let mut told = vec![];
+        for (limit, newest) in limits {
+            let since = since(&newest, now);
+            told.extend(views.limit_history(&limit, since)?.value);
         }
-        let (mut found, mut silent) = (BTreeMap::new(), BTreeSet::new());
-        for (teller, resets) in unnamed {
-            let fits = named
-                .iter()
-                .filter(|(_, named)| is_one_login(named, &resets));
-            if let [(account, _)] = fits.collect::<Vec<_>>()[..] {
-                found.insert(teller, account.clone());
-            } else if resets.is_empty() && !named.is_empty() {
-                silent.insert(teller);
-            }
-        }
-        Self {
+        told.extend(newest);
+        // A session that went to another login may have been the only one to tell of the one
+        // before, and its newest reading says nothing of that.
+        let open = views.open_limits(now)?.value;
+        told.extend(open.into_iter().filter(|it| it.provider == *agent));
+        told.extend(readings);
+        told.retain(|reading| reading.at <= now);
+        // Statuslines tell whole seconds. Of two at once the higher one is the later.
+        let level = |reading: &LimitReading| reading.amount.used_fraction().unwrap_or(0.0);
+        told.sort_by(|a, b| {
+            let order = (a.at, a.resets).cmp(&(b.at, b.resets));
+            let order = order.then_with(|| level(a).total_cmp(&level(b)));
+            let teller = order.then_with(|| teller(a).cmp(&teller(b)));
+            teller.then_with(|| (limit(a), &a.source).cmp(&(limit(b), &b.source)))
+        });
+        told.dedup(); // what was waiting may have been stored meanwhile
+        let whose = whose(&told, now);
+        Ok(Self {
             links,
-            newest,
-            waiting: readings,
-            found,
-            silent,
-        }
+            told: told.into_iter().zip(whose).collect(),
+        })
     }
 
-    /// `None` when there is nothing to learn from the reading, and an account of `None`
-    /// when nobody knows it.
-    pub(super) fn of<'a>(&'a self, reading: &'a LimitReading) -> Option<Option<&'a AccountId>> {
-        if reading.account.is_some() {
-            return Some(reading.account.as_ref());
-        }
-        let teller = teller(reading);
-        (!self.silent.contains(&teller)).then(|| self.found.get(&teller))
+    /// What there is to learn from, oldest first.
+    pub(super) fn readings(&self) -> impl DoubleEndedIterator<Item = (&LimitReading, &Whose)> {
+        let told = self.told.iter();
+        told.filter_map(|(reading, whose)| Some((reading, whose.as_ref()?)))
+    }
+
+    /// What was read of one limit of one login, as far back as anything asks for, oldest
+    /// first.
+    pub(super) fn history(&self, of: &Whose, one: &Limit, now: UtcMs) -> Vec<&LimitReading> {
+        let its = self
+            .readings()
+            .filter(|(reading, whose)| *whose == of && limit(reading) == *one);
+        let its: Vec<_> = its.map(|(reading, _)| reading).collect();
+        let since = since(&its, now);
+        its.into_iter()
+            .filter(|reading| reading.at >= since)
+            .collect()
     }
 
     /// What each source told last of each limit: whose it is as everywhere else here, the
     /// source and when.
     pub fn told(&self) -> impl Iterator<Item = (Option<&AccountId>, &SourceId, UtcMs)> {
-        let readings = self.newest.iter();
-        readings.filter_map(|reading| Some((self.of(reading)?, &reading.source, reading.at)))
+        let readings = self.readings();
+        readings.map(|(reading, whose)| (whose.account(), &reading.source, reading.at))
     }
 
     /// The login of a session's last answer, and when that was known.
     pub(super) fn told_by(&self, session: &SessionId) -> Option<(String, UtcMs)> {
         let is_its = |link: &&AccountLink| link.session.as_ref() == Some(session);
-        if let Some(link) = self.links.iter().rfind(is_its) {
-            return Some((name_of(Some(&link.account)), link.at));
+        let link = self.links.iter().rfind(is_its);
+        let all = self.told.iter().map(|(reading, _)| reading);
+        let mut unheard = all.filter(|it| it.unheard && it.session.as_ref() == Some(session));
+        let link = link.filter(|link| unheard.all(|it| it.at < link.at));
+        // What has no date can be from before the link.
+        let last = self.said_by(session, false);
+        let last = last.filter(|(reading, _)| link.is_none_or(|link| link.at < reading.at));
+        let last = last.or_else(|| self.said_by(session, true).filter(|_| link.is_none()));
+        match last {
+            // When there is nothing to learn from it, what was known before is of another login.
+            Some((reading, whose)) => Some((name_of(whose?), reading.at)),
+            None => link.map(|link| (account_name(&link.account), link.at)),
         }
-        let readings = self.newest.iter();
-        let readings = readings.filter(|reading| reading.session.as_ref() == Some(session));
-        let last = readings.max_by_key(|reading| reading.at)?;
-        Some((name_of(self.of(last)?), last.at))
+    }
+
+    /// Another login than `account` that its last answer may have been of: it was shown
+    /// since `at`, with no word on when it was said.
+    pub(super) fn may_be_on(
+        &self,
+        session: &SessionId,
+        account: &str,
+        at: UtcMs,
+    ) -> Option<String> {
+        let (reading, whose) = self.said_by(session, true)?;
+        let other = name_of(whose?);
+        (reading.at > at && other != account).then_some(other)
+    }
+
+    /// The last that it said, and whose that is.
+    fn said_by(
+        &self,
+        session: &SessionId,
+        undated: bool,
+    ) -> Option<(&LimitReading, Option<&Whose>)> {
+        let its = |it: &LimitReading| it.session.as_ref() == Some(session);
+        let mut told = self.told.iter().rev();
+        let last = told.find(|(it, _)| its(it) && it.undated == undated)?;
+        Some((&last.0, last.1.as_ref()))
     }
 
     /// When its last answer was, as far as the limits tell.
     pub(super) fn last_heard_of(&self, session: &SessionId) -> Option<UtcMs> {
-        let readings = self.newest.iter();
-        let readings = readings.filter(|reading| reading.session.as_ref() == Some(session));
-        readings.map(|reading| reading.at).max()
+        let readings = self.told.iter().rev();
+        let mut its = readings.filter(|(it, _)| it.session.as_ref() == Some(session));
+        its.next().map(|(reading, _)| reading.at)
     }
 
     pub(super) fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
@@ -174,7 +191,7 @@ impl Owners {
         let before = links.iter().rposition(others);
         let first = links.get(before.map_or(0, |before| before + 1))?;
         Some(DefaultLogin {
-            account: name_of(Some(&last.account)),
+            account: account_name(&last.account),
             changed: first.at,
         })
     }
@@ -182,7 +199,7 @@ impl Owners {
     /// What people call the plan of an account, if anything said it.
     pub(super) fn plan_of(&self, account: &str) -> Option<&str> {
         let its = self.links.iter().rev();
-        let mut its = its.filter(|link| name_of(Some(&link.account)) == account);
+        let mut its = its.filter(|link| account_name(&link.account) == account);
         its.find_map(|link| link.plan.as_deref())
     }
 
@@ -193,7 +210,7 @@ impl Owners {
             link.session.is_none() && link.writer == *here && login == Some(folder)
         };
         let last = self.links.iter().rfind(is_it)?;
-        Some(name_of(Some(&last.account)))
+        Some(account_name(&last.account))
     }
 
     /// Whether sessions that were running followed the machine to its login. They do when
@@ -205,7 +222,7 @@ impl Owners {
 
     pub(super) fn was_default(&self, here: &WriterId, account: &str) -> bool {
         let mut links = self.default_links(here);
-        links.any(|link| name_of(Some(&link.account)) == account)
+        links.any(|link| account_name(&link.account) == account)
     }
 
     /// Of the machine's ordinary login, from whoever can know it.
@@ -215,12 +232,14 @@ impl Owners {
     }
 }
 
-fn is_one_login(named: &BTreeMap<Limit, UtcMs>, other: &BTreeMap<Limit, UtcMs>) -> bool {
-    let both = other
-        .iter()
-        .filter_map(|(limit, at)| Some((at, named.get(limit)?)));
-    let same: Vec<_> = both
-        .map(|(a, b)| a.0.abs_diff(b.0) < SAME_MOMENT_MS)
-        .collect();
-    !same.is_empty() && same.iter().all(|same| *same)
+/// From when on `newest` and what came before it is needed, which are of one limit. The
+/// level is the last that something knows the time of. Without any, the window may have been
+/// read at any time since it began.
+fn since(newest: &[&LimitReading], now: UtcMs) -> UtcMs {
+    let longest = newest.iter().map(|reading| length(reading)).max();
+    let longest = longest.unwrap_or_default();
+    let dated = newest.iter().filter(|reading| !reading.undated);
+    let newest = dated.map(|reading| reading.at.0).max();
+    let level = newest.unwrap_or(now.0 - longest);
+    UtcMs((now.0 - reach_ms(longest)).min(level) - BEFORE_MS)
 }

@@ -323,7 +323,7 @@ fn a_killed_rederive_goes_on() {
         agree(&store, &memory, &mut Dice::seeded(round, 800));
         // Few facts, so few of the new costs are dropped again.
         for mut ledger in both() {
-            ledger.apply(history(62 + round), &OLD).unwrap();
+            ledger.apply(history(72 + round), &OLD).unwrap();
         }
     }
     // What was done before each kill is not done again.
@@ -337,7 +337,7 @@ fn a_killed_rederive_goes_on() {
         let other = Folder::new();
         let other = SqliteStore::open(other.path()).unwrap();
         let mut ledger = other.writer(WriterRole::Command).unwrap();
-        let known = (0..60).chain(62..65);
+        let known = (0..60).chain(72..75);
         for batch in (0..3).map(requests).chain(known.map(history)) {
             ledger.apply(batch, &OLD).unwrap();
         }

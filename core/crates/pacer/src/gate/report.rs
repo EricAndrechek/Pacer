@@ -1,6 +1,6 @@
 //! The commands that answer people's and programs' questions (O1 to O4).
 
-use pacer_domain::gate::{State, Window, judge_logins, same_login, watches};
+use pacer_domain::gate::{Counts, State, Window, judge_logins, same_login, watches};
 
 use super::others::{Others, or_null};
 use super::pacing::Pacing;
@@ -12,6 +12,9 @@ use super::{Exit, GO, Gate, exit_of};
 
 const FOR_PEOPLE: &str = "pacer: gate-only pacing — these numbers answer the user's question. \
      They never choose a model, fan-out width or scope; `pacer gate` decides when to stop.";
+
+/// Of the column with the names of the limits, when none of them is longer.
+const NAME_WIDTH: usize = 10;
 
 /// Over less time a burn cannot be measured, so there is none beside the level.
 const BURN_NEEDS: i64 = 300;
@@ -29,8 +32,11 @@ impl Gate<'_> {
         let asides = [self.settings.model_note.clone(), self.told(&sight).doubt()];
         let asides = asides.iter().filter(|aside| !aside.is_empty());
         lines.extend(asides.map(|aside| format!("pace: {aside}")));
-        let windows = self.chosen(&sight).into_iter();
-        lines.extend(windows.map(|window| self.line(window, &sight)));
+        let windows = self.chosen(&sight);
+        let names = windows.iter().map(|window| window.label.chars().count());
+        let width = names.max().unwrap_or_default().max(NAME_WIDTH);
+        let windows = windows.into_iter();
+        lines.extend(windows.map(|window| self.line(window, &sight, width)));
         // Who read only this login's windows took them for all there is.
         lines.extend(Others::of(&sight).map(|others| others.line(self.clock())));
         if let Some(heartbeat) = sight.heartbeat.as_ref().filter(|_| sight.follows_login) {
@@ -55,13 +61,13 @@ impl Gate<'_> {
     }
 
     /// `5h           41% used · +3%/h now · resets in 1h 40m  (Wed 10:40 AM)`
-    fn line(&self, window: &Window, sight: &Sight) -> String {
+    fn line(&self, window: &Window, sight: &Sight, width: usize) -> String {
         let whose = if sight.accounts().len() > 1 {
             format!("{:<8} ", short(&window.account))
         } else {
             String::new()
         };
-        let name = format!("{whose}{:<10}", window.label);
+        let name = format!("{whose}{:<width$}", window.label);
         let used = percent(window.percent);
         if let Some(over) = window.resets_in.filter(|seconds| *seconds < -LONG_OVER) {
             let (reset, at) = (human(-over), self.clock().after(over));
@@ -81,10 +87,10 @@ impl Gate<'_> {
             }
             _ => String::new(),
         };
-        let binds = if self.settings.model().is_bound_by(&window.model) {
-            String::new()
-        } else {
-            format!("  — binds {} only", window.model)
+        let binds = match &window.counts {
+            counts if self.settings.model().is_bound_by(counts) => String::new(),
+            Counts::SomeModel => "  — binds one model, which Pacer does not know".to_owned(),
+            _ => format!("  — binds {} only", window.label),
         };
         let refusing = if window.refusing {
             " · requests over it are being refused"
@@ -148,6 +154,11 @@ impl Gate<'_> {
         } else {
             ""
         };
+        let model = match &window.counts {
+            Counts::Everything => "",
+            Counts::Models(_) => &window.label,
+            Counts::SomeModel => "unknown",
+        };
         format!(
             "    {{\"account\": \"{}\", \"identity\": \"{}\", \"label\": \"{}\", \"model\": \"{}\", \
              \"usedPercent\": {}, {refusing}\"resetsInSeconds\": {}, \"willHitLimit\": false, \
@@ -157,13 +168,13 @@ impl Gate<'_> {
             window.account,
             window.id,
             window.label,
-            window.model,
+            model,
             number(window.percent),
             or_null(window.resets_in.map(|seconds| seconds.max(0))),
             rate(window.half_hour),
             or_null(window.read_ago),
             window.safe_limit(),
-            self.settings.model().is_bound_by(&window.model)
+            self.settings.model().is_bound_by(&window.counts)
         )
     }
 

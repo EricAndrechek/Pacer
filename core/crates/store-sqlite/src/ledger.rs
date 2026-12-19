@@ -1,9 +1,10 @@
 //! The writer: batches of facts in, one transaction for each.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage};
+use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage, UtcMs};
 use pacer_ports::{
     Batch, ChangeSet, Checkpoint, Deriver, Ledger, Rederive, Revision, StoreError, StoreResult,
     Topic,
@@ -15,7 +16,7 @@ use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
 use crate::lock::WriterLock;
 use crate::records::{self, Kept};
-use crate::{file, gaps};
+use crate::{clock, file, gaps, owners};
 
 /// From so many facts and checkpoints on, a batch is part of a lot of work: the first
 /// fill, or what weeks brought. What agents do while Pacer watches comes by the few.
@@ -83,6 +84,7 @@ impl SqliteLedger {
                 derive,
                 n,
                 done,
+                unheard: Vec::new(),
             })?;
             db.execute_batch("COMMIT")?;
             Ok(result)
@@ -115,6 +117,18 @@ impl Ledger for SqliteLedger {
         self.expect(batch.facts.len() + batch.checkpoints.len() >= MANY)?;
         self.wait_for_disk(batch.only_copy)?;
         self.transaction("storing a batch", derive, |writing| writing.apply(batch))
+    }
+
+    fn clock_says(&mut self, now: UtcMs, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
+        self.transaction("comparing dates with the clock", derive, |writing| {
+            if !writing.follows()? {
+                return Err(StoreError::RulesChanged.into());
+            }
+            if !clock::is_any_later(writing.db, now)? {
+                return writing.written(BTreeSet::new());
+            }
+            writing.clock_says(now)
+        })
     }
 
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
@@ -218,7 +232,6 @@ impl Writing<'_> {
         if !self.follows()? {
             return Err(StoreError::RulesChanged.into());
         }
-        let before = self.n;
         let mut topics = BTreeSet::new();
 
         // What tells whose and where the others are comes first.
@@ -227,10 +240,10 @@ impl Writing<'_> {
         let (mut links, mut folders) = (Vec::new(), BTreeSet::new());
         for fact in telling {
             let of = Topic::of(&fact);
-            if self.record(Record::Fact(fact.clone()))? {
+            if let Some(at) = self.record(Record::Fact(fact.clone()))? {
                 topics.extend(of);
                 match fact {
-                    Fact::Account(link) => links.push(link),
+                    Fact::Account(link) => links.push(AccountLink { at, ..link }),
                     Fact::Folder(look) => drop(folders.insert(look.folder)),
                     _ => {}
                 }
@@ -247,19 +260,21 @@ impl Writing<'_> {
             let changed = match fact {
                 Fact::Request(request) => self.request(request)?,
                 Fact::Limit(reading) => self.reading(reading)?,
-                other => self.record(Record::Fact(other))?,
+                other => self.record(Record::Fact(other))?.is_some(),
             };
             if changed {
                 topics.extend(of);
             }
             self.make_room()?;
         }
+        self.move_unheard()?;
         for link in &links {
-            self.follow(link)?;
+            let reach = owners::reach(self.db, link)?;
+            self.follow(link, &reach)?;
         }
         self.settle_totals()?;
         for change in batch.settings {
-            if self.record(Record::Setting(change))? {
+            if self.record(Record::Setting(change))?.is_some() {
                 topics.insert(Topic::Settings);
             }
         }
@@ -272,9 +287,16 @@ impl Writing<'_> {
                 topics.insert(Topic::Gaps);
             }
         }
+        self.written(topics)
+    }
+
+    /// Writes what was worked out, and says what changed.
+    pub fn written(&mut self, topics: BTreeSet<Topic>) -> Result<ChangeSet> {
         self.memory.sums.write(self.db)?;
         self.memory.places.write(self.db)?;
         self.memory.works.write(self.db)?;
+        let changes = self.db.prepare_cached("SELECT changes FROM meta")?;
+        let before: i64 = { changes }.query_row([], |row| row.get(0))?;
         if self.n != before {
             let sql = "UPDATE meta SET changes = ?1, projects = coalesce(projects, ?2)";
             let projects = self.derive.project_version().cast_signed();
@@ -285,24 +307,25 @@ impl Writing<'_> {
         Ok(std::mem::take(&mut self.done))
     }
 
-    fn follow(&mut self, link: &AccountLink) -> Result<()> {
-        self.move_requests(link)?;
-        self.move_readings(link)
+    pub fn follow(&mut self, link: &AccountLink, reach: &Range<UtcMs>) -> Result<()> {
+        self.move_requests(link, reach)?;
+        self.move_readings(link, reach)
     }
 
-    /// Stores a fact there are few of, or a setting. Says whether that changed anything.
-    fn record(&mut self, record: Record) -> Result<bool> {
+    /// Stores a fact there are few of, or a setting. Says when it counts from, if that
+    /// changed anything.
+    fn record(&mut self, record: Record) -> Result<Option<UtcMs>> {
         let kept = records::keep(self.db, &mut self.memory.texts, self.n + 1, &record)?;
-        let record = match kept {
+        let (at, record) = match kept {
             Kept::Same => {
                 self.done.unchanged += 1;
-                return Ok(false);
+                return Ok(None);
             }
             Kept::New => {
                 self.done.added += 1;
-                record
+                (records::at(&record), record)
             }
-            Kept::Better { n, old, new } => {
+            Kept::Better { n, at, old, new } => {
                 self.done.improved += 1;
                 if let Record::Fact(Fact::Total(old)) = *old {
                     self.memory.totals.gone(n);
@@ -314,14 +337,14 @@ impl Writing<'_> {
                             .take(self.db, used, old.counted_at(), &usage)?;
                     }
                 }
-                *new
+                (at, *new)
             }
         };
         let n = self.next();
         if let Record::Fact(Fact::Total(total)) = record {
             self.memory.totals.stored(n, total);
         }
-        Ok(true)
+        Ok(Some(at))
     }
 
     fn checkpoint(&self, checkpoint: &Checkpoint) -> Result<()> {

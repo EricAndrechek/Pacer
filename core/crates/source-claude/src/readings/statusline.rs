@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use pacer_domain::{LimitReading, SessionId, UtcMs, WriterId};
+use pacer_domain::{CLOCK_SLACK_MS, LimitReading, SessionId, UtcMs, WriterId};
 use serde::Deserialize;
 
 use super::windows::Window;
@@ -68,7 +68,7 @@ pub fn read(
     let Some(levels) = input.rate_limits.0.get() else {
         return Ok((None, vec![]));
     };
-    let Some(at) = answered(&input, session.as_ref(), received, redraws) else {
+    let Some((at, undated)) = answered(&input, session.as_ref(), received, redraws) else {
         return Ok((None, vec![]));
     };
     let seen = Seen {
@@ -86,6 +86,7 @@ pub fn read(
             continue;
         };
         readings.push(LimitReading {
+            undated,
             session: session.clone(),
             resets: level.resets_at.get().and_then(seconds),
             ..seen.reading(Window::from_words(name, model), Some(used / 100.0))
@@ -94,7 +95,8 @@ pub fn read(
     Ok((None, readings))
 }
 
-/// When the answer came that the limits are from, or nothing when they were read before.
+/// When the answer came that the limits are from, and whether that is no more than a guess.
+/// Nothing when they were read before.
 ///
 /// Claude Code draws a session again long after its last answer: when the window changes
 /// size, or every few seconds if the person set `refreshInterval`. Taken as new, the old
@@ -104,13 +106,15 @@ pub fn read(
 /// - one that did had one just now;
 /// - of one not met before, the prompt cache says when it was last used, because it
 ///   lives from then for a set time. Subagents do not move it, so the limits may be
-///   newer than that, and are never older.
+///   newer than that, and are never older;
+/// - of one that has no prompt cache either, it may have come at any time before now. So it
+///   may when that was used later than now: by a clock that was wrong.
 fn answered(
     input: &Input,
     session: Option<&SessionId>,
     received: UtcMs,
     redraws: &mut Redraws,
-) -> Option<UtcMs> {
+) -> Option<(UtcMs, bool)> {
     let cost = input.cost.0.get();
     let waited = cost.and_then(|cost| cost.total_api_duration_ms.get());
     if let (Some(session), Some(waited)) = (session, waited) {
@@ -119,7 +123,7 @@ fn answered(
         }
         match redraws.0.insert(session.clone(), waited) {
             Some(before) if before == waited => return None,
-            Some(_) => return Some(received),
+            Some(_) => return Some((received, false)),
             None => {}
         }
     }
@@ -131,5 +135,9 @@ fn answered(
         };
         seconds(cache.expires_at.get()?.checked_sub(lives)?)
     });
-    Some(used.map_or(received, |used| used.min(received)))
+    let used = used.filter(|used| used.0 <= received.0.saturating_add(CLOCK_SLACK_MS));
+    Some((
+        used.map_or(received, |used| used.min(received)),
+        used.is_none(),
+    ))
 }

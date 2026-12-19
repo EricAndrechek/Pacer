@@ -138,7 +138,16 @@ impl Pacer {
     }
 
     fn open(what: For, clock: Arc<dyn Clock>) -> Result<Self, Failure> {
-        let here = locations()?;
+        Self::open_at(locations()?, what, clock)
+    }
+
+    /// Of a home that a test made up.
+    #[cfg(test)]
+    pub fn for_limits_at(here: Locations, clock: Arc<dyn Clock>) -> Result<Self, Failure> {
+        Self::open_at(here, For::Limits, clock)
+    }
+
+    fn open_at(here: Locations, what: For, clock: Arc<dyn Clock>) -> Result<Self, Failure> {
         let store = SqliteStore::open(&here.data).map_err(|error| {
             reports::store_failed(&error);
             cannot_open(&error, &here.data)

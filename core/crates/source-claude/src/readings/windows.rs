@@ -52,6 +52,8 @@ pub struct Window {
     pub kind: WindowKind,
     pub scope: LimitScope,
     pub scope_of: Option<String>,
+    /// The server only numbers what it counts.
+    pub is_numbered: bool,
 }
 
 impl Window {
@@ -106,6 +108,7 @@ impl Window {
             kind: WindowKind::Fixed,
             scope: LimitScope::Model,
             scope_of: Some(number.to_owned()),
+            is_numbered: true,
         }
     }
 
@@ -113,6 +116,7 @@ impl Window {
     pub fn of_model(of: &str, label: &str) -> Self {
         Self {
             label: Some(label.to_owned()),
+            is_numbered: false,
             ..Self::scoped(of, None)
         }
     }
@@ -147,6 +151,7 @@ impl Window {
             kind: kind.clone(),
             scope,
             scope_of: part.map(|(_, of)| of.to_owned()),
+            is_numbered: false,
         }
     }
 
@@ -158,6 +163,7 @@ impl Window {
             kind: WindowKind::Unknown,
             scope: LimitScope::Account,
             scope_of: None,
+            is_numbered: false,
         }
     }
 }
@@ -199,6 +205,17 @@ mod tests {
         assert_eq!(of("7d_saga", saga), (LimitScope::Model, "saga".into()));
         let of_the_asked = (LimitScope::Model, "claude-saga-6".into());
         assert_eq!(of("7d_oi", saga), of_the_asked);
+    }
+
+    /// A number can look like a name, and the other way round: only here it is known.
+    #[test]
+    fn what_is_numbered_says_so() {
+        for number in ["7", "0123456789ab", "deadbeef"] {
+            assert!(Window::scoped(number, None).is_numbered);
+            assert!(Window::scoped(number, Some("claude-saga-6")).is_numbered);
+        }
+        assert!(!Window::of_model("claude-saga-6", "Saga").is_numbered);
+        assert!(!Window::from_short("7d_opus", None).unwrap().is_numbered);
     }
 
     #[test]

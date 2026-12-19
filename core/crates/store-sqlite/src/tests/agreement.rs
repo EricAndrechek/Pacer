@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use pacer_domain::{SourceId, UtcMs, write_record};
+use pacer_domain::{Fact, SourceId, UtcMs, WriterId, write_record};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, Cursor, Ledger, Rederive, Store, Views, WriterRole};
 use proptest::prelude::*;
@@ -25,11 +25,42 @@ impl Pair {
         let folder = Folder::new();
         let store = SqliteStore::open(folder.path()).unwrap();
         Self {
+            memory: MemoryStore::with_id(store.id().clone()),
             folder,
             store,
-            memory: MemoryStore::default(),
             rules: FlatRules::default(),
         }
+    }
+
+    /// As if this machine had said what the first writer did.
+    fn said_here(&self, mut batch: Batch) -> Batch {
+        let here = |writer: &mut WriterId| {
+            if writer.as_str() == "w1" {
+                *writer = self.store.id().clone();
+            }
+        };
+        for fact in &mut batch.facts {
+            match fact {
+                Fact::Limit(reading) => here(&mut reading.writer),
+                Fact::Account(link) => here(&mut link.writer),
+                Fact::Request(request) => here(&mut request.writer),
+                _ => {}
+            }
+        }
+        batch
+    }
+
+    /// What was stored, with the clock asked before each batch.
+    fn watched(&self, batches: &[(UtcMs, Batch)]) {
+        let (mine, right) = self.both(|ledger| {
+            let mut told = Vec::new();
+            for (now, batch) in batches {
+                told.push(ledger.clock_says(*now, &self.rules));
+                told.push(ledger.apply(batch.clone(), &self.rules));
+            }
+            told
+        });
+        assert_eq!(mine, right);
     }
 
     fn both<T>(&self, mut work: impl FnMut(&mut dyn Ledger) -> T) -> (T, T) {
@@ -122,9 +153,11 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
             };
             same!(|store: &dyn Views| store.limit_history(&reading.limit(), since));
         }
+        same!(|store: &dyn Views| store.open_limits(until));
         same!(|store: &dyn Views| store.errors(until));
     }
     same!(|store: &dyn Views| store.account_links());
+    same!(|store: &dyn Views| store.limit_models());
     same!(|store: &dyn Views| store.folders());
     same!(|store: &dyn Views| store.machines());
     same!(|store: &dyn Views| store.gaps());
@@ -183,8 +216,15 @@ proptest! {
             let rules = pair.rules;
             match kind {
                 0..6 => {
-                    let batches = [facts / 2, facts / 2, facts / 3].map(|facts| dice.batch(facts));
-                    pair.apply(&batches, &rules);
+                    let batches = [facts / 2, facts / 2, facts / 3].map(|facts| {
+                        let batch = dice.batch(facts);
+                        pair.said_here(batch)
+                    });
+                    if dice.throw(2) == 0 {
+                        pair.apply(&batches, &rules);
+                    } else {
+                        pair.watched(&batches.map(|batch| (dice.clock(), batch)));
+                    }
                 }
                 // Rules that may be others than the store's.
                 6 => pair.apply(&[dice.batch(facts)], &dice.rules()),

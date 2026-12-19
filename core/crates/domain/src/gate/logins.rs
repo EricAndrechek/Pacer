@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Bar, Window};
+use super::{Bar, Counts, Window};
 
 /// The points a window needs below its limit before everyone who waits goes on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,7 +81,11 @@ pub fn judge_logins(
     leaving: &BTreeMap<String, f64>,
     given: Option<i64>,
 ) -> Vec<Login> {
-    let counted = || windows.iter().filter(|window| window.model.is_empty());
+    let counted = || {
+        windows
+            .iter()
+            .filter(|window| window.counts == Counts::Everything)
+    };
     let mut accounts: Vec<&str> = vec![];
     for window in counted() {
         if !accounts.contains(&window.account.as_str()) {

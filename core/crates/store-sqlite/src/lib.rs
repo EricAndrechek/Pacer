@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use pacer_domain::{
-    AccountId, AccountLink, Extras, LimitId, LimitReading, MachineObservation, ProviderError,
-    Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
+    AccountId, AccountLink, Extras, LimitId, LimitModel, LimitReading, MachineObservation,
+    ProviderError, Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
 };
 use pacer_ports::{
     Answer, Cursor, FolderLooks, Ledger, Missed, Revision, SessionQuery, SessionSummary, Store,
@@ -24,6 +24,7 @@ use pacer_ports::{
 use rusqlite::Connection;
 
 mod answers;
+mod clock;
 mod counting;
 mod error;
 mod file;
@@ -190,6 +191,10 @@ impl Views for SqliteStore {
         self.answer("reading limits", |db| limits::latest(db, account, until))
     }
 
+    fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
+        self.answer("reading limits", |db| limits::open(db, now))
+    }
+
     fn limit_history(
         &self,
         limit: &LimitId,
@@ -202,9 +207,14 @@ impl Views for SqliteStore {
         self.answer("reading sessions", |db| answers::sessions(db, query))
     }
 
+    fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>> {
+        self.answer("reading limits", limits::models)
+    }
+
     fn account_links(&self) -> StoreResult<Answer<Vec<AccountLink>>> {
         self.answer("reading accounts", |db| {
-            records::of_kind(db, "account", i64::MIN)
+            let links = records::of_kind(db, "account", i64::MIN)?;
+            Ok(links.into_iter().map(records::Stored::link).collect())
         })
     }
 
@@ -214,14 +224,15 @@ impl Views for SqliteStore {
 
     fn machines(&self) -> StoreResult<Answer<Vec<MachineObservation>>> {
         self.answer("reading machines", |db| {
-            records::of_kind(db, "machine", i64::MIN)
+            let machines = records::of_kind(db, "machine", i64::MIN)?;
+            Ok(machines.into_iter().map(|one| one.fact).collect())
         })
     }
 
     fn errors(&self, since: UtcMs) -> StoreResult<Answer<Vec<ProviderError>>> {
         self.answer("reading errors", |db| {
-            let errors: Vec<ProviderError> = records::of_kind(db, "error", since.0)?;
-            Ok(settle_errors(errors))
+            let errors = records::of_kind::<ProviderError>(db, "error", since.0)?;
+            Ok(settle_errors(errors.into_iter().map(|one| one.fact)))
         })
     }
 
@@ -249,7 +260,7 @@ impl Views for SqliteStore {
             found.extend(
                 readings
                     .into_iter()
-                    .map(|one| (one.n, Record::Fact(one.reading.into()))),
+                    .map(|one| (one.n, Record::Fact(one.fact().into()))),
             );
             found.sort_by_key(|(n, _)| *n);
             found.truncate(limit);

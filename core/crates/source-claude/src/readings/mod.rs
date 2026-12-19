@@ -12,7 +12,8 @@
 //!   than the usage page: `low_by`.
 //! - **It is as fine as it was shown**, a hundredth: `step`.
 //! - **It is never from the future.** A clock that was wrong when it was taken must
-//!   not make it outlive the readings after it.
+//!   not make it outlive the readings after it. Nobody knows then when it was taken, and
+//!   a reading says so when its whole file is dated ahead.
 //!
 //! Only a plugin that sees the answers hears which account they are for. All other readings
 //! carry their session, and find the account by it if the plugin, or anything else, ever named it.
@@ -74,6 +75,17 @@ enum Unused {
     Newer,
 }
 
+/// When a message came, as far as its file can say.
+#[derive(Debug, Clone, Copy)]
+struct Received {
+    /// Nothing in it happened later.
+    at: UtcMs,
+    /// The clock was ahead when it was written. What it dates later than `at` happened
+    /// before now, and nobody knows when. So whose a session is, is better known from any
+    /// other message, all of which come after this.
+    ahead: Option<UtcMs>,
+}
+
 /// Reads messages of every kind. There is one for all of them, as what one said need not
 /// be stored again from another.
 struct Decoder {
@@ -99,9 +111,13 @@ impl Decoder {
         &mut self,
         from: Origin,
         message: &[u8],
-        received: UtcMs,
+        received: Received,
         said: &mut Said,
     ) -> Result<(), Unused> {
+        let Received {
+            at: received,
+            ahead,
+        } = received;
         let read = match from {
             Origin::Plugin => plugin::read(
                 message,
@@ -118,7 +134,13 @@ impl Decoder {
         if read == Err(Unused::Unreadable) {
             said.pass.skipped += 1;
         }
-        let (link, readings) = read?;
+        let (mut link, mut readings) = read?;
+        if let Some(before) = ahead {
+            let links = link.iter_mut().filter(|link| link.at == received);
+            links.for_each(|link| link.at = before);
+            let guessed = readings.iter_mut().filter(|it| it.at == received);
+            guessed.for_each(|reading| reading.undated = true);
+        }
         if let Some(link) = link.filter(|link| self.seen.is_new_link(link)) {
             self.keep(link.into(), said);
         }
@@ -168,9 +190,12 @@ impl Seen<'_> {
             writer: self.writer.clone(),
             other_writers: vec![],
             at: self.at,
+            undated: false,
             source: self.from.source(),
             account: None,
+            linked: false,
             session: None,
+            unheard: false,
             login: None,
             window: window.id,
             label: window.label,
@@ -178,6 +203,7 @@ impl Seen<'_> {
             length_ms: window.length_ms,
             scope: window.scope,
             scope_of: window.scope_of,
+            scope_is_number: window.is_numbered,
             amount: pacer_domain::Amount {
                 fraction: share,
                 ..Default::default()

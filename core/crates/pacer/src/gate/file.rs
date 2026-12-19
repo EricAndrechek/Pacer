@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{Cap, Outlook, Recorded, Status};
+use pacer_domain::gate::{Cap, Outlook, Recorded, Status, Unread};
 
+use super::known::unread_word;
+use super::not_gating;
 use super::options::Points;
 use super::words::{moment, stamp};
 
@@ -37,6 +39,9 @@ pub struct Verdict {
     pub login: String,
     pub follows_login: bool,
     pub switch: &'static str,
+    /// A pause for a session that nothing is known of. It can be on another login than the
+    /// one that was judged, and only its first answer tells.
+    pub new_session: bool,
     pub note: String,
 }
 
@@ -65,7 +70,7 @@ impl Verdict {
         let trip_number = |of: fn(&Trip) -> &String| bare(self.trip.as_ref().map(of).cloned());
         let number = |of: Option<i64>| of.map(|number| number.to_string());
         let until = self.go_until.map(|until| text(&stamp(until)));
-        [
+        let mut members = vec![
             ("status", text(self.status)),
             ("tripWindow", trip(|trip| &trip.label)),
             ("model", text(&self.model)),
@@ -91,9 +96,14 @@ impl Verdict {
             ("switch", text(self.switch)),
             ("note", text(&self.note)),
             ("updatedAt", text(&stamp(now))),
-        ]
-        .map(|(key, value)| format!("\"{key}\": {value}"))
-        .into()
+        ];
+        if self.new_session {
+            members.push(("newSession", "true".to_owned()));
+        }
+        let members = members.into_iter();
+        members
+            .map(|(key, value)| format!("\"{key}\": {value}"))
+            .collect()
     }
 }
 
@@ -360,6 +370,12 @@ impl Entry {
     }
 
     /// What decides whether it holds.
+    /// The gate did not take what it was asked, such as an account nobody knows.
+    pub fn was_refused(&self) -> bool {
+        let note = not_gating(unread_word(Unread::Refused));
+        self.recorded().status == Status::Unknown && self.text("note").starts_with(&note)
+    }
+
     pub fn recorded(&self) -> Recorded {
         let cap = match self.cap().as_str() {
             "safe" => Cap::Safe,

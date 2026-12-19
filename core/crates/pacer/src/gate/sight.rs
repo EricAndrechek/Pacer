@@ -105,6 +105,13 @@ impl Gate<'_> {
             .unwrap_or_default()
     }
 
+    /// Whether it is a session that asks of which nothing is known yet, not even a request.
+    pub fn is_new(&self, session: &Session) -> bool {
+        let is_one = self.env.get("CLAUDE_CODE_SESSION_ID").is_some();
+        let is_told = session.account.is_some() || !session.models.is_empty();
+        is_one && self.settings.account.is_empty() && !is_told
+    }
+
     fn whose(&self, session: &Session) -> Whose {
         let account = &self.settings.account;
         if account == EVERY_LOGIN {
@@ -156,7 +163,7 @@ impl Gate<'_> {
         let chosen = |window: &&Window| watches(&settings.window, &window.label, &window.id);
         let model = settings.model();
         let binding = windows.iter().filter(chosen);
-        let binding = binding.filter(|window| model.is_bound_by(&window.model));
+        let binding = binding.filter(|window| model.is_bound_by(&window.counts));
         let binding = binding.cloned().collect();
 
         let judged = accounts(&windows);
@@ -237,7 +244,9 @@ impl Gate<'_> {
         }
     }
 
-    /// A typo in `--window` must not pass for room (W5).
+    /// A typo in `--window` must not pass for room (W5). That shows at the first look. The
+    /// window that a wait is for can be gone later, when it has ended and the next one has
+    /// not begun.
     pub fn check_window(&mut self, sight: &Sight, judging: bool) -> Result<(), Exit> {
         let wanted = self.settings.window.clone();
         if wanted.is_empty() || wanted == "all" {

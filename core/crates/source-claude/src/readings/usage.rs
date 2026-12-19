@@ -1,6 +1,9 @@
 //! What the plugin sends where Claude Code keeps the answers from it
 //! (`core/plugins/claude-readings`): what every plugin may ask for, which is what a
 //! statusline has. So no word of whose the limits are, and none of a model's own.
+//!
+//! The plugin sends this only when it hears no answers. If it did before, the login is
+//! another one now: from this reading on nobody knows the session's account.
 
 use pacer_domain::{LimitReading, SessionId, UtcMs, WriterId};
 use serde::Deserialize;
@@ -47,6 +50,7 @@ pub fn read(message: &[u8], received: UtcMs, writer: &WriterId) -> Result<Told, 
         let used = level.percent_used.0.and_then(share)?;
         Some(LimitReading {
             session: session.clone(),
+            unheard: true,
             resets: level.resets_at.get().and_then(time::parse),
             ..seen.reading(
                 Window::from_words(level.kind.get()?, None),

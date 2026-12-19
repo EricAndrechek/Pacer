@@ -185,7 +185,7 @@ impl Gate<'_> {
         let sight = match self.read() {
             Ok(sight) => sight,
             Err(trouble) => {
-                self.record_unknown(None, &format!("not gating ({})", trouble.name()));
+                self.record_unknown(None, &not_gating(trouble.name()));
                 self.tell(&trouble);
                 if trouble.name() == "off" {
                     self.out("pace: no Pacer — proceeding ungated.");
@@ -331,6 +331,7 @@ impl Gate<'_> {
             login: login.map_or(String::new(), |login| login.account),
             follows_login: self.follows_login(&session),
             switch: "",
+            new_session: status == "paused" && self.is_new(&session),
             note: format!("{note}{asides}"),
         }
     }
@@ -379,6 +380,11 @@ impl Gate<'_> {
             self.out(&trouble.words);
         }
     }
+}
+
+/// The note of a gate that had no answer.
+fn not_gating(why: &str) -> String {
+    format!("not gating ({why})")
 }
 
 fn exit_of(trouble: &Trouble) -> Exit {

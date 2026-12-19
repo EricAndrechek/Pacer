@@ -8,10 +8,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use pacer_domain::{
-    AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, LimitId,
-    LimitReading, MachineObservation, ModelId, ProjectId, ProviderError, ProviderId, Record,
-    Request, SessionEventKind, SessionId, SettingChange, SettingScope, SourceId, StoreFile, Usage,
-    UtcMs, WriterId, settle, settle_errors, settle_limits,
+    AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, FromLater,
+    LimitId, LimitModel, LimitReading, MachineObservation, ModelId, ProjectId, ProviderError,
+    ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange, SettingScope,
+    SourceId, StoreFile, Usage, UtcMs, WriterId, put_back, settle, settle_errors, settle_limits,
 };
 
 use super::lock;
@@ -32,8 +32,16 @@ pub struct MemoryStore {
 impl Default for MemoryStore {
     fn default() -> Self {
         static MADE: AtomicU32 = AtomicU32::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        Self::with_id(WriterId::new(format!("memory-{made}")))
+    }
+}
+
+impl MemoryStore {
+    /// One that has the id of another store, to compare the two.
+    pub fn with_id(id: WriterId) -> Self {
         Self {
-            id: WriterId::new(format!("memory-{}", MADE.fetch_add(1, Ordering::Relaxed))),
+            id,
             state: Mutex::default(),
             holder: Mutex::default(),
             is_full: AtomicBool::new(false),
@@ -55,6 +63,9 @@ struct State {
     /// How many requests [`Ledger::rederive`] has been allowed since it last finished.
     redone: usize,
     counted: Vec<Counted>,
+    /// When facts count from that have another date themselves.
+    put_back: BTreeMap<FactKey, UtcMs>,
+    limit_models: BTreeSet<LimitModel>,
 }
 
 /// One request, or one total that covers no known request, ready to be summed.
@@ -143,6 +154,45 @@ impl Ledger for MemoryLedger<'_> {
         Ok(done)
     }
 
+    fn clock_says(&mut self, now: UtcMs, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
+        let mut state = lock(&self.0.state);
+        if !state.follows(derive) {
+            return Err(StoreError::RulesChanged);
+        }
+        let mine = |fact: &Fact| match fact {
+            Fact::Limit(reading) => reading.writers().eq([&self.0.id]),
+            Fact::Account(link) => link.writer == self.0.id,
+            _ => false,
+        };
+        let (mut later, mut before) = (vec![], None);
+        for (key, (_, fact)) in state.facts.iter().filter(|(_, (_, fact))| mine(fact)) {
+            let at = state.counts_from(key, fact);
+            if at <= now {
+                before = before.max(Some(at));
+                continue;
+            }
+            let begun = match fact {
+                Fact::Limit(reading) => reading.begun(),
+                _ => None,
+            };
+            let key = key.clone();
+            later.push(FromLater { key, at, begun });
+        }
+        let mut done = ChangeSet::default();
+        let mut topics = BTreeSet::new();
+        for (key, at) in put_back(later, before, now) {
+            topics.extend(Topic::of(&state.facts[&key].1));
+            state.put_back.insert(key, at);
+        }
+        if !topics.is_empty() {
+            state.changes += 1;
+            state.recount(derive);
+        }
+        done.revision = Revision(state.changes);
+        done.topics = topics.into_iter().collect();
+        Ok(done)
+    }
+
     /// Counting anew is one step here. What is done in several is the waiting, so
     /// that whoever is tested against this store goes through it too.
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
@@ -184,6 +234,11 @@ impl State {
     fn keep_fact(&mut self, fact: Fact, done: &mut ChangeSet) -> &'static [Topic] {
         let key = fact.key();
         let topics = Topic::of(&fact);
+        let model = match &fact {
+            Fact::Limit(reading) => reading.model_of_number(),
+            _ => None,
+        };
+        let is_news = model.is_some_and(|model| self.limit_models.insert(model));
         let kept = match self.facts.get(&key) {
             None => {
                 done.added += 1;
@@ -193,9 +248,13 @@ impl State {
                 let merged = old.clone().merge(fact);
                 if merged == *old {
                     done.unchanged += 1;
-                    return &[];
+                    self.changes += u64::from(is_news);
+                    return if is_news { topics } else { &[] };
                 }
                 done.improved += 1;
+                if merged.at() != old.at() {
+                    self.put_back.remove(&key); // it is another one's date now
+                }
                 merged
             }
         };
@@ -241,9 +300,17 @@ impl State {
         self.facts.values().map(|(_, fact)| fact)
     }
 
-    fn links(&self) -> impl Iterator<Item = &AccountLink> {
-        self.all().filter_map(|fact| match fact {
-            Fact::Account(link) => Some(link),
+    fn counts_from(&self, key: &FactKey, fact: &Fact) -> UtcMs {
+        self.put_back.get(key).copied().unwrap_or(fact.at())
+    }
+
+    /// By the dates they count from.
+    fn links(&self) -> impl Iterator<Item = AccountLink> {
+        self.facts.iter().filter_map(|(key, (_, fact))| match fact {
+            Fact::Account(link) => Some(AccountLink {
+                at: self.counts_from(key, fact),
+                ..link.clone()
+            }),
             _ => None,
         })
     }
@@ -291,7 +358,7 @@ impl State {
             })
             .collect();
 
-        let links = AccountLinks::new(self.links().cloned());
+        let links = AccountLinks::new(self.links());
         let mut looks: BTreeMap<(&WriterId, &str), Vec<&FolderObservation>> = BTreeMap::new();
         let mut groups: BTreeMap<FactKey, Vec<Request>> = BTreeMap::new();
         for fact in self.all() {
@@ -393,11 +460,17 @@ impl State {
     }
 
     fn readings(&self, wanted: impl Fn(UtcMs) -> bool) -> Vec<LimitReading> {
-        let readings = self.all().filter_map(|fact| match fact {
-            Fact::Limit(reading) if wanted(reading.at) => Some(reading.clone()),
+        let readings = self.facts.iter().filter_map(|(key, (_, fact))| match fact {
+            Fact::Limit(reading) => Some(LimitReading {
+                at: self.counts_from(key, fact),
+                ..reading.clone()
+            }),
             _ => None,
         });
-        settle_limits(readings, &AccountLinks::new(self.links().cloned()))
+        let readings: Vec<_> = readings.collect();
+        let unheard = readings.iter().filter_map(LimitReading::unheard_session);
+        let links = AccountLinks::new(self.links()).and_unheard(unheard);
+        settle_limits(readings.into_iter().filter(|it| wanted(it.at)), &links)
     }
 }
 
@@ -469,6 +542,21 @@ impl Views for MemoryStore {
         })
     }
 
+    fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
+        self.answer(|state| {
+            let mut readings = state.readings(|at| at <= now);
+            readings.retain(|reading| reading.resets.is_some_and(|resets| resets > now));
+            let last: BTreeMap<_, _> = readings
+                .into_iter()
+                .map(|reading| {
+                    let ends = reading.resets.map(UtcMs::nearest_minute);
+                    ((reading.series(), ends), reading)
+                })
+                .collect();
+            last.into_values().collect()
+        })
+    }
+
     fn limit_history(
         &self,
         limit: &LimitId,
@@ -514,8 +602,12 @@ impl Views for MemoryStore {
         })
     }
 
+    fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>> {
+        self.answer(|state| state.limit_models.iter().cloned().collect())
+    }
+
     fn account_links(&self) -> StoreResult<Answer<Vec<AccountLink>>> {
-        self.answer(|state| by_time(state.links().cloned(), |link| link.at))
+        self.answer(|state| by_time(state.links(), |link| link.at))
     }
 
     fn folders(&self) -> StoreResult<Answer<Vec<FolderLooks>>> {

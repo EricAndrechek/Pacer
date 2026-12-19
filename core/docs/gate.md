@@ -161,5 +161,31 @@ suite fails on any difference.
   and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
   daemon that does not answer costs a fifth of a second. While somebody else
   stores readings, or they cannot be stored, they count from where they wait.
+- **Whose a reading is** (no vector) The Mac asks with a login's own token. Here a statusline
+  names no account, and the plugin none where the answers are kept from it. Such a reading is of
+  the account its session was last heard on, until something speaks against it: its windows reset
+  at other moments than that account's open ones, or the plugin says that it hears the session no
+  more. Then it is of the one account whose windows reset when its do, or of a login that nobody
+  named (`""`, then `unnamed2`). Two are one only if the longest window that either told of
+  agrees. `engine/src/limits/logins.rs`.
+- **A level without a date** (no vector) An old Claude Code does not say how old the limits are
+  that it draws again. Such a level can raise what is known, never lower it or end a pause. If it
+  is of another login than the session's, both are judged (W2).
+- **A model's limit that is only a number** (no vector) The server's answers number the models'
+  own limits. An answer to a model says which is its, and that is remembered for good and for
+  every account. Until then no model is paused for it, and the line says that a limit of one
+  model is full and that Pacer does not know which. With no model named it binds, as everything.
+- **A wrong clock** (no vector) What came in before something else and has a later date is from a
+  clock that was ahead. Once the clock is right it counts from where it came in. A clock that
+  was set back and is put right later is not seen: what was said meanwhile keeps its early date.
+  Only whose it was is told by when its window began, where that is later.
+- **A session that nothing is known of** is judged on the login that is known, like on the Mac,
+  and the verdict of its pause has `"newSession": true`. The agents' plugin lets its first
+  request go, as the answer says whose it is.
+- **W5** A window is looked for at the first look of a wait only. Later it can be gone, because it
+  ended and nothing was asked since.
+- **T1** A wait inherits nothing from a gate that was refused (E2), as by a typo in `--account`,
+  but the settings of the one before.
+- **Times** are told to the minute after two seconds more: 4:59:59 is 5:00.
 - **After an update** that changes prices the store counts its costs anew. A gate
   does a part of that, a fraction of a second, and leaves the rest to the next.

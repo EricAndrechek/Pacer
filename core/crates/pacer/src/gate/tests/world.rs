@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pacer_domain::gate::{Unread, Window};
+use pacer_domain::gate::{Counts, Unread, Window};
 use pacer_domain::{UtcMs, Zone};
 use serde_json::{Map, Value, json};
 
@@ -384,7 +384,7 @@ impl World {
                     account: reading["account"].as_str().unwrap().to_owned(),
                     id: id.to_owned(),
                     label: label.to_owned(),
-                    model: model.to_owned(),
+                    counts: Counts::of(model),
                     percent: number("used").unwrap(),
                     low_by: 0.0,
                     refusing: false,

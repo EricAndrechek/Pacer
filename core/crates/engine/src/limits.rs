@@ -5,6 +5,7 @@
 //! All of it comes from what the store holds. Nobody can be asked for the level now, so
 //! what is here is what some session was told last, and an answer says how old that is.
 
+mod logins;
 mod owners;
 mod windows;
 
@@ -16,6 +17,7 @@ use pacer_domain::{
 };
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
+use logins::Whose;
 pub use owners::Owners;
 pub use windows::LimitNow;
 
@@ -77,15 +79,20 @@ pub struct DefaultLogin {
     pub changed: UtcMs,
 }
 
-/// Every limit of every agent and login, for whoever shows them.
+/// Every limit of every agent and login, for whoever shows them. Of the logins that nobody
+/// named that is the one heard last: there is nothing to show the others by.
 pub fn limits_now(views: &dyn Views, now: UtcMs) -> StoreResult<Vec<LimitNow>> {
     let newest = views.latest_limits(None, now)?.value;
     let links = views.account_links()?.value;
     let agents: BTreeSet<_> = newest.iter().map(|reading| &reading.provider).collect();
     let mut all = vec![];
     for agent in agents {
-        let owners = Owners::new(&newest, &links, &[], agent, now);
-        all.extend(windows::read(views, agent, now, &owners)?.limits);
+        let owners = Owners::new(views, &newest, &links, &[], agent, now)?;
+        let found = windows::read(views, agent, now, &owners)?;
+        let no_name = name_of(&Whose::Unnamed(0));
+        let is_shown =
+            |limit: &LimitNow| limit.reading.account.is_some() || limit.window.account == no_name;
+        all.extend(found.limits.into_iter().filter(is_shown));
     }
     Ok(all)
 }
@@ -96,6 +103,8 @@ impl Asked<'_> {
         let owners = self.owners;
         let found = windows::read(self.views, self.agent, self.now, owners)?;
         let mut at_work = found.at_work;
+        let is_unnamed = |limit: &LimitNow| limit.reading.account.is_none();
+        let is_nobody_named = found.limits.iter().all(is_unnamed);
         let limits = found.limits.into_iter();
         let mut windows: Vec<_> = limits.map(|limit| limit.window).collect();
         for session in self.sessions_lately()? {
@@ -103,7 +112,7 @@ impl Asked<'_> {
                 at_work.entry(account).or_default().insert(session);
             }
         }
-        let active = self.active(&windows);
+        let active = self.active(&windows, is_nobody_named);
 
         let mut accounts: BTreeSet<&str> = windows.iter().map(|w| &*w.account).collect();
         accounts.extend(active.as_deref());
@@ -121,8 +130,9 @@ impl Asked<'_> {
         Ok(Limits { windows, logins })
     }
 
-    /// The login the machine is on. With one login there is no question which.
-    fn active(&self, windows: &[Window]) -> Option<String> {
+    /// The login the machine is on. With one login there is no question which, and of some
+    /// without a name it is the one heard last.
+    fn active(&self, windows: &[Window], is_nobody_named: bool) -> Option<String> {
         if let Some(login) = self.default_login() {
             return Some(login.account);
         }
@@ -130,6 +140,7 @@ impl Asked<'_> {
         let mut accounts = accounts.into_iter();
         let found = match self.switched_to {
             Some(to) => accounts.find(|account| same_login(account, to)),
+            None if is_nobody_named => accounts.next(), // the empty name is the first
             None => accounts.next().filter(|_| accounts.next().is_none()),
         };
         found.cloned()
@@ -176,6 +187,7 @@ impl Asked<'_> {
                 session.since = switched.map(|_| at);
             }
         }
+        session.may_still_bill = owners.may_be_on(&id, &account, at).into_iter().collect();
         session.account = Some(account);
         Ok(Some(session))
     }
@@ -259,15 +271,21 @@ impl Asked<'_> {
     }
 }
 
-/// What people and the verdict on file call an account. Empty for one without a name.
-fn name_of(account: Option<&AccountId>) -> String {
-    let name = account.map(|id| {
-        let inside = id.as_str().strip_prefix(id.realm());
-        inside
-            .and_then(|id| id.strip_prefix('/'))
-            .unwrap_or(id.as_str())
-    });
-    name.unwrap_or_default().to_owned()
+/// What people and the verdict on file call an account.
+fn account_name(account: &AccountId) -> String {
+    let inside = account.as_str().strip_prefix(account.realm());
+    let name = inside.and_then(|id| id.strip_prefix('/'));
+    name.unwrap_or(account.as_str()).to_owned()
+}
+
+/// Empty for the login without a name. Another one without was heard before it, and is
+/// told apart only by that.
+fn name_of(whose: &Whose) -> String {
+    match whose {
+        Whose::Account(account) => account_name(account),
+        Whose::Unnamed(0) => String::new(),
+        Whose::Unnamed(nth) => format!("unnamed{}", nth + 1),
+    }
 }
 
 #[cfg(test)]

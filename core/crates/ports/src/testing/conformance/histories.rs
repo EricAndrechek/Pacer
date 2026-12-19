@@ -69,6 +69,9 @@ pub fn any_order_and_any_repetition_give_one_answer(open: Open) {
             apply(&*store, batch);
         }
         assert_eq!(answers(&*store), answers(&expected));
+        // Not among the answers: an export has the kept copies alone.
+        let models = |store: &dyn Views| ok(store.limit_models()).value;
+        assert_eq!(models(&*store), models(&expected));
     });
 }
 

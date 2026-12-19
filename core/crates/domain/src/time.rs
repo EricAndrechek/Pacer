@@ -22,6 +22,15 @@ impl UtcMs {
     /// times from outside far from overflow.
     pub(crate) const END: Self = Self(253_402_300_800_000);
 
+    /// To tell moments of a server by, which gives the same one a little differently each
+    /// time.
+    #[must_use]
+    pub fn nearest_minute(self) -> Self {
+        const MINUTE_MS: i64 = 60_000;
+        let minutes = self.0.saturating_add(MINUTE_MS / 2).div_euclid(MINUTE_MS);
+        Self(minutes.saturating_mul(MINUTE_MS))
+    }
+
     pub fn slot(self) -> Slot {
         Slot(self.0.div_euclid(SLOT_MS))
     }

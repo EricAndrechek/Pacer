@@ -1,4 +1,4 @@
-use pacer_domain::gate::Model;
+use pacer_domain::gate::{Counts, Model};
 use pacer_domain::{
     AccountLink, Amount, Evidence, Extras, Fact, LimitReading, LimitScope, SourceId, WindowId,
     WindowKind,
@@ -7,6 +7,8 @@ use pacer_ports::{Batch, Store, WriterRole};
 
 use super::*;
 use crate::testing::{HOUR, Machine, NOON, agent, request};
+
+mod logins;
 
 const MINUTE: i64 = 60_000;
 
@@ -19,9 +21,12 @@ fn day(ago: i64, percent: f64, session: &str) -> LimitReading {
         writer: WriterId::new("w"),
         other_writers: vec![],
         at: UtcMs(NOON - ago * MINUTE),
+        undated: false,
         source: SourceId::new("statusline"),
         account: None,
+        linked: false,
         session: Some(SessionId::new(session)),
+        unheard: false,
         login: None,
         window: WindowId::new("day"),
         label: Some("d".into()),
@@ -29,6 +34,7 @@ fn day(ago: i64, percent: f64, session: &str) -> LimitReading {
         length_ms: Some(5 * HOUR),
         scope: LimitScope::Account,
         scope_of: None,
+        scope_is_number: false,
         amount: Amount::share(percent / 100.0),
         step: Some(0.01),
         low_by: Some(0.01),
@@ -155,6 +161,21 @@ impl World {
     }
 }
 
+/// With a part of a second to go a request would still be refused.
+#[test]
+fn a_window_is_not_over_a_moment_early() {
+    let in_ms = |ms: i64| LimitReading {
+        resets: Some(UtcMs(NOON + ms)),
+        ..day(5, 100.0, "s1")
+    };
+    let left = [400, 1_000, 0, -400].map(|ms| {
+        let window = World::new([in_ms(ms).into()]).limits().windows.remove(0);
+        (window.resets_in, window.is_due())
+    });
+    let expected = [(1, false), (1, false), (0, true), (0, true)];
+    assert_eq!(left, expected.map(|(seconds, due)| (Some(seconds), due)));
+}
+
 #[test]
 fn one_login_without_a_name_is_still_a_login() {
     let world = World::new([
@@ -256,6 +277,7 @@ fn of_two_sessions_in_one_second_the_higher_level_counts() {
             day(1, 40.0, lower),
             day(1, 99.0, higher),
             week(1, 20.0, lower),
+            week(1, 20.0, higher),
         ];
         assert_eq!(
             World::new(told.map(Fact::from)).levels(),
@@ -416,6 +438,7 @@ fn a_limit_of_one_model_binds_only_that() {
     let scoped = |label: Option<&str>, of_what: &str, scope: LimitScope| LimitReading {
         window: WindowId::new("scoped"),
         label: label.map(str::to_owned),
+        scope_is_number: of_what.starts_with(char::is_numeric),
         scope,
         scope_of: Some(of_what.into()),
         ..of("acme", week(1, 99.0, "s1"))
@@ -431,25 +454,80 @@ fn a_limit_of_one_model_binds_only_that() {
     let windows = world.limits().windows;
     let names: Vec<_> = windows
         .iter()
-        .map(|w| (&*w.id, &*w.label, &*w.model))
+        .map(|w| (&*w.id, &*w.label, w.counts.clone()))
         .collect();
     assert_eq!(
         names,
         [
-            ("week", "w", ""),
-            ("scoped|1234|", "claude-fable-5", "claude-fable-5"),
-            ("scoped||cli", "cli", ""),
-            ("scoped|opus|", "opus", "opus"),
-            ("scoped|77|", "scope 77", "scope 77"),
+            ("week", "w", Counts::Everything),
+            (
+                "scoped|1234|",
+                "claude-fable-5",
+                Counts::of("claude-fable-5")
+            ),
+            ("scoped||cli", "cli", Counts::Everything),
+            ("scoped|opus|", "opus", Counts::of("opus")),
+            ("scoped|77|", "weekly, one model", Counts::SomeModel),
         ]
     );
     let binding = |model: &str| {
         let model = Model::Named(model.into());
-        let binding = windows.iter().filter(|w| model.is_bound_by(&w.model));
+        let binding = windows.iter().filter(|w| model.is_bound_by(&w.counts));
         binding.map(|w| &*w.label).collect::<Vec<_>>()
     };
     assert_eq!(binding("claude-opus-5-5"), ["w", "cli", "opus"]);
     assert_eq!(binding("fable"), ["w", "claude-fable-5", "cli"]);
+}
+
+/// Review, findings 1 and 2, and the trial's third.
+#[test]
+fn a_number_is_no_name_and_belongs_to_its_model_for_good() {
+    let numbered = |ago: i64, number: &str, model: Option<&str>, account: &str| LimitReading {
+        window: WindowId::new("scoped"),
+        label: model.map(str::to_owned),
+        scope: LimitScope::Model,
+        scope_of: Some(number.into()),
+        scope_is_number: true,
+        resets: Some(UtcMs(NOON + 50 * HOUR - ago * MINUTE)),
+        ..of(account, week(ago, 99.0, "s1"))
+    };
+    let counts = |facts: &[LimitReading]| {
+        let windows = World::new(facts.iter().cloned().map(Fact::from)).limits();
+        let windows = windows.windows.into_iter();
+        windows.map(|it| (it.label, it.counts)).collect::<Vec<_>>()
+    };
+    // Letters and figures that are in the name of every model.
+    let weekly = "weekly, one model";
+    let unknown = [
+        numbered(1, "5", None, "acme"),
+        numbered(1, "c5", None, "acme"),
+    ];
+    let told = counts(&unknown[..1]);
+    assert_eq!(told, [(weekly.to_owned(), Counts::SomeModel)]);
+    assert!(!Model::Named("claude-opus-5-5".into()).is_bound_by(&told[0].1));
+    // Two that look the same are told apart, by no more than that takes.
+    let alike = [
+        numbered(1, "264d05e766ec", None, "acme"),
+        numbered(1, "9a31f0", None, "acme"),
+        numbered(1, "9a31f0", None, "globex"),
+    ];
+    let labels: Vec<_> = counts(&alike).into_iter().map(|(label, _)| label).collect();
+    let two = [" (264d)", " (9a31)", ""].map(|end| format!("{weekly}{end}"));
+    assert_eq!(labels, two);
+
+    // A month ago, on another account, and for two versions of it.
+    let month = 30 * 24 * 60;
+    let seen = [
+        numbered(month, "c5", Some("claude-opus-5"), "globex"),
+        numbered(month - 60, "c5", Some("claude-opus-5-5"), "globex"),
+        numbered(1, "c5", None, "acme"),
+    ];
+    let told = counts(&seen);
+    let [(label, Counts::Models(names))] = &told[..] else {
+        panic!("{told:?}")
+    };
+    assert_eq!(label, "claude-opus-5-5");
+    assert_eq!(names[..], ["claude-opus-5", "claude-opus-5-5"]);
 }
 
 /// One source numbers the limit and knows the model that counted towards it. Another has
@@ -460,6 +538,7 @@ fn one_limit_that_two_sources_know_by_other_names_is_told_once() {
         window: WindowId::new("week_of_model"),
         scope: LimitScope::Model,
         scope_of: Some(what.into()),
+        scope_is_number: what == "3",
         label: label.map(str::to_owned),
         ..of("one", week(ago, percent, "a"))
     };

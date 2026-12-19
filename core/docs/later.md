@@ -21,8 +21,22 @@ from the facts, so it can change at any time and correct what came before.
   question about limits. With a daemon they are in the store. Without one, `--model auto`
   counts every window. The plugin knows the model of each answer; a reading that kept it
   would do.
-- **Two logins that only a statusline tells of** are one login here: nothing says whose the
-  limits are (`limits/owners.rs`).
+- **Logins that nobody names** are told apart by when their windows reset (`limits/logins.rs`).
+  A session that changed to another one, and whose last answer is older than about a tenth of
+  the window, is judged by what it was linked to. When a provider gives everybody their limits
+  back before the time, the sessions of such a login that are idle stay on the old level until
+  they ask again.
+- **A clock that was wrong** (`pacer-domain`, `clock.rs`). One that was set back to before the
+  running window began, and is right again: what was told meanwhile keeps its early date, so
+  something older can count until the limit is told again. And what waited in the inbox when it
+  was set back looks like written by a clock that was ahead. One that was ahead, when no Pacer ran
+  between its being put right and the time that it had shown: those dates look like any other.
+  What was seen of the machine and of folders keeps its date, and requests follow the links.
+  And an answer in the very minute that a wrong clock gave to an earlier one of the same limit is
+  taken for a copy of that, as the minute is in a reading's key: the limit is right again with
+  the next answer.
+- **A fall that was told once,** within ten minutes of a higher level by a longer request, is
+  believed when it is told again.
 - **Who is logged in** the API takes from links, or from who was heard of last. The gate
   also asks an account switcher, and with several logins and no word on it judges all
   (W1). claude-swap's switches are links now; another switcher's are not.

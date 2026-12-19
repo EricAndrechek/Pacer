@@ -2,22 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::gate::{Reading, Window, believe, burn, names_match, reach_ms};
+use pacer_domain::gate::{Counts, Reading, Told, Window, believe, burn, names_match};
 use pacer_domain::{
-    AccountId, Amount, LimitId, LimitReading, LimitScope, ProviderId, SessionId, UtcMs, WindowKind,
+    Amount, LimitReading, LimitScope, ProviderId, SessionId, SourceId, UtcMs, WindowKind,
     same_cycle,
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::owners::{Limit, Owners, SAME_MOMENT_MS, limit, teller};
+use super::logins::{Limit, Whose, is_same_moment, length, limit, teller};
+use super::owners::Owners;
 use super::{LATELY_MS, name_of};
 
 const HOUR_MS: i64 = 3_600_000;
-/// Of a window that does not say how long it is.
-const UNKNOWN_LENGTH_MS: i64 = 24 * HOUR_MS;
-/// How far before what is needed to begin, so that what a session said first is there to
-/// compare with what it says again.
-const BEFORE_MS: i64 = HOUR_MS / 2;
 /// A refusal with no word on when it ends is tried again after this long: nobody but a
 /// request can find out.
 const REFUSED_MS: i64 = 15 * 60_000;
@@ -45,26 +41,23 @@ pub fn read(
     now: UtcMs,
     owners: &Owners,
 ) -> StoreResult<Found> {
-    let mut limits: BTreeMap<(Option<AccountId>, Limit), UtcMs> = BTreeMap::new();
-    for reading in &owners.newest {
-        let Some(account) = owners.of(reading) else {
-            continue;
-        };
+    let mut newest: BTreeMap<(&Whose, Limit, &SourceId), &LimitReading> = BTreeMap::new();
+    for (reading, whose) in owners.readings() {
+        newest.insert((whose, limit(reading), &reading.source), reading);
+    }
+    let there = newest.into_iter().filter(|((whose, _, _), reading)| {
         // A pool is not this login's alone, and no reset gives it back.
         let is_its = reading.scope != LimitScope::Pool;
-        if !is_its || is_forgotten(reading, now) || is_gone(reading, account, owners, now) {
-            continue;
-        }
-        let newest = limits.entry((account.cloned(), limit(reading)));
-        let newest = newest.or_insert(reading.at);
-        *newest = reading.at.max(*newest);
-    }
+        is_its && !is_forgotten(reading, now) && !is_gone(reading, whose, owners, now)
+    });
+    let limits: BTreeSet<_> = there.map(|((whose, limit, _), _)| (whose, limit)).collect();
 
+    let models = models(views, agent, owners)?;
     let mut found = Found::default();
     let mut ranked = vec![];
-    for ((account, limit), newest) in limits {
-        let history = history(views, agent, now, owners, account.as_ref(), &limit, newest)?;
-        let name = name_of(account.as_ref());
+    for (whose, limit) in limits {
+        let history = owners.history(whose, &limit, now);
+        let name = name_of(whose);
         for reading in &history {
             if reading.at.0 >= now.0 - LATELY_MS {
                 let sessions = found.at_work.entry(name.clone()).or_default();
@@ -72,7 +65,7 @@ pub fn read(
             }
         }
         let rank = limit.1 != LimitScope::Account;
-        if let Some(limit) = standing(&history, account, now) {
+        if let Some(limit) = standing(&history, whose, &models, now) {
             let window = &limit.window;
             ranked.push(((window.length_ms, rank, window.label.clone()), limit));
         }
@@ -84,49 +77,101 @@ pub fn read(
             None => found.limits.push(limit),
         }
     }
+    tell_apart(&mut found.limits);
     Ok(found)
 }
 
+/// The models that each number was ever seen with. An answer names the one it was for and
+/// only numbers the others, which one belongs to for good.
+fn models(
+    views: &dyn Views,
+    agent: &ProviderId,
+    owners: &Owners,
+) -> StoreResult<BTreeMap<String, BTreeSet<String>>> {
+    let told = owners.readings();
+    let told = told.filter_map(|(reading, _)| reading.model_of_number());
+    let mut models: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for known in views.limit_models()?.value.into_iter().chain(told) {
+        if known.provider == *agent {
+            models.entry(known.number).or_default().insert(known.model);
+        }
+    }
+    Ok(models)
+}
+
 /// Whether two are one limit of one model, which one source names and another only
-/// numbers: they end together, and the one who numbers it has seen which model it is.
+/// numbers: they end together, and somebody has seen which model the number is of.
 fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
     let (one, two) = (&a.reading, &b.reading);
     let both = (one.scope == LimitScope::Model && two.scope == LimitScope::Model)
-        && (&one.account, &one.window) == (&two.account, &two.window);
+        && (&a.window.account, &one.window) == (&b.window.account, &two.window);
     let ends = one.resets.zip(two.resets);
-    let together = ends.is_some_and(|(a, b)| a.0.abs_diff(b.0) < SAME_MOMENT_MS);
-    let is_other = is_numbered(a) != is_numbered(b);
-    both && together && is_other && names_match(&a.window.model, &b.window.model)
-}
-
-fn is_numbered(limit: &LimitNow) -> bool {
-    let of = limit.reading.scope_of.as_deref().unwrap_or_default();
-    of.bytes().all(|byte| byte.is_ascii_digit())
+    let together = ends.is_some_and(|(a, b)| is_same_moment(a, b));
+    let is_other = one.scope_is_number != two.scope_is_number;
+    let names = |limit: &LimitNow| match &limit.window.counts {
+        Counts::Models(names) => names.clone(),
+        Counts::Everything | Counts::SomeModel => vec![],
+    };
+    let mut pairs = names(a).into_iter().flat_map(|a| {
+        let b = names(b).into_iter();
+        b.map(move |b| (a.clone(), b))
+    });
+    both && together && is_other && pairs.any(|(a, b)| names_match(&a, &b))
 }
 
 /// The name that stays, with what was said last.
 fn together(a: LimitNow, b: LimitNow) -> LimitNow {
-    let (named, other) = if is_numbered(&a) { (b, a) } else { (a, b) };
+    let (named, other) = if a.reading.scope_is_number {
+        (b, a)
+    } else {
+        (a, b)
+    };
     if named.reading.at >= other.reading.at {
         return named;
     }
     LimitNow {
         reading: LimitReading {
             scope_of: named.reading.scope_of,
+            scope_is_number: named.reading.scope_is_number,
             label: named.reading.label,
             ..other.reading
         },
         window: Window {
             id: named.window.id,
             label: named.window.label,
-            model: named.window.model,
+            counts: named.window.counts,
             ..other.window
         },
     }
 }
 
-fn length(reading: &LimitReading) -> i64 {
-    reading.length_ms.unwrap_or(UNKNOWN_LENGTH_MS)
+/// Of a limit of one model that nobody can name. Its number says nothing to anyone, so it
+/// is shown only where two would look the same, and no more of it than tells them apart.
+fn tell_apart(limits: &mut [LimitNow]) {
+    let nameless = |limit: &LimitNow| limit.window.counts == Counts::SomeModel;
+    let alike = |a: &LimitNow, b: &LimitNow| {
+        (a.window.account == b.window.account && a.window.id != b.window.id)
+            && a.window.label == b.window.label
+    };
+    let all = limits.to_vec();
+    for limit in limits.iter_mut().filter(|limit| nameless(limit)) {
+        if all.iter().any(|other| alike(limit, other)) {
+            let number = limit.reading.scope_of.as_deref().unwrap_or_default();
+            let start: String = number.chars().take(4).collect();
+            limit.window.label = format!("{} ({start})", limit.window.label);
+            limit.reading.label = Some(limit.window.label.clone());
+        }
+    }
+}
+
+/// `weekly`, `30d`, `5h`.
+fn every(length_ms: i64) -> String {
+    match length_ms / HOUR_MS {
+        168 => "weekly".to_owned(),
+        24 => "daily".to_owned(),
+        hours if hours > 24 && hours % 24 == 0 => format!("{}d", hours / 24),
+        hours => format!("{hours}h"),
+    }
 }
 
 /// It ended longer ago than it is long, so that nobody knows where the one that is open
@@ -139,73 +184,24 @@ fn is_forgotten(reading: &LimitReading, now: UtcMs) -> bool {
 /// The login does not have the limit any more, or it counts nothing now: it has ended,
 /// and what the same source said after that does not name it. Plans lose windows, and the
 /// last reading of one would be told of until it is forgotten.
-fn is_gone(
-    reading: &LimitReading,
-    account: Option<&AccountId>,
-    owners: &Owners,
-    now: UtcMs,
-) -> bool {
+fn is_gone(reading: &LimitReading, whose: &Whose, owners: &Owners, now: UtcMs) -> bool {
     let length = reading.length_ms;
     let after_length = length.map(|length| UtcMs(reading.at.0.saturating_add(length)));
     let Some(ended) = reading.resets.or(after_length) else {
         return false;
     };
-    let said_since = |other: &&LimitReading| {
-        other.at > ended && other.source == reading.source && owners.of(other) == Some(account)
-    };
-    ended <= now && owners.newest.iter().any(|other| said_since(&other))
+    let since = owners.readings().rev();
+    let mut since = since.take_while(|(other, _)| other.at > ended);
+    ended <= now && since.any(|(other, its)| other.source == reading.source && its == whose)
 }
 
-/// What was read of one limit, as far back as anything asks for, oldest first.
-fn history(
-    views: &dyn Views,
-    agent: &ProviderId,
+fn standing(
+    history: &[&LimitReading],
+    whose: &Whose,
+    models: &BTreeMap<String, BTreeSet<String>>,
     now: UtcMs,
-    owners: &Owners,
-    account: Option<&AccountId>,
-    (window, scope, scope_of): &Limit,
-    newest: UtcMs,
-) -> StoreResult<Vec<LimitReading>> {
-    let is_it = |reading: &&LimitReading| {
-        limit(reading) == (window.clone(), scope.clone(), scope_of.clone())
-    };
-    let longest = owners.newest.iter().filter(is_it).map(length).max();
-    let reach = reach_ms(longest.unwrap_or(UNKNOWN_LENGTH_MS));
-    let since = UtcMs((now.0 - reach).min(newest.0) - BEFORE_MS);
-    let of = |account: Option<&AccountId>| LimitId {
-        provider: agent.clone(),
-        account: account.cloned(),
-        window: window.clone(),
-        scope: scope.clone(),
-        scope_of: scope_of.clone(),
-    };
-    let mut history = vec![];
-    if account.is_some() {
-        history = views.limit_history(&of(account), since)?.value;
-    }
-    let unnamed = owners.newest.iter().filter(is_it);
-    let mut unnamed = unnamed.filter(|reading| reading.account.is_none());
-    if unnamed.any(|reading| owners.of(reading) == Some(account)) {
-        let all = views.limit_history(&of(None), since)?.value;
-        let own = all.into_iter();
-        history.extend(own.filter(|reading| owners.of(reading) == Some(account)));
-    }
-    let waiting = owners.waiting.iter().filter(is_it);
-    let waiting = waiting.filter(|reading| owners.of(reading) == Some(account));
-    history.extend(waiting.cloned());
-    history.retain(|reading| reading.at <= now);
-    // Statuslines tell whole seconds. Of two at once the higher one is the later.
-    let level = |reading: &LimitReading| reading.amount.used_fraction().unwrap_or(0.0);
-    history.sort_by(|a, b| {
-        let order = (a.at, a.resets).cmp(&(b.at, b.resets));
-        order.then_with(|| level(a).total_cmp(&level(b)))
-    });
-    history.dedup(); // what was waiting may have been stored meanwhile
-    Ok(history)
-}
-
-fn standing(history: &[LimitReading], account: Option<AccountId>, now: UtcMs) -> Option<LimitNow> {
-    let newest = history.last()?;
+) -> Option<LimitNow> {
+    let newest = *history.last()?;
     let length_ms = length(newest);
     let points = |fraction: Option<f64>| fraction.unwrap_or(0.0) * 100.0;
     let low_by = points(newest.low_by);
@@ -215,10 +211,14 @@ fn standing(history: &[LimitReading], account: Option<AccountId>, now: UtcMs) ->
             percent: tidy(reading.amount.used_fraction()? * 100.0),
             resets: reading.resets,
         };
-        Some((teller(reading), level))
+        Some(Told {
+            who: teller(reading),
+            reading: level,
+            undated: reading.undated,
+        })
     });
     let levels = if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
-        levels.map(|(_, level)| level).collect()
+        levels.map(|told| told.reading).collect()
     } else {
         believe(levels, length_ms, points(newest.step) + low_by)
     };
@@ -240,12 +240,16 @@ fn standing(history: &[LimitReading], account: Option<AccountId>, now: UtcMs) ->
     let resets = level.resets.or(refusing.and_then(|refusal| refusal.resets));
     let burn = burn(&levels, now, length_ms);
     let source = history.iter().rfind(|reading| reading.at == level.at);
-    let source = source.unwrap_or(newest);
-    let mut labels = history.iter().rev();
-    let reading = LimitReading {
-        account,
+    let source = *source.unwrap_or(&newest);
+    let number = source.scope_of.as_ref().filter(|_| source.scope_is_number);
+    let seen = number.and_then(|number| models.get(number));
+    let labels = history.iter().rev();
+    let label = labels.filter_map(|reading| reading.label.clone()).next();
+    let label = label.or_else(|| seen?.last().cloned());
+    let mut reading = LimitReading {
+        account: whose.account().cloned(),
         at: level.at,
-        label: labels.find_map(|reading| reading.label.clone()),
+        label,
         amount: Amount {
             fraction: Some(level.percent / 100.0),
             ..source.amount.clone()
@@ -253,19 +257,25 @@ fn standing(history: &[LimitReading], account: Option<AccountId>, now: UtcMs) ->
         resets,
         ..source.clone()
     };
-    let label = reading.name();
+    let counts = match (&reading.scope, seen) {
+        (LimitScope::Model, Some(seen)) => Counts::Models(seen.iter().cloned().collect()),
+        (LimitScope::Model, None) if reading.scope_is_number => Counts::SomeModel,
+        (LimitScope::Model, None) => Counts::of(&reading.name()),
+        _ => Counts::Everything,
+    };
+    if counts == Counts::SomeModel {
+        reading.label = Some(format!("{}, one model", every(length_ms)));
+    }
     let window = Window {
-        account: name_of(reading.account.as_ref()),
+        account: name_of(whose),
         id: reading.identity(),
-        model: match reading.scope {
-            LimitScope::Model => label.clone(),
-            _ => String::new(),
-        },
-        label,
+        label: reading.name(),
+        counts,
         percent: level.percent,
         low_by,
         refusing: refusing.is_some(),
-        resets_in: resets.map(|resets| (resets.0 - now.0).div_euclid(1000)),
+        // Not a moment early: with a part of a second to go it has not reset yet.
+        resets_in: resets.map(|resets| -(now.0 - resets.0).div_euclid(1000)),
         length_ms,
         half_hour: burn.half_hour,
         ten_minutes: burn.ten_minutes,
@@ -283,8 +293,8 @@ fn tidy(percent: f64) -> f64 {
 
 /// The last word on whether requests go through, if it is that they do not and still
 /// stands. A statusline has no word on it.
-fn refusal(history: &[LimitReading], now: UtcMs) -> Option<&LimitReading> {
-    let last = history.iter().rfind(|reading| reading.refusing.is_some())?;
+fn refusal<'a>(history: &[&'a LimitReading], now: UtcMs) -> Option<&'a LimitReading> {
+    let last = *history.iter().rfind(|reading| reading.refusing.is_some())?;
     let stands = match last.resets {
         Some(resets) => resets > now,
         None => last.at.0 + REFUSED_MS > now.0,

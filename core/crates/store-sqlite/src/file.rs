@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 
 /// Brings a store from version `from` to the one after it. Runs in the transaction
 /// of all the steps that are needed, so a store has one version or the other.
@@ -33,10 +33,16 @@ pub struct Step {
 
 /// Version 1 was never released, and its requests do not say who read them, so there is no
 /// step from it.
-pub const STEPS: &[Step] = &[Step {
-    from: 2,
-    run: from_2,
-}];
+pub const STEPS: &[Step] = &[
+    Step {
+        from: 2,
+        run: from_2,
+    },
+    Step {
+        from: 3,
+        run: from_3,
+    },
+];
 
 /// A place for what is in no total. Version 2 had no more than how many lines that were, so
 /// the transcripts are read once more from their start. Their facts are there already and
@@ -52,6 +58,22 @@ fn from_2(db: &Connection) -> Result<()> {
              what TEXT NOT NULL, name TEXT NOT NULL, client TEXT NOT NULL, \
              provider TEXT NOT NULL, gone INTEGER NOT NULL, lines INTEGER NOT NULL, \
              PRIMARY KEY (source, item, slot, what, name, client) \
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+/// Dates that a wrong clock gave, and the models of numbered limits. Nothing that a store
+/// of version 3 has says that a limit is numbered, so there are none to fill in.
+fn from_3(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "ALTER TABLE reading ADD COLUMN dated INTEGER; \
+         DROP INDEX reading_open; \
+         CREATE INDEX reading_at ON reading (at); \
+         CREATE INDEX reading_resets ON reading (resets, series, at); \
+         CREATE TABLE limit_model ( \
+             provider TEXT NOT NULL, number TEXT NOT NULL, model TEXT NOT NULL, \
+             PRIMARY KEY (provider, number, model) \
          ) STRICT, WITHOUT ROWID;",
     )?;
     Ok(())

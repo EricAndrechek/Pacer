@@ -12,8 +12,7 @@ pub struct Window {
     pub id: String,
     /// What people are told.
     pub label: String,
-    /// The model it counts, empty when it counts everything.
-    pub model: String,
+    pub counts: Counts,
     pub percent: f64,
     /// By how many points the truth may be higher.
     pub low_by: f64,
@@ -31,6 +30,35 @@ pub struct Window {
     pub read_every: i64,
     /// See [`super::Burn::read_for`].
     pub read_for: Option<i64>,
+}
+
+/// What draws on a limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Counts {
+    #[default]
+    Everything,
+    /// These models, by whatever names they go.
+    Models(Vec<String>),
+    /// One model or a few, and nobody has told yet which.
+    SomeModel,
+}
+
+impl Counts {
+    /// From a name that is empty when everything counts.
+    pub fn of(model: &str) -> Self {
+        match model {
+            "" => Self::Everything,
+            model => Self::Models(vec![model.to_owned()]),
+        }
+    }
+
+    /// Nothing for one that counts everything, or of which nobody knows what it counts.
+    pub fn names(&self) -> String {
+        match self {
+            Self::Models(names) => names.join(", "),
+            Self::Everything | Self::SomeModel => String::new(),
+        }
+    }
 }
 
 /// With no burn to go by (L1).
@@ -97,17 +125,17 @@ pub enum Model {
 }
 
 impl Model {
-    /// Whether a limit on `of` stops this work (W3, W4). `of` is empty for one that
-    /// counts everything.
-    pub fn is_bound_by(&self, of: &str) -> bool {
-        let of = plain(of);
-        match self {
-            _ if of.is_empty() => true,
-            Self::Any => true,
-            Self::Unclear => false,
-            Self::Named(model) => {
+    /// Whether a limit stops this work (W3, W4). One of which nobody knows what it counts
+    /// stops no model that has a name: it would be the wrong one most times.
+    pub fn is_bound_by(&self, limit: &Counts) -> bool {
+        match (self, limit) {
+            (_, Counts::Everything) | (Self::Any, _) => true,
+            (Self::Unclear, _) | (Self::Named(_), Counts::SomeModel) => false,
+            (Self::Named(model), Counts::Models(names)) => {
                 let model = plain(model);
-                model.is_empty() || model.contains(&of) || of.contains(&model)
+                names.iter().map(|of| plain(of)).any(|of| {
+                    model.is_empty() || of.is_empty() || model.contains(&of) || of.contains(&model)
+                })
             }
         }
     }

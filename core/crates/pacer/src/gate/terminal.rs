@@ -47,16 +47,7 @@ pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
     // No window that can be slept to resets later.
     let zone = local_zone(UtcMs(now - DAY), UtcMs(now + 60 * DAY));
     let mut words = lexopt::Parser::from_args(words);
-    let mut known = FromStore {
-        clock: clock.clone(),
-        env: env.clone(),
-        pacer: None,
-        looked: None,
-        waiting: vec![],
-        owners: None,
-        seen: None,
-        complaint: None,
-    };
+    let mut known = FromStore::new(clock.clone(), env.clone(), None);
     let mut io = Screen { clock };
     answer(task, &mut words, &env, &mut io, &mut known, &zone).0
 }
@@ -110,7 +101,7 @@ impl Io for Screen {
 /// What tells that there may be more to know than at the last look.
 type Marks = (Option<SystemTime>, Option<Revision>);
 
-struct FromStore {
+pub struct FromStore {
     clock: Arc<dyn Clock>,
     env: Env,
     /// Opened when it is first needed: a verdict on file needs none of it.
@@ -127,6 +118,19 @@ struct FromStore {
 }
 
 impl FromStore {
+    pub fn new(clock: Arc<dyn Clock>, env: Env, pacer: Option<Pacer>) -> Self {
+        Self {
+            clock,
+            env,
+            pacer,
+            looked: None,
+            waiting: vec![],
+            owners: None,
+            seen: None,
+            complaint: None,
+        }
+    }
+
     fn open(&mut self) -> Result<&Pacer, Trouble> {
         if self.pacer.is_none() {
             let opened = Pacer::for_limits(self.clock.clone());

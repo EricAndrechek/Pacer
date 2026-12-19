@@ -188,7 +188,7 @@ fn projects_of(
     let mut first = None;
     for writer in writers {
         let looks = records::about(db, "folder", &subject::folder(writer, folder))?;
-        let looks: Vec<FolderObservation> = looks.into_iter().map(|(_, look)| look).collect();
+        let looks: Vec<FolderObservation> = looks.into_iter().map(|one| one.fact).collect();
         if looks.iter().any(|look| look.state != FolderState::Gone) {
             first = Some((*writer, looks));
             break;
@@ -218,7 +218,8 @@ pub fn folders(db: &Connection) -> Result<Vec<FolderLooks>> {
             folders.entry((writer, folder.clone())).or_default();
         }
     }
-    for look in records::of_kind::<FolderObservation>(db, "folder", i64::MIN)? {
+    for one in records::of_kind::<FolderObservation>(db, "folder", i64::MIN)? {
+        let look = one.fact;
         let key = (look.writer.clone(), look.folder.clone());
         folders.entry(key).or_default().push(look);
     }

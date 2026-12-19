@@ -1,6 +1,6 @@
 //! Facts there are few of, and settings: kept as the JSON they are exported as.
 
-use pacer_domain::{Fact, Record, SettingChange, SettingScope};
+use pacer_domain::{AccountLink, Fact, Record, SettingChange, SettingScope, UtcMs};
 use rusqlite::{Connection, Row, params};
 use serde::de::DeserializeOwned;
 
@@ -8,12 +8,29 @@ use crate::error::{Result, UNREADABLE};
 use crate::texts::{self, Texts};
 use crate::{pack, subject};
 
+/// A fact, its number, and when it counts from: its own date, unless a clock was wrong
+/// (clock.rs).
+pub struct Stored<T> {
+    pub n: i64,
+    pub at: UtcMs,
+    pub fact: T,
+}
+
+impl Stored<AccountLink> {
+    pub fn link(self) -> AccountLink {
+        let at = self.at;
+        AccountLink { at, ..self.fact }
+    }
+}
+
 /// What [`keep`] did with one.
 pub enum Kept {
     New,
     /// In place of `old`, which was change `n`.
     Better {
         n: i64,
+        /// When it counts from.
+        at: UtcMs,
         old: Box<Record>,
         new: Box<Record>,
     },
@@ -27,7 +44,8 @@ const SETTING: &str = "setting";
 pub fn keep(db: &Connection, texts: &mut Texts, n: i64, record: &Record) -> Result<Kept> {
     let key = key(record);
     let hash = pack::hash(&key);
-    let mut same_hash = db.prepare_cached("SELECT n, kind, body FROM record WHERE hash = ?1")?;
+    let sql = "SELECT n, kind, body, at FROM record WHERE hash = ?1";
+    let mut same_hash = db.prepare_cached(sql)?;
     let mut rows = same_hash.query([hash])?;
     while let Some(row) = rows.next()? {
         let old = read(row, 1)?;
@@ -36,12 +54,18 @@ pub fn keep(db: &Connection, texts: &mut Texts, n: i64, record: &Record) -> Resu
             if merged == old {
                 return Ok(Kept::Same);
             }
-            let old_n = row.get(0)?;
+            let (old_n, counts_from) = (row.get(0)?, UtcMs(row.get(3)?));
             db.prepare_cached("DELETE FROM record WHERE n = ?1")?
                 .execute([old_n])?;
             insert(db, texts, n, hash, &merged)?;
+            let put_back = at(&merged) == at(&old) && counts_from != at(&old);
+            if put_back {
+                let sql = "UPDATE record SET at = ?2 WHERE n = ?1";
+                db.prepare_cached(sql)?.execute([n, counts_from.0])?;
+            }
             return Ok(Kept::Better {
                 n: old_n,
+                at: if put_back { counts_from } else { at(&merged) },
                 old: Box::new(old),
                 new: Box::new(merged),
             });
@@ -56,6 +80,14 @@ fn key(record: &Record) -> String {
         Record::Fact(fact) => fact.key().to_string(),
         Record::Setting(change) => change.slot().to_string(),
         Record::Unknown(_) => String::new(), // never stored
+    }
+}
+
+pub fn at(record: &Record) -> UtcMs {
+    match record {
+        Record::Fact(fact) => fact.at(),
+        Record::Setting(change) => change.at,
+        Record::Unknown(_) => UtcMs(0), // never stored
     }
 }
 
@@ -121,39 +153,45 @@ pub fn of_kind<T: DeserializeOwned + Into<Fact> + Clone>(
     db: &Connection,
     kind: &str,
     since: i64,
-) -> Result<Vec<T>> {
-    let sql = "SELECT at, body FROM record WHERE kind = ?1 AND at >= ?2";
+) -> Result<Vec<Stored<T>>> {
+    let sql = "SELECT n, at, body FROM record WHERE kind = ?1 AND at >= ?2";
     let mut facts = Vec::new();
     let mut select = db.prepare_cached(sql)?;
     let mut rows = select.query(params![kind, since])?;
     while let Some(row) = rows.next()? {
-        let at: i64 = row.get(0)?;
-        let fact: T =
-            serde_json::from_str(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)?;
-        let key = fact.clone().into().key();
-        facts.push((at, key, fact));
+        let one: Stored<T> = stored(row)?;
+        facts.push((one.fact.clone().into().key(), one));
     }
-    facts.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    Ok(facts.into_iter().map(|(_, _, fact)| fact).collect())
+    facts.sort_by(|(a, one), (b, other)| (one.at, a).cmp(&(other.at, b)));
+    Ok(facts.into_iter().map(|(_, one)| one).collect())
 }
 
-/// Every fact of a kind about one subject, the oldest first, with its number.
+/// Of a row that begins with its number, its date and its body.
+fn stored<T: DeserializeOwned>(row: &Row) -> Result<Stored<T>> {
+    let body = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+    Ok(Stored {
+        n: row.get(0)?,
+        at: UtcMs(row.get(1)?),
+        fact: serde_json::from_str(body)?,
+    })
+}
+
+/// Every fact of a kind about one subject, the oldest first.
 pub fn about<T: DeserializeOwned>(
     db: &Connection,
     kind: &str,
     subject: &str,
-) -> Result<Vec<(i64, T)>> {
+) -> Result<Vec<Stored<T>>> {
     let Some(about) = texts::find(db, subject)? else {
         return Ok(vec![]);
     };
     let sql =
-        "SELECT n, body FROM record WHERE about = ?1 AND kind = ?2 AND about <> 0 ORDER BY at";
+        "SELECT n, at, body FROM record WHERE about = ?1 AND kind = ?2 AND about <> 0 ORDER BY at";
     let mut select = db.prepare_cached(sql)?;
     let mut rows = select.query(params![about, kind])?;
     let mut all = Vec::new();
     while let Some(row) = rows.next()? {
-        let body = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
-        all.push((row.get(0)?, serde_json::from_str(body)?));
+        all.push(stored(row)?);
     }
     Ok(all)
 }

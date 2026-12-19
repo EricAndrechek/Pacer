@@ -5,17 +5,18 @@
 //! in is kept for each one, and changes when a link is learned. The latest of every
 //! series is then one step in an index for each, however many readings there are.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use pacer_domain::{
-    AccountId, AccountLink, AccountLinks, Fact, LIMIT_BUCKET_MS, LimitId, LimitReading, SessionId,
-    UtcMs, settle_limits,
+    AccountId, AccountLink, AccountLinks, Fact, FactKey, LIMIT_BUCKET_MS, LimitId, LimitModel,
+    LimitReading, ProviderId, SessionId, UtcMs, settle_limits,
 };
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::counting::Writing;
 use crate::error::{Result, UNREADABLE};
-use crate::{owners, pack, said, texts};
+use crate::{pack, said, texts};
 
 /// The fields of a reading with a column of their own, by their names in a record.
 const COLUMNS: [&str; 4] = ["at", "session", "fraction", "resets"];
@@ -26,16 +27,35 @@ const REMEMBERED: usize = 2_000;
 macro_rules! select {
     ($which:literal) => {
         concat!(
-            "SELECT n, series, said, session, at, fraction, resets, rest FROM reading WHERE ",
+            "SELECT n, series, said, session, at, fraction, resets, rest, dated FROM reading WHERE ",
             $which
         )
     };
 }
 
+pub(crate) use select;
+
 pub struct Stored {
     pub n: i64,
     series: i64,
+    /// With the date it counts from.
     pub reading: LimitReading,
+    /// Its own, when that is another.
+    dated: Option<UtcMs>,
+}
+
+impl Stored {
+    pub fn key(&self) -> FactKey {
+        let at = self.dated.unwrap_or(self.reading.at);
+        let reading = self.reading.clone();
+        Fact::from(LimitReading { at, ..reading }).key()
+    }
+
+    /// What was said.
+    pub fn fact(self) -> LimitReading {
+        let at = self.dated.unwrap_or(self.reading.at);
+        LimitReading { at, ..self.reading }
+    }
 }
 
 /// What was read and written lately.
@@ -46,14 +66,50 @@ pub struct Readings {
 }
 
 impl Readings {
-    fn all(&mut self, db: &Connection, sql: &str, values: &[&dyn ToSql]) -> Result<Vec<Stored>> {
+    pub fn all(
+        &mut self,
+        db: &Connection,
+        sql: &str,
+        values: &[&dyn ToSql],
+    ) -> Result<Vec<Stored>> {
+        let mut all = Vec::new();
+        self.each(db, sql, values, |stored| {
+            all.push(stored);
+            false
+        })?;
+        Ok(all)
+    }
+
+    /// Until `is_enough` says so.
+    pub fn each(
+        &mut self,
+        db: &Connection,
+        sql: &str,
+        values: &[&dyn ToSql],
+        mut is_enough: impl FnMut(Stored) -> bool,
+    ) -> Result<()> {
         let mut select = db.prepare_cached(sql)?;
         let mut rows = select.query(values)?;
-        let mut all = Vec::new();
         while let Some(row) = rows.next()? {
-            all.push(self.read(db, row)?);
+            if is_enough(self.read(db, row)?) {
+                break;
+            }
         }
-        Ok(all)
+        Ok(())
+    }
+
+    /// When each of the readings of a session came that say it is unheard.
+    pub fn unheard(
+        &mut self,
+        db: &Connection,
+        session: &SessionId,
+    ) -> Result<Vec<(ProviderId, SessionId, UtcMs)>> {
+        let Some(session) = texts::find(db, session.as_str())? else {
+            return Ok(vec![]);
+        };
+        let found = self.all(db, select!("session = ?1 AND open = 2"), &[&session])?;
+        let readings = found.iter().map(|stored| &stored.reading);
+        Ok(readings.filter_map(LimitReading::unheard_session).collect())
     }
 
     /// Those that changed after `n`, in that order.
@@ -85,6 +141,7 @@ impl Readings {
             n: row.get(0)?,
             series: row.get(1)?,
             reading,
+            dated: row.get::<_, Option<i64>>(8)?.map(UtcMs),
         })
     }
 }
@@ -93,6 +150,24 @@ impl Writing<'_> {
     /// Stores a reading, or makes one of it and the copy that is there. Says whether
     /// that changed anything.
     pub fn reading(&mut self, new: LimitReading) -> Result<bool> {
+        let is_news = self.limit_model(new.model_of_number())?;
+        let is_kept = self.keep_reading(new)?;
+        if is_news && !is_kept {
+            self.next();
+        }
+        Ok(is_news || is_kept)
+    }
+
+    fn limit_model(&mut self, seen: Option<LimitModel>) -> Result<bool> {
+        let Some(seen) = seen else {
+            return Ok(false);
+        };
+        let sql = "INSERT OR IGNORE INTO limit_model VALUES (?1, ?2, ?3)";
+        let values = params![seen.provider.as_str(), seen.number, seen.model];
+        Ok(self.db.prepare_cached(sql)?.execute(values)? > 0)
+    }
+
+    fn keep_reading(&mut self, new: LimitReading) -> Result<bool> {
         let new = Fact::from(new);
         let key = new.key();
         // The minute, which is part of the key, and some of its hash: what is read one
@@ -103,31 +178,42 @@ impl Writing<'_> {
             .memory
             .readings
             .all(self.db, select!("hash = ?1"), &[&hash])?;
-        let mut kept = new.clone();
         for stored in same_hash {
-            let old = Fact::from(stored.reading);
+            let (n, counts_from, dated) = (stored.n, stored.reading.at, stored.dated);
+            let old = Fact::from(stored.fact());
             if old.key() != key {
                 continue;
             }
-            kept = old.clone().merge(new);
+            let kept = old.clone().merge(new);
             if kept == old {
                 self.done.unchanged += 1;
                 return Ok(false);
             }
             let mut delete = self.db.prepare_cached("DELETE FROM reading WHERE n = ?1")?;
-            delete.execute([stored.n])?;
+            delete.execute([n])?;
             self.done.improved += 1;
-            return self.insert_reading(hash, kept);
+            // Put back with the one it replaces, unless it is the other one's date now.
+            let put_back = (dated.is_some() && kept.at() == old.at()).then_some(counts_from);
+            if let Fact::Limit(old) = old {
+                // Whatever it said of its session came at another moment, if at all.
+                self.unheard.extend(old.unheard_session());
+            }
+            return self.insert_reading(hash, kept, put_back);
         }
         self.done.added += 1;
-        self.insert_reading(hash, kept)
+        self.insert_reading(hash, new, None)
     }
 
-    fn insert_reading(&mut self, hash: i64, fact: Fact) -> Result<bool> {
-        let Fact::Limit(reading) = fact else {
+    fn insert_reading(&mut self, hash: i64, fact: Fact, put_back: Option<UtcMs>) -> Result<bool> {
+        let Fact::Limit(mut reading) = fact else {
             return Err(UNREADABLE);
         };
+        let dated = put_back.is_some().then_some(reading.at.0);
+        reading.at = put_back.unwrap_or(reading.at);
         let n = self.next();
+        if self.memory.owners.is_ended_by(self.db, &reading)? {
+            self.unheard.extend(reading.unheard_session());
+        }
         let series = self.series_of(&reading)?;
         let (texts, lists) = (&mut self.memory.texts, &mut self.memory.lists);
         let said = lists.say(self.db, texts, &reading, &COLUMNS, &VARIES)?;
@@ -135,7 +221,7 @@ impl Writing<'_> {
         let session = texts.id_or_none(self.db, session)?;
         let resets = reading.resets.map(|at| at.0);
         let mut insert = self.db.prepare_cached(
-            "INSERT INTO reading VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO reading VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
         insert.execute(params![
             n,
@@ -147,7 +233,11 @@ impl Writing<'_> {
             reading.amount.fraction,
             resets,
             said.rest,
-            reading.account.is_none(),
+            match reading.unheard_session() {
+                Some(_) => 2,
+                None => i64::from(reading.account.is_none()),
+            },
+            dated,
         ])?;
         Ok(true)
     }
@@ -185,9 +275,8 @@ impl Writing<'_> {
     }
 
     /// Moves readings to the account they are now known to belong to, after `link` was
-    /// stored. Only those it can be about are looked at.
-    pub fn move_readings(&mut self, link: &AccountLink) -> Result<()> {
-        let reach = owners::reach(self.db, link)?;
+    /// stored or got another date. Only those in its reach are looked at.
+    pub fn move_readings(&mut self, link: &AccountLink, reach: &Range<UtcMs>) -> Result<()> {
         let (from, to) = (reach.start.0, reach.end.0);
         let readings = &mut self.memory.readings;
         let found = match &link.session {
@@ -204,7 +293,29 @@ impl Writing<'_> {
                 &[&from, &to],
             )?,
         };
-        for stored in found {
+        self.find_owners(found)
+    }
+
+    /// The same for the sessions that are not heard any more, or since another moment.
+    pub fn move_unheard(&mut self) -> Result<()> {
+        let sessions = std::mem::take(&mut self.unheard).into_iter();
+        let sessions: BTreeSet<_> = sessions.map(|(_, session, _)| session).collect();
+        if !sessions.is_empty() {
+            self.memory.owners.forget();
+        }
+        for session in sessions {
+            let Some(session) = texts::find(self.db, session.as_str())? else {
+                continue;
+            };
+            let sql = select!("open AND session = ?1");
+            let found = self.memory.readings.all(self.db, sql, &[&session])?;
+            self.find_owners(found)?;
+        }
+        Ok(())
+    }
+
+    pub fn find_owners(&mut self, of: Vec<Stored>) -> Result<()> {
+        for stored in of {
             let series = self.series_of(&stored.reading)?;
             if series != stored.series {
                 let mut update = self
@@ -252,13 +363,66 @@ pub fn latest(
         let Some(at) = row.get::<_, Option<i64>>(2)? else {
             continue;
         };
-        // Every copy of the last one: those of the same minute are one reading.
-        let minute = at.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
-        let sql = select!("series = ?1 AND at >= ?2 AND at <= ?3");
-        let copies = readings.all(db, sql, &[&row.get::<_, i64>(0)?, &minute, &at])?;
+        let copies = copies(db, &mut readings, row.get(0)?, at, until.0)?;
         latest.extend(of_account(db, row.get(1)?, copies)?.pop());
     }
     Ok(latest)
+}
+
+/// What a series said in the minute of `at`, up to `until`: every copy of one reading.
+fn copies(
+    db: &Connection,
+    readings: &mut Readings,
+    series: i64,
+    at: i64,
+    until: i64,
+) -> Result<Vec<Stored>> {
+    let minute = at.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
+    let until = until.min(minute + LIMIT_BUCKET_MS - 1);
+    let sql = select!("series = ?1 AND at >= ?2 AND at <= ?3");
+    readings.all(db, sql, &[&series, &minute, &until])
+}
+
+/// See [`pacer_ports::Views::open_limits`].
+pub fn open(db: &Connection, now: UtcMs) -> Result<Vec<LimitReading>> {
+    // By the index alone, in its order: a week can have a lot of them.
+    let sql = "SELECT resets, series, max(at) FROM reading WHERE resets > ?1 AND at <= ?1 \
+               GROUP BY resets, series";
+    let mut select = db.prepare_cached(sql)?;
+    let mut rows = select.query([now.0])?;
+    let mut last: BTreeMap<(i64, UtcMs), i64> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let window = (row.get(1)?, UtcMs(row.get(0)?).nearest_minute());
+        let at = row.get(2)?;
+        let last = last.entry(window).or_insert(at);
+        *last = at.max(*last);
+    }
+    let mut account = db.prepare_cached("SELECT account FROM series WHERE id = ?1")?;
+    let before = "SELECT max(at) FROM reading \
+                  WHERE series = ?1 AND at < ?2 AND resets > ?3 AND resets >= ?4 AND resets < ?5";
+    let mut before = db.prepare_cached(before)?;
+    let (mut readings, mut open) = (Readings::default(), Vec::with_capacity(last.len()));
+    for ((series, ends), at) in last {
+        let account = account.query_row([series], |row| row.get(0))?;
+        let mut at = Some(at);
+        while let Some(last) = at {
+            let copies = copies(db, &mut readings, series, last, now.0)?;
+            let mut settled = of_account(db, account, copies)?;
+            settled.retain(|reading| reading.resets.map(UtcMs::nearest_minute) == Some(ends));
+            if let Some(reading) = settled.pop() {
+                open.push(reading);
+                break;
+            }
+            // A better copy of that minute says that another window was open.
+            let minute = last.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
+            // All that is nearest to it.
+            let (from, to) = (ends.0 - 30_000, ends.0 + 30_000);
+            let of = params![series, minute, now.0, from, to];
+            at = before.query_row(of, |row| row.get(0))?;
+        }
+    }
+    open.sort_by_cached_key(|reading| (reading.series(), reading.resets));
+    Ok(open)
 }
 
 /// See [`pacer_ports::Views::limit_history`].
@@ -277,6 +441,20 @@ pub fn history(db: &Connection, limit: &LimitId, since: UtcMs) -> Result<Vec<Lim
     of_account(db, account, history)
 }
 
+/// See [`pacer_ports::Views::limit_models`].
+pub fn models(db: &Connection) -> Result<Vec<LimitModel>> {
+    let sql = "SELECT provider, number, model FROM limit_model ORDER BY provider, number, model";
+    let mut select = db.prepare_cached(sql)?;
+    let found = select.query_map([], |row| {
+        Ok(LimitModel {
+            provider: ProviderId::new(row.get::<_, String>(0)?),
+            number: row.get(1)?,
+            model: row.get(2)?,
+        })
+    })?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The readings to answer with, of rows whose account is known from their series.
 fn of_account(db: &Connection, account: i64, rows: Vec<Stored>) -> Result<Vec<LimitReading>> {
     let account = match account {
@@ -284,6 +462,7 @@ fn of_account(db: &Connection, account: i64, rows: Vec<Stored>) -> Result<Vec<Li
         id => Some(AccountId::new(texts::read(db, id)?)),
     };
     let readings = rows.into_iter().map(|row| LimitReading {
+        linked: account.is_some() && row.reading.account.is_none(),
         account: account.clone(),
         ..row.reading
     });

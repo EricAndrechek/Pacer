@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use super::super::{Level, Login, State, headroom, judge_logins};
+use super::super::{Counts, Level, Login, Model, State, headroom, judge_logins};
 use super::*;
 
 pub(in crate::gate) fn window(id: &str, percent: f64, resets_in: Option<i64>) -> Window {
@@ -8,7 +8,7 @@ pub(in crate::gate) fn window(id: &str, percent: f64, resets_in: Option<i64>) ->
         account: "acme".to_owned(),
         id: id.to_owned(),
         label: id.to_owned(),
-        model: String::new(),
+        counts: Counts::Everything,
         percent,
         low_by: 0.0,
         refusing: false,
@@ -161,4 +161,23 @@ proptest! {
     fn a_limit_is_always_between_half_and_whole(window in any_window()) {
         prop_assert!((50..=99).contains(&window.safe_limit()));
     }
+}
+
+/// A limit of one model that nobody has seen yet stops whoever names none, and no other.
+#[test]
+fn a_limit_of_one_model_stops_that_model_by_any_of_its_names() {
+    let names = |all: &[&str]| Counts::Models(all.iter().map(|it| (*it).to_owned()).collect());
+    let named = |name: &str| Model::Named(name.to_owned());
+    let limits = [
+        Counts::Everything,
+        names(&["Large"]),
+        names(&["small-4", "agent-large-5-1"]),
+        Counts::SomeModel,
+    ];
+    let bound = |model: Model| limits.each_ref().map(|limit| model.is_bound_by(limit));
+    assert_eq!(bound(Model::Any), [true, true, true, true]);
+    assert_eq!(bound(named("agent-large-5-1")), [true, true, true, false]);
+    assert_eq!(bound(named("large")), [true, true, true, false]);
+    assert_eq!(bound(named("small")), [true, false, true, false]);
+    assert_eq!(bound(Model::Unclear), [true, false, false, false]);
 }

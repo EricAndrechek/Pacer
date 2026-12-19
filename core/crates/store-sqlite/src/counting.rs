@@ -7,13 +7,15 @@
 
 use std::ops::Range;
 
-use pacer_domain::{AccountId, AccountLink, Fact, Request, Usage, UsageTotal, UtcMs, settle};
+use pacer_domain::{
+    AccountId, AccountLink, Fact, ProviderId, Request, SessionId, Usage, UsageTotal, UtcMs, settle,
+};
 use pacer_ports::{ChangeSet, Deriver};
 use rusqlite::{Connection, params};
 
 use crate::error::{Result, UNREADABLE};
 use crate::limits::Readings;
-use crate::owners::{self, Owners};
+use crate::owners::Owners;
 use crate::places::Places;
 use crate::requests::{self, Stored};
 use crate::said::Lists;
@@ -66,6 +68,9 @@ pub struct Writing<'a> {
     /// The number of the last change.
     pub n: i64,
     pub done: ChangeSet,
+    /// Sessions whose readings have another account than before, or none, because of when
+    /// they were unheard.
+    pub unheard: Vec<(ProviderId, SessionId, UtcMs)>,
 }
 
 impl Writing<'_> {
@@ -220,11 +225,10 @@ impl Writing<'_> {
     }
 
     /// Moves requests to the account they are now known to belong to, after `link` was
-    /// stored. Only those it can be about are looked at.
-    pub fn move_requests(&mut self, link: &AccountLink) -> Result<()> {
-        let reach = owners::reach(self.db, link)?;
+    /// stored or got another date. Only those in its reach are looked at.
+    pub fn move_requests(&mut self, link: &AccountLink, reach: &Range<UtcMs>) -> Result<()> {
         self.memory.sums.write(self.db)?;
-        for used in self.sums_within(link, &reach)? {
+        for used in self.sums_within(link, reach)? {
             let account = self.memory.sums.key(self.db, used)?.account;
             let account = read_account(self.db, account)?;
             for stored in self.memory.reader.counted_in(self.db, used, 0, i64::MAX)? {

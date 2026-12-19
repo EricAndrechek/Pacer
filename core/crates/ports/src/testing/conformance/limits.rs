@@ -1,8 +1,11 @@
-use pacer_domain::{Fact, LimitReading, LimitScope, LoginId, SourceId, UtcMs, WindowId, WriterId};
+use pacer_domain::{
+    AccountLink, Fact, LimitModel, LimitReading, LimitScope, LoginId, Record, SessionId, SourceId,
+    UtcMs, WindowId, WriterId,
+};
 
 use super::super::generate::{self, START};
-use super::{Open, apply, batch, ok};
-use crate::{Topic, Views};
+use super::{Open, RULES, apply, batch, ok, usage};
+use crate::{ChangeSet, Cursor, Dim, Filter, Store, Topic, Views, WriterRole};
 
 const FOREVER: UtcMs = UtcMs(i64::MAX);
 
@@ -104,4 +107,211 @@ pub fn a_reading_from_the_future_hides_nothing(open: Open) {
     assert_eq!(latest(UtcMs(START)), [Some(0.97)]);
     assert_eq!(latest(UtcMs(START - 1)), []);
     assert_eq!(latest(FOREVER), [Some(0.01)]);
+}
+
+pub fn every_window_that_is_open_has_its_last_reading(open: Open) {
+    let store = open();
+    const MINUTE: i64 = 60_000;
+    let of_a_session = |minute: i64, percent, resets: i64| LimitReading {
+        account: None,
+        session: Some(SessionId::new("s1")),
+        resets: Some(UtcMs(START + resets)),
+        ..generate::reading(START + minute * MINUTE, percent)
+    };
+    // The session went to another login and back, and the server is not exact.
+    let (one, other) = (120 * MINUTE, 90 * MINUTE);
+    let facts = [
+        of_a_session(1, 60, one),
+        of_a_session(5, 99, one - 300),
+        of_a_session(10, 3, other),
+        of_a_session(20, 7, other + 200),
+        of_a_session(95, 99, one + 400),
+    ];
+    apply(&*store, batch(facts.map(Fact::from)));
+    let last = |minute| shares(&ok(store.open_limits(UtcMs(START + minute * MINUTE))).value);
+    assert_eq!(last(0), []);
+    assert_eq!(last(30), [Some(0.07), Some(0.99)]);
+    assert_eq!(last(100), [Some(0.99)]);
+    assert_eq!(last(121), []);
+}
+
+/// What a number counts stays known when a later copy of the same minute does not say it.
+pub fn a_number_keeps_every_model_seen(open: Open) {
+    let store = open();
+    let of_number = |at, label: Option<&str>| LimitReading {
+        scope: LimitScope::Model,
+        scope_of: Some("7".into()),
+        scope_is_number: true,
+        label: label.map(String::from),
+        ..generate::reading(at, 99)
+    };
+    let named = LimitReading {
+        scope_of: Some("flash".into()),
+        scope_is_number: false,
+        label: Some("Flash 2".into()),
+        ..of_number(START, None)
+    };
+    let models = || {
+        let models = ok(store.limit_models()).value;
+        models.into_iter().map(|it| it.model).collect::<Vec<_>>()
+    };
+    let facts = [of_number(START + 20, None), named].map(Fact::from);
+    apply(&*store, batch(facts));
+    assert_eq!(models(), Vec::<String>::new());
+    // It loses to the one that is there, and is news all the same.
+    let before = ok(store.revision());
+    let changed = apply(&*store, batch([of_number(START, Some("pro")).into()]));
+    assert_eq!(changed.topics, [Topic::Limits]);
+    assert!(changed.revision > before);
+    apply(
+        &*store,
+        batch([of_number(START + 60_000, Some("mini")).into()]),
+    );
+    assert_eq!(models(), ["mini", "pro"]);
+    let again = apply(&*store, batch([of_number(START, Some("pro")).into()]));
+    assert_eq!((again.unchanged, again.topics), (1, vec![]));
+    let first = ok(store.limit_models()).value.remove(0);
+    let expected = LimitModel {
+        provider: generate::provider(),
+        number: "7".into(),
+        model: "mini".into(),
+    };
+    assert_eq!(first, expected);
+}
+
+fn says(store: &dyn Store, now: i64) -> ChangeSet {
+    let mut ledger = ok(store.writer(WriterRole::Command));
+    ok(ledger.clock_says(UtcMs(now), &RULES))
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// For an hour the clock was three days ahead. When those three days are over, what was
+/// heard meanwhile is the newest, and not what it said then.
+pub fn a_clock_that_was_ahead_hides_nothing_later(open: Open) {
+    let store = open();
+    let mine = |at, percent| LimitReading {
+        writer: store.id().clone(),
+        ..generate::reading(at, percent)
+    };
+    let theirs = LimitReading {
+        source: SourceId::new("poll"),
+        ..generate::reading(START + 72 * HOUR, 41)
+    };
+    let link = |at, account| AccountLink {
+        writer: store.id().clone(),
+        ..generate::link(at, generate::account(account), None)
+    };
+    let used = |at, name: &str| {
+        let id = super::id(name);
+        let mut request = generate::request(at, id, 1);
+        (request.writer, request.session) = (store.id().clone(), None);
+        Fact::from(request)
+    };
+    let ahead = START + 72 * HOUR;
+    assert_eq!(says(&*store, START), ChangeSet::default());
+    let right = [mine(START, 40).into(), link(START, 0).into()];
+    apply(&*store, batch(right));
+    let wrong = [
+        mine(ahead + 60_000, 50).into(),
+        mine(ahead, 45).into(),
+        theirs.clone().into(),
+        link(ahead + 1, 1).into(),
+        used(ahead + 2 * HOUR, "r1"),
+    ];
+    apply(&*store, batch(wrong));
+
+    let changed = says(&*store, START + 2 * HOUR);
+    for topic in [Topic::Limits, Topic::Accounts, Topic::Usage] {
+        assert!(changed.topics.contains(&topic), "{topic:?}");
+    }
+    assert_eq!(changed.revision, ok(store.revision()));
+    // Heard before the clock was asked, and taken in after.
+    let since = [mine(START + HOUR, 97).into(), link(START + HOUR, 0).into()];
+    apply(&*store, batch(since));
+    assert_eq!(says(&*store, START + 2 * HOUR).topics, []);
+
+    for until in [START + 2 * HOUR, ahead + 3 * HOUR] {
+        let latest = ok(store.latest_limits(None, UtcMs(until))).value;
+        let (poll, mine): (Vec<_>, Vec<_>) = latest
+            .into_iter()
+            .partition(|it| it.source == theirs.source);
+        assert_eq!(shares(&mine), [Some(0.97)]);
+        // Of what another machine says nobody knows when it was said.
+        assert_eq!(poll.len(), usize::from(until > ahead));
+    }
+    // The two of the clock that was ahead, in one minute with the one before them.
+    let history = ok(store.limit_history(&mine(0, 0).limit(), UtcMs(0))).value;
+    assert_eq!(shares(&history), [Some(0.5), Some(0.97), Some(0.41)]);
+    let links = ok(store.account_links()).value;
+    let accounts: Vec<_> = links.into_iter().map(|link| link.account).collect();
+    assert_eq!(accounts, [0, 1, 0].map(generate::account));
+    let whose = usage(&*store, Filter::default(), &[Dim::Account]);
+    assert_eq!(whose.len(), 1);
+    assert_eq!(whose[0].0, [Some(generate::account(0).to_string())]);
+
+    // What was said is kept as it was said.
+    let (records, _) = ok(store.records_after(Cursor::default(), usize::MAX));
+    let said = |fact: Fact| records.contains(&Record::Fact(fact));
+    assert!(said(mine(ahead, 45).into()) && said(link(ahead + 1, 1).into()));
+}
+
+/// No window begins after now. So what is stored is right, and this clock is not.
+pub fn a_clock_that_is_behind_changes_nothing(open: Open) {
+    let store = open();
+    let mine = LimitReading {
+        writer: store.id().clone(),
+        ..generate::reading(START, 40)
+    };
+    let link = AccountLink {
+        writer: store.id().clone(),
+        ..generate::link(START - HOUR, generate::account(0), None)
+    };
+    apply(&*store, batch([mine.clone().into(), link.clone().into()]));
+    let before = ok(store.revision());
+    for now in [0, START - 30 * 24 * HOUR, START] {
+        let said = says(&*store, now);
+        assert_eq!((said.revision, said.topics), (before, vec![]), "{now}");
+    }
+    assert_eq!(ok(store.account_links()).value, [link]);
+    let latest = ok(store.latest_limits(None, FOREVER)).value;
+    assert_eq!(latest, [mine]);
+}
+
+/// The answers of a session named its account, and then they were kept from whoever
+/// listens. It can be on any login since.
+pub fn a_session_that_is_unheard_has_no_account(open: Open) {
+    let store = open();
+    let in_session = |at, percent, unheard| LimitReading {
+        account: None,
+        unheard,
+        source: SourceId::new(if unheard { "usage" } else { "statusline" }),
+        session: Some(generate::session(0)),
+        ..generate::reading(at, percent)
+    };
+    let link = |at, account| {
+        let account = generate::account(account);
+        Fact::from(generate::link(at, account, Some(generate::session(0))))
+    };
+    let whose = || {
+        let latest = ok(store.latest_limits(None, FOREVER)).value;
+        let whose = latest.into_iter().map(|it| (it.account, it.linked));
+        whose.collect::<Vec<_>>()
+    };
+    let acme = || (Some(generate::account(0)), true);
+    apply(&*store, batch([link(START, 0)]));
+    let first = in_session(START + HOUR, 41, false);
+    apply(&*store, batch([first.into()]));
+    assert_eq!(whose(), [acme()]);
+    let later = in_session(START + 4 * HOUR, 43, false);
+    apply(&*store, batch([later.into()]));
+    assert_eq!(whose(), [acme()]);
+    // Taken in late, and before the last one.
+    let unheard = in_session(START + 3 * HOUR, 12, true);
+    apply(&*store, batch([unheard.into()]));
+    assert_eq!(whose(), [acme(), (None, false), (None, false)]);
+    // Heard again.
+    apply(&*store, batch([link(START + 4 * HOUR, 1)]));
+    let globex = (Some(generate::account(1)), true);
+    assert_eq!(whose(), [acme(), globex, (None, false)]);
 }
