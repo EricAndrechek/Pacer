@@ -61,6 +61,18 @@
       "name": "update.automatic"
     },
     {
+      "here": true,
+      "name": "api.port",
+      "port": {
+        "asksForToken": false
+      },
+      "value": {
+        "address": "127.0.0.1",
+        "on": false,
+        "port": 7223
+      }
+    },
+    {
       "about": [
         "claude-code",
         "seven_day"

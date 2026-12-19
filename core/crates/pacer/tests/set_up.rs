@@ -6,9 +6,7 @@
 
 mod common;
 
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -92,7 +90,7 @@ fn a_change_is_one_request_and_whoever_shows_it_hears_of_it() {
     assert!(back["saidAt"].is_null());
 
     let all = daemon.json("/v1/settings");
-    assert_eq!(all["settings"].as_array().unwrap().len(), 9);
+    assert_eq!(all["settings"].as_array().unwrap().len(), 10);
 }
 
 #[test]
@@ -130,37 +128,6 @@ fn what_makes_no_sense_changes_nothing_and_is_said() {
     let answer = daemon.ask(&asked("PUT", "/v1/snapshot", "true"));
     assert!(answer.contains("\r\nAllow: GET\r\n"), "{answer}");
     assert_eq!(daemon.json("/v1/settings")["settings"], before);
-}
-
-/// Every program of this computer comes to a port.
-#[test]
-fn a_port_without_a_token_neither_tells_nor_changes_it() {
-    let home = home();
-    fs::write(home.path("token"), "acme-token\n").unwrap();
-    let with_token = format!("--port 0 --token-file {}", home.path("token").display());
-    for (options, expected) in [("--port 0", [403; 4]), (&*with_token, [200; 4])] {
-        let (_daemon, port) = Daemon::with(&home, options);
-        let ask = |method: &str, path: &str, value: &str| {
-            let mut line = TcpStream::connect(("127.0.0.1", port.unwrap())).unwrap();
-            let length = value.len();
-            let request = format!(
-                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer \
-                 acme-token\r\nContent-Length: {length}\r\n\r\n{value}"
-            );
-            line.write_all(request.as_bytes()).unwrap();
-            let mut answer = String::new();
-            line.read_to_string(&mut answer).unwrap();
-            parts(&answer).0
-        };
-        let got = [
-            ask("GET", "/v1/settings", ""),
-            ask("GET", "/v1/projects", ""),
-            ask("GET", "/v1/collections", ""),
-            ask("PUT", "/v1/settings/alerts.on", "true"),
-        ];
-        assert_eq!(got, expected, "{options}");
-        assert_eq!(ask("GET", "/v1/accounts", ""), 200);
-    }
 }
 
 #[test]

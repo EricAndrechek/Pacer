@@ -1,6 +1,8 @@
 //! `pacer config`: every setting of `core/docs/settings.md` by its name, for whoever has no
 //! window to set it in, and for scripts.
 
+pub mod port;
+
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use crate::args::misused;
 use crate::open::Pacer;
 use crate::projects::{known, one_called, with_projects};
 use crate::usage::plain;
+use port::Token;
 
 const HELP: &str = "\
 pacer config [--json]: everything that is set, and what holds where nothing is.
@@ -26,6 +29,10 @@ pacer config [--json]: everything that is set, and what holds where nothing is.
   set NAME FIELD=VALUE ...
                        sets only these fields; `FIELD=` takes one out
   unset NAME           takes back what was set
+  token                whether there is a token for the API's port
+  token make           makes one
+  token set            sets the one that comes in, as from `< FILE`
+  token remove         has none any more
 
 VALUE is JSON, or on or off. These are all the names:
 
@@ -37,6 +44,11 @@ VALUE is JSON, or on or off. These are all the names:
   alert.rule/ID                name=Busy metric=day_cost above=100
   alert.day_cost, alert.reset, alert.early_reset, alert.day_summary
   alerts.on, online.limits, online.prices, online.keychain, update.automatic
+  api.port                     on port=7223 address=127.0.0.1
+
+With `api.port` on, other programs can ask Pacer at that address. Without a
+token, whoever can reach it can read what you used, when, in which projects and
+with which accounts. At 127.0.0.1 that is every program on this computer.
 
 `pacer projects` joins projects. What each means and which fields it has:
 https://github.com/EricAndrechek/Pacer/blob/main/core/docs/settings.md
@@ -49,6 +61,7 @@ enum Task {
     Get(String),
     Set(String, Vec<String>),
     Unset(String),
+    Token(Token),
 }
 
 /// What to print.
@@ -61,12 +74,17 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::Help | Task::List => {
             let pacer = Pacer::for_limits(Arc::new(SystemClock))?;
             let all = pacer.answers(|answers| answers.settings())?;
+            let name = SettingName::ApiPort.word();
+            let port = all.settings.iter().find(|it| it.name == name);
+            let port = port::port(&pacer, port.and_then(|it| it.value.as_ref()));
+            let all = all.with_port(&port);
             return Ok(if json {
                 to_json(&all) + "\n"
             } else {
                 list(&all)
             });
         }
+        Task::Token(task) => return port::token(*task, json),
         Task::Get(name) => (name, None),
         Task::Set(name, said) => (name, Some(said)),
         Task::Unset(name) => (name, Some(&vec![])),
@@ -121,7 +139,14 @@ fn now(
             understood.map_err(|why| Failure::misused(wrong(&why)))?.0
         }
     };
-    pacer.answers(|answers| answers.one_setting(&name))
+    let now = pacer.answers(|answers| answers.one_setting(&name))?;
+    Ok(match name {
+        SettingName::ApiPort => {
+            let port = port::port(pacer, now.setting.value.as_ref());
+            now.with_port(&port)
+        }
+        _ => now,
+    })
 }
 
 /// The word and what comes after it, with the id of a project where somebody typed its name.
@@ -168,6 +193,10 @@ fn value(said: &[String], now: Option<Value>) -> Result<Value, Failure> {
         _ => Map::new(),
     };
     for word in said {
+        if let Some(on) = switch(word) {
+            fields.insert("on".to_owned(), Value::Bool(on == 1));
+            continue;
+        }
         let Some((field, value)) = word.split_once('=') else {
             let word = plain(word);
             return Err(Failure::misused(format!(
@@ -205,6 +234,9 @@ fn line(setting: &Setting) -> String {
     if let Some(problem) = &setting.problem {
         let _ = writeln!(line, "    What was set cannot be used: {problem}.");
     }
+    for note in port::notes(setting) {
+        let _ = writeln!(line, "    {}", plain(&note));
+    }
     line
 }
 
@@ -240,10 +272,22 @@ fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
         [] | ["list"] => Task::List,
         ["get", name] => Task::Get(name.to_owned()),
         ["unset", name] => Task::Unset(name.to_owned()),
+        ["token"] => Task::Token(Token::Look),
+        ["token", "make"] => Task::Token(Token::Make),
+        ["token", "set"] => Task::Token(Token::Set),
+        ["token", "remove"] => Task::Token(Token::Remove),
+        // Not with what was typed: it may be the token.
+        ["token", ..] => {
+            return Err(Failure::misused(
+                "`pacer config token` takes nothing, `make`, `set` or `remove`. The token itself \
+                 comes from the input: `pacer config token set < FILE`.",
+            ));
+        }
         ["set", name, _, ..] => Task::Set(name.to_owned(), said[2..].to_vec()),
         _ => {
             return Err(Failure::misused(
-                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE` or `unset NAME`.",
+                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE`, `unset NAME` or \
+                 `token`.",
             ));
         }
     };
@@ -265,6 +309,8 @@ mod tests {
             ("--json", (Task::List, true)),
             ("get alert.reset", (Task::Get(name()), false)),
             ("unset alert.reset", (Task::Unset(name()), false)),
+            ("token", (Task::Token(Token::Look), false)),
+            ("token make", (Task::Token(Token::Make), false)),
             (
                 "set alert.reset a=1 b=2",
                 (
@@ -278,6 +324,9 @@ mod tests {
         for line in ["get", "set alert.reset", "alert.reset", "--all", "get a b"] {
             assert_eq!(parse(line).expect_err(line).code, 1, "{line}");
         }
+        // Never here: the shell keeps it, and everybody can see it.
+        let failure = parse("token set hunter2").unwrap_err();
+        assert!(failure.code == 1 && !failure.message.contains("hunter2"));
         assert!(HELP.lines().all(|line| line.chars().count() <= 80));
     }
 
@@ -305,6 +354,11 @@ mod tests {
                 "day_usd= week_usd=80 on=off",
                 budget,
                 json!({ "on": false, "week_usd": 80, "icon": "x" }),
+            ),
+            (
+                "on port=7300",
+                json!({ "address": "127.0.0.1", "on": false, "port": 7223 }),
+                json!({ "address": "127.0.0.1", "on": true, "port": 7300 }),
             ),
             (
                 "name=Acme at=[75,90]",
