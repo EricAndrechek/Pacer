@@ -69,6 +69,12 @@ private struct TodayCards: View {
     let onToday: () -> Void
     @State private var today = Answer<TodaysParts>()
 
+    private struct Question: Equatable, Sendable {
+        var account: String?
+        /// The rows have the colors of their models in them, and those can change.
+        var colors: UInt64
+    }
+
     var body: some View {
         let parts = today.value
         VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
@@ -77,8 +83,9 @@ private struct TodayCards: View {
             PerModelTodayCard(today: parts).layoutShiftProbe("per-model")
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
-        .reads($today, on: [.usage], for: account, atMostEvery: .seconds(5)) {
-            try await TodaysParts($0, account: $1)
+        .reads($today, on: [.usage], for: Question(account: account, colors: PacerModelPaletteSignal.shared.generation),
+               atMostEvery: .seconds(5)) {
+            try await TodaysParts($0, account: $1.account)
         }
     }
 }
