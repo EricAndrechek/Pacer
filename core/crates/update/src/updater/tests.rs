@@ -296,8 +296,8 @@ fn two_at_once() {
     let machine = Machine::new();
     machine.publish(&feed(vec![machine.offer("0.2.0", NEW)]));
     let program = Program::at(machine.path()).unwrap();
-    let lock = File::create(machine.data().join(LOCK)).unwrap();
-    lock.try_lock().unwrap();
+    let lock = Lock(File::create(machine.data().join(LOCK)).unwrap());
+    lock.0.try_lock().unwrap();
     assert_eq!(machine.run(), Err(UpdateError::Busy));
     drop(lock);
 
