@@ -110,9 +110,12 @@ fn id(name: &str) -> ProjectId {
 
 fn choice(project: &str, other: &str, one: bool, at: i64) -> ProjectChoice {
     ProjectChoice {
-        project: id(project),
-        other: id(other),
-        one,
+        pair: ProjectPair {
+            project: id(project),
+            other: id(other),
+            one,
+            extras: Extras::default(),
+        },
         at: UtcMs(at),
     }
 }
@@ -831,8 +834,8 @@ proptest! {
         let mut choices = choices;
         choices.push(last.clone());
         let projects = Projects::new(&looks.iter().collect::<Vec<_>>(), &[], &choices);
-        let one = projects.shown_as(&last.project) == projects.shown_as(&last.other);
-        prop_assert_eq!(one, last.one);
+        let one = projects.shown_as(&last.pair.project) == projects.shown_as(&last.pair.other);
+        prop_assert_eq!(one, last.pair.one);
     }
 
     #[test]

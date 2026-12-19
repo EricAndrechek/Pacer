@@ -39,7 +39,7 @@ folders, as it is in none.
 ### `project.pair/<project>/<project>`: one project, or two
 
 ```json
-{"name":"project.pair/folder:w1:%2Fw%2Fapp/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"project":"folder:w1:/w/app","other":"git:github.com/acme/app","one":true},"at":1766000000000,"writer":"w1"}
+{"name":"project.pair/folder:w1:%2Fw%2Fapp/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"one":true,"other":"git:github.com/acme/app","project":"folder:w1:/w/app"},"at":1766000000000,"writer":"w1"}
 ```
 
 With `one`, `project` is part of `other`, and both are shown as that one. Without, they stay two,
@@ -58,7 +58,7 @@ Without one a client has a colour of its own making for each project.
 ### `project.budget/<project>`
 
 ```json
-{"name":"project.budget/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"on":true,"day_usd":20.0,"week_usd":80.0},"at":1766000000000,"writer":"w1"}
+{"name":"project.budget/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"day_usd":20.0,"on":true,"week_usd":80.0},"at":1766000000000,"writer":"w1"}
 ```
 
 One of the two amounts, or both. A day is the calendar's, a week is today and the six days before
@@ -73,7 +73,7 @@ random and for good; the others refer to it.
 ### `collection/<id>`
 
 ```json
-{"name":"collection/c1","scope":"everywhere","value":{"name":"Acme","hex":"#eb5757","order":1,"projects":["git:github.com/acme/app"],"inside":["c2"],"except":["git:github.com/acme/legacy"]},"at":1766000000000,"writer":"w1"}
+{"name":"collection/c1","scope":"everywhere","value":{"except":["git:github.com/acme/legacy"],"hex":"#eb5757","inside":["c2"],"name":"Acme","order":1,"projects":["git:github.com/acme/app"]},"at":1766000000000,"writer":"w1"}
 ```
 
 `name` is what it is called. They are listed by `order`, the smallest first and 0 where it is
@@ -101,7 +101,7 @@ computer says any is its own matter (`alerts.on`); what there is to say holds ev
 ### `alert.limit/<agent>/<limit>`: how full a limit is
 
 ```json
-{"name":"alert.limit/claude-code/seven_day","scope":"everywhere","value":{"on":true,"at":[75,90]},"at":1766000000000,"writer":"w1"}
+{"name":"alert.limit/claude-code/seven_day","scope":"everywhere","value":{"at":[75,90],"on":true},"at":1766000000000,"writer":"w1"}
 ```
 
 `<limit>` is the `identity` that [the API](api.md) gives a limit: `seven_day`, or `week|Large|`
@@ -112,7 +112,7 @@ counts only some models nothing. One whose limit is gone waits for it to come ba
 ### `alert.rule/<id>`: a rule of somebody's own
 
 ```json
-{"name":"alert.rule/r1","scope":"everywhere","value":{"name":"Busy week","on":true,"metric":"week_cost","above":300.0,"account":"anthropic/acme"},"at":1766000000000,"writer":"w1"}
+{"name":"alert.rule/r1","scope":"everywhere","value":{"above":300.0,"account":"anthropic/acme","metric":"week_cost","name":"Busy week","on":true},"at":1766000000000,"writer":"w1"}
 ```
 
 | `metric` | `above` is |
@@ -131,7 +131,7 @@ How full a limit is has one place, `alert.limit`, so that no two can disagree.
 {"name":"alert.day_cost","scope":"everywhere","value":{"on":true,"usd":50.0},"at":1766000000000,"writer":"w1"}
 {"name":"alert.reset","scope":"everywhere","value":{"on":true},"at":1766000000000,"writer":"w1"}
 {"name":"alert.early_reset","scope":"everywhere","value":{"on":false},"at":1766000000000,"writer":"w1"}
-{"name":"alert.day_summary","scope":"everywhere","value":{"on":true,"hour":21},"at":1766000000000,"writer":"w1"}
+{"name":"alert.day_summary","scope":"everywhere","value":{"hour":21,"on":true},"at":1766000000000,"writer":"w1"}
 ```
 
 | | Says | Where nothing was said |
