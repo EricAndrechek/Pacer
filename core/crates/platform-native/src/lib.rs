@@ -2,6 +2,8 @@
 //! the interface `pacer-ports` has for it; nothing else in Pacer starts a
 //! process or asks for the time.
 
+#[cfg(unix)]
+pub mod background;
 mod clock;
 pub mod commands;
 #[cfg(unix)]

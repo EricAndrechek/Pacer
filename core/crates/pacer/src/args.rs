@@ -31,7 +31,14 @@ pub enum Command {
 pub struct DaemonArgs {
     pub port: Option<u16>,
     pub token_file: Option<PathBuf>,
+    /// At a low priority, with a log of its own.
+    pub in_background: bool,
+    /// For as long as whoever started it is there.
+    pub while_stdin_open: bool,
 }
+
+/// [`DaemonArgs::in_background`], as it is typed.
+pub const IN_BACKGROUND: &str = "in-background";
 
 /// `pacer usage`, as it was typed. Dates are read later, when it is known what day
 /// it is.
@@ -155,6 +162,12 @@ that one. `pacer update --help` says when it looks for one itself.
                      this computer can ask. The Mac app uses 7223.
   --token-file FILE  at the port, only answer programs that know what is in
                      FILE: they send the header “Authorization: Bearer …”.
+
+How Pacer.app starts it, as nothing else there can say so:
+  --in-background    what it says goes to daemon.log in Pacer's data folder, and
+                     on a Mac it makes way for what you work with
+  --while-stdin-open ends when its input does, which is when whoever started it
+                     has ended, however that came
 ";
 
 pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
@@ -203,6 +216,8 @@ fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Long("token-file") => {
                 asked.token_file = Some(words.value().map_err(misused)?.into());
             }
+            Long(IN_BACKGROUND) => asked.in_background = true,
+            Long("while-stdin-open") => asked.while_stdin_open = true,
             other => return Err(misused(other.unexpected())),
         }
     }
@@ -353,6 +368,15 @@ mod tests {
             Ok(Command::Daemon(DaemonArgs {
                 port: Some(7223),
                 token_file: Some("t".into()),
+                ..DaemonArgs::default()
+            }))
+        );
+        assert_eq!(
+            parse("daemon --in-background --while-stdin-open"),
+            Ok(Command::Daemon(DaemonArgs {
+                in_background: true,
+                while_stdin_open: true,
+                ..DaemonArgs::default()
             }))
         );
     }

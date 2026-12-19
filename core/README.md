@@ -23,7 +23,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/reports` | what Pacer tells its makers when it crashes and once a day, and how somebody says no ([reports](docs/reports.md)). Absent without `online` too |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |
 | `crates/sign` | `pacer-sign`, which writes and signs that feed |
-| `install` | the install script, the release build, and their tests in containers |
+| `install` | the install script, the release builds for Linux and for Pacer.app, and tests in containers |
 | `xtask` | the checks below that the compiler cannot make |
 
 The crates still to come, and what each may use, are in `xtask/src/edges.rs`.
@@ -48,7 +48,19 @@ node --test plugins/tests/*.test.mjs
 `pacer setup` in such a build changes settings only below the folder in `PACER_SETUP_ONLY_IN`.
 
 On a Mac someone is using, put `taskpolicy -c utility` in front. CI runs the same on
-Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml`.
+Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml`, and the tests
+once more on a Mac when a change is on main.
+
+The program as it is in Pacer.app, for Apple silicon and Intel:
+
+```sh
+install/build-mac.sh FOLDER          # FOLDER/pacer
+install/build-mac.sh FOLDER native   # for this Mac alone
+```
+
+It has the statusline step inside, for both, and neither the updater nor an address to send
+anything to. In the app it is called `pacerd`, and is the command line for whoever starts it through
+a link called `pacer`. `pacer daemon --help` has the two options with which the app starts it.
 
 The Linux program as it is released, its install script and its updates, with Docker:
 
