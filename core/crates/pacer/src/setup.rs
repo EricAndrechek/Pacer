@@ -227,8 +227,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
                 return Ok(2);
             }
         }
-        // Before there is a daemon: the first one reads years of history, and sets nothing until
-        // it is through.
+        // Before the rest: that ends with a daemon, which then goes by it from the start.
         let alerts = options.alerts.map(alerts::turn);
         let done = apply::apply(&here, &plan, SystemClock.now())?;
         print(&format!("\n{}", say::done(&here, &plan, &done)))?;
