@@ -40,8 +40,28 @@ import Testing
         #expect(site.hex == "#2f80ed")
         #expect(site.budget?.dayUSD == 1.5)
         #expect(site.budget?.usedInWeekUSD == 0.560517)
+        #expect(answer.projects.map(\.state) == ["repository", "gone"])
         #expect(answer.pairs.first?.one == false)
         #expect(answer.suggestions.isEmpty)
+        #expect(answer.others.isEmpty)
+    }
+
+    @Test func theProjectsInAFolder() async throws {
+        let (client, daemon) = try client(of: "projects-in-a-folder.json")
+        defer { daemon.stop() }
+        let answer = try await client.projects(inside: "/work/*/site")
+        #expect(daemon.questions == ["/v1/projects?inside=/work/%2A/site"])
+        #expect(answer.projects.map(\.name) == ["site"])
+    }
+
+    @Test func whereInAProject() async throws {
+        let (client, daemon) = try client(of: "usage-of-subfolders.json")
+        defer { daemon.stop() }
+        let answer = try await client.usage(UsageQuestion(by: [.subfolder, .project]))
+        #expect(daemon.questions == ["/v1/usage?by=subfolder,project"])
+        let site = answer.rows.filter { $0.project == "folder:w1:/work/acme/site" }
+        #expect(site.map(\.subfolder) == [""])
+        #expect(answer.subfolders?.first { $0.id == "" }?.path != nil)
     }
 
     @Test func theCollections() async throws {

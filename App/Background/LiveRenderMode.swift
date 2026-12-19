@@ -32,6 +32,12 @@ enum LiveRenderMode {
         /// The detail of today, and that of the session that cost the most today: all of it, where
         /// the app has as much as fits.
         case day, session
+        /// The Projects tab.
+        case projects
+        /// The detail of the project that cost the most.
+        case project
+        /// The sheets over the Projects tab, to join projects and to make collections.
+        case projectSheets
     }
 
     private struct Picture {
@@ -133,7 +139,7 @@ enum LiveRenderMode {
                     EngineLine()
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
-        case .sidebar, .feedback:
+        case .sidebar, .feedback, .projectSheets:
             nil
         case .history:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(
@@ -146,6 +152,10 @@ enum LiveRenderMode {
         case .session:
             Picture(name: "", width: 620, view: AnyView(
                 SessionDetailView(id: await dearestSession() ?? "none", project: "its project").frame(height: 760)))
+        case .projects:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ProjectsView()))
+        case .project:
+            Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
         }
     }
 
@@ -154,12 +164,24 @@ enum LiveRenderMode {
         return try? await DayUsed(CoreFeed.shared.client, today).sessions.max { $0.cost < $1.cost }?.id
     }
 
+    private static func dearestProject() async -> ProjectDetailView {
+        let tab = ProjectsTab.Question(account: UsageScope.shared.accountId, range: .ninetyDays)
+        let first = try? await ProjectsTab(CoreFeed.shared.client, tab).rows.first
+        return ProjectDetailView(id: first?.id ?? "none", name: first?.label ?? "its project", range: tab.range)
+    }
+
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .frame, .history, .models, .day, .session: []
+        case .label, .menu, .frame, .history, .models, .day, .session, .project: []
         case .sidebar: sidebars
         case .feedback: feedbackWindows
+        case .projects: ProjectsRender.states.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
+        case .projectSheets: ProjectsRender.sheets.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
         }
     }
 

@@ -73,6 +73,11 @@ impl ProjectId {
         self.as_str().strip_prefix(FOLDER)?.split_once(':')
     }
 
+    /// The path or the address in it.
+    pub fn place(&self) -> &str {
+        place(self)
+    }
+
     /// Whether it is what agents of Claude Desktop did: in many folders, so in none.
     pub fn is_of_agents(&self) -> bool {
         self.on_machine().is_some_and(|(_, place)| place == AGENTS)
@@ -92,6 +97,19 @@ pub(super) fn outside_worktrees(folder: &str) -> &str {
         Some(end) if end > 0 => &folder[..end],
         _ => folder,
     }
+}
+
+/// A folder in a place for worktrees, in three: the folder around that place, the top of the
+/// worktree, and where in it the folder is.
+pub(super) fn in_worktree(folder: &str) -> Option<(&str, &str, &str)> {
+    let around = outside_worktrees(folder);
+    let rest = &folder[around.len()..];
+    let place = WORKTREES.iter().find(|place| rest.starts_with(**place))?;
+    let name = around.len() + place.len();
+    let end = folder[name..].find(['/', '\\']);
+    let end = end.map_or(folder.len(), |length| name + length);
+    let inside = folder[end..].trim_start_matches(['/', '\\']);
+    Some((around, &folder[..end], inside))
 }
 
 /// Whether an agent of Claude Desktop had `folder` for one session. Somebody can have a

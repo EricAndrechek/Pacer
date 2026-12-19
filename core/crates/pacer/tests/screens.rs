@@ -20,11 +20,11 @@ use pacer_api::About;
 use pacer_daemon::{Door, Hub, Parts, Server};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{Extras, Fact, FolderObservation, FolderState, Repository, UtcMs, Zone};
 use pacer_engine::Rules;
 use pacer_ports::testing::ManualClock;
 use pacer_ports::{Batch, Deriver, Store, WriterRole};
-use pacer_source_claude::API_WINDOWS;
+use pacer_source_claude::{API_WINDOWS, provider};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
@@ -86,12 +86,36 @@ fn set_up(store: &SqliteStore, rules: &dyn Deriver, now: i64) {
         at += 1000;
         name.change(Some(value), UtcMs(at), store.id().clone())
     });
+    let looks = [
+        look(store, now, "/work/acme/site", FolderState::Repository),
+        look(store, now, "/work/globex/api", FolderState::Gone),
+    ];
     let batch = Batch {
+        facts: looks.into(),
         settings: said.into(),
         ..Batch::default()
     };
     let mut ledger = store.writer(WriterRole::Command).unwrap();
     ledger.apply(batch, rules).unwrap();
+}
+
+/// What was found at a folder, at its top if it is a repository.
+fn look(store: &SqliteStore, at: i64, folder: &str, state: FolderState) -> Fact {
+    let repository = (state == FolderState::Repository).then(|| Repository {
+        main: folder.to_owned(),
+        top: folder.to_owned(),
+        ..Repository::default()
+    });
+    Fact::from(FolderObservation {
+        provider: provider(),
+        writer: store.id().clone(),
+        at: UtcMs(at),
+        folder: folder.to_owned(),
+        state,
+        temporary: false,
+        repository,
+        extras: Extras::default(),
+    })
 }
 
 /// Answers from the history, as at its end, for as long as the test runs.

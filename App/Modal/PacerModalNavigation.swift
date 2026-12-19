@@ -114,10 +114,8 @@ private struct PacerModalRouter: View {
 
     var body: some View {
         switch destination {
-        // It takes the place of its line as it is built, as the tabs do in `ContentView`.
-        case .project(_, let name, _):
-            PacerModalContent(title: name) { Text("This is not here yet.").foregroundStyle(.secondary) }
         case .day(let day): DayDetailView(day: day)
+        case .project(let id, let name, let range): ProjectDetailView(id: id, name: name, range: range)
         case .session(let id, let project): SessionDetailView(id: id, project: project)
         }
     }

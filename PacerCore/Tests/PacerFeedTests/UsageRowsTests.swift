@@ -16,8 +16,7 @@ import Testing
     }
 
     private func recorded(_ name: String) async throws -> Usage {
-        let screens = URL(filePath: #filePath).appending(path: "../../../../core/crates/pacer/tests/screens")
-        return try await usage(String(contentsOf: screens.standardizedFileURL.appending(path: name), encoding: .utf8))
+        try await usage(Recorded.text(name))
     }
 
     @Test func aSessionHasItsModelItsProjectAndWhatItUsedInThatTime() async throws {

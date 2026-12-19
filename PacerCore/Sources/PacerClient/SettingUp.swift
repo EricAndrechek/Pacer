@@ -16,8 +16,10 @@ extension PacerClient {
         try await answer(name.path)
     }
 
-    public func projects() async throws -> Projects {
-        try await answer("/v1/projects")
+    /// With `inside`, only those whose own folder is this one or in it, or is like it where it has a
+    /// `*` or `?`, as `collection.folders` would have them. Pairs and suggestions are always all.
+    public func projects(inside folder: String? = nil) async throws -> Projects {
+        try await answer("/v1/projects", [("inside", folder)])
     }
 
     public func collections() async throws -> Collections {

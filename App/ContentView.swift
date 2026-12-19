@@ -92,8 +92,9 @@ struct ContentView: View {
     private var tab: some View {
         switch open {
         case .history: HistoryView()
+        case .projects: ProjectsView()
         case .models: ModelsView()
-        case .dashboard, .projects, .settings:
+        case .dashboard, .settings:
             Text("\(open.title) is not here yet.").foregroundStyle(.secondary)
         }
     }

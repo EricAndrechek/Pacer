@@ -88,6 +88,8 @@ public struct Settings: Decodable, Sendable, Equatable {
 public struct Projects: Decodable, Sendable, Equatable {
     /// By id.
     public let projects: [Project]
+    /// What to show for the ids of the other lists that are no project of their own.
+    public let others: [Other]
     public let pairs: [Pair]
     public let suggestions: [Suggestion]
 
@@ -97,11 +99,21 @@ public struct Projects: Decodable, Sendable, Equatable {
         /// The folder on this computer.
         public let path: String?
         public let repository: String?
+        /// What was at `path` when Pacer looked last, within a day: `repository`, `plain` or `gone`.
+        /// Nil where nobody could look.
+        public let state: String?
         /// Other ids that count for it.
         public let also: [String]?
         /// Its colour, if somebody chose one.
         public let hex: String?
         public let budget: Budget?
+    }
+
+    public struct Other: Decodable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let path: String?
+        public let repository: String?
     }
 
     public struct Budget: Decodable, Sendable, Equatable {

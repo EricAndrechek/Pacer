@@ -154,7 +154,7 @@ fn answer(
         "/v1/usage/daily" => Reply::json(&answers.daily(number("days"), whose()?.as_ref())?),
         "/v1/usage/models" => Reply::json(&answers.models(whose()?.as_ref())?),
         "/v1/settings" => Reply::json(&answers.settings()?),
-        "/v1/projects" => Reply::json(&answers.projects()?),
+        "/v1/projects" => Reply::json(&answers.projects(given("inside"))?),
         "/v1/collections" => Reply::json(&answers.collections()?),
         _ => Reply::text(404, "Not Found\n"),
     })
