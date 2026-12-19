@@ -1,5 +1,5 @@
 //! The service manager of a Mac, asked through `launchctl`. Nothing here needs more rights
-//! than the person has, and nothing is said of a service that is not asked for by name.
+//! than the person has.
 //!
 //! What `launchctl print` shows is for people, and Apple says that it can change. So what is
 //! not found in it is taken for not known, and never for trouble.
