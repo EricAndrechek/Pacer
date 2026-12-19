@@ -8,7 +8,7 @@
 //! `plan` looks and decides, `say` shows it, `apply` does it.
 
 mod apply;
-mod carried;
+pub mod carried;
 mod claude;
 mod fence;
 mod options;
@@ -38,9 +38,11 @@ use pacer_store_sqlite::SqliteStore;
 
 use crate::open::Pacer;
 use crate::{Failure, print};
-use record::Record;
 
-pub use record::refresh;
+pub use claude::{Claude, Settings};
+pub use plan::{elsewhere, is_silent, places};
+pub use record::{Record, refresh};
+pub use service::NAME as SERVICE;
 
 /// Where setup works.
 pub struct Here {

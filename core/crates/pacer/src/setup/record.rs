@@ -4,6 +4,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use pacer_platform_native::files::{make_folder, put};
@@ -100,16 +101,35 @@ impl Record {
 }
 
 /// The right to change what setup writes, until it is dropped. `None` while another
-/// Pacer has it. The file stays: deleting it would give the right to two.
+/// Pacer has it.
 pub fn only_one(data: &Path) -> io::Result<Option<File>> {
-    make_folder(data)?;
-    let mut options = File::options();
-    let file = options.create(true).append(true).open(data.join(LOCK))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
+    let path = data.join(LOCK);
+    loop {
+        make_folder(data)?;
+        let mut options = File::options();
+        options.create(true).append(true).mode(0o600);
+        let file = options.open(&path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+        // `leave` may have deleted it just now, and then this is the right to nothing.
+        let (ours, there) = (file.metadata()?.ino(), fs::metadata(&path));
+        if there.is_ok_and(|there| there.ino() == ours) {
+            return Ok(Some(file));
+        }
     }
+}
+
+/// Deletes the lock and the folder, if nothing else is left in it.
+pub fn leave(data: &Path, only: File) {
+    let files = fs::read_dir(data).into_iter().flatten().flatten();
+    if files.map(|file| file.file_name()).all(|name| name == LOCK) {
+        let _ = fs::remove_file(data.join(LOCK));
+        let _ = fs::remove_dir(data);
+    }
+    drop(only);
 }
 
 /// Brings the copies that setup wrote to what this program carries, after an update. One

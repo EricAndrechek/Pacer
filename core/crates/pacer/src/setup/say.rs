@@ -9,6 +9,7 @@ use super::plan::{Plan, Service, Why};
 use super::remove::{self, Back};
 use super::service::NAME;
 use super::{Here, apply, carried};
+use crate::open::Pacer;
 
 /// What Pacer sends anywhere, for the person to know before they say yes. Nothing today.
 ///
@@ -415,7 +416,7 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     } else {
         "Everything is as it was before `pacer setup`."
     }]);
-    if remove::has_history(&here.data) {
+    if Pacer::has_store(&here.data) {
         text.part([format!("Your history stays in {}.", here.short(&here.data))]);
     }
     text.done()

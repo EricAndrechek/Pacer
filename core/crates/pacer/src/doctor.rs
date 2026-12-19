@@ -1,5 +1,252 @@
-use crate::Failure;
+//! `pacer doctor`: looks at everything that has to be right, and says what to do where it
+//! is not. It repairs nothing itself.
+//!
+//! What it says gets pasted into issues. So accounts are named by the last characters of
+//! their ids, as the API does, files by their place in the home folder, and nothing is
+//! quoted that Pacer did not write.
+
+mod claude;
+mod daemon;
+mod limits;
+mod store;
+mod time;
+
 use std::ffi::OsString;
-pub fn run(_: Vec<OsString>) -> Result<u8, Failure> {
-    Ok(0)
+use std::fmt::Write;
+
+use lexopt::prelude::{Long, Short};
+use pacer_platform_native::SystemClock;
+use pacer_ports::Clock;
+use serde::Serialize;
+
+use crate::open::VERSION;
+use crate::setup::{Claude, Here, Record, places};
+use crate::{Failure, print};
+
+const HELP: &str = "\
+pacer doctor [--json]: whether everything works. Each line says what is, and what
+to type where something is wrong. It repairs nothing itself.
+
+  ok  right
+  --  good to know
+  !!  something to do
+  ??  could not be looked at
+
+Accounts are named by the last four characters of their ids, and there is no
+name, address or token in it, so it can go into an issue as it is.
+
+Exit code 0: all is right. 1: there is something to do. 2: something could not be
+looked at.
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Ok,
+    Note,
+    /// Something to do.
+    Todo,
+    /// Could not be looked at.
+    Unknown,
+}
+
+/// One line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    /// What it is about, in a word. Several can be about the same.
+    pub about: &'static str,
+    pub state: State,
+    pub text: String,
+    /// What to type, a command to a line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub run: Vec<String>,
+}
+
+impl Check {
+    fn new(about: &'static str, state: State, text: impl Into<String>) -> Self {
+        Self {
+            about,
+            state,
+            text: text.into(),
+            run: vec![],
+        }
+    }
+
+    pub fn ok(about: &'static str, text: impl Into<String>) -> Self {
+        Self::new(about, State::Ok, text)
+    }
+
+    pub fn note(about: &'static str, text: impl Into<String>) -> Self {
+        Self::new(about, State::Note, text)
+    }
+
+    pub fn todo(about: &'static str, text: impl Into<String>) -> Self {
+        Self::new(about, State::Todo, text)
+    }
+
+    pub fn unknown(about: &'static str, text: impl Into<String>) -> Self {
+        Self::new(about, State::Unknown, text)
+    }
+
+    #[must_use]
+    pub fn run(mut self, command: impl Into<String>) -> Self {
+        self.run.push(command.into());
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Report<'a> {
+    schema_version: u32,
+    version: &'a str,
+    system: String,
+    /// The worst of the checks.
+    result: State,
+    checks: &'a [Check],
+    accounts: &'a [limits::Account],
+}
+
+pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
+    let mut words = lexopt::Parser::from_args(words);
+    let mut json = false;
+    let misused = |error: lexopt::Error| {
+        Failure::misused(format!(
+            "{error}. `pacer doctor --help` says what there is."
+        ))
+    };
+    while let Some(word) = words.next().map_err(misused)? {
+        match word {
+            Short('h') | Long("help") => return print(HELP),
+            Long("json") => json = true,
+            other => return Err(misused(other.unexpected())),
+        }
+    }
+
+    let here = Here::find()?;
+    let now = SystemClock.now();
+    let record = Record::read(&here.data).unwrap_or_default();
+    let claude = Claude::find(&places(&here));
+    let mut checks = vec![];
+    let store = store::look(&here, &mut checks);
+    claude::look(&here, &claude, record.as_ref(), &mut checks);
+    let pacer = store.as_ref();
+    daemon::look(&here, pacer, record.as_ref(), &mut checks);
+    let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
+    time::look(&claude, now, &mut checks);
+
+    let result = checks.iter().map(|check| check.state).max();
+    let report = Report {
+        schema_version: 1,
+        version: VERSION,
+        system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        result: result
+            .filter(|worst| *worst > State::Note)
+            .unwrap_or(State::Ok),
+        checks: &checks,
+        accounts: &accounts,
+    };
+    let text = if json {
+        let json = serde_json::to_string_pretty(&report);
+        json.map_err(|_| Failure::no_answer("The answer could not be written as JSON."))? + "\n"
+    } else {
+        text(&report)
+    };
+    print(&text)?;
+    Ok(match report.result {
+        State::Ok | State::Note => 0,
+        State::Todo => 1,
+        State::Unknown => 2,
+    })
+}
+
+const WIDTH: usize = 80;
+/// Before the text of a check.
+const INDENT: usize = 14;
+
+fn text(report: &Report) -> String {
+    let mut out = format!("pacer {} on {}\n\n", report.version, report.system);
+    let mut last = "";
+    for check in report.checks {
+        let mark = match check.state {
+            State::Ok => "ok",
+            State::Note => "--",
+            State::Todo => "!!",
+            State::Unknown => "??",
+        };
+        let about = if check.about == last { "" } else { check.about };
+        last = check.about;
+        let mut start = format!("{mark}  {about:10}");
+        for line in wrapped(&check.text, WIDTH - INDENT) {
+            let _ = writeln!(out, "{start}{line}");
+            start = " ".repeat(INDENT);
+        }
+        for command in &check.run {
+            let _ = writeln!(out, "{start}> {command}");
+        }
+    }
+    let count = |state| report.checks.iter().filter(|it| it.state == state).count();
+    let end = match (count(State::Todo), count(State::Unknown)) {
+        (0, 0) => "Everything works.".to_owned(),
+        (1, 0) => "One thing to do.".to_owned(),
+        (todo, 0) => format!("{todo} things to do."),
+        _ => "Not everything could be looked at.".to_owned(),
+    };
+    let _ = writeln!(out, "\n{end}");
+    out
+}
+
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let line = lines.last_mut();
+        match line {
+            Some(line) if line.is_empty() => line.push_str(word),
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_is_read_from_top_to_bottom() {
+        let checks = [
+            Check::ok("store", "It is there."),
+            Check::note("store", "word ".repeat(20).trim_end()),
+            Check::todo("daemon", "It is not running.").run("systemctl --user restart pacer"),
+        ];
+        let report = Report {
+            schema_version: 1,
+            version: "1.2.3",
+            system: "linux x86_64".into(),
+            result: State::Todo,
+            checks: &checks,
+            accounts: &[],
+        };
+        let shown = text(&report);
+        let words = |count| ["word"; 20][..count].join(" ");
+        assert_eq!(
+            shown,
+            format!(
+                "pacer 1.2.3 on linux x86_64\n\n\
+                 ok  store     It is there.\n\
+                 --            {}\n              {}\n\
+                 !!  daemon    It is not running.\n              \
+                 > systemctl --user restart pacer\n\n\
+                 One thing to do.\n",
+                words(13),
+                words(7)
+            )
+        );
+        assert!(shown.lines().all(|line| line.chars().count() <= WIDTH));
+        assert!(HELP.lines().all(|line| line.chars().count() <= WIDTH + 1));
+    }
 }

@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pacer_platform_native::files::{Kept, OwnPlace};
 use pacer_platform_native::systemd::{self, Systemd};
@@ -10,7 +10,7 @@ use pacer_source_claude::Places;
 use pacer_source_claude::settings::{self, Change};
 
 use super::claude::change;
-use super::record::{Record, only_one};
+use super::record::{Record, leave, only_one};
 use super::service::{Found, NAME, Unit, own_path};
 use super::{Here, carried, moment};
 use crate::Failure;
@@ -144,7 +144,7 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
             data.display()
         ))
     };
-    let _only = only_one(data).map_err(cannot)?.ok_or_else(|| {
+    let only = only_one(data).map_err(cannot)?.ok_or_else(|| {
         Failure::no_answer("Another `pacer setup` is at work. Nothing was changed.")
     })?;
     moment("locked");
@@ -184,6 +184,7 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         }
         // Last: until here, a second try knows what there is to undo.
         Record::remove(data).map_err(cannot)?;
+        leave(data, only);
     }
     Ok(done)
 }
@@ -198,12 +199,4 @@ fn stop(unit: &Unit) -> Result<(), String> {
         user.reload()?;
     }
     Ok(())
-}
-
-/// Whether Pacer's folder has anything left that a person would miss.
-pub fn has_history(data: &Path) -> bool {
-    let files = fs::read_dir(data).into_iter().flatten().flatten();
-    files
-        .map(|file| file.file_name())
-        .any(|name| name != "setup.lock")
 }
