@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::file::{Login, Mark};
 
 /// A switcher puts a login into its place, and then writes that into its log.
-pub const AT_ONCE_MS: i64 = 5_000;
+const AT_ONCE_MS: i64 = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

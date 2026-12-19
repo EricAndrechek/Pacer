@@ -11,7 +11,7 @@ use pacer_domain::{AccountId, UtcMs, Zone};
 use super::file::{self, Login, NoLogin};
 use super::kept::Kept;
 use super::schedule::Lane;
-use super::seen::{AT_ONCE_MS, Switched};
+use super::seen::Switched;
 use super::switcher;
 use crate::Places;
 
@@ -127,14 +127,14 @@ impl Files {
     }
 
     /// What the switcher's log says of the ordinary login, if it is the one that was put
-    /// there last, and no other that somebody signed in to since.
+    /// there last. It is when the switcher's own copy says the same: somebody can have
+    /// signed in to another a second later.
     pub fn switched(&self, login: &Login, now: UtcMs) -> Option<Switched> {
         let mut switches = self.switcher.switches.iter();
         let last = switches.rfind(|it| it.at <= now)?;
         let to = self.of_number(last.to)?;
         let is_its = to.login.as_ref().is_ok_and(|its| its.mark.is(&login.mark));
-        let is_then = (login.since.0 - last.at.0).abs() <= AT_ONCE_MS;
-        (is_its || is_then).then(|| Switched {
+        is_its.then(|| Switched {
             account: to.account.clone(),
             at: last.at,
         })

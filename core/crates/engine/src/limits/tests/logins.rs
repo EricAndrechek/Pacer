@@ -362,6 +362,25 @@ fn a_login_that_is_not_known_is_not_the_one_that_was_there_before() {
     assert!(world.ask(|asked| Ok(asked.default_login())).is_none());
 }
 
+/// A session that nothing hears but its statusline, before and after somebody signed in.
+#[test]
+fn limits_after_a_login_that_is_not_known_are_not_the_ones_before() {
+    let world = World::new([
+        moved(60, "acme", None, Evidence::LoginFile),
+        of("acme", day(60, 99.0, "s0")).into(),
+        day(50, 99.0, "s1").into(),
+        moved(30, "", None, Evidence::LoginFile),
+        later(day(20, 3.0, "s1")).into(),
+    ]);
+    let limits = world.limits();
+    let levels = limits.windows.iter().map(|it| (&*it.account, it.percent));
+    assert_eq!(levels.collect::<Vec<_>>(), [("", 3.0), ("acme", 99.0)]);
+    let active = limits.logins.iter().map(|it| (&*it.account, it.active));
+    assert_eq!(active.collect::<Vec<_>>(), [("", true), ("acme", false)]);
+    let session = world.ask(|asked| asked.session("s1")).unwrap();
+    assert_eq!(session.account.as_deref(), Some(""));
+}
+
 /// What it shows can be from before its account was known, or from after it changed.
 #[test]
 fn a_reading_without_a_date_puts_the_account_in_doubt() {
