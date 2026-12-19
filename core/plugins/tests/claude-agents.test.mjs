@@ -224,6 +224,20 @@ test('a reset too far off is not waited for, and the run is told once', async ()
   assert.equal(it.children.length, 0)
 })
 
+test('where no reset is known, six hours are enough', async () => {
+  for (const isInteractive of [true, false]) {
+    const it = await claudeCode({ isInteractive, gate: { tripWindow: '5h' } })
+    const note = await it.tool()
+    const request = await it.request({ agentId: 'b', index: 0 })
+    assert.match(it.child('wait').name, / --max-wait 21600$/)
+    await it.child('wait').end(20)
+    assert.equal(request.isSent, true)
+    assert.equal(await it.tool(), undefined)
+    assert.equal(note?.includes('undefined'), isInteractive ? false : undefined)
+    assert.deepEqual(it.said, isInteractive ? [words.wake.lost({ since: '10:00 AM' })] : [])
+  }
+})
+
 test('a wait that dies lets the run go on, but not while Claude Code ends', async () => {
   const it = await run()
   const request = await it.request()

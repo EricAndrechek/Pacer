@@ -64,7 +64,8 @@ const looks = new Map()
 // anything. The last three stand until the reset, so that the same pause does not come back.
 const pauses = new Map()
 
-const longestWait = () => (attended ? SESSION_WAITS_MS : RUN_WAITS_MS)
+// Where no reset is known, only a new reading ends a wait, and a session that waits makes none.
+const longestWait = pause => (attended && pause.until ? SESSION_WAITS_MS : RUN_WAITS_MS)
 
 function inForce(model) {
   const pause = pauses.get(model)
@@ -136,10 +137,11 @@ async function until($, pause, argv, ms) {
 async function outcome($, pause) {
   for (let round = 0; round < ROUNDS; round++) {
     const left = (pause.until ?? Infinity) - (await $.clock.now())
-    const wait = [...pause.wait, '--max-wait', `${longestWait() / 1000}`]
-    const ended = await until($, pause, wait, Math.min(left, longestWait()) + LATE_MS)
+    const longest = longestWait(pause)
+    const wait = [...pause.wait, '--max-wait', `${longest / 1000}`]
+    const ended = await until($, pause, wait, Math.min(left, longest) + LATE_MS)
     if (pause.state !== 'on') return pause.state
-    if (ended === 20) return 'far'
+    if (ended === 20 && pause.until) return 'far'
     if (ended !== 0 && ended !== 'late') {
       await $.clock.sleep(ENDING_MS)
       return 'lost'
@@ -203,7 +205,7 @@ async function* hold($, { model, agentId }) {
   pause.hasWaiting = true
   void watch(pause)
   // The watch ends the pause, and that the command. Should it fail, this ends by itself.
-  for (let left = longestWait() + HOUR_MS; left > 0 && pause.state === 'on'; left -= STEP_MS) {
+  for (let left = longestWait(pause) + HOUR_MS; left > 0 && pause.state === 'on'; left -= STEP_MS) {
     const ended = await until($, pause, ['sleep', `${STEP_MS / 1000}`], 2 * STEP_MS)
     if (pause.state !== 'on') return
     if (ended !== 0) return void (await $.clock.sleep(ENDING_MS))
