@@ -1,0 +1,256 @@
+//! The check: that it holds after an import, and that it does not when something is wrong.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use pacer_domain::{Fact, RequestId};
+use pacer_import_mac::{Check, Held, Whose, Why};
+use pacer_ports::testing::MemoryStore;
+
+use common::{Mac, OPUS, answer};
+
+fn imported() -> Mac {
+    let mac = Mac::new();
+    mac.take_in();
+    mac
+}
+
+/// A store with the same facts, but for what `change` does to them.
+fn with(mac: &Mac, change: impl Fn(Fact) -> Option<Fact>) -> Check {
+    let facts = mac.facts().into_iter().filter_map(change).collect();
+    let mut other = Mac::without_transcripts();
+    other.store = MemoryStore::with_id(pacer_ports::Store::id(&mac.store).clone());
+    other.keep(facts);
+    other.check()
+}
+
+fn is(fact: &Fact, message: &str) -> bool {
+    matches!(fact, Fact::Request(request) if request.id.message() == Some(message))
+}
+
+#[test]
+fn everything_is_there_after_an_import() {
+    let check = imported().check();
+    assert!(check.holds(), "{check:#?}");
+    let requests = &check.requests;
+    assert_eq!((requests.there, requests.same()), (17, 13));
+    // The transcript has the end of an answer that the app saw the middle of.
+    assert_eq!(requests.otherwise, 1);
+    let left = [(Why::MadeUp, 1), (Why::MayBeKnown, 1), (Why::Unreadable, 1)];
+    assert_eq!(requests.left, BTreeMap::from(left));
+    assert_eq!((requests.newer, requests.never_read), (0, 0));
+    assert_eq!(
+        check.readings,
+        Held {
+            there: 11,
+            ..Held::default()
+        }
+    );
+    assert_eq!((check.limits, check.unnamed), (9, 1));
+    assert_eq!(
+        check.links,
+        Held {
+            there: 7,
+            ..Held::default()
+        }
+    );
+    assert_eq!(
+        check.folders,
+        Held {
+            there: 2,
+            ..Held::default()
+        }
+    );
+}
+
+#[test]
+fn it_fails_when_a_request_is_missing() {
+    let mac = imported();
+    let check = with(&mac, |fact| (!is(&fact, "msg_03")).then_some(fact));
+    assert_eq!((check.requests.missing, check.requests.wrong), (1, 0));
+    assert!(!check.holds());
+}
+
+#[test]
+fn it_fails_when_a_number_is_another() {
+    let mac = imported();
+    let check = with(&mac, |mut fact| {
+        if is(&fact, "msg_03")
+            && let Fact::Request(request) = &mut fact
+        {
+            request.tokens.cache_read = Some(1);
+        }
+        Some(fact)
+    });
+    assert_eq!((check.requests.missing, check.requests.wrong), (0, 1));
+    assert!(!check.holds());
+}
+
+#[test]
+fn it_fails_when_the_thinking_is_lost_and_not_when_there_is_more() {
+    let mac = imported();
+    let thought = |of: &'static str, tokens: Option<u64>| {
+        with(&mac, move |mut fact| {
+            if is(&fact, of)
+                && let Fact::Request(request) = &mut fact
+            {
+                request.tokens.thinking = tokens;
+            }
+            Some(fact)
+        })
+    };
+    let check = thought("msg_01", None);
+    assert_eq!((check.requests.missing, check.requests.wrong), (0, 1));
+    // The transcript says what the app did not know to ask.
+    let check = thought("msg_11", Some(5));
+    assert!(check.holds(), "{check:#?}");
+    assert_eq!(check.requests.same(), 13);
+}
+
+#[test]
+fn it_fails_when_two_mistakes_make_one_sum() {
+    // One request less and another one more, in the same numbers: no sum says it.
+    let mac = imported();
+    let check = with(&mac, |mut fact| {
+        if is(&fact, "msg_21")
+            && let Fact::Request(request) = &mut fact
+        {
+            request.tokens.output = Some(300);
+            request.tokens.input = Some(3);
+        } else if is(&fact, "msg_22")
+            && let Fact::Request(request) = &mut fact
+        {
+            request.tokens.output = Some(200);
+            request.tokens.input = Some(1);
+        }
+        Some(fact)
+    });
+    assert_eq!(check.requests.wrong, 2);
+    assert!(!check.holds());
+}
+
+#[test]
+fn it_fails_when_a_reading_is_missing_or_wrong() {
+    let mac = imported();
+    let at = mac.readings()[0].at;
+    let check = with(&mac, |fact| match fact {
+        Fact::Limit(reading) if reading.at == at => None,
+        fact => Some(fact),
+    });
+    // Two limits were read then.
+    assert_eq!((check.readings.missing, check.readings.wrong), (2, 0));
+    assert!(!check.holds());
+
+    let check = with(&mac, |fact| match fact {
+        Fact::Limit(mut reading) if reading.at == at => {
+            reading.amount = pacer_domain::Amount::share(0.07);
+            Some(reading.into())
+        }
+        fact => Some(fact),
+    });
+    assert_eq!((check.readings.missing, check.readings.wrong), (0, 2));
+    assert!(!check.holds());
+}
+
+#[test]
+fn it_fails_when_a_link_or_a_folder_is_missing() {
+    let mac = imported();
+    let check = with(&mac, |fact| match fact {
+        Fact::Account(link) if link.session.is_some() => None,
+        fact => Some(fact),
+    });
+    assert_eq!(check.links.missing, 1);
+    assert!(!check.holds());
+    let check = with(&mac, |fact| match fact {
+        Fact::Folder(look) if look.folder.ends_with("/web") => None,
+        fact => Some(fact),
+    });
+    assert_eq!(check.folders.missing, 1);
+    assert!(!check.holds());
+}
+
+#[test]
+fn it_fails_before_anything_was_taken_in() {
+    let check = Mac::new().check();
+    assert!(!check.holds());
+    // All but the two that a transcript tells, and the three that the rules leave out.
+    assert_eq!(check.requests.missing, 12);
+    assert_eq!(check.readings.missing, 11);
+}
+
+#[test]
+fn what_only_this_store_has_is_no_mistake() {
+    let mac = imported();
+    // One from after the last row of the old file, and one from before it.
+    mac.transcript(
+        "s-new",
+        &[
+            answer("s-new", "2026-03-05T08:00:00.000", "90", 1, 2),
+            answer("s-new", "2026-03-08T08:00:00.000", "91", 1, 2),
+        ],
+    );
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+    assert_eq!((check.requests.newer, check.requests.never_read), (1, 1));
+}
+
+#[test]
+fn whose_and_which_project_is_told() {
+    let check = imported().check();
+    // The last request of the session that changed its login, by what is known of it here.
+    let whose = Whose {
+        same: 14,
+        another: 1,
+        ..Whose::default()
+    };
+    assert_eq!(check.whose, whose);
+    let app: Vec<_> = check.projects["/work/acme/app"].iter().collect();
+    let [(Some(project), 10)] = app[..] else {
+        panic!("{app:?}")
+    };
+    assert_eq!(project.as_str(), "git:git.example.com/acme/app");
+    assert_eq!(check.projects.len(), 3);
+}
+
+#[test]
+fn the_cost_of_a_day_is_compared_where_the_tokens_are_the_same() {
+    let mac = imported();
+    // Three billionths for each token is what everything costs in these tests.
+    mac.change(
+        "UPDATE ZDAILYAGGREGATE SET ZTOTALCOSTUSD = 3e-9 * (ZINPUTTOKENS + ZOUTPUTTOKENS \
+         + ZCACHEREADTOKENS + ZCACHECREATION5MTOKENS + ZCACHECREATION1HTOKENS)",
+    );
+    let cost = mac.check().cost;
+    // On one day the app had counted what is left out here.
+    assert_eq!((cost.compared, cost.differ, cost.not_compared), (3, 0, 1));
+    assert!((cost.here - cost.there).abs() < 1e-9 && cost.here > 0.0);
+    mac.change("UPDATE ZDAILYAGGREGATE SET ZTOTALCOSTUSD = ZTOTALCOSTUSD + 0.0002 WHERE Z_PK = 1");
+    let check = mac.check();
+    assert_eq!(check.cost.differ, 1);
+    assert!(check.holds());
+}
+
+#[test]
+fn a_request_at_midnight_is_found_on_either_side() {
+    let mac = Mac::without_transcripts();
+    // The transcript's copy that counts is of the next day.
+    mac.change(
+        "UPDATE ZTOKENSAMPLE SET ZSAMPLEDAT = 794534399.999, ZOUTPUTTOKENS = 4 WHERE Z_PK = 9",
+    );
+    mac.transcript(
+        "s-here",
+        &[answer("s-here", "2026-03-07T00:00:00.001", "10", 13, 500)],
+    );
+    mac.take_in();
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+    assert_eq!(check.requests.otherwise, 1);
+    let id = RequestId::new("req_10", Some("msg_10".to_owned()));
+    assert!(mac.requests().iter().all(|request| request.id != id));
+    assert!(
+        mac.requests()
+            .iter()
+            .any(|it| it.model.as_ref().unwrap().as_str() == OPUS)
+    );
+}

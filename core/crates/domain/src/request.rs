@@ -149,6 +149,11 @@ impl RequestId {
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }
+
+    /// Which model call of its answer it is, when it is not the last: what [`Self::part`] set.
+    pub fn index(&self) -> Option<u32> {
+        self.part
+    }
 }
 
 impl Kind for Request {

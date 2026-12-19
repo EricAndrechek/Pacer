@@ -604,6 +604,7 @@ dependencies = [
  "pacer-daemon",
  "pacer-domain",
  "pacer-engine",
+ "pacer-import-mac",
  "pacer-online",
  "pacer-platform-native",
  "pacer-ports",
@@ -661,6 +662,17 @@ version = "0.1.0"
 dependencies = [
  "pacer-domain",
  "pacer-ports",
+]
+
+[[package]]
+name = "pacer-import-mac"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
+ "pacer-ports",
+ "pacer-source-claude",
+ "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

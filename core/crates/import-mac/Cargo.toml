@@ -1,0 +1,25 @@
+[package]
+name = "pacer-import-mac"
+description = "Takes in what the Mac app's old store knows, once, and checks that all of it arrived."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# An invented old store, for tests of whoever reads one.
+testing = []
+
+[dependencies]
+pacer-domain.workspace = true
+pacer-ports.workspace = true
+pacer-source-claude.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+pacer-ports = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

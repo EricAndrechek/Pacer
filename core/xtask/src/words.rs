@@ -14,7 +14,7 @@ const HOME: &str = "crates/source-claude";
 
 /// What today's app said, word for word. The crates that read it must not know
 /// the names any more than the others.
-const RECORDINGS: [&str; 2] = ["testdata/gate", "testdata/api"];
+const RECORDINGS: [&str; 3] = ["testdata/gate", "testdata/api", "testdata/mac-store"];
 
 pub fn check(root: &Path) -> io::Result<Vec<String>> {
     let mut problems = Vec::new();

@@ -10,6 +10,7 @@ mod clock;
 mod daemon;
 mod doctor;
 mod gate;
+mod import;
 mod missing;
 mod online;
 mod open;
@@ -95,6 +96,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Update(words) => print(&update::run(words)?),
         Command::Online(words) => print(&online::run(words)?),
         Command::Telemetry(words) => print(&reports::run(words)?),
+        Command::Import(words) => import::run(words),
     }
 }
 

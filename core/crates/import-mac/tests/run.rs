@@ -1,0 +1,209 @@
+//! Running it: again, after being killed, on older files, and on what is none.
+
+// A helper that fails is a failed test.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::fs;
+
+use pacer_domain::{SourceId, Tokens, Zone};
+use pacer_import_mac::{Error, OldStore};
+use pacer_ports::{Filter, Grain, Store, UsageQuery, Views, WriterRole};
+
+use common::Mac;
+
+/// What every page is worked out from.
+fn totals(mac: &Mac) -> Vec<pacer_ports::UsageRow> {
+    let query = UsageQuery {
+        filter: Filter::default(),
+        span: None,
+        grain: Grain::Day,
+        zone: Zone::utc(),
+        by: vec![
+            pacer_ports::Dim::Model,
+            pacer_ports::Dim::Account,
+            pacer_ports::Dim::Project,
+        ],
+    };
+    mac.store.usage(&query).unwrap().value
+}
+
+fn places(mac: &Mac) -> usize {
+    let ledger = mac.store.writer(WriterRole::Command).unwrap();
+    ledger
+        .checkpoints(&SourceId::new("mac-store"), None)
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_second_run_changes_nothing() {
+    let mac = Mac::new();
+    mac.take_in();
+    let (facts, sums) = (mac.facts(), totals(&mac));
+    assert_eq!(places(&mac), 0);
+    let again = mac.take_in();
+    assert!(!again.went_on);
+    for took in [again.requests, again.readings, again.links, again.folders] {
+        assert_eq!(took.added, 0);
+    }
+    assert_eq!((mac.facts(), totals(&mac)), (facts, sums));
+}
+
+#[test]
+fn a_run_that_was_killed_goes_on_wherever_that_was() {
+    let whole = Mac::new();
+    whole.take_in_by(2, usize::MAX).unwrap();
+    let mut killed = 0;
+    for batches in 1.. {
+        let mac = Mac::new();
+        if mac.take_in_by(2, batches).is_ok() {
+            break;
+        }
+        killed += 1;
+        assert_eq!(places(&mac), 1);
+        // Killed between the last fact and the word that it was the last, all is there.
+        assert_eq!(mac.check().holds(), mac.facts() == whole.facts());
+        mac.store
+            .is_full
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let rest = mac.take_in();
+        assert!(rest.went_on);
+        assert_eq!(places(&mac), 0);
+        assert_eq!(mac.facts(), whole.facts(), "killed after {batches}");
+        assert_eq!(totals(&mac), totals(&whole));
+        assert!(mac.check().holds());
+    }
+    // Twelve requests and eleven readings by two, and the few before them.
+    assert!(killed > 10, "{killed}");
+}
+
+#[test]
+fn work_that_came_since_is_taken_in_by_the_next_run() {
+    let mac = Mac::new();
+    mac.take_in();
+    mac.change("INSERT INTO ZTOKENSAMPLE (Z_PK, ZDEDUPKEY, ZSAMPLEDAT, ZSESSIONID, ZMODEL, ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS, ZCACHECREATION1HTOKENS) VALUES (40, 'msg_40:req_40', 794600000, 's-gone', 'model-a', 1, 2, 3, 4, 5)");
+    assert!(!mac.check().holds());
+    assert_eq!(mac.take_in().requests.added, 1);
+    assert!(mac.check().holds());
+}
+
+#[test]
+fn the_old_file_is_not_touched() {
+    let mac = Mac::new();
+    let beside = || {
+        let folder = mac.file().parent().unwrap().to_owned();
+        let files = fs::read_dir(folder)
+            .unwrap()
+            .map(|it| it.unwrap().file_name());
+        let mut files: Vec<_> = files.collect();
+        files.sort();
+        files
+    };
+    let (bytes, files) = (fs::read(mac.file()).unwrap(), beside());
+    mac.take_in();
+    mac.check();
+    assert!(fs::read(mac.file()).unwrap() == bytes);
+    // Nor has it a new one beside it, which the app would find.
+    assert_eq!(beside(), files);
+}
+
+#[test]
+fn what_is_still_in_its_log_is_read_too() {
+    let mac = Mac::new();
+    // Kept open, so that SQLite does not clear the log up.
+    let app = rusqlite::Connection::open(mac.file()).unwrap();
+    app.execute_batch("UPDATE ZTOKENSAMPLE SET ZOUTPUTTOKENS = 71 WHERE Z_PK = 4")
+        .unwrap();
+    mac.take_in();
+    let third = mac
+        .requests()
+        .into_iter()
+        .find(|it| it.id.message() == Some("msg_03"));
+    assert_eq!(third.unwrap().tokens.output, Some(71));
+    assert!(mac.check().holds());
+}
+
+#[test]
+fn an_older_file_says_less_and_is_still_taken_in() {
+    let mac = Mac::new();
+    mac.change(
+        "ALTER TABLE ZTOKENSAMPLE DROP COLUMN ZTHINKINGTOKENS;
+         ALTER TABLE ZTOKENSAMPLE DROP COLUMN ZACCOUNTID;
+         ALTER TABLE ZTOKENSAMPLE DROP COLUMN ZORIGINALPROJECTPATH;
+         ALTER TABLE ZRATELIMITSAMPLE DROP COLUMN ZACCOUNTID;
+         DROP TABLE ZUSAGELIMITSAMPLE; DROP TABLE ZACCOUNTUSAGEARCHIVE;
+         DROP TABLE ZEXTRAUSAGESAMPLE; DROP TABLE ZACCOUNT; DROP TABLE ZACCOUNTACTIVATION;
+         DROP TABLE ZZ002ACCOUNTPLANEVENT; DROP TABLE ZPROJECTPATHPROBE;
+         DROP TABLE ZDAILYAGGREGATE;",
+    );
+    let lacks = mac.old().lacks();
+    assert!(
+        lacks.contains(&"TokenSample.thinkingtokens".to_owned()),
+        "{lacks:?}"
+    );
+    assert!(lacks.contains(&"AccountActivation".to_owned()), "{lacks:?}");
+    let taken = mac.take_in();
+    assert_eq!((taken.requests.added, taken.links.added), (12, 0));
+    let requests = mac.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|it| it.tokens.thinking.is_none() && it.folder.is_none())
+    );
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+    assert_eq!(check.cost.compared, 0);
+}
+
+#[test]
+fn a_file_without_the_numbers_is_refused_before_anything_is_stored() {
+    let mac = Mac::new();
+    mac.change("ALTER TABLE ZTOKENSAMPLE DROP COLUMN ZCACHECREATION1HTOKENS");
+    let error = OldStore::open(&mac.file()).err();
+    assert_eq!(error, Some(Error::Lacks("ZCACHECREATION1HTOKENS")));
+}
+
+#[test]
+fn another_file_is_told_apart_from_an_old_store() {
+    let mac = Mac::new();
+    let open = |name: &str, bytes: &[u8]| {
+        let path = mac.file().with_file_name(name);
+        fs::write(&path, bytes).unwrap();
+        OldStore::open(&path).err()
+    };
+    assert_eq!(
+        open("notes.txt", b"not a database, and longer than a header"),
+        Some(Error::NotTheApps)
+    );
+    assert_eq!(open("empty", b""), Some(Error::NotTheApps));
+    let missing = OldStore::open(&mac.file().with_file_name("none.sqlite")).err();
+    assert!(matches!(missing, Some(Error::Old { .. })));
+    // It is not made either.
+    assert!(!mac.file().with_file_name("none.sqlite").exists());
+}
+
+#[test]
+fn a_broken_row_costs_no_other() {
+    let mac = Mac::new();
+    mac.change(
+        "UPDATE ZTOKENSAMPLE SET ZSAMPLEDAT = NULL WHERE Z_PK = 1;
+         UPDATE ZTOKENSAMPLE SET ZINPUTTOKENS = 'many' WHERE Z_PK = 2;
+         UPDATE ZTOKENSAMPLE SET ZCCVERSION = x'ff00' WHERE Z_PK = 3;
+         UPDATE ZRATELIMITSAMPLE SET ZSAMPLEDAT = NULL WHERE Z_PK = 1;
+         UPDATE ZACCOUNTACTIVATION SET ZSTARTEDAT = NULL WHERE Z_PK = 3;
+         UPDATE ZPROJECTPATHPROBE SET ZPROBEDAT = 'then' WHERE Z_PK = 1;",
+    );
+    let taken = mac.take_in();
+    assert_eq!(taken.requests.added, 10);
+    let third = mac
+        .requests()
+        .into_iter()
+        .find(|it| it.id.message() == Some("msg_02"));
+    assert_eq!(third.unwrap().client, None);
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+    let none = Tokens::default();
+    assert!(mac.requests().iter().all(|request| request.tokens != none));
+}

@@ -15,8 +15,8 @@ use pacer_platform_native::files::user;
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock, ThisHost, Unclear};
 use pacer_ports::{
-    Batch, Clock, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Views, Wake,
-    WriterRole,
+    Batch, Clock, Ledger, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Views,
+    Wake, WriterRole,
 };
 use pacer_source_claude::{Inbox, Places, Telemetry, Transcripts};
 use pacer_store_sqlite::{SCHEMA, SqliteStore};
@@ -34,7 +34,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// it would wait for minutes. It says that some is missing instead.
 const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
 
-/// To store a setting somebody waits this many times this long for whoever writes.
+/// To store something somebody waits this many times this long for whoever writes.
 const TRIES: u32 = 100;
 const BETWEEN: Duration = Duration::from_millis(100);
 
@@ -256,8 +256,8 @@ impl Pacer {
             .catch_up(&work, &mut |progress| shown.update(progress))
     }
 
-    /// Changes a setting of this computer.
-    pub fn set(&self, key: &str, value: Value) -> StoreResult<()> {
+    /// The right to store something, with every total up to date.
+    pub fn ledger(&self) -> StoreResult<Box<dyn Ledger + '_>> {
         let mut tries = 0;
         let mut ledger = loop {
             match self.store.writer(WriterRole::Command) {
@@ -267,6 +267,17 @@ impl Pacer {
             tries += 1;
         };
         while ledger.rederive(&self.rules, usize::MAX)? == Rederive::More {}
+        Ok(ledger)
+    }
+
+    /// What the totals follow.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// Changes a setting of this computer.
+    pub fn set(&self, key: &str, value: Value) -> StoreResult<()> {
+        let mut ledger = self.ledger()?;
         let writer = self.store.id().clone();
         let scope = SettingScope::Machine(writer.clone());
         // The latest change counts, and the clock may have been ahead at the last one.

@@ -24,6 +24,7 @@ pub enum Command {
     Update(Vec<OsString>),
     Online(Vec<OsString>),
     Telemetry(Vec<OsString>),
+    Import(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,6 +100,7 @@ pacer keeps track of what coding agents use.
   pacer online    what the daemon asks servers for, and whether it does
   pacer telemetry what it tells Pacer's makers, and whether it does
   pacer update    looks for a newer version and installs it
+  pacer import    takes in what the Mac app kept before it used this program
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
 
@@ -167,6 +169,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("doctor") => Ok(Command::Doctor(rest(words)?)),
             Some("online") => Ok(Command::Online(rest(words)?)),
             Some("telemetry") => Ok(Command::Telemetry(rest(words)?)),
+            Some("import") => Ok(Command::Import(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {

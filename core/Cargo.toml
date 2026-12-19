@@ -16,6 +16,7 @@ pacer-api = { path = "crates/api" }
 pacer-client = { path = "crates/client" }
 pacer-daemon = { path = "crates/daemon" }
 pacer-engine = { path = "crates/engine" }
+pacer-import-mac = { path = "crates/import-mac" }
 pacer-online = { path = "crates/online" }
 pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
@@ -32,8 +33,9 @@ memchr = "2.8.3"
 # The hash that chains batches and shows a damaged one, and by which a source
 # knows a file it has read part of.
 sha2 = { version = "0.11.3", default-features = false }
-# The store. `bundled` compiles SQLite in, so every machine runs the version the
-# tests ran on; `cache` keeps the statements a writer repeats for each fact.
+# The store, and reading the one the Mac app kept before. `bundled` compiles SQLite in,
+# so every machine runs the version the tests ran on; `cache` keeps the statements a
+# writer repeats for each fact.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 # The offset from UTC at a moment, which only the system's C library knows. The
 # standard library has nothing for it, and the crates that do bring a calendar too.

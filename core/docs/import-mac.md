@@ -48,7 +48,13 @@ so they mean what they mean in a transcript, and the rule in
 [record-format.md](record-format.md) is worded by that: only a transcript, or a store that
 was filled from one, sets the message. Without it two messages of one request, which real
 histories have, would be one record. `n` counts as `part` does: from 0, calls that Claude
-Code made up (`<synthetic>`) included though none of those is stored.
+Code made up (`<synthetic>`) included though none of those is stored. The app's own
+tests and this crate's read the same answers for that (`testdata/mac-store/keys.json`).
+
+Telemetry knows no message. Of two messages of one request it belongs to the one a transcript
+has finished. When neither has one, `settle` gives it to the first, and its tokens are then
+counted for that one. It takes telemetry of work from before the import, of which the
+transcript is gone.
 
 A key is read only when it is exactly that: two ids of letters, digits, `_`, `-` and `.`,
 one colon between them, and at most one `#` with a plain number at the end. Any other row
@@ -62,7 +68,8 @@ every streamed copy of such an answer as a row of its own. So:
   Transcripts are whole files: where one is still there, its lines were read, and the row
   would count an answer twice.
 - Otherwise it is stored, known as its session, its millisecond, its model and its five
-  numbers of tokens. All that are alike in those are one.
+  numbers of tokens. All that are alike in those are one. The check counts the others as
+  left out.
 
 This only works after the transcripts were read, so the command reads them first and takes
 nothing in when it could not.
@@ -149,7 +156,8 @@ kept them with whatever password was in them.
 1. It reads what is new in the transcripts, as every command does.
 2. Folders, then logins, then readings, then requests: in that order each request finds its
    project and its account when it is stored.
-3. It holds the result against the old file.
+3. It looks at the folders that only these requests name, as at any others.
+4. It holds the result against the old file.
 
 Each batch is stored together with how far it came, for that file (by the id Core Data gave
 it). Killed at any point, the next run goes on there. One that was finished begins from the
@@ -161,9 +169,11 @@ comes.
 It reads the old file once more, by itself, and compares with what this store answers.
 
 1. **Requests**, for each UTC day and model: how many, and the sum of each kind of token. On
-   days that differ each request is looked up. A difference has to be one of these, and every
-   sum has to come out even with them:
-   - known from a transcript that says something else, which then counts,
+   days that differ each request is looked up. Thinking differs only when there is less of it
+   here, as older versions of the app did not know of it. A difference has to be one of these,
+   and every sum has to come out even with them:
+   - known from a transcript, or finished by telemetry, that says something else, which then
+     counts,
    - not in the old file, because it is newer, or because the app never read it,
    - left out by a rule above.
 2. **Readings**: for each account, limit and source, every minute of the old file is here,
@@ -171,7 +181,7 @@ It reads the old file once more, by itself, and compares with what this store an
 3. **Links and folders**: every one that the old file gives is here.
 4. **Cost**, for each local day and model where the tokens are the same: against the app's
    own totals, to a hundredth of a cent.
-5. **Whose**: how many requests have another account here than in the app.
+5. **Accounts**: how many requests have another one here than in the app.
 6. **Projects**: how the app's projects map to the projects here.
 
 **It fails** when a request, a reading, a link or a folder that should be here is not, when an

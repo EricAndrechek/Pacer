@@ -1,0 +1,119 @@
+//! `pacer import mac-store` as somebody types it, into a real store.
+
+// A helper that fails is a failed test.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+
+use common::{Home, OPUS};
+
+/// Where the app has it, on a Mac.
+const PLACE: &str = "Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite";
+
+fn home(also: &str) -> Home {
+    let home = Home::new();
+    let file = home.path(PLACE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    pacer_import_mac::testing::make(&file, also).unwrap();
+    // The transcript of one of its sessions is still there.
+    let line = |id: u32, input: u32, output: u32| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-03-06T12:00:{}.000Z","sessionId":"s-here","cwd":"/work/acme/app","requestId":"req_{id}","message":{{"id":"msg_{id}","model":"{OPUS}","stop_reason":"end_turn","usage":{{"input_tokens":{input},"output_tokens":{output}}}}}}}"#,
+            10 * id - 70
+        )
+    };
+    home.transcript("acme/s-here.jsonl", &[line(10, 13, 500), line(11, 14, 24)]);
+    home
+}
+
+/// Every file of the home with what is in it, but for the data folder.
+fn files(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut folders = vec![home.path("")];
+    let mut files = vec![];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true if path == home.data() => {}
+                true => folders.push(path),
+                false => files.push((path.clone(), fs::read(path).unwrap())),
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn it_takes_the_old_store_in_and_says_that_it_holds() {
+    let home = home("");
+    let before = files(&home);
+    let said = home.text("import mac-store");
+    assert!(
+        said.contains("Taken in: 12 requests, 11 readings of limits, 7 logins and 2 folders."),
+        "{said}"
+    );
+    assert!(said.contains("17 there, 13 the same here"), "{said}");
+    // At the prices of this program, which are the app's. On one day the app had counted
+    // what is left out here.
+    assert!(
+        said.contains("3 of 3 days of a model cost the same, $0.19 here and $0.19 there; 1 count"),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("Everything is here that should be.\n"),
+        "{said}"
+    );
+    assert_eq!(files(&home), before);
+
+    // And every other command knows it.
+    assert_eq!(home.requests(), 14);
+    let by = home.json("usage all --by account");
+    let names: Vec<_> = by["rows"].as_array().unwrap().iter().collect();
+    assert_eq!(names.len(), 3, "{by}");
+
+    let again = home.text("import mac-store");
+    assert!(
+        again.contains("Taken in: 0 requests, 0 readings"),
+        "{again}"
+    );
+    assert_eq!(home.requests(), 14);
+}
+
+#[test]
+fn it_ends_with_3_when_something_is_missing() {
+    let home = home("");
+    home.text("import mac-store");
+    // What nobody does: another request under the key of one that was taken in.
+    let file = home.path(PLACE);
+    fs::remove_file(&file).unwrap();
+    pacer_import_mac::testing::make(
+        &file,
+        "UPDATE ZTOKENSAMPLE SET ZOUTPUTTOKENS = 1 WHERE Z_PK = 4",
+    )
+    .unwrap();
+    let output = home.run("import mac-store");
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert!(said.contains("1 WRONG"), "{said}");
+    assert!(said.contains("do not delete the old store"), "{said}");
+}
+
+#[test]
+fn without_an_old_store_nothing_is_made() {
+    let home = Home::new();
+    for line in ["import mac-store", "import mac-store notes.txt", "import"] {
+        let output = home.run(line);
+        assert_ne!(output.status.code(), Some(0), "{line}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.starts_with("pacer: "), "{said}");
+        assert!(!home.data().exists(), "{line}");
+    }
+    assert!(
+        home.text("import --help")
+            .starts_with("pacer import mac-store")
+    );
+}
