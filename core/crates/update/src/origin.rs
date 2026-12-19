@@ -72,9 +72,9 @@ fn manager(program: &Path) -> Option<&'static str> {
         .then_some("Update it with your system's package manager.")
 }
 
-/// As `Pacer.app/Contents/MacOS/pacerd`. Another file there would break the signature of the
-/// whole app.
-fn is_in_app(program: &Path) -> bool {
+/// Whether it is a part of a Mac app, as `Pacer.app/Contents/MacOS/pacerd` is. Another file
+/// there would break the signature of the whole app.
+pub fn is_in_app(program: &Path) -> bool {
     let is_app = |folder: &Path| folder.extension().is_some_and(|it| it == "app");
     let mut above = program.ancestors();
     above.any(|it| it.ends_with("Contents") && it.parent().is_some_and(is_app))

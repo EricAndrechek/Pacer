@@ -20,17 +20,13 @@ use pacer_source_claude::API_WINDOWS;
 use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::open::{Pacer, VERSION, locations};
 use crate::reports::{self, Telling};
-use crate::setup::keep_log_short;
+use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
 use crate::{Failure, online, parts, usage};
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
 const ENDING: Duration = Duration::from_millis(700);
-
-/// In Pacer's data folder, what one says that Pacer.app started. One that a service started
-/// says it to that.
-const LOG: &str = "daemon.log";
 
 /// The zone is asked for anew after this long: a laptop travels.
 const ZONE_MS: i64 = 60 * 1000;
@@ -150,7 +146,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
 /// can go wrong, and what cannot be had is done without.
 fn go_to_the_background() -> Result<(), Failure> {
     let data = locations()?.data;
-    let log = files::make_folder(&data).and_then(|()| background::say_into(&data.join(LOG)));
+    let log = files::make_folder(&data).and_then(|()| background::say_into(&data.join(LOG_FILE)));
     let flag = format!("--{IN_BACKGROUND}");
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     let words = words.iter().map(OsString::as_os_str);
@@ -161,7 +157,7 @@ fn go_to_the_background() -> Result<(), Failure> {
         say(&format!("This runs as any other program does: {error}."));
     }
     if let Err(error) = log {
-        say(&format!("{LOG} cannot be written: {error}."));
+        say(&format!("{LOG_FILE} cannot be written: {error}."));
     }
     Ok(())
 }

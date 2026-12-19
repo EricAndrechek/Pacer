@@ -30,7 +30,7 @@ use std::time::Duration;
 
 pub use error::UpdateError;
 pub use feed::{Build, FORMAT, Feed, Release, Sha256, target};
-pub use origin::{Asked, Origin, RECEIPT};
+pub use origin::{Asked, Origin, RECEIPT, is_in_app};
 pub use pacer_ports::NetworkError;
 pub use program::Program;
 pub use signature::{Ed25519Key, MlDsa65Key, TrustedKeys, close, open};
