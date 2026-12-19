@@ -48,8 +48,8 @@ five minutes, so the first reading after a reset does not write over the last on
 
 ## Where the answers are kept from the plugin
 
-For a Team or Enterprise login, and with managed settings of any kind, Claude Code does not show a
-person's own plugins what the model answers: `http.fetch` is not raised for it (2.1.321, 2.1.353).
+For a Team or Enterprise login, and with any managed setting, Claude Code does not show a person's
+own plugins what the model answers: `http.fetch` is not raised for it (2.1.321, 2.1.353).
 Pacer leaves it at that, and looks for neither the answers nor whose they are in another way. What is
 given to every plugin is what the statusline has: the limits that all models share, and no account.
 

@@ -136,14 +136,15 @@ Claude Code. Measured on 2.1.352, with the module posting to a Unix socket
   `…-usage-scopes`. The Authorization header reads `[redacted]`.
 - **`session.measure`** / `$.session.usage()`: the statusline's numbers
   (`rateLimits: [{kind, percentUsed, resetsAt}]`).
-- **Not with a Team or Enterprise login, nor with managed settings of any kind**
+- **Not with a Team or Enterprise login, nor with any managed setting**, even one
+  that has nothing to do with plugins; an empty managed file does not count
   (2.1.321 and 2.1.353, 2026-12-18). There Claude Code has a built-in plugin
   (`cc-plugin-sec-default@builtin`) that keeps the model's answers from the
   plugins a person added: `http.fetch` is not raised for them, however the plugin
   is loaded. Seen with invented logins of each plan, whose type is in
-  `.credentials.json`, against a stand-in for the API. The
-  measurements below, with setup tokens, found the headers on a Team login too:
-  probably because such a token does not say which plan it is for.
+  `.credentials.json`, against a stand-in for the API. The measurements
+  below, with setup tokens, found the headers on a Team login too: probably
+  because such a token does not say which plan it is for.
 - **`session.measure` is raised there all the same**, with `rateLimits`, once
   after each answer, between the tool calls of a long turn too, and after a
   refusal (100 %). `changed` then has `cost` or `rateLimits`. Nothing is raised
