@@ -10,7 +10,7 @@ use pacer_platform_native::systemd::{self, Service, Systemd};
 use pacer_ports::{Store, Wake, Watcher};
 use pacer_update::Version;
 
-use super::Check;
+use super::{Check, State};
 use crate::open::{Pacer, VERSION};
 use crate::setup::{Here, Record, SERVICE, is_in_windows};
 
@@ -149,11 +149,15 @@ fn answering(
         checks.push(restart(Check::todo(ABOUT, text), service));
         return;
     }
-    checks.push(reads(pacer, about));
+    // It takes in the same, and what is in its way was said of the store.
+    let is_in_trouble = checks
+        .iter()
+        .any(|it| it.about == super::store::ABOUT && it.state > State::Note);
+    checks.push(reads(pacer, about, is_in_trouble));
 }
 
 /// Whether it reads what this shell would read, and hears of what is new.
-fn reads(pacer: &Pacer, about: &About) -> Check {
+fn reads(pacer: &Pacer, about: &About, is_in_trouble: bool) -> Check {
     for agent in &pacer.agents {
         for source in &agent.sources {
             let Wake::Changes(folders) = source.wake() else {
@@ -174,6 +178,7 @@ fn reads(pacer: &Pacer, about: &About) -> Check {
                 .run("pacer setup");
             }
             return match SystemWatcher.watch(&folders, Box::new(|_| {})) {
+                Ok(_) if is_in_trouble => Check::ok(ABOUT, "It answers."),
                 Ok(_) => Check::note(ABOUT, "It answers, and is still reading what there is."),
                 Err(error) if error.to_string().contains("max_user") => {
                     let text =

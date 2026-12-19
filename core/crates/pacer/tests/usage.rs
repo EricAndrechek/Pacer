@@ -59,7 +59,7 @@ fn the_first_run_reads_everything_and_the_next_only_what_is_new() {
             ],
             "total": usage(3, json!(0.00735), 1),
             "unpriced_models": [{"model": "model-x", "requests": 1}],
-            "up_to_date": true,
+            "up_to_date": true, "all_understood": true,
             "notes": [],
         })
     );

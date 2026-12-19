@@ -6,13 +6,9 @@
 //! in a new way goes on doing so, and the totals are too small until Pacer knows it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
 
 use pacer_domain::{ProviderId, Slot, SlotSpan, UtcMs, Zone};
 use pacer_ports::{Bucket, Filter, Grain, Missed, Store, StoreResult, UsageQuery, Why};
-
-/// Where to say that Pacer does not know something.
-pub const ISSUES: &str = "https://github.com/EricAndrechek/Pacer/issues";
 
 /// A last line without its end is still being written for this long after its file last
 /// changed. After that, nobody goes on with it.
@@ -22,9 +18,6 @@ const YOUNG_MS: i64 = 60 * 60 * 1000;
 const ENOUGH: u64 = 10;
 /// One in so many lines may be known, and it is still nothing that is counted.
 const ONE_IN: u64 = 20;
-
-/// More names than this in a sentence say no more.
-const NAMED: usize = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Missing {
@@ -136,63 +129,6 @@ impl Unknown {
             clients,
             gone: missed.iter().all(|missed| missed.gone),
         })
-    }
-
-    /// For people, with what they can do about it. `name` is what they call the agent.
-    pub fn text(&self, name: &str, zone: &Zone) -> String {
-        let of = match &self.clients[..] {
-            [] => name.to_owned(),
-            [only] => format!("{name} {only}"),
-            [first, .., last] => format!("{name} {first} to {last}"),
-        };
-        let day = |at: UtcMs| zone.day_of(at);
-        let mut text = match &self.what {
-            What::Lines {
-                nothing_since: Some(since),
-            } => format!(
-                "{of} writes what it uses in a way that this Pacer does not know, so nothing \
-                 since {} is counted.",
-                day(*since)
-            ),
-            What::Lines { .. } => {
-                let (lines, are) = match self.lines.lines {
-                    1 => ("One line".to_owned(), "is"),
-                    more => (format!("{more} lines"), "are"),
-                };
-                format!(
-                    "{lines} of {of} {are} of a kind that this Pacer does not know, {}, so what \
-                     was used there is missing.",
-                    self.days(zone)
-                )
-            }
-            What::Numbers(names) => {
-                let mut some = names.iter().take(NAMED).cloned().collect::<Vec<_>>();
-                some.extend((names.len() > NAMED).then(|| "more".to_owned()));
-                format!(
-                    "{of} reports something that this Pacer does not count ({}), {}, so more was \
-                     used than is shown.",
-                    some.join(", "),
-                    self.days(zone)
-                )
-            }
-        };
-        // Writing to a text cannot fail.
-        let _ = match self.gone {
-            true => write!(text, " Its transcripts are deleted, so that stays so."),
-            false => write!(
-                text,
-                " Run `pacer update`. If it is still said then, tell us: {ISSUES}"
-            ),
-        };
-        text
-    }
-
-    fn days(&self, zone: &Zone) -> String {
-        let (first, last) = (zone.day_of(self.lines.since), zone.day_of(self.lines.until));
-        match first == last {
-            true => format!("on {first}"),
-            false => format!("from {first} to {last}"),
-        }
     }
 }
 

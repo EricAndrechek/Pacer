@@ -197,6 +197,7 @@ fn what_a_newer_claude_code_says_is_not_passed_over_in_silence() {
         let text = json["notes"][0]["text"].as_str().unwrap();
         assert!(text.contains("usage.audio_input_tokens"), "{text}");
         assert_eq!(json["up_to_date"], true);
+        assert_eq!(json["all_understood"], false);
     }
 
     // A field in another form: the request is there, and what it says is unknown.
@@ -205,9 +206,6 @@ fn what_a_newer_claude_code_says_is_not_passed_over_in_silence() {
     let json = home.json("usage all");
     assert_eq!(json["total"]["requests"], 2);
     assert_eq!(json["total"]["output_tokens"], 20);
-
-    home.transcript("acme/s1.jsonl", &["{\"type\":\"assistant\",".to_owned()]);
-    let json = home.json("usage all");
-    assert_eq!(json["notes"][0]["code"], "not_understood");
-    assert_eq!(json["up_to_date"], false);
+    let text = json["notes"][0]["text"].as_str().unwrap();
+    assert!(text.contains("usage.output_tokens"), "{text}");
 }

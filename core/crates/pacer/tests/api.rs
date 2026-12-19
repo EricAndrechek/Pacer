@@ -31,6 +31,9 @@ use common::Home;
 /// account has an `isActive` too, and the core says that.
 const NOT_SERVED: [&str; 3] = ["isActive", "severity", "burnPercentPerHour"];
 
+/// What the core says and the app does not.
+const NEW_HERE: [&str; 1] = ["allUnderstood"];
+
 #[derive(Deserialize)]
 struct History {
     now: String,
@@ -194,7 +197,9 @@ fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
     let is_served = |line: &&str| {
         let field = line.trim_start().strip_prefix('"');
         let field = field.and_then(|rest| rest.split_once('"'));
-        !has_windows || !field.is_some_and(|(field, _)| NOT_SERVED.contains(&field))
+        !field.is_some_and(|(field, _)| {
+            NEW_HERE.contains(&field) || has_windows && NOT_SERVED.contains(&field)
+        })
     };
     lines.filter(is_served).collect()
 }

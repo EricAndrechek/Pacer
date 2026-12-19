@@ -1,7 +1,7 @@
 use pacer_domain::{Day, Tally, TokenTotals};
 use pacer_engine::usage::Row;
 
-use super::super::notes::Note;
+use super::super::notes::{Lacks, Note};
 use super::*;
 
 fn used(requests: u64, dollars: f64) -> Usage {
@@ -113,7 +113,7 @@ fn it_stays_within_80_columns_whatever_the_names_are() {
     let note = Note {
         code: "x",
         text: "word ".repeat(40).trim_end().to_owned(),
-        behind: true,
+        lacks: Lacks::Unread,
     };
     let out = text(&[By::Of(Dim::Project)], rows, None, &[note]);
     for line in out.lines() {

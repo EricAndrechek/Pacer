@@ -39,11 +39,6 @@ fn all(machine: &Machine) -> Missing {
     missing(&machine.store, None, UtcMs(NOON)).unwrap()
 }
 
-fn texts(missing: &Missing) -> Vec<String> {
-    let unknown = missing.unknown.iter();
-    unknown.map(|it| it.text("Agent A", &Zone::utc())).collect()
-}
-
 /// The day of noon, or so many before it.
 fn day(before: i64) -> Option<SlotSpan> {
     let zone = Zone::utc();
@@ -86,42 +81,44 @@ fn what_is_new_is_said_of_the_days_it_is_of() {
     let gaps = vec![
         gap(NOON - 3 * DAY, Why::Unknown, "2.1.10", 1),
         gap(NOON - DAY, Why::Unknown, "2.1.9", 2),
-        gap(NOON - DAY, uncounted("usage.b"), "2.1.10", 5),
-        gap(NOON - DAY, uncounted("usage.a"), "2.1.10", 5),
+        gap(NOON - DAY, uncounted("usage.b"), "", 5),
+        gap(NOON - DAY, uncounted("usage.a"), "", 5),
     ];
     keep(&machine, "a", false, gaps);
     let of = |span| missing(&machine.store, span, UtcMs(NOON)).unwrap();
     assert_eq!(of(day(0)), Missing::default());
-    assert_eq!(
-        texts(&of(day(3))),
-        [
-            "One line of Agent A 2.1.10 is of a kind that this Pacer does not know, on \
-             2026-12-15, so what was used there is missing. Run `pacer update`. If it is still \
-             said then, tell us: https://github.com/EricAndrechek/Pacer/issues"
-        ]
-    );
-    let whole = texts(&of(None));
-    assert!(whole[0].starts_with("3 lines of Agent A 2.1.9 to 2.1.10 are of a kind"));
-    assert!(whole[0].contains(", from 2026-12-15 to 2026-12-17, "));
-    assert!(whole[1].starts_with(
-        "Agent A 2.1.10 reports something that this Pacer does not count (usage.a, usage.b), on \
-         2026-12-17, so more was used than is shown. Run"
-    ));
-    assert_eq!(whole.len(), 2);
+    let unknown = |what, lines, since, until, clients: &[&str]| Unknown {
+        agent: agent(),
+        what,
+        lines: Lines {
+            lines,
+            since: UtcMs(NOON - since * DAY),
+            until: UtcMs(NOON - until * DAY),
+        },
+        clients: clients.iter().map(|&client| client.to_owned()).collect(),
+        gone: false,
+    };
+    let lines = || What::Lines {
+        nothing_since: None,
+    };
+    let first = unknown(lines(), 1, 3, 3, &["2.1.10"]);
+    assert_eq!(of(day(3)).unknown, [first]);
+    let names = ["usage.a", "usage.b"].map(str::to_owned);
+    let all = [
+        unknown(lines(), 3, 3, 1, &["2.1.9", "2.1.10"]),
+        unknown(What::Numbers(names.into()), 10, 1, 1, &[]),
+    ];
+    assert_eq!(of(None).unknown, all);
 }
 
 #[test]
-fn what_is_deleted_is_not_made_good_by_an_update() {
+fn it_is_gone_once_all_of_it_is_deleted() {
     let machine = Machine::new();
     let gaps = || vec![gap(NOON, Why::Unknown, "", 1)];
     keep(&machine, "a", true, gaps());
-    let [text] = &texts(&all(&machine))[..] else {
-        panic!()
-    };
-    assert!(text.ends_with("is missing. Its transcripts are deleted, so that stays so."));
-    assert!(text.starts_with("One line of Agent A is of a kind"));
+    assert!(all(&machine).unknown[0].gone);
     keep(&machine, "b", false, gaps());
-    assert!(texts(&all(&machine))[0].contains("pacer update"));
+    assert!(!all(&machine).unknown[0].gone);
 }
 
 /// The requests of `count` quarters of an hour from `from` on, one in each.
@@ -142,23 +139,26 @@ fn a_new_way_to_write_is_said_to_leave_out_everything() {
     work(&mut machine, NOON - 3 * DAY, 100);
     let gaps = (0..20).map(|n| gap(NOON - DAY + n * HOUR, Why::Unknown, "3.0.0", 4));
     keep(&machine, "a", false, gaps.collect());
-    let said = |machine: &Machine, span| {
+    let nothing_since = |machine: &Machine, span| {
         let found = missing(&machine.store, span, UtcMs(NOON)).unwrap();
-        texts(&found)
+        found.unknown.into_iter().find_map(|it| match it.what {
+            What::Lines { nothing_since } => nothing_since,
+            What::Numbers(_) => None,
+        })
     };
-    let expected = "Agent A 3.0.0 writes what it uses in a way that this Pacer does not know, so \
-                    nothing since 2026-12-17 is counted. Run";
+    let began = Some(UtcMs(NOON - DAY));
     for span in [None, day(0), day(1)] {
-        assert!(said(&machine, span)[0].starts_with(expected));
+        assert_eq!(nothing_since(&machine, span), began);
     }
-    assert!(said(&machine, day(2)).is_empty());
+    assert_eq!(nothing_since(&machine, day(2)), None);
 
     // A session that an older version still has open.
     work(&mut machine, NOON - DAY, 4);
-    assert!(said(&machine, None)[0].starts_with(expected));
+    assert_eq!(nothing_since(&machine, None), began);
     // As much of one as of the other: some of it is counted.
     work(&mut machine, NOON - DAY, 95);
-    assert!(said(&machine, None)[0].starts_with("80 lines of Agent A 3.0.0 are of a kind"));
+    assert_eq!(nothing_since(&machine, None), None);
+    assert_eq!(all(&machine).unknown[0].lines.lines, 80);
 }
 
 #[test]

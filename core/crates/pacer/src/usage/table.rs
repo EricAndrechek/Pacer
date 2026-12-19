@@ -6,8 +6,8 @@ use pacer_domain::{NanoUsd, Usage};
 use pacer_engine::usage::{Name, Row, weight};
 use pacer_ports::{Bucket, Dim};
 
-use super::Answer;
 use super::json::no_price;
+use super::{Answer, Lacks};
 use crate::args::By;
 use crate::span::BEGINNING;
 
@@ -44,7 +44,13 @@ pub fn write(answer: &Answer, top: Option<usize>) -> String {
         out += &table(answer.by, &lines, &report.total);
     }
     if !report.unpriced.is_empty() {
-        out += &wrapped(&no_prices(&report.unpriced));
+        let mut lacks = answer.notes.iter().map(|note| note.lacks);
+        // Of a model that has a price, nobody may know what was used.
+        let what = match lacks.any(|it| it == Lacks::Understanding) {
+            true => "cost",
+            false => "price",
+        };
+        out += &wrapped(&no_prices(&report.unpriced, what));
     }
     for note in answer.notes {
         out += &wrapped(&note.text);
@@ -53,7 +59,7 @@ pub fn write(answer: &Answer, top: Option<usize>) -> String {
 }
 
 /// Costs with a `+` are explained here.
-fn no_prices(unpriced: &[(Option<String>, u64)]) -> String {
+fn no_prices(unpriced: &[(Option<String>, u64)], what: &str) -> String {
     let models: Vec<_> = unpriced
         .iter()
         .map(|(model, requests)| {
@@ -64,7 +70,7 @@ fn no_prices(unpriced: &[(Option<String>, u64)]) -> String {
         })
         .collect();
     format!(
-        "No price is known for {}, so the costs leave that out.",
+        "No {what} is known for {}, so the costs leave that out.",
         models.join(", ")
     )
 }

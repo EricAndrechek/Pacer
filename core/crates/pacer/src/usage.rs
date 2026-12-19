@@ -7,6 +7,7 @@ mod table;
 use std::time::Duration;
 
 use pacer_domain::{UtcMs, Zone};
+use pacer_engine::missing::missing;
 use pacer_engine::usage::{Question, Report, UsageError, usage};
 use pacer_engine::{NEVER, Work};
 use pacer_platform_native::{SystemClock, local_zone};
@@ -16,9 +17,9 @@ use crate::args::{By, UsageArgs};
 use crate::open::Pacer;
 use crate::span::{Span, span};
 use crate::{Failure, online};
-use notes::Note;
+use notes::Lacks;
 
-pub use notes::left_out;
+pub use notes::{Note, left_out};
 
 pub use table::grouped;
 
@@ -78,7 +79,17 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
         },
     });
     let report = usage(pacer.store.as_ref(), &question).map_err(failure)?;
-    let mut notes = notes::notes(&fresh, &pacer, about_projects);
+    let missing = missing(pacer.store.as_ref(), question.span(), now);
+    let mut missing = missing.map_err(|error| failure(error.into()))?;
+    // Of one that was not asked about nothing is missing here.
+    let is_of_another = |agent: &str| {
+        let mut only = report.only.iter();
+        only.any(|(dim, names)| *dim == Dim::Provider && names.iter().all(|it| it.id != agent))
+    };
+    missing
+        .unknown
+        .retain(|it| !is_of_another(it.agent.as_str()));
+    let mut notes = notes::notes(&fresh, &missing, &pacer, &question.zone, about_projects);
     let last = span.map_or(today, |(_, last)| last.min(today));
     let checked = pacer.prices.checked();
     let can_ask = online::CAN;
