@@ -100,6 +100,19 @@ is_a_release() {
   sed '1,/^$/d' "$1" | tr -d ' \t\r\n' | tr '{}' '\n\n' | grep -q "\"sha256\":\"$have\""
 }
 
+# take_note: for a program that is one of Pacer's builds and whose note went with the data
+# folder. Without it Pacer does not update itself, and --uninstall leaves it.
+take_note() {
+  write_note
+  say 'The note that this script put it there was gone, and is there again.'
+  "$program" update --finish </dev/null 2>/dev/null || :
+}
+
+write_note() {
+  printf '%s\n' "$program" >"$work/note"
+  mv -f "$work/note" "$note" || fail "cannot write in $data"
+}
+
 install_pacer() {
   target=$(this_machine)
   has sha256sum || fail 'this needs sha256sum'
@@ -132,6 +145,7 @@ install_pacer() {
     before=$(version_of "$program") || before=
     if [ "$before" = "$version" ] || { [ -n "$before" ] && is_older "$version" "$before"; }; then
       say "Pacer $before is installed already, and there is nothing newer."
+      is_ours || take_note
       return
     fi
   fi
@@ -143,8 +157,7 @@ install_pacer() {
   [ "$(version_of "$work/pacer")" = "$version" ] ||
     fail "Pacer $version does not run on this machine. Nothing was installed."
 
-  printf '%s\n' "$program" >"$work/note"
-  mv -f "$work/note" "$note" || fail "cannot write in $data"
+  write_note
   mv -f "$work/pacer" "$program" || fail "cannot write $program"
 
   say "Pacer $version is installed at $program${before:+ (it was $before)}."

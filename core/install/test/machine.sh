@@ -89,7 +89,12 @@ is 'is there' 0.1.0
 cp /site/pacer-0.1.0 "$pacer"
 expect 'its own build, without the note, is updated' '0.2.0 is installed' script 2.feed
 is 'is the new one' 0.2.0
-[ "$(cat "$note")" = "$pacer" ] && ok 'and the note is made again' || not_ok 'note' "$(cat "$note" 2>&1)"
+has_its_note() { [ "$(cat "$note" 2>&1)" = "$pacer" ] && ok "$1" || not_ok 'note' "$(cat "$note" 2>&1)"; }
+has_its_note 'and the note is made again'
+rm -r "$HOME/.local/share/pacer"
+expect 'also where there is nothing newer' 'is there again' script 2.feed
+has_its_note 'the note is there'
+expect 'and it can be uninstalled' "Removed $pacer" sh /w/install.sh --uninstall
 rm -rf "$HOME/.local"
 
 rm -rf "$HOME/.local"
