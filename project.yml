@@ -104,7 +104,7 @@ targets:
           - "Info.plist"   # hand-managed below — see the `info:` block
           # Still on the old store, and so not built: each stays where it is until the package
           # that rewrites it takes its line off this list, which then is gone
-          # (docs/mac-app-design.md, "Screens").
+          # (docs/mac-app-design.md, "The order of work").
           - "Views/DashboardView.swift"                     # dashboard
           - "Views/NowStrip.swift"                          # dashboard
           - "Views/PaceChartCard.swift"                     # dashboard

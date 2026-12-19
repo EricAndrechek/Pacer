@@ -86,7 +86,7 @@ struct ContentView: View {
         .onAppear { AnalyticsUsage.shared.tabShown(open.rawValue) }
     }
 
-    /// Each takes the place of its line as it is built (docs/mac-app-design.md, "Screens").
+    /// Each takes the place of its line as it is built (docs/mac-app-design.md, "The order of work").
     @ViewBuilder
     private var tab: some View {
         switch open {

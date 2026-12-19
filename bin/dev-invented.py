@@ -12,7 +12,8 @@ renders show the same history; delete FOLDER for another one.
     PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \\
         make render-live PAGES=menu APP=Build/Products/Debug/Pacer.app
 
-With --busy a session goes on working: an answer every two seconds, for measuring.
+With --busy a session goes on working, for measuring: an answer every two seconds, and every
+twenty a reading of its limits.
 
 Nothing is read or written outside FOLDER, and no server is asked: there is no login, and the
 proxy is a port where nobody answers. FOLDER's path has to be short (a socket's may have 103
@@ -123,6 +124,22 @@ class History:
         return {"id": f"{nth:08x}-0000-4000-8000-{nth:012x}", "account": account, "cwd": str(cwd), "read": 12_000,
                 "file": self.home / ".claude/projects" / str(cwd).replace("/", "-").replace(".", "-")}
 
+    def work(self, goes_on) -> None:
+        """An answer every two seconds, where the history left off."""
+        for account, left in json.loads((self.data.parent / "limits.json").read_text()).items():
+            vars(self.windows[account]).update(left)
+        session = self.session(0xB, next(iter(ACCOUNTS)))
+        session["file"].mkdir(parents=True, exist_ok=True)
+        self.answers = int(time.time())
+        while goes_on():
+            now = time.time()
+            with (session["file"] / f"{session['id']}.jsonl").open("a") as file:
+                file.write(self.answer(now, session, "claude-opus-4-8") + "\n")
+            if now - session.get("told", 0) > 20:
+                session["told"] = now
+                self.reading(now, session, "claude-opus-4-8")
+            time.sleep(2)
+
     def write(self, days: int) -> None:
         chance, plan = self.chance, []
         names, share = list(ACCOUNTS), [it[1] for it in ACCOUNTS.values()]
@@ -154,6 +171,9 @@ class History:
         for session, lines in texts.values():
             session["file"].mkdir(parents=True, exist_ok=True)
             (session["file"] / f"{session['id']}.jsonl").write_text("\n".join(lines) + "\n")
+
+        (self.data.parent / "limits.json").write_text(
+            json.dumps({account: vars(windows) for account, windows in self.windows.items()}))
 
         # What the accounts are called comes from the list of an account switcher, for each that it
         # says it switched to. That was before all of this.
@@ -195,13 +215,7 @@ def main() -> int:
     print(f"PACER_SOCKET={socket}", flush=True)
     try:
         if asked.busy:
-            session = history.session(0xB, next(iter(ACCOUNTS)))
-            session["file"].mkdir(parents=True, exist_ok=True)
-            history.answers = int(time.time())
-            while daemon.poll() is None:
-                with (session["file"] / f"{session['id']}.jsonl").open("a") as file:
-                    file.write(history.answer(time.time(), session, "claude-opus-4-8") + "\n")
-                time.sleep(2)
+            history.work(lambda: daemon.poll() is None)
         return daemon.wait()
     except KeyboardInterrupt:
         daemon.terminate()

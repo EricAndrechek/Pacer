@@ -1,70 +1,171 @@
 # Agent guide — Pacer
 
-Native macOS Claude Code usage tracker. SwiftUI + SwiftData + Charts.
-Single-binary menu-bar agent shape (LSUIElement=true). Two targets
-(Pacer.app + PacerWidgets.appex) sharing data through an App Group.
-See `docs/design.md` for the full v1 design.
+What Claude Code and other agents use, and how much is left of it. A Rust program, the **daemon**
+(`core/`), knows everything; the Mac app (SwiftUI, Swift 6) and its widgets show it. The app is a
+menu bar agent (`LSUIElement`) with one window. It lives in `App/`, what can be tested of it in the
+Swift package `PacerCore/`.
+
+**The daemon knows, the app shows.** Swift opens no store, reads no transcript, works out no cost
+and judges no limit. A number that no route of the daemon gives is a change to the daemon, and then
+Linux has it too. It is never worked out in a view because that is quicker.
+
+The app is being moved onto the daemon on the branch `mac/core`: `docs/mac-app-design.md`. Files
+that still stand on the old engine are left out of the build by a list in `project.yml`, each with
+the package that rewrites it.
 
 ## Where to look first
 
-- `docs/design.md` — full architecture, data sources, schema, IPC, scope.
-- `docs/research/ccusage-reference.md` — analysis of `ccusage` internals:
-  path discovery, JSONL schema, cost modes, dedup correctness, pricing
-  source. Read before touching parsing or cost code: it is the tool Pacer
-  was ported from, and most of its parsing rules still hold.
-- `docs/research/realtime-mechanisms.md` — analysis of statusline, hooks,
-  OTel, MCP for live Claude Code data.
-- `docs/research/claude-code-data-sources.md` — what Claude Code's
-  statusline, headless `stream-json`, OpenTelemetry and hooks actually send,
-  measured on real accounts with setup-token logins (2026-12-18): which
-  source carries limits, tokens and session metadata, how readings lag and
-  round, what a limit looks like, and the cost bar any statusline step must
-  meet. Read before designing an ingest path or a statusline integration.
-- `docs/research/tcc-app-management.md` — investigation of the
-  every-launch "would like to access data from other apps" prompt,
-  what was tried, current signing/notarization state, and the
-  open SMAppService verification question for v1 release.
-- **Ground truth is the raw JSONL, not ccusage (#299).** Pacer's numbers
-  are checked by its own independent passes: hand-computed fixtures
-  (`JSONLScannerFixtureTests` for tokens and what they cost,
-  `PriceLedgerTests`, `CuratedPriceHistoryTests`), `make
-  test-ingest-parity` (the line parser and the DuckDB importer must leave
-  identical rows), the DuckDB differential gate (`docs/duckdb-archive.md`),
-  `make verify-data` (every rollup against the raw samples of a real
-  store), and `make ingest-harness` on a frozen real `~/.claude`
-  (correctness rule 8). `ccusage` is a reference: the opt-in
-  `CCusageGroundTruthTests` compare the token counts both tools count the
-  same way (input, cache read, flat cache creation) against
-  `docs/research/ccusage-outputs/`. Where Pacer differs, on purpose:
+- `docs/mac-app-design.md` — the parts of the Mac app, what is set up where, and the order of work.
+- `docs/core-design.md` and `core/README.md` — the core: its crates, its rules, its commands.
+- `core/docs/api.md` — what can be asked of the daemon. The recorded answers are in
+  `core/testdata/api`, checked by the Rust tests and read by the Swift ones.
+- "How a view gets its numbers", below — before any view that shows something.
+- "SwiftUI state and data flow", below — before any `@State`, binding, sheet or cached value.
+- `docs/research/claude-code-data-sources.md` — what Claude Code's statusline, `stream-json`,
+  OpenTelemetry and hooks really send. Read it before designing a way in for data.
+- `docs/research/macos-background-agent.md` — how the daemon runs as a login item of the app.
+- `docs/research/tcc-app-management.md` — the "would like to access data from other apps" prompt.
+- `docs/perf-tuning.md` — what drawing costs on this app's surfaces, and how it was measured. Its
+  parts about the scan, the store and the forecasts are about the engine before the core.
+- **Ground truth is the raw JSONL, not ccusage (#299).** `ccusage` is a reference
+  (`docs/research/ccusage-reference.md`). Where Pacer differs, on purpose:
 
   | What | ccusage | Pacer | Why |
   | --- | --- | --- | --- |
-  | Cache writes | one flat number | 5m and 1h kept apart | They are priced differently (rule 5). |
-  | Streamed output | first copy wins | the finished copy wins | First-wins keeps the mid-stream snapshot and under-counts output by ~63% (rule 7). If Pacer shows *more* output than ccusage, that is the fix working. |
-  | Price | today's catalog rate, for every day | the rate in effect when the request was made | A price change must not rewrite history (`PriceLedger`). |
+  | Cache writes | one flat number | 5m and 1h kept apart | They are priced differently. |
+  | Streamed output | first copy wins | the finished copy wins | First-wins keeps the mid-stream snapshot and under-counts output by ~63%. If Pacer shows *more* output than ccusage, that is the fix working. |
+  | Price | today's catalog rate, for every day | the rate in effect when the request was made | A price change must not rewrite history. |
   | Long-context tier | only the tokens above 200k at the higher rate | the whole request at the tier rate once its prompt crosses the threshold | That is how Anthropic bills it. |
-  | Data residency (`inference_geo`) | not priced (per `ccusage-reference.md`) | a multiplier on the standard rate | Anthropic documents it as one. |
+  | Data residency (`inference_geo`) | not priced | a multiplier on the standard rate | Anthropic documents it as one. |
   | Claude Desktop | not read | its agent-mode sessions are counted too | Desktop usage draws on the same limits. |
 
-  None of these is a test target. When a ccusage comparison disagrees on
-  one of them, Pacer is right.
-- **`AGENTS.md` → "SwiftUI state and data flow"** (below) — read before
-  adding any `@State`, binding, sheet, modal, cached value, reload signal or
-  `ModelContext` use. A view updates only on what its own `body` read;
-  anything that updates because *something else* redrew is a bug that
-  removing redraw work will expose.
-- **`AGENTS.md` → "Performance — invariants and patterns"** (below) —
-  read before adding ANY `@Query`, `FetchDescriptor`, computed view
-  property, widget provider, or new rollup table. Codifies hard-won
-  rules from five rounds of read-path optimization. The rules look
-  nitpicky in isolation; in aggregate they're what keeps the app
-  responsive while the in-process scan loop is firing every 5–60s.
-- **`docs/perf-tuning.md`** — current cycle-time / CPU state, the
-  measurement tooling (phase-timed scan log, `make perf-snapshot`),
-  every perf commit's mechanism + measured win, and the open
-  refactors that are deferred. Read before reintroducing animations,
-  per-cycle SwiftData fetches, or adding any new always-running
-  background work.
+## How a view gets its numbers
+
+Three parts, and a card needs nothing else:
+
+| Part | Is |
+| --- | --- |
+| `PacerClient` | the daemon's routes as Swift: one function and one `Decodable` answer for each. Imports neither SwiftUI nor `PacerCore` |
+| `CoreFeed.shared` | the one `@Observable` that listens to `/v1/changes`: whether the engine answers, and who to tell when a topic changed |
+| `.reads($answer, on:for:)` | asks for a view, and again whenever the answer can be another one |
+
+**A whole card.** First what it draws, as a plain value in `PacerFeed`, worked out from answers:
+
+```swift
+// PacerCore/Sources/PacerFeed/ModelsUsed.swift
+
+/// What each model was used for in the last days, the dearest first.
+public struct ModelsUsed: Equatable, Sendable {
+    /// All that the answer depends on, beside what the daemon knows.
+    public struct Question: Equatable, Sendable {
+        /// Nil for all of them together.
+        public var account: String?
+        public var days: Int
+
+        public init(account: String?, days: Int) {
+            self.account = account
+            self.days = days
+        }
+    }
+
+    public struct Row: Equatable, Identifiable, Sendable {
+        public var id: String
+        public var name: String
+        public var tokens: Int
+        /// Nil when nobody knows the price, which is not $0.
+        public var costUSD: Double?
+    }
+
+    public var rows: [Row]
+
+    public init(_ daemon: PacerClient, _ question: Question, now: Date = PacerClock.now) async throws {
+        let first = Calendar.current.date(byAdding: .day, value: 1 - question.days, to: now) ?? now
+        let usage = try await daemon.usage(UsageQuestion(
+            from: .day(DayKey.of(first)), by: [.model],
+            only: question.account.map { [.account: [$0]] } ?? [:]))
+        rows = usage.rows.compactMap { row in
+            row.model.map {
+                Row(id: $0, name: pacerModelDisplayName($0), tokens: row.tokens, costUSD: row.costUSD)
+            }
+        }.sorted { ($0.costUSD ?? 0, $0.tokens) > ($1.costUSD ?? 0, $1.tokens) }
+    }
+}
+```
+
+Then the view, in `App/Views/`. It draws the value and works nothing out:
+
+```swift
+struct ModelsUsedCard: View {
+    @AppStorage("models.card.days") private var days = 7
+    @State private var used = Answer<ModelsUsed>()
+
+    var body: some View {
+        PacerCard("Models") {
+            Picker("Days", selection: $days) {
+                ForEach([7, 30], id: \.self) { Text("\($0)d").tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+        } content: {
+            ForEach(used.value?.rows ?? []) { row in
+                HStack {
+                    Text(row.name)
+                    Spacer()
+                    Text(row.costUSD.map(pacerCost) ?? "no price")
+                }
+            }
+        }
+        .opacity(used.isOfAnother ? 0.5 : 1)
+        .reads($used, on: [.usage], for: ModelsUsed.Question(account: UsageScope.shared.accountId, days: days)) {
+            try await ModelsUsed($0, $1)
+        }
+    }
+}
+```
+
+And its test, against a daemon that says what the test wants (or a recorded answer):
+
+```swift
+@Test func theDearestModelIsFirstAndOneWithoutAPriceLast() async throws {
+    let daemon = FakeDaemon { $0.answer(body: twoModelsOneWithoutAPrice) }
+    defer { daemon.stop() }
+    let used = try await ModelsUsed(PacerClient(socket: daemon.socket), .init(account: nil, days: 7))
+    #expect(used.rows.map(\.costUSD) == [0.5, nil])
+}
+```
+
+What `.reads` does, so that no card does it again:
+
+- **It asks at once** when the question changes (account, range, search) and when the day does, and
+  **again** when the daemon says that a topic changed, at most once in `atMostEvery` and so that one
+  question keeps the daemon busy for a tenth of the time at most.
+- **It waits while nobody can see it:** `ViewRefreshGate` holds it while every display sleeps or
+  the screen is locked, and lets it through once when somebody looks.
+- **The last answer stays** while the next one is asked for and when the daemon is away. A view
+  shows `isOfAnother` by dimming it, or by leaving the number out where a wrong one would be read as
+  the right one (the menu bar does). `trouble` is for a view that has nothing to show at all; that
+  the engine is away is said once for the whole window (`EngineLine`).
+- **It runs off the main thread,** and an answer equal to the last one redraws nothing. So the value
+  holds just what is drawn, already sorted, summed and named.
+
+And what is left to the card:
+
+- **Everything the answer depends on is in the question.** The closure captures nothing. A question
+  about the last minutes takes `PacerViewClock.minute.now` into it.
+- **Ask for what is drawn.** A row for each day of a month, not each request of one. Some questions
+  are dear on a long history (`by: [.session]` without a beginning takes seconds): a page shows the
+  first rows and asks for more when someone scrolls.
+- **One read for one picture.** Parts of a page that must agree come from one answer; do not give
+  each its own read of the same route.
+- **A missing cost is `nil`, never `0`,** and the view says that the price is not known.
+- An account's, project's or session's id is only for asking. What people read is its name.
+- **Writing is asking the daemon to.** A name, a merge or a rule goes through a function of
+  `PacerClient` (none is there yet: the first route that writes brings it). The daemon then says what
+  changed, and every view that shows it asks again. Nothing is changed on screen by hand.
+
+**To take over a screen:** remove its lines from the list in `project.yml`, rewrite the files, give
+its tab its place in `ContentView.tab`, and add a page to `LiveRenderMode.Page`. Another part of the
+app opens a tab with `DashboardWindow.request.tab = .projects`.
 
 ## Never take over the machine — no cursor, no windows, no focus
 
@@ -101,11 +202,10 @@ Concretely, never write, run, or leave behind anything that:
   including Pacer's own. That includes `open` against a Pacer that is already
   running: it is a reopen event, and Pacer answers it by bringing the dashboard
   back. Check `pgrep -xq Pacer` first;
-- launches the app binary, or a copy of the bundle, outside `make render-live`
-  and the documented diagnostic modes (`PACER_COLD_START_PROBE` and the archive
-  modes). A second process of the bundle opens the dashboard window unless it is
-  one of those modes. Those modes stay windowless and never take focus, even
-  when an open of Pacer (the owner's Dock or Raycast click, a widget tap,
+- launches the app binary, or a copy of the bundle, outside `make render-live`.
+  A second process of the bundle opens the dashboard window unless it is a
+  diagnostic run (`LaunchMode`). Those stay windowless and never take focus,
+  even when an open of Pacer (the owner's Dock or Raycast click, a widget tap,
   another script's `open`) reaches them: they hand it on to the owner's Pacer
   (`LaunchHandoff`, below), which is the one thing that may come forward;
 - records the screen or captures another app's windows — with one sanctioned
@@ -170,62 +270,19 @@ This is written down because it happened: an agent investigating why `.help()`
 does not fire inside an `NSMenuItem` built an event-dispatch harness and took
 over the cursor while the repo owner was working.
 
-## Non-negotiable correctness rules
+## Correctness
 
-These are subtle, easy to miss, and break user-visible numbers:
+The rules that decide a number are in the core now, where they are enforced and tested: which copy
+of a message wins, whose request it was, what it cost when it was made, which readings belong to one
+cycle of a limit (`core/README.md`, "Rules to keep in mind"; `core/crates/domain`). Three reach into
+the app:
 
-1. **Cross-file dedup on `${messageId}:${requestId}`.** Resumed sessions
-   spawn new JSONL files that replay prior turns. Without dedup, costs
-   inflate 2–3× for active users. Which copy is kept must not depend on
-   the order files are read in: it is decided by `ParsedUsageEntry.isKept`
-   (rule 7, then earliest, then file path), the same in both ingest paths.
-2. **Skip `model == "<synthetic>"`** in every aggregation path.
-3. **Stream JSONL line-by-line.** Sessions can be 10MB+; never load whole
-   files into memory.
-4. **Aggregate from BOTH `~/.config/claude/` and `~/.claude/`** when both
-   exist. Don't pick one. `CLAUDE_CONFIG_DIR` is exclusive when set.
-5. **Track `cache_creation.ephemeral_5m_input_tokens` and
-   `ephemeral_1h_input_tokens` separately.** ccusage does not; we do.
-   Required for accurate Anthropic-rate cost calculation.
-6. **Defensive parse-or-skip everywhere.** A single malformed line
-   (often a truncated final line on a live session) must not break the
-   scan.
-7. **A repeat `dedupKey` is not automatically a duplicate.** Claude Code
-   appends the same assistant message to the transcript several times
-   while it streams; only the last copy carries the real `output_tokens`
-   and a non-null `stop_reason`. First-wins dedup (ccusage's rule, right
-   for *replayed* duplicates) kept the mid-stream snapshot and discarded
-   29.5M output tokens — 63% of the output recorded. Precedence lives in
-   `ParsedUsageEntry.supersedes`: finished message first, else larger
-   output. Do not "simplify" it back to skip-on-seen. Both ingest paths
-   reduce a scan's copies to one per key (`CopySelection`) before the
-   persister sees them, and `ArchiveImporter`'s ORDER BY is the same rule
-   in SQL; `IngestParityTests` (`make test-ingest-parity`) fails if the line
-   parser and the bulk importer leave any row differently (#334). See
-   `docs/duckdb-archive.md`.
-   `thinkingTokens` (#362) is a subset of output, optional (nil = not reported, never backfilled), and rides on the kept copy; it is not in `TokenBreakdown`.
-8. **Verify ingest changes against a REAL store, not a synthetic one.**
-   Both performance bugs and the dedup bug above were invisible on a
-   fresh in-memory store — an empty store has nothing to upgrade and no
-   cursors to rewrite. Freeze a copy of a real `~/.claude`
-   (`cp -c -R ~/.claude/projects <dir>/`) and, for branch work, run
-   `make ingest-harness CLAUDE=<dir> [STORE=<store copy>]`
-   (`IngestHarness`, #323): the real coordinator in a test process, no
-   app launch, no window, any worktree. It reports phase timings, the
-   bytes each launch phase writes (#387), the cold-start probe's TOTALS
-   line (all six per-field token totals) and the rollup's cost.
-   `PACER_COLD_START_PROBE=1` (`App/Background/ColdStartProbe.swift`)
-   stays the tool for measuring the INSTALLED app; it launches the
-   binary, so never run it from a branch. Row count alone proves nothing
-   about field mapping — a swapped cache tier leaves every count
-   identical while changing everyone's cost.
-9. **Never match a rate-limit cycle with `resetsAt ==`.** The server
-   re-serializes `resets_at` per response and it jitters in the
-   milliseconds — one 7-day cycle carries thousands of distinct reset
-   instants. Cycle membership goes through `RateLimitCycle.contains`
-   (within half a window, `nil` counts as in-cycle), which both
-   `RateLimitSample.inCycle` and `UsageLimitSample.inCycle` call.
-   Exact equality matches ~1 row and collapses a chart to a single dot.
+1. **Never match a limit's cycle with `resetsAt ==`.** The server writes it anew with each answer
+   and it jitters. Compare with room to spare, or let the daemon do it.
+2. **A limit whose `resetsAt` has passed is idle,** whatever its last reading said. `MenuBarWindows`
+   has the words for it.
+3. **A limit is data.** Which windows there are, what they are called and how long they last comes
+   from the daemon. A name of one provider's window in a view is a bug in waiting.
 
 ## What NOT to do
 
@@ -235,17 +292,14 @@ These are subtle, easy to miss, and break user-visible numbers:
   user confirmation per write. Coordination with `ccstatusline`,
   `claude-hud`, etc. depends on a "watch + notify + offer" UX, not silent
   re-injection.
-- **Do not bundle `bun`, `node`, or `ccusage`.** The whole point of the
-  Swift port is to own the parsing and ship a small native bundle.
-- **Do not rely on `~/.claude/stats-cache.json` for primary data.** It
-  lags by hours and has fewer categories than JSONL. Use only as a
-  sanity-check probe.
+- **Do not work a number out in Swift,** and do not open the daemon's store, not even to
+  read it: ask the daemon (the top of this file).
 - **Do not move the update feed, or edit it anywhere but `main`.** The
   feed and the price history are `site/public/appcast.xml` and
   `site/public/price-history.json` on `main`, served by the site at
   `https://pacer.andrechek.com/` (Pacer 0.9.4 and later read them:
-  `SUFeedURL`, `CuratedPriceHistory.remoteURL`, pinned by
-  `FeedLocationTests`). Both files' requests run the site's Worker, which
+  `SUFeedURL`, pinned by `FeedLocationTests`; the core reads the prices,
+  `core/crates/pacer/src/prices.rs`). Both files' requests run the site's Worker, which
   counts them and returns the file as the assets layer answers it, untouched
   (`site/README.md`, "The Worker"). That puts update checks under the Workers
   Free plan's account-wide daily request limit: past it, they get 429 until
@@ -256,8 +310,8 @@ These are subtle, easy to miss, and break user-visible numbers:
   `.github/workflows/price-catalog-sync.yml`: never hand-edit or `git revert`
   those records (a wrong one is re-priced by a curated record, then the list is
   bumped: `docs/releasing.md`, "The price list"), and keep
-  `bin/price-catalog-sync.py` merging exactly as `PricingTable` does
-  (`PricingCatalogParityTests`). `gh-pages` is only a mirror for 0.9.3 and
+  `bin/price-catalog-sync.py` merging exactly as Pacer 0.9 does: it is still
+  on people's Macs, and reads the same file. `gh-pages` is only a mirror for 0.9.3 and
   earlier. A Pacer
   pointed at a feed that stops getting releases is stranded for good, so a
   new `SUFeedURL` needs a migration plan of its own
@@ -270,12 +324,11 @@ PostHog, both on by default, each with a Settings → Privacy toggle (decided 20
 every signal in `docs/telemetry-plan.md`; README "Privacy" is the short public
 promise). Read this before adding any signal.
 
-- **The doors.** PacerCore code reports through `Telemetry` (count,
+- **The doors.** The app's code reports through `Telemetry` (count,
   distribution, gauge, after-the-fact `Span`, breadcrumb, `problem` for an issue: a fixed message plus domain/code-style attributes, never an error description) or, for anything
   frequent, `TelemetryCounters.add`, which the daily check-in drains. Both are
   no-ops until the app installs its Sentry sink. Never `import Sentry` outside
-  `App/Telemetry/`: the widget and the CLI link PacerCore and must never run the
-  SDK.
+  `App/Telemetry/`: the widget links PacerCore and must never run the SDK.
 - **Never sent, under any toggle:** credentials, account ids (they are org ids),
   emails, org or project names, paths, prompts or file contents, error
   descriptions (use domain + code), `Log.write` lines. Costs, spend, fitted
@@ -285,17 +338,15 @@ promise). Read this before adding any signal.
   enumerable values (model id, window kind, plan tier, phase, version, outcome
   class). Usage levels go in bands (`TelemetryBands`).
 - **Everything leaving goes through `TelemetryScrubber`.** The send hooks in
-  `TelemetryController`, `AnalyticsPayload` and the CLI's feedback path apply
-  it; do not add a send path that skips it. The one exception is the Send
-  Feedback window's message and email: the person's own words, sent on their
+  `TelemetryController` and `AnalyticsPayload` apply it; do not add a send
+  path that skips it. The one exception is the Send Feedback window's message and email: the person's own words, sent on their
   click to the site's endpoint, so only credentials come out
   (`FeedbackRedactor`; owner's decision, 2026-11-25).
 - **Only the user's own app sends.** `LaunchMode.isNormalLaunch` gates it:
   screenshot, render, probe and self-test runs, tests, and `PACER_TELEMETRY=off`
   never start Sentry. A new diagnostic mode goes in `LaunchMode`, nowhere else.
-- **Hot paths stay hot.** Nothing new per scan cycle, per click or per forecast
-  but a `TelemetryCounters.add`. Report the slow ones (`logIfInteresting`),
-  rebuilds, refits, passes, downloads. Every send is under a per-Mac daily cap
+- **Hot paths stay hot.** Nothing new per read, per click or per frame but a
+  `TelemetryCounters.add`. Report what is slow. Every send is under a per-Mac daily cap
   (`TelemetryBudget`, applied in the Sentry hooks; "Send caps" in the plan): a new
   send path that bypasses the hooks must call `TelemetryBudget.shared.take`.
 - **Toggles are read on every send**, not at start, through
@@ -303,9 +354,11 @@ promise). Read this before adding any signal.
   recorded as it wrote it (`noteToggleWritten`, on main), because on macOS 15
   a read on a send's thread could still find the value from before the
   write. Off in either is off. Respect that in new sinks.
-- **The widget and the CLI** report through the App Group: the CLI appends to
-  `CLIRunLog`, the widget adds `ms=` to `WidgetRefreshLog`, and the app forwards
-  their macOS crash reports (`CrashReportForwarder`). Do not give them the SDK.
+- **The widget** reports through the App Group: it adds `ms=` to `WidgetRefreshLog`, and the
+  app forwards its macOS crash reports (`CrashReportForwarder`). Do not give it the SDK.
+- **The engine sends nothing of its own from a Mac** (`core/docs/reports.md`: the build for
+  Pacer.app has no address to send to). One sender for both is a later step of
+  `docs/mac-app-design.md`; until then do not add a second one.
 - **PostHog carries usage data** (since 2026-11-03; "Usage data" toggle;
   Sentry keeps crashes and performance under "Crash reports and
   performance"; `TelemetryConsent` says what each allows). The door is
@@ -325,97 +378,57 @@ promise). Read this before adding any signal.
 
 ## Look at the UI yourself — `make render-live`
 
-Pacer can render its own cards, against the real store, to PNGs:
+Pacer can draw its own views, off-screen, to PNGs:
 
 ```sh
-make render-live                 # all-accounts plus every account
-make render-live SCOPES=all      # or name scopes explicitly
+make render-live                           # every page, all accounts together and then each
+make render-live PAGES=menu SCOPES=all     # or name them
+make render-live PAGES=menu HOLD=60        # what the page costs while it is open, no pictures
 ```
 
-They land in `screenshots/live/` (gitignored) and an agent can open them. Use
-this before asking a human whether something looks right — several rounds of
-"does this look wrong to you?" in the account work could each have been one
-render and a look. It found two things no amount of reading the code would
-have: a `5-HOUR · SOMEBODY@EXAMPLE.COM` heading wrapping onto three lines,
-and a card confidently reporting "a quiet Friday so far" on the account's
-biggest day.
+They land in `screenshots/live/` (gitignored) and an agent can open them with its file tools, never
+with `open`. Use this before asking a human whether something looks right. It is also the *only*
+sanctioned way to look at the UI: driving the real window is forbidden ("Never take over the
+machine"). If a page you need is not in `LiveRenderMode.Page`, add a case.
 
-It is **not** `make screenshots`. That one seeds synthetic data because its
-output ships in the README; this one shows what the user is actually seeing.
-`make screenshots` also draws at one pinned instant and time zone
-(`ScreenshotClock`: the app's clock is pinned from outside by
-`bin/fixed-clock.c`, the widget extension's through `PacerClock`), so a PR
-that changes no UI gets no screenshot commit. If one does, something reads
-the clock around the pin: a widget view calling `Date()` instead of
-`PacerClock.now` is the usual way (#154).
+**On an invented history**, so that nobody's real numbers are in a picture, and with the app that
+you just built:
 
-This is also the *only* sanctioned way to look at the UI. Rendering off-screen
-is not a convenience over driving the real window — driving the real window is
-forbidden (see "Never take over the machine"). If a page you need is not in
-`LiveRenderMode.Page`, add a case; that is a one-line change and it is how
-Settings got there.
+```sh
+bin/dev-invented.py /tmp/acme &            # three accounts, 45 days, a daemon; --busy: one at work
+make verify
+PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \
+  make render-live PAGES=menu APP=$PWD/Build/Products/Debug/Pacer.app
+```
 
-What it does so you do not have to remember it, all in `LiveRenderMode`,
-`PacerAppDelegate` and `bin/dev-render-live.sh`:
+`PACER_SOCKET` is all that differs: without it the render asks the engine of the Mac it runs on,
+which a client can not change by looking. `PACER_ISOLATED_DEFAULTS=1` is for a build that nobody
+signed: it may not read Pacer's settings, and macOS would ask the person at the Mac about it.
+`bin/dev-invented.py` ends its daemon when it is ended (Ctrl-C, or `kill` with its PID).
 
-- **Read-only store.** A second process writing the live store while the app
-  runs is not something to discover later.
-- **`.prohibited` activation policy.** It runs as a second process of the *same
-  bundle* beside the app the user is working in. With `.accessory` macOS still
-  treats it as an activatable instance — launching it pulled the real window
-  onto the active Space and left it out of place. `.prohibited` cannot activate
-  at all.
-- **No window at all.** In these modes the dashboard scene has
-  `.defaultLaunchBehavior(.suppressed)` and `.restorationBehavior(.disabled)`
-  (`PacerApp.diagnosticRunWithoutWindow`). Without that, SwiftUI opened the
-  second process's dashboard at the autosaved frame, right over the owner's,
-  until `suppressWindowsWhileDiagnosticRuns` closed it a moment later: a flash
-  on every run.
-- **Opens that reach it are handed on** (`LaunchHandoff`, #570). Launch
-  Services routes an open of the bundle to a running process of it, and the
-  render is one: on 2026-12-04 the owner quit Pacer during a four-minute
-  render, opened it from Raycast and the Dock, and both opens went to the
-  render, which has no window. Now a reopen or a `pacer://` URL that reaches
-  any diagnostic run, with an activation arriving within a second of it (one
-  click is a reopen and an activation, in either order), is gathered into one
-  request and passed to the owner's Pacer, told to show its dashboard, or, if
-  none is running, to a new instance of `/Applications/Pacer.app`, started
-  with `/usr/bin/open -n` under `LaunchMode.environmentForRealLaunch`: Launch
-  Services hands the CALLER's environment to an app it launches, and
-  `NSWorkspace.OpenConfiguration.environment` only merges over it, so a
-  Pacer started through `NSWorkspace` from a render came up as another render
-  (no window, no lock; found by the owner's on-machine check, 2026-12-05;
-  `bin/check-launch-environment.sh` shows it). It
-  brings anything forward only when the open asked to (Launch Services put
-  the diagnostic in front; `open -g` does not), and the diagnostic itself
-  answers the reopen with no window. **An activation alone is never an
-  open:** once an open has been routed to it, the render is a UI element, and
-  macOS can make it the next active app when the owner closes the dashboard
-  or quits Pacer; counted as a click, that would reopen what he had just put
-  away. After each hand-off the run also goes back to the activation policy
-  it launched with (`.prohibited`). The archive modes and account assignment
-  need Pacer closed, so they start it on their way out instead. The render's
-  `Handoff` lines are printed with its output.
-- **Real launches are not blocked by it.** The single-instance gate is a lock
-  (`InstanceLock`: `instance.lock` in the App Group container) that the
-  render never takes. The old gate exited whenever any process of the bundle
-  ran, so the crash relauncher's, Sparkle's and `make install`'s launches all
-  stayed down until the render ended. The runs that need Pacer closed do take
-  it (`DiagnosticInstanceGate`: account assignment writes the store, the
-  archive modes hold the archive's lock), recording no pid, so a real launch
-  during one, `open -n` included, exits as if Pacer were running; one that
-  finds the owner's Pacer holding it refuses to run.
-- **The real app is re-opened on the way out** if it isn't running, on success,
-  failure or Ctrl-C. Never when it is: `open` on a running Pacer is a reopen
-  event, and that brings the dashboard up. "Running" is the lock's holder, not
-  `pgrep -x Pacer` (which matches diagnostic processes too), since a hand-off
-  may already have started one; and the reopen is `open -n -g`, so it cannot
-  land on another diagnostic run.
+It is **not** `make screenshots`, whose output ships in the README: that one draws the real window
+at one pinned instant and time zone (`ScreenshotClock`, through `PacerClock`), so that a PR without
+a UI change gets no picture. A view that calls `Date()` instead of `PacerClock.now` breaks it (#154).
 
-The view scope is set *ephemerally* while walking scopes — `UsageScope.select`
-persists to App Group defaults, which the running app reads, so walking scopes
-with it would leave the user's dashboard on whichever account the render
-stopped at.
+What it does so you do not have to remember it (`LiveRenderMode`, `PacerAppDelegate`):
+
+- **`.prohibited` activation policy.** It runs as a second process of the *same bundle* beside the
+  app the user is working in. With `.accessory` macOS still treats it as an activatable instance:
+  launching it pulled the real window onto the active Space.
+- **No window at all.** The dashboard scene has `.defaultLaunchBehavior(.suppressed)` and
+  `.restorationBehavior(.disabled)` in these modes (`PacerApp`).
+- **Opens that reach it are handed on** (`LaunchHandoff`, #570). Launch Services routes an open of
+  the bundle to a running process of it, and the render is one. A reopen or a `pacer://` URL, with
+  an activation within a second of it, is passed to the owner's Pacer, or, if none is running, to a
+  new instance of `/Applications/Pacer.app`, started with `/usr/bin/open -n` under
+  `LaunchMode.environmentForRealLaunch`: Launch Services hands the *caller's* environment to what it
+  launches, and a Pacer that inherited a render's would be another render
+  (`bin/check-launch-environment.sh` shows it). **An activation alone is never an open:** macOS can
+  make the render the next active app when the owner closes the dashboard.
+- **Real launches are not blocked by it.** The single-instance gate is a lock (`InstanceLock`:
+  `instance.lock` in the App Group container) that a diagnostic run never takes.
+- **The account is chosen for the run only** (`UsageScope.selectEphemeral`): `select` writes it to
+  the defaults that the running app reads.
 
 ## UI components live in PacerUI — check before you build one
 
@@ -449,30 +462,12 @@ Rules that follow from it:
   it also means a visual change needs the same sign-off any shared view does —
   flag it, don't slip it in as a side effect of unrelated work.
 
-## Forecasts and estimates: a point by default, the range one step in
+## Forecasts and estimates: a point, the range one step in
 
-**Glanceable views show one number.** Dashboard cards, the menu bar and its
-dropdown, widgets, chips and notifications show the estimate itself: the
-projection at reset, the cost by tonight, the live meter. Not "$10.5k–$12k",
-not "52–61%", not a band drawn behind a glanceable chart. The owner reads a
-range at a glance as noise, and a range on every surface buries the one number
-that answers "will I make it?" (owner, 2026-10-20 and 2026-10-24).
-
-**The uncertainty is still shown, one step in:** on hover, on click, or in a
-detail sheet. The pace card is the pattern. Its big number and chips are
-points; the prediction details behind them carry the calibrated range, the
-model, its track record and why a claim is hedged. The Outlook row's tooltip
-("Likely $X–$Y by midnight") and the end-of-day bar's hover do the same for
-money. Give any new forecast the same two layers.
-
-- **A range shown anywhere is a calibrated one:** the engine's conformal band,
-  built from each model's own past misses. Never the spread between candidate
-  models, which is not calibrated (#203, closed).
-- **Hedge in words, not in a range,** where a point would overclaim: "may hit
-  limit in 9 hr" for a crossing the engine will not confirm yet.
-- **This is the default, not a ban.** A view whose whole job is the
-  uncertainty (the compare-models sheet, a detail sheet's accuracy section)
-  shows it directly.
+There are none until the core makes them (`docs/mac-app-design.md`, "What is not there at first").
+When they come: **glanceable views show one number** (owner, 2026-10-20 and 2026-10-24), not "52–61%"
+and not a band behind a chart. The calibrated range is one step in, on hover or in a detail sheet,
+and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
 
 ## Conventions
 
@@ -527,168 +522,57 @@ money. Give any new forecast the same two layers.
 
 ## Reviewing pull requests
 
-- **Always pull a PR into an isolated worktree with `wt`** — never check
-  it out over your working tree. Use the [`wt`](https://worktrunk.dev)
-  CLI:
+- **Always pull a PR into an isolated worktree with [`wt`](https://worktrunk.dev)**, never over your
+  working tree: `wt switch pr:7` fetches PR #7, creates `./.worktrees/<branch>` and goes there. A
+  worktree keeps the PR's build artifacts and its generated `Pacer.xcodeproj` from polluting `main`.
 
-  ```sh
-  wt switch pr:7          # fetches PR #7, creates ./.worktrees/<branch>, cds in
-  ```
+  **Worktree lifecycle.**
+  - **Create:** `wt switch --create <branch>` or `wt switch pr:N`. `make verify`, `make app` and
+    `make install` run `make vendor`, which builds the engine from the worktree's own `core/`
+    (`bin/build-pacerd.sh`; needs rustup's cargo, some minutes the first time and a second after that).
+  - **Remove:** when its PR is squash-merged, `wt remove <branch>`; for a slot, delete its `Build/`
+    when idle and keep `PacerCore/.build`. `make prune` sweeps every worktree and branch already
+    merged into `main` (squash merges included, older than a day). A built worktree is some
+    gigabytes: `Build/` (of which Sentry's prebuilt frameworks are an APFS clone of main's when the
+    pins match), `PacerCore/.build` and `core/target`.
+  - **Subagents** get `wt` worktrees too, not the Agent tool's `isolation: "worktree"`. Claude Code
+    only cleans those up when the agent changed nothing, which is how 14 stale ones built up.
 
-  Worktrees keep the PR's build artifacts, generated `Pacer.xcodeproj`,
-  and any local fix-ups from polluting `main`, and let the installed
-  `/Applications` app come from exactly one branch at a time.
+- **Verify before merging: build *and* run it.** `make test` + `make verify` is the floor;
+  `make install` and watching `make logs` is the bar. Xcode's product dir under `-derivedDataPath`
+  is version-dependent (`<ddp>/Products/Debug` vs `<ddp>/Build/Products/Debug`): find the bundle by
+  its `*/Products/Debug/Pacer.app` suffix, never by a hardcoded nesting.
 
-  **Worktree lifecycle.** Create with `wt` and remove when done:
-  - **Create:** `wt switch --create <branch>` or `wt switch pr:N`. The project
-    hook (`.config/wt.toml`) copies the gitignored DuckDB framework in first,
-    only what `.worktreeinclude` names, reflinked (no extra disk). If a
-    worktree didn't come from `wt` (Claude Code's own, a plain `git worktree
-    add`), `make verify` / `make app` / `make install` run `make vendor`, which
-    clones or builds it. Don't copy it in by hand after a failed build: Xcode
-    caches the missing framework in `Build/`, and `make vendor` clears that.
-  - **Remove:** a worktree that has built is ~6–7 GB apparent: `Build/`
-    ~4.8 GB, of which ~3.4 GB is Sentry's prebuilt frameworks
-    (`Build/SourcePackages/artifacts`, an APFS clone of main's when the pins
-    match, so little extra on disk) plus `PacerCore/.build` ~1.6 GB. When its
-    PR is squash-merged, `wt remove <branch>`; for a slot, delete its `Build/`
-    when idle and keep `PacerCore/.build` (the expensive part to rebuild).
-    `make prune` sweeps every worktree and branch already merged into `main`
-    (squash merges included, older than a day).
-  - **Subagents** get `wt` worktrees too, not the Agent tool's
-    `isolation: "worktree"`. Claude Code only cleans those up when the agent
-    changed nothing, which is how 14 stale ones built up.
-
-- **Verify before merging — build *and* run it.** `make test` +
-  `make verify` is the floor; `make install` and watch `make logs` is the
-  bar. Two classes of bug only show up when you actually run the branch:
-  - **Build-path drift.** Xcode's product dir under `-derivedDataPath`
-    is version-dependent (`<ddp>/Products/Debug` vs
-    `<ddp>/Build/Products/Debug`). Resolve the bundle by its
-    `*/Products/Debug/Pacer.app` suffix, never a hardcoded nesting — a
-    path that works on the contributor's toolchain can break on yours.
-  - **Keychain v1/v2 compat.** Confirm the OAuth poller logs
-    `[OAuthPoller] ok keychain: …` after install (`grep 'ok keychain'
-    ~/Library/Logs/Pacer/Pacer.err.log`). It is written once per launch,
-    within seconds, when the first token discovery reads a token from
-    Claude Code's keychain item, so it proves the live keychain read still
-    works. It does not wait for that token to be polled: with an account
-    switcher fetching the signed-in account's usage, that can take well
-    over fifteen minutes. The per-poll
-    `[OAuthPoller] ok 5h=…` lines are no substitute: they appear only for
-    the active account and only when the outcome changes. The reader tries
-    `-a NSUserName()` (Claude Code 2.x per-user item) first and falls back
-    to no-acct only on `errSecItemNotFound`, so v1 (`acct=""`) installs
-    keep working.
-
-## App target — what's where
-
-The SwiftUI app is organized like this (under `App/`):
+## The app: what's where
 
 ```
 App/
-  PacerApp.swift                — @main scene graph (single Window + commands).
-                                  Wires the AppDelegate via @NSApplicationDelegateAdaptor and
-                                  reads container/exports from it. Help-menu replaced with
-                                  "Show Database in Finder" / "Open Logs Folder" so users
-                                  have somewhere to look when something goes wrong.
-  ContentView.swift             — NavigationSplitView shell (Dashboard / History / Projects /
-                                  Models / Settings), ⌘1..⌘4 keyboard shortcuts. Selection
-                                  persisted via @SceneStorage. .navigationTitle +
-                                  .navigationSubtitle expose current rate-limit % to the
-                                  window title bar / Dock. .toolbar hosts a freshness
-                                  pill on the trailing edge (sidebar header is
-                                  brand-only).
-
+  PacerApp.swift            @main: the one window and the menu's commands
+  ContentView.swift         the sidebar, the tabs, the toolbar; `tab` is where a screen goes in
+  MenuBar/                  the status item, its label, what drops down from it
   Background/
-    PacerAppDelegate.swift      — NSApplicationDelegate. Owns the SwiftData container, the
-                                  AppBackgroundService (in-process scan + OAuth poller),
-                                  Dock-icon visibility (.regular when window open,
-                                  .accessory otherwise), AND the menu-bar NSStatusItem
-                                  (custom rather than SwiftUI's MenuBarExtra so we get
-                                  a native NSMenu with a hosted SwiftUI content item,
-                                  and the label's own rendering). Redirects stderr to
-                                  ~/Library/Logs/Pacer/Pacer.err.log so Log.write output
-                                  survives non-terminal launches. Posts a "Pacer paused"
-                                  banner from applicationShouldTerminate. Container open
-                                  failure surfaces an NSAlert pointing at the store / logs
-                                  rather than a silent fatalError crash.
-    AppBackgroundService.swift  — In-process background data collector. Constructs and
-                                  runs ScanCoordinator (FSEvents JSONL scan + OAuth polling
-                                  + SwiftData persistence) inside the app process.
-                                  start() is idempotent; stop() is awaited from
-                                  applicationShouldTerminate so saves flush before exit.
-
-    StoreLoader.swift           — `.opening/.ready/.failed` for the store; ordinary launches open it
-                                  synchronously in `init`; the first launch after a schema change
-                                  migrates it off main (`PacerStore.prepareStore`, #376) and store
-                                  users wait for `.ready`.
-    CrashRelauncher.swift       — starts `PacerRelauncher` at launch and tells it `quit` on every
-                                  deliberate exit; it relaunches Pacer after a crash or kill (#412,
-                                  "Relaunch after a crash").
-  Settings/
-    PacerSettings.swift         — App Group UserDefaults wrapper + enum types for menu bar
-                                  style/icon and notification thresholds. Single source of
-                                  truth for prefs across all targets.
-
-  Notifications/
-    NotificationCoordinator.swift — UNUserNotificationCenter wrapper. Posts banners on
-                                    each rate-limit threshold crossing the user has
-                                    configured (50/75/90 etc., per window) and on the
-                                    daily-cost ceiling. Cycle dedup keys include the
-                                    threshold value so each threshold can fire once per
-                                    cycle without re-firing.
-    NotificationsHost.swift     — invisible View under ContentView that holds @Query
-                                  subscriptions and dispatches to the coordinator on
-                                  upward crossings. Seeds lastSeen* on appear.
-
-  Export/
-    CSVExporter.swift           — three flavors (daily totals / daily by model / project
-                                  totals). RFC 4180 escape, NSSavePanel, NSAlert on error.
-
-  Views/
-    StoreOpeningView.swift      — `DashboardRoot` (dashboard content + container/engines once ready)
-                                  and the "Updating your data…" placeholder.
-    DashboardView.swift         — header + WelcomeCard + Today + LiveActivity + PaceChart +
-                                  DailyCost + PerModelToday.
-    HistoryView.swift           — Lifetime + Heatmap + Monthly + TopDays. Sheet to DayDetail.
-    ProjectsView.swift          — range picker + search + Top projects (donut card) over All
-                                  projects (table card). Sheet to ProjectDetail.
-    ModelsView.swift            — range picker + token-share donut + per-date stacked trend
-                                  chart + full per-model table.
-    SettingsView.swift          — Settings as a main-window tab — flat sectioned form with
-                                  General, Menu Bar, Notifications, Cost, Storage. About
-                                  lives in the application menu (CommandGroup
-                                  .appInfo → orderFrontStandardAboutPanel) — native
-                                  NSPanel rather than a Settings tab. Reachable via Cmd+5
-                                  or Cmd+, (which posts `.pacerOpenSettings` and
-                                  ContentView flips the tab).
-
-    MenuBarContent.swift        — MenuBarLabel (SwiftUI view rendered into the
-                                  NSStatusItem.button via NSHostingView, with tooltip,
-                                  pulse animation on threshold crossings, palette-rendered
-                                  SF Symbol band coloring) + MenuStatusContent (the
-                                  dropdown — a block per account, a PacerFuelBar per
-                                  window, one AccountCaption line, today's totals;
-                                  `make render-live PAGES=menu` draws it off-screen).
-                                  PacerAppDelegate hosts both; there is one menu,
-                                  opened on click: the dropdown content as a custom-view
-                                  item, then native Open Pacer / Settings / Quit items.
-                                  No popover, no separate right-click menu.
-
-    Components/
-      CircularGauge.swift       — donut + percentage primitive used by PaceChart, MenuBar,
-                                  widgets. Color from UsageBand.
-
-    PaceChartCard.swift, TodaySummaryCard.swift, DailyCostChartCard.swift,
-    PerModelTodayCard.swift, LiveActivityCard.swift, TodayTimelineCard.swift,
-    HeatmapCard.swift, DayDetailView.swift, ProjectDetailView.swift,
-    WelcomeCard.swift  — dashboard cards.
+    PacerAppDelegate.swift  launch, the Dock icon (there while the window is), quit
+    DashboardWindow.swift   opening the window, on a tab if one is asked for
+    Engine.swift            that the engine runs, and the line for when it does not answer
+    LiveRenderMode.swift    `make render-live`; OffscreenRenderer draws
+    MainWindowPlacement.swift, HotkeyManager.swift, MainThreadStallWatchdog.swift, …
+  Settings/PacerSettings.swift   the enums behind this Mac's own preferences
+  Telemetry/                the only place that knows Sentry and PostHog
+  Update/                   Sparkle, and when an update may install itself
+  Views/                    the screens
+PacerCore/Sources/
+  PacerClient/              the daemon's socket, routes and answers
+  PacerFeed/                `CoreFeed`, `.reads`, and what each screen draws, worked out from answers
+  PacerUI/                  views the app and the widgets share, on plain values
+  PacerCore/                what is neither: words, formats, the gate, preferences, telemetry's doors
+  PacerTestSandbox/         a private temp root for tests, and `FakeDaemon`
+Engine/                     how macOS starts the daemon (the login item's plist)
+core/                       the engine
+Widgets/                    the widgets (not built until their package)
 ```
 
-`Widgets/` holds three real widgets (TodayCost / PaceGauges / DailyChart) bundled by
-`PacerWidgetsBundle.swift`. Each widget has its own `TimelineProvider` that reads the
-shared SwiftData container directly — no IPC.
+The preferences that are only this Mac's look (menu bar, ranges, sorting) are in `PacerPreferences`.
+Everything that decides a number or a notice is a setting in the daemon's store.
 
 ## macOS versions, SDKs, and appearance
 
@@ -723,69 +607,33 @@ Consequences worth knowing before you touch a build setting:
 
 ### macOS 26+ behaviour changes already hit
 
-Both were invisible to review and to CI, and both were found by rendering the
-same scenes on each SDK and diffing:
-
-- **`URL` directory-ness is now decided by the filesystem.**
-  `contentsOfDirectory(at:)` and even `standardizedFileURL` may return a
-  directory URL *with* a trailing slash where macOS 15 returned it without.
-  `path` is unchanged, but `URL ==` compares `absoluteString`, so the same
-  directory can compare unequal depending only on how the URL was built. Never
-  compare or key on a bare directory `URL` — use `URL.canonicalPathURL`.
-- **`AxisMarks(values:)` is not honoured on a categorical (band) axis.** Every
-  band gets a mark, so a 90-day trend renders 90 overlapping labels. Decide in
-  the label content instead — `PacerDateAxis.labelIfMarked(_:)`. Continuous
-  (e.g. `Int` hour) axes still honour `values:`.
+- **`AxisMarks(values:)` is not honoured on a categorical (band) axis.** Every band gets a mark, so
+  a 90-day trend renders 90 overlapping labels. Decide in the label content instead:
+  `PacerDateAxis.labelIfMarked(_:)`. Continuous (e.g. `Int` hour) axes still honour `values:`.
 
 ## Project layout & build
 
-- `project.yml` is the source of truth — `Pacer.xcodeproj` is generated
-  by XcodeGen and gitignored. Run `xcodegen generate` after edits.
-- Targets:
-    - `App/` → `Pacer.app` (SwiftUI app, embeds widgets, hosts the
-      in-process scan + OAuth poller via `AppBackgroundService`)
-    - `Widgets/` → `PacerWidgets.appex` (widget extension)
-    - `PacerCore/` → local Swift package (models, parsers, store,
-      `LoginItemController` wrapping `SMAppService.mainApp`)
-    - `Relauncher/` → `Contents/Helpers/PacerRelauncher`, the crash
-      relauncher (a tool; its logic is `PacerRelaunch` in PacerCore)
-- `core/` → `Contents/MacOS/pacerd`, the Rust engine, which cargo builds and
-  Xcode only copies: `make vendor` (so every build target) runs
-  `bin/build-pacerd.sh`, for this Mac only; a release builds it for both kinds.
-  `Engine/` has its entitlements and the file by which macOS runs it at login
-  (`BackgroundAgent` in PacerCore; what it was measured to do is in
-  `docs/research/macos-background-agent.md`).
-- `bin/sign-app.sh` signs the bundle, for `make install` and for releases.
-  `bin/sign-app.sh <Pacer.app> -` does it for nobody, to check the seal.
-- Each non-package target has its own `.entitlements` file declaring the
-  shared App Group `YZXWMJ5VBY.com.ericandrechek.pacer`. The App Group
-  lets the app and widgets share a single SwiftData container at
-  `~/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite`.
-- Local PacerCore tests: `make test` (all), `make test-changed` (what a change reaches).
-- Full build verification (no-sign): `xcodebuild ... CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build`
-  (see README for the full invocation).
+- `project.yml` is the source of truth. `Pacer.xcodeproj` is generated by XcodeGen and gitignored.
+- Each target has its own `.entitlements` with the App Group `YZXWMJ5VBY.com.ericandrechek.pacer`,
+  which the app and its widgets share.
 - Local dev runs through Xcode with the user's own team selected.
 
 ## The Rust core (`core/`)
 
-Pacer is moving onto a Rust core, in stages: `docs/core-design.md` (the items
-marked [decided] are the owner's), tracked in #682. The Mac app's own move is in
-`docs/mac-app-design.md`. `core/README.md` has the
-layout, the commands and the rules; `core/docs/record-format.md` the format
+`docs/core-design.md` has the design (the items marked [decided] are the owner's), tracked in #682.
+`core/README.md` has the layout, the commands and the rules; `core/docs/record-format.md` the format
 facts are stored and exported in. Before changing anything there, know that:
 
-- **The app does not use it yet,** so a change there needs no `make test` and
-  no macOS CI: `ci.yml` ignores it and `core.yml` runs it on Linux, on drafts
-  too, and once on a Mac when it is on `main`. The exception is `core/testdata`, the cases the Swift tests read as well.
-- **The correctness rules above hold in both.** When you fix one of them
-  (which copy of a message wins, reset-time jitter, cache tiers) on one side,
-  check the other, until the Mac moves onto the core.
+- **`core.yml` runs it on Linux,** on drafts too, and once on a Mac when it is on `main`. `ci.yml`,
+  which builds the app, starts for nothing in `core/` but `core/testdata`, which the Swift tests read.
 - **Walls are checked, not agreed on.** Which crate may use which is a table in
-  `core/xtask/src/edges.rs`; `cargo xtask check` fails on an edge it does not
-  allow, and on one provider's window names outside `source-claude`.
-- **Stored facts cannot be repaired later.** A change to a key, to which copy
-  wins, or to what a field in `pacer-domain` means is a change to the design,
-  however green the tests. Adding an optional field is fine.
+  `core/xtask/src/edges.rs`; `cargo xtask check` fails on an edge it does not allow, and on one
+  provider's window names outside `source-claude`.
+- **Stored facts cannot be repaired later.** A change to a key, to which copy wins, or to what a
+  field in `pacer-domain` means is a change to the design, however green the tests. Adding an
+  optional field is fine.
+- **A field of an answer that is gone or means something else breaks the app.** Add one, and keep
+  the recorded answers in `core/testdata/api` true.
 
 ## Team IDs and signing
 
@@ -805,88 +653,45 @@ Connect. `xcodebuild` resolves provisioning through Xcode's
 
 ## Build, test, and verification commands
 
-Fast inner loop while iterating on PacerCore (see "What to run for a change",
-below):
 ```sh
 make test-changed                 # the suites your change reaches, plus a smoke set
 make test FILTER='CSVFieldTests'  # one suite you are iterating on
-make test                         # everything
+make test                         # everything in PacerCore
+make verify                       # does every target compile: no signing, no install
+make install                      # signed, notarized, into /Applications: what the user runs
 ```
 
-Verification build (regenerates Xcode project, unsigned compile-only):
-```sh
-make verify-changed               # make verify, unless nothing the build reads changed
-make verify
-```
-
-Full signed install — the user's daily-driver path. Use this whenever
-you've made changes the user will want to actually run:
-```sh
-make install
-```
-
-`make install` is idempotent: it stops the crash relauncher and quits
-the running Pacer.app GUI (so the in-memory binary releases the bundle,
-and nothing relaunches the old one mid-install), regenerates the Xcode
-project from `project.yml`, builds with signing, notarizes via
-`xcrun notarytool`, staples the ticket, replaces
-`/Applications/Pacer.app`, boots out any leftover legacy daemon
-LaunchAgent (from before the single-binary refactor), and re-opens
-Pacer.app if it was running before — so the user lands back on the
-new binary without a manual quit/reopen. `make reinstall` preserves
-GUI state across the uninstall→install boundary the same way.
-
-Pacer is a single-binary agent: there is no separate daemon binary
-or LaunchAgent. Data collection runs inside the app process via
-`AppBackgroundService` and starts from
-`PacerAppDelegate.applicationDidFinishLaunching`. To run at login,
-the user toggles "Open at Login" in Settings → General, which
-registers via `SMAppService.mainApp`. The one other process a run
-has is `PacerRelauncher`, which collects nothing and only brings
-Pacer back after a crash ("Relaunch after a crash", below).
-
-`make help` lists every target. The ones you'll reach for most often:
+`make install` is idempotent: it quits the running Pacer, builds and signs, replaces
+`/Applications/Pacer.app`, and opens it again if it was open before. The engine sees that its file
+was replaced and ends, and macOS starts the new one. `make reinstall` uninstalls first;
+`make uninstall` also ends the engine's login item, and keeps its data.
 
 | Target | When to use |
 | --- | --- |
 | `make install` | After code changes that should reach the user. |
-| `make logs-tail` | First check when something feels off — last 100 app log lines. |
-| `make status` | Full diagnostic snapshot (app present, app PID, store size, recent logs). |
-| `make reinstall` | When something feels wedged (uninstall + install). |
-| `make verify` | "Does every target compile": no signing, no install. `make verify-changed` skips it when only docs, tests or the site changed. |
-| `make test` | PacerCore Swift Testing run, all of it. `make test-changed` runs what a change reaches; `make test FILTER=…` one suite. |
+| `make logs-tail` | First check when something feels off: the app's last 100 log lines. |
+| `make status` | The app, its engine, and whether that one answers. |
+| `make perf-snapshot` | What the running Pacer and its engine cost, seen from outside. |
+| `make render-live` | What a view looks like (above). |
 
-**Tests leave nothing on the machine.** Every test process (all three
-`PacerCore/Tests` targets, however it is run) gets a private temp root,
-`<user temp>/pacer-tests-<pid>-XXXXXX`, made by a C constructor in
-`PacerTestSandboxC` before any Swift runs and removed at exit; the next test
-process sweeps roots whose process died (`kill -9`, crash) or that are over a
-day old. Tests ask `TestSandbox.root` / `TestSandbox.path` for a scratch
-location. macOS ignores `$TMPDIR` in `FileManager.temporaryDirectory` and
-`NSTemporaryDirectory()`, so using either writes to the shared temp dir and
-leaves it there (thousands of dirs and stores before this); likewise
-`UserDefaults(suiteName:)` (`TestDefaults` puts its plists in the root).
-`TestSandboxLintTests` and `TestDefaultsLintTests` fail on those, and on
-Library, Caches and App Group paths. `make test` and `make test-ingest-parity`
-also run `bin/test-leak-guard.sh`, which compares the temp dir and
-`~/Library/Preferences` before and after and fails naming anything new. A
-throwaway package that reuses test files adds the `PacerTestSandbox` product.
+`make help` lists every target. The app's log is `~/Library/Logs/Pacer/Pacer.err.log`: `Log.write`
+goes to stderr, which the app points there early in its launch. The engine writes `daemon.log` in
+its own data folder.
 
-Logs at `~/Library/Logs/Pacer/Pacer.err.log` — read this directly
-when debugging. PacerCore.Log writes to stderr; the AppDelegate
-`freopen`s stderr to that file early in init so log lines survive
-non-terminal launches (Finder, SMAppService at-login). SwiftData store
-at `~/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite`.
-Both survive `make uninstall`; only `make clean-data` removes them
-(and it prompts).
+**Tests leave nothing on the machine.** Every test process gets a private temp root,
+`<user temp>/pacer-tests-<pid>-XXXXXX`, made by a C constructor in `PacerTestSandboxC` before any
+Swift runs and removed at exit; the next one sweeps roots whose process died or that are over a day
+old. Tests ask `TestSandbox.root` / `TestSandbox.path` for a scratch location and `TestDefaults` for
+defaults: macOS ignores `$TMPDIR` in `FileManager.temporaryDirectory`. `TestSandboxLintTests` and
+`TestDefaultsLintTests` fail on the others, and `make test` runs `bin/test-leak-guard.sh`, which names
+anything new in the temp dir and in `~/Library/Preferences`.
 
 ### Building on a shared Mac
 
 The owner works on this Mac while agents build (agent builds once took its load
 average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
 
-- **Priority.** `make test`, `verify`, `app`, `test-ingest-parity`,
-  `ingest-harness` and `upgrade-matrix` run under `taskpolicy -c utility`: the
+- **Priority.** `make test`, `verify` and `app` run under `taskpolicy -c utility`: the
   scheduler serves his apps (default QoS and up) first, and a build gets the
   cores they leave. Not `taskpolicy -b`: background QoS confines a process to
   the 4 efficiency cores of his 14, so every agent's build queued for the same
@@ -898,8 +703,7 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   wrapped: use `make test FILTER=…`, or prefix it with `taskpolicy -c utility`.
 - **A slot lock for heavy steps** (#532). Utility QoS did not stop two agents'
   fresh-worktree builds and a DuckDB ingest of a 2.7 GB copy from starving his
-  running Pacer for 245 s, so `test`, `verify`, `app`, `test-ingest-parity`,
-  `ingest-harness` and `upgrade-matrix` also take one of `PACER_HEAVY_SLOTS`
+  running Pacer for 245 s, so `test`, `verify` and `app` also take one of `PACER_HEAVY_SLOTS`
   slots (default 2) across every worktree (`bin/heavy-slot.py`, lock files in
   `~/Library/Caches/Pacer-dev-builds/slots`). A step that finds them taken says
   who holds them and waits (on the terminal, `/dev/tty`, so a grep or log redirect
@@ -955,7 +759,8 @@ keyed by the old paths, so it saves nothing).
 | --- | --- |
 | PacerCore tests only | `make test-changed`; `make test FILTER='<Suite>'` for the suite you are iterating on |
 | PacerCore sources | that, and `make verify-changed`: the app compiles PacerCore too, and recompiles only what a changed PacerCore interface touches |
-| App, Widgets, CLI, Relauncher, Engine, `project.yml` | `make verify-changed` |
+| App, Widgets, Engine, `project.yml` | `make verify-changed` |
+| `core/` | `cargo test` there (`core/README.md`); `make verify-changed` if the app's engine should be the changed one |
 | docs, research, the site, CI config | nothing to build; both targets say so |
 
 Plus `make lint-hangs` for any Swift change; it also catches the shapes Xcode 16's type checker times out on or rejects in CI but newer compilers accept (`bin/lint-xcode16-shapes.py`, #580: long `UInt8(ascii:)` chains, big `??`/interpolation literals in untyped closures, long `withUTF8` closures, `(range).map` with a many-argument call; and one it rejects outright, whole-number arithmetic in an array literal beside `==`, which it makes `[Int]`). `make test-changed` runs the suites
@@ -968,97 +773,26 @@ incremental build already recompiles only what the change touches (the app
 recompiles only if PacerCore's interface changed), so per-target guessing would
 save little and could miss a break.
 
-What stays full: **one** `make test` + `make verify` (+ `make test-ingest-parity`
-when ingest changed) per batch, run by whoever assembles it on a quiet machine,
+What stays full: **one** `make test` + `make verify` per batch, run by whoever assembles it on a quiet machine,
 never two full runs at once; and CI, which runs everything on both runners. A
 builder in a parallel batch never runs the full `make test`.
 
-### When `make install` is wrong
+### The engine, and starting at login
 
-- **Pure PacerCore work** (parser, persister, calculator) — `make test`
-  is faster feedback. Only run `make install` when you're done.
-- **UI-only work in `App/Views/`** — `make verify` confirms it
-  compiles; the user will see the change next time they run
-  `make install` (which you should run before claiming the change is
-  done, since the App Group entitlement matters).
+`pacerd`, the program from `core/`, is in the bundle (`Contents/MacOS/pacerd`) and runs as a login
+item of the app: `SMAppService.agent` with `Contents/Library/LaunchAgents/com.ericandrechek.pacer.engine.plist`
+(`BackgroundAgent` in PacerCore). macOS starts it at login and again when it ends.
 
-### Run-at-login
-
-Pacer registers the *app itself* for login-launch via `SMAppService.mainApp`
-(see `PacerCore/LoginItem/LoginItemController.swift`). The user
-toggles this in Settings → General → "Open Pacer at Login". Pacer
-never auto-registers; the toggle is the only path. First-time
-registration prompts the user to approve in System Settings → Login
-Items & Extensions.
-
-There is intentionally no separate daemon binary or LaunchAgent.
-Data collection runs inside the app process; if the user wants
-collection while logged in but not actively using Pacer, they keep
-"Open at Login" on and let the LSUIElement-hidden agent run. The
-agent stays alive after the last window closes (see
-`applicationShouldTerminateAfterLastWindowClosed` returning false).
-
-`bin/dev-install.sh` boots out any leftover legacy daemon LaunchAgent
-(`com.ericandrechek.pacer.daemon.dev` or `com.ericandrechek.pacer.daemon`)
-and removes the old plist on every install — the migration is
-automatic for users coming from the prior daemon-based architecture.
-
-### Relaunch after a crash (#412)
-
-The login item starts Pacer once; nothing restarted it after a crash, and on
-2026-11-12 one left it down for 15 hours (no usage recorded, every `pacer`
-gate stale, and SentryCrash only reports at the next launch). Now every
-normal launch starts `Contents/Helpers/PacerRelauncher` as a child in its own
-session (`CrashRelauncher` in the app, `PacerRelaunch` in PacerCore). Its
-stdin is a pipe whose only write end Pacer holds, and the kernel closes that
-end when Pacer's process ends, however it ends, so the relauncher reads
-end-of-file:
-
-- after `quit`, which Pacer writes first thing in `applicationShouldTerminate`
-  (Quit, ⌘Q, logout, shutdown, Sparkle, any AppleScript quit), on SIGTERM
-  (`kill`, `killall Pacer`; handled off the main thread, so a hung Pacer
-  still goes), before the fatal store alert's `exit(1)`, and when Sparkle
-  says it will relaunch, the relauncher just exits;
-- otherwise (a crash, or a SIGKILL from a watchdog, the memory killer or
-  Force Quit) it relaunches Pacer with `open -n -g` after 10 s, then 30 s,
-  then 2 min (`RelaunchPolicy`). A fourth unexpected exit within 30 minutes
-  leaves Pacer closed: `[Relauncher] … not relaunching` in the log, and
-  `crash_relaunch.gave_up` in telemetry. Opening Pacer by hand starts over.
-
-**Why this and not the old daemon or a LaunchAgent.** It collects nothing,
-registers nothing, and ends with the run it watches (or right after the
-relaunch it makes). A launchd
-`KeepAlive` agent (`SMAppService.agent`) only restarts what launchd started,
-and Pacer is started by Finder, the login item, Sparkle and `open`; it would
-also show "Background Items Added", put a switch in System Settings, and
-(`SuccessfulExit` implies `RunAtLoad`) start Pacer at every login whatever
-"Open at Login" says. The relauncher covers every way Pacer starts, whether
-or not "Open at Login" is on, with no prompt.
-
-- **`kill -9` brings Pacer back; a plain `kill` does not.** SIGKILL looks like
-  any other crash. `bin/dev-quit-app.sh` (so `make install`, `make uninstall`,
-  `make record`) stops the relauncher first, because its fallback, once a
-  quit has had 60 s to finish, is a SIGKILL; anything else that must
-  force-kill Pacer runs `pkill -x PacerRelauncher` first.
-- **A quit ends the process 5 s after Pacer answers it** (`QuitExitGuard`,
-  #475), if AppKit has not by then, and 90 s after it began if Pacer's own
-  shutdown has not answered at all (not counting a store migration the quit
-  waits for). From the quit on, no view refreshes (`TerminationGate`), and
-  the scan's stop waits up to 20 s for its pass in flight.
-- Not armed under a debugger (Xcode's Stop is a SIGKILL) or when started from
-  a terminal. `defaults write com.ericandrechek.pacer crashRelaunch.disabled
-  -bool YES` turns it off from the next launch.
-- The real-session check is `bin/dev-crash-relaunch-check.sh`. It quits and
-  kills the owner's Pacer, so it runs only with his go-ahead; bare, it prints
-  its plan.
-- **A relaunch is not stopped by a diagnostic run** (#570). The single-instance gate
-  is the instance lock (`InstanceLock`), which the kernel releases when Pacer
-  ends however it ends, and which the renders and probes never take. It used
-  to exit on finding any process of the bundle, so a crash during a `make
-  render-live` stayed down until the render ended. (The archive and account
-  modes do take it, but they run only with Pacer closed.) The lock's
-  descriptor is close-on-exec: the relauncher outlives Pacer and must not
-  hold it for the Pacer it starts.
+- **Quitting the app ends only the app.** The engine goes on counting, posts notices and answers
+  agents. "Keep counting in the background" (`PacerPreferences.keepCounting`, on at first) turns that
+  off: then the app starts the engine itself and ends it when it quits. It does the same where the
+  person turned the login item off in System Settings.
+- **"Open Pacer at Login"** is another thing: the menu bar icon, through `SMAppService.mainApp`
+  (`LoginItemController`). Pacer never turns it on by itself.
+- **Nothing restarts the app after a crash.** Nothing is lost while it is gone, as the engine is what
+  counts.
+- The engine's socket is in its data folder (`BackgroundAgent.usualSocket`); `PACER_SOCKET` names
+  another one for a diagnostic run.
 
 ### Why we do not use the Xcode project's signing flags from CLI directly
 
@@ -1072,201 +806,40 @@ to launch and that can't access the App Group container.
 
 ### Real-run bugs the test suite cannot catch
 
-These came up the first time the app actually ran from `/Applications`
-under launchd / from-Finder; the test suite stayed green through all
-of them. Mentioned here so future agents don't repeat them:
+1. **macOS Sequoia 15+ App Management prompt, resolved 2026-05-07.** Sequoia gates App Groups with
+   the legacy `group.<bundleid>` prefix; `<TeamID>.<bundleid>` is exempt. So Pacer's is
+   `YZXWMJ5VBY.com.ericandrechek.pacer`. `docs/research/tcc-app-management.md` has what else was tried.
+2. **`NSApp.terminate` from a main-queue block or a main-actor Task never finishes** where
+   `applicationShouldTerminate` answers `.terminateLater`: `terminate` spins a nested run loop until
+   the reply, and a run loop nested inside a main-queue block never services the main queue again, so
+   the main-actor Task that would reply never runs. A quit Apple Event (Quit, AppleScript, Sparkle's
+   installer) and an AppKit action are outside any main-queue block, so they are fine; from anywhere
+   else, call it in a `CFRunLoopPerformBlock` on the main run loop. `make lint-hangs` flags every
+   `terminate` call (`terminate-call`) until it says which of those it is.
 
-1. **FSEventStream needs `kFSEventStreamCreateFlagUseCFTypes`.** The
-   callback's path data is a `char**` by default; treating it as an
-   NSArray crashes inside fast-enumeration. Tests use `.manual`
-   watcher mode so they never see this. The flag is set in
-   `FSEventStreamWrapper.start`; don't remove it.
-2. **`Bundle.module` requires the resource bundle next to the
-   executable.** Xcode auto-copies `PacerCore_PacerCore.bundle` into
-   `Pacer.app/Contents/Resources/` for the .app target. Tool/extension
-   targets that link PacerCore (e.g., `PacerWidgets.appex`) need the
-   bundle next to *their* binary too — Xcode handles widget extensions
-   automatically, but if you add another non-app target that links
-   PacerCore, copy the bundle yourself or `Bundle.module` will
-   fatalError on first pricing access.
-3. **A scan loop that re-reads the active JSONL on every FSEvent will
-   peg CPU and silently fail to write new data.** Without per-file
-   byte-offset cursors (`JSONLFileCursor`), every line Claude Code
-   writes triggered a ~10s rescan that re-parsed hundreds of existing
-   lines and re-loaded every TokenSample dedup key. Tests scan static
-   fixtures once each, so they never see the loop. The fix is in
-   `JSONLScanner` (chunked reads from a saved offset) plus a hoisted
-   long-lived `SamplePersister` in `ScanCoordinator`. Don't reintroduce
-   per-cycle persister construction or whole-file re-reads.
-4. **Unbounded `@Query` results murder the in-process scan loop.**
-   With data collection in the app process, every SwiftData save
-   fires @Query refreshes on the same MainActor that the scan loop
-   runs on. A 40k-row materialization on each save turned a 200ms
-   scan into a 6-minute one. Always set `fetchLimit` (or a tight
-   predicate) on `@Query<TokenSample>` reads — `WelcomeCard`,
-   `DashboardHeader`, and `LiveActivityCard` use a static
-   `FetchDescriptor` with `fetchLimit` set; follow that pattern for
-   any new card that just needs a recent sample or "is the table
-   non-empty" probe.
+**Trust `make test` and `make verify`, not SourceKit diagnostics.** "Cannot find type X in scope" right
+after writing a new file is stale indexing and resolves on the next build.
 
-   For views that legitimately need to *aggregate* across many
-   TokenSamples (Projects, ProjectDetail, History, Today's hour
-   timeline, Live activity burn rate), don't iterate raw samples in
-   body — even off-main-thread iteration of 30k rows is hundreds of
-   ms of wall-clock latency on every scan tick. The pattern is:
-   precompute a view-ready rollup table, maintained by the in-process
-   scan's recomputer in the write path, keyed by the dimension the
-   view groups on. We have four:
-   `DailyAggregate` (date × model) — backs Today / DailyCost /
-   History / Models; `HourlyAggregate` (date × hour × model) —
-   backs `TodayTimelineCard` (24-bar hour-of-day chart) and
-   `LiveActivityCard` (last-hour burn rate);
-   `ProjectDailyAggregate` (project × date) — backs Projects /
-   ProjectDetail's summary, daily series, models donut, and
-   DayDetailView's per-project breakdown; and `SessionInfo` (per
-   session) — backs ProjectDetail's sessions list. Add another
-   `@Model` + recomputer if a future view needs a new grouping.
-   Views then just `@Query` the small precomputed table and group
-   in the body — sub-10ms over hundreds of rows. Don't add a
-   `RollupWorker`-style background actor on top of a precomputed
-   table; the actor was a transitional half-measure, removed once
-   every view had its own rollup.
+## Swift 6 patterns
 
-   Recomputers are wired into `ScanCoordinator.runScanCycle` in this
-   order: `AggregateRecomputer` → `HourlyAggregateRecomputer` →
-   `ProjectAggregateRecomputer` → `SessionInfoRecomputer`, all
-   reading the same `dirty*` sets the `SamplePersister` collected
-   during inserts. None of them call `context.save()` themselves on
-   the per-pair (main-context) path; the cycle's terminal save in
-   `ScanCoordinator` commits everything (cursors + meta + every
-   recomputer's changes) in one shot. That collapses steady-state
-   cycles to 1-2 saves/cycle, which halves the `@Query` re-fire
-   fan-out on every scan tick.
-
-   Each recomputer has a per-pair main-thread path (used for
-   incremental scans, ≤64 dirty entries) and a bulk
-   `@ModelActor`-backed background path (used for backfill,
-   thousands of dirty entries). The bulk path owns its own
-   `ModelContext` on a non-MainActor actor, fetches everything
-   once, groups in memory, upserts, then saves through that
-   context — SwiftData fans the committed changes out to the
-   MainActor `@Query` subscribers automatically. The bulk path
-   commits the main context first so its own fetches see any
-   in-flight inserts; that's a one-extra-save cost on first
-   install and zero in steady state. Bulk paths also `await
-   Task.yield()` every 32 pairs/ids as a small extra responsiveness
-   hedge.
-
-   The `consumeMissing*` recovery paths on `SamplePersister` are
-   the bootstrap for newly-added rollup tables: on first scan after
-   a schema bump, every existing TokenSample's (date, model) /
-   (date, hour, model) / (project, date) / sessionId is folded into
-   the dirty set and the recomputer rebuilds the table. One-shot;
-   subsequent cycles see no gaps. When adding a new rollup, wire a
-   matching `consumeMissing*` + `addDirty*` pair so users upgrading
-   from a build without the table get a one-cycle bootstrap.
-
-   See the **Performance — invariants and patterns** section below
-   for the full set of read-path rules the rollup tables are just
-   one piece of (query scoping, fetchLimit, indexes, body work,
-   widget container reuse).
-5. **macOS Sequoia 15+ App Management prompt — RESOLVED 2026-05-07.**
-   The fix was the App Group identifier format, not the architecture.
-   Sequoia gates the legacy `group.<bundleid>` prefix; the modern
-   `<TeamID>.<bundleid>` form is exempt. Pacer's old App Group was
-   `group.com.ericandrechek.pacer`; renaming to
-   `YZXWMJ5VBY.com.ericandrechek.pacer` (Team ID `YZXWMJ5VBY`) eliminated
-   the prompt while keeping widgets and the App Group container.
-
-   Confirming evidence: every non-prompting app on the user's machine
-   (iTerm `H7V7XYVQ7D.iTerm`, Stats `RP2S87B72W.eu.exelban.Stats.widgets`,
-   Raycast `SY64MV22J9.com.raycast.macos.shared`,
-   OrbStack `HUAQ24HBR6.dev.orbstack`) uses the TeamID-prefix format.
-   The prior "Service Policy" diagnosis was correct as a symptom but
-   missed that the policy *is* keyed on the identifier prefix. The
-   3-hour signing/notarization deep-dive in
-   `docs/research/tcc-app-management.md` documents what was tried
-   (everything except renaming the App Group itself).
-
-   `bin/dev-install.sh` does a one-shot copy of `pacer.sqlite` (+ WAL/SHM)
-   and the UserDefaults plist from the legacy container path to the
-   new path between "quit old app" and "install new app", so existing
-   dev installs upgrade transparently.
-
-6. **`NSApp.terminate` from a main-queue block or a main-actor Task never
-   finishes.** `applicationShouldTerminate` answers `.terminateLater` and
-   replies from a main-actor Task. `terminate` then spins a nested run loop
-   until the reply, and a run loop nested inside a main-queue block never
-   services the main queue again; main-actor jobs are main-queue blocks, so
-   the reply never comes. The first SIGTERM handler did this, and the
-   on-machine relauncher check caught it (Pacer hung until the fallback
-   ended it, with no shutdown). A quit Apple Event (Quit, AppleScript,
-   Sparkle's installer via `NSRunningApplication.terminate`) and an AppKit
-   action are outside any main-queue block, so they are fine; from anywhere
-   else, call it in a `CFRunLoopPerformBlock` on the main run loop.
-   `make lint-hangs` flags every `terminate` call (`terminate-call`) until
-   it says which of those it is.
-
-**Trust `swift build` and `swift test`, not SourceKit diagnostics.**
-Real Swift 6 compile errors are flagged by the build. SourceKit's IDE
-diagnostics frequently complain "Cannot find type X in scope" right
-after writing new files — these are stale indexing artifacts and
-resolve on the next build. Don't chase ghost errors.
-
-## Swift 6 patterns proven during M1/M2
-
-These caught us during the build; document so the next agent doesn't
-relearn:
-
-1. **`ISO8601DateFormatter` is not Sendable.** Apple documents
-   `.date(from:)` as thread-safe, so using a static instance is fine —
-   declare it `nonisolated(unsafe) private static let formatter = ...`
-   to silence the strict-concurrency error. Don't allocate per call;
-   the historical scan parses hundreds of thousands of timestamps.
-
-2. **`FileManager.DirectoryEnumerator.makeIterator()` is unavailable
-   from async contexts.** Drain to an array synchronously in a
-   `nonisolated` helper before the async loop:
-   ```swift
-   while let next = enumerator.nextObject() as? URL { urls.append(next) }
-   ```
-   `for case let url as URL in enumerator` from an async function
-   won't compile.
-
-3. **`Dictionary(uniqueKeysWithValues:)` crashes on duplicate keys.**
-   When deriving lookup tables from external data (LiteLLM has
-   case-collisions like `together_ai/baai/bge-base-en-v1.5` appearing
-   twice), use `Dictionary(_:uniquingKeysWith:)` or just don't
-   pre-build the dict — at 2700 entries, a linear scan is fast enough.
-
-4. **Per-entry decoding for messy JSON dictionaries.** LiteLLM's
-   pricing JSON has a `sample_spec` doc entry where numeric fields are
-   strings ("LEGACY parameter..."). A whole-dict `JSONDecoder.decode`
-   would reject every model. Pattern: `JSONSerialization.jsonObject`
-   for the top-level shape, then re-encode each value to `Data` and
-   try-decode with `JSONDecoder` per entry, dropping failures
-   silently. ccusage does the same.
-
-5. **Closures passed to `@Sendable` async APIs can't mutate captured
-   locals under strict concurrency.** Either accumulate in an actor or
-   refactor the API to return values (or stream via `AsyncStream`).
-   We may want to give `JSONLScanner` an `AsyncThrowingStream` API in
-   addition to the callback form so consumers can iterate naturally.
+1. **`Dictionary(uniqueKeysWithValues:)` crashes on duplicate keys.** For data from outside use
+   `Dictionary(_:uniquingKeysWith:)`.
+2. **Closures passed to `@Sendable` async APIs can't mutate captured locals.** Return values, or
+   stream with `AsyncStream`.
+3. **What may run on any thread says so.** A `@MainActor` type's closure handed to an AppKit or
+   Foundation callback is called wherever that one likes, and Swift 6 ends the process when it is not
+   main. Register with `queue: nil` and hop with `Task { @MainActor in … }`.
 
 ## SwiftUI state and data flow — how updates actually happen
 
-Read before adding any `@State`, binding, sheet, modal, cached value, reload
-signal or `ModelContext` use. Sources and the evidence for each rule are in
-`docs/research/swiftui-state-apple-guidance.md`.
+Read before adding any `@State`, binding, sheet, modal or cached value. Sources and the evidence for
+each rule are in `docs/research/swiftui-state-apple-guidance.md`.
 
-**Why this section exists.** Clicking a project or a History day set the
-page's `@State modalRoot`, and the detail appeared only when something
-unrelated redrew the page. For months that was a second or two, because
-scans and saves redrew most of the app constantly, so it read as "lag". When
-the 2026-09 perf work removed the incidental redrawing it became 45 s. An
-audit then found about twenty more places that only worked because something
-else redrew them. **Anything that only updates because something else happens
-to redraw is a bug, and removing redraw work is what exposes it.**
+**Why this section exists.** Clicking a project set the page's `@State modalRoot`, and the detail
+appeared only when something unrelated redrew the page. For months that read as "lag", because the
+app redrew all the time. When the incidental redrawing went, it became 45 s, and an audit found about
+twenty more places that only worked because something else redrew them. **Anything that only updates
+because something else happens to redraw is a bug, and removing redraw work is what exposes it.**
 
 ### The rule Apple documents: a view updates only on what its own `body` read
 
@@ -1293,206 +866,57 @@ value shows up the next time something unrelated re-runs that `body`.
 
 ### Every cached value needs an explicit trigger for every input
 
-`@State cached…` refreshed only by `.onAppear` plus the scan-meta tick is
-stale whenever an input changes without a scan: scope or account switch, cost
-mode, range, day rollover, a poll for a non-active account. List every input
-the cache derives from, and give each one an `.onChange` or a `.task(id:)`
-key. `DailyCostChartCard` and `ProjectsView` show the scope case. An idle
-machine is the test: switch scope with Claude Code quiet, and see whether
-every card follows.
-
-### Reload signals change on every write
-
-A signal a view keys a reload on must change on *every* relevant write.
-Increment a generation counter. A max timestamp misses rows older than the
-newest (archive folds, restamps). Truncating it to whole seconds collapses
-two writes in the same second. A notification posted only for the active
-account misses the others. `RateLimitWriteSignal` is the rate-limit one; the
-view must read it in `body`.
+`.reads` is that trigger for what comes from the daemon, with every input in its question ("How a
+view gets its numbers"). For anything else kept in `@State`, list every input it derives from, and
+give each one an `.onChange` or a `.task(id:)` key. An idle machine is the test: switch the account
+with Claude Code quiet, and see whether every card follows.
 
 ### The clock is an input too
 
-Anything computed from `Date()` in `body` is only as fresh as the last redraw:
-"3m ago", "resets in 2 hr", a "live" chip, the roll into "awaiting a new
-cycle". On an idle machine that can be ten minutes (one poll), or never.
-Give it a tick: `PacerMinuteTimeline { now in … }` around the text (the
-shared minute schedule, held while every display sleeps or the screen is
-locked; not a bare `TimelineView`, see below), a minute `@State` the body
-reads, or a trigger
-that fires when the user looks (the menu dropdown re-reads on every open).
-Pass the tick's date into a child rather than having it call `Date()`, or an
-unchanged child is skipped.
+Anything computed from `Date()` in `body` is only as fresh as the last redraw: "3m ago", "resets in
+2 hr", the roll into "idle". On an idle machine that can be never. Read `PacerViewClock.minute.now`
+(or `.fifteenSeconds`) in `body`, or put `PacerMinuteTimeline { now in … }` around the text, and pass
+the date into a child rather than having it ask. These wait while nobody can see, move once on wake,
+and are always `PacerClock.now` as read at the tick, so that the pictures' pinned clock (#154) holds.
+Not a bare `TimelineView`: it runs on SwiftUI's clock and cannot be held.
 
-### What is drawn on a display takes the gated signals; the data path the raw ones
+### What is drawn waits until someone can see it
 
-While **every** display is asleep, or the screen is locked, `ViewRefreshGate`
-holds the refresh signals of everything that is only seen on a display and
-delivers each once when someone can see again (#407, #428, #616). Those are the
-only paused states: a hidden or unfocused window, another monitor, Sidecar, a
-screen saver that has not locked all keep updating. Behind a locked screen or
-the screen saver macOS also App-Naps Pacer within a minute, every thread at
-priority 4, while the log still says `displays awake` and nothing of Pacer is
-visible (#598). So the data path holds an activity that lifts the nap only
-while it works (`DataPathActivity`: a scan cycle, a poll, an API request, a
-snapshot build, a refit), and nothing drawn may take it; and what is drawn
-waits for the unlock, because a napped main thread laying out a menu bar the
-lock screen covered is what was left hanging (#616: four locked hangs of
-2.3–9.4 s between stall lines ending `ran: status item layout`).
+While **every** display is asleep, or the screen is locked, `ViewRefreshGate` holds what is only seen
+on a display and delivers it once when someone can see again (#407, #428, #616). Those are the only
+paused states: a hidden or unfocused window, another monitor, Sidecar, a screen saver that has not
+locked all keep updating. `.reads` and the view clocks go through it; a loop of your own puts
+`await ViewRefreshGate.shared.untilAwake()` after its sleep. Why: the status item alone was more than
+half of the main thread's work on a sleeping Mac, for a menu bar nobody could see, and behind a locked
+screen macOS naps the app (every thread at priority 4), so a main thread laying out a covered menu bar
+hung for seconds. Anything unclear counts as unlocked, and opening the menu or a window of Pacer
+coming forward (`someoneIsLooking()`) delivers outright, so that a lost notice never leaves a view
+stale in front of someone.
 
-The lock holds only once loginwindow's notice (`com.apple.screenIsLocked`, or
-the launch seed) and the window server's session (`ScreenLock.isLocked`)
-agree; anything unclear is unlocked. A held lock is asked again at every
-refresh offered and whenever Pacer or one of its windows turns visible, active
-or key, and the menu opening (`someoneIsLooking()`) delivers outright, so a
-lost unlock notice never leaves a view stale in front of someone. A display
-waking behind the lock screen delivers nothing yet; the unlock delivers as a
-wake does, once, before anything else on main. The screen saver alone does
-not hold (`ViewRefreshGate.swift`'s header says why). The log names each step:
-`[ViewWork] screen locked — holding view refreshes`, `[ViewWork] screen
-unlocked — delivered 4 held signal(s): … · held 12m 5s`, and a stall behind
-the lock says ` · views held (screen locked)`. Gated:
+A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked starting main-thread work in
+that stretch (`MainThreadTrail`): mark a new entry point that can start some, with a `StaticString`.
+`displays awake` on a hang line does not mean someone was looking (#598): read `nap`, the priority,
+`visible` and `screen` on it before deciding that a hang was seen. `docs/perf-tuning.md`, "Starved
+while the screen is locked", says how.
 
-- **the dashboard window** (every tab, its sheets and its toolbar);
-- **the menu bar's label and dropdown** (#428). A time profile of a sleeping
-  Mac put more than half of the main thread's time in the status item laying
-  itself out and rasterizing again for every menu bar
-  (`NSStatusItem _updateReplicants`) after the label redrew on a poll or a
-  live-meter publish, for a menu bar nobody could see. The wake (or the
-  unlock) delivers before anything else runs on the main thread: the label's live estimates
-  are copied then, and its readings re-read off the main thread in one
-  detached read (about 3 ms on a warm store in `AsleepSurfacesTests`; slower
-  if the store was paged out overnight or the cores are busy). Until it
-  lands the label shows its
-  pre-sleep readings, never a blank; estimates stand down an hour after
-  their reading, so after a night that is what it shows for those
-  milliseconds. The dropdown draws only while the menu is open, plus once
-  as it closes (`MenuDropdownDrawing`, #505): its reads keep following the
-  gated keys while it is closed, so it opens on current data and is
-  measured from it, but a read landing or a wake delivering redraws
-  nothing. A value it draws is read in its own `body` and handed to the
-  drawn part, never read inside that part's closure, or it would redraw
-  past the `.equatable()`. Opening the menu tells the gate someone is
-  looking (`someoneIsLooking()`, which delivers anything a missed wake or
-  unlock left held), and every opening re-reads both its halves. Their keys are built by
-  `MenuBarLabelFeed.UsageKey.current`, `MenuBarLabelFeed.LimitsKey.current`
-  and `MenuDropdownFeed.LimitsKey.current`, so neither drifts back to a raw
-  generation;
-- **widget reload requests** (`WidgetReloadDeferral`): only the "draw again"
-  waits, never the store the widget extension reads, and a quit sends what
-  was held (`ViewRefreshGate.deliveredAtQuit`);
-- **the clocks every age and countdown is drawn on**: `PacerMinuteTimeline`
-  and `PacerFifteenSecondTimeline` (`PacerViewClock`), which on wake move once
-  to the wake time. Every value they publish is `PacerClock.now` as read at
-  the tick, never a computed instant, so the screenshots' pinned clock (#154)
-  draws nothing new. The app has no bare `TimelineView`: one runs on
-  SwiftUI's clock and cannot be held.
+### The app's defaults
 
-They key on `ViewRefreshGate.shared.scanCycles` / `.engineRecomputes`,
-`RateLimitWriteSignal.dashboardGeneration`, `LiveMeterBoard.dashboardValues`
-(`dashboardReadout`), `SampleWriteSignal.dashboardGeneration`,
-`AccountList.dashboardGeneration`, `AccountTotalsStatus.dashboardTotals` and
-`TokenPoolStatus.dashboard` (#505: the poller republishes the pool on every
-poll, which redrew the pace card's "auth paused" line all night; the
-`dashboard…` names predate the menu bar joining), and a clock loop puts
-`await ViewRefreshGate.shared.untilAwake()` (which waits out a lock too)
-after its sleep. Alerts, the live meter's own rebuilds, the API/CLI snapshot,
-the widget extension's store and anything else in the data path use the raw
-notification, `generation` and `values`, which never wait: agents gate on that
-snapshot overnight, and behind a locked screen. A raw signal in a view is
-never wrong, only wasted work while asleep or locked; a gated one in the data
-path would be a stale alert or answer.
+- **An observer of `UserDefaults.didChangeNotification` on the App Group store reads off the main
+  thread** (`CoalescedRead`). It fires on every write to the store, whatever the key, and a read back
+  can be a synchronous `cfprefsd` round trip, which hung the app once (PACER-1S).
+- **`@AppStorage` re-runs its view on every write to its store, not only to its key** (#505). An
+  always-mounted view (the menu bar label, the dropdown) reads an observable that is assigned only
+  when its values change (`MenuBarLabelSettings`; its writer calls `settingsWritten()`).
+- State that nothing displays goes in `PacerPreferences.privateStore`, which no view watches.
 
-A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked starting
-main-thread work in that stretch (`MainThreadTrail`): mark a new entry point
-that can start main-thread work, with a `StaticString`, so the next night's
-log names it.
+### The menu bar is built once and kept
 
-**`displays awake` on a hang line is not "someone was looking"** (#598). The
-lock screen and the screen saver cover every window while the displays stay
-lit. About a minute later macOS App-Naps Pacer, every thread at priority 4,
-and on a loaded Mac the whole process then starves, the data path with it:
-all 19 "awake" hangs of 10 s or more first studied were that, none in front
-of anyone. So the `[Hang]` lines, and a stall line of 2 s or more, also say
-`nap`, the main thread's priority and ceiling, what of Pacer was `visible`
-and whether the `screen` was `locked` (`SchedulingSnapshot`,
-`HangSchedulingTally`, `AppPresence`, `ScreenLock`): read those before
-deciding a hang was seen. `docs/perf-tuning.md`, "Starved while the screen is
-locked", has the evidence and how to read the lines. A hang nobody could feel
-is not a Sentry error (`HangReportPolicy`): with every display asleep, or with
-the screen locked and nothing of Pacer on screen (#616), it is counted
-(`main_thread.hang_displays_asleep`, `main_thread.hang_unseen_locked`) and
-only the log line and the `main_thread.hang_ms` metric keep it; anything
-visible or unclear is sent.
-
-**An observer of `UserDefaults.didChangeNotification` on the App Group store
-reads off the main thread** (`CoalescedRead`, or `TelemetryController`'s own
-toggle read). The notification fires on every write to the store, whatever
-the key; a read back can be a synchronous `cfprefsd` round trip, which hung
-the app once from the main thread (PACER-1S). Mark it `defaults change`
-(#505).
-
-**`@AppStorage` re-runs its view on every write to its store, not only to its
-key.** The menu bar label read its four settings that way, and the telemetry
-send budget wrote the App Group store every ten seconds or so while sending:
-on a night asleep that was 62 label passes and 18 status-item layouts in the
-stall log (#505). So:
-
-- an always-mounted view (the menu bar label, the dropdown) never reads the App
-  Group store with `@AppStorage`: it reads an observable that is assigned only
-  when its values change (`MenuBarLabelSettings`). Its writer says so after
-  writing (`MenuBarLabelSettings.settingsWritten()`), which reads the keys
-  on the main thread from the store just written; the store's notification
-  is only a fallback, read off main, because on macOS 15 a read on another
-  thread could still find the old value after the write had returned;
-- state nothing displays and only the app writes (the send budget's busy
-  counts) goes in `PacerPreferences.privateStore`, which no view and no
-  observer watches; state another process shares (the feedback count, with
-  the CLI) stays in the App Group store and is written rarely.
-
-**The gate cannot hold SwiftData.** A `@Query`, or a model object read in
-`body`, re-runs its view on the main thread after every save that touches the
-table, asleep or not (#428: a day with the displays off still logged 634 s of
-asleep main-thread CPU, 95% of it right after a store save). The
-Dashboard tab holds none: its rollup cards read off the main actor on
-`DashboardRollupKey` (scope, day, `SampleWriteSignal.dashboardGeneration`),
-showing the newest read for the current scope and day (`DashboardReadLedger`;
-never drop a read just because a newer write arrived), and the pace card reads
-its accounts on `AccountList.dashboardGeneration` in a child view, so a poll
-re-runs that child and not the card. A view that bakes `pacerModelColor` into
-rows it keeps rebuilds them on `PacerModelPaletteSignal`. A new
-card on that tab does the same. Projects (#573) reads that way too, in one
-read keyed on `ProjectsReadKey` (scope, range, day, writes, merges and
-`CollectionsWriteSignal`, which every collection save bumps), keeping its rows
-up while a new scope's or range's read is in flight; Models keys on
-`DashboardRollupKey`. History (#577) reads the account rollups for all four
-cards once, on `HistoryReadKey` (scope, window, day, writes), its chips on
-`CollectionsWriteSignal` and a collection's rows on `CollectionHistoryReadKey`.
-Settings' cards read on `SettingsReadKey`, which reads only the signals of the
-parts a card draws (`AccountList.dashboardGeneration`,
-`RateLimitWriteSignal.dashboardGeneration`, `AlertRulesWriteSignal`); a card
-that writes a rule shows what `AlertRuleWrites` saved at once, and a read that
-began before that save never lands over it. No tab holds a `@Query` now; the
-detail sheets and the managers they open still do, and cost only while open.
-
-### Long-lived hosts key on every input their `init` captures
-
-The menu bar's views are built once and kept, so a `@Query` predicate built
-in `init` keeps whatever it captured. `MenuBarKeyedContent` rebuilds the
-dropdown on a scope switch, not at midnight (#519): a rebuild draws at once,
-closed or not, and the day change drew the closed menu with every display
-asleep. The day is a key read in `body` instead, and an engine answer asked
-before midnight is dropped when it lands (`MenuDropdownEngineScope`). A
-static read (`UsageScope.storedAccountId`, any `UserDefaults` value) is not
+Its views live as long as the app does. A value that they draw is read in their own `body` and handed
+to the drawn part, never read inside that part's closure, or it would redraw past the `.equatable()`.
+The closed dropdown is there but not drawn (`MenuDropdownDrawing`): the menu takes its size as it
+opens, so what can change the size is read all the time, the rest at each opening
+(`StatusMenuOpening.count` is in its question). A static read (any `UserDefaults` value) is not
 tracked by SwiftUI: read the observable.
-
-### An async answer checks it is still wanted
-
-Engine asks queue behind refits and fetches take seconds; neither is
-cancelled by a scope switch. Capture the scope before the `await` and drop
-the result if it has changed, or an old account's answer lands last and
-stays. And a store that nothing displays (`PaceSeriesCache`) is not
-`@Observable`: read from an `init`, it redrew the whole page on every write,
-which showed nothing new and hid cards that were missing their own updates.
 
 ### Identity
 
@@ -1500,9 +924,8 @@ which showed nothing new and hid cards that were missing their own updates.
   branch around a modifier. Toggling resets `@State` below it and cancels
   in-flight interactions. Prefer changing a modifier's value
   (`.opacity(c ? 0.5 : 1)`) over branching the view.
-- `.id(x)` tears the subtree down when `x` changes. Know what that closes:
-  `ContentView`'s `.id(dayKey)` closes an open modal and clears the Projects
-  search at midnight.
+- `.id(x)` tears the subtree down when `x` changes. Know what that closes: an open
+  modal, a search.
 - No `AnyView` in `ForEach` / `List` rows. It forces every row to be built.
 - `.equatable()`: `==` must cover every input that changes the output,
   or the view silently stops updating.
@@ -1520,26 +943,6 @@ which showed nothing new and hid cards that were missing their own updates.
 - `@Observable` models and singletons that views read are `@MainActor`, and
   are only mutated on the main actor.
 
-### SwiftData facts that shape the architecture
-
-- **`@Query` re-fetches on every save of its context**, whatever changed.
-  Apple DTS has confirmed it. That is why always-mounted surfaces (menu bar,
-  toolbar, `NowStrip`, `NotificationsHost`) must not hold `@Query`s as
-  change signals. Use `RateLimitWriteSignal` or the scan notification.
-- **Nothing documents that a save in one `ModelContext` reaches another
-  context's `@Query`.** Forum reports are inconsistent and OS-dependent.
-  Don't rely on it: refresh explicitly from the notification the writer posts
-  *after* its save.
-- **`propertiesToFetch` may be a no-op.** Two independent SQL-level checks
-  found SwiftData still selects every column. This is not yet verified in
-  Pacer (run with `-com.apple.CoreData.SQLDebug 1` to check). Until then,
-  the dependable levers are a tight predicate and `fetchLimit`.
-- **Never await a `@ModelActor` from the main actor.** SwiftData's executor makes the caller wait on the context's queue: a busy engine holds the main thread until it is free (`ModelActorCallerBlockProbe`: a 1.8 s wait is a 1.8 s gap), and an idle one runs the call on main. Ask through `askEngine`.
-- `ModelContext` is not `Sendable`. A `Task.detached` has no actor, so
-  create its own `ModelContext(container)` inside and return Sendable values.
-  A detached task is **not cancelled** with the task that spawned it.
-  Coalesce, or check `Task.isCancelled` between batches.
-
 ### Proving an interaction fix
 
 An off-screen harness is not proof for a missed-update bug. A self-test that
@@ -1555,279 +958,36 @@ broken build too**. What does prove it:
 Never call an interaction bug fixed on reasoning alone. That happened once
 in this incident, and the fix did nothing.
 
-## Performance — invariants and patterns
+## Performance
 
-The view + widget read path hit several hard performance problems during
-M1–M5 and they all converged on the same handful of patterns. Every new
-view, widget, query, and rollup should follow them. Re-litigating any of
-these wastes effort and risks regressing user-visible cost — search the
-git log for "Views/Widgets: scope @Query" or "HourlyAggregate" or
-"PacerStore + widgets" for the commits that established them.
+The daemon does the heavy work, off this process. What is left is drawing, and that is where the app
+has hung. `docs/perf-tuning.md` has the measurements.
 
-### Never walk a whole table with `enumerate`; page it with `ModelWalk`
-
-`ModelContext.enumerate(_:batchSize:)` looks like streaming but keeps the
-walk's memory until it ends: on a 746k-row `TokenSample` table it held about
-3.3 GB, and the freed heap stayed dirty afterwards (#337). Pacer then paged
-itself out under system memory pressure and stalled its main thread for
-minutes. Walk a whole table with `ModelWalk.forEach`: fresh-context pages of
-25,000 rows, about 45 MB. A walk that writes most of the table uses
-`ModelWalk.update` (each page saved in its own context; save the owning context
-first). One that writes a handful of rows the cycle reads back through its own
-instances finds them with `forEach` and writes them through that context (#338).
-A new large transient allocation also needs a `MemoryHygiene.relieve` afterwards.
-The hourly `[Memory]` log line is how a regression shows up.
-A rebuild reads `TokenSample` through `RawSampleReader` (its own read-only SQLite connection, `Z_PK` order); the SwiftData walk is the fallback (#335).
-
-**Never page with `fetchOffset`.** SQLite steps over every earlier row again for
-each page: walking a 1,022,036-row copy in 41 offset pages read its 369 MB table
-22 times over (8.6 GB, 505 s on a loaded Mac), against once (0.39 GB, 55 s)
-paged by key (#394). `ModelWalk` pages by key: each page asks for the rows after
-the last one it handed out (`persistentModelID > last`, which is `Z_PK > ?`).
-Give it a descriptor with no `sortBy` for row-id order — what an unsorted fetch
-returns — or use `forEach(_:orderedBy:)` for an indexed column's order (ties by
-row id); a descriptor that brings its own sort is refused. Write any paged fetch
-of your own the same way.
-
-### Default to scoped fetches; nothing should fetch then filter
-
-- **Always predicate-scope `@Query` and `FetchDescriptor`** to the rows
-  the view actually renders. Don't fetch everything and filter in memory.
-  Chart cards (`DailyCostChartCard`, `DailyChartWidget`,
-  `MonthlyChartCard`) all used to do `fetch-all + .suffix(N)` and were
-  materializing 700+ rows per scan tick for charts that show 30.
-- **For runtime-variable ranges** (a card with a 7d / 30d / 90d / all
-  picker), use the **Card+Content split with `.id(range)`** pattern.
-  The outer Card owns the range `@AppStorage` and picker UI; the inner
-  Content takes `range` as an init argument and configures the @Query
-  predicate accordingly. `.id(range)` on the Content forces re-init
-  when the user picks a new window — the only way to bind a runtime
-  value into a property-initialized @Query. The tabs no longer hold one
-  (they read off the main actor, keyed on the range: `ProjectsReadKey`,
-  `HistoryReadKey`); the pattern is for a sheet that still does.
-- **Probe queries get `fetchLimit = 1`.** "Is the table empty?" /
-  "what's the latest sample?" checks must cap the fetch. Without it,
-  every SwiftData save materializes the whole table just to answer the
-  question — see `WelcomeCard`, `LiveActivityCard.latestSampleProbe`,
-  `LiveSessionWidget`.
-- **A per-item fetch is a bulk-path bug waiting to happen.** An indexed
-  lookup per item is the right shape for the handful an incremental
-  cycle touches and ruinous for the thousands a full scan does. Two
-  places had it, both invisible until run against a real store: the
-  dedup upgrade path fetched by `dedupKey` per row (98% CPU, >2 GB
-  resident), and `saveCursors` fetched by path per cursor (1,701
-  round-trips to avoid reading a 1,701-row table — 33.7 s of a 70 s
-  scan). Both now switch to one fetch + a dictionary above a threshold.
-  When you add a bulk path, ask what it costs at 100× the item count.
-- **Don't re-read the same table once per worker.** All four rollup
-  workers fetched the whole sample table into their own `ModelContext`.
-  They can't share SwiftData objects (context-bound, separate actors),
-  so they share `SampleSnapshot` — a `Sendable` value projection built
-  at most once per cycle, lazily, so incremental cycles never
-  materialize it.
-- **Bound history queries by TIME, not row count.** A `fetchLimit` on a
-  series a chart *draws* is a silent cap on how much of that series the
-  user can see, and it moves whenever write cadence does. The scoped pace
-  line was capped at 600 rows shared across every `limits[]` window; when
-  polling went adaptive (~1/min, #120) that became ~3 hours of a 7-day
-  cycle and the chart rendered as a stub. Use a cutoff predicate matching
-  what's plotted, plus `propertiesToFetch` to keep it cheap; keep
-  `fetchLimit` only as a burst backstop, set far above the real volume.
-  Compute the cutoff per view init — a `static let` freezes at process
-  start and widens the query by a day for every day the app stays open.
-
-### Body work — cache derived values; never iterate raw rows in a view
-
-- **Computed properties re-run on every body pass.** Hover state, sort
-  changes, parent re-renders all trigger body re-fires. Anything more
-  expensive than O(N=10) belongs in a `@State` cache refreshed when its
-  data changes: on a window that can be left open, an off-main read keyed on
-  the gated write signal (`DashboardRollupKey`, `ProjectsReadKey`; the
-  scan-meta `@Query` re-fires on every save, asleep too, #573). Pattern in
-  `TodayTimelineCard`, `ModelsView`, `ProjectsView`.
-- **A view that draws from thousands of rows reduces them off the main actor
-  once per data change and once per minute tick, and assigns the reduction in
-  the same turn as its data (`PaceSeriesPrep`); the body only looks values up.**
-- **Never iterate raw `TokenSample`s in a view body.** Always go
-  through a rollup. The four rollups (`DailyAggregate`,
-  `HourlyAggregate`, `ProjectDailyAggregate`, `SessionInfo`) cover
-  every aggregation any production view needs. If you find yourself
-  reaching for `@Query<TokenSample>` in a non-modal view, stop and
-  ask whether a rollup can answer the question.
-- **Cost fields on rollup tables are already mode-applied** by the
-  recomputer. Don't call `effectiveCostUSD(mode:)` per row from a
-  view body unless you're explicitly working with raw TokenSamples
-  (Subprojects card is the one accepted exception — modal-only,
-  predicate-bounded to one project).
-- **Modal views that need raw samples** (`ProjectDetailView`'s
-  Subprojects card) should use a manual `context.fetch` with
-  `propertiesToFetch` slimmed to the columns the rollup actually
-  reads, scoped tight via predicate, and gated on the relevant scan
-  notification (`pacerScanCycleDidComplete` filtered to
-  `samplesChanged`) — not @Query, which re-materializes the result
-  set on every save.
-
-### Footprint is not the whole memory cost
-The forecast networks are memory maps: 2.6 GB can be resident at a 100 MB footprint, and is re-read once pressure evicts it. Check `file` and page-ins (`RealStoreMemoryProbe`, the `[Memory]` line). A slow refit names its cause (`WorkMeter`); don't infer it from free memory.
-
-### Indexes — match every sort and predicate
-
-- **Add `#Index` for any column used in a sort or predicate.** All
-  rollup `@Model` types and `TokenSample` have indexes for the
-  predicates they're actually queried with; `RateLimitSample` was
-  unindexed for nearly a year before we caught that every "most recent
-  sample" probe was a full-table scan. SwiftData lightweight
-  migration handles index additions cleanly — no `VersionedSchema`
-  needed.
-- Compound indexes for compound predicates (`(date, model)` for the
-  recomputer's per-pair upsert, `(sampledAt, window)` for the
-  rate-limit window-filter sweep).
-
-### Widget extension — share one ModelContainer
-
-- **Readers never migrate:** `sharedModelContainer()` refuses a store needing migration.
-
-- **Use `PacerStore.sharedModelContainer()`, not `makeModelContainer()`,
-  from widget providers.** Container open is 50–200ms of SQLite open +
-  schema validation; doing it per refresh is documented anti-pattern.
-  The cached singleton is process-wide within the widget extension.
-  The app process keeps using `makeModelContainer()` at startup because
-  `PacerAppDelegate` owns container lifecycle explicitly.
-
-### A new `@Model` sorts after every shipped one
-
-Core Data numbers a store's entities (`Z_ENT`) in name order, and that
-number is written into every row of every table and into every
-persistent-history change. SwiftData's entity name is the class name, with no
-way to set another. So a new model whose name sorts among the shipped ones
-renumbers every entity after it, and its release's first launch rewrites those
-tables and the history: 2.1 GB written in `prepareStore` on a real 1.4 GB
-store, against 0.7 MB for the same change with the new model named to sort
-last (#387). 0.8.0's `PriceRecord` (entity 18 of 30) did that to every Mac
-that upgraded.
-
-- **Name a new model `Z<NNN><Name>`** (`Z001LiveMeterOutcome`), plus `public typealias LiveMeterOutcome = Z001LiveMeterOutcome` so call sites keep the plain name (raw SQL names the table `ZZ<NNN><NAME>`, e.g. `ZZ001LIVEMETEROUTCOME`), with the next
-  three-digit number after the highest in use, so it sorts after every shipped
-  entity and after every earlier addition. `EntityNumberingTests` fails on any
-  other new name and on any shipped entity whose number moved. When a release
-  ships, add its new models to `EntityNumberingTests.shipped`.
-- **Removing or renaming a shipped model renumbers too**, and removing,
-  renaming or retyping an attribute makes Core Data copy the whole table.
-  Adding an optional attribute or an `#Index` is cheap (`ALTER TABLE … ADD
-  COLUMN`, `CREATE INDEX IF NOT EXISTS`). `docs/perf-tuning.md` has the
-  numbers.
-- **Measure a schema change before it ships:** `make ingest-harness
-  STORE=<copy of a store from the last release> CLAUDE=<frozen tree>`. The
-  `open` line is what every user's first launch of it writes.
-
-### Adding a new rollup table
-
-If a new view legitimately needs a grouping no existing rollup covers,
-add a new rollup following the template. The full set of touchpoints:
-
-1. **`@Model` type** in `PacerCore/Sources/PacerCore/Models/`, named `Z<NNN><Name>` (the section above) — `@Attribute(.unique)` PK string `"date|model|..."`, `#Index` for every column used in a predicate or sort, columns mirror the rollup's metric needs (tokens, totalCostUSD, sampleCount). Register in `PacerStore.makeModelContainer()`'s schema list.
-2. **Dirty-set in `SamplePersister`** — `dirtyXBuckets: Set<...Triple>` populated by `insert(_:)`, also from `markEverySampleDirty()` (cost-recompute version bump), cleared in `clearDirtyPairs()`. Add `addDirtyXBuckets(_:)` for external folding.
-3. **Recovery drain** — the bucket in `StoredBuckets` (filled by a dedup rebuild's walk and by the daily background read, #388), and `missingXBuckets: Set<...>` computed in `checkIntegrity(against:)` as `stored.x.subtracting(existingRollupXBuckets)`. `consumeMissingXBuckets()` returns and clears; the coordinator marks what it returns for a rebuild, never deletes on it (the samples may be older than the rollups). If the rollup holds sums, give `StoredBuckets` its per-bucket totals too and compare them in `checkIntegrity` (`consumeStaleBuckets`, #405): presence alone misses a row left short by a quit between a batch save and the rollup save.
-4. **Recomputer** in `PacerCore/Sources/PacerCore/Persistence/` — `@MainActor` class with per-pair path, plus a sister `@ModelActor` worker for the bulk path above the 64-pair threshold. Cost mode + `PricingTable` threaded through both paths; per-entry cost summation, never sum-tokens-then-price: a request's price depends on its own timestamp (the rate in effect then) and its own prompt size (the tier), so a day's tokens have no single price (see the comment in `AggregateRecomputer`).
-5. **Wire into `ScanCoordinator.runScanCycle`** — drain the missing set into the dirty set, log the recovery line, run the recomputer in the existing sequence, include its stats in `ScanReport` and `cycleDidWork`, add to `formatReport`.
-6. **Tests** in `PacerCoreTests/` — single insert→dirty, clearDirty, recomputer single-bucket, multi-bucket, multi-model-within-bucket, upsert-on-second-pass, missing-bucket-bootstrap. Float-cost expects need an epsilon (`abs(actual - expected) < 1e-9`).
-7. **Update the in-memory test container** in `PersistenceTests.swift` and `ScanCoordinatorTests.swift` so the new `@Model` registers.
-
-### Anti-patterns that hide behind benign SwiftUI/SwiftData APIs
-
-These all looked innocent in review and were caught only by `sample(1)`
-on the live process. Mechanisms are subtle enough that grep won't catch
-them — keep this list in mind on any new view/animation/save site.
-
-1. **`.repeatForever(autoreverses:)` in views hosted by `NSStatusItem`.**
-   Each frame triggers SwiftUI body re-eval → NSHostingView signals
-   content-change to its enclosing NSStatusItem → `_updateReplicants`
-   → `cacheDisplayInRect` rasterizes the whole status item to a
-   bitmap at 60 Hz. Cost is ~40 % of MainActor as long as the
-   animation runs. Removed the `ActivityDot` pulse for exactly this
-   reason; if you need a "live" indicator, the dot's mere presence
-   already conveys it, or use a `CALayer`-driven animation that
-   bypasses SwiftUI's per-frame body re-eval.
-2. **`TimelineView(.animation)` in views hosted by `NSToolbarItem`.**
-   Even with a fixed external frame and a transform-only effect
-   (`.scaleEffect`), each tick rebuilds the SwiftUI subtree →
-   NSHostingView size-change signal → `NSToolbarItem _scalableMinSize`
-   → AutoLayout pass on the whole toolbar item chain. `FreshnessPulse`
-   carried this cost continuously while the main window was open.
-   Same workaround if you need animation in a toolbar item.
-3. **Per-cycle `FetchDescriptor<X>()` with no predicate.** Even with
-   `propertiesToFetch` slimming, materializing a 1000-row table per
-   cycle is 70-150 ms under MainActor contention. Cache the dict in
-   memory at the first call site, write-through on updates. See
-   `ScanCoordinator.cursorsCache` for the pattern.
-4. **`await pricingTable.snapshot()` (or any actor hop) on a hot
-   recomputer path.** Each hop is ~150 ms under MainActor contention.
-   Read `SampleCostCache.current()` instead — process-wide nonisolated
-   Sendable snapshot warmed at app launch.
-5. **Coalesce timers that yield without checking their buffer.** If a
-   concurrent scan can drain the buffer between record time and flush
-   time, the yielded trigger fires an empty-buffer cycle → full FS
-   walk for nothing. `JSONLWatcher.flushPending` guards with
-   `guard !changedPaths.isEmpty` for this reason.
-6. **Reading sanity-check / debug-only probes per cycle.** The
-   `StatsCacheProbe` and `ProjectGitRootAutoAliaser` both fall in
-   this category — they're explicitly documented as "not feeding
-   user-facing data" but were running every cycle. Throttle to ≥60 s.
-7. **60-second backstop walks during quiet idle.** Modern FSEvents is
-   reliable enough that 5-min safety-net cadence is sufficient. A
-   ~900-file full walk per minute, times 24/7, is exactly the kind
-   of always-on CPU that puts a menu-bar app in the top-10.
-
-### Before adding new view / widget / query code
-
-Ask:
-1. Will this fetch fire per scan tick (every 5–60s when active)?
-2. Will it materialize more rows than the view actually renders?
-3. Is there an existing rollup table that covers the grouping?
-4. Should derived values be `@State` cached behind a scan-meta tick?
-5. Does any predicate or sort hit an unindexed column?
-6. (Widgets) Is this calling `makeModelContainer()` instead of `sharedModelContainer()`?
-
-If you can answer "yes" to (1) and (2), or "no" to (3), or "yes" to (5)
-or (6), you're about to add a hot path. Either scope the query, route
-through a rollup, add an index, or push the work to a recomputer.
+- **`body` looks values up.** It runs on hover, on a parent's redraw, on each tick. Sorting, summing
+  and naming belong in the value that `.reads` returns, which is made off the main thread. A view that
+  draws thousands of points reduces them there too.
+- **No `.repeatForever` in anything hosted by the status item.** Each frame has the whole item laid
+  out and rasterized again for every menu bar (`NSStatusItem _updateReplicants`), at 60 Hz: about 40 %
+  of the main thread for as long as it runs.
+- **No `TimelineView(.animation)` in a toolbar item,** not even for a transform: each tick is a layout
+  pass of the whole toolbar. Compare what it draws (`.equatable()`), and change it rarely.
+- **An actor hop on a hot path is not free,** and neither is a formatter made anew for each row.
+- **Always-mounted views ask for little.** The label, the dropdown, the toolbar and the window's title
+  are there all day. They pass `atMostEvery:` where seconds do not matter.
+- **Measure with `make render-live PAGES=… HOLD=60`** against `bin/dev-invented.py --busy`, and the
+  running app with `make perf-snapshot`. A duration by the wall clock lies for an app in the
+  background, which macOS slows down: read the processor time beside it.
 
 ## Engineering standard
 
-The level of paranoia in M1/M2 sets the bar — keep it or raise it:
-
-- **Catch what ccusage missed.** Cache 5m/1h split, deterministic
-  dedup ordering, path-union over both legacy + XDG locations,
-  defensive parse-or-skip on every line. The `docs/research/` notes
-  call out specific things ccusage flattens or skips that we don't —
-  preserve those deltas; the comments in code mark them.
-- **Validate against ground truth: the raw JSONL.** Whenever a feature
-  surfaces a number, add a test that computes it by hand from a fixture
-  (`JSONLScannerFixtureTests` is the pattern) and, for anything stored,
-  make sure `make verify-data` can check it against the raw samples. A
-  ccusage comparison is optional, and only meaningful for the token
-  counts both tools count the same way (see "Ground truth" at the top).
-- **Comments explain *why*, not *what*.** Especially load-bearing on
-  decisions where Pacer deviates from ccusage — leave a "we keep this,
-  ccusage doesn't, here's why" comment so future readers don't "fix"
-  it back.
-- **Defensive over clever.** A single bad line in a 10MB transcript
-  must never break the scan. Active sessions write concurrently;
-  partial last lines are normal. Always skip-and-log, never throw.
-- **No backwards-compatibility hacks.** This is a fresh project; if
-  a refactor is right, do the refactor cleanly. Don't leave
+- **Validate against ground truth: the raw JSONL.** Whatever decides a number is in the core, with a
+  test that has the number worked out by hand.
+- **Comments explain *why*, not *what*.** Especially where Pacer deviates from ccusage, so that the
+  next reader doesn't "fix" it back.
+- **Defensive over clever.** An answer may lack a field, a limit may have a name nobody has seen, the
+  daemon may be gone in the middle of a line. `PacerClientError` is small and closed: each case has
+  one thing that the app does about it.
+- **No backwards-compatibility hacks.** If a refactor is right, do it cleanly. Don't leave
   `// removed` comments or rename-shim layers.
-- **Performance is a first-class invariant, not an afterthought.**
-  Every `@Query`, `FetchDescriptor`, computed property, and per-row
-  loop in a view body fires on a scan tick. The cost of *each* is
-  small; the cost of *not noticing* compounds into the kind of bug
-  we already fixed twice (40k-row materializations turning a 200ms
-  scan into 6 minutes; 3000-sample per-row `effectiveCostUSD` walks
-  per scan tick). Before adding a fetch or a loop in the read path,
-  walk through the "Before adding new view / widget / query code"
-  checklist in **Performance — invariants and patterns** above. If
-  unsure whether a pattern is hot, profile by counting: rows the
-  fetch returns × fire rate (scan tick, hover, body re-eval) ×
-  per-row work. Anything above ~1ms per scan tick belongs behind a
-  `@State` cache + scan-meta tick refresh; anything above 100 rows
-  iterated belongs in a rollup.
+- **Performance is a first-class invariant, not an afterthought.** Count before adding a read or a
+  loop: rows × how often × work for each.
