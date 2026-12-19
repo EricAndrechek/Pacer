@@ -160,9 +160,10 @@ impl Daemon {
     /// Whatever comes back for exactly this.
     pub fn ask(&self, request: &str) -> String {
         let mut line = UnixStream::connect(&self.socket).unwrap();
-        line.write_all(request.as_bytes()).unwrap();
+        let _ = line.write_all(request.as_bytes());
         let mut answer = String::new();
-        line.read_to_string(&mut answer).unwrap();
+        // An answer to a request that was not read to its end ends like this on Linux.
+        let _ = line.read_to_string(&mut answer);
         answer
     }
 
