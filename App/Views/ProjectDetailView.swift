@@ -85,8 +85,8 @@ struct ProjectDetailView: View {
                for: ProjectNumbers.Question(id: self.id, account: UsageScope.shared.accountId, range: range)) {
             try await ProjectNumbers($0, $1)
         }
-        // Of when each was used last, which need not follow every second of an agent at work.
-        .reads($choices, on: [.usage, .projects, .settings], for: 0, atMostEvery: .seconds(60)) { daemon, _ in
+        // When each was used last need not follow every second of an agent at work.
+        .reads($choices, on: [.usage, .projects, .settings], for: 0, atMostEvery: .seconds(10)) { daemon, _ in
             try await ProjectChoices(daemon)
         }
         .sheet(item: $joiningOthers) { request in
