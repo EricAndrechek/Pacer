@@ -227,3 +227,122 @@ fn prices_that_come_while_the_daemon_runs_count() {
         (cost() / before - 4.0).abs() < 1e-9
     });
 }
+
+/// Stands in for `security`: writes down how it was called, and has one item of Claude
+/// Code's, with the login that [`sign_in`] puts into a file.
+fn keychain(home: &Home) -> std::path::PathBuf {
+    sign_in(home, r#""user:inference","user:profile""#);
+    fs::rename(home.path(".claude/.credentials.json"), home.path("item")).unwrap();
+    home.add("Library/Keychains/login.keychain-db", &[]);
+    let program = home.path("security");
+    let here = home.path("");
+    let text = format!(
+        r#"#!/bin/sh
+cd '{}' || exit 1
+echo "$*" >> keychain-asked
+case "$*" in
+  "find-generic-password -s Claude Code-credentials -a sam -w") cat item ;;
+  "find-generic-password -s Claude Code-credentials -a sam")
+    echo '    "mdat"<timedate>=0x00  "20260301120000Z\000"' ;;
+  *) exit 44 ;;
+esac
+"#,
+        here.display()
+    );
+    let script = home.path("script");
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    common::put_program(&script, &program);
+    program
+}
+
+#[test]
+fn a_login_in_a_keychain_is_read_once_and_only_when_somebody_wants_that() {
+    let home = Home::new();
+    let program = keychain(&home);
+    let text = |words: &str| {
+        let mut command = home.command(words);
+        command.env("PACER_TEST_KEYCHAIN", &program);
+        let output = command.output().unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let asked = || {
+        let asked = fs::read_to_string(home.path("keychain-asked")).unwrap_or_default();
+        let lines = asked.lines().map(|line| line.ends_with(" -w"));
+        lines.collect::<Vec<_>>()
+    };
+    let (address, guests) = proxy();
+    let mut command = home.command("daemon");
+    command.env("ALL_PROXY", &address);
+    command.env("PACER_TEST_KEYCHAIN", &program);
+    let mut daemon = Daemon::started(command, &home, "").0;
+    assert!(guests.recv_timeout(Duration::from_secs(7)).is_err());
+    assert!(text("online").contains("\nKeychain: off, because the Mac app"));
+    assert!(asked().is_empty());
+
+    assert!(text("online keychain on").contains("\nKeychain: on."));
+    let first = guests.recv_timeout(SOON).unwrap();
+    assert_eq!(first, "CONNECT api.anthropic.com:443 HTTP/1.1");
+    // Its date, and then what is in it.
+    assert_eq!(asked(), [false, true]);
+    let has_one = "Claude Code's item in the keychain has a login that can ask for limits";
+    common::wait_for("the last question", || {
+        text("online").contains("just now: no server was reached")
+    });
+    let said = text("online");
+    assert!(
+        said.contains(&format!("\n  {has_one} (Ultra).\n")),
+        "{said}"
+    );
+    let report = text("doctor --json");
+    let checks: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let mut checks = checks["checks"].as_array().unwrap().iter();
+    let check = checks.find(|check| check["about"] == "keychain").unwrap();
+    assert_eq!(check["text"], format!("On. {has_one}."));
+    // More than one look of the daemon's, with nothing new in the keychain.
+    thread::sleep(Duration::from_secs(6));
+    assert_eq!(asked(), [false, true]);
+
+    daemon.process.kill().unwrap();
+    daemon.process.wait().unwrap();
+    for text in [said, report, daemon.log()] {
+        assert!(is_clean(text.as_bytes()), "{text}");
+    }
+    for (name, bytes) in files(&home.data()) {
+        assert!(is_clean(&bytes), "{name}");
+    }
+}
+
+/// This is a home folder that was made up, on a computer whose keychain can have a login.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_keychain_of_whoever_runs_a_test_is_not_read() {
+    let home = Home::new();
+    let said = home.text("online keychain on");
+    assert!(
+        said.contains("\nKeychain: on, and not read: HOME is not the home folder"),
+        "{said}"
+    );
+    let (address, guests) = proxy();
+    let mut daemon = start(&home, &address);
+    assert!(guests.recv_timeout(Duration::from_secs(7)).is_err());
+    daemon.process.kill().unwrap();
+    daemon.process.wait().unwrap();
+    assert_eq!(daemon.log(), "");
+    let kept = fs::read_to_string(home.data().join("limits-asked.json")).unwrap();
+    assert!(!kept.contains("keychain"), "{kept}");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn nothing_is_said_of_a_keychain_where_there_is_none() {
+    let home = Home::new();
+    for words in ["online", "online --help", "online limits on", "doctor"] {
+        let output = home.run(words);
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8(said).unwrap().to_lowercase();
+        assert!(!said.contains("keychain"), "{words}: {said}");
+    }
+    assert_eq!(home.run("online keychain on").status.code(), Some(1));
+}

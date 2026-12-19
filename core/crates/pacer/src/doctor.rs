@@ -7,6 +7,7 @@
 
 mod claude;
 mod daemon;
+mod keychain;
 mod limits;
 mod requests;
 mod store;

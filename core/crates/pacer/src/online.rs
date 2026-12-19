@@ -3,17 +3,19 @@
 //! program that was built without the feature `online` has no code that could.
 
 mod asked;
+mod keychain;
 mod limits;
 mod unanswered;
 
 use std::ffi::OsString;
+use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::{Errand, Looked, NowAndThen};
 use pacer_domain::{AccountId, Day, SettingScope, UtcMs};
 use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Clock, Store, StoreResult, Web};
-use pacer_source_claude::{Asking, LoginSeen, LoginState, logins, signed_in_at};
+use pacer_ports::{Clock, Keychain, Store, StoreResult, Web};
+use pacer_source_claude::{Asking, LoginSeen, LoginState, NoLogin, logins, signed_in_at};
 use pacer_store_sqlite::SqliteStore;
 
 use crate::Failure;
@@ -23,6 +25,7 @@ use crate::prices::{self, Fetched};
 use crate::reports;
 
 pub use asked::{NO_SERVER, ago, sentence as came_of};
+pub use keychain::KeychainUse;
 use unanswered::Unanswered;
 
 const HELP: &str = "\
@@ -39,6 +42,14 @@ but `pacer update`, and without a daemon nothing here happens. A login is only
 read: Pacer never renews, changes, stores or shows one.
 ";
 
+/// More of that on a Mac.
+const HELP_KEYCHAIN: &str = "\
+pacer online keychain on|off: whether `limits` may use the login that Claude
+Code keeps in the keychain of this Mac. Off until you turn it on: the Mac app
+asks with it too, and Anthropic refuses a login that two programs ask with. The
+daemon reads it when it changes, and not again if the keychain says no.
+";
+
 /// When the list of prices was last looked for.
 const LOOKED: &str = "prices-looked";
 /// When each login was last asked with.
@@ -51,9 +62,15 @@ pub const CAN: bool = cfg!(feature = "online");
 pub enum Thing {
     Limits,
     Prices,
+    /// Whether the login in a Mac's keychain may be read for the limits.
+    Keychain,
 }
 
-const THINGS: [(&str, Thing); 2] = [("limits", Thing::Limits), ("prices", Thing::Prices)];
+const THINGS: [(&str, Thing); 3] = [
+    ("limits", Thing::Limits),
+    ("prices", Thing::Prices),
+    ("keychain", Thing::Keychain),
+];
 
 impl Thing {
     /// For this computer alone, as the logins and the daemon are.
@@ -61,16 +78,19 @@ impl Thing {
         match self {
             Self::Limits => "online.limits",
             Self::Prices => "online.prices",
+            Self::Keychain => "online.keychain",
         }
     }
 
-    /// On unless somebody turned it off.
+    /// The last is off until somebody turns it on, the others are on until turned off.
     fn setting(self, store: &dyn Store) -> StoreResult<bool> {
         let scope = SettingScope::Machine(store.id().clone());
         let set = store.setting(self.key(), &scope)?;
         let value = set.and_then(|set| set.value);
         // A word of a later version. What it turns on is not known, so nothing is done.
-        Ok(value.is_none_or(|value| value.as_bool().unwrap_or(false)))
+        Ok(value.map_or(self != Self::Keychain, |value| {
+            value.as_bool().unwrap_or(false)
+        }))
     }
 
     /// Somebody may have turned it off, and that cannot be read: then it is.
@@ -100,7 +120,8 @@ pub fn errands(pacer: &Pacer, here: &Locations) -> Vec<Errand> {
         pacer.data.join(ASKED),
     );
     // Without a web too: whose the logins are is in files, as far as a switcher says it.
-    let limits = limits::errand(pacer.store.clone(), asking, web());
+    let keychain = keychain::of(&here.home).ok();
+    let limits = limits::errand(pacer.store.clone(), asking, web(), keychain);
     let prices = web().map(|web| look_for_prices(pacer, web));
     [limits].into_iter().chain(prices).collect()
 }
@@ -145,8 +166,10 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
 }
 
 /// Claude Code's logins here, with what came of the last question with each.
-pub fn logins_here(here: &Locations, now: UtcMs) -> Vec<LoginSeen> {
-    logins(&places(here), &here.data.join(ASKED), now)
+/// Without a store nothing was turned on.
+pub fn logins_here(here: &Locations, store: Option<&dyn Store>, now: UtcMs) -> Vec<LoginSeen> {
+    let may_look = KeychainUse::find(here, store) == Some(KeychainUse::On);
+    logins(&places(here), may_look, &here.data.join(ASKED), now)
 }
 
 /// Whose login a Claude Code that began here at `at` found, where that is sure. With limits
@@ -154,24 +177,29 @@ pub fn logins_here(here: &Locations, now: UtcMs) -> Vec<LoginSeen> {
 pub fn login_at(pacer: &Pacer, here: &Locations, at: UtcMs) -> Option<AccountId> {
     let may_be_read = CAN && Thing::Limits.is_on(pacer.store.as_ref());
     let asked = pacer.data.join(ASKED);
-    may_be_read.then(|| signed_in_at(&places(here), &asked, at))?
+    let keychain = Thing::Keychain.is_on(pacer.store.as_ref());
+    let keychain = keychain.then(|| keychain::of(&here.home).ok()).flatten();
+    // An agent waits for this, and it takes some hundredths of a second.
+    let keychain = keychain.map(|keychain| keychain.within(Duration::from_secs(1)));
+    let keychain = keychain.as_ref().map(|keychain| keychain as &dyn Keychain);
+    may_be_read.then(|| signed_in_at(&places(here), keychain, &asked, at))?
 }
 
 /// For setup, before somebody says yes to a daemon: whether that one will ask for limits,
 /// and whether for prices. Asking makes no store.
 pub fn will_ask(here: &Locations) -> [bool; 2] {
-    let on = match SqliteStore::is_in(&here.data) {
-        true => SqliteStore::open(&here.data).map_or([false; 2], |store| {
-            [Thing::Limits, Thing::Prices].map(|thing| thing.is_on(&store))
-        }),
-        false => [true; 2],
+    let store = SqliteStore::is_in(&here.data).then(|| SqliteStore::open(&here.data));
+    let Ok(store) = store.transpose() else {
+        return [false; 2];
     };
+    let store = store.as_ref().map(|store| store as &dyn Store);
+    let is_on = |thing: Thing| CAN && store.is_none_or(|store| thing.is_on(store));
     let has_login = || {
-        let logins = logins_here(here, SystemClock.now());
-        let missing = LoginState::Not(pacer_source_claude::NoLogin::Missing);
+        let logins = logins_here(here, store, SystemClock.now());
+        let missing = LoginState::Not(NoLogin::Missing);
         logins.iter().any(|login| login.state != missing)
     };
-    [CAN && on[0] && has_login(), CAN && on[1]]
+    [is_on(Thing::Limits) && has_login(), is_on(Thing::Prices)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +212,7 @@ enum Task {
 /// What to print.
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     match read(words)? {
+        Task::Help if keychain::is_here() => return Ok(format!("{HELP}\n{HELP_KEYCHAIN}")),
         Task::Help => return Ok(HELP.to_owned()),
         Task::Show => {}
         Task::Turn(thing, on) => Pacer::for_limits(std::sync::Arc::new(SystemClock))?
@@ -197,16 +226,14 @@ fn show() -> Result<String, Failure> {
     let here = locations()?;
     let now = SystemClock.now();
     // Asking makes no store.
-    let on = match SqliteStore::is_in(&here.data) {
-        true => SqliteStore::open(&here.data).and_then(|store| {
-            Ok([
-                Thing::Limits.setting(&store)?,
-                Thing::Prices.setting(&store)?,
-            ])
-        }),
-        false => Ok([true; 2]),
-    };
-    let on = on.map_err(|error| cannot_open(&error, &here.data))?;
+    let store = SqliteStore::is_in(&here.data).then(|| SqliteStore::open(&here.data));
+    let cannot = |error| cannot_open(&error, &here.data);
+    let store = store.transpose().map_err(cannot)?;
+    let store = store.as_ref().map(|store| store as &dyn Store);
+    let is_on = |thing: Thing| store.map_or(Ok(true), |store| thing.setting(store));
+    let on = [Thing::Limits, Thing::Prices].map(is_on);
+    let [limits, all_prices] = on;
+    let on = [limits.map_err(cannot)?, all_prices.map_err(cannot)?];
     let (prices, _) = prices::Saved::read(&here.data);
     Ok(says(&Standing {
         can: CAN,
@@ -214,9 +241,10 @@ fn show() -> Result<String, Failure> {
         daemon_runs: pacer_client::any_daemon(&here.data).is_some(),
         // Where nobody is to ask with them they are not read.
         logins: match CAN && on[0] {
-            true => logins_here(&here, now),
+            true => logins_here(&here, store, now),
             false => vec![],
         },
+        keychain: KeychainUse::find(&here, store),
         now,
         prices: prices.checked(),
         unanswered: Unanswered::read(&here.data),
@@ -228,6 +256,7 @@ struct Standing {
     on: [bool; 2],
     daemon_runs: bool,
     logins: Vec<LoginSeen>,
+    keychain: Option<KeychainUse>,
     now: UtcMs,
     prices: Option<Day>,
     unanswered: Option<Unanswered>,
@@ -248,13 +277,13 @@ fn says(now: &Standing) -> String {
     let mut out = format!("Limits: {}.\n", word(limits));
     for login in &now.logins {
         // One of two folders is usually not there.
-        if login.state == LoginState::Not(pacer_source_claude::NoLogin::Missing) {
+        if login.state == LoginState::Not(NoLogin::Missing) {
             continue;
         }
         let plan = login.plan.as_ref();
         let plan = plan.map_or_else(String::new, |plan| format!(" ({plan})"));
         let sentence = login.state.sentence();
-        out += &format!("  {} {sentence}{plan}.\n", login.file.display());
+        out += &format!("  {} {sentence}{plan}.\n", login.place);
         if let Some(last) = login.last {
             out += &format!("    {}\n", came_of(last, now.now));
         }
@@ -263,6 +292,9 @@ fn says(now: &Standing) -> String {
     // Of before they were turned off, it would say nothing that matters.
     if let Some(unanswered) = now.unanswered.as_ref().filter(|_| all_prices) {
         out += &format!("  {}\n", unanswered.sentence(now.now));
+    }
+    if let Some(keychain) = now.keychain {
+        out += &format!("Keychain: {}\n", keychain.sentence());
     }
     if !now.daemon_runs && now.on.contains(&true) {
         out += "The daemon asks for them, and none runs.\n";
@@ -286,10 +318,18 @@ fn read(words: Vec<OsString>) -> Result<Task, Failure> {
         [thing, turn] => (thing, turn),
         _ => ("", ""),
     };
-    let thing = THINGS.iter().find(|(word, _)| *word == thing);
+    let is_here = keychain::is_here();
+    let mut things = THINGS
+        .iter()
+        .filter(|(_, it)| is_here || *it != Thing::Keychain);
+    let thing = things.find(|(word, _)| *word == thing);
     let on = ["off", "on"].iter().position(|word| *word == turn);
     match (thing, on) {
         (Some((_, thing)), Some(on)) => Ok(Task::Turn(*thing, on == 1)),
+        _ if is_here => Err(Failure::misused(
+            "`pacer online` takes `limits`, `prices` or `keychain` and then `on` or `off`, or \
+             nothing.",
+        )),
         _ => Err(Failure::misused(
             "`pacer online` takes `limits` or `prices` and then `on` or `off`, or nothing.",
         )),
