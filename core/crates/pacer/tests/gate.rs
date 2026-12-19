@@ -282,10 +282,9 @@ fn verdicts_of_the_mac_app_0_9_22_are_read() {
       "login": "",
       "followsLogin": true,
       "switch": "none",
-      "note": "{}",
+      "note": "5h at {used}% >= safe limit 98%; resets in 10m",
       "updatedAt": "2026-01-14T08:58:00Z""#,
             if status == "go" { "" } else { "5h" },
-            format!("5h at {used}% >= safe limit 98%; resets in 10m"),
         )
     };
     let (opus, sonnet) = (

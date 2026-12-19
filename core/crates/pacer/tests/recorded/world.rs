@@ -104,17 +104,16 @@ impl World {
         }
         self.tick();
         let mut child = command.spawn().unwrap();
-        let status = loop {
-            if let Ok(until) = fs::read_to_string(&asked) {
-                fs::remove_file(&asked).unwrap();
-                let until: i64 = until.parse().unwrap();
-                self.advance((until - START) as f64 / 1000.0, env);
-            } else if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            } else {
+        while child.try_wait().unwrap().is_none() {
+            let Ok(until) = fs::read_to_string(&asked) else {
                 std::thread::sleep(Duration::from_micros(200));
-            }
-        };
+                continue;
+            };
+            fs::remove_file(&asked).unwrap();
+            let until: i64 = until.parse().unwrap();
+            self.advance((until - START) as f64 / 1000.0, env);
+        }
+        let status = child.wait().unwrap();
         let mut came = Map::new();
         came.insert("exit".into(), json!(status.code()));
         for what in ["out", "err"] {

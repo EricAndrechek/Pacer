@@ -2,10 +2,10 @@
 
 use pacer_domain::gate::{State, Window, judge_logins, same_login, watches};
 
-use super::options::EVERY_LOGIN;
 use super::others::{Others, or_null};
 use super::pacing::Pacing;
 use super::say::LONG_OVER;
+use super::settings::EVERY_LOGIN;
 use super::sight::{Sight, burns};
 use super::words::{exact, human, number, percent, short, signed, stamp};
 use super::{Exit, GO, Gate, exit_of};

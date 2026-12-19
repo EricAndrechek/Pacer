@@ -12,7 +12,7 @@ const MINUTE: i64 = 60_000;
 
 struct World(Machine);
 
-/// A reading of the window `day`, which is five hours long as days go here.
+/// A reading of the window `day`. Days are short here.
 fn day(ago: i64, percent: f64, session: &str) -> LimitReading {
     LimitReading {
         provider: agent(),

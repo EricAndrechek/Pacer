@@ -13,6 +13,7 @@ mod pacing;
 mod report;
 mod rotation;
 mod say;
+mod settings;
 mod sight;
 mod status;
 mod terminal;
@@ -27,9 +28,10 @@ use pacer_domain::{UtcMs, Zone};
 
 use file::{Locked, StateFile, Trip, Verdict, session_tag};
 use known::{Io, Known, Trouble};
-use options::{NotRead, Options, Settings};
+use options::{NotRead, Options};
 use pacing::Pacing;
 use say::{Prospect, Told};
+use settings::Settings;
 use sight::Sight;
 use words::{Clock, human, number};
 

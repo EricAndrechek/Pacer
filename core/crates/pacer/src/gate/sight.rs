@@ -6,7 +6,7 @@ use pacer_domain::UtcMs;
 use pacer_domain::gate::{self, Heartbeat, Look, Unread, Window, judge_logins, watches};
 
 use super::known::{Limits, Login, Session, Trouble};
-use super::options::EVERY_LOGIN;
+use super::settings::EVERY_LOGIN;
 use super::{Exit, Gate, rotation};
 
 /// Whose limits are judged (W1, W2).

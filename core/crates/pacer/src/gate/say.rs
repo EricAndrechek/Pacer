@@ -4,9 +4,10 @@
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{NextRoom, Outlook, Stop, Why, Window, go_end};
 
-use super::options::{CapText, Settings};
+use super::options::CapText;
 use super::others::Others;
 use super::pacing::Pacing;
+use super::settings::Settings;
 use super::sight::{Sight, Whose, accounts};
 use super::words::{Clock, human, number, percent, short, shorts, utc_clock};
 

@@ -4,16 +4,18 @@
 
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{
-    Anchor, End, Headroom, Note, Outlook, Patience, Paused, ROOM_HOLD_DAYS, Resumed, RoomEnded,
-    RoomGone, Say, Status, Step, Stop, TooFar, Unread, Wait, WaitRules, Why, pause, watches,
+    Anchor, End, Note, Outlook, Patience, Paused, ROOM_HOLD_DAYS, Resumed, RoomEnded, RoomGone,
+    Say, Status, Step, Stop, TooFar, Unread, Wait, WaitRules, Why, pause, watches,
 };
+
+mod told;
 
 use super::file::Entry;
 use super::known::{Trouble, unread_word};
 use super::pacing::Pacing;
 use super::say::Prospect;
 use super::sight::Sight;
-use super::words::{human, number, percent, short, shorts, stamp};
+use super::words::{human, number, percent, short, stamp};
 use super::{Exit, GO, Gate, PAUSE, TOO_FAR, exit_of};
 
 impl Gate<'_> {
@@ -484,131 +486,4 @@ impl Gate<'_> {
 /// The model a window counts, from its id on file: `kind|model|`.
 fn model_of(id: &str) -> &str {
     id.split('|').nth(1).unwrap_or_default()
-}
-
-impl super::say::Told<'_> {
-    /// For an agent that sees no numbers.
-    fn on_the_way(&self, say: &Say) -> Option<String> {
-        Some(match say {
-            Say::LoginMoved { .. } => "the login switched — waiting for Pacer's data to follow it \
-                 before judging the new login…"
-                .to_owned(),
-            Say::SwitchedFull { .. } => {
-                "switched login, but the new one is at its limit too — still waiting.".to_owned()
-            }
-            Say::SwitchedShort { stop, .. } => format!(
-                "switched login, but the new one is short of room — still waiting, for more room \
-                 or its reset ({}).",
-                self.clock.after(stop.resets_in)
-            ),
-            Say::Waiting { left, room, .. } => {
-                let clock = self.clock.after(*left);
-                let room = room.map(|at| self.room(at));
-                let room = room.unwrap_or("a switch to a login with room".to_owned());
-                format!("paused — waiting for room: {room}, or the reset ({clock})…")
-            }
-            Say::WaitingForSwitch { .. } => "paused — waiting for the account switcher to move to \
-                 a login with room…"
-                .to_owned(),
-            Say::WaitingForRoom { left, at, .. } => format!(
-                "paused — {}, before this login's reset ({}); waiting for the switch…",
-                self.room(*at),
-                self.clock.after(*left)
-            ),
-            Say::WaitingForSooner { left, sooner, .. } => format!(
-                "paused — the limit resets {}, beyond --max-wait; another window at its limit \
-                 resets {}. Holding until then…",
-                self.clock.after(*left),
-                self.clock.after(sooner.resets_in)
-            ),
-            Say::LimitRose { .. } | Say::Unread(_) | Say::SilentUntilReset => return None,
-        })
-    }
-
-    fn on_the_way_in_numbers(&self, say: &Say, asked: &super::Options) -> Option<String> {
-        Some(match say {
-            Say::LoginMoved { to, was } => format!(
-                "the login moved to {} and Pacer's data still says {} — waiting for it to follow \
-                 before judging the new login…",
-                short(to),
-                shorts(was)
-            ),
-            Say::SwitchedFull { from, to, stop } => format!(
-                "account switched ({} → {}), but {}.",
-                short(from),
-                short(to),
-                self.reason(stop)
-            ),
-            Say::SwitchedShort { from, stop, needed } => format!(
-                "account switched ({} → {}), but {}{} — holding for more room or its reset in \
-                 ~{} ({}).",
-                short(from),
-                short(&stop.account),
-                self.reason(stop),
-                runway(needed),
-                human(stop.resets_in),
-                self.clock.after(stop.resets_in)
-            ),
-            Say::Waiting { stop, left, room } => {
-                let room = room.map(|at| format!("{}; waiting for the switch, or ", self.room(at)));
-                format!(
-                    "{} — {}~{} for reset ({})…",
-                    self.reason(stop),
-                    room.unwrap_or("waiting ".to_owned()),
-                    human(*left),
-                    self.clock.after(*left)
-                )
-            }
-            Say::LimitRose {
-                label,
-                percent: used,
-                limit,
-                held,
-            } => format!(
-                "{label} at {}% would pass the limit now ({}%), but it paused at {}% — holding \
-                 until that window resets or falls below it.",
-                percent(*used),
-                number(*limit),
-                number(*held)
-            ),
-            Say::WaitingForSwitch { stop, left } => format!(
-                "{} — the account switcher has a login with room; waiting up to {} for the switch \
-                 (the window itself resets {})…",
-                self.reason(stop),
-                human(asked.switch_grace),
-                self.clock.after(*left)
-            ),
-            Say::WaitingForRoom {
-                stop,
-                left,
-                at,
-                within,
-            } => format!(
-                "{} — {}; waiting up to {} for the switch (the window itself resets {})…",
-                self.reason(stop),
-                self.room(*at),
-                human(*within),
-                self.clock.after(*left)
-            ),
-            Say::WaitingForSooner { stop, left, sooner } => format!(
-                "{} and resets in {} — beyond max-wait. {} is at its limit too and resets in {}: \
-                 holding until then ({})…",
-                self.reason(stop),
-                human(*left),
-                self.name_of(sooner),
-                human(sooner.resets_in),
-                self.clock.after(sooner.resets_in)
-            ),
-            Say::Unread(_) | Say::SilentUntilReset => return None,
-        })
-    }
-}
-
-/// Where the points a new login needs come from: 20 minutes of work at a burn.
-fn runway(needed: &Headroom) -> String {
-    let Some((burn, from_old)) = needed.burn else {
-        return String::new();
-    };
-    let whose = if from_old { "the old login's " } else { "" };
-    format!(" (20m at {whose}{burn:.0}%/h)")
 }
