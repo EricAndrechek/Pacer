@@ -64,15 +64,27 @@ fn many_can_open_a_new_store_at_once() {
     }
 }
 
-/// A process that was killed right after it made the file, or before its first commit.
+/// Whatever a process that was killed left of a store it had begun.
 #[test]
-fn a_store_that_was_only_begun_is_made() {
+fn a_store_that_was_only_begun_is_made_again() {
     let folder = Folder::new();
-    File::create(file::path(folder.path())).unwrap();
-    assert_eq!(
-        SqliteStore::open(folder.path()).unwrap().revision(),
-        Ok(Revision(0))
-    );
+    let path = file::path(folder.path());
+    for end in ["", "-journal", "-wal", "-shm"] {
+        std::fs::write(folder.path().join(format!("new.sqlite{end}")), "left over").unwrap();
+    }
+    File::create(&path).unwrap(); // an empty one is none
+    let mut whole = Vec::new();
+    file::make_if_missing_and(folder.path(), &mut || {
+        whole.push(path.metadata().unwrap().len() > 0);
+    })
+    .unwrap();
+    // It is there all at once, with the last step.
+    assert_eq!(whole.iter().position(|whole| *whole), Some(whole.len() - 1));
+    let store = SqliteStore::open(folder.path()).unwrap();
+    assert_eq!(store.revision(), Ok(Revision(0)));
+    let files = std::fs::read_dir(folder.path()).unwrap();
+    let mut left = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert!(left.all(|name| !name.starts_with("new.sqlite")));
 }
 
 #[cfg(unix)]
@@ -98,37 +110,72 @@ fn only_its_owner_can_read_it() {
 #[test]
 fn a_folder_that_cannot_be_written_can_be_read() {
     use std::os::unix::fs::PermissionsExt;
+    let set = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
     let allow = |folder: &Folder, of_folder, of_files| {
-        let set = |path: &Path, mode| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
         set(folder.path(), 0o700);
         for file in std::fs::read_dir(folder.path()).unwrap() {
             set(&file.unwrap().path(), of_files);
         }
         set(folder.path(), of_folder);
     };
-    let folder = Folder::new();
-    let (store, memory) = filled(&folder);
-    drop(store);
-    allow(&folder, 0o500, 0o400);
-    if File::create(folder.path().join("x")).is_ok() {
-        return; // root may write everywhere
+    let (closed, usage) = (Folder::new(), Dice::new(vec![]).usage_query());
+    let (store, memory) = filled(&closed);
+    // A copy of one in use, whose last batches are still in the log.
+    let in_use = Folder::new();
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    let mut right = memory.writer(WriterRole::Command).unwrap();
+    for ledger in [&mut ledger, &mut right] {
+        ledger
+            .apply(Dice::seeded(99, 600).batch(10), &RULES)
+            .unwrap();
     }
-    let answered = SqliteStore::open(folder.path()).map(|store| {
-        let usage = Dice::new(vec![]).usage_query();
-        let answers = store.usage(&usage) == memory.usage(&usage);
-        (answers, store.writer(WriterRole::Command).err())
-    });
-    allow(&folder, 0o700, 0o600);
-    let (answers, refused) = answered.unwrap();
-    assert!(answers);
-    let refused = refused.unwrap();
-    assert!(
-        matches!(refused, StoreError::Failed { code: Some(_), .. }),
-        "{refused:?}"
-    );
-    says_nothing_private(&refused, &folder);
+    copy(&closed, &in_use);
+    let without_shared = Folder::new();
+    copy(&closed, &without_shared);
+    drop((ledger, right));
+    drop(store);
+    for end in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(closed.path().join(format!("store.sqlite{end}")));
+    }
+
+    let right = memory.usage(&usage).unwrap();
+    let ask = |folder: &Folder| {
+        let store = SqliteStore::open(folder.path())?;
+        match store.writer(WriterRole::Command).err() {
+            Some(refused) => says_nothing_private(&refused, folder),
+            None => assert!(folder.path().join("store.sqlite-wal").exists()),
+        }
+        store.usage(&usage)
+    };
+    for folder in [&closed, &in_use] {
+        for of_files in [0o400, 0o600] {
+            allow(folder, 0o500, of_files);
+            if File::create(folder.path().join("x")).is_ok() {
+                return; // root may write everywhere
+            }
+            assert_eq!(ask(folder), Ok(right.clone()), "{of_files:o}");
+        }
+    }
+    // Without SQLite's shared file nobody can tell what in the log counts. It must not
+    // answer as if the log were not there.
+    let folder = without_shared;
+    std::fs::remove_file(folder.path().join("store.sqlite-shm")).unwrap();
+    allow(&folder, 0o500, 0o400);
+    let refused = ask(&folder).unwrap_err();
+    assert!(refused.to_string().contains("not closed"), "{refused}");
+    for folder in [&folder, &closed, &in_use] {
+        allow(folder, 0o700, 0o600);
+        assert_eq!(ask(folder), Ok(right.clone()));
+    }
+}
+
+fn copy(from: &Folder, to: &Folder) {
+    for file in std::fs::read_dir(from.path()).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), to.path().join(file.file_name())).unwrap();
+    }
 }
 
 fn says_nothing_private(error: &StoreError, folder: &Folder) {

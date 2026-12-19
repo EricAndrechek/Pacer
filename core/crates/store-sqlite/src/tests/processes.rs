@@ -36,16 +36,19 @@ struct Process {
 }
 
 impl Process {
-    fn start(role: &str, folder: &Path) -> Self {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "tests::processes::child",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
+    fn command(role: &str, folder: &Path) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        let alone = ["--exact", "--ignored", "--nocapture"];
+        command
+            .arg("tests::processes::child")
+            .args(alone)
             .env("PACER_TEST_ROLE", role)
-            .env("PACER_TEST_FOLDER", folder)
+            .env("PACER_TEST_FOLDER", folder);
+        command
+    }
+
+    fn start(role: &str, folder: &Path) -> Self {
+        let mut child = Self::command(role, folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -75,8 +78,22 @@ fn child() {
         return;
     };
     let folder = std::env::var_os("PACER_TEST_FOLDER").unwrap();
+    if role == "make and stop" {
+        let mut left: u32 = std::env::var("PACER_TEST_STEPS").unwrap().parse().unwrap();
+        crate::file::make_if_missing_and(Path::new(&folder), &mut || {
+            left -= 1;
+            if left == 0 {
+                std::process::abort();
+            }
+        })
+        .unwrap();
+        println!("\nmade 1");
+        return;
+    }
     let store = SqliteStore::open(Path::new(&folder)).unwrap();
+    println!("\nopened 1");
     match role.as_str() {
+        "open" => {}
         "catch up" => println!("\nadded {}", catch_up(&store, 200)),
         "daemon" => {
             let _ledger = store.writer(WriterRole::Daemon).unwrap();
@@ -189,6 +206,29 @@ fn commands_at_once_do_no_work_twice() {
     assert_eq!(added, 200);
     let store = SqliteStore::open(folder.path()).unwrap();
     assert_eq!(store.revision().unwrap(), Revision(200));
+}
+
+/// Found on Linux: a command killed while it made the store left one that SQLite could
+/// not open without write access, and no later command got past that.
+#[test]
+fn a_store_whose_maker_was_killed_is_made_by_the_next() {
+    for steps in 1.. {
+        let folder = Folder::new();
+        let status = Process::command("make and stop", folder.path())
+            .env("PACER_TEST_STEPS", steps.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        let store = SqliteStore::open(folder.path()).unwrap();
+        assert_eq!(store.revision(), Ok(Revision(0)));
+        store.check().unwrap();
+        drop(store.writer(WriterRole::Command).unwrap());
+        if status.success() {
+            assert!(steps > 8, "it was not stopped at each step");
+            return;
+        }
+    }
 }
 
 #[test]

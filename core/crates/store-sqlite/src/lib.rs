@@ -70,6 +70,7 @@ impl SqliteStore {
         };
         // An older store opens too: a writer can bring it up to date.
         let id = store.read("opening the store", |db| {
+            file::check_mark(db)?;
             if file::version(db)? > file::SCHEMA {
                 file::check_version(db)?;
             }

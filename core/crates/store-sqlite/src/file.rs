@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_ports::{StoreError, StoreResult, WriterRole};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::error::{Error, Result, UNREADABLE, io};
 use crate::lock::{self, WriterLock, private};
 
 const FILE: &str = "store.sqlite";
+/// A store that is being made.
+const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
 pub const SCHEMA: u32 = 1;
@@ -35,6 +37,11 @@ pub fn path(folder: &Path) -> PathBuf {
 
 /// Makes the folder and the store in it, unless they are there.
 pub fn make_if_missing(folder: &Path) -> StoreResult<()> {
+    make_if_missing_and(folder, &mut || {})
+}
+
+/// `pause` runs after each step of making one, for tests that stop it there.
+pub fn make_if_missing_and(folder: &Path, pause: &mut dyn FnMut()) -> StoreResult<()> {
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -42,51 +49,46 @@ pub fn make_if_missing(folder: &Path) -> StoreResult<()> {
         .recursive(true)
         .create(folder)
         .map_err(io("making the store's folder"))?;
-    let path = path(folder);
-    if !is_made(&path)? {
+    if size(&path(folder))? == 0 {
         let _alone = lock::only_maker(folder)?;
         // Another process may have made it while this one waited.
-        if !is_made(&path)? {
-            make(&path).map_err(|error| error.during("making the store"))?;
+        if size(&path(folder))? == 0 {
+            make(folder, pause).map_err(|error| error.during("making the store"))?;
         }
     }
     Ok(())
 }
 
-/// Whether there is a store, of whatever version. A process that was killed while it
-/// made one leaves an empty database.
-fn is_made(path: &Path) -> StoreResult<bool> {
-    if !path.exists() {
-        return Ok(false);
+/// 0 for a file that is not there as for an empty one: neither has anything in it.
+fn size(path: &Path) -> StoreResult<u64> {
+    match path.metadata() {
+        Ok(file) => Ok(file.len()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(io("looking for the store")(error)),
     }
-    let look = || -> Result<bool> {
-        let reader = read(path)?;
-        // At one moment, or a store that is made between the two reads would look like
-        // a database with tables and no mark of ours.
-        let (application, tables): (i32, i64) = at_one_moment(&reader.db, |db| {
-            let application = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-            let count = "SELECT count(*) FROM sqlite_schema";
-            Ok((application, db.query_row(count, [], |row| row.get(0))?))
-        })?;
-        match (application, tables) {
-            (APPLICATION, _) => Ok(true),
-            (0, 0) => Ok(false),
-            _ => Err(StoreError::Corrupt("the file is another program's database").into()),
-        }
-    };
-    look().map_err(|error| error.during("opening the store"))
 }
 
-fn make(path: &Path) -> Result<()> {
-    // Made here, because SQLite would let others read it. It gives the files it puts
-    // beside it the same permissions. One that is there is left closed: closing it
-    // would end the locks SQLite has on it in this process.
-    match private(OpenOptions::new().write(true).create_new(true)).open(path) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        made => drop(made.map_err(io("making the store"))?),
+/// Makes a store under another name and gives it its own when it is complete. So a file
+/// with that name is whole, and whoever opens it needs no write access to finish what a
+/// killed process began. One that was begun has nothing in it, and is begun again.
+fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
+    for end in ["", "-journal", "-wal", "-shm"] {
+        match std::fs::remove_file(folder.join(format!("{NEW}{end}"))) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(io("removing an unfinished store")(error).into());
+            }
+            _ => pause(),
+        }
     }
-    let db = write(path)?;
-    db.execute_batch("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;")?;
+    let new = folder.join(NEW);
+    // Made here, because SQLite would let others read it. It gives the files it puts
+    // beside it the same permissions.
+    private(OpenOptions::new().write(true).create_new(true))
+        .open(&new)
+        .map_err(io("making the store"))?;
+    pause();
+    let db = open(new.as_os_str(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
     db.execute_batch(include_str!("schema.sql"))?;
     // SQLite's own source of randomness is the system's.
     db.execute(
@@ -95,7 +97,25 @@ fn make(path: &Path) -> Result<()> {
     )?;
     db.pragma_update(None, "application_id", APPLICATION)?;
     db.pragma_update(None, "user_version", SCHEMA)?;
+    pause();
     db.execute_batch("COMMIT")?;
+    pause();
+    let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    pause();
+    db.close().map_err(|(_, error)| error)?;
+    pause();
+    if mode != "wal" {
+        return Err(StoreError::Failed {
+            what: "making the store, on a file system without shared memory,",
+            code: None,
+        }
+        .into());
+    }
+    std::fs::rename(new, path(folder)).map_err(io("making the store"))?;
+    pause();
+    // Or a power cut could take the name back. Some file systems have no such thing.
+    #[cfg(unix)]
+    let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
     Ok(())
 }
 
@@ -132,16 +152,20 @@ pub fn read(path: &Path) -> Result<Reader> {
     // Reading while another process writes needs a file of SQLite's beside the store.
     // In a folder that cannot be written, a backup say, none can be made. The store can
     // then be read as it is, if nobody writes to it and no log says there is more.
-    let (Some(folder), Some(name)) = (path.parent(), path.to_str()) else {
+    let refused = matches!(failure.code, ErrorCode::CannotOpen | ErrorCode::ReadOnly);
+    let (true, Some(folder), Some(name)) = (refused, path.parent(), path.to_str()) else {
         return Err(opened.err().unwrap_or(UNREADABLE));
     };
     let alone = WriterLock::take(folder, WriterRole::Command);
-    let log = folder.join(format!("{FILE}-wal"));
-    if failure.code != rusqlite::ErrorCode::CannotOpen
-        || matches!(alone, Err(StoreError::Busy(_)))
-        || log.exists()
-    {
+    if matches!(alone, Err(StoreError::Busy(_))) {
         return Err(opened.err().unwrap_or(UNREADABLE));
+    }
+    if size(&folder.join(format!("{FILE}-wal")))? > 0 {
+        return Err(StoreError::Failed {
+            what: "reading a store that was not closed, in a folder that cannot be written,",
+            code: Some(failure.extended_code.get()),
+        }
+        .into());
     }
     let escaped = name
         .replace('%', "%25")
@@ -178,6 +202,15 @@ fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {
     // Opening reads nothing, so a file that cannot be read would show only later.
     db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
     Ok(db)
+}
+
+/// Refuses a file that is no store of any version.
+pub fn check_mark(db: &Connection) -> Result<()> {
+    let mark: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    if mark != APPLICATION {
+        return Err(StoreError::Corrupt("the file is another program's database").into());
+    }
+    Ok(())
 }
 
 pub fn version(db: &Connection) -> Result<u32> {
