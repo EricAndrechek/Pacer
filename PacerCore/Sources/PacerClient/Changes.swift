@@ -53,7 +53,7 @@ extension PacerClient {
         let path = Self.address("/v1/changes", [("since", since.map { String($0) })])
         do {
             return try await onALine(to: socket, patience: Self.silence) { line in
-                var answer = try HTTPAnswer(to: path, on: line)
+                var answer = try HTTPAnswer(to: HTTPRequest(path: path), on: line)
                 guard answer.status == 200 else {
                     return (nil, answer.status == 503 ? .busy : .unexpected(status: answer.status, ""))
                 }

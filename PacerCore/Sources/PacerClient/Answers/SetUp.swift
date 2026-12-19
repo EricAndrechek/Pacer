@@ -1,0 +1,151 @@
+import Foundation
+
+/// The name of a setting, and what it is about. `core/docs/settings.md` has every one there is,
+/// and what its value holds.
+public struct SettingName: Hashable, Sendable {
+    public let word: String
+    /// Part by part, and empty where there is one for everything.
+    public let about: [String]
+
+    public init(_ word: String, about: [String] = []) {
+        self.word = word
+        self.about = about
+    }
+
+    /// What people said of two projects. It does not matter which one comes first.
+    public static func projectPair(_ one: String, _ other: String) -> Self { .init("project.pair", about: [one, other]) }
+    public static func projectColor(_ project: String) -> Self { .init("project.color", about: [project]) }
+    public static func projectBudget(_ project: String) -> Self { .init("project.budget", about: [project]) }
+    public static func collection(_ id: String) -> Self { .init("collection", about: [id]) }
+    /// Of this computer.
+    public static func collectionFolders(_ id: String) -> Self { .init("collection.folders", about: [id]) }
+
+    /// `limit` is the `identity` of a window.
+    public static func alertLimit(agent: String, limit: String) -> Self { .init("alert.limit", about: [agent, limit]) }
+    public static func alertRule(_ id: String) -> Self { .init("alert.rule", about: [id]) }
+    public static let alertDayCost = Self("alert.day_cost")
+    public static let alertReset = Self("alert.reset")
+    public static let alertEarlyReset = Self("alert.early_reset")
+    public static let alertDaySummary = Self("alert.day_summary")
+    /// Whether this computer says any alert.
+    public static let alertsOn = Self("alerts.on")
+    /// `account` is nil where nobody knows whose the limit is.
+    public static func alertsMutedUntil(agent: String, account: String?, limit: String) -> Self {
+        .init("alerts.muted_until", about: [agent, account ?? "", limit])
+    }
+
+    public static let onlineLimits = Self("online.limits")
+    public static let onlinePrices = Self("online.prices")
+    public static let onlineKeychain = Self("online.keychain")
+    public static let updateAutomatic = Self("update.automatic")
+
+    var path: String {
+        // Everything else quoted, also a `/`, which would begin the next part.
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:")
+        let parts = about.map { $0.addingPercentEncoding(withAllowedCharacters: plain) ?? "" }
+        return (["/v1/settings", word] + parts).joined(separator: "/")
+    }
+}
+
+/// A setting, as it stands.
+public struct Setting: Decodable, Sendable, Equatable {
+    public let name: SettingName
+    /// For this computer alone, and not for every one.
+    public let here: Bool
+    /// What holds. Nil where nobody said anything and no rule is the same for everybody.
+    public let value: JSON?
+    /// When somebody said so. Nil where nobody did.
+    public let saidAt: Date?
+    /// Why what was said is not what holds, as when a newer Pacer wrote it.
+    public let problem: String?
+
+    private enum Field: String, CodingKey { case name, about, here, value, saidAt, problem }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: Field.self)
+        name = SettingName(try fields.decode(String.self, forKey: .name),
+                           about: try fields.decodeIfPresent([String].self, forKey: .about) ?? [])
+        here = try fields.decode(Bool.self, forKey: .here)
+        value = try fields.decodeIfPresent(JSON.self, forKey: .value)
+        saidAt = try fields.decodeIfPresent(Date.self, forKey: .saidAt)
+        problem = try fields.decodeIfPresent(String.self, forKey: .problem)
+    }
+}
+
+/// `/v1/settings`: what was said, and of which there is one also where nothing was.
+public struct Settings: Decodable, Sendable, Equatable {
+    public let settings: [Setting]
+
+    /// Nil where nothing was said. What holds then, of a limit, has to be asked for:
+    /// `PacerClient.setting`.
+    public subscript(_ name: SettingName) -> Setting? { settings.first { $0.name == name } }
+
+    /// Those of one kind, as `alert.rule`.
+    public func named(_ word: String) -> [Setting] { settings.filter { $0.name.word == word } }
+}
+
+/// `/v1/projects`: every project there is, with what people said of it.
+public struct Projects: Decodable, Sendable, Equatable {
+    /// By id.
+    public let projects: [Project]
+    public let pairs: [Pair]
+    public let suggestions: [Suggestion]
+
+    public struct Project: Decodable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        /// The folder on this computer.
+        public let path: String?
+        public let repository: String?
+        /// Other ids that count for it.
+        public let also: [String]?
+        /// Its colour, if somebody chose one.
+        public let hex: String?
+        public let budget: Budget?
+    }
+
+    public struct Budget: Decodable, Sendable, Equatable {
+        public let on: Bool
+        public let dayUSD: Double?
+        public let weekUSD: Double?
+        public let usedTodayUSD: Double
+        /// Today and on the six days before.
+        public let usedInWeekUSD: Double
+    }
+
+    /// What somebody said of two: with `one`, `project` is part of `other`, else they stay two.
+    public struct Pair: Decodable, Sendable, Equatable {
+        public let project: String
+        public let other: String
+        public let one: Bool
+        public let saidAt: Date
+    }
+
+    /// Two that may be one, which only a person can say.
+    public struct Suggestion: Decodable, Sendable, Equatable {
+        public let project: String
+        public let other: String
+        /// A sentence for that person.
+        public let why: String
+    }
+}
+
+/// `/v1/collections`, as they are listed.
+public struct Collections: Decodable, Sendable, Equatable {
+    public let collections: [Collection]
+
+    public struct Collection: Decodable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let hex: String?
+        public let order: Int
+        public let projects: [String]
+        /// Other collections.
+        public let inside: [String]
+        public let except: [String]
+        /// Of this computer.
+        public let folders: [String]
+        /// Every project in it, all of the above taken together.
+        public let holds: [String]
+    }
+}
