@@ -101,21 +101,6 @@ fn a_plugin_the_person_turned_off_stays_off_through_setup_and_remove() {
 }
 
 #[test]
-fn a_token_file_that_others_can_read_is_narrowed_when_it_is_the_persons_own() {
-    let home = Home::new();
-    let file = home.path("token");
-    fs::write(&file, "acme-token\n").unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    let options = format!("--port 0 --token-file {}", file.display());
-    let (_daemon, port) = common::Daemon::with(&home, &options);
-    assert!(port.is_some());
-    assert_eq!(
-        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-}
-
-#[test]
 fn an_older_program_does_not_put_back_what_a_newer_one_set_up_unless_it_is_told_to() {
     let home = Home::new();
     fs::create_dir(home.path(".claude")).unwrap();

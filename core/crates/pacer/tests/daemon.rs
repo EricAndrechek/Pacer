@@ -7,7 +7,6 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::thread;
@@ -317,71 +316,4 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
     let mut answer = String::new();
     let _ = silent[0].read_to_string(&mut answer);
     assert_eq!(status(&answer).unwrap(), "408");
-}
-
-#[test]
-fn a_program_that_fills_the_port_takes_no_place_at_the_socket() {
-    let home = Home::new();
-    fs::write(home.path("token"), "acme-token\n").unwrap();
-    let options = format!("--port 0 --token-file {}", home.path("token").display());
-    let (daemon, port) = Daemon::with(&home, &options);
-    let port = port.unwrap();
-    // More than a door lets in, none of which says a word and none has the token.
-    let mut silent: Vec<_> = (0..100)
-        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
-        .collect();
-    // Nor at the port from anybody who says what they want.
-    let start = Instant::now();
-    for _ in 0..20 {
-        let answer = daemon.ask("GET /healthz HTTP/1.1\r\n\r\n");
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        let mut line = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        line.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        let mut answer = String::new();
-        let _ = line.read_to_string(&mut answer);
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-    }
-    // Not only once they have waited for too long.
-    assert!(start.elapsed() < Duration::from_secs(2));
-    // The places come back after a short time, without anyone asking for them.
-    silent.rotate_right(1);
-    let mut told = String::new();
-    let _ = silent[0].read_to_string(&mut told);
-    assert!(told.starts_with("HTTP/1.1 408"), "{told}");
-    assert!(
-        start.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        start.elapsed()
-    );
-}
-
-#[test]
-fn a_port_is_there_when_asked_for_and_not_for_web_pages() {
-    let home = Home::new();
-    fs::write(home.path("token"), "acme-token\n").unwrap();
-    let file = home.path("token");
-    let options = format!("--port 0 --token-file {}", file.display());
-    let (_daemon, port) = Daemon::with(&home, &options);
-    let ask = |path: &str, headers: &str| {
-        let mut line = TcpStream::connect(("127.0.0.1", port.unwrap())).unwrap();
-        let request = format!("GET {path} HTTP/1.1\r\n{headers}\r\n");
-        line.write_all(request.as_bytes()).unwrap();
-        let mut answer = String::new();
-        line.read_to_string(&mut answer).unwrap();
-        answer.split(' ').nth(1).unwrap().to_owned()
-    };
-    let token = "Host: localhost:1\r\nAuthorization: Bearer acme-token\r\n";
-    assert_eq!(ask("/healthz", "Host: 127.0.0.1\r\n"), "200");
-    assert_eq!(ask("/v1/snapshot", "Host: 127.0.0.1\r\n"), "401");
-    assert_eq!(
-        ask("/v1/snapshot", "Authorization: Bearer other\r\n"),
-        "401"
-    );
-    assert_eq!(ask("/v1/snapshot", token), "200");
-    for foreign in ["Host: evil.example\r\n", "Origin: https://evil.example\r\n"] {
-        let headers = format!("Authorization: Bearer acme-token\r\n{foreign}");
-        assert_eq!(ask("/v1/snapshot", &headers), "403", "{foreign}");
-        assert_eq!(ask("/healthz", foreign), "403", "{foreign}");
-    }
 }

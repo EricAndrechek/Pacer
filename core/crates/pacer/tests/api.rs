@@ -5,71 +5,24 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use pacer_api::About;
 use pacer_daemon::answers::Answers;
-use pacer_daemon::{Keep, LimitsOnline};
-use pacer_domain::Zone;
+use pacer_daemon::{Hub, Keep, LimitsOnline, Parts, TokenFile, keep_port};
+use pacer_domain::price::PriceFile;
+use pacer_domain::settings::SettingName;
+use pacer_domain::{UtcMs, Zone};
+use pacer_engine::Rules;
+use pacer_ports::testing::ManualClock;
+use pacer_ports::{Batch, Store, WriterRole};
+use serde_json::json;
 
-use common::Home;
+use common::apps::is_as_the_app_has_it;
 use common::history::{history, ms, names, stored, testdata};
-
-/// What the app says of a window and the core cannot: `docs/api.md` has the reasons.
-const NOT_SERVED: [&str; 1] = ["burnPercentPerHour"];
-
-/// What the core says and the app does not.
-const NEW_HERE: [&str; 2] = ["allUnderstood", "lengthSeconds"];
-
-/// The metrics that tell of a forecast or of the app itself. The last one is served, but the
-/// app's has the number of its build too.
-const NOT_MEASURED: [&str; 4] = [
-    "pacer_rate_limit_will_hit",
-    "pacer_rate_limit_burn_percent_per_hour",
-    "pacer_api_data_age_seconds",
-    "pacer_build_info",
-];
-
-/// What a line of `/metrics` is about.
-fn metric(line: &str) -> &str {
-    let line = line
-        .trim_start_matches("# HELP ")
-        .trim_start_matches("# TYPE ");
-    line.split(['{', ' ']).next().unwrap()
-}
-
-/// The lines that say something, without those that the core does not serve of windows.
-fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
-    if question.starts_with("/metrics") {
-        let lines = answer.lines();
-        return lines
-            .filter(|line| !NOT_MEASURED.contains(&metric(line)))
-            .collect();
-    }
-    let lines = answer.lines().map(|line| line.trim_end_matches(','));
-    let has_windows = question.starts_with("/v1/snapshot");
-    let is_served = |line: &&str| {
-        let field = line.trim_start().strip_prefix('"');
-        let field = field.and_then(|rest| rest.split_once('"'));
-        !field.is_some_and(|(field, _)| {
-            NEW_HERE.contains(&field) || has_windows && NOT_SERVED.contains(&field)
-        })
-    };
-    lines.filter(is_served).collect()
-}
-
-fn is_money(field: &str) -> bool {
-    field.contains("USD") || field.contains("_cost_usd")
-}
-
-/// The same text. Dollars may differ in what the app's way of adding them up rounds.
-fn is_same(ours: &str, apps: &str) -> bool {
-    let number = |line: &str| -> Option<(String, f64)> {
-        let (field, value) = line.split_once(" : ").or_else(|| line.rsplit_once(' '))?;
-        Some((field.to_owned(), value.parse().ok()?))
-    };
-    ours == apps
-        || number(ours).zip(number(apps)).is_some_and(|(ours, apps)| {
-            ours.0 == apps.0 && is_money(&ours.0) && (ours.1 - apps.1).abs() < 1e-9
-        })
-}
+use common::ports::{free, get, is_closed};
+use common::{Home, wait_for};
 
 #[test]
 fn every_question_is_answered_as_the_app_answers_it() {
@@ -90,14 +43,45 @@ fn every_question_is_answered_as_the_app_answers_it() {
     for (file, question) in &history.questions {
         let reply = pacer_daemon::reply(&answers, question).unwrap();
         assert_eq!(reply.status, 200, "{question}: {}", reply.body);
-        let apps = testdata(&format!("api/{file}"));
-        let (ours, apps) = (lines(&reply.body, question), lines(&apps, question));
-        for (nth, (ours, apps)) in ours.iter().zip(&apps).enumerate() {
-            assert!(
-                is_same(ours, apps),
-                "{question}, line {nth}: the app has {apps}, this {ours}"
-            );
-        }
-        assert_eq!(ours.len(), apps.len(), "{question}");
+        is_as_the_app_has_it(&reply.body, file, question);
     }
+}
+
+/// What was written for the app's API, as a plugin for a Stream Deck, reads the same here: the
+/// history that the app's own code answered from, asked at the port.
+#[test]
+fn every_question_at_the_port_is_answered_as_the_app_answers_it() {
+    let (history, home, port) = (history(), Home::new(), free());
+    let store = stored(&history, &home);
+    let rules = Rules::new(&PriceFile::read(&testdata("prices/list.json")).unwrap());
+    let (now, writer) = (ms(&history.now), store.id().clone());
+    let on = json!({ "port": port });
+    let batch = Batch {
+        settings: vec![SettingName::ApiPort.change(Some(on), UtcMs(now.0 - 1), writer)],
+        ..Batch::default()
+    };
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    ledger.apply(batch, &rules).unwrap();
+    drop(ledger);
+    let hub = Hub::new(Parts {
+        store: Arc::new(store),
+        clock: Arc::new(ManualClock::at(now)),
+        zone: Box::new(|_| Zone::utc()),
+        names: names(),
+        about: About::new("0", "w1".to_owned(), &[]),
+        token: TokenFile::of(&home.path("")),
+        say: Box::new(|_| {}),
+    });
+    keep_port(&hub, Duration::from_millis(20)).unwrap();
+    wait_for("the port", || !is_closed(port));
+    for of_a_stream_deck in ["/v1/snapshot", "/v1/usage/daily?days=3", "/v1/usage/models"] {
+        let mut asked = history.questions.values();
+        assert!(asked.any(|question| question == of_a_stream_deck));
+    }
+    for (file, question) in &history.questions {
+        let (status, body) = get(port, question, "Host: localhost\r\n");
+        assert_eq!(status, 200, "{question}: {body}");
+        is_as_the_app_has_it(&body, file, question);
+    }
+    hub.stop();
 }

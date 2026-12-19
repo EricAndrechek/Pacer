@@ -15,6 +15,7 @@ use pacer_ports::testing::{ManualClock, MemoryStore};
 use super::*;
 use crate::errands::Looked;
 use crate::hub::Parts;
+use crate::token::TokenFile;
 
 const NOW: i64 = 1_797_595_200_000;
 const MINUTE: i64 = 60 * 1000;
@@ -72,6 +73,7 @@ impl World {
             zone: Box::new(|_| Zone::utc()),
             names: WindowNames::new([]),
             about: About::new("0", "w".to_owned(), &[]),
+            token: TokenFile::of("/nowhere".as_ref()),
             say: Box::new(move |sentence| said.lock().unwrap().push(sentence.to_owned())),
         });
         let (replaced, clock) = (Arc::clone(&self.replaced), Arc::clone(&self.clock));
