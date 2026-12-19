@@ -213,6 +213,40 @@ fn logins_without_a_name_are_told_apart() {
     assert_eq!(world.shown().len(), 2, "the one heard last");
 }
 
+/// What a session said of the limits of one login tells nothing of the next one it is on,
+/// also when not all of them are told of there.
+#[test]
+fn a_session_on_another_login_begins_anew() {
+    let of_s2 = |ago: i64, percent: f64| {
+        let both = [day(ago, percent, "s2"), week(ago, percent, "s2")];
+        both.map(|reading| Fact::from(unheard(later(reading))))
+    };
+    let others = |world: &World| {
+        let limits = world.ask(|asked| asked.limits());
+        let levels = limits.windows.iter().map(|w| (&*w.account, w.percent));
+        levels.filter(|(_, percent)| *percent != 10.0).count()
+    };
+    // From an account.
+    let acme = [
+        of("acme", day(40, 10.0, "s1")).into(),
+        of("acme", week(40, 10.0, "s1")).into(),
+        link(40, "acme", Some("s1")),
+    ];
+    let world = World::new(acme.into_iter().chain(of_s2(30, 20.0)));
+    world.learn([unheard(later(week(20, 30.0, "s1"))).into()]);
+    world.learn(of_s2(1, 99.0));
+    assert_eq!(world.session("s1").account.as_deref(), Some(""));
+    assert_eq!(others(&world), 2, "the two of one login");
+    // And from a login that nobody named.
+    let first = [day(40, 10.0, "s1"), week(40, 10.0, "s1")];
+    let world = World::new(first.map(|reading| unheard(reading).into()));
+    world.learn(of_s2(30, 20.0));
+    world.learn([unheard(later(week(20, 30.0, "s1"))).into()]);
+    world.learn(of_s2(1, 99.0));
+    assert_eq!(world.session("s1").account.as_deref(), Some(""));
+    assert_eq!(others(&world), 2, "the two of one login");
+}
+
 /// Review, finding 5: a statusline that is drawn again after a restart.
 #[test]
 fn a_reading_without_a_date_lowers_nothing() {

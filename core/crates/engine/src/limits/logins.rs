@@ -287,6 +287,10 @@ impl Logins {
     }
 }
 
+fn is_nameless(reading: &LimitReading) -> bool {
+    reading.account.is_none() || reading.linked
+}
+
 /// Whose each of `readings` is, which are in the order of their time. `None` for those
 /// there is nothing to learn from.
 pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
@@ -301,18 +305,30 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
         }
     }
     // One that did not move is not told again each time, so what a teller said of the
-    // others is remembered for as long as those windows last.
+    // others is remembered for as long as those windows last. Not what it said with an
+    // account's name: whatever comes without can be of another.
     let mut words: BTreeMap<(Teller, bool), (Word, Option<usize>)> = BTreeMap::new();
     // What was drawn last without a date. Drawn again it says nothing.
     let mut drawn: BTreeMap<(Teller, Limit), &LimitReading> = BTreeMap::new();
     let mut whose = Vec::with_capacity(readings.len());
     for told in readings.chunk_by(|a, b| a.at == b.at) {
         let at = told[0].at;
-        for reading in told {
-            let teller = (teller(reading), reading.undated);
-            let (word, _) = words.entry(teller).or_default();
+        for reading in told.iter().filter(|it| is_nameless(it)) {
+            let teller = teller(reading);
+            let (word, _) = words.entry((teller.clone(), reading.undated)).or_default();
             word.retain(|_, cycle| cycle.resets > at);
-            match Cycle::of(reading) {
+            let (before, now) = (word.get(&limit(reading)), Cycle::of(reading));
+            let is_other = before.zip(now).is_some_and(|(before, now)| {
+                // One window does not end at two times.
+                !is_same_moment(before.resets, now.resets)
+            });
+            if is_other {
+                // So what it said of the others was of another login too.
+                let mine = told.iter().filter(|it| self::teller(it) == teller);
+                let mine: Vec<_> = mine.map(limit).collect();
+                word.retain(|limit, _| mine.contains(limit));
+            }
+            match now {
                 Some(cycle) => word.insert(limit(reading), cycle),
                 None => word.remove(&limit(reading)),
             };
