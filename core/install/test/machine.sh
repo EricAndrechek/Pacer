@@ -135,15 +135,15 @@ for attack in \
   'bad/none.feed 0.1.0 is the newest' \
   'bad/beta.feed another channel' \
   'bad/expired.feed has expired' \
-  'cut/2.feed wrong size' \
+  'cut/2.feed the connection broke off' \
   'http/2.feed no secure connection' \
-  'endless/2.feed wrong size' \
+  'endless/2.feed the connection broke off' \
   'gone.feed HTTP 404' \
   'bad/wrong.feed not the signed one' \
   'bad/broken.feed 0.2.0 does not run' \
-  'bad/cut.feed wrong size' \
-  'bad/more.feed wrong size' \
-  'bad/endless.feed wrong size' \
+  'bad/cut.feed the connection broke off' \
+  'bad/more.feed the connection broke off' \
+  'bad/endless.feed the connection broke off' \
   'bad/http.feed no secure connection' \
   'bad/stall.feed too slow' \
   'bad/mislabelled.feed 0.9.0 does not run'; do

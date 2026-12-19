@@ -51,7 +51,7 @@ impl fmt::Display for NetworkError {
             Self::TooSlow => f.write_str("too slow"),
             Self::NotSecure => f.write_str("no secure connection"),
             Self::Status(status) => write!(f, "HTTP {status}"),
-            Self::WrongSize => f.write_str("the connection broke off"),
+            Self::WrongSize => f.write_str("the connection broke off, or sent more than it said"),
         }
     }
 }
