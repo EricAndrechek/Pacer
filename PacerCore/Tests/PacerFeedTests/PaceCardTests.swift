@@ -43,16 +43,20 @@ import Testing
         }
     }
 
-    private static func snapshot(_ windows: [Window], source: String = "") -> String {
+    private static func limits(_ windows: [Window]) -> String {
         func one(_ name: String, _ identity: String) -> [String] {
             windows.filter { $0.identity == identity }.map { #""\#(name)":\#($0.json)"# }
         }
         let scoped = windows.filter { $0.identity.contains("|") }.map(\.json).joined(separator: ",")
         let limits = one("fiveHour", "five_hour") + one("sevenDay", "seven_day") + [#""scoped":[\#(scoped)]"#]
-        return """
+        return "{\(limits.joined(separator: ","))}"
+    }
+
+    private static func snapshot(source: String) -> String {
+        """
         {"generatedAt":"2026-10-15T20:00:00Z","cost":{"todayUSD":0,"weekUSD":0,"monthUSD":0,"allTimeUSD":0},
         "tokens":{"todayInput":0,"todayOutput":0,"todayCacheRead":0,"todayTotal":0},
-        "dataSource":{\(source)},"limits":{\(limits.joined(separator: ","))}}
+        "dataSource":{\(source)},"limits":{"scoped":[]}}
         """
     }
 
@@ -69,18 +73,17 @@ import Testing
     /// The card of accounts that have `windows` by name, the first being logged in.
     private func card(
         _ accounts: [(String, [Window])], scope: String? = nil, readings: [String] = [],
-        source: String = "", lastUsed: String = "15 19:00"
+        trouble: String? = nil, lastUsed: String = "15 19:00"
     ) async throws -> Asked<PaceCard> {
         let list = Say.accounts(accounts.map(\.0), lastUsed: lastUsed)
-        let snapshots = Dictionary(uniqueKeysWithValues: accounts.map {
-            ($0.0.lowercased(), Self.snapshot($0.1, source: source))
-        })
-        let nobodys = Self.snapshot(accounts.first?.1 ?? [], source: source)
+        let trouble = trouble.map { #","trouble":{"why":"\#($0)"}"# } ?? ""
+        let limits = accounts.map { name, windows in
+            #"{"account":"\#(name.lowercased())","limits":\#(Self.limits(windows))\#(trouble)}"#
+        }.joined(separator: ",")
+        let all = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[\#(limits)]}"#
         return try await Asked({ request in
             if request.path == "/v1/accounts" { return request.answer(body: list) }
-            if request.path.hasPrefix("/v1/limits/readings") { return request.answer(body: Self.readings(readings)) }
-            let account = request.path.split(separator: "=").last.map(String.init) ?? ""
-            request.answer(body: snapshots[account] ?? nobodys)
+            request.answer(body: request.path == "/v1/limits" ? all : Self.readings(readings))
         }) { try await PaceCard($0, scope: scope, now: Self.now) }
     }
 
@@ -115,7 +118,8 @@ import Testing
 
     @Test func withoutAnAccountTheLimitsAreStillThere() async throws {
         let card = try await Asked({ request in
-            request.answer(body: request.path == "/v1/accounts" ? Say.accounts([]) : Self.snapshot([]))
+            let nobodys = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"limits":{"scoped":[]}}]}"#
+            request.answer(body: request.path == "/v1/accounts" ? Say.accounts([]) : nobodys)
         }) { try await PaceCard($0, scope: nil, now: Self.now) }.value
         #expect(card.accounts.map(\.limits.count) == [2])
         #expect(!card.hasReading)
@@ -134,7 +138,7 @@ import Testing
             #"{"window":"seven_day","at":"2026-10-12T16:20:00Z","usedPercent":5,"resetsAt":"2026-10-19T14:59:59.7Z"}"#,
             Self.reading("seven_day", "15 19:55", 40, resets: resets),
         ])
-        #expect(asked.questions.filter { $0.hasPrefix("/v1/limits") } == [
+        #expect(asked.questions.filter { $0.hasPrefix("/v1/limits/readings") } == [
             "/v1/limits/readings?from=2026-10-15T16:00:00Z&account=acme&stretch=45&window=five_hour",
             "/v1/limits/readings?from=2026-10-12T15:00:00Z&account=acme&stretch=1440&window=seven_day",
         ])
@@ -164,7 +168,7 @@ import Testing
     @Test func aLimitThatPassedItsResetIsAskedForNoLineAndWaits() async throws {
         let over = Window.fiveHour.with { $0.resetsAt = "15 19:50"; $0.readAt = "15 19:00" }
         let asked = try await card([("Acme", [over])])
-        #expect(!asked.questions.contains { $0.hasPrefix("/v1/limits") })
+        #expect(!asked.questions.contains { $0.hasPrefix("/v1/limits/readings") })
         let limit = asked.value.accounts[0].limits[0]
         #expect(limit.cycle(at: Self.now)?.isAwaiting == true)
         #expect(limit.line(at: Self.now) == nil)
@@ -229,8 +233,7 @@ import Testing
 
     @Test func anAccountThatIsReadNoMoreWhileOthersAreIsStale() async throws {
         let old = Window.week.with { $0.readAt = "15 19:30" }
-        let trouble = #""trouble":{"why":"refused"}"#
-        let card = try await card([("Acme", [.week]), ("Globex", [old])], source: trouble).value
+        let card = try await card([("Acme", [.week]), ("Globex", [old])], trouble: "refused").value
         #expect(card.accounts.map { $0.limits[0].isStale } == [false, true])
         #expect(card.accounts[1].limits[0].whyStale == "Anthropic is refusing to share this account's usage.")
         // One alone can only be as old as it is.
@@ -239,8 +242,7 @@ import Testing
 
     @Test func aLoginThatEndedWhileNobodyUsedItIsAPause() async throws {
         func isPaused(lastUsed: String, why: String = "login-ended", now: String = "15 20:10") async throws -> Bool {
-            let trouble = #""trouble":{"why":"\#(why)"}"#
-            let card = try await card([("Acme", [.week])], source: trouble, lastUsed: lastUsed).value
+            let card = try await card([("Acme", [.week])], trouble: why, lastUsed: lastUsed).value
             return card.accounts[0].isPaused(at: Say.at(now))
         }
         #expect(try await isPaused(lastUsed: "15 19:00"))
@@ -270,7 +272,7 @@ import Testing
 
     private func source(_ names: [String], _ said: String, account: String? = nil) async throws -> LimitSource? {
         try await Asked({ request in
-            request.answer(body: request.path == "/v1/accounts" ? Say.accounts(names) : Self.snapshot([], source: said))
+            request.answer(body: request.path == "/v1/accounts" ? Say.accounts(names) : Self.snapshot(source: said))
         }) { try await LimitSource.read($0, account: account) }.value
     }
 

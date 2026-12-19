@@ -54,7 +54,7 @@ struct PaceChartCard: View {
         }
         // Where several programs ask, readings come every few seconds, and the card asks for all
         // of them again each time.
-        .reads($card, on: [.limits, .accounts], for: scope, atMostEvery: .seconds(15)) {
+        .reads($card, on: [.limits, .accounts], for: scope, atMostEvery: .seconds(30)) {
             try await PaceCard($0, scope: $1)
         }
         .background {

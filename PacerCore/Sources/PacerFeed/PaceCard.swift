@@ -107,24 +107,23 @@ public struct PaceCard: Equatable, Sendable {
     public init(_ daemon: PacerClient, scope: String?, now: Date = PacerClock.now) async throws {
         self.scope = scope
         let known = try await daemon.accounts().accounts.filter { !$0.unattributed }
-        accounts = []
+        let limits = try await daemon.limits().accounts
         // Two accounts' limits do not add up, so all of them means each.
-        let shown = scope == nil && known.count > 1 ? known : known.filter { $0.id == scope || scope == nil }
-        for account in shown {
-            accounts.append(try await Self.read(daemon, account, now: now))
+        let shown = known.filter { scope == nil || $0.id == scope }
+        accounts = []
+        for account in shown.isEmpty ? [nil] : shown.map(Optional.some) {
+            let its = limits.first { $0.account == account?.id }
+            accounts.append(try await Self.read(daemon, account, its, now: now))
         }
-        if shown.isEmpty { accounts = [try await Self.read(daemon, nil, now: now)] }
         if accounts.count > 1 { markStale() }
     }
 
     private static func read(
-        _ daemon: PacerClient, _ account: Accounts.Account?, now: Date
+        _ daemon: PacerClient, _ account: Accounts.Account?, _ its: AllLimits.OfOne?, now: Date
     ) async throws -> Account {
-        let snapshot = try await daemon.snapshot(account: account?.id)
-        let items = snapshot.limits.items
+        let items = its?.limits.items ?? MenuBarWindows.unread
         let lines = try await lines(of: items, daemon, account: account?.id, now: now)
-        let windows = Dictionary(snapshot.limits.windows.map { ($0.identity, $0) }) { first, _ in first }
-        let trouble = snapshot.dataSource.trouble
+        let windows = Dictionary((its?.limits.windows ?? []).map { ($0.identity, $0) }) { first, _ in first }
         let limits = items.map { item in
             let window = windows[item.key]
             return Limit(
@@ -132,12 +131,12 @@ public struct PaceCard: Equatable, Sendable {
                 isScoped: item.isScoped, used: item.usedPercentage, readAt: item.sampledAt,
                 resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
-                whyStale: trouble?.sentence, burnPerHour: window?.recentBurnPercentPerHour, line: lines[item.key])
+                whyStale: its?.trouble?.sentence, burnPerHour: window?.recentBurnPercentPerHour, line: lines[item.key])
         }
         return Account(
             id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
             isSignedIn: account?.isActive ?? false, limits: limits,
-            loginEnded: trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
+            loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
     }
 
     /// How the windows that run filled, by identity. Those of one length are asked together, as
