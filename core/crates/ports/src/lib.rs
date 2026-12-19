@@ -33,8 +33,8 @@ pub mod testing;
 pub use folder::Folders;
 pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
-    Clock, CredentialReader, CredentialRef, Host, Notice, Notifier, OnChange, Permission,
-    PlatformError, Secret, WatchGuard, Watcher,
+    Clock, CredentialReader, CredentialRef, Host, Keychain, KeychainItem, Notice, Notifier,
+    OnChange, Permission, PlatformError, Secret, WatchGuard, Watcher,
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use store::{

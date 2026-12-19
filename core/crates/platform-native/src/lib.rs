@@ -9,6 +9,8 @@ pub mod files;
 pub mod git;
 mod host;
 #[cfg(unix)]
+pub mod keychain;
+#[cfg(unix)]
 pub mod launchd;
 mod locations;
 pub mod process;

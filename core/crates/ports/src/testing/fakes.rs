@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,9 +10,9 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Notice, Notifier, OnChange,
-    Pass, Permission, PlatformError, Secret, SourceError, Stop, UsageSource, Wake, WatchGuard,
-    Watcher,
+    Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Keychain, KeychainItem,
+    Notice, Notifier, OnChange, Pass, Permission, PlatformError, Secret, SourceError, Stop,
+    UsageSource, Wake, WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -173,6 +173,81 @@ impl CredentialReader for MemoryCredentials {
             .get(which)
             .ok_or(PlatformError::Unavailable("no such login"))?;
         Ok(Secret::new(secret.clone()))
+    }
+}
+
+/// One item at most, and what was asked of it.
+pub struct MemoryKeychain {
+    file: PathBuf,
+    item: Mutex<Option<(KeychainItem, String)>>,
+    refuses: Mutex<Option<PlatformError>>,
+    hides: Mutex<Option<PlatformError>>,
+    asked: Mutex<Vec<&'static str>>,
+}
+
+impl MemoryKeychain {
+    /// With a file that the test makes and changes.
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file,
+            item: Mutex::default(),
+            refuses: Mutex::default(),
+            hides: Mutex::default(),
+            asked: Mutex::default(),
+        }
+    }
+
+    /// What is in it from now on, if anything, with a date as the Mac has it.
+    pub fn has(&self, item: Option<(&str, &str, UtcMs)>) {
+        *lock(&self.item) = item.map(|(service, text, at)| {
+            let item = KeychainItem {
+                service: service.to_owned(),
+                account: Some("sam".to_owned()),
+                written: UtcMs(at.0.div_euclid(1000) * 1000),
+            };
+            (item, text.to_owned())
+        });
+    }
+
+    /// What comes of reading from now on, if not what is in it.
+    pub fn refuses(&self, error: Option<PlatformError>) {
+        *lock(&self.refuses) = error;
+    }
+
+    /// What comes of looking for it from now on, if not what it is called.
+    pub fn hides(&self, error: Option<PlatformError>) {
+        *lock(&self.hides) = error;
+    }
+
+    /// `find` or `read`, for each time since this was called last.
+    pub fn asked(&self) -> Vec<&'static str> {
+        std::mem::take(&mut lock(&self.asked))
+    }
+}
+
+impl Keychain for MemoryKeychain {
+    fn file(&self) -> &Path {
+        &self.file
+    }
+
+    fn find(&self, service: &str) -> Result<Option<KeychainItem>, PlatformError> {
+        lock(&self.asked).push("find");
+        if let Some(error) = lock(&self.hides).clone() {
+            return Err(error);
+        }
+        let item = lock(&self.item);
+        let item = item.as_ref().map(|(item, _)| item.clone());
+        Ok(item.filter(|item| item.service == service))
+    }
+
+    fn read(&self, item: &KeychainItem) -> Result<Option<Secret>, PlatformError> {
+        lock(&self.asked).push("read");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        let known = lock(&self.item);
+        let known = known.as_ref().filter(|(known, _)| known == item);
+        Ok(known.map(|(_, text)| Secret::new(text.clone())))
     }
 }
 

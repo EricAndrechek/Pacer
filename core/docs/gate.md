@@ -202,6 +202,7 @@ suite fails on any difference.
   | while nobody looked, or before the file changed | nothing tells: as before |
   | with a login whose name or limits nobody heard yet | nothing tells: as before, until they are heard. A wait sees that (A1) |
   | with a token in its environment | nothing tells: as before |
+  | on a Mac with the login in its keychain | as with a file, where the daemon may read that ([online](online.md#the-keychain-of-a-mac)). Else nothing tells |
   | with no login file, an encrypted one, or `pacer online limits off` (then none is read) | nothing tells: as before |
 
   *As before* is the login that the session used last, with W2: a wait too long is better than a

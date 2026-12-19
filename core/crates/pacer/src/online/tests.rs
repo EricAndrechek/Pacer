@@ -1,9 +1,7 @@
-use std::path::PathBuf;
-
 use pacer_domain::UtcMs;
 use pacer_ports::testing::MemoryStore;
 use pacer_ports::{Batch, WriterRole};
-use pacer_source_claude::{Last, NoLogin, Outcome};
+use pacer_source_claude::{Last, NoLogin, Outcome, Place};
 
 use super::*;
 
@@ -32,30 +30,39 @@ fn what_was_asked_is_read() {
     ] {
         assert_eq!(parse(line).expect_err(line).code, 1, "{line}");
     }
-    assert!(HELP.lines().all(|line| line.chars().count() <= 80));
+    let mut lines = HELP.lines().chain(HELP_KEYCHAIN.lines());
+    assert!(lines.all(|line| line.chars().count() <= 80));
+    // Where there is none, it is a word like any other.
+    let keychain = parse("keychain on");
+    match cfg!(target_os = "macos") {
+        true => assert_eq!(keychain, Ok(Task::Turn(Thing::Keychain, true))),
+        false => assert!(keychain.unwrap_err().message().ends_with("or nothing.")),
+    }
+}
+
+fn turn(store: &MemoryStore, thing: Thing, value: serde_json::Value, at: i64) {
+    let change = pacer_domain::SettingChange {
+        key: thing.key().to_owned(),
+        scope: SettingScope::Machine(store.id().clone()),
+        value: Some(value),
+        at: UtcMs(at),
+        writer: store.id().clone(),
+        extras: Default::default(),
+    };
+    let batch = Batch {
+        settings: vec![change],
+        ..Batch::default()
+    };
+    let rules = pacer_ports::testing::FlatRules::default();
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    ledger.apply(batch, &rules).unwrap();
 }
 
 #[test]
 fn each_is_on_until_it_is_turned_off_by_itself() {
     let store = MemoryStore::default();
     assert!(Thing::Limits.is_on(&store) && Thing::Prices.is_on(&store));
-    let set = |value: serde_json::Value, at| {
-        let change = pacer_domain::SettingChange {
-            key: Thing::Limits.key().to_owned(),
-            scope: SettingScope::Machine(store.id().clone()),
-            value: Some(value),
-            at: UtcMs(at),
-            writer: store.id().clone(),
-            extras: Default::default(),
-        };
-        let batch = Batch {
-            settings: vec![change],
-            ..Batch::default()
-        };
-        let rules = pacer_ports::testing::FlatRules::default();
-        let mut ledger = store.writer(WriterRole::Command).unwrap();
-        ledger.apply(batch, &rules).unwrap();
-    };
+    let set = |value, at| turn(&store, Thing::Limits, value, at);
     set(false.into(), 1);
     assert!(!Thing::Limits.is_on(&store) && Thing::Prices.is_on(&store));
     set(true.into(), 2);
@@ -65,9 +72,33 @@ fn each_is_on_until_it_is_turned_off_by_itself() {
 }
 
 #[test]
+fn the_keychain_is_not_read_until_somebody_turns_it_on() {
+    let store = MemoryStore::default();
+    assert!(!Thing::Keychain.is_on(&store));
+    let here = Locations {
+        home: "/nonexistent/sam".into(),
+        data: "/nonexistent/data".into(),
+        usual_data: "/nonexistent/data".into(),
+        config: "/nonexistent/config".into(),
+    };
+    let is_mac = cfg!(target_os = "macos");
+    for store in [None, Some(&store as &dyn Store)] {
+        let expected = is_mac.then_some(KeychainUse::Off);
+        assert_eq!(KeychainUse::find(&here, store), expected);
+    }
+    turn(&store, Thing::Keychain, true.into(), 1);
+    assert!(Thing::Keychain.is_on(&store));
+    // And then only where the home folder is that of whoever runs this.
+    let expected = is_mac.then_some(KeychainUse::OtherHome);
+    assert_eq!(KeychainUse::find(&here, Some(&store)), expected);
+    turn(&store, Thing::Keychain, "weekly".into(), 2);
+    assert!(!Thing::Keychain.is_on(&store));
+}
+
+#[test]
 fn it_says_how_things_stand() {
     let login = |file: &str, state, plan: Option<&str>| LoginSeen {
-        file: PathBuf::from(file),
+        place: Place::File(file.into()),
         state,
         plan: plan.map(str::to_owned),
         until: None,
@@ -88,6 +119,7 @@ fn it_says_how_things_stand() {
             ),
             login("/h/.claude/l", LoginState::Usable, Some("Max 20x")),
         ],
+        keychain: None,
         now: UtcMs(4 * 60_000),
         prices: Some(Day(20_000)),
         unanswered: None,
@@ -98,6 +130,24 @@ fn it_says_how_things_stand() {
          Last asked 4 min ago: Anthropic was asked too often, perhaps by other programs too. \
          Pacer waits and asks again.\n\
          Prices: on. The list here was checked on 2024-10-04.\n"
+    );
+    let mut on_a_mac = standing(true, [true, true], false);
+    on_a_mac.logins = vec![LoginSeen {
+        place: Place::Keychain,
+        state: LoginState::NotLooked,
+        plan: None,
+        until: None,
+        last: None,
+    }];
+    on_a_mac.keychain = Some(KeychainUse::On);
+    assert_eq!(
+        says(&on_a_mac),
+        "Limits: on.\n  Claude Code's item in the keychain was not looked at yet. The daemon does \
+         that.\n\
+         Prices: on. The list here was checked on 2024-10-04.\n\
+         Keychain: on. If the Mac app asks with the login that is there too, Anthropic refuses \
+         both.\n\
+         The daemon asks for them, and none runs.\n"
     );
     let said = says(&standing(true, [false, true], false));
     assert!(said.starts_with("Limits: off.\n"), "{said}");
@@ -116,6 +166,7 @@ fn that_nobody_answered_about_prices_is_said_until_somebody_does() {
             on: [false, on],
             daemon_runs: true,
             logins: vec![],
+            keychain: None,
             now: UtcMs(5 * 60_000),
             prices: Some(Day(20_000)),
             unanswered: Unanswered::read(&folder),

@@ -9,7 +9,8 @@ mod generate;
 mod memory;
 
 pub use fakes::{
-    FlatRules, ListSource, ManualClock, ManualWatcher, MemoryCredentials, RecordingNotifier,
+    FlatRules, ListSource, ManualClock, ManualWatcher, MemoryCredentials, MemoryKeychain,
+    RecordingNotifier,
 };
 pub use memory::MemoryStore;
 
