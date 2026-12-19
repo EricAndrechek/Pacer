@@ -51,8 +51,7 @@ five minutes, so the first reading after a reset does not write over the last on
 For a Team or Enterprise login, and with managed settings of any kind, Claude Code does not show a
 person's own plugins what the model answers: `http.fetch` is not raised for it (2.1.321, 2.1.353).
 Pacer leaves it at that, and looks for neither the answers nor whose they are in another way. What is
-given to every plugin is what the statusline has: the limits of five hours and a week, and no
-account.
+given to every plugin is what the statusline has: the limits that all models share, and no account.
 
 - It is told only if no answer was heard in the last hour, so never both for one answer. An hour,
   because somebody can sign in to another account under a running session.

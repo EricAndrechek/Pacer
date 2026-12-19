@@ -204,7 +204,8 @@ test('only what an answer brought is told, and the same only once a minute', asy
     await it.measure(...measured)
     return Object.keys(it.files).length === 1
   }
-  const at = percentUsed => [{ kind: 'five_hour', percentUsed, resetsAt: '2026-12-19T00:30:00.000Z' }]
+  const [level] = JSON.parse(USAGE).usage
+  const at = percentUsed => [{ ...level, percentUsed }]
   const it = claudeCode()
   // Before the first answer, and when something else changed.
   for (const none of [null, []]) assert.ok(!(await told(it, none)))

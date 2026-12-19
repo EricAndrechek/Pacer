@@ -409,6 +409,9 @@ fn reading(home: &Home, at: i64) {
     .unwrap();
 }
 
+/// What the plugin sends where it does not see the answers.
+const USAGE: &str = include_str!("../../source-claude/src/readings/tests/usage-message.json");
+
 #[test]
 fn doctor_tells_who_reported_limits_and_gives_nobody_away() {
     let home = Home::new();
@@ -455,17 +458,19 @@ fn silence_after_setup_is_noticed() {
     assert!(said.contains("nothing came of it"), "{report:#}");
 
     // Where an organization keeps the answers from plugins, the statusline has no more.
-    let usage = serde_json::json!({
-        "v": 1, "at": now() - 60 * 60_000, "session": "s1",
-        "usage": [{ "kind": "five_hour", "percentUsed": 41, "resetsAt": "2099-01-01T00:00:00.000Z" }],
-    });
+    let mut usage: Value = serde_json::from_str(USAGE).unwrap();
+    usage["at"] = (now() - 60 * 60_000).into();
+    usage["session"] = "s1".into();
+    for level in usage["usage"].as_array_mut().unwrap() {
+        level["resetsAt"] = "2099-01-01T00:00:00.000Z".into();
+    }
     fs::write(home.path("data/inbox/usage-1-1.json"), usage.to_string()).unwrap();
     let (code, report) = doctor(&home);
     assert_eq!(code, 0, "{report:#}");
     let said = about(&report, "limits");
     assert!(said[0].1.ends_with("and not a model's own."), "{report:#}");
     assert!(
-        said[1].1.contains("5h 41%. Told by plugin-usage"),
+        said[1].1.contains("5h 41%, 7d 77%. Told by plugin-usage"),
         "{report:#}"
     );
     let shown = text(&home, YES);

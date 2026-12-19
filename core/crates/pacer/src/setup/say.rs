@@ -23,8 +23,8 @@ const SENDS: Option<&str> = None;
 /// Why a limit is missing, and which. The statusline has no more to tell.
 pub const ANSWERS_ARE_KEPT: [&str; 3] = [
     "Claude Code keeps Claude's answers from plugins here, as it does for an",
-    "organization's login or settings. So Pacer knows the limits of five hours and of a",
-    "week, and not a model's own.",
+    "organization's login or settings. So Pacer knows the limits that all models share,",
+    "and not a model's own.",
 ];
 
 /// Text that grows by paragraphs.
