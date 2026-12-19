@@ -316,7 +316,8 @@ fn list(folder: &Path) -> io::Result<Vec<Waiting>> {
 }
 
 /// `messages` in the order they were written, and when each came. Those of a clock that was
-/// ahead are first: whatever the others say is known better.
+/// ahead are first: whatever the others say is known better. They are told apart by no more
+/// than a moment, so that the last of them is the latest.
 fn in_order<T>(
     mut messages: Vec<T>,
     file: impl Fn(&T) -> &Waiting,
@@ -330,13 +331,22 @@ fn in_order<T>(
     let right = messages.iter().map(&file).find(|file| !file.is_ahead(now));
     // An answer is a little older than the file that tells of it.
     let before = right.map_or(now, |right| UtcMs(right.written.0 - YOUNG_MS));
-    let received = |message: &T| Received {
-        at: file(message).written.min(now),
-        ahead: file(message).is_ahead(now).then_some(before),
-    };
-    let messages = messages.into_iter();
-    let all = messages.map(|message| {
-        let received = received(&message);
+    let count = messages.iter().filter(|it| file(it).is_ahead(now)).count() as i64;
+    let messages = (1..).zip(messages);
+    let all = messages.map(|(nth, message)| {
+        let written = file(&message).written;
+        let received = if file(&message).is_ahead(now) {
+            let to_go = count - nth;
+            Received {
+                at: UtcMs(now.0 - to_go),
+                ahead: Some(UtcMs(before.0 - to_go)),
+            }
+        } else {
+            Received {
+                at: written.min(now),
+                ahead: None,
+            }
+        };
         (message, received)
     });
     all.collect()

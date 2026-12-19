@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use pacer_domain::{Fact, FactKey, LimitReading, WriterId};
+use pacer_domain::{Fact, FactKey, LimitReading, LimitScope, WriterId};
 use pacer_ports::testing::ManualClock;
 
 use super::*;
@@ -122,6 +122,31 @@ fn what_a_clock_that_was_ahead_wrote_has_no_date() {
     };
     assert!(last.account.as_str().contains("11111111-"), "{links:?}");
     assert_eq!(links.len(), 1);
+}
+
+/// All of them are read in one minute, and a limit has one reading for each. It is the last
+/// that was written, also when it says less.
+#[test]
+fn the_last_that_a_wrong_clock_wrote_is_the_latest() {
+    let folder = Folder::new();
+    let at = now();
+    for (slot, percent, minutes) in [(7, 41, 10), (8, 90, 20), (9, 12, 30)] {
+        let ahead = 2 * 86_400 + minutes * 60;
+        let name = format!("inbox/plugin-{slot}-a-b.json");
+        folder.file(&name, message(at.0 + ahead * 1_000, percent));
+        written_ago(&folder, &name, -ahead);
+    }
+    let (facts, _) = pass(&inbox(&folder, at));
+    let mut levels: Vec<_> = limits(&facts)
+        .iter()
+        .filter(|it| it.window == limits(&facts)[0].window && it.scope == LimitScope::Account)
+        .map(|it| (it.at.0 - at.0, it.amount.used_fraction()))
+        .collect();
+    levels.sort_by_key(|(at, _)| *at);
+    assert_eq!(
+        levels,
+        [(-2, Some(0.41)), (-1, Some(0.90)), (0, Some(0.12))]
+    );
 }
 
 #[test]

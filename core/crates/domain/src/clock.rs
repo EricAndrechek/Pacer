@@ -24,9 +24,10 @@ pub struct FromLater {
 }
 
 /// New dates for what was said by a clock that was ahead, given all of that kind: right
-/// after `before`, the last thing that this machine said and that is not from later, and
-/// in the order it had. So whatever is said from now on is newer, and so is what was said
-/// and has not been taken in yet. Empty when there is nothing to put right.
+/// after `before`, the last thing that this machine said and that is not from later, in the
+/// order it had, and together what was said together. So whatever is said from now on is
+/// newer, and so is what was said and has not been taken in yet. No limit was told of before
+/// its window began, so it is no earlier than that. Empty when there is nothing to put right.
 ///
 /// It can also be that this clock is behind. The provider knows: no window begins after
 /// now. Then what is stored is right and stays, or weeks of history would end up in one
@@ -42,11 +43,15 @@ pub fn put_back(
         return vec![];
     }
     later.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
-    let before = before.map_or(now.0 - A_DAY_MS, |at| at.0);
-    (1..)
-        .zip(later)
-        .map(|(nth, it)| (it.key, UtcMs((before + nth).min(now.0))))
-        .collect()
+    let mut last = before.map_or(now.0 - A_DAY_MS, |at| at.0);
+    let mut dates = Vec::with_capacity(later.len());
+    for together in later.chunk_by(|a, b| a.at == b.at) {
+        let begun = together.iter().filter_map(|it| it.begun).max();
+        last = begun.map_or(last + 1, |begun| begun.0.max(last + 1));
+        let at = UtcMs(last.min(now.0));
+        dates.extend(together.iter().map(|it| (it.key.clone(), at)));
+    }
+    dates
 }
 
 impl LimitReading {
@@ -81,7 +86,7 @@ mod tests {
 
     #[test]
     fn what_a_clock_that_was_ahead_said_comes_after_what_was_said_before() {
-        let two = later(&[("b", 72, Some(-3)), ("a", 71, None)]);
+        let two = later(&[("b", 72, Some(-30)), ("a", 71, None)]);
         let before = Some(UtcMs(NOW.0 - 1_000));
         let expected = [("a".to_owned(), -999), ("b".to_owned(), -998)];
         assert_eq!(put(two.clone(), before), expected);
@@ -93,6 +98,25 @@ mod tests {
         let many = later(&[("a", 1, None), ("b", 2, None), ("c", 3, None)]);
         let at: Vec<_> = put(many, Some(UtcMs(NOW.0 - 1))).into_iter().collect();
         assert!(at.iter().all(|(_, at)| *at <= 0), "{at:?}");
+    }
+
+    /// A session's 5 hours and its week are one word, from the same login.
+    #[test]
+    fn what_was_said_together_stays_together_and_after_its_window_began() {
+        let said = later(&[
+            ("first", 70, Some(-9)),
+            ("5h", 72, Some(-2)),
+            ("week", 72, Some(-100)),
+            ("next", 73, Some(-3)),
+        ]);
+        let before = Some(UtcMs(NOW.0 - 5 * HOUR));
+        let expected = [
+            ("first".to_owned(), -5 * HOUR + 1),
+            ("5h".to_owned(), -2 * HOUR),
+            ("week".to_owned(), -2 * HOUR),
+            ("next".to_owned(), -2 * HOUR + 1),
+        ];
+        assert_eq!(put(said, before), expected);
     }
 
     #[test]

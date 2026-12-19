@@ -29,7 +29,7 @@ pub fn is_any_later(db: &Connection, now: UtcMs) -> Result<bool> {
 /// What this machine said of limits and accounts, with the date it counts from.
 enum Said {
     Reading(Box<Stored>),
-    Link(i64, AccountLink),
+    Link(i64, Box<AccountLink>),
 }
 
 impl Writing<'_> {
@@ -77,7 +77,7 @@ impl Writing<'_> {
         }
         for (_, _, link) in links {
             let reach = owners::reach(self.db, &link)?;
-            topics.extend(Topic::of(&Fact::from(link.clone())));
+            topics.extend(Topic::of(&Fact::Account(link.as_ref().clone())));
             reaches.push((link, reach));
         }
         self.memory.owners.forget();
@@ -105,7 +105,7 @@ impl Writing<'_> {
                 continue;
             }
             let key = Fact::from(one.fact.clone()).key();
-            said.insert(key, Said::Link(one.n, one.link()));
+            said.insert(key, Said::Link(one.n, Box::new(one.link())));
         }
         let mut readings = Readings::default();
         let is_here = |stored: &Stored| stored.reading.writers().eq([&id]);
