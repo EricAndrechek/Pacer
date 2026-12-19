@@ -27,10 +27,6 @@ pub use statusline::Step;
 /// The marketplace. Not `pacer`, which is the Mac app's plugin on GitHub.
 pub const MARKETPLACE: &str = "pacer-local";
 
-/// Claude Code reads the plugins' kind of hook from here on. Older ones print a line
-/// about it at every start.
-pub const OLDEST_WITH_PLUGINS: &str = "2.1.321";
-
 const MARKETPLACES: &str = "extraKnownMarketplaces";
 const PLUGINS: &str = "enabledPlugins";
 const STATUSLINE: &str = "statusLine";

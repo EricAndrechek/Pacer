@@ -20,6 +20,7 @@ mod refusals;
 pub(crate) mod testing;
 mod time;
 mod usage;
+mod used;
 mod wire;
 
 use std::collections::HashSet;
@@ -39,6 +40,7 @@ use places::Root;
 /// from its start, once, and what is read replaces what an older version made of it,
 /// even where that counted more. What is right does not change.
 pub const READER: u32 = 2;
+pub use used::{ClientVersion, Used};
 
 /// How often to look for a place to read when there is none yet.
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
