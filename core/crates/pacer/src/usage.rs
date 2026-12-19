@@ -21,7 +21,7 @@ use notes::Lacks;
 
 pub use notes::{Note, left_out};
 
-pub use table::grouped;
+pub use table::{fit, grouped, plain};
 
 /// Two commands at once are usually a script's. The second is done as soon as the
 /// first, and after this long it answers from what is there and says so.

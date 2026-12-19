@@ -34,18 +34,30 @@ impl Answers<'_> {
     }
 
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {
+        let account = self.limited(whose)?;
+        let now = limits_now(self.store, self.now)?;
+        Ok(self.limits_of(&now, account.as_ref()))
+    }
+
+    /// Those of one account among `all`.
+    pub(super) fn limits_of(
+        &self,
+        all: &[LimitNow],
+        account: Option<&AccountId>,
+    ) -> (Limits, DataSource) {
         let mut limits = Limits::default();
         let mut source = DataSource::default();
-        let account = self.limited(whose)?;
-        let mut now = limits_now(self.store, self.now)?;
-        now.retain(|limit| limit.reading.account == account);
-        let readings = now.iter().map(|limit| &limit.reading);
+        let now = || {
+            all.iter()
+                .filter(|it| it.reading.account.as_ref() == account)
+        };
+        let readings = now().map(|limit| &limit.reading);
         if let Some(newest) = readings.max_by_key(|reading| reading.at) {
             source.source = Some(newest.source.to_string());
             source.last_sample_at = Some(Moment(newest.at));
             source.age_seconds = Some(seconds_between(newest.at, self.now));
         }
-        for limit in &now {
+        for limit in now() {
             let window = self.window(limit);
             match self.names.own(&limit.reading) {
                 Some(own) => {
@@ -55,7 +67,7 @@ impl Answers<'_> {
             }
         }
         limits.scoped.sort_by(|a, b| a.identity.cmp(&b.identity));
-        Ok((limits, source))
+        (limits, source)
     }
 
     fn window(&self, limit: &LimitNow) -> Window {

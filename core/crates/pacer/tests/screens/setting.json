@@ -1,0 +1,18 @@
+{
+  "about": [
+    "r1"
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "here": false,
+  "name": "alert.rule",
+  "revision": 1,
+  "saidAt": "2026-10-15T19:59:58Z",
+  "schemaVersion": 1,
+  "value": {
+    "above": 300,
+    "account": "bbbbbbbb-2222-4222-8222-0000000000b2",
+    "metric": "week_cost",
+    "name": "Busy week",
+    "on": true
+  }
+}

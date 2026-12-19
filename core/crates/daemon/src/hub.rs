@@ -5,9 +5,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pacer_api::{About, Changed, Changes, Snapshot, Telemetry, WindowNames, seconds_between};
+use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Freshness, News};
 use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic};
+use serde_json::Value;
 
 use crate::answers::Answers;
 use crate::bell::Bell;
@@ -47,10 +49,18 @@ pub struct Hub {
     asking: Mutex<()>,
 }
 
+/// How often there was something to tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Times {
+    /// Of what answers can be different about.
+    pub news: u64,
+    /// The widgets' file was written. Never where nobody asked for one.
+    pub widgets: u64,
+}
+
 #[derive(Default)]
 struct State {
-    /// Counts the times there was something to tell.
-    news: u64,
+    times: Times,
     /// Up to which every change is in `changed`, and since when: from before that, or from
     /// another process that wrote, nobody knows what it was.
     revision: Revision,
@@ -79,20 +89,22 @@ pub struct Now {
 }
 
 fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
-    let topics = news.topics.iter().filter_map(|topic| match topic {
-        Topic::Usage => Some(Changed::Usage),
-        Topic::Sessions => Some(Changed::Sessions),
-        Topic::Limits => Some(Changed::Limits),
-        Topic::Accounts => Some(Changed::Accounts),
+    let topics = news.topics.iter().flat_map(|topic| match topic {
+        Topic::Usage => &[Changed::Usage][..],
+        Topic::Sessions => &[Changed::Sessions],
+        Topic::Limits => &[Changed::Limits],
+        Topic::Accounts => &[Changed::Accounts],
         // A project of another machine can be called by that one's name.
-        Topic::Machines => Some(Changed::Projects),
-        Topic::Settings => Some(Changed::Settings),
-        Topic::Gaps => Some(Changed::Gaps),
+        Topic::Machines => &[Changed::Projects],
+        // Somebody may have said that two projects are one.
+        Topic::Settings => &[Changed::Settings, Changed::Projects],
+        Topic::Gaps => &[Changed::Gaps],
         // Every request names its folder. It is news once that was looked at.
-        Topic::Folders => None,
+        Topic::Folders => &[],
         // In no answer.
-        Topic::Errors => None,
+        Topic::Errors => &[],
     });
+    let topics = topics.copied();
     topics.chain((news.looked > 0).then_some(Changed::Projects))
 }
 
@@ -145,18 +157,28 @@ impl Hub {
 
     /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
     pub(crate) fn hear(&self, fresh: &Freshness, up_to_date: Vec<String>, folders_left: usize) {
-        let news = &fresh.news;
+        self.note(&fresh.news, |state| {
+            state.up_to_date = up_to_date;
+            state.folders_left = folders_left;
+            // Together: whoever waits for the one asks for the other next.
+            if fresh.state == engine::State::CaughtUp {
+                self.bell.done();
+            }
+        });
+    }
+
+    /// Something else is in the store now.
+    pub(crate) fn announce(&self, news: &News) {
+        self.note(news, |_| {});
+    }
+
+    fn note(&self, news: &News, also: impl FnOnce(&mut State)) {
         let now = self.clock().now();
         let zone = (self.parts.zone)(now);
         let midnight = zone.slots_of(zone.day_of(now)).from.start();
         let by_others = self.keep.hear(news, midnight);
         let mut state = self.state();
-        state.up_to_date = up_to_date;
-        state.folders_left = folders_left;
-        // Together: whoever waits for the one asks for the other next.
-        if fresh.state == engine::State::CaughtUp {
-            self.bell.done();
-        }
+        also(&mut state);
         if state.revision != news.from {
             state.known_from = news.from;
         }
@@ -164,7 +186,7 @@ impl Hub {
         let changed = changed_by(news).map(|topic| (topic, news.to));
         state.changed.extend(changed);
         if by_others || !news.topics.is_empty() || news.looked > 0 {
-            state.news += 1;
+            state.times.news += 1;
             self.told.notify_all();
         }
     }
@@ -201,15 +223,25 @@ impl Hub {
         });
     }
 
-    /// How often there was news.
-    pub(crate) fn news(&self) -> u64 {
-        self.state().news
+    pub(crate) fn times(&self) -> Times {
+        self.state().times
     }
 
-    /// Waits for news after `news`, for at most `most`.
-    pub(crate) fn wait_for_news(&self, news: u64, most: Duration) {
-        let none = |state: &mut State| state.news == news && !self.bell.is_stopping();
-        let _ = self.told.wait_timeout_while(self.state(), most, none);
+    /// How often there was news.
+    pub(crate) fn news(&self) -> u64 {
+        self.times().news
+    }
+
+    /// The widgets' file was written again. No answer is different for that.
+    pub(crate) fn widgets_changed(&self) {
+        self.state().times.widgets += 1;
+        self.told.notify_all();
+    }
+
+    /// Waits for as long as `is_old` says so of what there was to tell, for at most `most`.
+    pub(crate) fn wait_while(&self, most: Duration, is_old: impl Fn(Times) -> bool) {
+        let waiting = |state: &mut State| is_old(state.times) && !self.bell.is_stopping();
+        let _ = self.told.wait_timeout_while(self.state(), most, waiting);
     }
 
     /// Ends what waits here and in [`crate::follow`].
@@ -247,6 +279,7 @@ impl Hub {
             zone: &(self.parts.zone)(now),
             now,
             lag: self.lag(now),
+            version: &self.parts.about.version,
         })
     }
 
@@ -285,6 +318,20 @@ impl Hub {
         // For whoever runs it. Who asked can only try again.
         self.say(&format!("A question could not be answered: {error}."));
         Reply::not_yet()
+    }
+
+    /// Sets `name`, or takes back with `None` what was said of it. It is in the store and in
+    /// every answer when this returns, or nothing was changed and there is something to say.
+    pub(crate) fn change(&self, name: SettingName, value: Option<Value>) -> Result<(), Reply> {
+        match self.bell.want(name, value).recv() {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(StoreError::Invalid(why))) => Err(Reply::text(400, format!("{why}\n"))),
+            Ok(Err(error)) => {
+                self.say(&format!("A setting was not changed: {error}."));
+                Err(Reply::not_now())
+            }
+            Err(_) => Err(Reply::not_now()),
+        }
     }
 
     /// How things are for everybody. One answer for all who ask.

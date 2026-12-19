@@ -21,7 +21,8 @@ app's client is tested against the same files (`PacerClientTests`).
 
 ## How
 
-- `GET` and nothing else, one request for each connection, HTTP/1.1. Answers are JSON, fields in
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up) and nothing else. One request
+  for each connection, HTTP/1.1. Answers are JSON (but for `/healthz` and `/metrics`), fields in
   alphabetical order, moments in ISO 8601, UTC and whole seconds. [What screens are drawn
   from](#what-screens-are-drawn-from) is written while it is read: in one line, fields in the
   order of the tables, and without a length.
@@ -34,11 +35,12 @@ app's client is tested against the same files (`PacerClientTests`).
 | Status | When |
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
-| 400 | No such account (the text lists those there are), a session without an id, or no HTTP. |
-| 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere. |
-| 404 | No such path, or no such session. |
-| 405, 408, 431 | Not a `GET`; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
-| 503 | The store cannot be read at the moment, or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
+| 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
+| 401, 403 | Only on the port: the token is missing or wrong; the request comes from elsewhere, or is about what people set up and the port asks for no token. |
+| 404 | No such path, no such session, or no setting has that name. |
+| 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
+| 411, 413 | The value of a setting has no length, or is over 1 MB. |
+| 503 | The store cannot be read or written at the moment (then nothing was changed), or 64 requests are being answered at that door. Connections that have not said all of a request do not count: where all places are taken, the one that waits longest gets 408 and makes room. The socket and the port have 64 places each, so a program that fills the port takes none from the socket. `Retry-After` says when to try again. |
 
 ## Routes
 
@@ -55,7 +57,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `build` | The app's. |
 | `store` | New: which store it keeps. Two daemons never share one. |
 | `storeVersion` | New: the version of that store's file. A command that reads another one says that the daemon is another build, and what to do. |
-| `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to a second behind. |
+| `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to five seconds behind. |
 | `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than it can keep until they are stored. |
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
@@ -170,10 +172,30 @@ Server-sent events, one connection for as long as it is wanted.
 
 | Event | |
 | --- | --- |
-| `snapshot` | Served: what `/v1/snapshot` says, at once and after each change. A new line of a transcript is told within a second. |
+| `snapshot` | Served: what `/v1/snapshot` says, at once and after each change. A new line of a transcript is told within a second, or five while agents write all the time. |
 | `account` with `activeAccountId`, `since` | Served: another account is logged in. Not sent when nobody knows any more who is. |
 | `clients` | The app's. |
 | a comment, every 20 s | Served, so that both ends notice when the other is gone. |
+
+### `/metrics?account=`
+
+The same numbers for Prometheus, in its text format: the app's names, labels, units and words. All
+are levels (gauges), and one that is not known is not there. With an account, the limits are only
+that one's, for a client that knows its own; everything else is of all.
+
+| Metric | |
+| --- | --- |
+| `pacer_rate_limit_used_ratio`, `…_reset_seconds`, `…_sample_age_seconds` by `account` and `window` | Served, for every account. `window` is the `identity` above. No `account` where none is known. |
+| `pacer_rate_limit_recent_burn_percent_per_hour`, `…_short_burn_percent_per_hour`, `…_coverage_seconds` | Served, where `/v1/snapshot` has them. |
+| `pacer_rate_limit_projected_end_ratio`, `…_will_hit`, `…_hit_eta_seconds`, `…_burn_percent_per_hour`, `pacer_cost_projected_usd`, `pacer_pace_ratio` | Later. `pacer_forecast_fresh` is 0 until then. |
+| `pacer_rate_limit_live_…` (six) | The app's. |
+| `pacer_cost_usd` by `period` (`today`, `week`, `month`, `all_time`), `pacer_tokens` by `kind` (`input`, `output`, `cache_read`) | Served: `cost` and `tokens` of `/v1/snapshot`. |
+| `pacer_model_cost_usd`, `pacer_model_tokens` by `model` | Served, of today. |
+| `pacer_account_cost_usd`, `pacer_account_tokens`, `pacer_account_active_sessions` by `account` | Served, of today, where there are several. |
+| `pacer_account_info` with `name`, `plan`, `tier`, `active` | Served, where there are several. `name` is never an address: these numbers are sent to servers of others as a rule. |
+| `pacer_account_client_active`, `pacer_api_data_age_seconds` | The app's. Nothing here is made ahead, so it has no age. |
+| `pacer_overage_usd`, `pacer_data_age_seconds`, `pacer_forecast_fresh`, `pacer_ingest_lag_seconds` | Served: `overageUSD` and `dataSource` of `/v1/snapshot`. |
+| `pacer_up`, `pacer_build_info` | Served. The second has the `version`, and no `build`, which is the app's. |
 
 ## What screens are drawn from
 
@@ -290,16 +312,90 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
 | `limits` | `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot` |
 | `accounts` | `/v1/accounts`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
-| `projects` | What has names of projects in it: they can be called something else, or be one |
-| `settings` | What people set up. No answer has it yet |
+| `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
+| `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
+| `widgets` | No answer, but [the file that the widgets are drawn from](widget-file.md): it was written again. Only where the daemon keeps one, and then always in the first event |
 
 An event says no more than that, so that whoever shows one thing asks for one thing. While an agent
-works there is one every second or so. **The clock changes answers too, and nothing here tells of
+works there is one every five seconds or so. **The clock changes answers too, and nothing here tells of
 it:** that a day ended, a window reset, or how long ago something was. Topics that you do not know
 are for a newer Pacer's answers: skip them.
 
+## What people set up
+
+Joined projects, colours, budgets, collections, alerts and switches. [What people set
+up](settings.md) has every name and value there is, and what each means; here is how a program
+reads and changes them. None of it is in the app's API.
+
+**These routes answer at the socket, and at a port only if that asks for a token** (403 otherwise):
+they say where things are on this computer, and change what Pacer does.
+
+### `/v1/settings` and `/v1/settings/<name>/<about>/…`
+
+`GET` the first for all of them, and the second for one. `PUT` a value to the second to set it, and
+`DELETE` it to take back what was said. A change is one request and one setting. **200 means that
+it is stored**, is in every answer from then on, and was told to everybody at `/v1/changes`; after
+anything else nothing was changed. While a long history is read for the first time, the daemon
+lets go of that for a change.
+
+Each part of what a setting is about is one part of the path, with what is special in a URL
+written as `%2F`:
+
+```sh
+curl --unix-socket … -X PUT -d '{"day_usd": 20}' \
+  http://localhost/v1/settings/project.budget/git%3Agithub.com%2Facme%2Fapp
+```
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48214,
+  "name": "project.budget", "about": ["git:github.com/acme/app"], "here": false,
+  "value": { "day_usd": 20, "on": true }, "saidAt": "2026-12-18T15:04:05Z" }
+```
+
+| Field | |
+| --- | --- |
+| `name`, `about` | Which one it is. `about` is absent where there is one for everything. |
+| `here` | `true` for one that is of this computer alone. |
+| `value` | What holds, with the fields that [settings.md](settings.md) has. Absent where nothing was said and no rule is the same for everybody. |
+| `saidAt` | When somebody said it. Absent where nobody did, and `value` is then what holds without. |
+| `problem` | Why what was said cannot be used, as when a newer Pacer wrote it. `value` is then what holds without. |
+
+`settings[]` of the first has everything that was said, and those of which there is one
+(`alert.day_cost`, `online.limits` and so on) also where nothing was. What holds of a limit that
+nobody said anything of, one has to ask for: `/v1/settings/alert.limit/claude-code/<identity>`.
+
+- **A value is replaced whole.** To change one field, send back the value as it came with that one
+  changed. So a field that you do not know stays.
+- **Accounts** are called here as everywhere in this API, in `account` of a rule and in the second
+  part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
+  `anthropic/…`, and that is understood as well.
+- A name that a newer Pacer has and this one does not is left out.
+
+### `/v1/projects`
+
+Every project, also one that nothing was used in for long, with what was set for it. What was used
+in them is `/v1/usage?by=project`.
+
+| Field | |
+| --- | --- |
+| `projects[]` with `id`, `name`, `path`, `repository` | As in `/v1/usage`. By `id`. |
+| `also` | Other ids that count for it: other addresses and folders of it, and what somebody joined with it. Absent without any. |
+| `hex` | Its colour, if somebody chose one. |
+| `budget` with `on`, `dayUSD`, `weekUSD`, `usedTodayUSD`, `usedInWeekUSD` | There once one was set. A week is today and the six days before it. It is used up when as much as it was used. |
+| `pairs[]` with `project`, `other`, `one`, `saidAt` | What people said of two: with `one`, `project` is part of `other`; without, they stay two. `DELETE` the setting `project.pair/<project>/<other>` to take it back. |
+| `suggestions[]` with `project`, `other`, `why` | Two that may be one, which only a person can say. `why` is a sentence for them. Setting the pair, either way, ends it. |
+
+### `/v1/collections`
+
+As they are listed: by their `order`, then by name.
+
+| Field | |
+| --- | --- |
+| `id`, `name`, `hex`, `order`, `projects`, `inside`, `except` | As they were set (`collection/<id>`). |
+| `folders` | Those of this computer (`collection.folders/<id>`). |
+| `holds` | The id of every project in it, all of the above taken together. `/v1/usage?project=…&project=…` with them is what was used in the collection. |
+
 ### Not here
 
-`/metrics` and `/v1/predictions/history` (404). The second is about forecasts; the first says what
-`/v1/accounts` and `/v1/usage/models` do, for Prometheus.
+`/v1/predictions/history` (404): it is about forecasts.

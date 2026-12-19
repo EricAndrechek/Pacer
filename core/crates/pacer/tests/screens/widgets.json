@@ -1,0 +1,252 @@
+{
+  "accounts": [
+    {
+      "days": [
+        {
+          "costUSD": 1.18002,
+          "date": "2026-10-05",
+          "models": {
+            "claude-opus-5-5": 1.18002
+          },
+          "projects": {
+            "id-of-site": 1.18002
+          },
+          "totalTokens": 1592005
+        },
+        {
+          "costUSD": 0,
+          "date": "2026-10-13",
+          "models": {
+            "claude-model-without-a-price": 0
+          },
+          "projects": {
+            "id-of-site": 0
+          },
+          "totalTokens": 600
+        },
+        {
+          "costUSD": 0.156028,
+          "date": "2026-10-14",
+          "models": {
+            "claude-opus-5-5": 0.156028
+          },
+          "projects": {
+            "id-of-site": 0.156028
+          },
+          "totalTokens": 222907
+        },
+        {
+          "costUSD": 0.404489,
+          "date": "2026-10-15",
+          "models": {
+            "claude-fable-5-1": 0.10185,
+            "claude-haiku-4-5-20251001": 0.000415,
+            "claude-opus-5-5": 0.302224
+          },
+          "projects": {
+            "id-of-site": 0.404489
+          },
+          "totalTokens": 691066
+        }
+      ],
+      "id": "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "label": "Account 00a1",
+      "session": {
+        "costUSD": 0.404489,
+        "firstActiveAt": "2026-10-15T14:05:00Z",
+        "lastActiveAt": "2026-10-15T19:58:00Z",
+        "model": "claude-opus-5-5",
+        "project": "site",
+        "totalTokens": 691066
+      },
+      "windows": [
+        {
+          "group": "session",
+          "identity": "five_hour",
+          "label": "5-hour",
+          "lengthSeconds": 18000,
+          "points": [
+            {
+              "at": "2026-10-15T16:10:00Z",
+              "usedPercent": 0
+            },
+            {
+              "afterGap": true,
+              "at": "2026-10-15T19:40:00Z",
+              "usedPercent": 29
+            },
+            {
+              "at": "2026-10-15T19:55:00Z",
+              "usedPercent": 37
+            }
+          ],
+          "resetsAt": "2026-10-15T21:00:00Z",
+          "sampledAt": "2026-10-15T19:55:00Z",
+          "usedPercent": 37
+        },
+        {
+          "group": "weekly",
+          "identity": "seven_day",
+          "label": "7-day",
+          "lengthSeconds": 604800,
+          "points": [
+            {
+              "at": "2026-10-14T21:00:00Z",
+              "usedPercent": 40
+            },
+            {
+              "afterGap": true,
+              "at": "2026-10-15T16:10:00Z",
+              "usedPercent": 41
+            },
+            {
+              "afterGap": true,
+              "at": "2026-10-15T19:55:00Z",
+              "usedPercent": 44
+            }
+          ],
+          "resetsAt": "2026-10-19T15:00:00Z",
+          "sampledAt": "2026-10-15T19:55:00Z",
+          "usedPercent": 44
+        },
+        {
+          "group": "weekly",
+          "identity": "weekly_scoped|Fable|",
+          "label": "Fable",
+          "lengthSeconds": 604800,
+          "points": [
+            {
+              "at": "2026-10-15T16:10:00Z",
+              "usedPercent": 9
+            },
+            {
+              "afterGap": true,
+              "at": "2026-10-15T19:55:00Z",
+              "usedPercent": 16
+            }
+          ],
+          "resetsAt": "2026-10-19T15:00:00Z",
+          "sampledAt": "2026-10-15T19:55:00Z",
+          "usedPercent": 16
+        }
+      ]
+    },
+    {
+      "days": [
+        {
+          "costUSD": 0.038,
+          "date": "2026-10-09",
+          "models": {
+            "claude-sonnet-5-5": 0.038
+          },
+          "projects": {
+            "id-of-api": 0.038
+          },
+          "totalTokens": 70800
+        },
+        {
+          "costUSD": 0.034344,
+          "date": "2026-10-15",
+          "models": {
+            "claude-sonnet-5-5": 0.034344
+          },
+          "projects": {
+            "id-of-api": 0.034344
+          },
+          "totalTokens": 107522
+        }
+      ],
+      "id": "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "label": "Account 00b2",
+      "session": {
+        "costUSD": 0.034344,
+        "firstActiveAt": "2026-10-15T19:10:00Z",
+        "lastActiveAt": "2026-10-15T19:20:00Z",
+        "model": "claude-sonnet-5-5",
+        "project": "api",
+        "totalTokens": 107522
+      },
+      "windows": [
+        {
+          "group": "session",
+          "identity": "five_hour",
+          "label": "5-hour",
+          "lengthSeconds": 18000,
+          "points": [
+            {
+              "at": "2026-10-15T19:20:00Z",
+              "usedPercent": 2
+            }
+          ],
+          "resetsAt": "2026-10-15T23:00:00Z",
+          "sampledAt": "2026-10-15T19:20:00Z",
+          "usedPercent": 2
+        },
+        {
+          "group": "weekly",
+          "identity": "seven_day",
+          "label": "7-day",
+          "lengthSeconds": 604800,
+          "points": [
+            {
+              "at": "2026-10-15T19:20:00Z",
+              "usedPercent": 5.5
+            }
+          ],
+          "resetsAt": "2026-10-20T10:00:00Z",
+          "sampledAt": "2026-10-15T19:20:00Z",
+          "usedPercent": 5.5
+        }
+      ]
+    },
+    {
+      "days": [
+        {
+          "costUSD": 0.2558,
+          "date": "2026-09-28",
+          "models": {
+            "claude-opus-5-5": 0.2558
+          },
+          "projects": {
+            "id-of-site": 0.2558
+          },
+          "totalTokens": 115600
+        },
+        {
+          "costUSD": 0.00105,
+          "date": "2026-10-01",
+          "models": {
+            "claude-haiku-4-5-20251001": 0.00105
+          },
+          "projects": {
+            "id-of-site": 0.00105
+          },
+          "totalTokens": 450
+        }
+      ],
+      "id": "unattributed",
+      "label": "Unattributed",
+      "session": {
+        "costUSD": 0.25685,
+        "firstActiveAt": "2026-09-28T16:00:00Z",
+        "lastActiveAt": "2026-10-01T17:30:00Z",
+        "model": "claude-opus-5-5",
+        "project": "site",
+        "totalTokens": 116050
+      },
+      "windows": []
+    }
+  ],
+  "activeAccountId": "aaaaaaaa-1111-4111-8111-0000000000a1",
+  "projects": [
+    {
+      "id": "id-of-api",
+      "name": "api"
+    },
+    {
+      "id": "id-of-site",
+      "name": "site"
+    }
+  ],
+  "version": 1
+}

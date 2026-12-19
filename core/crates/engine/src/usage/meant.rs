@@ -122,7 +122,7 @@ fn there_is(
 }
 
 /// Those whose id or name is `word`, or else contains it.
-fn called<'a>(there: &'a BTreeSet<Name>, word: &str) -> Vec<&'a Name> {
+pub fn called<'a>(there: &'a BTreeSet<Name>, word: &str) -> Vec<&'a Name> {
     let word = word.to_lowercase();
     let find = |fits: &dyn Fn(&str) -> bool| -> Vec<&'a Name> {
         let fits =

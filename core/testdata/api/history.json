@@ -76,6 +76,8 @@
     "usage-daily-of-nobody.json": "/v1/usage/daily?account=unattributed",
     "usage-models.json": "/v1/usage/models",
     "limits-history.json": "/v1/limits/history",
-    "limits-history-hourly.json": "/v1/limits/history?hours=2&bucket=1h"
+    "limits-history-hourly.json": "/v1/limits/history?hours=2&bucket=1h",
+    "metrics.txt": "/metrics",
+    "metrics-of-an-account.txt": "/metrics?account=bbbb"
   }
 }

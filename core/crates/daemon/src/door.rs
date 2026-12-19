@@ -132,6 +132,11 @@ impl Door {
         is_refused.then(|| Reply::text(403, "Forbidden\n"))
     }
 
+    /// Whether only the owner comes through, or whom they gave the token.
+    pub(crate) fn is_private(&self) -> bool {
+        !self.is_open_to_all || !matches!(self.key, Key::None)
+    }
+
     /// Says no to who does not have the token, if there is one.
     pub(crate) fn unauthorized(&self, request: &Request) -> Option<Reply> {
         let (given, token, wanted): (_, _, &[_]) = match &self.key {

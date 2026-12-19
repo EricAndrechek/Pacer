@@ -7,18 +7,17 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use std::{fs, process, thread};
 
-use pacer_api::{About, SOCKET, WindowName, WindowNames};
+use pacer_api::{About, SOCKET};
 use pacer_daemon::{
-    Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, only_one, renew, run_errands,
-    take_telemetry,
+    Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, keep_widgets, only_one, renew,
+    run_errands, take_telemetry,
 };
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{SystemClock, SystemWatcher, background, files, signals};
 use pacer_ports::{Clock, Secret, Store};
-use pacer_source_claude::API_WINDOWS;
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
-use crate::open::{Pacer, VERSION, locations};
+use crate::open::{Pacer, VERSION, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
@@ -71,12 +70,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         store,
         clock,
         zone: zone(),
-        names: WindowNames::new(API_WINDOWS.map(|it| WindowName {
-            window: it.window,
-            field: it.field,
-            label: it.label,
-            group: it.group,
-        })),
+        names: window_names(),
         say: Box::new(say),
     });
 
@@ -99,6 +93,14 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         let port = door.number().unwrap_or(port);
         open(&server, door)?;
         say(&format!("Answering at http://127.0.0.1:{port}."));
+    }
+
+    if let Some(file) = asked.widget_file.clone() {
+        let put = move |text: &[u8]| files::put_if_new(&file, text, 0o600);
+        if let Err(error) = keep_widgets(Box::new(put), widgets_every(), &hub) {
+            let what = "The widgets' file is not kept, as a thread cannot be started";
+            say(&cannot(what, &error).message);
+        }
     }
 
     if let Err(error) = take_telemetry(&pacer.data, &pacer.agents, &hub) {
@@ -164,17 +166,21 @@ fn go_to_the_background() -> Result<(), Failure> {
 
 /// How often a daemon looks again at a store that it cannot use.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// The app has no widget drawn again any sooner than this after the last time.
+const WIDGETS_EVERY: Duration = Duration::from_secs(15);
 
 fn look_again() -> Duration {
-    // So that a test need not wait a minute.
-    #[cfg(debug_assertions)]
-    if let Some(millis) = std::env::var("PACER_TEST_LOOK_AGAIN_MS")
-        .ok()
-        .and_then(|millis| millis.parse().ok())
-    {
-        return Duration::from_millis(millis);
-    }
-    LOOK_AGAIN
+    unless_tested(LOOK_AGAIN, "PACER_TEST_LOOK_AGAIN_MS")
+}
+
+fn widgets_every() -> Duration {
+    unless_tested(WIDGETS_EVERY, "PACER_TEST_WIDGETS_EVERY_MS")
+}
+
+/// `usual`, but in a build for tests what `variable` says, so that none has to wait so long.
+fn unless_tested(usual: Duration, variable: &str) -> Duration {
+    let millis = cfg!(debug_assertions).then(|| std::env::var(variable).ok()?.parse().ok());
+    millis.flatten().map_or(usual, Duration::from_millis)
 }
 
 /// The store and what is read with it, once the store can be used. A service starts a

@@ -1,0 +1,127 @@
+//! A value, field by field, so that what is wrong can be said of the field it is in.
+
+use serde_json::{Map, Value};
+
+use crate::{Extras, Invalid};
+
+/// What is left of it once every field that has a name here was taken.
+pub struct Fields(Map<String, Value>);
+
+const fn wrong(field: &'static str, problem: &'static str) -> Invalid {
+    Invalid { field, problem }
+}
+
+impl Fields {
+    pub fn of(value: &Value) -> Result<Self, Invalid> {
+        let fields = value.as_object().cloned();
+        fields
+            .map(Self)
+            .ok_or(wrong("the value", "is not an object with fields"))
+    }
+
+    /// Absent and `null` both say nothing.
+    fn take(&mut self, field: &'static str) -> Option<Value> {
+        self.0.remove(field).filter(|value| !value.is_null())
+    }
+
+    /// What was switched off says so. Everything else is on.
+    pub fn on(&mut self) -> Result<bool, Invalid> {
+        Ok(self.flag("on")?.unwrap_or(true))
+    }
+
+    pub fn flag(&mut self, field: &'static str) -> Result<Option<bool>, Invalid> {
+        let Some(value) = self.take(field) else {
+            return Ok(None);
+        };
+        let flag = value.as_bool();
+        flag.map(Some)
+            .ok_or(wrong(field, "is neither true nor false"))
+    }
+
+    pub fn text(&mut self, field: &'static str) -> Result<Option<String>, Invalid> {
+        match self.take(field) {
+            None => Ok(None),
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text)),
+            Some(Value::String(_)) => Err(wrong(field, "is empty")),
+            Some(_) => Err(wrong(field, "is not a text")),
+        }
+    }
+
+    pub fn texts(&mut self, field: &'static str) -> Result<Vec<String>, Invalid> {
+        let Some(value) = self.take(field) else {
+            return Ok(vec![]);
+        };
+        let texts = value.as_array().and_then(|all| {
+            let texts = all.iter().map(|one| one.as_str().map(str::to_owned));
+            texts.collect::<Option<Vec<_>>>()
+        });
+        let texts = texts.ok_or(wrong(field, "is not a list of texts"))?;
+        match texts.iter().any(|text| text.trim().is_empty()) {
+            true => Err(wrong(field, "has an empty one in it")),
+            false => Ok(texts),
+        }
+    }
+
+    /// More than nothing.
+    pub fn amount(&mut self, field: &'static str) -> Result<Option<f64>, Invalid> {
+        let Some(value) = self.take(field) else {
+            return Ok(None);
+        };
+        let amount = value.as_f64().ok_or(wrong(field, "is not a number"))?;
+        match amount > 0.0 && amount.is_finite() {
+            true => Ok(Some(amount)),
+            false => Err(wrong(field, "is not more than 0")),
+        }
+    }
+
+    pub fn whole(&mut self, field: &'static str) -> Result<Option<i64>, Invalid> {
+        let Some(value) = self.take(field) else {
+            return Ok(None);
+        };
+        let number = value.as_i64();
+        number
+            .map(Some)
+            .ok_or(wrong(field, "is not a whole number"))
+    }
+
+    /// Sorted, each once.
+    pub fn percentages(&mut self, field: &'static str) -> Result<Vec<u8>, Invalid> {
+        let Some(value) = self.take(field) else {
+            return Ok(vec![]);
+        };
+        let percentage = |one: &Value| {
+            let one = one.as_u64().and_then(|one| u8::try_from(one).ok());
+            one.filter(|one| (1..=100).contains(one))
+        };
+        let all = value.as_array().and_then(|all| {
+            let all = all.iter().map(percentage);
+            all.collect::<Option<std::collections::BTreeSet<_>>>()
+        });
+        all.map(|all| all.into_iter().collect())
+            .ok_or(wrong(field, "is not a list of whole numbers from 1 to 100"))
+    }
+
+    pub fn color(&mut self, field: &'static str) -> Result<Option<String>, Invalid> {
+        let color = self.text(field)?;
+        let is_color = |text: &str| {
+            let digits = text.strip_prefix('#');
+            digits.is_some_and(|it| it.len() == 6 && it.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        match color {
+            Some(color) if !is_color(&color) => {
+                Err(wrong(field, "is not a colour such as #2f80ed"))
+            }
+            color => Ok(color),
+        }
+    }
+
+    /// What nobody here has a name for.
+    pub fn others(self) -> Extras {
+        self.0.into_iter().collect()
+    }
+}
+
+/// For a field that has to be there.
+pub fn there<T>(field: &'static str, value: Option<T>) -> Result<T, Invalid> {
+    value.ok_or(wrong(field, "is missing"))
+}

@@ -1,0 +1,15 @@
+{
+  "about": [
+    "claude-code",
+    "five_hour|Large|"
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "here": false,
+  "name": "alert.limit",
+  "revision": 1,
+  "schemaVersion": 1,
+  "value": {
+    "at": [],
+    "on": true
+  }
+}

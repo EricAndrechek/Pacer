@@ -23,6 +23,8 @@ pub enum Command {
     /// Reads the rest itself.
     Update(Vec<OsString>),
     Online(Vec<OsString>),
+    Projects(Vec<OsString>),
+    Config(Vec<OsString>),
     Telemetry(Vec<OsString>),
 }
 
@@ -34,6 +36,8 @@ pub struct DaemonArgs {
     pub in_background: bool,
     /// For as long as whoever started it is there.
     pub while_stdin_open: bool,
+    /// Where the widgets of the Mac app find what they draw.
+    pub widget_file: Option<PathBuf>,
 }
 
 /// [`DaemonArgs::in_background`], as it is typed.
@@ -94,6 +98,7 @@ pacer keeps track of what coding agents use.
   pacer setup     connects Pacer to Claude Code, after showing what it changes
   pacer doctor    whether everything works, and what to do if not
   pacer usage     tokens and cost, by day, month, model, project and more
+  pacer projects  the projects, and which of them are one
   pacer gate      whether there is room to go on before a rate limit; stops work
                   in time
   pacer status    the last answer of `pacer gate`, for many readers at once
@@ -105,6 +110,7 @@ pacer keeps track of what coding agents use.
   pacer daemon    reads what is new as it comes, and answers other programs
   pacer online    what the daemon asks servers for, and whether it does
   pacer telemetry what it tells Pacer's makers, and whether it does
+  pacer config    everything that can be set: budgets, alerts, collections
   pacer update    looks for a newer version and installs it
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
@@ -166,6 +172,8 @@ How Pacer.app starts it, as nothing else there can say so:
                      on a Mac it makes way for what you work with
   --while-stdin-open ends when its input does, which is when whoever started it
                      has ended, however that came
+  --widget-file FILE keeps in FILE what the widgets draw, as they can open
+                     nothing else of Pacer's
 ";
 
 pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
@@ -179,6 +187,8 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("setup") => Ok(Command::Setup(rest(words)?)),
             Some("doctor") => Ok(Command::Doctor(rest(words)?)),
             Some("online") => Ok(Command::Online(rest(words)?)),
+            Some("projects") => Ok(Command::Projects(rest(words)?)),
+            Some("config") => Ok(Command::Config(rest(words)?)),
             Some("telemetry") => Ok(Command::Telemetry(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
@@ -215,6 +225,9 @@ fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
             }
             Long(IN_BACKGROUND) => asked.in_background = true,
             Long("while-stdin-open") => asked.while_stdin_open = true,
+            Long("widget-file") => {
+                asked.widget_file = Some(words.value().map_err(misused)?.into());
+            }
             other => return Err(misused(other.unexpected())),
         }
     }
@@ -369,10 +382,11 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse("daemon --in-background --while-stdin-open"),
+            parse("daemon --in-background --while-stdin-open --widget-file w"),
             Ok(Command::Daemon(DaemonArgs {
                 in_background: true,
                 while_stdin_open: true,
+                widget_file: Some("w".into()),
                 ..DaemonArgs::default()
             }))
         );
@@ -403,6 +417,7 @@ mod tests {
             "daemon --port many",
             "daemon --port 65536",
             "daemon --token-file t",
+            "daemon --widget-file",
         ] {
             let failure = parse(line).expect_err(line);
             assert_eq!(failure.code, 1, "{line}");
