@@ -1,0 +1,177 @@
+import Foundation
+import PacerClient
+import PacerCore
+@testable import PacerFeed
+import PacerTestSandbox
+import Testing
+
+/// What the menu bar makes of the daemon's answers: of the recorded ones that the Rust tests check
+/// too, and of small ones for what those do not have.
+@Suite struct MenuBarNumbersTests {
+    private static let api = URL(filePath: #filePath)
+        .appending(path: "../../../../core/testdata/api").standardizedFileURL
+    private static let first = "aaaaaaaa-1111-4111-8111-0000000000a1"
+
+    private static func recorded(_ name: String) -> String {
+        try! String(contentsOf: api.appending(path: name), encoding: .utf8)
+    }
+
+    private func asking<Value>(_ answer: @escaping @Sendable (FakeDaemon.Request) -> Void,
+                               _ ask: (PacerClient) async throws -> Value) async throws -> (Value, [String]) {
+        let daemon = FakeDaemon(answer)
+        defer { daemon.stop() }
+        return (try await ask(PacerClient(socket: daemon.socket)), daemon.questions)
+    }
+
+    private static func snapshot(_ windows: String) -> String {
+        """
+        {"generatedAt":"2026-10-15T20:00:00Z","cost":{"todayUSD":0,"weekUSD":0,"monthUSD":0,"allTimeUSD":0},
+        "tokens":{"todayInput":0,"todayOutput":0,"todayCacheRead":0,"todayTotal":0},"dataSource":{},
+        "limits":{\(windows)}}
+        """
+    }
+
+    private static func window(_ identity: String, _ label: String, _ group: String, _ used: Double) -> String {
+        """
+        {"identity":"\(identity)","label":"\(label)","group":"\(group)","usedPercent":\(used),
+        "sampledAt":"2026-10-15T19:58:00Z"}
+        """
+    }
+
+    // MARK: - Limits
+
+    @Test func theLimitsOfTheAccountThatIsLoggedIn() async throws {
+        let (limits, questions) = try await asking({ $0.answer(body: Self.recorded("snapshot.json")) }) {
+            try await ShownLimits($0, .init(account: nil, pinned: []))
+        }
+        #expect(questions == ["/v1/snapshot"])
+        #expect(limits.windows.prefix(2).map(\.displayName) == ["5-hour", "7-day"])
+        #expect(limits.windows.first?.usedPercentage == 37)
+        #expect(limits.windows.first?.duration == MenuBarWindows.fiveHourDuration)
+        #expect(limits.pinned.isEmpty)
+    }
+
+    @Test func anAccountWithAChipHasItsNameAndItsLimits() async throws {
+        let (limits, questions) = try await asking({ request in
+            let isList = request.path == "/v1/accounts"
+            request.answer(body: Self.recorded(isList ? "accounts.json" : "snapshot.json"))
+        }) { try await ShownLimits($0, .init(account: nil, pinned: [Self.first])) }
+        #expect(questions == ["/v1/snapshot", "/v1/accounts", "/v1/snapshot?account=\(Self.first)"])
+        #expect(limits.pinned[Self.first]?.name == "Account 00a1")
+        #expect(limits.pinned[Self.first]?.windows.count == limits.windows.count)
+    }
+
+    private func items(_ windows: String) async throws -> [MenuBarWindowItem] {
+        try await asking({ $0.answer(body: Self.snapshot(windows)) }) { try await $0.snapshot().limits.items }.0
+    }
+
+    @Test func oneThatWasNeverReadHasBothWithoutANumber() async throws {
+        let items = try await items("")
+        #expect(items.map(\.key) == ["five_hour", "seven_day"])
+        #expect(items.allSatisfy { $0.usedPercentage == nil })
+    }
+
+    /// The Ultra plan has no limit for a session, so there is none to say "—" of.
+    @Test func aWeekWithoutASessionIsAPlanWithoutOne() async throws {
+        let week = Self.window("seven_day", "7-day", "weekly", 12)
+        #expect(try await items(#""sevenDay":\#(week)"#).map(\.key) == ["seven_day"])
+    }
+
+    @Test func thoseOfOneModelComeAfterTheWeek() async throws {
+        let fable = Self.window("weekly_scoped|Fable|", "Fable", "weekly", 49)
+        let week = Self.window("seven_day", "7-day", "weekly", 12)
+        let five = Self.window("five_hour", "5-hour", "session", 3)
+        let items = try await items(#""scoped":[\#(fable)],"sevenDay":\#(week),"fiveHour":\#(five)"#)
+        #expect(items.map(\.displayName) == ["5-hour", "7-day", "Fable"])
+        #expect(items.map(\.isScoped) == [false, false, true])
+    }
+
+    // MARK: - Today
+
+    private static func usage(_ rows: [String]) -> String {
+        #"{"generatedAt":"2026-10-15T20:00:00Z","rows":[\#(rows.joined(separator: ","))]}"#
+    }
+
+    private static func row(_ model: String, last: String, cost: String, unpriced: Int = 0) -> String {
+        """
+        {"model":"\(model)","requests":1,"sessions":1,"lastAt":"2026-10-15T\(last):00Z","input":1,"output":20,
+        "cacheRead":300,"cacheCreation5m":4000,"cacheCreation1h":50000,"costUSD":\(cost),"unpriced":\(unpriced)}
+        """
+    }
+
+    private static let noon = Date(timeIntervalSince1970: 1_792_065_600)
+
+    @Test func todayIsTheSumOfItsModels() async throws {
+        let body = Self.usage([
+            Self.row("claude-opus-5-5", last: "09:00", cost: "1.25"),
+            Self.row("claude-new-1", last: "11:00", cost: "null", unpriced: 1),
+        ])
+        let (today, questions) = try await asking({ $0.answer(body: body) }) {
+            try await TodaysUse($0, .init(account: "b"), now: Self.noon)
+        }
+        #expect(questions == ["/v1/usage?from=\(DayKey.of(Self.noon))&grain=all&by=model&account=b"])
+        #expect(today.costUSD == 1.25)
+        #expect(today.tokens == 2 * 54_321)
+        #expect(today.latestModel == "claude-new-1")
+        #expect(today.unpricedModels == ["claude-new-1"])
+    }
+
+    @Test func inTheMorningTheModelIsYesterdays() async throws {
+        let (today, questions) = try await asking({ request in
+            let rows = request.number == 0 ? [] : [Self.row("claude-opus-5-5", last: "09:00", cost: "1.25")]
+            request.answer(body: Self.usage(rows))
+        }) { try await TodaysUse($0, .init(account: nil), now: Self.noon) }
+        #expect(questions.count == 2)
+        #expect(today.costUSD == 0)
+        #expect(today.latestModel == "claude-opus-5-5")
+    }
+
+    // MARK: - The accounts in the menu
+
+    private func blocks(_ accounts: String, scope: String? = nil) async throws -> ([MenuBlock], [String]) {
+        try await asking({ request in
+            request.answer(body: request.path == "/v1/accounts" ? accounts : Self.recorded("snapshot.json"))
+        }) { try await MenuBlock.read($0, .init(scope: scope, opening: 1)) }
+    }
+
+    private static func accounts(_ parallelism: String, _ accounts: [(id: String, active: Bool, sessions: Int)]) -> String {
+        let listed = accounts.map {
+            """
+            {"id":"\($0.id)","label":"Login \($0.id)","displayName":"\($0.id)","isActive":\($0.active),
+            "unattributed":false,"activeSessions":\($0.sessions)}
+            """
+        }
+        return """
+        {"generatedAt":"2026-10-15T20:00:00Z","activeAccountId":"a","parallelism":"\(parallelism)",
+        "accounts":[\(listed.joined(separator: ","))]}
+        """
+    }
+
+    @Test func somebodyWithOneAccountSeesNoName() async throws {
+        let (blocks, _) = try await blocks(Self.accounts("single", [("a", true, 1)]))
+        #expect(blocks.map(\.name) == [nil])
+        #expect(blocks.map(\.signedIn) == [nil])
+    }
+
+    @Test func ofSeveralOnlyTheOneLoggedInIsShown() async throws {
+        let (blocks, questions) = try await blocks(Self.accounts("sequential", [("a", true, 1), ("b", false, 0)]))
+        #expect(blocks.map(\.name) == ["Login a"])
+        #expect(blocks.map(\.signedIn) == [true])
+        #expect(questions == ["/v1/accounts", "/v1/snapshot"])
+    }
+
+    @Test func orTheOneThatIsLookedAt() async throws {
+        let (blocks, questions) = try await blocks(
+            Self.accounts("sequential", [("a", true, 1), ("b", false, 0)]), scope: "b")
+        #expect(blocks.map(\.name) == ["Login b"])
+        #expect(blocks.map(\.signedIn) == [false])
+        #expect(questions.last == "/v1/snapshot?account=b")
+    }
+
+    @Test func accountsThatAreWorkedOnAtOnceHaveABlockEach() async throws {
+        let (blocks, _) = try await blocks(
+            Self.accounts("concurrent", [("a", true, 1), ("b", false, 0), ("c", false, 2)]))
+        #expect(blocks.map(\.id) == ["a", "c"])
+        #expect(blocks.map(\.signedIn) == [true, nil])
+    }
+}

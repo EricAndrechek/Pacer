@@ -54,7 +54,7 @@ final class AnalyticsUsage {
 
     /// The Mac model, read once: `hw.model` never changes while running.
     nonisolated private static let macModel: (id: String, name: String) = {
-        let id = DailyCheckIn.sysctlString("hw.model")
+        let id = MacModelName.identifier
         return (id, MacModelName.name(for: id))
     }()
 

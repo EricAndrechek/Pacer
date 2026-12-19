@@ -26,8 +26,8 @@ public final class PacerToday {
     }
 
     private func follow(_ name: Notification.Name, of center: NotificationCenter) {
-        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+        center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
         }
     }
 

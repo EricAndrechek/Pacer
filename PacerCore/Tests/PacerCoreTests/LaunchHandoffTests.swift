@@ -121,16 +121,6 @@ struct LaunchHandoffTests {
         #expect(LaunchHandoff.appToLaunch(own: Self.buildFolder, installed: nil) == Self.buildFolder)
     }
 
-    @Test("modes that need Pacer closed do not run beside it")
-    func besideTheApp() {
-        #expect(LaunchMode.runBesideTheApp([.liveRender, .screenshot]))
-        #expect(LaunchMode.runBesideTheApp([.coldStartProbe]))
-        #expect(LaunchMode.runBesideTheApp([.tooltipSelfTest, .screenshot]))
-        #expect(!LaunchMode.runBesideTheApp([.archiveBackfill]))
-        #expect(!LaunchMode.runBesideTheApp([.archiveRoundTrip]))
-        #expect(!LaunchMode.runBesideTheApp([.accountAssign]))
-    }
-
     // MARK: The coordinator, against a recording workspace
 
     @MainActor

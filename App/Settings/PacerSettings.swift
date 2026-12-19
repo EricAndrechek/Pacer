@@ -9,24 +9,6 @@ import PacerCore
 public enum PacerSettings {
     public static var store: UserDefaults { PacerPreferences.store }
 
-    public enum MenuBarIconStyle: String, CaseIterable, Identifiable, Sendable {
-        case gaugeNeedle  = "gauge_needle"
-        case ringFill     = "ring_fill"
-        case dot          = "dot"
-        case activityRings = "activity_rings"
-
-        public var id: String { rawValue }
-
-        public var label: String {
-            switch self {
-            case .gaugeNeedle:    return "Gauge needle"
-            case .ringFill:       return "Ring fill"
-            case .dot:            return "Status dot"
-            case .activityRings:  return "Activity rings"
-            }
-        }
-    }
-
     /// The menu-bar chip model lives in PacerCore so its pure parse/serialize
     /// round trip (including scoped-window chips) is unit-testable. Re-exported
     /// here so the long-standing `PacerSettings.MenuBarChip` /
@@ -37,6 +19,7 @@ public enum PacerSettings {
     /// - `MenuBarChipItem`  — one entry in the ordered list: `.fixed(chip)` or
     ///                        `.scoped(identity:)` for a per-model window chip.
     public typealias MenuBarChip = PacerCore.MenuBarChip
+    public typealias MenuBarIconStyle = PacerCore.MenuBarIconStyle
     public typealias MenuBarChipItem = PacerCore.MenuBarChipItem
 
     public typealias Key = PacerPreferenceKeys

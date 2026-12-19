@@ -32,38 +32,10 @@ import PacerUI
 /// Drive it with `make screenshots`. Re-run it after any meaningful UI
 /// change so the README images don't drift from the real app.
 @MainActor
-enum ScreenshotMode {
+extension ScreenshotMode {
     /// Engine warmed over the seeded in-memory store, injected into every
     /// captured scene so engine-powered cards render real answers.
     @MainActor private static var screenshotEngine: UsageIntelligenceEngine?
-
-    /// True when launched for a screenshot run.
-    static var isActive: Bool {
-        LaunchMode.isActive(.screenshot)
-    }
-
-    /// The version the README's sidebar footer and status menu show, pinned
-    /// like its clock (`ScreenshotClock`): the run is a Debug build, which
-    /// would read "dev", and a version that followed each release would put a
-    /// screenshot commit on the first PR after it whatever that PR changed.
-    /// Bump it by hand when the README should show a newer number.
-    static let pinnedVersion = AppVersionLabel(kind: .release("0.9.4"))
-
-    /// `LayoutShiftProbe` records each named view's frame (window points,
-    /// top-left) here, in a screenshot run only, for crops of the real window.
-    static let recordsViewFrames = isActive
-    @MainActor static var viewFrames: [String: CGRect] = [:]
-
-    /// Output directory for the PNGs. `PACER_SCREENSHOT_DIR` (the make
-    /// target passes an absolute path) or `./screenshots` relative to
-    /// the launch CWD as a fallback.
-    static var outputDirectory: URL {
-        if let dir = ProcessInfo.processInfo.environment["PACER_SCREENSHOT_DIR"], !dir.isEmpty {
-            return URL(fileURLWithPath: dir, isDirectory: true)
-        }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("screenshots", isDirectory: true)
-    }
 
     // MARK: - Capture driver
 
@@ -1331,33 +1303,6 @@ enum ScreenshotMode {
     /// environment value, because the real window's environment is `PacerApp`'s
     /// rather than the harness's; `ContentView` reads it when it builds the tab.
     @MainActor static var projectsInitialScope: String?
-
-    /// This run photographs the app's real window (a README run with the
-    /// capture helper), rather than only rendering views off-screen.
-    static var capturesRealWindow: Bool {
-        isActive && !LiveRenderMode.isActive && captureDirectory != nil
-    }
-
-    /// On a CI runner the window is made key — colour traffic lights — which
-    /// means activating the app. Never anywhere else.
-    static var activatesForCapture: Bool {
-        capturesRealWindow && ProcessInfo.processInfo.environment["CI"] == "true"
-    }
-
-    /// True for a window placed by `place` beneath the desktop picture —
-    /// covered on every display, so the one place a local run may show it.
-    @MainActor static func isBeneathWallpaper(_ window: NSWindow) -> Bool {
-        window.level.rawValue < Int(CGWindowLevelForKey(.desktopWindow))
-    }
-
-    /// Where `bin/pacer-screenshot-capture.swift` listens for requests. Set by
-    /// `make screenshots`, which starts it; without it there is nothing to
-    /// capture a window with, and the window scenes fail.
-    private static var captureDirectory: URL? {
-        guard let dir = ProcessInfo.processInfo.environment["PACER_SCREENSHOT_CAPTURE_DIR"],
-              !dir.isEmpty else { return nil }
-        return URL(fileURLWithPath: dir, isDirectory: true)
-    }
 
     /// Render a window scene in the app's **real** window and have the capture
     /// helper photograph it through the window server.

@@ -58,6 +58,18 @@ struct BackgroundAgentTests {
         await it.agent.endChild()
     }
 
+    @Test func anEngineThatHangsIsRegisteredAnew() async throws {
+        let it = try Setup(.enabled)
+        #expect(await it.agent.startAnew(inBackground: true).registration == .on)
+        #expect(it.service.calls == ["unregister", "register"])
+
+        let turnedOff = try Setup(.requiresApproval)
+        #expect(await turnedOff.agent.startAnew(inBackground: true).endsWithApp)
+        #expect(turnedOff.service.calls == [])
+        try await turnedOff.until { turnedOff.starts().count == 1 }
+        await turnedOff.agent.endChild()
+    }
+
     @Test func whenMacOSRefusesTheAppRunsItItself() async throws {
         let it = try Setup(.notFound)
         it.service.refuses = true

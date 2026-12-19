@@ -79,8 +79,7 @@ enum HangReporter {
                 ? SentryDependencyContainer.sharedInstance().threadInspector.getCurrentThreadsWithStackTrace()
                 : []
             var tally = HangSchedulingTally()
-            tally.add(reading, presence: presence, screenLocked: lockRead.value(waitingUpTo: 0.1),
-                      dataPathHeld: DataPathActivity.shared.isHeld)
+            tally.add(reading, presence: presence, screenLocked: lockRead.value(waitingUpTo: 0.1))
             scheduling.withLock { $0 = tally }
             // Displays asleep, or the screen locked with nothing of Pacer on
             // screen (#616): nobody could feel it, so counted, not sent
@@ -100,7 +99,6 @@ enum HangReporter {
             // One more reading per heartbeat (5 s), only while stuck.
             let reading = SchedulingSnapshot.read()
             let presence = AppPresence.current
-            let held = DataPathActivity.shared.isHeld
             let lockRead = ScreenLock.PendingRead.start()
             // The marker first: it is what a force-quit leaves behind, and the
             // window server is the one thing a hang may be waiting on.
@@ -109,7 +107,7 @@ enum HangReporter {
                 try? marker.write(to: url)
             }
             let locked = lockRead.value(waitingUpTo: 0.5)
-            scheduling.withLock { $0?.add(reading, presence: presence, screenLocked: locked, dataPathHeld: held) }
+            scheduling.withLock { $0?.add(reading, presence: presence, screenLocked: locked) }
         case .ended(let hang):
             if let url = HangMarker.defaultURL() { HangMarker.remove(at: url) }
             let ms = hang.duration * 1000

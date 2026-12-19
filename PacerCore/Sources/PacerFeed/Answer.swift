@@ -35,14 +35,16 @@ extension View {
     ///   equal to the one before redraws nothing.
     /// - The day is a part of every question, as no topic tells that one ended. A question about
     ///   the last minutes takes `PacerViewClock.minute.now` into it.
+    /// - `least` is for what need not follow every change: while an agent works there is one each
+    ///   second.
     ///
     /// AGENTS.md, "How a view gets its numbers", has a whole card.
     public func reads<Question: Equatable & Sendable, Value: Equatable & Sendable>(
         _ answer: Binding<Answer<Value>>, on topics: Set<Topic>, for question: Question,
-        feed: CoreFeed = .shared,
+        atMostEvery least: Duration = .seconds(1), feed: CoreFeed = .shared,
         _ read: @escaping @Sendable (PacerClient, Question) async throws -> Value
     ) -> some View {
-        modifier(Reads(answer: answer, topics: topics, question: question, feed: feed, read: read))
+        modifier(Reads(answer: answer, topics: topics, question: question, least: least, feed: feed, read: read))
     }
 }
 
@@ -50,6 +52,7 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
     @Binding var answer: Answer<Value>
     let topics: Set<Topic>
     let question: Question
+    let least: Duration
     let feed: CoreFeed
     let read: @Sendable (PacerClient, Question) async throws -> Value
 
@@ -66,7 +69,9 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
         content.task(id: Key(question: question, topics: topics, day: PacerToday.shared.key)) {
             if answer.value != nil, asked != question { answer.isOfAnother = true }
             asked = question
-            await Reading(feed: feed, topics: topics, question: question, read: read).run { result in
+            let reading = Reading(
+                feed: feed, topics: topics, question: question, read: read, pace: .init(least: least))
+            await reading.run { result in
                 switch result {
                 case .success(let value):
                     if answer.value != value { answer.value = value }
@@ -99,7 +104,7 @@ struct Reading<Question: Sendable, Value: Sendable> {
 
         /// So that one question keeps the daemon busy for a tenth of the time, and no more: one
         /// over a whole history takes seconds.
-        func after(_ took: Duration) -> Duration { min(max(took * 9, least), most) }
+        func after(_ took: Duration) -> Duration { max(min(took * 9, most), least) }
     }
 
     @MainActor

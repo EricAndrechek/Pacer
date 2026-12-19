@@ -1,8 +1,8 @@
 import Foundation
 import PacerCore
 
-/// Supplies `X-Pacer-Id` to the two requests Pacer makes to its own site (the
-/// Sparkle appcast and the curated price history). Lives here because the id
+/// Supplies `X-Pacer-Id` to the one request the app makes to Pacer's own site,
+/// for the Sparkle appcast. Lives here because the id
 /// is the PostHog distinct id and the toggle is "Usage data"; PacerCore only
 /// sees a header closure. Plan: docs/telemetry-plan.md, "Feed requests".
 ///
@@ -33,9 +33,5 @@ enum FeedRequestIdentity {
             for (k, v) in FeedRequestHeaders.buildHeader(TelemetryController.buildConfig) { h[k] = v }
         }
         return h
-    }
-
-    static func installPriceHistoryHeaders() {
-        FeedRequestHeaderProvider.priceHistory.setExtra { appHeaders() }
     }
 }

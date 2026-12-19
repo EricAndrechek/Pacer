@@ -199,4 +199,18 @@ struct ReadsTests {
         window.contentView = nil
         rig.feed.stop()
     }
+    /// As the menu's content is while the menu is closed: it has to be right, and of the right
+    /// size, at the moment it opens.
+    @Test func whatIsInNoWindowIsReadToo() async {
+        let rig = Rig()
+        await rig.start()
+        let stage = Stage()
+        let host = NSHostingView(rootView: Card(stage: stage, feed: rig.feed))
+        host.layoutSubtreeIfNeeded()
+        #expect(await until { stage.drawn.last?.value == "acme" })
+        stage.account = "globex"
+        #expect(await until { stage.drawn.last?.value == "globex" })
+        withExtendedLifetime(host) {}
+        rig.feed.stop()
+    }
 }

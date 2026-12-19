@@ -86,7 +86,6 @@ final class UpdateInstallScheduler {
     /// Sparkle is about to relaunch Pacer (any install, the dialog's too).
     @ObservationIgnored private(set) var isRelaunchingForUpdate = false
 
-    @ObservationIgnored private var storeReady = false
     @ObservationIgnored private let launchedAt = Date()
     @ObservationIgnored private var lastResignedActive: Date?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -122,9 +121,6 @@ final class UpdateInstallScheduler {
     }
 
     // MARK: - From the app
-
-    /// The store is open: no migration can be running any more.
-    func noteStoreReady() { storeReady = true }
 
     /// The updater the scheduler arms. `PacerUpdater` hands it over once
     /// Sparkle's controller exists; the timer starts if an update was pending
@@ -278,9 +274,6 @@ final class UpdateInstallScheduler {
 
     func noteRelaunching() {
         isRelaunchingForUpdate = true
-        // Sparkle relaunches the new version from here; the crash relauncher
-        // starting this one again would race it (#412).
-        CrashRelauncher.standDown()
     }
 
     /// "Restart to Update" / "Update to … — Restart" (`UpdateStatus.installNow`):
@@ -495,9 +488,7 @@ final class UpdateInstallScheduler {
         var signals = UpdateInstallPolicy.Signals(
             sinceReady: now.timeIntervalSince(readyAt),
             sinceUsed: now.timeIntervalSince(lastUsed),
-            // The arena's idle clock: the window server's time since the last
-            // input event, read, never posted.
-            userIdle: ArenaBudgetSignals.current().idleSeconds,
+            userIdle: Self.secondsSinceInput,
             pacerActive: NSApp.isActive,
             // A menu tracks in its own run-loop mode, the status item's and
             // the main menu's alike. Asked of the run loop rather than kept
@@ -508,10 +499,17 @@ final class UpdateInstallScheduler {
             // `wasOpen` is what the relaunch restores (MainWindowPlacement),
             // so a minimised or hidden dashboard counts: it comes back on
             // screen.
-            dashboardOpen: dashboardOnScreen || MainWindowPlacement.wasOpen,
-            storeOpening: !storeReady)
+            dashboardOpen: dashboardOnScreen || MainWindowPlacement.wasOpen)
         tuning.adjustSignals?(&signals)
         return signals
+    }
+
+    /// Since the last event of any keyboard, mouse or trackpad. Read from the window server,
+    /// which asks for no permission; nothing is ever posted.
+    private static var secondsSinceInput: TimeInterval {
+        // `kCGAnyInputEventType`, which Swift has no name for.
+        guard let any = CGEventType(rawValue: ~0) else { return 0 }
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
     }
 }
 

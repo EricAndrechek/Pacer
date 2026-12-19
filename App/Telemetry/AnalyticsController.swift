@@ -46,7 +46,7 @@ final class AnalyticsController {
             appBuild: info["CFBundleVersion"] as? String ?? "0",
             buildConfig: TelemetryController.buildConfig,
             macOS: "\(os.majorVersion).\(os.minorVersion)")
-        let queueURL = try? PacerStore.sharedContainerURL()
+        let queueURL = AppGroup.folder?
             .appendingPathComponent("PostHog", isDirectory: true)
             .appendingPathComponent("queue.json")
         AnalyticsProfile.shared.use(fileURL: queueURL?.deletingLastPathComponent()

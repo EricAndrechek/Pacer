@@ -33,7 +33,7 @@ final class UpdateStatus {
     var forced: UpdateState?
 
     private init() {
-        version = ScreenshotMode.isActive && !LiveRenderMode.isActive
+        version = ScreenshotMode.isActive && !LaunchMode.isActive(.liveRender)
             ? ScreenshotMode.pinnedVersion
             : Self.currentVersion
     }

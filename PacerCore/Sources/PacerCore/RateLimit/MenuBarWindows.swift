@@ -76,6 +76,19 @@ public enum MenuBarWindows {
         group == "session" ? fiveHourDuration : sevenDayDuration
     }
 
+    /// The two that every plan has, before anything was read of them.
+    public static let unread = [RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay].map { key in
+        MenuBarWindowItem(
+            key: key, displayName: name(of: key), usedPercentage: nil, resetsAt: nil,
+            duration: key == RateLimitWindowName.fiveHour ? fiveHourDuration : sevenDayDuration,
+            group: "", isScoped: false)
+    }
+
+    /// Of one of those two.
+    public static func name(of key: String) -> String {
+        key == RateLimitWindowName.fiveHour ? "5-hour" : "7-day"
+    }
+
     /// Legacy stored icon-driver value (empty string) that historically meant
     /// "auto / the window in effect", resolving to the 5-hour window. The driver
     /// is now chosen **explicitly** (the picker offers no "Auto" row; the default

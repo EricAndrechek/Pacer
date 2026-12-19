@@ -12,12 +12,6 @@ enum MainWindowPlacement {
     static var wasOpen: Bool { false }
 }
 
-/// The crash relauncher (#412). Not started here: nothing relaunches the test
-/// app but Sparkle.
-enum CrashRelauncher {
-    static func standDown() {}
-}
-
 /// The `X-Pacer-Id` header. The local feed has no use for one.
 enum FeedRequestIdentity {
     static func idHeader() -> [String: String] { [:] }
@@ -28,9 +22,4 @@ enum FeedRequestIdentity {
 enum ScreenshotMode {
     static var isActive: Bool { false }
     static let pinnedVersion = AppVersionLabel(kind: .release("0.0.0"))
-}
-
-/// Pacer's off-screen render run. Never this app.
-enum LiveRenderMode {
-    static var isActive: Bool { false }
 }

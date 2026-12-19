@@ -1,16 +1,13 @@
 import AppKit
 import SwiftUI
-import SwiftData
 import PacerCore
 
 /// Realize a SwiftUI view in an off-screen window, let its lifecycle run, and
 /// write a PNG.
 ///
-/// Extracted from `ScreenshotMode` so the live-store renderer can use the same
-/// path rather than a second copy of it. The subtlety worth keeping in one
-/// place: a one-shot `ImageRenderer` pass captures before `@Query` has fetched
-/// and before the `@State` scan-tick caches have refreshed, so cards come out
-/// empty. A real window plus a spun run loop is what makes them populate.
+/// Not `ImageRenderer`, whose one pass is over before any view has its answer from
+/// the daemon, so that cards come out empty. A real window and a run loop that
+/// turns is what fills them.
 @MainActor
 enum OffscreenRenderer {
 
@@ -20,20 +17,13 @@ enum OffscreenRenderer {
         name: String,
         width: CGFloat,
         scheme: ColorScheme,
-        container: ModelContainer,
-        engines: EngineHost? = nil,
-        engine: UsageIntelligenceEngine? = nil,
         @ViewBuilder _ content: () -> some View
     ) async {
         let inner = content()
-            .modelContainer(container)
-            .environment(\.usageEngine, engine ?? engines?.global)
-            .environment(\.usageEngines, engines)
             .frame(width: width)
             .padding(28)
-            // See ScreenshotMode's canvas note: `windowBackgroundColor` is the
-            // card fill itself on macOS 26+, so a card rendered on it has no
-            // visible edge.
+            // Not `windowBackgroundColor`, which from macOS 26 is what a card is
+            // filled with: a card drawn on it has no edge.
             .background(Color(nsColor: .underPageBackgroundColor))
             .preferredColorScheme(scheme)
 
@@ -63,14 +53,10 @@ enum OffscreenRenderer {
         window.contentView = hosting
         window.orderFrontRegardless()
 
-        // Spin the run loop so SwiftUI mounts, @Query fetches land, the
-        // @State scan-tick caches refresh, and Charts lay out.
-        //
-        // Generous, and deliberately so: at 2.6 s the Now tile captured before
-        // its engine answers arrived, so the render showed a bare card and
-        // sent me looking for a bug the live app did not have. A renderer that
-        // under-waits does not fail — it lies.
-        await settle(seconds: 5.0)
+        // For SwiftUI to mount it and ask, and then for the answers. One that
+        // waits too short does not fail, it lies: a card without its numbers
+        // looks like a fault of the app.
+        await settle(seconds: 1.0)
         await awaitLoads(name)
         // Measure again now the page has loaded. The size above was taken at
         // mount, before any card's state arrived; a card that grows when it
@@ -88,10 +74,8 @@ enum OffscreenRenderer {
         hosting.displayIfNeeded()
         await settle(seconds: 1.0)
 
-        // Closed, not just ordered out: an earlier page's views keep their
-        // `.task` loops (NowStrip reads once a second) for as long as the window
-        // lives, and each tick is a tracked load the idle wait would have to
-        // outlast.
+        // Closed, not just ordered out: for as long as the window lives its views
+        // keep asking, and the wait for the next page would have to outlast that.
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
             log("⚠️ could not allocate bitmap for \(name)"); return
@@ -110,13 +94,9 @@ enum OffscreenRenderer {
         }
     }
 
-    /// Wait for every off-main load the views started (`RenderReadiness`), then
-    /// fail the run if one never finished.
-    ///
-    /// A fixed settle is only a floor: on a slow runner a detached read can
-    /// outlast it and the image is captured with a loading placeholder in it
-    /// (History's PROJECTS read `—`, #452). That image would be committed, so
-    /// a load that does not finish ends the run non-zero, naming it.
+    /// Waits for every answer the views asked for (`RenderReadiness`), and ends the
+    /// run if one never came: a picture with a placeholder in it would be
+    /// committed (#452).
     static func awaitLoads(_ name: String) async {
         let outcome = await RenderReadiness.shared.waitUntilIdle(timeout: .seconds(60), quiet: .milliseconds(500))
         guard case .timedOut(let pending) = outcome else { return }

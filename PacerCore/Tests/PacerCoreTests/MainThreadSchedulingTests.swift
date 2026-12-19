@@ -14,10 +14,10 @@ struct SchedulingSnapshotTests {
     func stallFragmentLocked() {
         let presence = AppPresence(policy: "regular", active: false, dashboard: .occluded,
                                    appVisible: false, menuOpen: false)
-        #expect(SchedulingLog.stallFragment(napped, presence: presence, screenLocked: true, dataPath: "idle",
+        #expect(SchedulingLog.stallFragment(napped, presence: presence, screenLocked: true,
                                             thermal: .nominal)
                 == " · nap yes · main pri 4 max 4 qos user-interactive role background"
-                + " · visible none · screen locked · data path idle"
+                + " · visible none · screen locked"
                 + " · app regular inactive · dashboard occluded · menu closed · thermal nominal")
     }
 
@@ -25,16 +25,15 @@ struct SchedulingSnapshotTests {
     func stallFragmentSeen() {
         let presence = AppPresence(policy: "regular", active: true, dashboard: .visible,
                                    appVisible: true, menuOpen: true)
-        #expect(SchedulingLog.stallFragment(awake, presence: presence, screenLocked: false, dataPath: "held",
+        #expect(SchedulingLog.stallFragment(awake, presence: presence, screenLocked: false,
                                             thermal: .serious)
                 == " · nap no · main pri 46 max 63 qos user-interactive role background"
-                + " · visible dashboard · screen unlocked · data path held"
+                + " · visible dashboard · screen unlocked"
                 + " · app regular active · dashboard visible · menu open · thermal serious")
         // Before the app's first report, with no word from the window server.
-        #expect(SchedulingLog.stallFragment(SchedulingSnapshot(), presence: .unreported, screenLocked: nil,
-                                            dataPath: "off", thermal: .nominal)
+        #expect(SchedulingLog.stallFragment(SchedulingSnapshot(), presence: .unreported, screenLocked: nil, thermal: .nominal)
                 == " · nap ? · main pri ? max ? qos ? role ?"
-                + " · visible ? · screen ? · data path off"
+                + " · visible ? · screen ?"
                 + " · app unknown inactive · dashboard closed · menu closed · thermal nominal")
     }
 
@@ -101,7 +100,7 @@ struct HangSchedulingTallyTests {
         #expect(t.visible == .nothing)
         #expect(SchedulingLog.hangFragment(t, thermal: .nominal)
                 == " · nap 3/3 · main runnable 3/3 pri 4 max 4 qos user-interactive role background"
-                + " · visible none 3/3 · screen locked 3/3 · data path held 0/3"
+                + " · visible none 3/3 · screen locked 3/3"
                 + " · app regular inactive · dashboard occluded · menu closed · thermal nominal")
     }
 
@@ -113,7 +112,7 @@ struct HangSchedulingTallyTests {
         #expect(t.visible == .dashboard)
         #expect(SchedulingLog.hangFragment(t, thermal: .serious)
                 == " · nap 0/2 · main runnable 2/2 pri 46 max 63 qos user-interactive role background"
-                + " · visible dashboard 2/2 · screen locked 0/2 · data path held 0/2"
+                + " · visible dashboard 2/2 · screen locked 0/2"
                 + " · app regular inactive · dashboard visible · menu closed · thermal serious")
     }
 
@@ -130,7 +129,7 @@ struct HangSchedulingTallyTests {
         #expect(t.visible == .dashboard)
         #expect(t.logFragment
                 == " · nap 2/3 · main runnable 2/3 waiting 1 pri 4–46 max 4 qos user-interactive role background>nonui"
-                + " · visible dashboard 1 none 2 · screen locked 2/3 · data path held 0/3"
+                + " · visible dashboard 1 none 2 · screen locked 2/3"
                 + " · app regular inactive · dashboard visible · menu closed")
     }
 
@@ -141,21 +140,8 @@ struct HangSchedulingTallyTests {
         t.add(snap(false, 46), presence: closed, screenLocked: false)
         #expect(t.visible == .menubar)
         #expect(t.logFragment.hasSuffix(
-            " · visible menubar 1/1 · screen locked 0/1 · data path held 0/1"
+            " · visible menubar 1/1 · screen locked 0/1"
                 + " · app accessory inactive · dashboard closed · menu open"))
-    }
-
-    @Test("napped while data work held the activity: it is not lifting the nap; and the activity turned off")
-    func dataPath() {
-        var held = HangSchedulingTally()
-        held.add(snap(true, 4), presence: behindLock, screenLocked: true, dataPathHeld: true)
-        held.add(snap(true, 4), presence: behindLock, screenLocked: true, dataPathHeld: true)
-        held.add(snap(true, 4), presence: behindLock, screenLocked: true, dataPathHeld: false)
-        #expect(held.logFragment.contains(" · nap 3/3 · "))
-        #expect(held.logFragment.contains(" · screen locked 3/3 · data path held 2/3 · app "))
-        var off = HangSchedulingTally()
-        off.add(snap(true, 4), presence: behindLock, screenLocked: true, dataPathHeld: nil)
-        #expect(off.logFragment.contains(" · screen locked 1/1 · data path off · app "))
     }
 
     @Test("the first reading's mirror is kept: it is the one from before the thread stuck")
@@ -179,7 +165,7 @@ struct HangSchedulingTallyTests {
         #expect(t.visible == nil)
         #expect(t.logFragment
                 == " · nap ? · main runnable 0/1 pri ? max ? qos ? role ?"
-                + " · visible ? 1/1 · screen ? · data path held 0/1"
+                + " · visible ? 1/1 · screen ?"
                 + " · app unknown inactive · dashboard closed · menu closed")
         #expect(HangMacState.scheduling(t) == ["nap": "unknown", "visible": "unknown"])
         // Unless the screen is locked: then nothing is, whoever reported what.

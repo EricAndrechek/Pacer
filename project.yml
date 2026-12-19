@@ -79,7 +79,7 @@ packages:
     exactVersion: 2.11.0
   Sentry:
     # Crash reports and usage telemetry (docs/telemetry-plan.md). App target
-    # only: the widget and the CLI never run the SDK; their crashes reach
+    # only: the widget and the engine never run the SDK; their crashes reach
     # Sentry through the app (CrashReportForwarder).
     #
     # Pinned to what the last release shipped (0.9.13 built 9.36.1; the release
@@ -102,17 +102,43 @@ targets:
       - path: App
         excludes:
           - "Info.plist"   # hand-managed below — see the `info:` block
-      # The widget *views* are also compiled into the app (not just the
-      # PacerWidgets extension) so the headless screenshot generator
-      # (`App/Background/ScreenshotMode.swift`) can render them with fake
-      # entries for the README gallery. Exclude the extension's `@main`
-      # bundle + its plist/entitlements — only the view/entry/support
-      # types are wanted here.
-      - path: Widgets
-        excludes:
-          - "Info.plist"
-          - "PacerWidgets.entitlements"
-          - "PacerWidgetsBundle.swift"
+          # Still on the old store, and so not built: each stays where it is until the package
+          # that rewrites it takes its line off this list, which then is gone
+          # (docs/mac-app-design.md, "Screens").
+          - "Views/DashboardView.swift"                     # dashboard
+          - "Views/NowStrip.swift"                          # dashboard
+          - "Views/PaceChartCard.swift"                     # dashboard
+          - "Views/DailyCostChartCard.swift"                # dashboard
+          - "Views/PerModelTodayCard.swift"                 # dashboard
+          - "Views/TodayTimelineCard.swift"                 # dashboard
+          - "Views/TodayDetailsCard.swift"                  # dashboard
+          - "Views/WeeklyComparisonCard.swift"              # dashboard
+          - "Views/HistoryView.swift"                       # history
+          - "Views/HeatmapCard.swift"                       # history
+          - "Views/DayDetailView.swift"                     # history
+          - "Views/ProjectsView.swift"                      # projects
+          - "Views/ProjectDetailView.swift"                 # projects
+          - "Views/ProjectAliasManager.swift"               # projects
+          - "Views/ProjectStatusBadge.swift"                # projects
+          - "Views/CollectionEditor.swift"                  # projects
+          - "Views/CollectionsManager.swift"                # projects
+          - "Views/ModelsView.swift"                        # models
+          - "Views/SessionDetailView.swift"                 # sheets
+          - "Views/DetailModalCards.swift"                  # sheets
+          - "Modal/PacerModalNavigation.swift"              # sheets
+          - "Views/SettingsView.swift"                      # settings
+          - "Settings/BulkMergeSheet.swift"                 # settings
+          - "Background/AdminShell.swift"                   # settings
+          - "Views/WelcomeCard.swift"                       # setup
+          - "Background/WidgetExtensionRelauncher.swift"    # widgets
+          - "Background/WidgetRefreshCoordinator.swift"     # widgets
+          - "AppIntents/PacerAppIntents.swift"              # App Intents
+          - "Export/CSVExporter.swift"                      # export
+          - "Share/ChartImageRenderer.swift"                # share
+          - "Share/ChartShareSheet.swift"                   # share
+          - "Share/ShareCard.swift"                         # share
+          - "Background/ScreenshotMode.swift"               # pictures
+          - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The Claude Code skill, shipped inside the app so it can be installed
       # into ~/.claude/skills and re-synced whenever Pacer updates itself
       # (`ClaudeSkillInstaller`). A folder reference, so the directory is
@@ -121,15 +147,6 @@ targets:
       # also the Claude Code plugin's root (#132); its manifest and hook come
       # along and the app does not use them.
       - path: Skills
-        type: folder
-        buildPhase: resources
-      # The forecast networks Pacer ships (Timestral 5M and 28M, Mistral AI,
-      # with their licence), copied verbatim into Resources/ForecastWeights/
-      # where ArenaWeightStore looks first. Gitignored and fetched by
-      # `make vendor` (bin/fetch-forecast-weights.sh) or prepare-build in CI.
-      # The App target only: PacerCore's resource bundle is copied into the
-      # widget extension too, which must not carry 132 MB of weights.
-      - path: Vendor/ForecastWeights
         type: folder
         buildPhase: resources
       # The engine (docs/mac-app-design.md): the Rust program from core/, which
@@ -159,13 +176,12 @@ targets:
         NSHumanReadableCopyright: "Copyright © 2026 Eric Andrechek"
         # LSUIElement=true makes Pacer launch as a macOS "agent" app
         # by default: no Dock icon, no menu-bar app menu, but visible
-        # menu-bar status item (the SwiftUI MenuBarExtra) and visible
+        # menu-bar status item (App/MenuBar/StatusItem.swift) and visible
         # windows when the user opens them. Pacer's AppDelegate
         # promotes activation policy to .regular when a main window
         # is visible (so the user has a Dock icon to Cmd+Q from) and
         # demotes back to .accessory when the last window closes
-        # (so closed-window state is invisible but data collection
-        # continues). This is the same shape Stats/Raycast/Rectangle
+        # (so that only the menu bar is left). This is the same shape Stats/Raycast/Rectangle
         # use — see docs/research/tcc-app-management.md for why we
         # adopted it.
         LSUIElement: true
@@ -202,12 +218,9 @@ targets:
         # without SURequireSignedFeed, and the updater refuses to start
         # (SPUUpdater.m:385-399): a Mac on that build never updates again.
         SUAllowsPackageUpdates: false
-        # Hand freed heap back to the system (#337). libmalloc reads this once,
-        # at process start, so it has to come from the launch environment.
-        # Without it, a real-store upgrade left 3.3 GB of empty-but-dirty heap
-        # regions and a 4.5 GB footprint that `malloc_zone_pressure_relief`
-        # did not reduce; with it the same run ended at 70 MB, in the same
-        # time. The `[Memory] … launch` log line says whether it took.
+        # Hand freed heap back to the system (#337), which an app that is always
+        # open owes the rest. libmalloc reads this once, at process start, so it
+        # has to come from the launch environment.
         LSEnvironment:
           MallocSpaceEfficient: "1"
         # Where crash reports and usage data go (docs/telemetry-plan.md). The
@@ -248,14 +261,6 @@ targets:
         CODE_SIGN_ENTITLEMENTS: App/Pacer.entitlements
         MARKETING_VERSION: "0.3.0"
         CURRENT_PROJECT_VERSION: "1"
-        # DuckDB, statically linked, for the immutable raw-row archive.
-        # Built by bin/build-duckdb-xcframework.sh — see docs/duckdb-archive.md
-        # for why we build rather than use the official dylib-only artifact,
-        # and which extensions are non-optional. The widget extension does NOT
-        # link it: widgets render from rollups and must not carry an
-        # analytical engine.
-        SWIFT_OBJC_BRIDGING_HEADER: App/Archive/PacerArchiveBridge.h
-        OTHER_LDFLAGS: $(inherited) -lc++ -Wl,-dead_strip
       configs:
         # Explicit, because release.yml uploads these dSYMs to Sentry: crash
         # reports from a release are symbolicated against them. Xcode's
@@ -269,34 +274,14 @@ targets:
       - package: PacerCore
         product: PacerUI
       - package: PacerCore
-        product: PacerRelaunch
+        product: PacerClient
+      - package: PacerCore
+        product: PacerFeed
       - package: Sparkle
         product: Sparkle
       - package: Sentry
         product: Sentry
-      - target: PacerWidgets
-      # The `pacer` command line (#194), at
-      # Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer. Unsigned here like
-      # everything else; bin/sign-app.sh signs it with its own entitlements
-      # before the app's seal.
-      - target: PacerCLI
-        embed: true
-        codeSign: false
-        copy:
-          destination: wrapper
-          subpath: Contents/Helpers
-      # The crash relauncher (#412), at Contents/Helpers/PacerRelauncher.
-      # Signed by bin/sign-app.sh before the app's seal, like the CLI.
-      - target: PacerRelauncher
-        embed: true
-        codeSign: false
-        copy:
-          destination: wrapper
-          subpath: Contents/Helpers
-      # Static XCFramework — linked into the binary, so there's no dylib to
-      # embed, re-sign, or subject to hardened-runtime library validation.
-      - framework: Vendor/DuckDB.xcframework
-        embed: false
+      # `- target: PacerWidgets` comes back with the package that rewrites the widgets.
 
   PacerWidgets:
     type: app-extension
@@ -339,81 +324,3 @@ targets:
       # picker on the configured widget shows no parameters, even
       # though everything compiles.
       - sdk: AppIntents.framework
-
-  # The `pacer` command line (#194). A thin `main` over the PacerPace library,
-  # which `swift test` covers. It carries Pacer's App Group so it can read the
-  # store when the local API is off, which is why it ships inside the app,
-  # signed by the same team, rather than as a separate download.
-  #
-  # An app-like bundle (`PacerCLI.app/Contents/MacOS/pacer`), not a bare tool:
-  # Apple lists who may use an App Group container as "main executables
-  # packaged in bundled structures, app extensions, App Clips, and XPC
-  # Services", and tells a standalone executable to "wrap it in an app-like
-  # structure" (developer.apple.com/documentation/xcode/accessing-app-group-
-  # containers; forums thread 721701). So: PacerCLI.app/Contents/MacOS/pacer,
-  # run by path or through the skill's link; LSUIElement keeps it out of the
-  # Dock if LaunchServices ever opens it.
-  # Target and product are PacerCLI, never "pacer": on a case-insensitive
-  # disk `pacer.app`/`Pacer.app` and the targets' `pacer.build`/`Pacer.build`
-  # intermediates are one folder each, and the two targets trampled each
-  # other (an embed that copied the app into itself; on CI, a missing `.d`).
-  PacerCLI:
-    type: application
-    platform: macOS
-    sources:
-      - path: CLI
-        excludes:
-          - "pacer.entitlements"
-          - "Info.plist"   # generated below; not a Swift source
-    # The rest of the Info.plist is generated (GENERATE_INFOPLIST_FILE); this
-    # supplement carries the one key Xcode has no INFOPLIST_KEY_ alias for.
-    # `pacer feedback` reads the DSN from here, as the app does (a public
-    # client key that can only send; empty means feedback stays local).
-    info:
-      path: CLI/Info.plist
-      properties:
-        PacerSentryDSN: $(PACER_SENTRY_DSN)
-    settings:
-      base:
-        PACER_SENTRY_DSN: https://4538a70956bdb802f903aa6ceba5ba32@o4506596663427072.ingest.us.sentry.io/4512290674049024
-        PRODUCT_NAME: PacerCLI
-        EXECUTABLE_NAME: pacer
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericandrechek.pacer.cli
-        CODE_SIGN_ENTITLEMENTS: CLI/pacer.entitlements
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Pacer command line
-        INFOPLIST_KEY_LSUIElement: YES
-        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
-        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Eric Andrechek"
-        MARKETING_VERSION: "0.3.0"
-        CURRENT_PROJECT_VERSION: "1"
-        SKIP_INSTALL: YES
-    dependencies:
-      - package: PacerCore
-        product: PacerPace
-
-  # Relaunches Pacer after it exits without quitting: a crash, a watchdog or
-  # memory kill (#412). Pacer starts one per run (App/Background/
-  # CrashRelauncher.swift has the design, and why it is not a LaunchAgent).
-  # A bare tool, not a bundle: it needs no entitlements and no App Group, only
-  # a pipe and `open`. It links PacerRelaunch alone, which has no Foundation,
-  # so it is a few hundred kilobytes and idles blocked in `read`.
-  PacerRelauncher:
-    type: tool
-    platform: macOS
-    sources:
-      - path: Relauncher
-    settings:
-      base:
-        PRODUCT_NAME: PacerRelauncher
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericandrechek.pacer.relauncher
-        # An Info.plist inside the binary, so its signature and crash reports
-        # carry this identifier rather than the bare file name.
-        GENERATE_INFOPLIST_FILE: YES
-        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
-        MARKETING_VERSION: "0.3.0"
-        CURRENT_PROJECT_VERSION: "1"
-        SKIP_INSTALL: YES
-    dependencies:
-      - package: PacerCore
-        product: PacerRelaunch
