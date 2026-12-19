@@ -99,6 +99,15 @@ impl Places {
         }
     }
 
+    /// The one of them that a Claude Code which is started here uses, if that is certain: it
+    /// takes what it is told as one folder, with every comma.
+    pub(crate) fn in_use(&self) -> Option<PathBuf> {
+        let is_named = self.config_dir.as_ref().is_some_and(|it| !it.is_empty());
+        let mut folders = self.folders();
+        let last = folders.pop();
+        last.filter(|_| !is_named || folders.is_empty())
+    }
+
     /// The folders with settings in them. The one that Claude Code makes is named also
     /// when it is not there: Claude Code may only be installed after Pacer.
     pub fn settings(&self) -> Vec<PathBuf> {

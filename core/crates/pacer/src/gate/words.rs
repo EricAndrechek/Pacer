@@ -58,6 +58,16 @@ pub fn human(seconds: impl Into<Option<i64>>) -> String {
     }
 }
 
+/// Of a limit that reset after it was last read. Nothing was read since, so what it was then
+/// is all anybody knows, and no number to show beside "has room".
+pub fn used_before(used: f64, resets_in: Option<i64>) -> String {
+    let ago = match resets_in.map(|seconds| -seconds) {
+        Some(ago) if ago >= 60 => format!("{} ago", human(ago)),
+        _ => "just now".to_owned(),
+    };
+    format!("reset {ago}, was {}%", percent(used))
+}
+
 /// The local clock, at one moment.
 #[derive(Debug, Clone, Copy)]
 pub struct Clock<'a> {

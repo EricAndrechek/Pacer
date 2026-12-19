@@ -11,6 +11,8 @@ const TRY_AGAIN_MS = 60_000
 let pacer
 let leaveAloneUntil = 0
 let wasLate = false
+// What a run says of itself, for `pacer`.
+const self = {}
 
 const plain = word => word.replace(/[^0-9A-Za-z-]/g, '').slice(0, 60)
 
@@ -25,10 +27,22 @@ async function find($) {
 }
 
 /**
+ * A run begins. It has the login that is there now, whatever the session that it goes on with
+ * was last heard on. A token in its environment counts more than the login file, and Claude
+ * Code keeps it from what it starts: `pacer` hears that there is one, and nothing else of it.
+ */
+export async function begins($) {
+  const given = [await $.env.get('CLAUDE_CODE_OAUTH_TOKEN'), await $.env.get('CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR')]
+  if (given.some(Boolean)) self.PACE_OWN_LOGIN = '1'
+  self.PACE_BEGAN = `${await $.clock.now()}`
+}
+
+/**
  * The pause `model` is in: its limit, when that resets, and the command that waits for it.
  * Nothing when there is room, and nothing when Pacer is absent, broken or has no answer.
  * `isNew` says that Pacer knows nothing of this session: it judged the login it knows, and
- * this can be another.
+ * this can be another. `before` is the login that the session used before it was resumed,
+ * where Pacer cannot tell whether it has that one now.
  */
 export async function ask($, model) {
   const now = await $.clock.now()
@@ -43,7 +57,7 @@ export async function ask($, model) {
     const file = `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
     const about = ['--model', model, '--state', file]
     // A wait outlives a Claude Code that was killed, and nobody reads it then: it ends with its parent.
-    const env = { CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
+    const env = { ...self, CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
     const { exitCode } = await $.process.run([pacer, 'gate', ...about], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
     if (exitCode !== 10) return undefined
@@ -53,7 +67,10 @@ export async function ask($, model) {
     const until = Number.isFinite(said.resetsInSeconds) ? now + said.resetsInSeconds * 1000 : undefined
     const when = until && clock(until, now)
     const isNew = said.newSession === true
-    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, wait: [pacer, 'wait', ...about], env }
+    // As everywhere else in Pacer: enough to tell one's own logins apart.
+    const before = said.loginFromBefore === true ? plain(`${said.tripAccount}`).slice(0, 8) : undefined
+    const wait = [pacer, 'wait', ...about]
+    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env }
   } catch {
     const isLate = !wasLate && (await $.clock.now()) - now >= LOOK_TAKES_MS
     leaveAloneUntil = now + (isLate ? TRY_AGAIN_MS : LEAVE_ALONE_MS)

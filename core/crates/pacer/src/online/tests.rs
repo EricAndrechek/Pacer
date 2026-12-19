@@ -90,6 +90,7 @@ fn it_says_how_things_stand() {
         ],
         now: UtcMs(4 * 60_000),
         prices: Some(Day(20_000)),
+        unanswered: None,
     };
     assert_eq!(
         says(&standing(true, [true, true], true)),
@@ -103,4 +104,33 @@ fn it_says_how_things_stand() {
     assert!(said.ends_with("The daemon asks for them, and none runs.\n"));
     let said = says(&standing(false, [true, true], true));
     assert!(said.starts_with("This Pacer was built without"), "{said}");
+}
+
+#[test]
+fn that_nobody_answered_about_prices_is_said_until_somebody_does() {
+    let folder = std::env::temp_dir().join(format!("pacer-unanswered-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let said = |on| {
+        says(&Standing {
+            can: true,
+            on: [false, on],
+            daemon_runs: true,
+            logins: vec![],
+            now: UtcMs(5 * 60_000),
+            prices: Some(Day(20_000)),
+            unanswered: Unanswered::read(&folder),
+        })
+    };
+    let fine = "Limits: off.\nPrices: on. The list here was checked on 2024-10-04.\n";
+    assert_eq!(said(true), fine);
+    unanswered::note(&folder, UtcMs(0), Some(NO_SERVER));
+    let expected = format!(
+        "{fine}  Last looked 5 min ago: no server was reached. If this computer needs a proxy, \
+         set HTTPS_PROXY where you run `pacer setup`, and run that again.\n"
+    );
+    assert_eq!(said(true), expected);
+    assert!(!said(false).contains("Last looked"));
+    unanswered::note(&folder, UtcMs(1), None);
+    assert_eq!(said(true), fine);
+    std::fs::remove_dir_all(folder).unwrap();
 }

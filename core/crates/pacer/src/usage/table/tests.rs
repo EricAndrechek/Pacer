@@ -101,6 +101,27 @@ No price is known for model-x (3 requests), so the costs leave that out.
 }
 
 #[test]
+fn a_login_has_the_name_that_every_other_command_gives_it() {
+    let id = "0b6dd5d2-1111-4222-8333-123456789abc";
+    let shown = text(
+        &[By::Of(Dim::Account)],
+        vec![
+            row(None, &[id], used(1, 1.0)),
+            row(None, &["?"], used(2, 2.0)),
+        ],
+        None,
+        &[],
+    );
+    let has = |name: &str| {
+        shown
+            .lines()
+            .any(|line| line.split("  ").next() == Some(name))
+    };
+    assert!(has("0b6dd5d2") && has("(not known)"), "{shown}");
+    assert!(!shown.contains("0b6dd5d2-"), "{shown}");
+}
+
+#[test]
 fn it_stays_within_80_columns_whatever_the_names_are() {
     let long = "a-very-long-name-".repeat(9);
     let mut huge = used(9_999_999_999, 123_456_789.12);

@@ -44,6 +44,8 @@ pub enum Back {
 pub struct Plan {
     pub settings: Vec<Settings>,
     pub unit: Option<Unit>,
+    /// The folder that the unit's are in was not there before.
+    pub made_config: bool,
     pub lingering: bool,
     /// Folders where Claude Code has us in its own lists.
     pub listed: Vec<PathBuf>,
@@ -139,6 +141,7 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
     Plan {
         settings,
         unit: unit.filter(|unit| matches!(unit.find(), Found::Same | Found::Old)),
+        made_config: record_or_none.made_config,
         lingering: record_or_none.lingering && systemd::lingers(),
         listed: listed.into_iter().collect(),
         copies: record.is_some()
@@ -155,7 +158,7 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
 /// at the last look: after a later setup, the work of somebody who came meanwhile would be
 /// counted as that one's. And it has when each login was asked with. Who sets up twice would
 /// ask too often, and be refused for a while.
-const FETCHED: [&str; 2] = [prices::FILE, "prices-looked"];
+const FETCHED: [&str; 3] = [prices::FILE, "prices-looked", "prices-trouble.json"];
 
 /// By these it is seen in a file that cannot be read as settings.
 const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];
@@ -239,6 +242,10 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     }
     if let Some(unit) = &plan.unit {
         done.service = stop(unit).err();
+        if plan.made_config && done.service.is_none() {
+            // Somebody else may have something in it by now.
+            let _ = fs::remove_dir(&here.places.config);
+        }
         moment("service");
     }
     if plan.lingering {

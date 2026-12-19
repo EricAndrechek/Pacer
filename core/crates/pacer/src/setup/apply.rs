@@ -84,6 +84,8 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
         plan.service,
         Service::Add(_) | Service::Renew(_) | Service::Start(_)
     );
+    let is_new = matches!(plan.service, Service::Add(_));
+    record.made_config |= is_new && !here.places.config.exists();
     record.write(data).map_err(cannot)?;
     moment("record");
     // Before there is a service that would tell.

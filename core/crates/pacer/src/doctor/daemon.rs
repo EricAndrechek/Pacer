@@ -15,7 +15,8 @@ use super::{Check, State};
 use crate::MAKES_NO_SENSE;
 use crate::open::{Pacer, VERSION};
 use crate::setup::{
-    Here, LOG, Record, SERVICE, STARTS, WITHIN, has_no_program, is_in_windows, why_it_ended,
+    Differs, Here, LOG, Record, SERVICE, STARTS, WITHIN, has_no_program, is_in_windows,
+    why_it_ended,
 };
 
 const ABOUT: &str = "daemon";
@@ -34,13 +35,28 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
     };
     let is_running = here.data.join("daemon.running").is_file()
         && only_one(&here.data).is_ok_and(|only| only.is_none());
+    let (data, claude) = (Differs::data(), Differs::claude());
+    let is_elsewhere = data.as_ref().is_some_and(Differs::is_named_here);
     match pacer_client::any_daemon(&here.data) {
         Some(about) => answering(here, pacer, &about, &service, checks),
         None if is_running => checks.push(restart(
             Check::todo(ABOUT, "It runs and does not answer."),
             &service,
         )),
+        // Started again, it would still not be one for this folder.
+        None if is_elsewhere => {}
         None => checks.push(absent(here, record, &systemd, &service)),
+    }
+    for differs in [data, claude].into_iter().flatten() {
+        let shell = differs.for_this_shell();
+        let way = match shell {
+            Some(_) => " Have this shell go by the service, or the service by this shell:",
+            None => "",
+        };
+        let check = Check::todo(ABOUT, format!("{}{way}", differs.text(here)));
+        let commands = shell.into_iter();
+        let commands = commands.chain([differs.for_the_service()]);
+        checks.push(commands.fold(check, Check::run));
     }
     if service.is_running && service.restarts >= MANY_RESTARTS {
         let times = service.restarts;
@@ -209,6 +225,9 @@ fn reads(pacer: &Pacer, about: &About, is_in_trouble: bool) -> Check {
             }
             let start = name.rsplit_once(' ').map_or("", |(start, _)| start);
             if about.up_to_date.iter().any(|it| it.starts_with(start)) {
+                if Differs::claude().is_some() {
+                    return Check::ok(ABOUT, "It answers.");
+                }
                 return Check::todo(
                     ABOUT,
                     "It reads other folders than this shell does: CLAUDE_CONFIG_DIR, \

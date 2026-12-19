@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use pacer_domain::gate::Unread;
 use pacer_domain::{Fact, UtcMs};
-use pacer_engine::limits::{Asked, DefaultLogin, Limits, Owners, Session};
+use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
 use pacer_platform_native::{Locations, local_zone};
 use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
@@ -18,6 +18,7 @@ use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, Write
 use super::known::{Io, Known, Trouble};
 use super::{Env, Task, answer, rotation};
 use crate::clock::clock;
+use crate::online::login_at;
 use crate::open::{Pacer, locations};
 
 /// How often a wait looks whether there is anything new. Looking costs two small reads.
@@ -192,6 +193,21 @@ impl FromStore {
         Ok(())
     }
 
+    /// The program that runs this one for its session, if it says when it began (the plugin
+    /// for agents does). Looked for each time: whose its login is can be heard later.
+    fn began(&self, now: UtcMs) -> Option<Began> {
+        let at = self.env.get("PACE_BEGAN")?.parse().ok().map(UtcMs)?;
+        if !(UtcMs(0)..=now).contains(&at) {
+            return None;
+        }
+        // A token in its environment is kept from what it starts, so that nothing here tells
+        // whose that is. Only that there is one, which counts more than a file.
+        let has_own = self.env.get("PACE_OWN_LOGIN").is_some();
+        let pacer = self.pacer.as_ref().filter(|_| !has_own);
+        let login = pacer.and_then(|pacer| login_at(pacer, &locations().ok()?, at));
+        Some(Began { at, login })
+    }
+
     fn ask<T>(
         &mut self,
         now: UtcMs,
@@ -218,6 +234,7 @@ impl FromStore {
             now,
             switched_to: heartbeat.as_ref().map(|beat| beat.active.as_str()),
             owners: &owners,
+            began: None,
         });
         self.owners = Some((of, owners));
         answer.map_err(unread)
@@ -283,7 +300,10 @@ impl Known for FromStore {
 
     fn session(&mut self, id: &str, now: UtcMs) -> Option<Session> {
         self.catch_up(now).ok()?;
-        self.ask(now, |asked| asked.session(id)).ok()?
+        let began = self.began(now);
+        let began = began.as_ref();
+        let session = |asked: &Asked<'_>| Asked { began, ..*asked }.session(id);
+        self.ask(now, session).ok()?
     }
 
     fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin> {

@@ -12,7 +12,7 @@ use pacer_ports::{Clock, NetworkError, Question, Reply, Web};
 use super::answer::{self, Heard};
 use super::file::{self, NoLogin};
 use super::files::{Files, Found, Name};
-use super::kept::{Kept, Last, Outcome};
+use super::kept::{self, Kept, Last, Outcome};
 use super::schedule::{self, ACTIVE, Decision, IDLE};
 use super::seen::{Look, Now, Seen, is_later};
 use super::telling::{Holder, Telling};

@@ -306,6 +306,7 @@ impl Gate<'_> {
             used: number(stop.percent),
             limit: number(stop.limit),
         });
+        verdict.from_before = sight.session.before.as_ref() == Some(&stop.account);
         verdict.resets_in = left;
         verdict.switch = file::outlook_word(outlook);
         self.write(&verdict);
@@ -356,6 +357,7 @@ impl Gate<'_> {
             follows_login: self.follows_login(&session),
             switch: "",
             new_session: status == "paused" && self.is_new(&session),
+            from_before: false,
             note: format!("{note}{asides}"),
         }
     }

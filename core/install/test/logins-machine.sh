@@ -103,12 +103,33 @@ shares 'and then it is the new one, from when the login came' 3 1 3
 /pacer accounts | tr '\n' ' ' | grep -q 'globex[^·]*· active login' && ok 'who is signed in' ||
   not_ok 'accounts' "$(/pacer accounts)"
 
+# What the plugin passes on of an answer to another session, which names its login.
+now=$(date -u +%s)
+printf '{"v":1,"at":%s000,"session":"s2","client":"2.1.353","account":"globex","status":200,
+  "model":"claude-opus-4-5-20251101","limits":{"unified-status":"allowed",
+  "unified-5h-utilization":"0.71","unified-5h-reset":"%s"}}' "$now" "$((now + 7190))" >/tmp/told
+mkdir -p "$data/inbox"
+mv /tmp/told "$data/inbox/plugin-1-s2.json"
+sleep 2
+
 echo 'no daemon, and the first one again'
 stop "$daemon"
 request
 sign_in acme 4
 start
 sleep 1
+# Globex is at 71% and Acme at 39%, and a stop at 50 is easier had than a full limit.
+gate() { # WHAT WORDS CAP NAME=VALUE…
+  what=$1 words=$2 cap=$3
+  shift 3
+  expect "$what" "$words" env CLAUDE_CODE_SESSION_ID=s2 "$@" /pacer gate --model opus --cap "$cap"
+}
+began=PACE_BEGAN=$(date -u +%s)000
+gate 'a session that went on waits for the one before' 'so it may still be on globex' 50
+gate 'one that is resumed has the new one' 'pace: GO.' 50 "$began"
+gate 'and waits when that is full' 'PAUSE — this login is at its limit' 30 "$began"
+gate 'with a token of its own it is not known' 'used that login before it was resumed, globex' \
+  50 "$began" PACE_OWN_LOGIN=1
 request
 # The last look is written down every five minutes. What was done since then is nobody's.
 shares 'and from its last look on it is nobody' 5 2 2

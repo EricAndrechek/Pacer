@@ -91,6 +91,45 @@ fn accounts_leave_out_what_nobody_said() {
     is_as_told("accounts-words", world, steps);
 }
 
+/// What was read of a window that has ended is no level any more, whatever stands beside it.
+#[test]
+fn after_a_reset_nothing_shows_the_number_of_before_as_if_it_stood() {
+    let world = json!({"logins": logins(), "readings": [
+        reading("acme0001-main", &short_limit(), 99, -20, json!({})),
+        reading("acme0001-main", &long_limit(), 30, 320000, json!({})),
+        reading("glob0002-side", &short_limit(), 99, -1020, json!({})),
+    ]});
+    let steps = json!([
+        {"args": ["report", "--account", "all"], "expect": {"exit": 0, "out": [
+            "acme0001 5h         reset just now, was 99%",
+            "acme0001 7d           30% used · resets in 3d 16h  (Sun 1:53 AM)",
+            "glob0002 5h         reset 17m ago, was 99%",
+        ]}},
+        {"args": ["report", "--account", "acme0001", "--window", "5h"], "expect": {"exit": 0, "out": [
+            "5h         reset just now, was 99%",
+            "other logins: 1 with room (5h reset 17m ago, was 99%)",
+        ]}},
+        {"args": ["accounts"], "expect": {"exit": 0, "out": [
+            "2 accounts",
+            "",
+            "  acme0001   max · active login",
+            "    2 sessions worked in the last 15 minutes",
+            "    5h reset just now, was 99%  7d 30%",
+            "    has room",
+            "",
+            "  glob0002",
+            "    0 sessions worked in the last 15 minutes",
+            "    5h reset 17m ago, was 99%",
+            "    has room",
+            "",
+            "Each limit belongs to a whole login: every session on that login uses the same \
+             one. With several logins, no one login's percentage says how much the machine \
+             can still do.",
+        ]}},
+    ]);
+    is_as_told("after-a-reset", world, steps);
+}
+
 #[test]
 fn a_go_and_a_pause_doubt_in_the_same_words() {
     let glob = |used| {

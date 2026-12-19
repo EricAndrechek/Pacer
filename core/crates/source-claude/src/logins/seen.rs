@@ -87,6 +87,12 @@ impl Seen {
         self.mark.is(&login.mark)
     }
 
+    /// Whether it was there at `at` for sure: a look after that found it, and it was there
+    /// since before that.
+    pub fn was_there(&self, at: UtcMs) -> bool {
+        self.is_there() && self.since <= at && at <= self.at
+    }
+
     /// Whether somebody is known from it until now.
     fn is_going_on(&self) -> bool {
         self.is_there() || (self.state == State::NotLooked && self.is_switched)

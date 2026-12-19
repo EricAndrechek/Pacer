@@ -37,6 +37,8 @@ pub struct Record {
     pub readings_since: Option<i64>,
     /// The service is ours.
     pub service: bool,
+    /// And so is the folder that programs keep their settings in, `~/.config`.
+    pub made_config: bool,
     /// Lingering was off, and setup turned it on.
     pub lingering: bool,
 }

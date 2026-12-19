@@ -35,6 +35,18 @@ pub struct Asked<'a> {
     pub switched_to: Option<&'a str>,
     /// As of `now`.
     pub owners: &'a Owners,
+    /// Of the program that asks for its session, if it says so.
+    pub began: Option<&'a Began>,
+}
+
+/// The beginning of a program that runs a session. One that was ended and is resumed is
+/// another program: it has the login that was there when it began, whatever the session was
+/// heard on before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Began {
+    pub at: UtcMs,
+    /// Whose its login is, where that is sure.
+    pub login: Option<AccountId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,6 +82,8 @@ pub struct Session {
     /// Logins it may still use, having begun before the last one changed.
     pub may_still_bill: Vec<String>,
     pub may_still_bill_since: Option<UtcMs>,
+    /// The login it used before it was resumed, where nothing tells which it has now.
+    pub before: Option<String>,
 }
 
 /// The login of sessions that have none of their own.
@@ -170,9 +184,15 @@ impl Asked<'_> {
             models,
             ..Session::default()
         };
-        let Some((account, at)) = told else {
+        let Some((mut account, mut at)) = told else {
             return Ok((!session.models.is_empty()).then_some(session));
         };
+        if let Some(began) = self.began.filter(|began| at < began.at) {
+            match began.login.as_ref().map(account_name) {
+                Some(login) if self.has_limits(&login)? => (account, at) = (login, began.at),
+                _ => session.before = Some(account.clone()),
+            }
+        }
         match owners.default_login(self.here) {
             Some(login) if login.account == account => session.since = Some(login.changed),
             // It worked on the login that was the machine's before, and has had no answer
@@ -195,6 +215,14 @@ impl Asked<'_> {
         session.may_still_bill = owners.may_be_on(&id, &account, at).into_iter().collect();
         session.account = Some(account);
         Ok(Some(session))
+    }
+
+    /// Whether a limit of `account` is known that can stop anything. Without one a gate has no
+    /// reason to, however full they are.
+    fn has_limits(&self, account: &str) -> StoreResult<bool> {
+        let found = windows::read(self.views, self.agent, self.now, self.owners)?;
+        let mut windows = found.limits.iter().map(|limit| &limit.window);
+        Ok(windows.any(|window| window.account == account && !window.is_due()))
     }
 
     /// The models a session asked lately, the latest first. Only if the store has its

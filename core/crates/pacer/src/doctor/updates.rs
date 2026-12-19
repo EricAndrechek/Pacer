@@ -25,11 +25,13 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, now: UtcMs, checks: &mut Vec<Che
 }
 
 fn finding(trouble: &Trouble, now: UtcMs) -> Check {
-    let how_long = since(now, trouble.since);
-    let text = format!(
-        "Pacer has not been able to update itself for {how_long}: {}.",
-        trouble.why
-    );
+    let text = match since(now, trouble.since) {
+        Some(how_long) => format!(
+            "Pacer has not been able to update itself for {how_long}: {}.",
+            trouble.why
+        ),
+        None => format!("Pacer could not update itself just now: {}.", trouble.why),
+    };
     if trouble.refused {
         // Waiting does not change what a server sent that was not accepted.
         Check::todo(ABOUT, text)
@@ -65,6 +67,11 @@ mod tests {
             check.text.contains("for 3 days") && check.text.contains("did not come from Pacer")
         );
         assert!(!check.run.is_empty());
+        assert!(
+            finding(&trouble, UtcMs(60_000))
+                .text
+                .starts_with("Pacer could not update itself just now: what the server sent")
+        );
         trouble.refused = false;
         assert_eq!(finding(&trouble, UtcMs(3 * day)).state, State::Note);
     }

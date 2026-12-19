@@ -11,6 +11,7 @@ use super::plan::{Plan, Service, Why};
 use super::requests::{Apart, Not, Other, Requests};
 use super::service::{LOG, NAME};
 use super::{Here, apply};
+use crate::doctor::wrapped;
 use crate::update::once_a_daemon_runs;
 
 mod removing;
@@ -303,7 +304,9 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             "Set PACER_DATA_DIR to the same in both, and run `pacer setup` again.".into(),
         ]);
     }
-    if !plan.kept.is_empty() {
+    // Said below, with what it comes to.
+    let differs = plan.differs.as_ref().map(|differs| differs.name);
+    if plan.kept.iter().any(|name| Some(*name) != differs) {
         // Never what they are: an address can have a password in it.
         text.part([
             format!("Kept from last time: {}.", plan.kept.join(", ")),
@@ -312,6 +315,14 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
                 plan.kept[0]
             ),
         ]);
+    }
+    if let Some(differs) = &plan.differs {
+        let mut lines = wrapped(&differs.text(here), 80);
+        lines.push("Have this shell go by the service, or the service by this shell:".into());
+        let commands = differs.for_this_shell().into_iter();
+        let commands = commands.chain([differs.for_the_service()]);
+        lines.extend(commands.map(|command| format!("  {command}")));
+        text.part(lines);
     }
     let folder = ["PACER_DATA_DIR", "XDG_DATA_HOME"];
     if plan.kept.iter().any(|name| folder.contains(name)) {

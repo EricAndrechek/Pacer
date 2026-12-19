@@ -11,7 +11,7 @@
 //! put it. It is never refreshed, never written and never shown. Where it is not in a
 //! file, as in a keychain, or in one that is encrypted, there is none: sessions still say
 //! what they hear. The same is true of a token that somebody gave Claude Code in a
-//! variable. It may not ask, and nobody looks for it.
+//! variable. It may not ask, and nobody reads it: the agents' plugin looks whether there is one.
 
 mod answer;
 mod asking;
@@ -26,7 +26,7 @@ mod telling;
 
 use std::path::{Path, PathBuf};
 
-use pacer_domain::UtcMs;
+use pacer_domain::{AccountId, UtcMs};
 
 pub use asking::{Around, Asking, Round};
 pub use file::NoLogin;
@@ -105,4 +105,23 @@ pub fn logins(places: &Places, asked: &Path, now: UtcMs) -> Vec<LoginSeen> {
         }
     });
     seen.collect()
+}
+
+/// Whose login Claude Code found in its folder at `at`. Only where that is sure: the login
+/// that is there now is one that the daemon has heard the name of, and nothing else can have
+/// been there at `at`. `asked` is the file that [`Asking`] keeps.
+pub fn signed_in_at(places: &Places, asked: &Path, at: UtcMs) -> Option<AccountId> {
+    let folder = places.in_use()?;
+    if folder.join(file::SEALED).exists() {
+        return None; // that one is in use, and is not read
+    }
+    let login = file::of_folder(&folder).ok()?;
+    let kept = kept::Kept::load(asked.to_owned());
+    let token = kept.tokens.get(&login.mark.id);
+    let seen = kept.seen_in(&folder).filter(|seen| seen.is(&login));
+    let written = file::placed(&folder).map_or(login.since, |placed| placed.max(login.since));
+    let was_there = written <= at || seen.is_some_and(|seen| seen.was_there(at));
+    let account = token.and_then(|token| token.account.clone());
+    let account = account.or_else(|| seen?.account.clone());
+    account.filter(|_| was_there)
 }

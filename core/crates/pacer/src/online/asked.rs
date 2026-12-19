@@ -15,14 +15,15 @@ pub fn ago(ms: i64) -> String {
     }
 }
 
+/// For whoever is behind one, and nothing to do for whoever is offline.
+pub const NO_SERVER: &str = "no server was reached. If this computer needs a proxy, set \
+HTTPS_PROXY where you run `pacer setup`, and run that again.";
+
 /// One or two sentences.
 pub fn sentence(last: Last, now: UtcMs) -> String {
     let what = match last.outcome {
         Outcome::Answered => "Anthropic answered.",
-        Outcome::NoNetwork => {
-            "no server was reached. If this computer needs a proxy, set HTTPS_PROXY where you run \
-             `pacer setup`, and run that again."
-        }
+        Outcome::NoNetwork => NO_SERVER,
         Outcome::Refused => "Anthropic did not say it. Pacer asks again later.",
         Outcome::TooOften => {
             "Anthropic was asked too often, perhaps by other programs too. Pacer waits and asks \

@@ -15,7 +15,7 @@ use super::words::{Clock, human, number, percent, short, shorts, utc_clock};
 
 /// A login's windows that ended this many seconds ago and were not read since tell
 /// nothing any more.
-pub const LONG_OVER: i64 = 300;
+const LONG_OVER: i64 = 300;
 
 /// One look and the settings it is judged by, to be told.
 pub struct Told<'a> {
@@ -167,6 +167,22 @@ impl Told<'_> {
         )
     }
 
+    /// That the limit can be another login's than the session has now.
+    fn before_note(&self, stop: &Stop) -> String {
+        let before = self.sight.session.before.as_ref();
+        if before != Some(&stop.account) {
+            return String::new();
+        }
+        aside(&format!(
+            "this session used that login before it was resumed{}, and Pacer cannot tell which \
+             one it has now",
+            match &*stop.account {
+                "" => String::new(),
+                account => format!(", {}", short(account)),
+            }
+        ))
+    }
+
     /// That nothing said whose limits to judge, when there are several logins.
     pub fn guess_note(&self) -> String {
         let logins = self.sight.all.logins.len();
@@ -282,6 +298,7 @@ impl Told<'_> {
             self.doubt_note(),
             self.ahead_note(),
             self.guess_note(),
+            self.before_note(stop),
         ]
         .concat();
         if self.gate_only() {

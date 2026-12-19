@@ -36,7 +36,7 @@ function claudeCode({ inbox = true, waitUntil = true } = {}) {
   }
   const hooks = {}
   register((event, handler) => (hooks[event] = handler))
-  assert.deepEqual(Object.keys(hooks), ['http.fetch', 'session.measure'])
+  assert.deepEqual(Object.keys(hooks), ['http.fetch', 'turn.start', 'session.measure'])
   const headers = { date: 'x', 'request-id': 'r', 'anthropic-organization-id': ACCOUNT }
   for (const name in LIMITS) headers[`anthropic-ratelimit-${name}`] = LIMITS[name]
   /** One answer, and everything that was started for it. */
@@ -46,9 +46,12 @@ function claudeCode({ inbox = true, waitUntil = true } = {}) {
     assert.equal(await hooks['http.fetch'](it.$, { url: 'https://example.com', init: { body } }, async () => answer), answer)
     await new Promise(done => setImmediate(done))
   }
+  /** Somebody asks for something. */
+  it.ask = () => assert.equal(hooks['turn.start'](it.$, {}, () => 'begun'), 'begun')
   /** What Claude Code raises after each answer, and at other times. */
   it.measure = async (rateLimits = JSON.parse(USAGE).usage, changed = ['cost']) => {
     const measured = {}
+    if (!it.isIdle) it.ask()
     assert.equal(await hooks['session.measure'](it.$, { rateLimits, changed, cost: { usd: 1 } }, async () => measured), measured)
   }
   return it
@@ -181,6 +184,16 @@ test('where the answers are kept from it, it tells what every plugin may know', 
   assert.match(path, /^\/data\/inbox\/usage-\d+-\d+\.json$/)
   assert.equal(text, USAGE)
   assert.equal(it.waited.length, 0)
+})
+
+test('the limits that a session asks for as it starts are no answer that was kept', async () => {
+  const it = claudeCode()
+  it.isIdle = true
+  await it.measure(undefined, ['rateLimits', 'cost'])
+  assert.deepEqual(it.files, {})
+  it.ask()
+  await it.measure()
+  assert.equal(Object.keys(it.files).length, 1)
 })
 
 test('an answer that was heard is not told a second time', async () => {

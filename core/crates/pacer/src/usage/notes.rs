@@ -8,6 +8,7 @@ use pacer_ports::{Pass, SourceError};
 
 use crate::missing::{ISSUES, gone, unknown};
 use crate::open::{Pacer, help};
+use crate::setup::{Differs, Here};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
@@ -57,6 +58,14 @@ pub fn left_out(pass: &Pass, agent: &str) -> Vec<Note> {
         });
     }
     notes
+}
+
+/// Where the service reads, if that is another place than was looked in.
+fn elsewhere() -> String {
+    let found = Differs::claude().zip(Here::find().ok());
+    found.map_or(String::new(), |(differs, here)| {
+        format!(" {} {}", differs.text(&here), differs.advice())
+    })
 }
 
 /// What an agent says in a way that this Pacer does not know.
@@ -121,7 +130,7 @@ pub fn notes(
             Err(SourceError::Stopped) => {}
             Err(SourceError::Unavailable(why)) => notes.push(unread(
                 "nothing_to_read",
-                format!("Nothing was read from {agent}: {why}."),
+                format!("Nothing was read from {agent}: {why}.{}", elsewhere()),
             )),
             Err(error) => notes.push(unread(
                 "not_read",

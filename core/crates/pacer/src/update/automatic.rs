@@ -1,6 +1,7 @@
 //! The switch: whether the daemon updates Pacer by itself.
 
 use pacer_domain::SettingScope;
+use pacer_platform_native::systemd::Systemd;
 use pacer_ports::{Store, StoreResult};
 use pacer_store_sqlite::SqliteStore;
 use pacer_update::{Asked, CHECK_EVERY, Origin};
@@ -42,7 +43,7 @@ pub fn once_a_daemon_runs() -> Option<String> {
     let here = Here::find().ok()?;
     let (origin, set) = (here.origin(), what_is_set(&here).ok()?);
     let will = origin.may_update(Asked::ByItself, set);
-    will.then(|| says(origin, set, true))
+    will.then(|| says(origin, set, Daemon::Runs))
 }
 
 /// Asking makes no store: the install script asks before there is one.
@@ -56,8 +57,12 @@ fn what_is_set(here: &Here) -> Result<Option<bool>, Failure> {
 
 pub fn is_on(here: &Here) -> Result<String, Failure> {
     let set = what_is_set(here)?;
-    let runs = pacer_client::any_daemon(&here.data).is_some();
-    Ok(says(here.origin(), set, runs))
+    let daemon = match pacer_client::any_daemon(&here.data) {
+        Some(_) => Daemon::Runs,
+        None if Systemd::find() == Systemd::None => Daemon::ByHand,
+        None => Daemon::BySetup,
+    };
+    Ok(says(here.origin(), set, daemon))
 }
 
 pub fn turn(here: &Here, on: bool) -> Result<String, Failure> {
@@ -70,7 +75,17 @@ pub fn turn(here: &Here, on: bool) -> Result<String, Failure> {
     is_on(here)
 }
 
-fn says(origin: Origin, set: Option<bool>, daemon_runs: bool) -> String {
+/// What looks for a newer version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Daemon {
+    Runs,
+    /// Setup can add it.
+    BySetup,
+    /// Without systemd, as in most containers, setup adds none.
+    ByHand,
+}
+
+fn says(origin: Origin, set: Option<bool>, daemon: Daemon) -> String {
     let hours = CHECK_EVERY.as_secs() / 3600;
     match origin {
         Origin::Managed { instead } => format!("This Pacer does not update itself. {instead}"),
@@ -82,12 +97,17 @@ fn says(origin: Origin, set: Option<bool>, daemon_runs: bool) -> String {
         _ if !origin.may_update(Asked::ByItself, set) => {
             "Automatic updates are off. `pacer update` updates it.".to_owned()
         }
-        _ if daemon_runs => {
-            format!("Automatic updates are on. The daemon looks every {hours} hours.")
-        }
-        _ => "Automatic updates are on. It updates itself once `pacer setup` has added its \
-              background service; until then, `pacer update` updates it."
-            .to_owned(),
+        _ => match daemon {
+            Daemon::Runs => {
+                format!("Automatic updates are on. The daemon looks every {hours} hours.")
+            }
+            Daemon::BySetup => "Automatic updates are on. It updates itself once `pacer setup` has \
+                                added its background service; until then, `pacer update` updates it."
+                .to_owned(),
+            Daemon::ByHand => "Automatic updates are on, but only the daemon looks for them, and \
+                               without systemd `pacer setup` adds none. `pacer update` updates it."
+                .to_owned(),
+        },
     }
 }
 
@@ -104,22 +124,25 @@ mod tests {
         let nobody = "Automatic updates are on. It updates itself once `pacer setup` has added its";
         let off = "Automatic updates are off.";
         let by_hand = "Automatic updates are off, as the install script did not";
-        for (origin, set, daemon_runs, start) in [
-            (Origin::Script, None, true, on),
-            (Origin::Script, None, false, nobody),
-            (Origin::Script, Some(true), true, on),
-            (Origin::Script, Some(false), true, off),
-            (Origin::ByHand, None, true, by_hand),
-            (Origin::ByHand, Some(true), true, on),
-            (Origin::ByHand, Some(false), false, off),
+        let (runs, by_setup) = (Daemon::Runs, Daemon::BySetup);
+        let never = "Automatic updates are on, but only the daemon looks for them, and without";
+        for (origin, set, daemon, start) in [
+            (Origin::Script, None, runs, on),
+            (Origin::Script, None, by_setup, nobody),
+            (Origin::Script, None, Daemon::ByHand, never),
+            (Origin::Script, Some(true), runs, on),
+            (Origin::Script, Some(false), runs, off),
+            (Origin::ByHand, None, runs, by_hand),
+            (Origin::ByHand, Some(true), runs, on),
+            (Origin::ByHand, Some(false), by_setup, off),
             (
                 brew,
                 Some(true),
-                true,
+                runs,
                 "This Pacer does not update itself. Run `brew upgrade pacer`.",
             ),
         ] {
-            let says = says(origin, set, daemon_runs);
+            let says = says(origin, set, daemon);
             assert!(says.starts_with(start), "{origin:?} {set:?}: {says}");
         }
     }

@@ -24,7 +24,7 @@ use pacer_ports::Clock;
 use serde::Serialize;
 
 use crate::open::VERSION;
-use crate::setup::{Claude, Here, Record, machine};
+use crate::setup::{Claude, Here, Record, find_with_its_service, machine};
 use crate::{Failure, print};
 
 const HELP: &str = "\
@@ -146,7 +146,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         }
     }
 
-    let here = Here::find()?;
+    let here = find_with_its_service().or_else(|_| Here::find())?;
     let now = SystemClock.now();
     let record = Record::read(&here.data).unwrap_or_default();
     let claude = Claude::find(&here);
@@ -245,7 +245,7 @@ fn text(report: &Report) -> String {
     out
 }
 
-fn wrapped(text: &str, width: usize) -> Vec<String> {
+pub fn wrapped(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in text.split(' ') {
         let line = lines.last_mut();

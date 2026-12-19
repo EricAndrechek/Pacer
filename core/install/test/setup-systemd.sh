@@ -193,7 +193,8 @@ after_a_restart() {
   rm -rf /person/.local/share/pacer
   # systemd keeps folders of its own there.
   find /person/.config -type d -empty -delete
-  mkdir -p /person/.config
+  # As it was before, and not root's: what comes next writes there.
+  install -d -o 1234 -g 1234 /person/.config
   diff -r /before /person || fail 'not as it was'
   [ "$(systemctl is-system-running)" = running ] || systemctl --failed --no-pager
 }

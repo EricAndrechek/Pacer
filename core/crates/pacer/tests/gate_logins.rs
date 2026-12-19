@@ -6,95 +6,13 @@
 
 mod common;
 
-use std::fs;
-use std::process::{Child, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::Home;
+use common::limits::{HOUR, MINUTE, NINE, World, said};
 use serde_json::{Value, json};
 
-const MINUTE: i64 = 60_000;
-const HOUR: i64 = 60 * MINUTE;
-/// 2026-01-14T09:00:00Z.
-const NINE: i64 = 1_768_381_200_000;
 const NUMBER: &str = "0123456789ab";
-
-/// A home with a clock of its own.
-struct World {
-    home: Home,
-    now: i64,
-    told: usize,
-}
-
-impl World {
-    fn new() -> Self {
-        let home = Home::new();
-        fs::create_dir_all(home.data().join("inbox")).unwrap();
-        let mut world = Self {
-            home,
-            now: NINE,
-            told: 0,
-        };
-        world.pass(0);
-        world
-    }
-
-    fn pass(&mut self, ms: i64) {
-        self.now += ms;
-        let clock = self.home.path("clock");
-        fs::write(clock.with_extension("next"), self.now.to_string()).unwrap();
-        fs::rename(clock.with_extension("next"), clock).unwrap();
-    }
-
-    /// What the plugin passes on of an answer to `session` just now: 5h at `percent` until
-    /// `resets`, the week at 20%, and whatever `more` has.
-    fn answer(&mut self, session: &str, account: &str, percent: i64, resets: i64, more: &Value) {
-        let mut limits = json!({
-            "unified-status": "allowed",
-            "unified-5h-utilization": (percent as f64 / 100.0).to_string(),
-            "unified-5h-reset": (resets / 1000).to_string(),
-            "unified-7d-utilization": "0.2",
-            "unified-7d-reset": ((NINE + 72 * HOUR) / 1000).to_string(),
-        });
-        for (name, value) in more.as_object().into_iter().flatten() {
-            limits[name] = value.clone();
-        }
-        let message = json!({
-            "v": 1, "at": self.now, "session": session, "client": "2.1.353",
-            "account": account, "model": "claude-haiku-5-5", "status": 200, "limits": limits,
-        });
-        self.told += 1;
-        let file = format!("inbox/plugin-{}-{session}.json", self.told);
-        fs::write(self.home.data().join(file), message.to_string()).unwrap();
-    }
-
-    fn start(&self, line: &str, session: &str) -> Child {
-        let mut command = self.home.command(line);
-        let command = command.env("PACER_TEST_CLOCK", self.home.path("clock"));
-        if !session.is_empty() {
-            command.env("CLAUDE_CODE_SESSION_ID", session);
-        }
-        let piped = command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        piped.spawn().unwrap()
-    }
-
-    fn run(&self, line: &str, session: &str) -> (Option<i32>, String) {
-        said(self.start(line, session))
-    }
-
-    fn verdict(&self, name: &str) -> Value {
-        let file = self.home.path(&format!(".claude/pace/{name}.json"));
-        serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
-    }
-}
-
-/// Its exit code, and everything it printed.
-fn said(child: Child) -> (Option<i32>, String) {
-    let output = child.wait_with_output().unwrap();
-    let text = [output.stdout, output.stderr].concat();
-    (output.status.code(), String::from_utf8(text).unwrap())
-}
 
 /// A limit of one model, which the server names by number.
 fn scoped(level: f64) -> Value {

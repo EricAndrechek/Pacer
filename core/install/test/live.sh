@@ -122,7 +122,7 @@ of_store() { sqlite3 "$data/store.sqlite" "SELECT $1 FROM meta"; }
 
 begin 'the install script, and what it promises'
 expect 'nobody looks without a daemon' \
-  'Automatic updates are on. It updates itself once `pacer setup` has added its background service; until then, `pacer update` updates it.' \
+  'Automatic updates are on, but only the daemon looks for them, and without systemd `pacer setup` adds none. `pacer update` updates it.' \
   script 1.feed
 [ "$(find "$HOME" -type f | sort | tr '\n' ' ')" = "$pacer $data/installed-by-script " ] &&
   ok 'it made two files' || not_ok 'two files' "$(find "$HOME" -type f)"
