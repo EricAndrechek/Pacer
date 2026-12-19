@@ -227,7 +227,13 @@ fn what_is_missing_has_the_time_and_the_version_of_its_line() {
     let secret = "SECRET";
     let gaps = |written: i64, lines: &[String]| {
         let at = UtcMs(START + written);
-        let mut reader = Reader::new(&writer, &Part::Subagent, at, SoFar::default());
+        let mut reader = Reader::new(
+            &writer,
+            &Part::Subagent,
+            Owners::default(),
+            at,
+            SoFar::default(),
+        );
         lines.iter().for_each(|line| reader.line(line.as_bytes()));
         let gaps = reader.so_far.gaps.of("").gaps;
         assert!(!format!("{gaps:?}").contains(secret));
@@ -270,7 +276,13 @@ fn what_is_missing_has_the_time_and_the_version_of_its_line() {
 #[test]
 fn odd_encodings_are_read_or_counted() {
     let writer = WriterId::new("w1");
-    let mut reader = Reader::new(&writer, &Part::Subagent, WRITTEN, SoFar::default());
+    let mut reader = Reader::new(
+        &writer,
+        &Part::Subagent,
+        Owners::default(),
+        WRITTEN,
+        SoFar::default(),
+    );
     let line = answer(1, "r1");
     reader.line(&[b"\xef\xbb\xbf", line.as_bytes(), b" \r"].concat());
     // Half of an emoji and a broken byte, in text that is passed over.

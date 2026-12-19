@@ -55,8 +55,7 @@ impl Folder {
     fn asking(&self) -> (Asking, Places) {
         let places = Places {
             home: self.0.clone(),
-            config_dir: None,
-            xdg_config_home: None,
+            ..Places::default()
         };
         let kept = self.0.join("asked.json");
         let asking = Asking::new(places.clone(), None, WriterId::new("w"), kept);
@@ -142,6 +141,7 @@ fn a_token_is_in_the_question_and_nowhere_else() {
                     clock: &clock,
                     zone: &Zone::utc(),
                     web: Some(&count),
+                    keychain: None,
                     links: &Vec::new,
                     last_use: &|| None,
                 })
@@ -158,7 +158,7 @@ fn a_token_is_in_the_question_and_nowhere_else() {
         assert!(asked > 0, "{name} was never asked");
         said += &format!(
             "{:?}",
-            logins(&places, &folder.0.join("asked.json"), UtcMs(NOW))
+            logins(&places, false, &folder.0.join("asked.json"), UtcMs(NOW))
         );
         assert!(said.contains("Ultra"), "{said}");
         assert!(is_clean(said.as_bytes()), "{name}: {said}");

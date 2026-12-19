@@ -22,6 +22,13 @@ impl Asking {
         }
         let at = now;
         let is_new = self.compare(Now { at, is_doubtful }) || is_new;
+        // After they were compared, which takes what the last look found there.
+        let found = self.files.keychain.found();
+        let is_new = is_new
+            || found
+                .as_ref()
+                .is_some_and(|it| self.kept.keychain.as_ref() != Some(it));
+        self.kept.keychain = found.or(self.kept.keychain.take());
         let is_new = is_new || was_doubtful != is_doubtful;
         if !is_doubtful {
             self.kept.latest = Some(now);
@@ -50,11 +57,13 @@ impl Asking {
         let Self { files, kept, .. } = self;
         let mut is_new = false;
         let mut closed: BTreeSet<_> = kept.own.keys().cloned().collect();
-        for (nth, (folder, login)) in files.own.iter().enumerate() {
-            let name = own_name(nth, folder);
+        let is_closed = files.keychain.is_closed() || is_turned_off(files, kept);
+        for (nth, own) in files.own.iter().enumerate() {
+            let name = own_name(nth, &own.folder);
             closed.remove(&name);
-            let look = match login {
+            let look = match &own.login {
                 Err(NoLogin::Unreadable) if files.is_unsure => continue,
+                Err(_) if nth == 0 && is_closed => Look::Closed,
                 Err(_) => Look::Gone,
                 Ok(login) if nth == 0 => Look::Login(login, files.switched(login, now.at)),
                 Ok(login) => Look::Login(login, None),
@@ -62,7 +71,7 @@ impl Asking {
             let mut seen = kept.own.remove(&name);
             is_new |= Seen::look(&mut seen, look, now);
             if let Some(seen) = &mut seen
-                && let Ok(login) = login
+                && let Ok(login) = &own.login
                 && seen.is_of(&login.mark.id)
                 && seen.account.is_none()
             {
@@ -94,8 +103,8 @@ impl Asking {
                 continue;
             }
             let mut logins = files.own.iter().enumerate();
-            let its = logins.find(|(nth, (folder, _))| own_name(*nth, folder) == *name);
-            let its = its.and_then(|(_, (_, login))| login.as_ref().ok());
+            let its = logins.find(|(nth, own)| own_name(*nth, &own.folder) == *name);
+            let its = its.and_then(|(_, own)| own.login.as_ref().ok());
             let its = its.filter(|its| seen.is(its));
             own.push(Holder {
                 login,
@@ -123,6 +132,15 @@ impl Asking {
         let links = self.telling.owners(&all, &self.files, around.links, now);
         round.facts.extend(links.into_iter().map(Fact::from));
     }
+}
+
+/// Whether the ordinary login was in a keychain at the last look, and now nobody may look
+/// there. It is not gone for that.
+fn is_turned_off(files: &Files, kept: &Kept) -> bool {
+    let id = kept.keychain.as_ref().and_then(|it| it.id.as_deref());
+    let id = id.filter(|_| files.keychain.login().is_none());
+    let seen = kept.own.get(kept::ORDINARY);
+    id.zip(seen).is_some_and(|(id, seen)| seen.had(id))
 }
 
 /// The server's is.

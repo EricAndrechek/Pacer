@@ -8,6 +8,8 @@ pub mod commands;
 pub mod files;
 pub mod git;
 mod host;
+#[cfg(unix)]
+pub mod keychain;
 mod locations;
 pub mod process;
 mod programs;

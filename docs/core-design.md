@@ -26,9 +26,13 @@ client of it and optional.
 
 ## Decisions [decided]
 
-1. In stages: headless Linux first; the Mac moves onto the core once the core
-   matches it. No big-bang rewrite.
-2. Linux v0 ships without forecasts; the engine is ported later.
+1. Headless Linux first; the Mac moves onto the core once the core matches it.
+   That move is one clean rewrite on a branch, used on the owner's Mac for a few
+   days and released as a new major version (2026-12-19): no hidden trial, no
+   second implementation to switch back to, no code that only serves the move,
+   except the one-time import of the old history.
+2. Forecasts are left out, on Linux and in the new Mac app, until the rest works
+   cleanly on the core. Then they are written in Rust, inside it (2026-12-19).
 3. Rust for the core, in this repo (a `core/` workspace).
 4. Every machine runs its own Pacer. Nothing is sent to a shared Pacer. The
    gate stays correct because the server's percentages, and the burn read
@@ -287,9 +291,15 @@ Nothing is ever deleted from raw history unless the user asks.
 
 - SQLite in WAL mode, behind one module. **Only Rust opens it**: the daemon
   writes, the CLI reads directly when no daemon runs, and the app and widgets
-  ask the daemon (how a widget asks is to be tested). No SwiftData.
-- On the Mac it lives in the App Group container, which the widgets can read.
-  On Linux, in `$XDG_DATA_HOME/pacer`.
+  ask the daemon. No SwiftData.
+- On the Mac it lives in `~/Library/Application Support`, not in the App Group
+  container: the plugin and the statusline step run inside Claude Code and write
+  to the inbox there, and macOS asks "would like to access data from other apps"
+  when a program outside a group touches its container. On Linux, in
+  `$XDG_DATA_HOME/pacer`.
+- The widgets are sandboxed. They draw from one small file that the daemon writes
+  into the App Group container and replaces whole. To be tested on macOS 15, 26
+  and 27.
 - Only the daemon migrates; a reader refuses a newer schema and says so.
 - The DuckDB archive's role is settled in stage 2 by size and speed
   measurements.
@@ -533,13 +543,18 @@ files), toast notifications.
    agree row for row on ids and every token field, and on daily totals;
    hand-computed price fixtures pass; gate verdicts match on recorded
    readings; the plugin adds no measurable delay.
-3. **The Mac moves onto the core.** The daemon runs beside today's app first,
-   into its own store, compared daily; then the app and widgets read the core
-   and SwiftData goes. Every existing raw sample is imported.
-   *Gate:* identical numbers on real stores over a soak; memory and CPU
-   measured before and after.
-4. **Forecasts in the core.** Until then the Mac app runs its forecast engine
-   on the core's data.
+3. **The Mac app, rewritten on the core** [decided 2026-12-19], as in
+   [`mac-app-design.md`](mac-app-design.md). The daemon
+   collects, stores and asks for limits; the app and the widgets only show what
+   it answers. Built on one branch, with no forecasts. The old history is
+   imported once on every Mac: requests, limit readings, who was logged in and
+   what the person set up. The import checks its totals against the old database,
+   only ever reads it, and can be repeated. The old file stays until the person
+   presses "Free this space". Work from before the app watched logins stays with
+   the account the app gave it, and every project list stays as it was.
+   *Gate:* on the owner's Mac for some days, the same numbers as the released app
+   on the same history; memory and CPU measured before and after.
+4. **Forecasts in the core**, in Rust, for every system at once.
 5. **Desktop UI for Linux and Windows** (a toolkit spike of GPUI, Tauri and
    Slint, tray support first), then sync.
 
@@ -548,7 +563,7 @@ files), toast notifications.
 ## Open questions and risks
 
 - The daemon beside today's Open-at-Login item, and after a real Sparkle update.
-- How a widget reads from the daemon.
+- Whether the major release waits for the forecasts: today's users have them.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.

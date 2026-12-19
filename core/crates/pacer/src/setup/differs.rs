@@ -48,6 +48,7 @@ impl Differs {
                 config_dir,
                 xdg_config_home: Some(here.config.clone().into()),
                 home: here.home.clone(),
+                ..Places::default()
             };
             places.settings()
         })

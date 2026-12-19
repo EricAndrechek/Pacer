@@ -17,6 +17,17 @@ const WORKTREES: [&str; 4] = [
     "\\.worktrees\\",
 ];
 
+/// Where Claude Desktop keeps what its agents work in, a folder for each session.
+const AGENT_SESSIONS: &str = "local-agent-mode-sessions";
+
+/// And where an agent sees its own, inside the virtual machine that it runs in.
+const IN_ITS_MACHINE: &str = "/sessions/";
+
+/// The one project of all these folders. Their names are made up for each session and say
+/// nothing to anybody. Called as the Mac app calls it, which is no path, so no folder has
+/// the same name.
+const AGENTS: &str = "Claude Desktop (agent)";
+
 /// Second names of a server, for networks where the ordinary ssh port is shut.
 const SAME_HOST: [(&str, &str); 4] = [
     ("www.github.com", "github.com"),
@@ -61,6 +72,11 @@ impl ProjectId {
     pub fn on_machine(&self) -> Option<(&str, &str)> {
         self.as_str().strip_prefix(FOLDER)?.split_once(':')
     }
+
+    /// Whether it is what agents of Claude Desktop did: in many folders, so in none.
+    pub fn is_of_agents(&self) -> bool {
+        self.on_machine().is_some_and(|(_, place)| place == AGENTS)
+    }
 }
 
 fn without_git(path: &str) -> &str {
@@ -76,6 +92,18 @@ pub(super) fn outside_worktrees(folder: &str) -> &str {
         Some(end) if end > 0 => &folder[..end],
         _ => folder,
     }
+}
+
+/// Whether an agent of Claude Desktop had `folder` for one session. Somebody can have a
+/// folder of their own by the name that those have in the virtual machine, so that counts
+/// only where nobody found it: `is_here` says that somebody did.
+pub(super) fn is_of_an_agent(folder: &str, is_here: bool) -> bool {
+    parts(folder).any(|part| part == AGENT_SESSIONS)
+        || !is_here && folder.starts_with(IN_ITS_MACHINE)
+}
+
+pub(super) fn of_agents(writer: &WriterId) -> ProjectId {
+    in_folder(writer, AGENTS)
 }
 
 /// The path or address in a name, without what is in front of it.

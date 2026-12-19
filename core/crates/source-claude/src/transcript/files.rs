@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pacer_domain::UtcMs;
+use pacer_domain::{AccountId, UtcMs};
 
 use super::checkpoint::Stamp;
 use super::places::{Root, is_there};
@@ -17,6 +17,8 @@ pub struct Transcript {
     pub path: PathBuf,
     pub stamp: Stamp,
     pub part: Part,
+    /// Whose all of it is, where its place says that.
+    pub account: Option<AccountId>,
 }
 
 /// Whose work a transcript records.
@@ -90,6 +92,7 @@ fn transcript(root: &Root, path: PathBuf, real: bool) -> io::Result<Option<Trans
             part: Part::of(root, inside),
             stamp: Stamp::of(&found),
             path,
+            account: root.account.clone(),
         }));
     }
     let inside = inside.to_owned();
@@ -99,6 +102,7 @@ fn transcript(root: &Root, path: PathBuf, real: bool) -> io::Result<Option<Trans
         part: Part::of(root, path.strip_prefix(&root.folder).unwrap_or(&inside)),
         stamp: Stamp::of(&found),
         path,
+        account: root.account.clone(),
     }))
 }
 

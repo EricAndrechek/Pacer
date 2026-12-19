@@ -185,6 +185,9 @@ A path outside the home folder is written whole, as whoever has to act on it (a 
 write in, a data folder on another disk) needs all of it. When one was, the report ends with a line that
 says so, and to read it before pasting.
 
+Where Claude Desktop is too, one line says so, and how many sessions its agents had. Where it is
+not, nothing does.
+
 It takes in what is new before it looks, as every command does, and tries the inbox and the step in
 a folder of its own. It repairs nothing.
 

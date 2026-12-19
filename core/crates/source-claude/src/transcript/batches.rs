@@ -12,10 +12,11 @@ use pacer_domain::{Fact, FactKey, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, Why};
 
 use super::checkpoint::{Saved, SoFar, Stamp};
+use super::desktop::Records;
 use super::files::Transcript;
 use super::lines::{Found, Lines};
 use super::places::is_there;
-use super::reader::Reader;
+use super::reader::{Owners, Reader};
 use super::source;
 
 /// A batch is handed over when it holds this many facts…
@@ -27,6 +28,13 @@ const FILES: usize = 500;
 /// Below this many files with news, starting threads takes longer than reading.
 const WORTH_SHARING: usize = 8;
 
+/// What every reader needs.
+#[derive(Clone, Copy)]
+pub struct With<'a> {
+    pub writer: &'a WriterId,
+    pub records: &'a Records,
+}
+
 type Out<'a> = &'a mut dyn FnMut(Batch) -> Result<(), Stop>;
 
 /// Reads what is new in `files`. The facts are the same in whatever order and by
@@ -35,7 +43,7 @@ type Out<'a> = &'a mut dyn FnMut(Batch) -> Result<(), Stop>;
 pub fn read(
     files: &[Transcript],
     from: &[Checkpoint],
-    writer: &WriterId,
+    with: With,
     readers: usize,
     out: Out,
 ) -> Result<Pass, SourceError> {
@@ -43,16 +51,18 @@ pub fn read(
         .iter()
         .filter_map(|known| Some((known.item.as_str(), known.state.as_deref()?)))
         .collect();
-    let news = files.iter().filter_map(|file| News::of(file, &known));
+    let news = files
+        .iter()
+        .filter_map(|file| News::of(file, &known, with.records));
     let news: Vec<_> = news.collect();
     if readers == 1 || news.len() < WORTH_SHARING {
-        let mut gathered = Gathered::new(writer);
+        let mut gathered = Gathered::new(with);
         for news in &news {
             gathered.read(news, out)?;
         }
         gathered.finish(out)
     } else {
-        share(&news, readers, writer, out)
+        share(&news, readers, with, out)
     }
 }
 
@@ -64,8 +74,9 @@ struct News<'a> {
 }
 
 impl<'a> News<'a> {
-    /// `None` when nothing was written since it was read.
-    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Option<Self> {
+    /// `None` when nothing was written since it was read, unless it is known only now whose
+    /// session it is.
+    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>, records: &Records) -> Option<Self> {
         // A name that is no text is at worst shared by two files, and each then
         // finds that the other's place is not its own.
         let item = file.path.to_string_lossy().into_owned();
@@ -73,13 +84,19 @@ impl<'a> News<'a> {
             .get(item.as_str())
             .and_then(|state| Saved::read(state));
         match saved {
-            Some(saved) if saved.stamp == file.stamp => None,
+            Some(saved) if saved.stamp == file.stamp && !is_named(&saved.so_far, records) => None,
             saved => Some(Self { file, item, saved }),
         }
     }
 }
 
-fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<Pass, SourceError> {
+fn is_named(so_far: &SoFar, records: &Records) -> bool {
+    let session = so_far.desktop.as_ref();
+    let nameless = session.filter(|session| session.nobody_since.is_some());
+    nameless.is_some_and(|it| records.account(&it.session).is_some())
+}
+
+fn share(news: &[News], readers: usize, with: With, out: Out) -> Result<Pass, SourceError> {
     let next = AtomicUsize::new(0);
     // One waiting for each reader: more would only hold memory.
     let (send, receive) = sync_channel(readers);
@@ -87,7 +104,7 @@ fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<P
         let threads: Vec<_> = (0..readers)
             .map(|_| {
                 let (send, next) = (send.clone(), &next);
-                scope.spawn(move || read_some(news, next, writer, &send))
+                scope.spawn(move || read_some(news, next, with, &send))
             })
             .collect();
         drop(send);
@@ -124,11 +141,11 @@ fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<P
 fn read_some(
     news: &[News],
     next: &AtomicUsize,
-    writer: &WriterId,
+    with: With,
     send: &SyncSender<Batch>,
 ) -> Result<Pass, SourceError> {
     let mut out = |batch| send.send(batch).map_err(|_| Stop);
-    let mut gathered = Gathered::new(writer);
+    let mut gathered = Gathered::new(with);
     while let Some(news) = news.get(next.fetch_add(1, Ordering::Relaxed)) {
         gathered.read(news, &mut out)?;
     }
@@ -137,7 +154,7 @@ fn read_some(
 
 /// What one reader has read and not handed over yet.
 struct Gathered<'a> {
-    writer: &'a WriterId,
+    with: With<'a>,
     facts: Vec<Fact>,
     /// Where in `facts` each is. A streamed answer is several lines, and all but
     /// the kept copy would only be stored to be replaced.
@@ -148,9 +165,9 @@ struct Gathered<'a> {
 }
 
 impl<'a> Gathered<'a> {
-    fn new(writer: &'a WriterId) -> Self {
+    fn new(with: With<'a>) -> Self {
         Self {
-            writer,
+            with,
             facts: Vec::new(),
             places: HashMap::new(),
             checkpoints: Vec::new(),
@@ -175,7 +192,13 @@ impl<'a> Gathered<'a> {
         let mut told = (lines.offset() > 0).then(|| so_far.gaps.clone());
         so_far.gaps.forget_unfinished();
         let written = news.file.stamp.written();
-        let mut reader = Reader::new(self.writer, &news.file.part, written, so_far);
+        let owners = Owners {
+            place: news.file.account.as_ref(),
+            records: Some(self.with.records),
+        };
+        let part = &news.file.part;
+        let mut reader = Reader::new(self.with.writer, part, owners, written, so_far);
+        reader.name_late();
         loop {
             // Until its end is reached, what is saved must not say that the file
             // needs no look. What was read before a disk failed is still right.
@@ -293,7 +316,11 @@ mod tests {
     ) -> (usize, Vec<String>, u64) {
         let (mut facts, mut items) = (0, Vec::new());
         let writer = WriterId::new("w1");
-        let pass = read(files, from, &writer, readers, &mut |batch| {
+        let with = With {
+            writer: &writer,
+            records: &Records::default(),
+        };
+        let pass = read(files, from, with, readers, &mut |batch| {
             facts += batch.facts.len();
             items.extend(batch.checkpoints.into_iter().map(|done| done.item));
             Ok(())
@@ -334,7 +361,11 @@ mod tests {
             saved.extend(batch.checkpoints);
             Ok(())
         };
-        read(one, &[], &writer, 1, &mut keep).unwrap();
+        let with = With {
+            writer: &writer,
+            records: &Records::default(),
+        };
+        read(one, &[], with, 1, &mut keep).unwrap();
         fs::remove_dir(&unread.path).unwrap();
         fs::write(&unread.path, line(99)).unwrap();
         assert_eq!(read_all(one, &saved, 1).0, 1);

@@ -4,12 +4,14 @@
 //! A line becomes facts in `reader`, `answers` and `refusals`. Everything else
 //! here is about reading each line once: which files there are (`places`,
 //! `files`), where reading stopped (`checkpoint`), and lines of any length in
-//! bounded memory (`lines`). What became no fact is counted in `gaps`.
+//! bounded memory (`lines`). What became no fact is counted in `gaps`. Claude
+//! Desktop's sessions are in the same form, and `desktop` knows where and whose.
 
 mod answers;
 mod batches;
 mod checkpoint;
 mod cost_state;
+mod desktop;
 mod files;
 mod gaps;
 mod lines;
@@ -34,6 +36,7 @@ use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake};
 
 pub(crate) use answers::NO_MODEL;
+use desktop::{Desktop, Records};
 pub use places::Places;
 use places::Root;
 pub(crate) use refusals::kind_of_status;
@@ -43,7 +46,7 @@ pub(crate) use usage::plain;
 /// line gives more or other facts than before**: every transcript is then read again
 /// from its start, once, and what is read replaces what an older version made of it,
 /// even where that counted more. What is right does not change.
-pub const READER: u32 = 2;
+pub const READER: u32 = 3;
 pub use used::{ClientVersion, Used};
 
 /// How often to look for a place to read when there is none yet.
@@ -89,11 +92,13 @@ impl UsageSource for Transcripts {
 
     fn wake(&self) -> Wake {
         let mut folders = self.places.projects();
+        let (linked, _) = places::linked(&folders);
+        folders.extend(linked.into_iter().map(|root| root.folder));
+        // Not one for each of their sessions: a new one would be other folders to watch.
+        folders.extend(Desktop::find(&self.places).agents());
         if folders.is_empty() {
             return Wake::Every(LOOK_AGAIN);
         }
-        let (linked, _) = places::linked(&folders);
-        folders.extend(linked.into_iter().map(|root| root.folder));
         Wake::Changes(folders)
     }
 
@@ -105,7 +110,9 @@ impl UsageSource for Transcripts {
     ) -> Result<Pass, SourceError> {
         // Looked for each time: the folder can appear while Pacer runs.
         let projects = self.places.projects();
-        if projects.is_empty() {
+        let desktop = Desktop::find(&self.places);
+        let agents = desktop.agents();
+        if projects.is_empty() && agents.is_empty() {
             return Err(SourceError::Unavailable(
                 "no folder with Claude Code transcripts",
             ));
@@ -123,16 +130,30 @@ impl UsageSource for Transcripts {
         });
         // Finding the links takes longer than reading one new line, which is hardly ever
         // in a project that is kept elsewhere.
-        let in_place = |path: &PathBuf| projects.iter().any(|all| path.starts_with(all));
+        let in_place = |path: &PathBuf| {
+            let mut places = projects.iter().chain(&agents);
+            places.any(|all| path.starts_with(all))
+        };
         let (linked, unread) = match &changed {
             Some(changed) if changed.iter().all(in_place) => (vec![], 0),
             _ => places::linked(&projects),
         };
-        let roots = projects.into_iter().map(Root::of_projects);
+        // Nor are Desktop's agents asked after for a line in somebody's own project.
+        let is_of_agents = |path: &PathBuf| {
+            let mut agents = agents.iter();
+            agents.any(|all| path.starts_with(all) || all.starts_with(path))
+        };
+        let (of_agents, unread_there) = match &changed {
+            Some(changed) if !changed.iter().any(is_of_agents) => (vec![], 0),
+            _ => desktop.roots(),
+        };
+        // First, as they know whose they are, should one be named as Claude Code's folder too.
+        let roots = of_agents.into_iter();
+        let roots = roots.chain(projects.into_iter().map(Root::of_projects));
         let roots: Vec<_> = roots.chain(linked).collect();
         let found = files::find(&roots, changed.as_deref());
         let mut pass = Pass {
-            unread: unread + found.unread,
+            unread: unread + unread_there + found.unread,
             ..Pass::default()
         };
         let found = found.transcripts;
@@ -156,7 +177,11 @@ impl UsageSource for Transcripts {
         if !last.checkpoints.is_empty() {
             out(last)?;
         }
-        pass += batches::read(&found, from, &self.writer, self.readers, out)?;
+        let with = batches::With {
+            writer: &self.writer,
+            records: &Records::of(desktop),
+        };
+        pass += batches::read(&found, from, with, self.readers, out)?;
         Ok(pass)
     }
 }

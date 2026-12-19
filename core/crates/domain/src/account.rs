@@ -18,6 +18,8 @@ open_enum! {
         Person = "person",
         /// The provider named it in an answer.
         Response = "response",
+        /// The agent's own note on a session that has a login apart from the machine's.
+        SessionRecord = "session_record",
         /// The agent's own login file.
         LoginFile = "login_file",
         /// A tool that switches accounts.

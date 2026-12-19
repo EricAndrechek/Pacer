@@ -25,7 +25,7 @@ use groups::Groups;
 
 /// Raised with every change to what [`projects_of`] answers, so that a store
 /// knows its totals by project are out of date.
-pub const PROJECT_RULES: u64 = 2;
+pub const PROJECT_RULES: u64 = 3;
 
 /// The projects of one folder, from looks at that folder in any order, each with the
 /// time from which on the folder was that. The first one goes back to the beginning of
@@ -41,6 +41,9 @@ pub fn projects_of(
 ) -> Vec<(UtcMs, ProjectId)> {
     // What stands around it since it is gone says less than what it was.
     let looks = in_time(looks);
+    if name::is_of_an_agent(folder, looks.iter().any(|it| is_here(it))) {
+        return vec![(UtcMs(i64::MIN), name::of_agents(writer))];
+    }
     let seen: Vec<_> = looks.iter().copied().filter(|it| was_there(it)).collect();
     let (looks, path) = if seen.is_empty() {
         (looks, name::outside_worktrees(folder))
@@ -156,7 +159,10 @@ impl Projects {
         held: &[ProjectId],
         choices: &[ProjectChoice],
     ) -> Self {
-        let looks = &in_time(looks)[..];
+        // What one of its agents cloned says nothing of the project that all of them are.
+        let mut looks = in_time(looks);
+        looks.retain(|look| !name::is_of_an_agent(&look.folder, is_here(look)));
+        let looks = &looks[..];
         let checkouts = checkouts(looks);
         let moves = moves(&checkouts);
         let copied = copied(&moves);
@@ -533,6 +539,11 @@ fn repository_at(looks: &[&FolderObservation]) -> Option<ProjectId> {
 
 fn was_there(look: &FolderObservation) -> bool {
     look.state != FolderState::Gone
+}
+
+/// Whether it is, or was, a place on that computer at all.
+fn is_here(look: &FolderObservation) -> bool {
+    was_there(look) || look.repository.is_some()
 }
 
 /// What one look alone says.

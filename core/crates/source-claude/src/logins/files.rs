@@ -1,15 +1,19 @@
-//! Every login there is in a file: Claude Code's own, and the ones a switcher keeps.
+//! Every login there is here: Claude Code's own, and the ones a switcher keeps.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{self, Permissions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use pacer_domain::{AccountId, UtcMs, Zone};
+use pacer_domain::{AccountId, UtcMs};
 
+use super::asking::Around;
 use super::file::{self, Login, NoLogin};
 use super::kept::Kept;
+use super::keychain::{self, Watched};
 use super::schedule::Lane;
 use super::seen::Switched;
 use super::switcher;
@@ -34,14 +38,38 @@ pub struct Found<'a> {
     pub lane: Lane,
 }
 
-type Looks = Option<(Option<SystemTime>, u64, Permissions, (i64, i64))>;
+/// Where Claude Code has a login of its own. As a person reads it, at the start of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    File(PathBuf),
+    Keychain,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(file) => write!(f, "{}", file.display()),
+            Self::Keychain => f.write_str("Claude Code's item in the keychain"),
+        }
+    }
+}
+
+/// What Claude Code has for one of its folders.
+pub struct Own {
+    pub folder: PathBuf,
+    pub place: Place,
+    pub login: Result<Arc<Login>, NoLogin>,
+}
+
+pub type Looks = Option<(Option<SystemTime>, u64, Permissions, (i64, i64))>;
 
 pub struct Files {
     pub places: Places,
     /// Where an account switcher may have its own.
     folders: [PathBuf; 2],
     /// By folder, the ordinary one first.
-    pub own: Vec<(PathBuf, Result<Login, NoLogin>)>,
+    pub own: Vec<Own>,
+    pub keychain: Watched,
     pub switcher: switcher::Seen,
     /// Of everything that was looked at, to look again when something changes.
     marks: BTreeMap<PathBuf, Looks>,
@@ -58,6 +86,7 @@ impl Files {
             folders: switcher::folders(&places.home, xdg_data_home),
             places,
             own: vec![],
+            keychain: Watched::default(),
             switcher: switcher::Seen::default(),
             marks: BTreeMap::new(),
             is_unsure: false,
@@ -65,11 +94,11 @@ impl Files {
         }
     }
 
-    /// Reads all of them again if one changed. Says whether. Claude Code's own only if they
-    /// `may_be_read`: when nobody is to be asked with them, they are nobody's business.
-    pub fn look(&mut self, may_be_read: bool, zone: &Zone) -> bool {
-        let mut folders = self.places.folders();
-        folders.retain(|_| may_be_read);
+    /// Reads all of them again if one changed. Says whether.
+    pub fn look(&mut self, around: &Around) -> bool {
+        self.look_into_keychain(around);
+        let is_new = std::mem::take(&mut self.keychain.is_new);
+        let folders = self.may_read(around);
         let own = folders.iter().flat_map(|folder| {
             let files = [file::FILE, file::SEALED];
             files.map(|name| folder.join(name))
@@ -80,32 +109,59 @@ impl Files {
             (file, mark)
         });
         let marks: BTreeMap<_, _> = marks.collect();
-        let changed = marks != self.marks;
+        let changed = marks != self.marks || is_new;
         if !changed && !self.is_unsure {
             return false;
         }
         self.marks = marks;
-        self.read(may_be_read, zone);
+        self.read(around);
         let mut own = self.own.iter();
-        let half = own.any(|(_, login)| matches!(login, Err(NoLogin::Unreadable)));
+        let half = own.any(|own| matches!(own.login, Err(NoLogin::Unreadable)));
         self.is_unsure = changed && half;
         true
     }
 
-    pub fn read(&mut self, may_be_read: bool, zone: &Zone) {
-        let folders = self.places.folders().into_iter();
-        let folders = folders.filter(|_| may_be_read);
-        self.own = folders
-            .map(|folder| {
-                let mut login = file::of_folder(&folder);
-                if let Ok(login) = &mut login {
-                    login.since = login
-                        .since
-                        .max((self.placed)(&folder).unwrap_or(login.since));
-                }
-                (folder, login)
-            })
-            .collect();
+    /// Claude Code's own folders. None when nobody is to be asked with what is in them: then
+    /// it is nobody's business.
+    fn may_read(&self, around: &Around) -> Vec<PathBuf> {
+        let folders = around.web.map(|_| self.places.folders());
+        folders.unwrap_or_default()
+    }
+
+    fn look_into_keychain(&mut self, around: &Around) {
+        let keychain = around.keychain.filter(|_| around.web.is_some());
+        let service = keychain::service(&self.places);
+        let keychain = keychain.zip(service.as_deref());
+        self.keychain.look(keychain, around.clock.now());
+    }
+
+    pub fn read(&mut self, around: &Around) {
+        self.look_into_keychain(around);
+        let in_use = self.places.in_use();
+        let own = self.may_read(around).into_iter().map(|folder| {
+            // Claude Code looks into the file only when it has no item. On a Mac that file
+            // often has nothing but the logins of MCP servers.
+            let login = self.keychain.login();
+            let login = login.filter(|login| !matches!(login, Err(NoLogin::Missing)));
+            if let Some(login) = login.filter(|_| in_use.as_ref() == Some(&folder)) {
+                return Own {
+                    folder,
+                    place: Place::Keychain,
+                    login: login.clone(),
+                };
+            }
+            let login = file::of_folder(&folder).map(|mut login| {
+                let placed = (self.placed)(&folder);
+                login.since = login.since.max(placed.unwrap_or(login.since));
+                Arc::new(login)
+            });
+            Own {
+                place: Place::File(folder.join(file::FILE)),
+                folder,
+                login,
+            }
+        });
+        self.own = own.collect();
         // Claude Code uses `~/.claude`, which is the last of two, or the first that it was
         // told of. Another counts where that one has no file for it.
         let given = self.places.config_dir.as_ref();
@@ -113,9 +169,9 @@ impl Files {
             self.own.reverse();
         }
         self.own
-            .sort_by_key(|(_, login)| matches!(login, Err(NoLogin::Missing)));
+            .sort_by_key(|own| matches!(own.login, Err(NoLogin::Missing)));
         let mut theirs = self.folders.iter();
-        let theirs = theirs.find_map(|folder| switcher::read(folder, zone));
+        let theirs = theirs.find_map(|folder| switcher::read(folder, around.zone));
         self.switcher = theirs.unwrap_or_default();
     }
 
@@ -155,20 +211,21 @@ impl Files {
 
     /// Every token there is, each once.
     pub fn found(&self, kept: &Kept) -> Vec<Found<'_>> {
-        let own = self.own.iter().enumerate();
-        let own = own.map(|(nth, (folder, login))| match nth {
-            // The switcher asks with the login in use, wherever its own copy is.
-            0 => (Name::Ordinary, login, self.switcher.active),
-            _ => (Name::Folder(folder.clone()), login, None),
+        let own = self.own.iter().enumerate().filter_map(|(nth, own)| {
+            let login: &Login = own.login.as_ref().ok()?;
+            Some(match nth {
+                // The switcher asks with the login in use, wherever its own copy is.
+                0 => (Name::Ordinary, login, self.switcher.active),
+                _ => (Name::Folder(own.folder.clone()), login, None),
+            })
         });
-        let parked = self.switcher.accounts.iter();
-        let parked = parked.map(|it| (Name::Parked(it.number), &it.login, Some(it.number)));
+        let parked = self.switcher.accounts.iter().filter_map(|it| {
+            let login = it.login.as_ref().ok()?;
+            Some((Name::Parked(it.number), login, Some(it.number)))
+        });
 
         let mut found: Vec<Found> = vec![];
         for (name, login, number) in own.chain(parked) {
-            let Ok(login) = login else {
-                continue;
-            };
             let by_number = number.and_then(|number| self.of_number(number));
             let shared = by_number.and_then(|it| it.shared.as_ref());
             let other = shared.map(|shared| shared.other);
@@ -205,7 +262,8 @@ impl Files {
     pub fn describe(&self, name: &Name) -> String {
         match name {
             Name::Ordinary => match self.own.first() {
-                Some((folder, _)) => format!("the login in {}", folder.display()),
+                Some(own) if own.place == Place::Keychain => "the login in the keychain".to_owned(),
+                Some(own) => format!("the login in {}", own.folder.display()),
                 None => "the login".to_owned(),
             },
             Name::Folder(folder) => format!("the login in {}", folder.display()),
@@ -216,7 +274,7 @@ impl Files {
 
 /// What changes when a file does, or when another comes in its place. Who may read it counts
 /// too.
-fn mark(file: &Path) -> Looks {
+pub fn mark(file: &Path) -> Looks {
     let about = fs::metadata(file).ok()?;
     #[cfg(unix)]
     let changed = {

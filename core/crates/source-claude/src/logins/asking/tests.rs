@@ -1,5 +1,6 @@
 mod clock;
 mod days;
+mod keychain;
 mod whose;
 mod world;
 
@@ -203,7 +204,7 @@ fn what_came_of_the_last_question_is_kept_in_a_word() {
     world.sign_in(TOKEN, "");
     let file = world.home.path().join("data/asked.json");
     let last = |world: &World| {
-        let seen = super::super::logins(&world.asking.files.places, &file, world.now());
+        let seen = super::super::logins(&world.asking.files.places, false, &file, world.now());
         seen.iter().find_map(|login| login.last)
     };
     assert_eq!(last(&world), None);
@@ -443,7 +444,7 @@ fn the_token_is_in_nothing_that_comes_out() {
     }
     let kept = fs::read_to_string(world.home.path().join("data/asked.json")).unwrap();
     let file = world.home.path().join("data/asked.json");
-    let seen = super::super::logins(&world.asking.files.places, &file, world.now());
+    let seen = super::super::logins(&world.asking.files.places, false, &file, world.now());
     let facts = serde_json::to_string(&world.facts).unwrap();
     for text in [
         kept,

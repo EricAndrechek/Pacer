@@ -311,6 +311,7 @@ pub fn places(here: &Locations) -> Places {
         config_dir: variable("CLAUDE_CONFIG_DIR"),
         xdg_config_home: Some(here.config.clone().into()),
         home: here.home.clone(),
+        apps: cfg!(target_os = "macos").then(|| here.home.join("Library/Application Support")),
     }
 }
 
