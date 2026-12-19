@@ -50,7 +50,7 @@ struct ModelsTrendCard: View {
             settling?.cancel()
             settling = Task {
                 try? await Task.sleep(for: .milliseconds(40))
-                if !Task.isCancelled { hovered = day }
+                if !Task.isCancelled { self.hovered = day }
             }
         }
         .contentShape(Rectangle())
