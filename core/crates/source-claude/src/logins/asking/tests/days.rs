@@ -254,11 +254,10 @@ fn in_swap(file: &str) -> String {
 
 fn days(kind: Kind) -> f64 {
     let (mut known, mut all) = (0, 0);
-    // `PACER_DAYS=5000` for more than each run needs.
-    let count = std::env::var("PACER_DAYS")
-        .ok()
-        .and_then(|it| it.parse().ok());
-    for seed in 0..count.unwrap_or(60) {
+    // `PACER_DAYS=0..5000` for more than each run needs, and `7..8` for one of them.
+    let asked = std::env::var("PACER_DAYS").unwrap_or_else(|_| "0..60".into());
+    let (first, end) = asked.split_once("..").unwrap();
+    for seed in first.parse().unwrap()..end.parse().unwrap() {
         let mut days = Days::new(seed, kind);
         for _ in 0..12 {
             days.happens();

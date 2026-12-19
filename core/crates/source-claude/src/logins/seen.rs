@@ -209,7 +209,8 @@ impl Seen {
 
     /// The clock is right, and was not for a while.
     pub fn set_right(&mut self, now: UtcMs) {
-        self.at = self.at.min(now);
+        // When the last looks were nobody can say. The same login is looked at again at once.
+        self.at = self.last_look(now).min(now);
         // The store can have put back what was told of it, and takes the same thing once.
         self.since = just_after(self.since).min(now);
         self.before = self.before.filter(|at| *at <= now);

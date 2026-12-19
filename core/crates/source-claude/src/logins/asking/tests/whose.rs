@@ -193,3 +193,52 @@ fn who_signed_out_works_no_more() {
     world.run(HOUR);
     assert_eq!(world.each_hour(0..4), ["acme", "", "acme", "acme"]);
 }
+
+#[test]
+fn who_is_there_until_the_clock_goes_back_is_not_there_for_ever() {
+    // By a moment, as when the computer asked for the time.
+    let mut world = signed_in(TOKEN, "acme");
+    world.run(HOUR);
+    world.clock.set(UtcMs(world.now().0 - MINUTE));
+    world.is_online = false;
+    world.run(HOUR);
+    assert_eq!(world.each_hour(0..2), ["acme", ""]);
+
+    // By a year that it was ahead. Right again, it looked once, and then limits went off.
+    let mut world = signed_in(TOKEN, "acme");
+    world.run(HOUR);
+    let right = world.now();
+    world.ahead = 400 * 24 * HOUR;
+    world.clock.set(UtcMs(right.0 + world.ahead));
+    world.round();
+    (world.ahead, world.is_online) = (0, true);
+    world.clock.set(UtcMs(right.0 + 10 * MINUTE));
+    world.round();
+    world.is_online = false;
+    world.run(HOUR);
+    assert_eq!(world.each(10 * MINUTE, 0..9)[..5], ["acme"; 5]);
+    assert_eq!(world.each(10 * MINUTE, 7..12), [""; 5]);
+}
+
+#[test]
+fn who_got_a_name_by_a_wrong_clock_has_an_end() {
+    // Limits were off for a while, and on again by a clock that was ahead. It was right
+    // again when the daemon stopped, and it was not yet time to ask anybody whether it was.
+    let mut world = signed_in(TOKEN, "acme");
+    world.run(10 * MINUTE);
+    world.is_online = false;
+    world.run(10 * MINUTE);
+    (world.ahead, world.is_online) = (3 * HOUR, true);
+    world.clock.set(UtcMs(world.now().0 + world.ahead));
+    world.round();
+    world.clock.set(UtcMs(world.now().0 - world.ahead));
+    world.ahead = 0;
+    world.run(MINUTE);
+    // Then somebody else.
+    world.clock.set(UtcMs(world.now().0 + 9 * MINUTE));
+    world.server.refuses(SECOND, 429);
+    world.sign_in(SECOND, &sign_in_number(1));
+    world.restart();
+    world.run(20 * MINUTE);
+    assert_eq!(world.each(10 * MINUTE, 0..5), ["acme", "", "", "", ""]);
+}

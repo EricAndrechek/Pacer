@@ -7,7 +7,7 @@ use pacer_domain::{AccountId, AccountLink, Evidence, Extras, LoginId, UtcMs, Wri
 use super::files::{Files, Found};
 use super::kept::Kept;
 use super::plan::Plan;
-use super::seen::is_later;
+use super::seen::{is_later, just_after};
 use crate::provider;
 
 /// What is to be told of one login.
@@ -38,6 +38,17 @@ impl Holder {
             nobody_from: None,
             unnamed_from: None,
             is_switched: false,
+        })
+    }
+
+    /// Where the one before ends. If it has its name at that very place it was there then,
+    /// and a name wins over none.
+    fn ends(&self, its: &[AccountLink]) -> Option<UtcMs> {
+        let from = self.nobody_from?;
+        let is_named = |link: &AccountLink| link.at == from && link.account.is_some();
+        Some(match its.iter().any(is_named) {
+            true => just_after(from),
+            false => from,
         })
     }
 
@@ -125,8 +136,9 @@ impl Telling {
         for holder in all {
             let its = known.iter().filter(|link| link.login == holder.login);
             let mut its: Vec<_> = its.cloned().collect();
-            for from in [holder.nobody_from, holder.unnamed_from] {
-                let from = from.filter(|from| *from <= now);
+            for from in [holder.ends(&its), holder.unnamed_from] {
+                // A clock can go back by a moment, and a look can have been just now.
+                let from = from.filter(|from| !is_later(*from, now));
                 let nobody = from.and_then(|from| self.nobody(holder, &its, from));
                 its.extend(nobody.iter().cloned());
                 its.sort_by_key(|link| (link.at, link.account.is_some()));
@@ -189,7 +201,6 @@ impl Telling {
     /// Where the work of whoever was known before ends.
     fn nobody(&self, holder: &Holder, its: &[AccountLink], from: UtcMs) -> Option<AccountLink> {
         let last = its.iter().rfind(|link| link.at <= from)?;
-        // Or somebody who is known came at that very moment.
         let ends = last.account.is_some() && last.at < from;
         ends.then(|| self.link(holder.login.clone(), None, from, Evidence::LoginFile))
     }
