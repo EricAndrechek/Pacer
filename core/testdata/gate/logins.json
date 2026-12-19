@@ -239,6 +239,110 @@
       ]
     },
     {
+      "name": "account-all-names-the-login-that-is-full",
+      "proves": "Judged on every login, the pause may be another's: an agent is told whose, and `this login` only when it is its own.",
+      "rule": "W1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 6000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 98, "resets_in": 300, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 12, "resets_in": 5940, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 319940, "read_ago": 60},
+              {"account": "glob0002-side", "window": "five_hour", "used": 40, "resets_in": 240, "read_ago": 60},
+              {"account": "glob0002-side", "window": "seven_day", "used": 99, "resets_in": 319940, "read_ago": 60}
+            ]
+          }
+        },
+        {
+          "at": 120,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 5880, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 319880, "read_ago": 60},
+              {"account": "glob0002-side", "window": "five_hour", "used": 40, "resets_in": 180, "read_ago": 60},
+              {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 319880, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["gate", "--account", "all"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — login glob0002 is at its limit until Wed 9:05 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "args": ["gate"],
+          "env": {"PACE_ACCOUNT": "all"},
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — login glob0002 is at its limit until Wed 9:05 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {"status": "paused", "account": "glob0002-side", "window": "five_hour", "used": "98", "limit": "98", "resets_in": "300", "switch": "none"}
+          }
+        },
+        {
+          "at": 60,
+          "args": ["gate", "--account", "all"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — login glob0002 is at its limit until Sun 1:53 AM, longer than a wait sleeps through. Checkpoint, stop, and tell the user when it resets. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "319940",
+              "switch": "none"
+            }
+          }
+        },
+        {
+          "at": 120,
+          "args": ["gate", "--account", "all"],
+          "expect": {
+            "exit": 10,
+            "out": [
+              "pace: PAUSE — this login is at its limit until Wed 10:40 AM. Checkpoint, then run `pacer wait` in the background: it resumes then. (model auto: detected claude-opus-5-5)"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "five_hour",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "5880",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "a-profile-of-its-own-is-judged-on-its-own-login",
       "proves": "CLAUDE_CONFIG_DIR names the profile and Pacer knows who is signed into it: its login is judged and the GO does not call it a guess.",
       "rule": "W1",

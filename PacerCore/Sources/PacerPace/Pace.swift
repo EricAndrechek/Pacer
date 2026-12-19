@@ -1500,51 +1500,60 @@ final class PaceRun {
     /// `Sat 6:59 AM`, or `?`, for a window resetting in `seconds`.
     private func resetClock(_ seconds: String?) -> String { PaceFormat.clock(seconds, now: io.now()) }
 
+    /// `this login`, or `login glob0002` for one this session is not known to
+    /// bill: judged on every login (`--account all`, or none could be told
+    /// apart), the full one may be another's.
+    private func pausedLogin(_ trip: PaceRules.Trip) -> String {
+        let own = [sessionAccount] + sessionMayStillBill
+        return judgedAccounts.count > 1 && !own.contains(trip.account) ? "login \(trip.account.prefix(8))" : "this login"
+    }
+
     /// What a gate-only PAUSE tells an agent: no percentages, only what to
     /// do and when room comes back.
     private func gateOnlyPause(_ trip: PaceRules.Trip) -> String {
         let at = trip.why == "eta" ? "has reached the point the gate stops at" : "is at its limit"
         let clock = resetClock(trip.resetsIn)
+        let who = pausedLogin(trip)
         // Another window at its limit has no known reset: nothing says when
         // this pause ends, so "it resumes then" would be a promise.
         if trip.othersUnknownReset {
-            return "this login \(at) until \(clock) at the earliest; another window at its limit has no known reset. "
+            return "\(who) \(at) until \(clock) at the earliest; another window at its limit has no known reset. "
                 + "Checkpoint, stop, and tell the user."
         }
         let beyond = trip.resetsIn.flatMap(PaceFormat.integer).map { $0 > maxWait } ?? false
         switch outlook {
         case .expected:
-            return "this login \(at), and the account switcher has a login with room to move to. "
+            return "\(who) \(at), and the account switcher has a login with room to move to. "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes on the switch."
         case .later:
             // Every login in the rotation spent, one sooner than this one: a
             // session told to stop here stopped for good (2026-12-15).
             let room = switcherRoom.map { "; \(roomText($0))" } ?? ""
-            return "this login \(at) until \(clock)\(room). "
+            return "\(who) \(at) until \(clock)\(room). "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes on the switch"
                 + (beyond ? "." : " or at the reset.")
         case .possible:
             if beyond {
                 // Nothing will switch on its own, and `wait` does not sleep
                 // that long: the user decides.
-                return "this login \(at) until \(clock); another login has room, and a switch to it ends the pause. "
+                return "\(who) \(at) until \(clock); another login has room, and a switch to it ends the pause. "
                     + "Checkpoint, stop, and tell the user both."
             }
-            return "this login \(at); another login has room, and a switch to it ends the pause. "
+            return "\(who) \(at); another login has room, and a switch to it ends the pause. "
                 + "Checkpoint, tell the user, then run `pacer wait` in the background: it resumes on a switch "
                 + "or when the limit resets (\(clock))."
         case .none:
             if beyond, let room = switcherRoom {
                 // Sooner than this login's reset, but further off than a
                 // wait holds for: the sooner time is the one to tell.
-                return "this login \(at) until \(clock); \(roomText(room)), later than a wait holds for. "
+                return "\(who) \(at) until \(clock); \(roomText(room)), later than a wait holds for. "
                     + "Checkpoint, stop, and tell the user when room is back."
             }
             if beyond {
-                return "this login \(at) until \(clock), longer than a wait sleeps through. "
+                return "\(who) \(at) until \(clock), longer than a wait sleeps through. "
                     + "Checkpoint, stop, and tell the user when it resets."
             }
-            return "this login \(at) until \(clock). "
+            return "\(who) \(at) until \(clock). "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes then."
         }
     }
