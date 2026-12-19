@@ -37,7 +37,10 @@ ended. The plugin for agents asks for it, because a Claude Code that was killed
 leaves a wait nobody will read.
 
 `pacer accounts` counts a login's sessions over the last 15 minutes; the API's
-`activeSessions` counts 5, and `recentSessions` an hour.
+`activeSessions` counts 5, and `recentSessions` an hour. A session counts once, for the
+login that its last request is counted for, as in `pacer usage --by account`, with the
+plugin or without. If no account is known for that, it counts for the login that it was
+told limits of.
 
 Scripts and agents match the exit code first, then words on stdout: `pace: GO`,
 `pace: PAUSE`, `pace: no Pacer`; from `status`, a first word of `go`, `paused:`,
@@ -181,6 +184,15 @@ suite fails on any difference.
   own limits. An answer to a model says which is its, and that is remembered for good and for
   every account. Until then no model is paused for it, and the line says that a limit of one
   model is full and that Pacer does not know which. With no model named it binds, as everything.
+  Where it can be only one, its name is taken from who lists all limits of an account, which is
+  the server when it is asked and claude-swap, and not a session. That is when what each of them
+  said last has one limit of one model of that length that ends then, no other number without a
+  name does, and the model was never seen with another number. The two are then one limit: it has
+  the name, and binds like any other of one model. This is worked out at each look and kept
+  nowhere. With a second name or number, also one that does not say when it ends, they are two
+  again. (`only_name` in `engine/src/limits/windows.rs`.)
+- **A model's limit that two sources tell of** (no vector) has the level that was said last. A
+  refusal stands when a list comes after it, as a list has no word on refusals.
 - **A wrong clock** (no vector) What came in before something else and has a later date is from a
   clock that was ahead. Once the clock is right it counts from where it came in. A clock that
   was set back and is put right later is not seen: what was said meanwhile keeps its early date.

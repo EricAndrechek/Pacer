@@ -776,7 +776,7 @@ facts are stored and exported in. Before changing anything there, know that:
 
 - **The app does not use it yet,** so a change there needs no `make test` and
   no macOS CI: `ci.yml` ignores it and `core.yml` runs it on Linux, on drafts
-  too. The exception is `core/testdata`, the cases the Swift tests read as well.
+  too, and once on a Mac when it is on `main`. The exception is `core/testdata`, the cases the Swift tests read as well.
 - **The correctness rules above hold in both.** When you fix one of them
   (which copy of a message wins, reset-time jitter, cache tiers) on one side,
   check the other, until the Mac moves onto the core.
