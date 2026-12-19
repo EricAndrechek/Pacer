@@ -221,7 +221,8 @@ that one's, for a client that knows its own; everything else is of all.
 Not in the app's API: what its windows read from its own store, and any other program that shows
 more than the routes above say. They are general on purpose. `/v1/usage` is the one question about
 use, `/v1/limits/readings` the one about limits, and `/v1/changes` says when to ask again. How
-things are now stays with `/v1/snapshot` and `/v1/accounts`.
+things are now stays with `/v1/snapshot` and `/v1/accounts`, and `/v1/limits` has it of the limits of
+all accounts at once.
 
 `crates/pacer/tests/screens` has questions and what is answered to them, of an invented history, for
 the tests of whoever writes a client.
@@ -282,6 +283,18 @@ Those are answers to: a chart of the days (`grain=day`), a heat map with a count
 cost (`by=session&project=`), the folders in a project (`by=folder&project=`), which accounts were
 used today (`by=account&from=<day>`), an export (`grain=day&by=model`).
 
+### `/v1/limits`
+
+How full the limits of every account are. A snapshot of each account says the same, and each takes as
+long as this one.
+
+| Field | |
+| --- | --- |
+| `generatedAt`, `revision` | As everywhere. |
+| `accounts[].account` | The id, in the order of `/v1/accounts`. The last one is without it where limits are known and nobody knows whose, and where no account is known. |
+| `accounts[].limits` | `limits` of `/v1/snapshot?account=`. |
+| `accounts[].trouble` | `dataSource.trouble` of the same. |
+
 ### `/v1/limits/readings?from=&to=&account=&window=&stretch=`
 
 Every reading there is, as it came and not one for each bucket. Of the last 24 hours without
@@ -335,8 +348,8 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
-| `accounts` | `/v1/accounts`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
+| `limits` | `/v1/limits`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
+| `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |

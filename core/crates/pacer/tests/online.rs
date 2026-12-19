@@ -138,6 +138,8 @@ fn a_login_goes_to_one_server_and_into_nothing_that_pacer_writes() {
     let trouble = &daemon.json("/v1/snapshot")["dataSource"]["trouble"];
     assert_eq!(trouble["why"], "no-network");
     assert!(trouble["nextTryAt"].is_string());
+    let of_all = daemon.json("/v1/limits");
+    assert_eq!(of_all["accounts"][0]["trouble"]["why"], "no-network");
     let is_seen = said.contains("has a login that can ask for limits (Ultra)");
     assert!(is_seen, "{said}");
     assert!(is_clean(said.as_bytes()), "{said}");

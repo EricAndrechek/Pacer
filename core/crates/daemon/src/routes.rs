@@ -12,12 +12,13 @@ pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 11] = [
+pub const FROM_THE_STORE: [&str; 12] = [
     "/metrics",
     "/v1/snapshot",
     "/v1/accounts",
     "/v1/session",
     "/v1/sessions",
+    "/v1/limits",
     "/v1/limits/history",
     "/v1/usage/daily",
     "/v1/usage/models",
@@ -147,6 +148,7 @@ fn answer(
             let within = given("within").and_then(|seconds| seconds.parse().ok());
             Reply::json(&answers.sessions(within, whose()?.as_ref())?)
         }
+        "/v1/limits" => Reply::json(&answers.all_limits()?),
         "/v1/limits/history" => {
             let bucket = given("bucket");
             Reply::json(&answers.limit_history(number("hours"), bucket, whose()?.as_ref())?)
