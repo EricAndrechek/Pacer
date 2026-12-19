@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{About, Changed, Changes, Snapshot, Telemetry, WindowNames, seconds_between};
+use pacer_api::{About, Changed, Changes, Port, Snapshot, Telemetry, WindowNames, seconds_between};
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Freshness, News};
@@ -15,6 +15,7 @@ use crate::answers::Answers;
 use crate::bell::Bell;
 use crate::keep::Keep;
 use crate::routes::{self, Refused, Reply};
+use crate::token::TokenFile;
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
@@ -23,6 +24,10 @@ const FRESH_MS: i64 = 60 * 1000;
 /// For what was just written to be in the store, before a command is told that it may
 /// answer from that. A command that hears nothing in this time looks for itself.
 const HURRY: Duration = Duration::from_millis(100);
+
+/// For [`crate::keep_port`] to do as a setting says. Longer than that takes, also where the
+/// old door has to be closed first.
+const FOLLOWING: Duration = Duration::from_secs(4);
 
 /// What the daemon is made of.
 pub struct Parts {
@@ -33,6 +38,8 @@ pub struct Parts {
     pub names: WindowNames,
     /// What it says of itself at `/`.
     pub about: About,
+    /// Of the API's port.
+    pub token: TokenFile,
     /// Writes a sentence to the log.
     pub say: Box<dyn Fn(&str) + Send + Sync>,
 }
@@ -56,6 +63,8 @@ pub(crate) struct Times {
     pub news: u64,
     /// The widgets' file was written. Never where nobody asked for one.
     pub widgets: u64,
+    /// Another door, another token, or no door any more.
+    pub port: u64,
 }
 
 #[derive(Default)]
@@ -70,6 +79,10 @@ struct State {
     up_to_date: Vec<String>,
     folders_left: usize,
     telemetry: Option<Telemetry>,
+    /// Where the API answers, or why it does not, and up to which revision the setting was
+    /// followed.
+    port: Port,
+    port_of: Revision,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -238,6 +251,60 @@ impl Hub {
         self.told.notify_all();
     }
 
+    pub(crate) fn token(&self) -> &TokenFile {
+        &self.parts.token
+    }
+
+    /// The API's port is open `at`, or not, and why. As the store has it at `of`, or on its
+    /// way there.
+    pub(crate) fn port_is(
+        &self,
+        at: Option<String>,
+        trouble: Option<String>,
+        of: Option<Revision>,
+    ) {
+        let mut state = self.state();
+        let (was_at, was_trouble) = (&state.port.at, &state.port.trouble);
+        if (was_at, was_trouble) != (&at, &trouble) {
+            state.times.port += 1;
+        }
+        state.port = Port {
+            at,
+            trouble,
+            ..Port::default()
+        };
+        state.port_of = of.unwrap_or(state.port_of);
+        self.told.notify_all();
+    }
+
+    /// Somebody may come in there now who could not before, or the other way round.
+    pub(crate) fn port_changed(&self) {
+        self.state().times.port += 1;
+        self.told.notify_all();
+    }
+
+    /// Waits until the port is as was said last, or until that takes too long.
+    pub(crate) fn wait_for_port(&self) {
+        let is_behind = |state: &mut State| {
+            let said = state.changed.get(&Changed::Settings);
+            said.is_some_and(|said| *said > state.port_of) && !self.bell.is_stopping()
+        };
+        let waited = self
+            .told
+            .wait_timeout_while(self.state(), FOLLOWING, is_behind);
+        drop(waited);
+    }
+
+    pub(crate) fn port(&self) -> Port {
+        let port = self.state().port.clone();
+        let token = self.parts.token.read();
+        Port {
+            asks_for_token: !matches!(token, Ok(None)),
+            trouble: port.trouble.or(token.err().filter(|_| port.at.is_some())),
+            at: port.at,
+        }
+    }
+
     /// Waits for as long as `is_old` says so of what there was to tell, for at most `most`.
     pub(crate) fn wait_while(&self, most: Duration, is_old: impl Fn(Times) -> bool) {
         let waiting = |state: &mut State| is_old(state.times) && !self.bell.is_stopping();
@@ -253,11 +320,13 @@ impl Hub {
     }
 
     pub(crate) fn about(&self) -> About {
+        let port = Some(self.port());
         let state = self.state();
         About {
             up_to_date: state.up_to_date.clone(),
             folders_left: state.folders_left,
             telemetry: state.telemetry.clone(),
+            port,
             ..self.parts.about.clone()
         }
     }
@@ -292,6 +361,10 @@ impl Hub {
     pub(crate) fn reply(&self, target: &str) -> Reply {
         let reply = match target {
             "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
+            "/v1/settings" => {
+                let settings = self.in_turn(|answers| answers.settings());
+                settings.map(|all| Reply::json(&all.with_port(&self.port())))
+            }
             _ => self.in_turn(|answers| routes::reply(answers, target)),
         };
         reply.unwrap_or_else(|error| self.unanswered(&error))

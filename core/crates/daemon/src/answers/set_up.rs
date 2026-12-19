@@ -74,6 +74,7 @@ impl Answers<'_> {
             value: holds,
             said_at: said.map(|change| Moment(change.at)),
             problem: problem.map(|why| why.to_string()),
+            port: None, // the store does not know
         })
     }
 
