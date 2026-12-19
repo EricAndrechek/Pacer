@@ -27,6 +27,12 @@ enum LiveRenderMode {
         case sidebar
         /// The window to send feedback, in each state.
         case feedback
+        /// The Projects tab.
+        case projects
+        /// The detail of the project that cost the most.
+        case project
+        /// The sheets over the Projects tab, to join projects and to make collections.
+        case projectSheets
     }
 
     private struct Picture {
@@ -122,8 +128,12 @@ enum LiveRenderMode {
                     EngineLine()
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
-        case .sidebar, .feedback:
+        case .sidebar, .feedback, .projectSheets:
             nil
+        case .projects:
+            Picture(name: "", width: 1200, view: AnyView(ProjectsView()))
+        case .project:
+            Picture(name: "", width: 760, view: AnyView(ProjectRender()))
         }
     }
 
@@ -133,6 +143,13 @@ enum LiveRenderMode {
         case .label, .menu, .frame: []
         case .sidebar: sidebars
         case .feedback: feedbackWindows
+        case .projects: ProjectsRender.states.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
+        case .project: [Picture(name: "light", width: 760, scheme: .light, view: AnyView(ProjectRender()))]
+        case .projectSheets: ProjectsRender.sheets.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
         }
     }
 

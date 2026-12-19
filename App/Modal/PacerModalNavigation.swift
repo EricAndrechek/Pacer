@@ -117,8 +117,8 @@ private struct PacerModalRouter: View {
         // Each takes the place of its line as it is built, as the tabs do in `ContentView`.
         case .day(let day):
             PacerModalContent(title: day) { notHere }
-        case .project(_, let name, _):
-            PacerModalContent(title: name) { notHere }
+        case .project(let id, let name, let range):
+            ProjectDetailView(id: id, name: name, range: range)
         case .session(let id, let project):
             PacerModalContent(title: "Session", subtitle: "\(id.prefix(13)) · \(project)") { notHere }
         }
