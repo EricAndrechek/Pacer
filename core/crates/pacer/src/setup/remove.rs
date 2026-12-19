@@ -150,7 +150,12 @@ pub fn plan(here: &Here, places: &Places, record: Option<&Record>) -> Plan {
 
 /// What the service has of servers and can have again, and when it asked for it last: the
 /// prices without their date would not be asked for anew.
-const FETCHED: [&str; 3] = [prices::FILE, "prices-looked", "limits-asked.json"];
+///
+/// Not `limits-asked.json`, which belongs to the history that stays. It has who was signed in
+/// at the last look: after a later setup, the work of somebody who came meanwhile would be
+/// counted as that one's. And it has when each login was asked with. Who sets up twice would
+/// ask too often, and be refused for a while.
+const FETCHED: [&str; 2] = [prices::FILE, "prices-looked"];
 
 /// By these it is seen in a file that cannot be read as settings.
 const OURS: [&str; 3] = [settings::MARKETPLACE, "pacer-statusline", "Bearer pacer-"];

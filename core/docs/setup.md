@@ -13,8 +13,8 @@ says what is behind them.
 | the service, where systemd runs | `~/.config/systemd/user/pacer.service` | yes |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
 | the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes |
-| `reports/`, `prices.json`, `limits-asked.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
-| the store, which has the history | the same | no |
+| `reports/`, `prices.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
+| the store, which has the history, and `limits-asked.json`, which says [whose the work after it is](online.md) and when the server may be asked again | the same | no |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
 It shows all of it, and then asks once. Where it sets up a service, it also says what that one asks

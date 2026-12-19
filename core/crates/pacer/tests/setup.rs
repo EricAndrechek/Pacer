@@ -143,15 +143,13 @@ fn what_the_service_has_made_goes_too_and_a_no_stays() {
         );
         assert_eq!(home.requests(), 1);
         fs::create_dir(home.path("data/reports")).unwrap();
-        let made = [
-            "prices.json",
-            "prices-looked",
-            "limits-asked.json",
-            "reports/state.json",
-        ];
+        let made = ["prices.json", "prices-looked", "reports/state.json"];
+        // Whose work it was, which is as good as history.
+        let kept = home.path("data/limits-asked.json");
         for file in made {
             fs::write(home.path("data").join(file), "{}").unwrap();
         }
+        fs::write(&kept, "{}").unwrap();
         if said_no {
             text(&home, "telemetry usage off");
         }
@@ -161,6 +159,7 @@ fn what_the_service_has_made_goes_too_and_a_no_stays() {
         for file in made {
             assert!(!home.path("data").join(file).exists(), "{file}");
         }
+        assert!(kept.exists());
         assert_eq!(home.path("data/reports").exists(), said_no);
         assert_eq!(home.path("data/reports/switches.json").exists(), said_no);
         assert_eq!(home.requests(), 1);
