@@ -18,8 +18,9 @@ use crate::hub::Parts;
 const NOW: i64 = 1_797_595_200_000;
 
 /// An agent's folder, as a test leaves it.
-#[derive(Default)]
 struct Folder {
+    /// The store's: only of its own machine's folders can it tell anything.
+    writer: WriterId,
     there: Mutex<bool>,
     facts: Mutex<Vec<Fact>>,
     /// How it was asked: for how many changes, or for everything.
@@ -32,16 +33,20 @@ impl Folder {
     }
 
     fn write(&self, id: &str, at: i64) {
+        self.write_in("/w/acme", id, at);
+    }
+
+    fn write_in(&self, folder: &str, id: &str, at: i64) {
         let request = Request {
             provider: ProviderId::new("agent-a"),
-            writer: WriterId::new("w"),
+            writer: self.writer.clone(),
             other_writers: vec![],
             at: UtcMs(at),
             id: RequestId::new(id, None),
             session: Some(SessionId::new("s1")),
             turn: None,
             model: Some(ModelId::new("model-a")),
-            folder: Some("/w/acme".into()),
+            folder: Some(folder.into()),
             login: None,
             client: None,
             finished: true,
@@ -89,7 +94,8 @@ impl UsageSource for Folder {
     }
 }
 
-struct Gone;
+/// Every folder is gone, and finding that out takes a second.
+struct Gone(Arc<ManualClock>);
 
 impl Folders for Gone {
     fn look(
@@ -99,6 +105,7 @@ impl Folders for Gone {
         at: UtcMs,
         folder: &str,
     ) -> Option<FolderObservation> {
+        self.0.sleep(Duration::from_secs(1));
         Some(FolderObservation {
             provider: provider.clone(),
             writer: writer.clone(),
@@ -142,8 +149,12 @@ impl World {
     fn new() -> Self {
         let store = Arc::new(MemoryStore::default());
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
-        let folder = Arc::new(Folder::default());
-        *folder.there.lock().unwrap() = true;
+        let folder = Arc::new(Folder {
+            writer: store.id().clone(),
+            there: Mutex::new(true),
+            facts: Mutex::default(),
+            asked: Mutex::default(),
+        });
         folder.write("r1", NOW);
         let said = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&said);
@@ -172,8 +183,9 @@ impl World {
 
     fn follow(&self, steps: impl FnOnce(&mut Following)) {
         let rules = FlatRules::default();
+        let gone = Gone(self.clock.clone());
         let with = Follow {
-            engine: Engine::new(self.store.as_ref(), &rules, self.clock.as_ref(), &Gone),
+            engine: Engine::new(self.store.as_ref(), &rules, self.clock.as_ref(), &gone),
             agents: &self.agents,
             watcher: &self.watcher,
         };
@@ -186,7 +198,10 @@ impl World {
     }
 
     fn is_up_to_date(&self) -> bool {
-        self.hub.about().up_to_date == ["agent-a/files"]
+        let up_to_date = self.hub.about().up_to_date;
+        up_to_date
+            .iter()
+            .any(|name| name.starts_with("agent-a/files "))
     }
 
     fn said(&self) -> Vec<String> {
@@ -310,6 +325,29 @@ fn a_folder_made_later_is_watched_from_then_on() {
         assert!(world.is_up_to_date());
     });
     assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn folders_are_looked_at_a_few_at_a_time() {
+    let world = World::new();
+    for n in 0..40 {
+        world
+            .folder
+            .write_in(&format!("/w/{n}"), &format!("f{n}"), NOW);
+    }
+    world.follow(|following| {
+        following.look();
+        let mut left = following.folders_left;
+        assert!(left > 0);
+        while left > 0 {
+            assert_eq!(world.hub.about().folders_left, left);
+            following.look_at_folders();
+            assert!(following.folders_left < left);
+            left = following.folders_left;
+        }
+        assert_eq!(world.hub.about().folders_left, 0);
+        assert_eq!(world.folder.asked(), [None], "the files were read once");
+    });
 }
 
 #[test]

@@ -3,14 +3,15 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use pacer_domain::{Day, NanoUsd, ProjectId, UtcMs};
+use pacer_domain::{NanoUsd, ProjectId, Slot, UtcMs};
 use pacer_engine::{KnownAccounts, KnownProjects, News};
 use pacer_ports::{Revision, Store, StoreResult, Topic};
 
 /// Of everybody, before today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Before {
-    pub today: Day,
+    /// When today began: not the date, as a computer can change its time zone.
+    pub midnight: Slot,
     pub in_week: NanoUsd,
     pub in_month: NanoUsd,
     pub ever: NanoUsd,
@@ -96,11 +97,11 @@ impl Keep {
     pub fn before(
         &self,
         store: &dyn Store,
-        today: Day,
+        midnight: Slot,
         count: impl FnOnce() -> StoreResult<Before>,
     ) -> StoreResult<Before> {
         let mut kept = self.current(store)?;
-        if let Some(before) = kept.before.filter(|before| before.today == today) {
+        if let Some(before) = kept.before.filter(|before| before.midnight == midnight) {
             return Ok(before);
         }
         let before = count()?;

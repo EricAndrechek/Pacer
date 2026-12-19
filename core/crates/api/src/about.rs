@@ -1,6 +1,8 @@
 //! `/`: who is answering. What a command asks before it trusts a daemon.
 
 use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 
 use pacer_domain::{ProviderId, SourceId};
 use serde::{Deserialize, Serialize};
@@ -19,16 +21,21 @@ pub struct About {
     /// The store it keeps, to tell it from a daemon with another data folder.
     pub store: String,
     /// Sources of which everything is in the store and that are watched, so that it
-    /// stays so, as `claude-code/transcripts`. A command need not look at these.
+    /// stays so, by their [`source_name`]. A command need not look at these.
     pub up_to_date: Vec<String>,
     /// Folders nobody has looked at yet, whose projects go by their paths until then.
     pub folders_left: usize,
     pub endpoints: Vec<Cow<'static, str>>,
 }
 
-/// As in [`About::up_to_date`].
-pub fn source_name(agent: &ProviderId, source: &SourceId) -> String {
-    format!("{}/{}", agent.as_str(), source.as_str())
+/// As in [`About::up_to_date`]: the source, and a number that stands for the folders it
+/// reads. A command may read others than the daemon, as with another
+/// `CLAUDE_CONFIG_DIR`, and then has to look for itself.
+pub fn source_name(agent: &ProviderId, source: &SourceId, folders: &[PathBuf]) -> String {
+    let mut number = DefaultHasher::new();
+    folders.hash(&mut number);
+    let number = number.finish();
+    format!("{}/{} {number:016x}", agent.as_str(), source.as_str())
 }
 
 impl About {

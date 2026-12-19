@@ -118,6 +118,20 @@ fn a_command_answers_the_same_with_a_daemon_and_without() {
 }
 
 #[test]
+fn a_command_that_reads_another_folder_looks_for_itself() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..5));
+    home.add("other/projects/acme/s2.jsonl", &many(5..7));
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let mut command = home.command("usage all --json");
+    command.env("CLAUDE_CONFIG_DIR", home.path("other"));
+    let text = common::answer(&command.output().unwrap());
+    let json: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["total"]["requests"], 7);
+}
+
+#[test]
 fn there_is_one_for_a_folder_and_a_killed_one_is_no_obstacle() {
     let home = Home::new();
     home.transcript("acme/s1.jsonl", &many(0..10));

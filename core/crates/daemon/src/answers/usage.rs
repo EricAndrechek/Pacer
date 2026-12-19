@@ -63,11 +63,11 @@ impl Answers<'_> {
     pub(super) fn costs(&self, whose: Option<&Whose>) -> StoreResult<(Cost, TodayTokens)> {
         let today = self.today();
         // Asked for after every few lines. One account's is asked for now and then.
+        let midnight = self.zone.slots_of(today).from;
+        let count = || self.before(whose, today, midnight);
         let before = match whose {
-            None => self
-                .keep
-                .before(self.store, today, || self.before(None, today))?,
-            whose => self.before(whose, today)?,
+            None => self.keep.before(self.store, midnight, count)?,
+            Some(_) => count()?,
         };
         let (mut since, mut used) = (NanoUsd(0), Usage::default());
         for (day, _, usage) in self.days(whose, Dim::Provider, Some(today), None)? {
@@ -92,12 +92,12 @@ impl Answers<'_> {
         Ok((cost, tokens))
     }
 
-    fn before(&self, whose: Option<&Whose>, today: Day) -> StoreResult<Before> {
+    fn before(&self, whose: Option<&Whose>, today: Day, midnight: Slot) -> StoreResult<Before> {
         let week = Day(today.0 - 6);
         // Summed in whole numbers: fractions of a dollar add up to other sums in
         // another order.
         let mut before = Before {
-            today,
+            midnight,
             in_week: NanoUsd(0),
             in_month: NanoUsd(0),
             ever: NanoUsd(0),

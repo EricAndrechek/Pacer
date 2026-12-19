@@ -53,7 +53,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `name`, `version`, `schemaVersion`, `endpoints` | Served. `name` is `Pacer` in both. |
 | `build` | The app's. |
 | `store` | New: which store it keeps. Two daemons never share one. |
-| `upToDate` | New: the sources, as `claude-code/transcript`, of which everything is in the store and which are watched, so that it stays so. A command with the same version and store need not look at these itself. Empty while a history is read for the first time, and where nothing can be watched. |
+| `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, and where nothing can be watched. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 
 ### `/v1/snapshot?account=`

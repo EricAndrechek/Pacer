@@ -11,7 +11,7 @@ use pacer_domain::price::PriceFileError;
 use pacer_engine::{Engine, Freshness, News, Rules, State, Work, price_list};
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Provider, Store, StoreError};
+use pacer_ports::{Provider, Store, StoreError, Wake};
 use pacer_source_claude::{Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 
@@ -112,9 +112,12 @@ impl Pacer {
 fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {
     let mut sources = agents.iter().flat_map(|agent| {
         let sources = agent.sources.iter();
-        sources.map(|source| source_name(&agent.id, &source.id()))
+        sources.map(|source| match source.wake() {
+            Wake::Changes(folders) => Some(source_name(&agent.id, &source.id(), &folders)),
+            Wake::Every(_) => None,
+        })
     });
-    sources.all(|source| daemon.up_to_date.contains(&source))
+    sources.all(|source| source.is_some_and(|source| daemon.up_to_date.contains(&source)))
 }
 
 /// In words for whoever typed the command, with what they can do about it.

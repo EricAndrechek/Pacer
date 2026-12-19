@@ -65,6 +65,8 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
             bell.pause(duration(apart.clamp(GATHER, APART)));
             following.take_changes();
             earliest = UtcMs(following.now().0 + APART);
+        } else if following.folders_left > 0 {
+            following.look_at_folders();
         }
     }
 }
@@ -75,11 +77,13 @@ struct Following<'a> {
     sources: Vec<Source>,
     /// The store does not take anything. Said once.
     trouble: bool,
+    /// Nobody has looked at these yet. Commands come in between.
+    folders_left: usize,
 }
 
 struct Source {
-    /// [`source_name`].
-    id: String,
+    /// For the log.
+    name: String,
     /// The agent with this source and no other.
     alone: [Provider; 1],
     watched: Option<(Vec<PathBuf>, WatchGuard)>,
@@ -96,7 +100,7 @@ impl<'a> Following<'a> {
         let sources = with.agents.iter().flat_map(|agent| {
             let sources = agent.sources.iter();
             sources.map(|source| Source {
-                id: source_name(&agent.id, &source.id()),
+                name: format!("{}/{}", agent.id.as_str(), source.id().as_str()),
                 alone: [Provider {
                     id: agent.id.clone(),
                     name: agent.name.clone(),
@@ -114,6 +118,7 @@ impl<'a> Following<'a> {
             hub,
             sources: sources.collect(),
             trouble: false,
+            folders_left: 0,
         }
     }
 
@@ -138,9 +143,12 @@ impl<'a> Following<'a> {
             let fresh = self.take_in(&self.sources[nth].alone, None);
             let is_complete = fresh.state == State::CaughtUp;
             let took = self.now().0 - began.0;
+            let now = self.now();
             let source = &mut self.sources[nth];
+            // The first look at a long history does not tell what the others take.
+            let took = if source.complete { took } else { 0 };
             source.complete = is_complete;
-            source.due = UtcMs(self.hub.clock().now().0 + source.next_look(&fresh.state, took));
+            source.due = UtcMs(now.0 + source.next_look(&fresh.state, took));
             self.tell(&fresh);
         }
     }
@@ -176,6 +184,14 @@ impl<'a> Following<'a> {
         self.tell(&fresh);
     }
 
+    fn look_at_folders(&mut self) {
+        let fresh = self.take_in(self.with.agents, Some(&[]));
+        if matches!(fresh.state, State::NotStored(_)) {
+            self.folders_left = 0; // until something else is stored again
+        }
+        self.tell(&fresh);
+    }
+
     fn take_in(&self, agents: &[Provider], changed: Option<&[PathBuf]>) -> Freshness {
         let work = Work {
             agents,
@@ -198,14 +214,15 @@ impl<'a> Following<'a> {
             self.trouble = true;
         } else if fresh.state == State::CaughtUp {
             self.hub.bell.done();
+            self.folders_left = fresh.folders_left;
             if self.trouble {
                 self.hub.say("What is new is stored again.");
             }
             self.trouble = false;
         }
-        let up_to_date = self.sources.iter().filter(|source| source.is_up_to_date());
-        let up_to_date = up_to_date.map(|source| source.id.clone()).collect();
-        self.hub.hear(&fresh.news, up_to_date, fresh.folders_left);
+        let up_to_date = self.sources.iter().filter_map(Source::up_to_date);
+        self.hub
+            .hear(&fresh.news, up_to_date.collect(), self.folders_left);
     }
 
     /// Watches what the source says to watch, if it is not watched yet.
@@ -238,8 +255,11 @@ impl<'a> Following<'a> {
 }
 
 impl Source {
-    fn is_up_to_date(&self) -> bool {
-        self.complete && self.watched.is_some()
+    /// Its name in [`About::up_to_date`](pacer_api::About::up_to_date), if it is.
+    fn up_to_date(&self) -> Option<String> {
+        let (roots, _) = self.watched.as_ref().filter(|_| self.complete)?;
+        let [agent] = &self.alone;
+        Some(source_name(&agent.id, &agent.sources[0].id(), roots))
     }
 
     /// In how many milliseconds to look at everything again.
@@ -263,7 +283,7 @@ impl Source {
         let why = format!(
             "{} cannot be watched ({why}), so it is looked at now and then, and what is new shows \
              later.",
-            self.id
+            self.name
         );
         if self.said.as_ref() != Some(&why) {
             hub.say(&why);
