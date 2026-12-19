@@ -105,6 +105,13 @@ impl Gate<'_> {
             .unwrap_or_default()
     }
 
+    /// Whether it is a session that asks of which nothing is known yet, not even a request.
+    pub fn is_new(&self, session: &Session) -> bool {
+        let is_one = self.env.get("CLAUDE_CODE_SESSION_ID").is_some();
+        let is_told = session.account.is_some() || !session.models.is_empty();
+        is_one && self.settings.account.is_empty() && !is_told
+    }
+
     fn whose(&self, session: &Session) -> Whose {
         let account = &self.settings.account;
         if account == EVERY_LOGIN {

@@ -10,7 +10,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { ask } from './pacer.js'
+import { LEAVE_ALONE_MS, ask } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -61,8 +61,11 @@ const models = new Map()
 const looks = new Map()
 // A pause is `on` until there is room (`over`), the user goes on anyway (`lifted`), it ends
 // too far off to wait for (`far`), or Pacer cannot say any more (`lost`). Only `on` stops
-// anything. The last three stand until the reset, so that the same pause does not come back.
+// anything. `lifted` and `far` stand until the reset, so that the same pause does not come
+// back. `lost` says nothing of the limit, only of Pacer: it is asked again before long.
 const pauses = new Map()
+// Whether this session has sent a request. Its first answer tells which login it is on.
+let hasBegun = false
 
 // Where no reset is known, only a new reading ends a wait, and a session that waits makes none.
 const longestWait = pause => (attended && pause.until ? SESSION_WAITS_MS : RUN_WAITS_MS)
@@ -72,14 +75,20 @@ function inForce(model) {
   return pause?.state === 'on' ? pause : undefined
 }
 
+const standsUntil = pause =>
+  pause.state === 'lost' ? pause.lostAt + LEAVE_ALONE_MS : (pause.until ?? pause.at + RUN_WAITS_MS) + LATE_MS
+
 /** The pause `model` is in, if any, whatever became of it. */
 async function pauseOf($, model, isFresh = false) {
   if (inForce(model)) return inForce(model)
   const now = await $.clock.now()
   const known = pauses.get(model)
-  if (known && !isFresh && now < (known.until ?? known.at + RUN_WAITS_MS) + LATE_MS) return known
-  const last = looks.get(model)
-  if (last && !known && !isFresh && now - last.at < GOOD_FOR_MS) return last.answer
+  if (!isFresh) {
+    if (known && now < standsUntil(known)) return known
+    pauses.delete(model)
+    const last = looks.get(model)
+    if (last && now - last.at < GOOD_FOR_MS) return last.answer
+  }
   const look = { at: now, answer: newPause($, model) }
   looks.set(model, look)
   return look.answer
@@ -88,6 +97,9 @@ async function pauseOf($, model, isFresh = false) {
 async function newPause($, model) {
   const said = await ask($, model)
   if (!said || inForce(model)) return inForce(model)
+  // The limit of the login that Pacer knows. People start anew on another one when theirs is
+  // full, and would wait for the old one. One request says which it is.
+  if (said.isNew && !hasBegun) return void looks.delete(model)
   const pause = { ...said, model, state: 'on', told: new Set(), children: new Set() }
   pauses.set(model, pause)
   return pause
@@ -177,6 +189,7 @@ async function watchPause($, pause) {
   if (!attended) await moveCeiling($, SESSION_WAITS_MS).catch(() => {})
   const state = await outcome($, pause).catch(() => 'lost')
   if (!attended) await moveCeiling($, (await $.clock.now()) - began - SESSION_WAITS_MS).catch(() => {})
+  pause.lostAt = await $.clock.now().catch(() => began)
   settle($, pause, state)
   const text = words.wake[pause.state]
   if (text && pause.mustWake) await $.prompt.submit({ text: text(pause) }).catch(() => {})
@@ -260,6 +273,7 @@ export const register = on => {
     } catch {
       // The request goes out as it would have.
     }
+    hasBegun = true
     return yield* next(e)
   })
 
@@ -297,6 +311,7 @@ export const register = on => {
   // At `/clear` the pause goes on, but what was stopped is not in the next conversation. At
   // an exit it goes on too: a request that was let go now would still be sent.
   on('session.end', async ($, e, next) => {
+    hasBegun = false
     for (const pause of pauses.values()) {
       pause.mustWake = false
       pause.told.delete(MAIN)

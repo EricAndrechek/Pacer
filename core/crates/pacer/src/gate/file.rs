@@ -39,6 +39,9 @@ pub struct Verdict {
     pub login: String,
     pub follows_login: bool,
     pub switch: &'static str,
+    /// A pause for a session that nothing is known of. It can be on another login than the
+    /// one that was judged, and only its first answer tells.
+    pub new_session: bool,
     pub note: String,
 }
 
@@ -67,7 +70,7 @@ impl Verdict {
         let trip_number = |of: fn(&Trip) -> &String| bare(self.trip.as_ref().map(of).cloned());
         let number = |of: Option<i64>| of.map(|number| number.to_string());
         let until = self.go_until.map(|until| text(&stamp(until)));
-        [
+        let mut members = vec![
             ("status", text(self.status)),
             ("tripWindow", trip(|trip| &trip.label)),
             ("model", text(&self.model)),
@@ -93,9 +96,14 @@ impl Verdict {
             ("switch", text(self.switch)),
             ("note", text(&self.note)),
             ("updatedAt", text(&stamp(now))),
-        ]
-        .map(|(key, value)| format!("\"{key}\": {value}"))
-        .into()
+        ];
+        if self.new_session {
+            members.push(("newSession", "true".to_owned()));
+        }
+        let members = members.into_iter();
+        members
+            .map(|(key, value)| format!("\"{key}\": {value}"))
+            .collect()
     }
 }
 

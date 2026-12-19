@@ -331,6 +331,7 @@ impl Gate<'_> {
             login: login.map_or(String::new(), |login| login.account),
             follows_login: self.follows_login(&session),
             switch: "",
+            new_session: status == "paused" && self.is_new(&session),
             note: format!("{note}{asides}"),
         }
     }

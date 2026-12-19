@@ -30,7 +30,10 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
   it.env = env
   const answer = async (file, code = 10) => {
     it.asked++
-    if (it.gate instanceof Error) throw it.gate
+    if (it.gate instanceof Error) {
+      it.now += it.gate.after ?? 0
+      throw it.gate
+    }
     if (typeof it.gate === 'number') return { exitCode: it.gate }
     it.files[file] = typeof it.gate === 'string' ? it.gate : JSON.stringify({ status: 'paused', ...it.gate })
     return { exitCode: code }
@@ -182,7 +185,8 @@ for (const [what, more] of Object.entries({
   'no Pacer': { isAbsent: true },
   'no readings': { gate: 2 },
   'an old Pacer': { gate: 1 },
-  'a Pacer that hangs': { gate: new Error('timeout') },
+  'a Pacer that cannot be started': { gate: new Error('ENOEXEC') },
+  'a Pacer that hangs': { gate: Object.assign(new Error('timeout'), { after: 5_000 }) },
   nonsense: { gate: '\0{' },
   'a pause without a limit': { gate: {} },
   'an API key': { login: 'api-key' },
@@ -199,8 +203,8 @@ for (const [what, more] of Object.entries({
         await it.pass(2 * MINUTE)
       }
       assert.deepEqual([it.children, it.said, it.line], [[], [], undefined])
-      // A Pacer that fails is left alone for a while.
-      if (typeof it.gate !== 'number') assert.ok(it.asked <= 1)
+      // A Pacer that fails is left alone for a while, one that hangs after the second time.
+      if (typeof it.gate !== 'number') assert.ok(it.asked <= (it.gate.after ? 2 : 1), `${it.asked}`)
     }
   })
 }
@@ -245,6 +249,72 @@ test('a wait that dies lets the run go on, but not while Claude Code ends', asyn
   assert.equal(it.slept, 2_000)
   assert.equal(request.isSent, true)
   assert.equal((await it.request()).isSent, true)
+})
+
+// Review, finding 4. Pacer knows a login that is full. Because of that somebody signed in to
+// another one, or gave the run another token, and nothing was heard of that yet.
+test('the first request of a session that Pacer never heard of tells whose it is', async () => {
+  for (const it of [await run({ gate: { ...FULL, newSession: true } }), await run({ gate: 0 })]) {
+    assert.equal((await it.request()).isSent, true)
+    assert.deepEqual([it.children, it.line], [[], undefined])
+    // Its answer said so.
+    it.gate = 0
+    assert.equal((await it.request()).isSent, true)
+  }
+  // An answer that says nothing leaves the login that Pacer knows.
+  const it = await run({ gate: { ...FULL, newSession: true } })
+  assert.equal((await it.request()).isSent, true)
+  assert.equal((await it.request()).isSent, false)
+  // With a person at the prompt, the first request is never held, and the next are judged.
+  const other = await session({ gate: { ...FULL, newSession: true } })
+  assert.equal((await other.request({ index: 0 })).isSent, true)
+  assert.match(await other.tool(), /Stop here/)
+  await other.end('session.end')
+  await other.go()
+  assert.equal(await other.prompt('composer'), undefined)
+})
+
+// Review, finding 8.
+test('a wait that dies stops the looks for a quarter of an hour, not until the reset', async () => {
+  const it = await session({ gate: { tripWindow: 'Weekly', resetsInSeconds: 5 * 24 * 3600 } })
+  await it.tool()
+  await it.child('wait').end(143)
+  assert.deepEqual(it.said, [words.wake.lost({ since: '10:00 AM' })])
+  for (let i = 0; i < 14; i++) {
+    await it.pass(MINUTE)
+    assert.equal(await it.tool(), undefined)
+  }
+  assert.equal(it.asked, 1)
+  await it.pass(MINUTE)
+  assert.match(await it.tool(), /Stop here/)
+  assert.equal(it.asked, 2)
+  // And when there is room, one look is good for a minute again.
+  await it.child('wait').end(143)
+  it.gate = 0
+  await it.pass(15 * MINUTE)
+  for (let i = 0; i < 5; i++) assert.equal(await it.tool(), undefined)
+  assert.equal(it.asked, 3)
+})
+
+test('a look that takes too long is made again a minute later, and not again', async () => {
+  const it = await session({ gate: Object.assign(new Error('timeout'), { after: 5_000 }) })
+  for (let i = 0; i < 5; i++) assert.equal(await it.tool(), undefined)
+  assert.equal(it.asked, 1)
+  it.now += MINUTE
+  for (let i = 0; i < 5; i++) assert.equal(await it.tool(), undefined)
+  assert.equal(it.asked, 2)
+  await it.pass(14 * MINUTE)
+  assert.equal(await it.tool(), undefined)
+  assert.equal(it.asked, 2)
+  it.gate = FULL
+  await it.pass(MINUTE)
+  assert.match(await it.tool(), /Stop here/)
+  // One that was busy once is asked as soon as before the next time.
+  const other = await session({ gate: Object.assign(new Error('timeout'), { after: 5_000 }) })
+  await other.tool()
+  other.gate = FULL
+  await other.pass(MINUTE)
+  assert.match(await other.tool(), /Stop here/)
 })
 
 test('a wait that does not end is ended after the reset', async () => {
