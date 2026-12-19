@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lint-xcode16-shapes.py — flag expressions Xcode 16's type checker times out on.
+"""lint-xcode16-shapes.py — flag expressions Xcode 16's type checker rejects.
 
 CI's macos-15 runner builds with Xcode 16, whose type checker gives up
 ("unable to type-check this expression in reasonable time") on shapes the
@@ -23,6 +23,12 @@ text check for the shapes that failed:
                      >= 5 arguments, uses `$0` in >= 3 places and has a ternary:
                      an untyped closure building one big expression
                      (`fx.turn(Double(60 + $0 * 10), …)`). Use a typed for loop.
+  int-arith-array    An array literal beside `==` or `!=` with an element that is
+                     whole-number arithmetic (`[3600, 86_400 + 1800]`), no
+                     decimal and no `as [T]`: Xcode 16 makes it [Int] and fails
+                     to compare it with a [TimeInterval] (MetricKitCPUClassifier-
+                     Tests, 2026-12-17; an error, not a timeout). Write decimals
+                     (`86_400.0 + 1800.0`) or add `as [TimeInterval]`.
 
 It is text, not a compiler, and tuned so the tree is clean. A site that is
 fine for a reason the lint cannot see carries a marker, on the line where the
@@ -51,6 +57,7 @@ ARITH_MIN = 6
 ARITH = re.compile(r"(?<![-+*/=<>!&|.])[-+*/%](?![>=+*/.&|-])")
 CLOSURE_WITH = re.compile(r"\.(withUTF8|withUnsafeBytes|withUnsafeBufferPointer|withContiguousStorageIfAvailable)\s*(\([^()]*\))?\s*\{")
 RANGE_MAP = re.compile(r"\(\s*[^()\n]*\.\.[.<][^()\n]*\)\s*\.map\s*\{")
+INT_ARITH = re.compile(r"\d[\d_]*(\s*[-+*/%]\s*\d[\d_]*)+")
 
 
 def blank(src):
@@ -247,6 +254,25 @@ def check_file(path):
             finds.append((line_of(code, m.start()), "range-map",
                           f"`(range).map` closure calling a {widest}-argument function with {body.count('$0')} uses of `$0` and a ternary: Xcode 16 times out. Use a typed for loop"))
 
+    # int-arith-array
+    for m in re.finditer(r"\[", code):
+        p = m.start()
+        before = code[:p].rstrip()
+        if before and (before[-1].isalnum() or before[-1] in "_)]?!") and not re.search(r"\b(return|in|else|case|try|await)$", before):
+            continue
+        e = match_close(code, p, "[", "]")
+        if e < 0: continue
+        after = code[e + 1:].lstrip()
+        if not (re.search(r"[=!]=$", before) or re.match(r"[=!]=(?!=)", after)) or re.match(r"as\b", after):
+            continue
+        elems = [el.strip() for el in split_top(code[p + 1:e])]
+        if any(len(split_top(el, ":")) > 1 for el in elems) or any(re.search(r"\d\.\d|\bas\b", el) for el in elems):
+            continue
+        arith = next((el for el in elems if INT_ARITH.fullmatch(el.replace("(", "").replace(")", "").strip())), None)
+        if arith:
+            finds.append((line_of(code, p), "int-arith-array",
+                          f"array literal compared with `==` holds whole-number arithmetic (`{arith}`): Xcode 16 makes it [Int] and fails against a [Double]. Write decimals or add `as [TimeInterval]`"))
+
     # markers
     result = []
     for i, ln in enumerate(raw_lines, 1):
@@ -329,9 +355,22 @@ func nearMiss() {
         return b.count + a
     }
 }
+func arith() {
+    #expect(spans.map { $0.from.timeIntervalSince(start) } == [3600, 86_400 + 1800])
+    #expect(spans.map { $0.from.timeIntervalSince(start) } == [3600.0, 86_400.0 + 1800.0])
+    #expect(await rig.run(hours: 48) == [0, 24 * 3600] as [TimeInterval])
+    #expect(uses.map(\.at) == [now.addingTimeInterval(10 * 60)])
+    #expect([2 * 3, 4] == counts)
+    #expect(days == ["2026-11-14", "2026-11-15"])
+    // lint:allow int-arith-array the counts are Int
+    #expect(counts == [2 * 3, 4])
+    let table = [60 * 60: "hour"]
+    let sizes = [4 * 1024, 8 * 1024]
+}
 '''
 # The line and rule of every finding in FIXTURE.
-EXPECTED = ["2 ascii-chain", "15 literal-fallbacks", "23 utf8-closure", "50 range-map", "56 allow-without-reason"]
+EXPECTED = ["2 ascii-chain", "15 literal-fallbacks", "23 utf8-closure", "50 range-map", "56 allow-without-reason",
+            "66 int-arith-array", "70 int-arith-array"]
 
 
 def self_test():
