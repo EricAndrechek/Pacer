@@ -213,6 +213,7 @@ fn take_in(pacer: &Pacer) -> Result<bool, String> {
         agents: &pacer.agents,
         writer: WriterRole::Command,
         changed: None,
+        pushed: &[],
         patience: Duration::ZERO,
         looking: Duration::ZERO,
         stopping: &enough,

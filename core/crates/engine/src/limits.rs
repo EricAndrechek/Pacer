@@ -201,11 +201,13 @@ impl Asked<'_> {
             span: Some(self.lately()),
             grain: Grain::Slot,
             zone: pacer_domain::Zone::utc(),
-            by: vec![Dim::Model],
+            by: vec![Dim::Model, Dim::Project],
         })?;
         let mut latest: BTreeMap<String, Slot> = BTreeMap::new();
         for row in used.value {
-            if let (Bucket::Slot(slot), [Some(model)]) = (row.bucket, &row.by[..]) {
+            // A request of which nobody knows where it was is the agent's own, as for a
+            // title. Its model is not what the session works with.
+            if let (Bucket::Slot(slot), [Some(model), Some(_)]) = (row.bucket, &row.by[..]) {
                 latest.insert(model.clone(), slot); // the earliest slot comes first
             }
         }

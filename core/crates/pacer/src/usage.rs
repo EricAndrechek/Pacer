@@ -67,6 +67,7 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
         agents: &pacer.agents,
         writer: WriterRole::Command,
         changed: None,
+        pushed: &[],
         stopping: &NEVER,
         patience: PATIENCE,
         looking: if about_projects {

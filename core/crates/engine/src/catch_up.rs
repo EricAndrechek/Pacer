@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use pacer_domain::{Fact, ProviderId, SessionEventKind, SessionId, SourceId, UtcMs};
 use pacer_ports::{
-    ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Provider, Rederive, Revision,
+    Batch, ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Provider, Rederive, Revision,
     SourceError, Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
 };
 
@@ -75,6 +75,9 @@ pub struct Work<'a> {
     /// What a watcher reported. Each source is given what is in the folders it
     /// watches, and left out when nothing is. `None` is everything.
     pub changed: Option<&'a [PathBuf]>,
+    /// What agents sent by themselves. It is stored first, and until that is said to have
+    /// worked whoever gives it keeps it. To store it twice changes nothing.
+    pub pushed: &'a [Fact],
     /// How long to wait for another process that is catching up. It does the same
     /// work, so waiting is the shorter way, up to a point.
     pub patience: Duration,
@@ -257,6 +260,17 @@ impl Engine<'_> {
         }
         self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
+        if !work.pushed.is_empty() {
+            let batch = Batch {
+                facts: work.pushed.to_vec(),
+                // Nobody sends it again.
+                only_copy: true,
+                ..Batch::default()
+            };
+            let noted = note(&batch.facts, &mut named);
+            let changes = ledger.apply(batch, self.rules)?;
+            fresh.news.add(&changes, noted.oldest);
+        }
         let mut requests = 0;
         let mut stored = Ok(());
         for agent in work.agents {

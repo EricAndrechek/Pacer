@@ -174,3 +174,41 @@ fn new_prices_are_worked_out_before_anything_is_added() {
     });
     assert_eq!(rows.unwrap().value[0].usage.cost.0, 2 * 15 * 100);
 }
+
+#[test]
+fn what_agents_send_is_stored_with_the_rest() {
+    let mut machine = Machine::new();
+    let mut written = request("r1", NOON, "model-a", "/w/acme");
+    machine.agent_did(&[std::slice::from_ref(&written)]);
+    written.writer = machine.store.id().clone();
+    let pushed = |id: &str| {
+        let mut pushed = request(id, NOON + 10, "model-a", "");
+        pushed.writer = machine.store.id().clone();
+        pushed.source = SourceId::new("telemetry");
+        pushed.folder = None;
+        Fact::from(pushed)
+    };
+    let pushed = [pushed("r1"), pushed("r2")];
+    let work = Work {
+        pushed: &pushed,
+        ..machine.work()
+    };
+    // Again and again, as after it could not be stored, and in both orders.
+    let fresh = machine.engine().catch_up(&work, &mut |_| {});
+    assert_eq!(fresh.state, State::CaughtUp);
+    assert_eq!(fresh.news.oldest, Some(UtcMs(NOON)));
+    assert_eq!(requests(&machine), 2);
+    let fresh = machine.engine().catch_up(&work, &mut |_| {});
+    assert!(fresh.news.topics.is_empty());
+    assert_eq!(requests(&machine), 2);
+
+    // While another writes, nothing is stored and nothing is lost.
+    let busy = machine.store.writer(WriterRole::Command).unwrap();
+    let work = Work {
+        patience: Duration::ZERO,
+        ..work
+    };
+    let fresh = machine.engine().catch_up(&work, &mut |_| {});
+    assert_eq!(fresh.state, State::OtherCommand);
+    drop(busy);
+}
