@@ -129,7 +129,9 @@ fn where_there_was_nothing_nothing_is_left() {
     assert_eq!(all(&home.path("")), []);
 }
 
-/// The service makes these, and a person who has Pacer no more has no use for them.
+/// The service makes these, and a person who has Pacer no more has no use for them. A
+/// program without network code makes none, and does not know what another build has noted.
+#[cfg(feature = "online")]
 #[test]
 fn what_the_service_has_made_goes_too_and_a_no_stays() {
     for said_no in [false, true] {
