@@ -12,12 +12,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::thread;
 use std::time::Duration;
 
@@ -25,11 +25,12 @@ use pacer_api::{Moment, Telemetry};
 use pacer_ports::{Provider, PushSource, Secret};
 use serde::{Deserialize, Serialize};
 
-use crate::door::Door;
+use crate::door::{Door, Rules};
 use crate::http::{self, Line, Refused, Request, TOKEN};
 use crate::hub::Hub;
+use crate::own::{put, remove_if_there};
 use crate::routes::Reply;
-use crate::server::{House, Share, stand_at};
+use crate::server::{House, Share, Standing, stand_at};
 
 /// In the data folder: the port, and beside it the token, as Claude Code reads it: the
 /// headers that it is to send, as JSON. The token is as good as what is in the folder, which
@@ -127,28 +128,7 @@ impl Intake {
     }
 }
 
-/// Whole or not at all, and never for others to read.
-fn put(folder: &Path, name: &str, text: &[u8]) -> io::Result<()> {
-    let new = folder.join("telemetry.new");
-    remove_if_there(&new)?;
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&new)?;
-    file.write_all(text)?;
-    file.sync_all()?;
-    fs::rename(&new, folder.join(name))
-}
-
-fn remove_if_there(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-/// The same, with the file that it is about.
+/// `error`, with the file that it is about.
 fn of(file: &str, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{file}: {error}"))
 }
@@ -182,7 +162,7 @@ pub fn take_telemetry(folder: &Path, agents: &[Provider], hub: &Arc<Hub>) -> io:
     thread.spawn(move || {
         while let Some((intake, door)) = wait_for_door(&folder, &hub) {
             let letters = Letters::new(&readers);
-            let Ok(closing) = letters.receive(door, &hub) else {
+            let Ok(standing) = letters.receive(door, &hub) else {
                 hub.say("Telemetry is not taken in, as a thread cannot be started.");
                 return;
             };
@@ -195,9 +175,7 @@ pub fn take_telemetry(folder: &Path, agents: &[Provider], hub: &Arc<Hub>) -> io:
             while is_there() && !hub.bell.is_stopping() {
                 hub.bell.pause(AGAIN);
             }
-            closing();
-            // Whoever stands at the door waits for the next one, and this is it.
-            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, intake.port));
+            standing.close();
             hub.telemetry(|telemetry| *telemetry = None);
         }
     })?;
@@ -263,26 +241,22 @@ impl Letters {
         }
     }
 
-    /// Stands at `door` on a thread of its own. What comes back closes it behind the next
-    /// one who comes.
-    fn receive(self, door: Door, hub: &Arc<Hub>) -> io::Result<impl Fn() + use<>> {
-        let house = Arc::new(House {
-            serve: move |line: &mut dyn Line, door: &Door, hub: &Hub| self.serve(line, door, hub),
+    /// Stands at `door` on a thread of its own.
+    fn receive(self, door: Door, hub: &Arc<Hub>) -> io::Result<Standing> {
+        let house = House {
+            serve: move |line: &mut dyn Line, rules: &Rules, hub: &Hub| {
+                self.serve(line, rules, hub)
+            },
             most: MOST,
             full: |hub| {
                 hub.dropped(1);
                 taken()
             },
-            open: Arc::default(),
-            is_closing: AtomicBool::new(false),
-        });
-        let (inside, hub) = (Arc::clone(&house), Arc::clone(hub));
-        let thread = thread::Builder::new().name("intake door".to_owned());
-        thread.spawn(move || stand_at(door, &hub, &inside))?;
-        Ok(move || house.is_closing.store(true, Ordering::Relaxed))
+        };
+        stand_at(door, "intake door", hub, house)
     }
 
-    fn serve(&self, line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
+    fn serve(&self, line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
         let mut request = match http::read(line, hub.clock()) {
             Ok(request) => request,
             Err(refused) => {
@@ -291,7 +265,7 @@ impl Letters {
                     .map_or(Ok(()), |reply| http::write(line, &reply));
             }
         };
-        let refused = match self.take(line, door, hub, &mut request) {
+        let refused = match self.take(line, rules, hub, &mut request) {
             Ok(()) => return http::write(line, &taken()),
             Err(Not::Wanted(reply)) => reply,
             Err(Not::Room) => {
@@ -316,14 +290,12 @@ impl Letters {
     fn take(
         &self,
         line: &mut dyn Line,
-        door: &Door,
+        rules: &Rules,
         hub: &Hub,
         request: &mut Request,
     ) -> Result<(), Not> {
         // Nobody learns what is here, or has anything of theirs read, without the token.
-        if let Some(refused) = door.refuse(request).or_else(|| door.unauthorized(request)) {
-            return Err(Not::Wanted(refused));
-        }
+        rules.receive(request).map_err(Not::Wanted)?;
         if request.target != LOGS {
             return Err(Not::Wanted(Reply::text(404, "Not Found\n")));
         }
