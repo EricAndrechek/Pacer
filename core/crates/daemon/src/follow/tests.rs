@@ -24,6 +24,8 @@ struct Folder {
     writer: WriterId,
     there: Mutex<bool>,
     facts: Mutex<Vec<Fact>>,
+    /// Files in it that nobody may open.
+    closed: Mutex<u64>,
     /// How it was asked: for how many changes, or for everything.
     asked: Mutex<Vec<Option<usize>>>,
 }
@@ -70,7 +72,10 @@ impl UsageSource for Folder {
             facts: self.facts.lock().unwrap().clone(),
             ..Batch::default()
         })?;
-        Ok(Pass::default())
+        Ok(Pass {
+            unread: *self.closed.lock().unwrap(),
+            ..Pass::default()
+        })
     }
 }
 
@@ -133,6 +138,7 @@ impl World {
             writer: store.id().clone(),
             there: Mutex::new(true),
             facts: Mutex::default(),
+            closed: Mutex::default(),
             asked: Mutex::default(),
         });
         folder.write("r1", NOW);
@@ -270,6 +276,46 @@ fn what_cannot_be_watched_is_looked_at() {
         world.wait(5 * SECOND);
         following.look();
         assert!(world.is_up_to_date());
+    });
+}
+
+/// A command has to say so, and only one that looks for itself can.
+#[test]
+fn it_is_not_up_to_date_while_something_cannot_be_opened() {
+    let world = World::new();
+    world.follow(|following| {
+        *world.folder.closed.lock().unwrap() = 1;
+        following.look();
+        assert!(!world.is_up_to_date());
+        *world.folder.closed.lock().unwrap() = 0;
+        world.wait(2 * MINUTE);
+        following.look();
+        assert!(world.is_up_to_date());
+        *world.folder.closed.lock().unwrap() = 1;
+        world.change();
+        following.take_changes();
+        assert!(!world.is_up_to_date());
+    });
+}
+
+#[test]
+fn whoever_asks_for_what_is_fresh_hears_of_it_when_it_is_stored() {
+    let world = World::new();
+    let is_up_to_date = || !world.hub.about_now().up_to_date.is_empty();
+    world.follow(|following| {
+        following.look();
+        assert!(is_up_to_date());
+        world.change();
+        assert!(world.is_up_to_date(), "as far as it knows");
+        assert!(!is_up_to_date(), "nobody takes it in");
+        following.take_changes();
+        assert!(is_up_to_date());
+        // So much changed that nobody can say what.
+        world.hub.look_again();
+        following.take_changes();
+        assert!(!is_up_to_date());
+        following.look();
+        assert!(is_up_to_date());
     });
 }
 

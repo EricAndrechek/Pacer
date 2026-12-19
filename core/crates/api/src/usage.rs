@@ -4,7 +4,7 @@ use pacer_domain::{Day, Usage};
 use serde::Serialize;
 
 use crate::accounts::day;
-use crate::{AccountUsage, Moment, usd};
+use crate::{AccountUsage, Moment, Understood, usd};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +17,9 @@ pub struct DailyUsage {
     pub today: Day,
     /// By date, then by model. Days are those of this computer's time zone.
     pub rows: Vec<DayRow>,
+    /// On these days.
+    #[serde(flatten)]
+    pub understood: Understood,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -64,6 +67,8 @@ pub struct ModelUsage {
     pub account: Option<String>,
     /// The one that cost most first.
     pub models: Vec<ModelRow>,
+    #[serde(flatten)]
+    pub understood: Understood,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -119,7 +119,12 @@ impl Answers<'_> {
     pub fn daily(&self, days: Option<i64>, whose: Option<&Whose>) -> StoreResult<DailyUsage> {
         let today = self.today();
         let days = days.unwrap_or(USUAL_DAYS).clamp(1, MOST_DAYS);
-        let rows = self.days(whose, Dim::Model, Some(Day(today.0 - days + 1)), None)?;
+        let first = Day(today.0 - days + 1);
+        let since = SlotSpan {
+            from: self.zone.slots_of(first).from,
+            to: Slot(i64::MAX),
+        };
+        let rows = self.days(whose, Dim::Model, Some(first), None)?;
         let rows = rows
             .into_iter()
             .filter_map(|(day, model, usage)| Some(DayRow::new(day, today, model?, &usage)));
@@ -131,6 +136,7 @@ impl Answers<'_> {
             account: whose.map(Whose::public),
             today,
             rows,
+            understood: self.understood(Some(since))?,
         })
     }
 
@@ -152,6 +158,7 @@ impl Answers<'_> {
             generated_at: Moment(self.now),
             account: whose.map(Whose::public),
             models,
+            understood: self.understood(None)?,
         })
     }
 

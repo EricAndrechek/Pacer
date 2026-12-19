@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use pacer_api::source_name;
 use pacer_domain::{Fact, UtcMs};
-use pacer_engine::{Engine, Freshness, State, Work};
+use pacer_engine::{Engine, Freshness, SourceReport, State, Work};
 use pacer_ports::{PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
 
 use crate::bell::MOST_PUSHED;
 use crate::hub::Hub;
 
 /// After a first change, for those that come with it: an agent writes several lines for
-/// one answer.
+/// one answer. Not while a command waits for it.
 const GATHER: i64 = 200;
 
 /// From one time that changes are taken in to the next. With [`GATHER`] and what both
@@ -66,7 +66,7 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
         }
         if bell.waiting_since().is_some() {
             let apart = earliest.0.saturating_sub(following.now().0);
-            bell.pause(duration(apart.clamp(GATHER, APART)));
+            bell.gather(duration(apart.clamp(GATHER, APART)));
             following.take_changes();
             earliest = UtcMs(following.now().0 + APART);
         } else if following.folders_left > 0 {
@@ -93,7 +93,8 @@ struct Source {
     /// The agent with this source and no other.
     alone: [Provider; 1],
     watched: Option<(Vec<PathBuf>, WatchGuard)>,
-    /// Everything that was there at the last look is in the store.
+    /// Everything that was there at the last look is in the store. What could not be read
+    /// was not, and a command finds out and says so by looking for itself.
     complete: bool,
     /// When to look at everything again.
     due: UtcMs,
@@ -148,7 +149,7 @@ impl<'a> Following<'a> {
             // First watched and then looked at, or what changes in between is missed.
             self.watch(nth);
             let fresh = self.take_in(&self.sources[nth].alone, None);
-            let is_complete = fresh.state == State::CaughtUp;
+            let is_complete = fresh.state == State::CaughtUp && is_whole(&fresh);
             let took = self.now().0 - began.0;
             let now = self.now();
             let source = &mut self.sources[nth];
@@ -170,7 +171,10 @@ impl<'a> Following<'a> {
             source.say(self.hub, &why);
         }
         if heard.too_much {
-            self.sources.iter_mut().for_each(|source| source.due = now);
+            for source in &mut self.sources {
+                source.complete = false;
+                source.due = now;
+            }
         }
         self.pushed.extend(heard.pushed);
         // With a full disk it would grow for as long as that lasts.
@@ -190,6 +194,11 @@ impl<'a> Following<'a> {
                 for source in &mut self.sources {
                     source.complete = false;
                     source.due = source.due.min(UtcMs(now.0 + TRY_AGAIN));
+                }
+            }
+            State::CaughtUp if !is_whole(&fresh) => {
+                for source in &mut self.sources {
+                    source.complete &= !fresh.sources.iter().any(|it| source.is_in_need(it));
                 }
             }
             State::CaughtUp | State::Stopped => {}
@@ -229,7 +238,6 @@ impl<'a> Following<'a> {
             self.trouble = true;
         } else if fresh.state == State::CaughtUp {
             self.pushed.clear();
-            self.hub.bell.done();
             self.folders_left = fresh.folders_left;
             if self.trouble {
                 self.hub.say("What is new is stored again.");
@@ -238,7 +246,7 @@ impl<'a> Following<'a> {
         }
         let up_to_date = self.sources.iter().filter_map(Source::up_to_date);
         self.hub
-            .hear(&fresh.news, up_to_date.collect(), self.folders_left);
+            .hear(fresh, up_to_date.collect(), self.folders_left);
     }
 
     /// Watches what the source says to watch, if it is not watched yet.
@@ -270,7 +278,24 @@ impl<'a> Following<'a> {
     }
 }
 
+/// Whether it could read all there was to read.
+fn is_whole(fresh: &Freshness) -> bool {
+    !fresh.sources.iter().any(has_left_something)
+}
+
+fn has_left_something(source: &SourceReport) -> bool {
+    let pass = source.outcome.as_ref();
+    pass.map_or(true, |pass| pass.unread > 0 || pass.newer > 0)
+}
+
 impl Source {
+    /// Whether `report` is of this one, and not all of it could be read.
+    fn is_in_need(&self, report: &SourceReport) -> bool {
+        let [agent] = &self.alone;
+        let is_this = agent.id == report.provider && agent.sources[0].id() == report.source;
+        is_this && has_left_something(report)
+    }
+
     /// Its name in [`About::up_to_date`](pacer_api::About::up_to_date), if it is.
     fn up_to_date(&self) -> Option<String> {
         let (roots, _) = self.watched.as_ref().filter(|_| self.complete)?;

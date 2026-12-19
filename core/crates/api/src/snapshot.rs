@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pacer_domain::UtcMs;
 use serde::Serialize;
 
-use crate::{Moment, SCHEMA_VERSION, seconds_between};
+use crate::{Moment, SCHEMA_VERSION, Understood, seconds_between};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +136,9 @@ pub struct DataSource {
     /// when nobody watches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ingest_lag_seconds: Option<i64>,
+    /// Ever, as `cost.allTimeUSD` is of all there is.
+    #[serde(flatten)]
+    pub understood: Understood,
 }
 
 impl Snapshot {
