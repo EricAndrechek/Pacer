@@ -87,14 +87,15 @@ struct Ended {
     at: i64,
     end: End,
     says: Vec<Say>,
-    /// What was true at the last look that was answered.
+    /// What was true at the last look that was answered, and when that was.
     windows: Vec<Window>,
+    answered: i64,
 }
 
 /// Runs a wait to its end.
 fn wait(world: &World, rules: WaitRules) -> Ended {
     let mut wait = Wait::new(rules, None);
-    let (mut at, mut says, mut windows) = (0, vec![], vec![]);
+    let (mut at, mut says, mut windows, mut answered) = (0, vec![], vec![], 0);
     loop {
         let silent = world
             .silence
@@ -106,6 +107,7 @@ fn wait(world: &World, rules: WaitRules) -> Ended {
             wait.unread(after(at), how)
         } else {
             windows = now;
+            answered = at;
             let others = world.windows(1 - login, at);
             let others = judge_logins(&others, &BTreeMap::new(), None);
             let heartbeat = world.heartbeat(at);
@@ -136,6 +138,7 @@ fn wait(world: &World, rules: WaitRules) -> Ended {
                 end,
                 says,
                 windows,
+                answered,
             };
         }
         at += rules.interval;
@@ -183,12 +186,18 @@ prop_compose! {
 
 /// Nothing that ends a wait may leave its reader to find out that a window is full.
 fn check_end(ended: &Ended) -> Result<(), TestCaseError> {
-    let full = !full(&ended.windows, RULES.bar).is_empty();
+    let was_full = full(&ended.windows, RULES.bar);
     match &ended.end {
-        End::Room | End::Resumed(_) => prop_assert!(!full),
+        End::Room | End::Resumed(_) => prop_assert!(was_full.is_empty()),
         End::Unconfirmed(stop) => {
             let window = ended.windows.iter().find(|window| window.id == stop.id);
             prop_assert!(window.is_some());
+            // Never in silence while a window that was full at the last answer may
+            // still be: each of them has had its reset by now (T6).
+            for stop in &was_full {
+                let due = stop.resets_in.map(|left| ended.answered + left);
+                prop_assert!(due.is_some_and(|due| due <= ended.at), "{stop:?}");
+            }
         }
         End::TooFar(far) => {
             let left = far.paused.left;
@@ -307,4 +316,17 @@ fn a_limit_that_never_says_when_it_resets_is_given_up_on() {
     };
     assert_eq!(far.paused.left, None);
     assert_eq!(ended.at, RULES.max_wait);
+}
+
+#[test]
+fn silence_does_not_resume_while_another_window_may_still_be_full() {
+    // One window resets at 3600 s; the other was full too and never said when.
+    let mut undated = level(99.0, 0);
+    undated.resets = None;
+    let mut silent = world(vec![level(99.0, 3600), undated]);
+    silent.silence = Some((120, 100_000, Unread::Silent));
+    let ended = wait(&silent, RULES);
+    assert_eq!(ended.end, End::Unread(Unread::Silent));
+    // Held to the first reset, then `max_age` for the one with none.
+    assert!(ended.at >= 3600 + RULES.max_age, "{} s", ended.at);
 }

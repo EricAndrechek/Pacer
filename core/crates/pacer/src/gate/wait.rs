@@ -95,6 +95,9 @@ impl Gate<'_> {
                     step
                 }
             };
+            if step.at_once {
+                continue;
+            }
             let reset = step.record.and_then(|paused| paused.left);
             let reset = reset.map(|left| UtcMs(self.io.now().0 + left * 1000));
             self.rest(interval, reset);

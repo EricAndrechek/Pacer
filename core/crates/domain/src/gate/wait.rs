@@ -10,7 +10,7 @@ mod say;
 use std::collections::BTreeMap;
 use std::mem;
 
-use super::hold::Anchor;
+use super::hold::{Anchor, after};
 use super::logins::headroom;
 use super::verdict::stop;
 use super::{
@@ -170,6 +170,13 @@ impl Wait {
             let since = *self.silent_since.get_or_insert(now);
             if resets.0 - since.0 <= self.rules.max_wait * SECOND_MS {
                 if now >= *resets {
+                    // Another window that was full at the last answer may still be:
+                    // held for in turn, as at any look (T4, T6).
+                    if let Some(next) = self.still_full(stop, now) {
+                        self.held = Some(Anchor::new(next, self.last_look.unwrap_or(now)));
+                        step.at_once = true;
+                        return step;
+                    }
                     step.end = Some(End::Unconfirmed(stop.clone()));
                 } else if first {
                     step.says.push(Say::SilentUntilReset);
@@ -184,6 +191,23 @@ impl Wait {
             step.says.push(Say::Unread(why));
         }
         step
+    }
+
+    /// The window, other than `held`, that was full at the last answer and has not
+    /// reset by `now`: the one that resets last, one with no known reset after all.
+    fn still_full(&self, held: &Stop, now: UtcMs) -> Option<Stop> {
+        let answered = self.last_look.unwrap_or(now);
+        let open: Vec<Stop> = self
+            .full
+            .iter()
+            .filter(|stop| !stop.is(held))
+            .filter(|stop| {
+                stop.resets_in
+                    .is_none_or(|left| after(answered, left) > now)
+            })
+            .cloned()
+            .collect();
+        named(&open)
     }
 
     pub fn look(&mut self, look: &Look) -> Step {

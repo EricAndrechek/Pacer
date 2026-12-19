@@ -12,6 +12,8 @@ pub struct Step {
     pub record: Option<Paused>,
     /// `None` is to look again.
     pub end: Option<End>,
+    /// Look again at once, not after an interval: the pause it holds to just changed.
+    pub at_once: bool,
 }
 
 /// Why the limits could not be read.

@@ -97,8 +97,8 @@ vectors hold every line whole.
 | T2 | It holds the gate's pause at the gate's limit. A limit that rises because everyone stopped is not room. | now |
 | T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds. Room at the first look is exit 0, nothing printed. | now |
 | T4 | If another window is full by then, it waits for that one in turn. | now |
-| T5 | A reset further off than `--max-wait` is exit 20. At once, unless another full window (of those judged) resets within `--max-wait`: until that one has, the wait holds and judges every look as usual, because the login may be switched, or a session in doubt (W2) turn out to be on the other one. Of several such windows, the one that resets last; never past `--max-wait` from the first such look. | now |
-| T6 | Pacer unreadable at the first look is 2 or 4. Later, a wait holds for `--max-age`, then exits with that code; a refused token ends it at once. Only silence (E1's no answer) is held through for longer: in a pause whose known reset was at most `--max-wait` away when the silence began, until that reset, which then resumes (0). It asks all the while, and the first answer decides, an empty or refused one too: that has `--max-age` of its own. | now |
+| T5 | A reset further off than `--max-wait` is exit 20. At once, unless another full window (of those judged) resets within `--max-wait`: until that one has, the wait holds and judges every look as usual, because the login may be switched, or a session in doubt (W2) turn out to be on the other one. Of several such windows, the one that resets last; never past `--max-wait` from the first such look. A pause with no known reset ends with 20 too, after `--max-wait` of it. | now |
+| T6 | Pacer unreadable at the first look is 2 or 4. Later, a wait holds for `--max-age`, then exits with that code; a refused token ends it at once. Only silence (E1's no answer) is held through for longer: in a pause whose known reset was at most `--max-wait` away when the silence began, until that reset, which then resumes (0). If another window was full at the last answer and has not reset by then, that one is held for in turn (T4), the same way; with no known reset it has `--max-age`. It asks all the while, and the first answer decides, an empty or refused one too: that has `--max-age` of its own. | now |
 | T7 | `--through-next-pause` is silent until a pause, then waits it out. | now |
 | T8 | `--until-pause` is silent until a pause, records it and exits 10. This is how several sessions on one login stop together: the level and the burn are the login's, so they include everyone, and every session's watch sees the same reading. | now |
 
@@ -157,9 +157,3 @@ suite fails on any difference.
   keeps it. The core uses the gap it sees between readings of that window, at
   most 300 s: a running session pushes readings faster, and padding for the
   slow pace would stop it earlier than needed on Linux.
-- **Where limits come from** (no vector) The Mac asks its app. The core reads its store
-  and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
-  daemon that does not answer costs a fifth of a second. While somebody else
-  stores readings, or they cannot be stored, they count from where they wait.
-- **After an update** that changes prices the store counts its costs anew. A gate
-  does a part of that, a fraction of a second, and leaves the rest to the next.
