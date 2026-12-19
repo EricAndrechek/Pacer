@@ -175,6 +175,7 @@ impl World {
             agents: &self.agents,
             watcher: &self.watcher,
             before: &|| {},
+            after: &|_| {},
         };
         steps(&mut Following::new(&with, &self.hub));
     }

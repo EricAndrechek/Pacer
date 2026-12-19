@@ -9,6 +9,7 @@ pub mod files;
 pub mod git;
 mod host;
 mod locations;
+pub mod process;
 mod programs;
 pub mod signals;
 #[cfg(unix)]

@@ -13,7 +13,7 @@ use pacer_engine::{Rules, price_list};
 use pacer_ports::{NetworkError, Question, Web};
 
 /// A newer price list than the one this build carries, if one was saved.
-const FILE: &str = "prices.json";
+pub const FILE: &str = "prices.json";
 
 /// Our own site, and the same file where it is made, for when that does not answer.
 const ADDRESSES: [&str; 2] = [

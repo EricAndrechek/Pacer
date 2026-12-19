@@ -151,3 +151,53 @@ fn nobody_is_asked_without_tls_or_with_a_certificate_nobody_knows() {
     assert_eq!(error, NetworkError::NotSecure);
     assert_eq!(server.last(), None);
 }
+
+#[test]
+fn what_is_brought_arrives_as_it_is_and_goes_nowhere_else() {
+    let other = Server::new(|_| Answer::Sends(vec![]));
+    let to = format!("307 Temporary Redirect\r\nLocation: {}/take", other.url);
+    let server = Server::new(move |path| match path {
+        "/away" => Answer::head(&to),
+        "/full" => Answer::head("429 Too Many Requests\r\nRetry-After: 60"),
+        "/endless" => Answer::Endless,
+        _ => Answer::Sends(b"thanks".to_vec()),
+    });
+    let body: Vec<u8> = (0..40_000_u32).map(|number| number as u8).collect();
+    let bring = |path: &str| {
+        let letter = Letter {
+            url: &format!("{}{path}", server.url),
+            headers: &[("content-type", "application/json"), ("x-key", "abc")],
+            body: &body,
+            patience: Duration::from_secs(5),
+        };
+        server.client("Pacer/1").post(&letter).unwrap()
+    };
+    assert_eq!(bring("/batch/").status, 200);
+    let host = format!("host: {}", server.url.strip_prefix("https://").unwrap());
+    let head = server.last().unwrap();
+    let expected = [
+        "POST /batch/ HTTP/1.1",
+        "accept: */*",
+        "content-length: 40000",
+        "content-type: application/json",
+        &host,
+        "user-agent: Pacer/1",
+        "x-key: abc",
+    ];
+    assert_eq!(lines(&head), expected);
+    assert_eq!(server.bodies.lock().unwrap()[0], body);
+    let full = bring("/full");
+    assert_eq!((full.status, full.header("retry-after")), (429, Some("60")));
+    assert_eq!(bring("/endless").status, 200);
+    assert_eq!(bring("/away").status, 307);
+    assert_eq!(other.last(), None);
+}
+
+#[test]
+fn another_program_can_be_told_to_trust_the_test_server() {
+    let server = Server::new(|_| Answer::Sends(vec![]));
+    let body = server.certificate.lines().nth(1).unwrap();
+    let body = base64::prelude::Engine::decode(&base64::prelude::BASE64_STANDARD, body).unwrap();
+    let certificate = rustls::pki_types::CertificateDer::from(body);
+    assert!(rustls::RootCertStore::empty().add(certificate).is_ok());
+}

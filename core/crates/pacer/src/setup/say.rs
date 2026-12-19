@@ -13,15 +13,10 @@ use super::{Here, apply};
 use crate::update::once_a_daemon_runs;
 
 mod removing;
+mod sending;
 
 pub use removing::{NOT_SET_UP, remove, removed};
-
-/// What Pacer sends anywhere, for the person to know before they say yes. Nothing today.
-///
-/// Crash reports and usage data will be on by default on Linux too, and setup says so
-/// (decided; `docs/core-design.md`, "Telemetry"). This is the place, and #696 the work
-/// that makes it true: until then there is nothing to say.
-const SENDS: Option<&str> = None;
+use sending::sending;
 
 /// Why a limit is missing, and which. The statusline has no more to tell.
 pub const ANSWERS_ARE_KEPT: [&str; 3] = [
@@ -115,8 +110,8 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "again when there is room. `pacer setup --agents` turns it on.",
         ]);
     }
-    if let Some(sends) = SENDS {
-        text.part([sends]);
+    if let Some(sending) = sending(here, &plan.service) {
+        text.part(sending);
     }
     text.part(["`pacer setup --remove` puts all of it back."]);
     text

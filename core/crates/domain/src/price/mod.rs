@@ -137,6 +137,14 @@ impl Prices {
         u64::from_le_bytes(first)
     }
 
+    /// What the published list calls `model`. A cloud's name for one can have anything in
+    /// it; this is a name from the list itself, or none.
+    pub fn name(&self, model: &ModelId) -> Option<&str> {
+        let offer = Offer::parse(model.as_str());
+        let (name, _) = self.models.get_key_value(&offer.model)?;
+        Some(name)
+    }
+
     /// The prices for `offer`, and whether its regional premium comes on top.
     ///
     /// A place the list does not have for this model is priced like the same model

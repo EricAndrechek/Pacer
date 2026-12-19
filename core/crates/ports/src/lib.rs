@@ -42,7 +42,7 @@ pub use store::{
     Ledger, Rederive, Revision, SessionPlace, SessionQuery, SessionSummary, Store, StoreError,
     StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
-pub use web::{NetworkError, Question, Reply, Web};
+pub use web::{Letter, NetworkError, Post, Question, Reply, Web};
 
 /// How every error here says that something failed.
 pub(crate) fn failed(f: &mut fmt::Formatter<'_>, what: &str, code: Option<i32>) -> fmt::Result {

@@ -1,0 +1,79 @@
+# What Pacer tells its makers
+
+Crash reports and usage data: what the list in [`docs/telemetry-plan.md`](../../docs/telemetry-plan.md#linux)
+says, and nothing else. `crates/reports` is what a message may hold, how it is cleaned, kept and
+sent; `crates/pacer/src/reports` is what knows this program. Not to be confused with
+[telemetry](telemetry.md), which is what Claude Code tells Pacer and stays on the computer.
+
+**Two switches, both on unless somebody turns them off** (decided, as on the Mac): "Crash reports
+and performance" and "Usage data". `pacer setup` says so before it asks for a yes to a service.
+
+| | |
+| --- | --- |
+| `pacer telemetry` | what is on, what is in it, where it goes |
+| `pacer telemetry show` | the next message of each kind, as it would be sent |
+| `pacer telemetry crashes off`, `usage off` | one switch. What waits for it is deleted before the command ends |
+| `PACER_TELEMETRY=off`, `DO_NOT_TRACK=1` | both, whatever the switches say. `pacer setup` passes them on to the service |
+| a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases |
+| `--no-default-features` | has none of the code (`cargo xtask check`) |
+
+## Who sends
+
+Only the daemon, on a thread of its own that needs the store for nothing but a day's numbers: so it
+can say that the store cannot be used. A command waits for nothing and opens no connection. It
+leaves a line in `reports/noted.jsonl` in the data folder, and only where a daemon made that folder.
+The file stops growing at 96 KB, and for how commands ran at 48 KB, so that a crash still fits.
+
+| In `reports/` | |
+| --- | --- |
+| `switches.json` | the two switches. A file, as they must be readable when the store is not |
+| `state.json` | what waits, what was told today, the numbers for the next day's message, the random id |
+| `noted.jsonl` | lines for the daemon |
+| `sender.lock`, `state.lock` | one sender, and one who changes `state.json` at a time |
+
+The id is made by chance for this alone, sent with every message, and unrelated to the store's and
+the computer's. Turning usage data off deletes it, and the next one is another.
+
+## How often
+
+- It looks once a minute at its own files. That is all that happens on most days.
+- A crash at once, ten a day. A kind of problem once a day. A day's use once a day, for the last
+  whole day, and not in the first ten minutes: whoever turns it off after setup has sent nothing.
+  A hundred events a day. Days are counted in UTC, also across restarts.
+- What was not taken waits: five minutes, then twice as long each time, up to an hour, and as long
+  as the server asks. Both servers have a pause of their own. After a week it is deleted.
+- A message is written down before it is sent and has its id from then on. Killed between sending
+  it and noting that, the daemon sends it once more with the same id, and both services keep one.
+- A daemon that crashed soon after its start waits up to ten seconds at its next start until that
+  is told. Otherwise one that always falls over would never tell it.
+
+## What cannot be in a message
+
+- A message is built from `words.rs`: closed lists (what is not on one is `other`), and texts with a
+  strict form (a version, the name of a field, a function of ours, a file of ours). There is no type
+  for a text from outside. Model names are those in our own price list.
+- What went wrong in a panic is said by a fixed sentence for what the language says itself, and for
+  everything else only by the place in our code: a message can have somebody's data in it.
+- Everything goes out through one function for each server, and both clean every text once more
+  (`scrub.rs`, the Mac's rules and their tests, and paths and ids besides).
+- The address of who sends reaches both servers, as with every connection. PostHog is asked to make
+  no place and no person of it (`$geoip_disable`, `$ip`, `$process_person_profile`).
+
+`crates/pacer/tests/reports.rs` puts a marker into everything that is a person's, runs the daemon
+and the commands, and looks for it in every byte that two stand-in servers got.
+`install/test/reports.sh` does it with the released program in containers.
+
+## A release
+
+`install/build.sh` takes `PACER_SENTRY_DSN`, `PACER_POSTHOG_TOKEN` and `PACER_POSTHOG_HOST`. They are
+no secrets: anybody can read them in the program. `core-release.yml` gets them from the GitHub
+variables `CORE_SENTRY_DSN`, `CORE_POSTHOG_TOKEN` and `CORE_POSTHOG_HOST`, and writes what
+`pacer telemetry` says into its summary.
+
+The program keeps the names of its own functions (`install/names.sh`), or a crash could not say
+where it was. That is 1 % of its size. The functions between two of ours have no names.
+
+## Not told
+
+A program that the system ends by a signal: out of memory, or a fault in SQLite's or the TLS
+library's C code. Only a panic in our own code is noticed.

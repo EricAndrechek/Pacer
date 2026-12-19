@@ -1,0 +1,99 @@
+//! What the system says of this process, and what it gives to one that asks.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// By chance, from the system.
+pub fn random() -> io::Result<[u8; 16]> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// How much memory this process has now and the most it ever had, in megabytes. Only Linux
+/// says it in a file.
+pub fn memory() -> Option<(u64, u64)> {
+    memory_in(&fs::read_to_string("/proc/self/status").ok()?)
+}
+
+fn memory_in(status: &str) -> Option<(u64, u64)> {
+    let of = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name))?;
+        let kilobytes: u64 = line.trim().strip_suffix(" kB")?.parse().ok()?;
+        Some(kilobytes.div_ceil(1024))
+    };
+    Some((of("VmRSS:")?, of("VmHWM:")?))
+}
+
+/// The C library that the system's own programs use: `glibc`, `musl` or `mac`. Pacer has
+/// one of its own and runs with either.
+pub fn libc_of_system() -> &'static str {
+    if cfg!(target_os = "macos") {
+        return "mac";
+    }
+    let names = fs::read_dir("/lib").into_iter().flatten().flatten();
+    let mut names = names.map(|file| file.file_name());
+    match names.any(|name| name.to_string_lossy().starts_with("ld-musl-")) {
+        true => "musl",
+        false => "glibc",
+    }
+}
+
+/// Whether this computer is a machine made of software. `None` where nothing says it
+/// without naming the hardware, as on ARM.
+pub fn is_virtual() -> Option<bool> {
+    is_virtual_in(&fs::read_to_string(Path::new("/proc/cpuinfo")).ok()?)
+}
+
+fn is_virtual_in(about: &str) -> Option<bool> {
+    let flags = about.lines().find(|line| line.starts_with("flags"))?;
+    Some(flags.split_whitespace().any(|flag| flag == "hypervisor"))
+}
+
+/// Takes the time, without that for which the computer slept.
+#[derive(Debug, Clone, Copy)]
+pub struct Stopwatch(Instant);
+
+impl Stopwatch {
+    #[allow(clippy::disallowed_methods)] // this is what everyone else uses instead
+    pub fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    pub fn time(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    pub fn ms(&self) -> u64 {
+        u64::try_from(self.time().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chance_is_different_each_time() {
+        assert_ne!(random().unwrap(), random().unwrap());
+    }
+
+    #[test]
+    fn memory_is_read_in_megabytes() {
+        let status =
+            "Name:\tpacer\nVmPeak:\t  90000 kB\nVmHWM:\t   20481 kB\nVmRSS:\t   10240 kB\n";
+        assert_eq!(memory_in(status), Some((10, 21)));
+        assert_eq!(memory_in("Name:\tpacer\n"), None);
+        assert_eq!(memory().is_some(), cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn a_virtual_machine_says_so_on_some_processors() {
+        let flags = |more: &str| format!("processor\t: 0\nflags\t\t: fpu sse2 {more}\nbugs\t:\n");
+        assert_eq!(is_virtual_in(&flags("hypervisor")), Some(true));
+        assert_eq!(is_virtual_in(&flags("avx")), Some(false));
+        assert_eq!(is_virtual_in("processor\t: 0\nFeatures\t: fp\n"), None);
+    }
+}

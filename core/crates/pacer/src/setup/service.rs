@@ -18,13 +18,16 @@ pub const NAME: &str = "pacer.service";
 const OURS: &str = "# Written by `pacer setup`";
 
 /// What the shell has and systemd does not. Everything that decides which files the
-/// daemon reads, or it would keep another history than the commands do.
-const PASSED_ON: [&str; 5] = [
+/// daemon reads, or it would keep another history than the commands do. And what says that
+/// nothing is to be told to us, as only the daemon does that.
+const PASSED_ON: [&str; 7] = [
     "PACER_DATA_DIR",
     "XDG_DATA_HOME",
     "XDG_CONFIG_HOME",
     "CLAUDE_CONFIG_DIR",
     "TZ",
+    "PACER_TELEMETRY",
+    "DO_NOT_TRACK",
 ];
 
 /// Where programs are found without anybody saying so. The daemon runs git.

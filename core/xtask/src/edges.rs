@@ -52,6 +52,11 @@ const CRATES: &[Crate] = &[
         "pacer-update",
         &["pacer-domain", "pacer-ports", "pacer-online"],
     ),
+    // Sends crashes and how Pacer is used to its authors. What it may send is in its types.
+    Crate {
+        outside: Some(&["serde", "serde_json"]),
+        ..krate("pacer-reports", PLAIN)
+    },
     // Holds private keys for a moment, in the release workflow. Nothing uses it.
     krate("pacer-sign", &["pacer-domain", "pacer-update"]),
     krate("pacer-api", &["pacer-domain"]),
@@ -77,6 +82,7 @@ const CRATES: &[Crate] = &[
             "pacer-daemon",
             "pacer-client",
             "pacer-online",
+            "pacer-reports",
             "pacer-update",
         ],
     ),

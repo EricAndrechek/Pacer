@@ -1,8 +1,8 @@
 //! `pacer daemon`: in the foreground, for systemd, launchd or a terminal to run.
 
 use std::io::{self, ErrorKind, Write};
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use std::{fs, process};
 
@@ -18,6 +18,7 @@ use pacer_source_claude::API_WINDOWS;
 
 use crate::args::DaemonArgs;
 use crate::open::{Pacer, VERSION, locations};
+use crate::reports::{self, Telling};
 use crate::update::{self, Here};
 use crate::{Failure, online, usage};
 
@@ -34,9 +35,14 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let here = Here::find();
     update::after_an_update();
     let places = locations()?;
+    let socket = places.data.join(SOCKET);
+    let answering = end_when_asked(socket.clone())?;
+    // Before the store, which may be what there is to tell about.
+    let telling = Telling::start(&places, say);
     let Some(pacer) = open_when_it_can_be(here.as_ref().ok()) else {
         return Ok(());
     };
+    telling.knows(&pacer);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let _only = only_one(&pacer.data)
         .map_err(|error| cannot("The data folder cannot be used", &error))?
@@ -63,17 +69,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         say: Box::new(say),
     });
 
-    let socket = pacer.data.join(SOCKET);
-    // Before any thread is started, as this must be.
-    let (ending, left_behind) = (Arc::clone(&hub), socket.clone());
-    signals::on_end(move || {
-        ending.stop();
-        SystemClock.sleep(ENDING);
-        let _ = fs::remove_file(&left_behind);
-        process::exit(0);
-    })
-    .map_err(|error| Failure::no_answer(format!("Pacer could not start: {error}.")))?;
-
+    let _ = answering.set(Arc::clone(&hub));
     let server = Server::new(&hub);
     let door = Door::socket(&socket).map_err(|error| no_socket(&socket, &error))?;
     open(&server, door)?;
@@ -123,7 +119,11 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
             engine: pacer.engine(),
             agents: &pacer.agents,
             watcher: &SystemWatcher,
-            before: &|| pacer.renew_prices(),
+            before: &|| {
+                pacer.renew_prices();
+                telling.before();
+            },
+            after: &|fresh| telling.after(fresh),
         },
         &hub,
     );
@@ -181,6 +181,24 @@ fn open_when_it_can_be(here: Option<&Here>) -> Option<Pacer> {
     }
 }
 
+/// Called before any thread is started, as this must be. What is told of `answering` has to
+/// finish something first.
+fn end_when_asked(socket: PathBuf) -> Result<Arc<OnceLock<Arc<Hub>>>, Failure> {
+    let answering = Arc::new(OnceLock::new());
+    let ending: Arc<OnceLock<Arc<Hub>>> = Arc::clone(&answering);
+    let watched = signals::on_end(move || {
+        reports::trial_panic("signals");
+        if let Some(hub) = ending.get() {
+            hub.stop();
+            SystemClock.sleep(ENDING);
+            let _ = fs::remove_file(&socket);
+        }
+        process::exit(0);
+    });
+    watched.map_err(|error| Failure::no_answer(format!("Pacer could not start: {error}.")))?;
+    Ok(answering)
+}
+
 fn open(server: &Server, door: Door) -> Result<(), Failure> {
     let opened = server.answer_at(door);
     opened.map_err(|error| cannot("The API cannot be started", &error))
@@ -228,6 +246,7 @@ fn closed_to_others(file: &Path) -> Result<(), Failure> {
 fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {
     let kept: Mutex<Option<(UtcMs, Zone)>> = Mutex::new(None);
     Box::new(move |now| {
+        reports::trial_panic("zone");
         let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
         match kept.as_ref() {
             Some((at, zone)) if (at.0..at.0 + ZONE_MS).contains(&now.0) => zone.clone(),

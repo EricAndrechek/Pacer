@@ -607,6 +607,7 @@ dependencies = [
  "pacer-online",
  "pacer-platform-native",
  "pacer-ports",
+ "pacer-reports",
  "pacer-source-claude",
  "pacer-store-sqlite",
  "pacer-update",
@@ -666,6 +667,7 @@ dependencies = [
 name = "pacer-online"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "pacer-ports",
  "rcgen",
  "rustls",
@@ -688,6 +690,16 @@ version = "0.1.0"
 dependencies = [
  "pacer-domain",
  "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "pacer-reports"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
+ "pacer-ports",
+ "serde",
  "serde_json",
 ]
 

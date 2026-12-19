@@ -98,6 +98,11 @@ fn text(place: &OwnPlace) -> Option<&str> {
 
 impl Claude {
     pub fn find(here: &Here) -> Self {
+        Self::in_files(here).with_installed()
+    }
+
+    /// What can be found without starting Claude Code.
+    pub fn in_files(here: &Here) -> Self {
         let places = places(here);
         let folders = places.settings();
         let ours = carried::marketplace(&here.data);
@@ -139,7 +144,6 @@ impl Claude {
             used: places.last_used(),
             installed: None,
         }
-        .with_installed()
     }
 
     /// A version that was used a month ago says little when it is too old: there may be

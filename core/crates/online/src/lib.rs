@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Read};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pacer_ports::{NetworkError, Question, Reply, Web};
+use pacer_ports::{Letter, NetworkError, Post, Question, Reply, Web};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 const CONNECTING: Duration = Duration::from_secs(20);
@@ -51,12 +51,8 @@ impl Https {
     }
 
     /// A proxy is taken from the usual environment variables.
-    pub fn open(&self, question: &Question<'_>) -> Result<Opened, NetworkError> {
-        let redirects = match question.token {
-            Some(_) => 0,
-            None => REDIRECTS,
-        };
-        let agent = ureq::Agent::config_builder()
+    fn agent(&self, redirects: u32, patience: Duration) -> ureq::Agent {
+        ureq::Agent::config_builder()
             .tls_config(TlsConfig::builder().root_certs(self.roots()).build())
             // Where a server sends us on to, too.
             .https_only(true)
@@ -66,9 +62,17 @@ impl Https {
             .user_agent(self.name.clone())
             .timeout_connect(Some(self.connecting))
             .timeout_per_read(Some(self.silence))
-            .timeout_global(Some(question.patience))
+            .timeout_global(Some(patience))
             .build()
-            .new_agent();
+            .new_agent()
+    }
+
+    pub fn open(&self, question: &Question<'_>) -> Result<Opened, NetworkError> {
+        let redirects = match question.token {
+            Some(_) => 0,
+            None => REDIRECTS,
+        };
+        let agent = self.agent(redirects, question.patience);
         let mut request = agent.get(question.url);
         for (name, value) in question.headers {
             request = request.header(*name, *value);
@@ -81,14 +85,9 @@ impl Https {
             request = request.header("authorization", value);
         }
         let answer = request.call().map_err(reason)?;
-        let headers = answer.headers().iter();
-        let headers = headers.filter_map(|(name, value)| {
-            let value = value.to_str().ok()?;
-            Some((name.as_str().to_owned(), value.to_owned()))
-        });
         Ok(Opened {
             status: answer.status().as_u16(),
-            headers: headers.collect(),
+            headers: headers(&answer),
             body: answer.into_body().into_reader(),
         })
     }
@@ -109,6 +108,15 @@ impl Https {
             RootCerts::Specific(Arc::new(own))
         }
     }
+}
+
+fn headers<T>(answer: &ureq::http::Response<T>) -> Vec<(String, String)> {
+    let headers = answer.headers().iter();
+    let headers = headers.filter_map(|(name, value)| {
+        let value = value.to_str().ok()?;
+        Some((name.as_str().to_owned(), value.to_owned()))
+    });
+    headers.collect()
 }
 
 impl Opened {
@@ -136,6 +144,22 @@ impl Web for Https {
             status: opened.status,
             headers: std::mem::take(&mut opened.headers),
             body: opened.whole(question.longest)?,
+        })
+    }
+}
+
+impl Post for Https {
+    /// What the server writes back is not read: its status says it all.
+    fn post(&self, letter: &Letter<'_>) -> Result<Reply, NetworkError> {
+        let mut request = self.agent(0, letter.patience).post(letter.url);
+        for (name, value) in letter.headers {
+            request = request.header(*name, *value);
+        }
+        let answer = request.send(letter.body).map_err(reason)?;
+        Ok(Reply {
+            status: answer.status().as_u16(),
+            headers: headers(&answer),
+            body: vec![],
         })
     }
 }

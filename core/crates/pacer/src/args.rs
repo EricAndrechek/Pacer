@@ -23,6 +23,7 @@ pub enum Command {
     /// Reads the rest itself.
     Update(Vec<OsString>),
     Online(Vec<OsString>),
+    Telemetry(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,12 +97,14 @@ pacer keeps track of what coding agents use.
   pacer json      the limits, for programs
   pacer daemon    reads what is new as it comes, and answers other programs
   pacer online    what the daemon asks servers for, and whether it does
+  pacer telemetry what it tells Pacer's makers, and whether it does
   pacer update    looks for a newer version and installs it
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
 
 It reads what Claude Code leaves on this computer and keeps it in a store of its
-own. Nothing has to be running, and nothing of it is sent anywhere.
+own. Nothing has to be running. Only the daemon uses the network by itself:
+`pacer online`, `pacer telemetry` and `pacer update --automatic` say for what.
 PACER_DATA_DIR names another folder for the store.
 ";
 
@@ -163,6 +166,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("setup") => Ok(Command::Setup(rest(words)?)),
             Some("doctor") => Ok(Command::Doctor(rest(words)?)),
             Some("online") => Ok(Command::Online(rest(words)?)),
+            Some("telemetry") => Ok(Command::Telemetry(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {

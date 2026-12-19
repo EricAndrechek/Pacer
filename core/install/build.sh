@@ -12,6 +12,12 @@
 #   CORE_RELEASE_CARGO  what to build. Without it, the stand-in that the tests here use
 #                       until `pacer` can update itself.
 #   PACER_VERSION       what the stand-in calls itself
+#   PACER_SENTRY_DSN, PACER_POSTHOG_TOKEN, PACER_POSTHOG_HOST
+#                       where it sends crash reports and usage data to. They are in the
+#                       program for anybody to read, and part of what makes its bytes.
+#                       Without them it has nowhere to send anything to, and says so.
+#   CORE_RELEASE_TRIAL  anything: a program that listens to the PACER_TEST_… variables,
+#                       for the tests here. Never one that anybody gets.
 #   CORE_RELEASE_CACHE  a folder to keep the compiled crates in, for trying things out
 set -eu
 
@@ -37,22 +43,29 @@ if [ -n "${CORE_RELEASE_CACHE:-}" ]; then
   set -- "$@" -v "$CORE_RELEASE_CACHE:/build"
 fi
 
+if [ -n "${CORE_RELEASE_TRIAL:-}" ]; then
+  set -- "$@" -e RUSTFLAGS="--cfg pacer_trial"
+fi
+
 # RUSTUP_TOOLCHAIN: the image's own compiler, not a download of what
 # rust-toolchain.toml lists beside it (clippy, WebAssembly).
 docker run "$@" \
   -e RUSTUP_TOOLCHAIN="1.100.1-$triple" -e CARGO_TARGET_DIR=/build -e CARGO_INCREMENTAL=0 \
   -e PACER_VERSION="${PACER_VERSION:-}" -e WHAT="$what" -e TRIPLE="$triple" \
-  -e OWNER="$(id -u):$(id -g)" \
+  -e OWNER="$(id -u):$(id -g)" -e PACER_SENTRY_DSN="${PACER_SENTRY_DSN:-}" \
+  -e PACER_POSTHOG_TOKEN="${PACER_POSTHOG_TOKEN:-}" \
+  -e PACER_POSTHOG_HOST="${PACER_POSTHOG_HOST:-}" \
   -w /src/core "$image" sh -euc '
     [ -n "$PACER_VERSION" ] || unset PACER_VERSION
     # The program for the statusline is inside the other one, which setup takes it out of.
     cargo build --profile statusline --locked --target "$TRIPLE" --package pacer-statusline
     export PACER_STATUSLINE_STEP="/build/$TRIPLE/statusline/pacer-statusline"
+    # With its names, as there is one step more before they go.
     # shellcheck disable=SC2086 # several words
-    cargo build --release --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
+    CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
     # Where cargo put the one program it built.
     program=$(sed -n "s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" /tmp/built)
-    cp "$program" /out/pacer
+    sh install/names.sh "$program" /out/pacer
     chmod 755 /out/pacer
     chown "$OWNER" /out/pacer
   '

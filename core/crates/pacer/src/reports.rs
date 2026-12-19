@@ -1,0 +1,208 @@
+//! What this program tells the people who make it: that it crashed, that something is wrong,
+//! and once a day how it is used (`core/docs/reports.md`). What may be in a message is in
+//! the crate `pacer-reports`; here is what knows this program.
+//!
+//! Only the daemon sends ([`running`]). Everything else leaves a line for it, and where
+//! nothing can be sent, as in every build but our releases, not even that.
+
+mod command;
+mod day;
+mod hook;
+mod running;
+#[cfg(feature = "self-update")]
+mod update;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use pacer_domain::UtcMs;
+use pacer_domain::gate::{End, Resumed};
+use pacer_platform_native::process::{Stopwatch, is_virtual, libc_of_system};
+use pacer_platform_native::{Locations, SystemClock};
+use pacer_ports::{Clock, StoreError};
+use pacer_reports::consent::{Consent, turned_off_by};
+use pacer_reports::machine::Machine;
+use pacer_reports::notes::{Note, Ran, note as write};
+use pacer_reports::posthog::PostHog;
+use pacer_reports::problem::{Noticed, Problem};
+use pacer_reports::reporter::{Teller, Where};
+use pacer_reports::sentry::Sentry;
+use pacer_reports::words::{Command, PauseEnd, Timed, Version};
+
+use crate::open::VERSION;
+
+pub use command::{is_told, run};
+pub use running::Telling;
+#[cfg(feature = "self-update")]
+pub use update::update_failed;
+
+/// In Pacer's data folder.
+const FOLDER: &str = "reports";
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// This run of the program.
+struct Run {
+    command: Command,
+    clock: Stopwatch,
+}
+
+static RUN: OnceLock<Run> = OnceLock::new();
+
+/// Called first of all: what goes wrong before is not told.
+pub fn begin() {
+    if addresses().is_nowhere() {
+        return;
+    }
+    let word = std::env::args_os().nth(1).unwrap_or_default();
+    let run = RUN.get_or_init(|| Run {
+        command: Command::of(&word.to_string_lossy()),
+        clock: Stopwatch::start(),
+    });
+    hook::watch(run);
+}
+
+/// Called last of all, with what the program ends with.
+pub fn end(code: u8) {
+    let run = RUN.get().filter(|run| !run.command.is_other());
+    let Some(run) = run else {
+        return;
+    };
+    let is_timed = !Timed::of(run.command.word()).is_other();
+    note(&Note::Ran(Ran {
+        command: run.command,
+        exit: code,
+        ms: is_timed.then(|| run.clock.ms()),
+    }));
+}
+
+/// Somebody who waited out a pause goes on, or not.
+pub fn pause_ended(end: &End) {
+    let word = match end {
+        // There was none.
+        End::Room => return,
+        End::Resumed(Resumed::Reset { .. }) => "reset",
+        End::Resumed(Resumed::Fell { .. }) => "fell",
+        End::Resumed(Resumed::Accepted { .. }) => "accepted",
+        End::Resumed(Resumed::Switched { .. } | Resumed::RoomOnNew { .. }) => "switched",
+        End::TooFar(_) => "too-far",
+        End::Unconfirmed(_) => "unconfirmed",
+        End::Unread(_) => "unread",
+    };
+    note(&Note::Pause(PauseEnd::of(word)));
+}
+
+pub fn store_failed(error: &StoreError) {
+    // A command is taking something in. Nothing is wrong.
+    if !matches!(error, StoreError::Busy(_)) {
+        problem(error.into());
+    }
+}
+
+/// Said by this process once a day, as many of them are noticed every few seconds. The same
+/// is made sure of again where they are sent, for all processes together.
+fn problem(problem: Problem) {
+    static SAID: Mutex<BTreeMap<&str, UtcMs>> = Mutex::new(BTreeMap::new());
+    let Some(version) = version() else {
+        return;
+    };
+    let at = SystemClock.now();
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    let last = said.get(problem.key());
+    if last.is_some_and(|last| (last.0..last.0 + DAY_MS).contains(&at.0)) {
+        return;
+    }
+    said.insert(problem.key(), at);
+    note(&Note::Problem(Noticed {
+        at,
+        version,
+        problem,
+    }));
+}
+
+/// A line for the daemon, where somebody will take it. Nothing is wrong when that fails: it
+/// is not what anybody started this program for.
+fn note(note: &Note) {
+    let Some(folder) = crate::open::locations().ok().map(|here| folder(&here)) else {
+        return;
+    };
+    let consent = consent(&folder);
+    let is_wanted = match note.is_of_crashes() {
+        true => consent.crashes,
+        false => consent.usage,
+    };
+    if is_wanted {
+        let _ = write(&folder, note);
+    }
+}
+
+fn folder(here: &Locations) -> PathBuf {
+    here.data.join(FOLDER)
+}
+
+fn off_by_variable() -> Option<&'static str> {
+    turned_off_by(|name| std::env::var_os(name))
+}
+
+/// What this program may send and has an address for.
+fn consent(folder: &std::path::Path) -> Consent {
+    match off_by_variable() {
+        Some(_) => Consent::NONE,
+        None => addresses().of(Consent::read(folder)),
+    }
+}
+
+/// Cargo takes no other versions than those that can be read.
+fn version() -> Option<Version> {
+    Version::read(VERSION)
+}
+
+/// Where this build sends to. What it was not given when it was built it does not have, and
+/// there is no place to set it later.
+fn addresses() -> Where {
+    let given = |name: &str, built: Option<&str>| {
+        let tried = trial(name);
+        tried
+            .or_else(|| built.map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let token = given("POSTHOG_TOKEN", option_env!("PACER_POSTHOG_TOKEN"));
+    let host = given("POSTHOG_HOST", option_env!("PACER_POSTHOG_HOST"));
+    Where {
+        sentry: Sentry::read(&given("SENTRY_DSN", option_env!("PACER_SENTRY_DSN"))),
+        posthog: PostHog::read(&token, &host),
+    }
+}
+
+/// What a test says with `PACER_TEST_…`. Never in a build that anybody gets: there the code
+/// for it is missing.
+fn trial(name: &str) -> Option<String> {
+    let is_one = cfg!(any(debug_assertions, pacer_trial));
+    let value = is_one.then(|| std::env::var(format!("PACER_TEST_{name}")))?;
+    value.ok()
+}
+
+/// Where a test wants to see what happens when this goes wrong: `PACER_TEST_PANIC=errands`,
+/// or `zone in guest` for what more than one thread does.
+pub fn trial_panic(here: &str) {
+    let is_here = |there: String| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or_default();
+        there == here || there == format!("{here} in {name}")
+    };
+    if trial("PANIC").is_some_and(is_here) {
+        // As a mistake with somebody's data would look.
+        let list = [here.len()];
+        let _ = list[std::hint::black_box(here.len() + 1)];
+    }
+}
+
+fn teller(here: &Locations) -> Option<Teller> {
+    Some(Teller {
+        to: addresses(),
+        version: version()?,
+        machine: Machine::of(&crate::setup::machine(), libc_of_system(), is_virtual()),
+        home: here.home.to_string_lossy().into_owned(),
+    })
+}

@@ -1,0 +1,20 @@
+[package]
+name = "pacer-reports"
+description = "What Pacer tells its makers: crashes, problems and how it is used. What may be in that, and when it goes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pacer-domain.workspace = true
+pacer-ports.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+pacer-ports = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

@@ -10,9 +10,11 @@ publish.workspace = true
 [features]
 default = ["online"]
 # What only a server knows: the limits of accounts that nobody works with now, and new
-# prices. Each has a switch of its own (`pacer online`). Without it there is no network
-# code in the program at all (`cargo xtask check`).
-online = ["dep:pacer-online"]
+# prices. Each has a switch of its own (`pacer online`). And what only we can use: crash
+# reports and usage data (`pacer telemetry`), which also need an address when this is built
+# (`core/docs/reports.md`). Without it there is no network code in the program at all
+# (`cargo xtask check`).
+online = ["dep:pacer-online", "dep:pacer-reports"]
 # Looks for newer versions and installs them. Only our own release builds have it: whoever
 # builds Pacer, or gets it from Homebrew, has no code in it that replaces programs.
 self-update = ["pacer-update/self-update"]
@@ -27,6 +29,7 @@ pacer-engine.workspace = true
 pacer-online = { workspace = true, optional = true }
 pacer-platform-native.workspace = true
 pacer-ports.workspace = true
+pacer-reports = { workspace = true, optional = true }
 pacer-source-claude.workspace = true
 pacer-store-sqlite.workspace = true
 pacer-update.workspace = true
@@ -34,6 +37,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+pacer-online = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
 
 [lints]

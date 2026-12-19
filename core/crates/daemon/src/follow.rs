@@ -49,6 +49,8 @@ pub struct Follow<'a> {
     /// Called before anything is taken in, by whoever takes it in: for what may only change
     /// between two times, such as the prices.
     pub before: &'a dyn Fn(),
+    /// And after that, with what became of it.
+    pub after: &'a dyn Fn(&Freshness),
 }
 
 /// Goes on until [`Hub::stop`].
@@ -225,7 +227,9 @@ impl<'a> Following<'a> {
             looking: LOOKING,
             stopping: self.hub.bell.stopping(),
         };
-        self.with.engine.catch_up(&work, &mut |_| {})
+        let fresh = self.with.engine.catch_up(&work, &mut |_| {});
+        (self.with.after)(&fresh);
+        fresh
     }
 
     /// Tells whoever answers, and the log.

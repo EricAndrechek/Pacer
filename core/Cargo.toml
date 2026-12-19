@@ -19,6 +19,7 @@ pacer-engine = { path = "crates/engine" }
 pacer-online = { path = "crates/online" }
 pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
+pacer-reports = { path = "crates/reports" }
 pacer-source-claude = { path = "crates/source-claude" }
 pacer-store-sqlite = { path = "crates/store-sqlite" }
 pacer-update = { path = "crates/update" }
@@ -76,6 +77,8 @@ strip = "symbols"
 # that must call the operating system directly: platform-native and statusline.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# A release build that a test can make go wrong (`core/install/test/reports.sh`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pacer_trial)"] }
 
 [workspace.lints.cargo]
 # pacer-ports is listed before the first crate that uses it.

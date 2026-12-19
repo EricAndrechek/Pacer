@@ -63,3 +63,18 @@ pub trait Web: Send + Sync {
     /// [`NetworkError::Status`] is not among the errors. That is an answer.
     fn ask(&self, question: &Question<'_>) -> Result<Reply, NetworkError>;
 }
+
+/// Something brought to a server, where [`Question`] is something asked of one.
+pub struct Letter<'a> {
+    /// Nobody is followed who says to bring it somewhere else.
+    pub url: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub body: &'a [u8],
+    pub patience: Duration,
+}
+
+/// Apart from [`Web`], so that who is given that can ask and not tell.
+pub trait Post: Send + Sync {
+    /// Once, never tried again. A status that says no is an answer, as with [`Web::ask`].
+    fn post(&self, letter: &Letter<'_>) -> Result<Reply, NetworkError>;
+}
