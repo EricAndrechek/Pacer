@@ -22,6 +22,9 @@ memchr = "2.8.3"
 # The hash that chains batches and shows a damaged one, and by which a source
 # knows a file it has read part of.
 sha2 = { version = "0.11.3", default-features = false }
+# The store. `bundled` compiles SQLite in, so every machine runs the version the
+# tests ran on; `cache` keeps the statements a writer repeats for each fact.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
@@ -39,3 +42,7 @@ disallowed_methods = "warn" # the list, with reasons, is in clippy.toml
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
+
+# Nobody debugs SQLite here, and the store's tests run it a lot.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
