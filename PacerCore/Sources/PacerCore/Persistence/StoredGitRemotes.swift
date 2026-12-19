@@ -12,8 +12,9 @@ import SwiftData
 ///   were written then match, and the sibling pass of
 ///   `ProjectGitRootAutoAliaser` that follows merges them as it always merged
 ///   clones with the same address: listed under "Auto-detected" in Project
-///   aliases, undone there, and never for a path someone separated
-///   (`autoMergeRejected`, which this leaves alone).
+///   aliases, where deleting the entry gives the turns back
+///   (`SamplePersister.separateSamples`), and never for a path someone
+///   separated (`autoMergeRejected`, which this leaves alone).
 /// - `ProjectMeta.colorSeed`, whose exact text decides a project's color. Only
 ///   a seed that may hold a credential is rewritten, and only that project
 ///   changes color, once.

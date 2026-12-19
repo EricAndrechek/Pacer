@@ -896,8 +896,10 @@ public final class ScanCoordinator {
         let activePersister = try persister ?? makePersister()
         if persister == nil { persister = activePersister }
         logCarriedOverMarks(activePersister.carryOverUnfinishedMarks())
-        let changed = try activePersister.canonicalizeAffectedSamples(aliases: aliases)
-        // `canonicalizeAffectedSamples` already folds every re-mapped
+        let changed = try separateDeletedAliases(aliases: aliases, persister: activePersister)
+            + activePersister.canonicalizeAffectedSamples(aliases: aliases)
+        try reattributeUserRows(aliases: aliases)
+        // Both already fold every re-mapped
         // sample's session id into `dirtySessionIds`, so the SessionInfo
         // rollup below recomputes exactly the sessions that moved. The
         // previous `markSessionsDirtyForAliasChange()` marked *every*
@@ -2544,8 +2546,9 @@ public final class ScanCoordinator {
         //      (`pathCanonicalizationVersion` mismatch).
         //   2. User-driven alias change (`aliasesFingerprint`
         //      mismatch). The fingerprint check is what makes
-        //      add/edit/delete an alias re-attribute existing samples
-        //      on the next scan without any per-row UI plumbing.
+        //      adding or deleting an alias re-attribute existing samples
+        //      on the next scan without any per-row UI plumbing. (Turns
+        //      already merged stay put when an alias is pointed elsewhere.)
         let storedPathVersion = try fetchMeta(ClaudeCodeMetaKey.pathCanonicalizationVersion)
         let storedAliasFingerprint = try fetchMeta(Self.aliasesFingerprintMetaKey)
         let needsPathMigration = (
@@ -2560,6 +2563,10 @@ public final class ScanCoordinator {
         phase.metaPrepMs = tickMs()
 
         if needsPathMigration {
+            let separated = try separateDeletedAliases(aliases: aliases, persister: activePersister)
+            if separated > 0 {
+                log("integrity: \(separated) sample(s) back to the project they came from — alias deleted")
+            }
             let changed: Int
             if storedPathVersion != Self.currentPathCanonicalizationVersion {
                 // Code-level canonicalization rule changed: every
@@ -4125,12 +4132,31 @@ public final class ScanCoordinator {
         return Array(set)
     }
 
+    /// Give the turns of every project separated since the last pass back to
+    /// it (`ProjectPathAliasManager.remove`), and drop the notes that asked.
+    private func separateDeletedAliases(aliases: [String: String], persister: SamplePersister) throws -> Int {
+        let prefix = ClaudeCodeMetaKey.separatedProjectPrefix
+        let notes = try context.fetch(FetchDescriptor<ClaudeCodeMeta>(
+            predicate: #Predicate<ClaudeCodeMeta> { $0.key.starts(with: prefix) }))
+            // Still merged: the alias came back, or this cycle read the aliases
+            // just before it was deleted. The next pass decides.
+            .filter { aliases[String($0.key.dropFirst(prefix.count))] != $0.value }
+        guard !notes.isEmpty else { return 0 }
+        let removed = Dictionary(notes.map { (String($0.key.dropFirst(prefix.count)), $0.value) },
+                                 uniquingKeysWith: { first, _ in first })
+        let moved = try persister.separateSamples(removed: removed, aliases: aliases)
+        for note in notes { context.delete(note) }
+        return moved
+    }
+
     /// Re-key path-keyed *user* rows (ProjectMeta color seeds, ProjectBudget
     /// caps) through the canonicalizer after an alias change. Unlike
     /// aggregates, these aren't rebuilt from samples, so a merge would
-    /// leave them stranded at the pre-merge path. On a unique-key collision
-    /// (the canonical path already has a row) the canonical row wins and the
-    /// source row is deleted.
+    /// leave them stranded at the pre-merge path. Where the canonical path
+    /// already has a row, that one wins. The source's color seed is then
+    /// deleted, to be made again if it is ever needed; its budget is the
+    /// user's, so it stays where it was: it alerts on nothing while no turn is
+    /// under that path, and is there again when the two are separated.
     private func reattributeUserRows(aliases: [String: String]) throws {
         guard !aliases.isEmpty else { return }
 
@@ -4160,16 +4186,14 @@ public final class ScanCoordinator {
         for row in budgets {
             let canon = ProjectPathCanonicalizer.canonicalize(row.projectPath, aliases: aliases)
             guard canon != row.projectPath else { continue }
-            if !budgetPaths.contains(canon) {
-                context.insert(ProjectBudget(
-                    projectPath: canon,
-                    dailyLimitUSD: row.dailyLimitUSD,
-                    weeklyLimitUSD: row.weeklyLimitUSD,
-                    enabled: row.enabled,
-                    updatedAt: row.updatedAt
-                ))
-                budgetPaths.insert(canon)
-            }
+            guard budgetPaths.insert(canon).inserted else { continue }
+            context.insert(ProjectBudget(
+                projectPath: canon,
+                dailyLimitUSD: row.dailyLimitUSD,
+                weeklyLimitUSD: row.weeklyLimitUSD,
+                enabled: row.enabled,
+                updatedAt: row.updatedAt
+            ))
             context.delete(row)
             budgetPaths.remove(row.projectPath)
         }

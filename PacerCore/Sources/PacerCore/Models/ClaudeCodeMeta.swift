@@ -136,4 +136,10 @@ public enum ClaudeCodeMetaKey {
     /// Which `GitRemoteAddress` rules the stored git remotes were rewritten
     /// under. See `StoredGitRemotes`.
     public static let gitRemoteVersion = "git_remote_version"
+
+    /// Followed by the path of a project someone separated by deleting its
+    /// alias; the value is the path it was merged into. One row per
+    /// separation, deleted once the scan coordinator has moved its turns back
+    /// (`SamplePersister.separateSamples`).
+    public static let separatedProjectPrefix = "separated_project:"
 }

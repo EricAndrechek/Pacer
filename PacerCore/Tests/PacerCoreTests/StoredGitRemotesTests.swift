@@ -139,7 +139,7 @@ struct StoredGitRemotesTests {
 
     private static func container() throws -> ModelContainer {
         try ModelContainer(for: ProjectPathProbe.self, ProjectPathAlias.self, ProjectMeta.self,
-                           ProjectDailyAggregate.self,
+                           ProjectDailyAggregate.self, ClaudeCodeMeta.self,
                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     }
 }

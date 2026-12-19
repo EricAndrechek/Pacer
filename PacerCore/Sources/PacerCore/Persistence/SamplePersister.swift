@@ -1981,16 +1981,7 @@ public final class SamplePersister {
             // project pair — the underlying TokenSample rows shifted
             // buckets, so the existing aggregate's totals no longer
             // reflect what's actually in the new bucket.
-            let prePair = ProjectDatePair(projectPath: pre, date: sample.date)
-            let canonicalPair = ProjectDatePair(projectPath: canonical, date: sample.date)
-            dirtyProjectDates.insert(prePair)
-            dirtyProjectDates.insert(canonicalPair)
-            pollutedProjectPairs.insert(prePair)
-            pollutedProjectPairs.insert(canonicalPair)
-            if let sid = sample.sessionId, !sid.isEmpty {
-                dirtySessionIds.insert(sid)
-                polluteSession(sid, .alias)
-            }
+            markMoved(sample, from: pre, to: canonical)
             changedCount += 1
         }
         return changedCount
@@ -2044,19 +2035,66 @@ public final class SamplePersister {
             // Same pollution semantics as the full-walk variant —
             // samples are shifting buckets so neither end's existing
             // aggregate represents the post-migration state.
-            let prePair = ProjectDatePair(projectPath: pre, date: sample.date)
-            let canonicalPair = ProjectDatePair(projectPath: canonical, date: sample.date)
-            dirtyProjectDates.insert(prePair)
-            dirtyProjectDates.insert(canonicalPair)
-            pollutedProjectPairs.insert(prePair)
-            pollutedProjectPairs.insert(canonicalPair)
-            if let sid = sample.sessionId, !sid.isEmpty {
-                dirtySessionIds.insert(sid)
-                polluteSession(sid, .alias)
-            }
+            markMoved(sample, from: pre, to: canonical)
             changedCount += 1
         }
         return changedCount
+    }
+
+    /// The way back from an alias: gives the turns merged under a deleted one
+    /// to the project they came from, named by the folder each was recorded in.
+    ///
+    /// `removed` are the deleted aliases, `aliases` the ones left. A turn moves
+    /// only if the deleted aliases are why it is where it is, so it stays when
+    /// its own folder is the merged project, when its folder was never kept
+    /// (`originalProjectPath` holds a merged path on rows older than that
+    /// column), and when its project was not its folder (Claude Desktop).
+    ///
+    /// Paged and saved a page at a time, as `canonicalizeProjectPaths` is: the
+    /// project merged into may hold most of the table.
+    @discardableResult
+    public func separateSamples(removed: [String: String], aliases: [String: String]) throws -> Int {
+        let before = aliases.merging(removed) { _, deleted in deleted }
+        let mergedInto = Set(removed.keys.map { ProjectPathCanonicalizer.canonicalize($0, aliases: before) })
+        if context.hasChanges { try context.save() }
+        var changedCount = 0
+        for merged in mergedInto {
+            // Folders repeat on every turn, and each answer takes a regex.
+            var ownProject: [String: String] = [:]
+            try ModelWalk.update(
+                FetchDescriptor<TokenSample>(predicate: #Predicate<TokenSample> { $0.projectPath == merged }),
+                in: context.container, owner: context, pageSize: walkPageSize
+            ) { sample in
+                guard let folder = sample.originalProjectPath else { return }
+                let own: String
+                if let known = ownProject[folder] {
+                    own = known
+                } else {
+                    let wasMerged = ProjectPathCanonicalizer.canonicalize(folder, aliases: before) == merged
+                    own = wasMerged ? ProjectPathCanonicalizer.canonicalize(folder, aliases: aliases) : merged
+                    ownProject[folder] = own
+                }
+                guard own != merged else { return }
+                sample.projectPath = own
+                markMoved(sample, from: merged, to: own)
+                changedCount += 1
+            }
+        }
+        return changedCount
+    }
+
+    /// A stored turn changed project: both projects' days, and its session,
+    /// are rebuilt from the samples.
+    private func markMoved(_ sample: TokenSample, from old: String, to new: String) {
+        for path in [old, new] {
+            let pair = ProjectDatePair(projectPath: path, date: sample.date)
+            dirtyProjectDates.insert(pair)
+            pollutedProjectPairs.insert(pair)
+        }
+        if let sid = sample.sessionId, !sid.isEmpty {
+            dirtySessionIds.insert(sid)
+            polluteSession(sid, .alias)
+        }
     }
 
     /// User-local 0–23 hour-of-day for a `sampledAt` instant. Matches

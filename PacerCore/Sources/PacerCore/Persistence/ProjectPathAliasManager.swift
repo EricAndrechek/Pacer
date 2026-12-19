@@ -187,11 +187,25 @@ public final class ProjectPathAliasManager {
     /// a hand-made one too: without it the sibling-worktree pass silently
     /// re-merges the path with a checkout of the same remote the moment its
     /// alias is gone. Not for replacing an alias with another.
+    ///
+    /// It also leaves a note for the scan coordinator, which moves the turns
+    /// merged under this alias back to the path they came from. Nothing else
+    /// remembers the alias by then.
     public func remove(sourcePath: String, rejectAutoMerge: Bool = false) throws {
         let descriptor = FetchDescriptor<ProjectPathAlias>(
             predicate: #Predicate<ProjectPathAlias> { $0.sourcePath == sourcePath }
         )
         for row in try context.fetch(descriptor) {
+            if rejectAutoMerge {
+                let key = ClaudeCodeMetaKey.separatedProjectPrefix + row.sourcePath
+                let noted = try context.fetch(FetchDescriptor<ClaudeCodeMeta>(
+                    predicate: #Predicate<ClaudeCodeMeta> { $0.key == key })).first
+                if let noted {
+                    noted.value = row.canonicalPath
+                } else {
+                    context.insert(ClaudeCodeMeta(key: key, value: row.canonicalPath))
+                }
+            }
             context.delete(row)
         }
         if rejectAutoMerge {
