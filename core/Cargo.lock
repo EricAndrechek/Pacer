@@ -640,7 +640,6 @@ dependencies = [
  "pacer-domain",
  "pacer-engine",
  "pacer-ports",
- "pacer-update",
  "serde",
  "serde_json",
 ]

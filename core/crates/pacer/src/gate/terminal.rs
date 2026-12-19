@@ -206,6 +206,7 @@ impl FromStore {
 
 /// Whether everything that is new is in the store now. An error says why it cannot be.
 fn take_in(pacer: &Pacer) -> Result<bool, String> {
+    pacer.renew_prices();
     // After an update the store may have to count everything anew before it takes
     // anything. That is not for a verdict to wait for: it does a part, and the next one
     // goes on there.
@@ -214,6 +215,7 @@ fn take_in(pacer: &Pacer) -> Result<bool, String> {
         agents: &pacer.agents,
         writer: WriterRole::Command,
         changed: None,
+        pushed: &[],
         patience: Duration::ZERO,
         looking: Duration::ZERO,
         stopping: &enough,

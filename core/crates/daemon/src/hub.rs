@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pacer_api::{About, Snapshot, WindowNames, seconds_between};
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{Fact, UtcMs, Zone};
 use pacer_engine::{Current, News};
 use pacer_ports::{Clock, Revision, Store, StoreResult};
 
@@ -79,12 +79,34 @@ impl Hub {
         })
     }
 
-    pub(crate) fn clock(&self) -> &dyn Clock {
+    pub fn clock(&self) -> &dyn Clock {
         self.parts.clock.as_ref()
     }
 
-    pub(crate) fn say(&self, sentence: &str) {
+    /// The zone this computer is in.
+    pub fn zone(&self) -> Zone {
+        (self.parts.zone)(self.clock().now())
+    }
+
+    /// Writes a sentence to the log.
+    pub fn say(&self, sentence: &str) {
         (self.parts.say)(sentence);
+    }
+
+    /// Facts for [`crate::follow`] to store, as only it writes. What cannot be stored by
+    /// its nature is left out, or it would be in the way of everything else for ever.
+    /// Given back when too many wait already.
+    pub fn push(&self, mut facts: Vec<Fact>) -> Result<(), Vec<Fact>> {
+        facts.retain(|fact| fact.check().is_ok());
+        match facts.is_empty() || self.bell.push(facts.clone()) {
+            true => Ok(()),
+            false => Err(facts),
+        }
+    }
+
+    /// Makes [`crate::follow`] look at everything now.
+    pub fn look_again(&self) {
+        self.bell.look_again();
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

@@ -99,6 +99,7 @@ impl World {
             .env("PACER_DATA_DIR", self.home.data())
             .env("PACER_TEST_CLOCK", &clock)
             .env("TZ", "UTC")
+            .env("ALL_PROXY", "http://127.0.0.1:1") // where nobody is
             .args(args.iter().map(|arg| self.at_home(arg)))
             .stdin(Stdio::null())
             .stdout(fs::File::create(self.home.path("out")).unwrap())

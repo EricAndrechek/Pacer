@@ -29,6 +29,7 @@ use crate::args::misused;
 use crate::{Failure, open, setup};
 
 /// When the daemon last looked.
+#[cfg(feature = "self-update")]
 const LOOKED: &str = "update-looked";
 
 const HELP: &str = "\
@@ -127,13 +128,16 @@ impl Here {
     pub fn renew(self, store: Arc<dyn Store>) -> Renew {
         let here = Arc::new(self);
         Renew {
-            looked: here.data.join(LOOKED),
             is_replaced: {
                 let here = Arc::clone(&here);
                 Box::new(move || here.is_replaced())
             },
             #[cfg(feature = "self-update")]
-            look: Some(Box::new(move || newer::by_itself(&here, store.as_ref()))),
+            look: Some(pacer_daemon::NowAndThen::new(
+                pacer_update::CHECK_EVERY,
+                here.data.join(LOOKED),
+                move || newer::by_itself(&here, store.as_ref()),
+            )),
             #[cfg(not(feature = "self-update"))]
             look: {
                 drop(store);

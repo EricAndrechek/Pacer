@@ -183,6 +183,7 @@ impl Machine {
             agents: &self.agents,
             writer: WriterRole::Command,
             changed: None,
+            pushed: &[],
             patience: Duration::from_secs(2),
             looking: Duration::from_secs(60),
             stopping: &NEVER,

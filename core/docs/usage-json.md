@@ -80,4 +80,5 @@ not know. `schema` goes up only if that ever has to be broken.
 | `uncounted` | yes | An agent reports something about what was used that this Pacer does not count, such as a new kind of token. It is stored with the request. |
 | `older_than_plugin` | yes | Pacer's plugin for an agent is newer than Pacer. What it says of the limits waits for a newer Pacer, for 30 days. |
 | `prices` | yes | The downloaded price list cannot be used. Costs follow the one this Pacer came with. |
+| `old_prices` | yes | Prices may have changed since the list this Pacer counts by was checked, or a model is newer than the list. |
 | `folders` | yes | Some folders were not looked at yet, so a project may show up as two. |

@@ -1,5 +1,7 @@
 //! What an answer may be missing, and why. Nothing, most of the time.
 
+use pacer_domain::Day;
+use pacer_engine::usage::Report;
 use pacer_engine::{Freshness, State};
 use pacer_ports::{Pass, SourceError};
 
@@ -113,7 +115,7 @@ pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note
             ),
         }
     }
-    if let Some(error) = pacer.prices_broken {
+    if let Some(error) = pacer.prices.broken() {
         add(
             "prices",
             false,
@@ -136,9 +138,71 @@ pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note
     notes
 }
 
+/// Whoever publishes the prices confirms them once a week at least.
+const CONFIRMED: i64 = 7;
+/// Prices change every few months.
+const OLD: i64 = 30;
+
+/// Where a cost that is shown can be wrong because the prices are old: a model has none, or
+/// the use goes on for long after they were checked. `last` is the last day shown.
+pub fn old_prices(
+    checked: Option<Day>,
+    last: Day,
+    today: Day,
+    report: &Report,
+    can_ask: bool,
+) -> Option<Note> {
+    let Day(days) = Day(today.0 - checked?.0);
+    let misses_one = !report.unpriced.is_empty() && days > CONFIRMED;
+    let is_later = report.total.requests > 0 && last.0 - checked?.0 > OLD;
+    let more = match can_ask {
+        true => "`pacer daemon` looks for newer ones, unless `pacer online` says it may not",
+        false => "a newer Pacer brings newer ones",
+    };
+    (misses_one || is_later).then(|| Note {
+        code: "old_prices",
+        behind: false,
+        text: format!(
+            "The prices are from {}. Later ones are not in these costs; {more}.",
+            checked.unwrap_or(today)
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_prices_are_said_where_they_matter() {
+        let report = |requests, unpriced: &[(Option<String>, u64)]| Report {
+            as_of: Default::default(),
+            rows: vec![],
+            total: pacer_domain::Usage {
+                requests,
+                ..Default::default()
+            },
+            unpriced: unpriced.to_vec(),
+            only: vec![],
+        };
+        let today = Day(20_000);
+        let is_said = |checked, last, report| {
+            old_prices(Some(Day(checked)), Day(last), today, &report, true).is_some()
+        };
+        let new_model = [(Some("model-z".to_owned()), 3)];
+        // As fresh as they come.
+        assert!(!is_said(19_993, 20_000, report(5, &new_model)));
+        assert!(is_said(19_992, 20_000, report(5, &new_model)));
+        assert!(!is_said(19_970, 20_000, report(5, &[])));
+        assert!(is_said(19_969, 20_000, report(5, &[])));
+        // Of last year, when they were right.
+        assert!(!is_said(19_000, 19_020, report(5, &[])));
+        assert!(!is_said(19_000, 20_000, report(0, &[])));
+        let note = old_prices(Some(Day(19_000)), today, today, &report(5, &[]), false);
+        let expected = "The prices are from 2022-01-08. Later ones are not in these costs; a \
+                        newer Pacer brings newer ones.";
+        assert_eq!(note.unwrap().text, expected);
+    }
 
     #[test]
     fn a_plugin_newer_than_pacer_is_said_and_makes_no_use_missing() {

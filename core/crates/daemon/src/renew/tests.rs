@@ -1,19 +1,23 @@
 //! Days of it, under a clock that a test moves.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
 
 use pacer_api::{About, WindowNames};
-use pacer_domain::Zone;
+use pacer_domain::{UtcMs, Zone};
 use pacer_ports::Clock;
 use pacer_ports::testing::{ManualClock, MemoryStore};
 
 use super::*;
+use crate::errands::Looked;
 use crate::hub::Parts;
 
 const NOW: i64 = 1_797_595_200_000;
+const MINUTE: i64 = 60 * 1000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
@@ -25,6 +29,17 @@ struct World {
     finds: Arc<Mutex<VecDeque<Looked>>>,
     looks: Arc<Mutex<Vec<i64>>>,
     said: Arc<Mutex<Vec<String>>>,
+}
+
+struct Daemon {
+    renew: Renew,
+    hub: Arc<Hub>,
+}
+
+impl Daemon {
+    fn goes_on(&mut self) -> bool {
+        self.renew.goes_on(&self.hub)
+    }
 }
 
 impl World {
@@ -49,7 +64,7 @@ impl World {
     }
 
     /// A daemon that was just started.
-    fn start(&self) -> Renewing {
+    fn start(&self) -> Daemon {
         let said = Arc::clone(&self.said);
         let hub = Hub::new(Parts {
             store: Arc::new(MemoryStore::default()),
@@ -69,19 +84,19 @@ impl World {
                 _ => finds.pop_front().unwrap(),
             }
         };
-        let with = Renew {
+        let every = Duration::from_secs(6 * 60 * 60);
+        let renew = Renew {
             is_replaced: Box::new(move || replaced.load(Relaxed)),
-            look: Some(Box::new(look)),
-            looked: self.file(),
+            look: Some(NowAndThen::new(every, self.file(), look)),
         };
-        Renewing::new(with, hub)
+        Daemon { renew, hub }
     }
 
     /// Lets that much time pass, and says after how many minutes it looked.
-    fn pass(&self, renewing: &mut Renewing, time: i64) -> Vec<i64> {
+    fn pass(&self, daemon: &mut Daemon, time: i64) -> Vec<i64> {
         let UtcMs(from) = self.clock.now();
         while self.clock.now().0 < from + time {
-            assert!(renewing.goes_on());
+            assert!(daemon.goes_on());
             self.clock.sleep(Duration::from_secs(30));
         }
         let looks = std::mem::take(&mut *self.looks.lock().unwrap());
@@ -192,8 +207,27 @@ fn it_ends_when_it_was_replaced() {
 fn a_program_that_cannot_update_itself_still_sees_that_it_was_replaced() {
     let world = World::new([Looked::Answered(None)]);
     let mut daemon = world.start();
-    daemon.with.look = None;
+    daemon.renew.look = None;
     assert_eq!(world.pass(&mut daemon, DAY), [0; 0]);
     world.replaced.store(true, Relaxed);
     assert!(!daemon.goes_on());
+}
+
+#[test]
+fn errands_take_turns_until_it_ends() {
+    let world = World::new([Looked::Off]);
+    let hub = world.start().hub;
+    let (told, heard) = std::sync::mpsc::channel();
+    let errand = |name| {
+        let told = told.clone();
+        Box::new(move |hub: &Hub| {
+            let _ = told.send(name);
+            if name == "second" {
+                hub.stop();
+            }
+        }) as crate::Errand
+    };
+    crate::run_errands(vec![errand("first"), errand("second")], &hub).unwrap();
+    drop(told);
+    assert_eq!(heard.iter().collect::<Vec<_>>(), ["first", "second"]);
 }

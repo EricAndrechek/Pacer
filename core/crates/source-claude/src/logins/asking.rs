@@ -62,6 +62,8 @@ pub struct Asking {
     /// The newest reading that was taken over from the switcher, by number.
     taken: BTreeMap<u64, UtcMs>,
     said: BTreeSet<String>,
+    /// Whether anything was to be said of the ordinary login as it is now.
+    is_explained: bool,
     /// The tokens that do not work at the moment, and whether that was said.
     trouble: BTreeMap<String, bool>,
 }
@@ -89,6 +91,7 @@ impl Asking {
             writer,
             taken: BTreeMap::new(),
             said: BTreeSet::new(),
+            is_explained: false,
             trouble: BTreeMap::new(),
         }
     }
@@ -100,12 +103,13 @@ impl Asking {
         let now = around.clock.now();
         if self.files.look(around.zone) {
             self.heard_from_files(around, now, &mut round);
-            self.say_why_not(now, &mut round);
+            self.is_explained = false;
         }
-        if let Some(web) = around.web
-            && let Some(id) = self.whose_turn(around, now)
-        {
-            self.ask(&id, web, around, &mut round);
+        if let Some(web) = around.web {
+            self.explain(now, &mut round);
+            if let Some(id) = self.whose_turn(around, now) {
+                self.ask(&id, web, around, &mut round);
+            }
         }
         round
     }
@@ -320,7 +324,10 @@ impl Asking {
     }
 
     /// Why nobody is asked about the ordinary login, if so.
-    fn say_why_not(&mut self, now: UtcMs, round: &mut Round) {
+    fn explain(&mut self, now: UtcMs, round: &mut Round) {
+        if std::mem::replace(&mut self.is_explained, true) {
+            return;
+        }
         let Some((folder, login)) = self.files.own.first() else {
             return;
         };

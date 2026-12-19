@@ -57,13 +57,7 @@ const CRATES: &[Crate] = &[
     krate("pacer-api", &["pacer-domain"]),
     krate(
         "pacer-daemon",
-        &[
-            "pacer-domain",
-            "pacer-ports",
-            "pacer-engine",
-            "pacer-api",
-            "pacer-update",
-        ],
+        &["pacer-domain", "pacer-ports", "pacer-engine", "pacer-api"],
     ),
     krate(
         "pacer-client",
