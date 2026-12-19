@@ -488,10 +488,11 @@ files), toast notifications.
 - **Who updates itself:** only our release builds have the updater compiled
   in (the feature `self-update`). Asking for limits and prices is another
   feature, `online`, which every build has unless it is turned off; without
-  both the program has no network code. Script installs do it automatically. A binary downloaded by hand gets
-  `pacer update`, and automatic updates only once turned on. Homebrew, distro
-  and source builds never self-update: `pacer update` says what to run
-  instead. The Mac cask already declares `auto_updates true`.
+  both the program has no network code. Script installs update
+  automatically. A binary downloaded by hand gets `pacer update`, and
+  automatic updates only once turned on. Homebrew, distro and source builds
+  never self-update: `pacer update` says what to run instead. The Mac cask
+  already declares `auto_updates true`.
 
 ## Telemetry
 
