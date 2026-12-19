@@ -9,6 +9,9 @@ pub struct Locations {
     pub home: PathBuf,
     /// Where Pacer keeps its own data. It may not be there yet.
     pub data: PathBuf,
+    /// The same without PACER_DATA_DIR, which the install script does not look at: its note
+    /// about the program is here.
+    pub usual_data: PathBuf,
     /// Where programs keep their settings, each in a folder of its own.
     pub config: PathBuf,
 }
@@ -27,15 +30,13 @@ impl Locations {
             path.filter(|path| path.is_absolute())
         };
         let own = variable("PACER_DATA_DIR").filter(|path| !path.is_empty());
-        let data = match own {
-            Some(own) => PathBuf::from(own),
-            None => match xdg("XDG_DATA_HOME") {
-                Some(data) => data.join("pacer"),
-                None => default_data(&home),
-            },
+        let usual_data = match xdg("XDG_DATA_HOME") {
+            Some(data) => data.join("pacer"),
+            None => default_data(&home),
         };
         Self {
-            data,
+            data: own.map_or_else(|| usual_data.clone(), PathBuf::from),
+            usual_data,
             config: xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             home,
         }
@@ -78,6 +79,8 @@ mod tests {
         assert_eq!(data(&[("PACER_DATA_DIR", "")]), usual);
         let both = [("XDG_DATA_HOME", "/data"), ("PACER_DATA_DIR", "/own")];
         assert_eq!(data(&both), Path::new("/own"));
+        let of = |name: &str| (name == "PACER_DATA_DIR").then(|| "/own".into());
+        assert_eq!(Locations::with("/home/sam".into(), of).usual_data, usual);
 
         let config = |value: Option<&str>| {
             let of = |_: &str| value.map(OsString::from);

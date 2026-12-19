@@ -89,6 +89,7 @@ impl Machine {
         work(&Updater {
             program,
             running: "0.1.0".parse().unwrap(),
+            receipt: &self.data().join(RECEIPT),
             data: &self.data(),
             keys: &self.keys.public(),
             channel: "stable",

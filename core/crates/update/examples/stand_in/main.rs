@@ -1,26 +1,24 @@
-//! Stands in for `pacer` in the tests in containers (`core/install/test`). It does what
-//! the real one must do to update: what `pacer update` prints, and what the daemon does
-//! when it was replaced.
-//!
-//! Its version is set at build time with `PACER_VERSION`. The feed and the keys it
-//! trusts can be set when it runs, which the real one must never allow.
+//! Stands in for `pacer` where the updater is attacked (`core/install/test/machine.sh`):
+//! the feed and the keys it trusts can be set when it runs, which the real one must never
+//! allow. Its version is set at build time with `PACER_VERSION`.
 
 #![allow(clippy::disallowed_methods)] // it has no platform crate
 
-mod try_out;
+// The same file and not a copy: this crate may not use the platform crate.
+#[path = "../../../platform-native/src/programs.rs"]
+mod programs;
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pacer_domain::UtcMs;
 use pacer_ports::Clock;
 use pacer_update::{
-    Asked, Choice, Network, Origin, Outcome, Program, TrustedKeys, UpdateError, Updater, Version,
-    feed_addresses,
+    Asked, Choice, Network, Origin, Outcome, Program, RECEIPT, TrustedKeys, UpdateError, Updater,
+    Version, feed_addresses,
 };
 
 const VERSION: &str = match option_env!("PACER_VERSION") {
@@ -53,8 +51,7 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Some("daemon") => return daemon(),
-        _ => println!("stand_in --version | update [--by-itself] [--check] | daemon"),
+        _ => println!("stand_in --version | update [--by-itself] [--check]"),
     }
     ExitCode::SUCCESS
 }
@@ -63,24 +60,6 @@ fn running() -> Option<Program> {
     Program::running()
         .inspect_err(|error| println!("cannot find my own file: {error}"))
         .ok()
-}
-
-/// Looks for an update each second instead of every few hours. When the program on
-/// disk is another one, it finishes and ends, and systemd starts the new one.
-fn daemon() -> ExitCode {
-    let Some(program) = running() else {
-        return ExitCode::FAILURE;
-    };
-    println!("daemon {VERSION} started");
-    while !program.is_replaced() {
-        match update(&program, Asked::ByItself, false) {
-            Ok(says) => println!("daemon {VERSION}: {says}"),
-            Err(error) => println!("daemon {VERSION}: not updated: {error}"),
-        }
-        thread::sleep(Duration::from_secs(1));
-    }
-    println!("daemon {VERSION} ends for the new one");
-    ExitCode::SUCCESS
 }
 
 fn update(program: &Program, asked: Asked, only_look: bool) -> Result<String, UpdateError> {
@@ -92,6 +71,7 @@ fn update(program: &Program, asked: Asked, only_look: bool) -> Result<String, Up
     let updater = Updater {
         program,
         running,
+        receipt: &data().join(RECEIPT),
         data: &data(),
         keys: &keys(),
         channel: "stable",
@@ -104,7 +84,7 @@ fn update(program: &Program, asked: Asked, only_look: bool) -> Result<String, Up
         },
         network: &Network::new(running),
         clock: &SystemClock,
-        try_out: &try_out::version_of,
+        try_out: &programs::version_of,
     };
     if only_look {
         return Ok(choice(updater.look(asked)?));
@@ -155,6 +135,6 @@ impl Clock for SystemClock {
     }
 
     fn sleep(&self, time: Duration) {
-        thread::sleep(time);
+        std::thread::sleep(time);
     }
 }

@@ -90,7 +90,16 @@ impl fmt::Display for UpdateError {
             Self::Disk {
                 what,
                 code: Some(code),
-            } => write!(f, "{what} failed (code {code})"),
+            } => {
+                // Those that a person can do something about.
+                let why = match code {
+                    1 | 13 => "not allowed, ",
+                    28 => "the disk is full, ",
+                    30 => "it can only be read, ",
+                    _ => "",
+                };
+                write!(f, "{what} failed ({why}code {code})")
+            }
             Self::Disk { what, code: None } => write!(f, "{what} failed"),
         }
     }

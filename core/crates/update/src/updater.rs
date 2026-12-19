@@ -24,6 +24,8 @@ pub type TryOut = dyn Fn(&Path) -> Result<String, PlatformError> + Send + Sync;
 pub struct Updater<'a> {
     pub program: &'a Program,
     pub running: Version,
+    /// Where the install script's note is, if there is one ([`crate::RECEIPT`]).
+    pub receipt: &'a Path,
     /// Pacer's data folder.
     pub data: &'a Path,
     pub keys: &'a TrustedKeys,
@@ -57,7 +59,7 @@ impl Updater<'_> {
     }
 
     pub fn run(&self, asked: Asked) -> Result<Outcome, UpdateError> {
-        let origin = Origin::of(self.program.path(), self.data);
+        let origin = Origin::of(self.program.path(), self.receipt);
         if !origin.may_update(asked, self.automatic) {
             return Ok(Outcome::NotAllowed(origin));
         }
