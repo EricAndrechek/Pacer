@@ -16,6 +16,7 @@ pub fn held(store: &dyn Store, dim: Dim) -> StoreResult<Vec<String>> {
         grain: Grain::Whole,
         zone: Zone::utc(),
         by: vec![dim],
+        ..UsageQuery::default()
     })?;
     let rows = rows.value.into_iter();
     Ok(rows.filter_map(|mut row| row.by.pop().flatten()).collect())
@@ -36,6 +37,7 @@ pub fn filter(
         Dim::Project,
         Dim::Model,
         Dim::Session,
+        Dim::Folder,
     ];
     for dim in dims {
         let words = words.iter().filter(|(of, _)| *of == dim);
@@ -61,13 +63,13 @@ pub fn filter(
             Dim::Account => filter.accounts = ids(&meant, AccountId::new),
             Dim::Model => filter.models = ids(&meant, ModelId::new),
             Dim::Session => filter.sessions = ids(&meant, SessionId::new),
+            Dim::Folder => filter.folders = ids(&meant, |folder| folder),
             Dim::Project => {
-                let all = known.map(|known| known.projects.all());
                 let shown = meant.iter().map(|name| ProjectId::new(&name.id));
                 filter.projects = Some(
                     shown
-                        .flat_map(|id| match all.and_then(|all| all.get(&id)) {
-                            Some(project) => project.names.clone(),
+                        .flat_map(|id| match known {
+                            Some(known) => known.names_of(&id),
                             None => [id].into(),
                         })
                         .collect(),
@@ -96,6 +98,7 @@ fn there_is(
                 grain: Grain::Whole,
                 zone: Zone::utc(),
                 by: vec![],
+                ..UsageQuery::default()
             };
             session_names(store, &query)?
         }

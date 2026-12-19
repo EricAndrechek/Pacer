@@ -86,6 +86,7 @@ pub fn answers(store: &dyn Views) -> Answers {
                             grain,
                             zone,
                             by,
+                            ..UsageQuery::default()
                         }))
                         .value,
                     );

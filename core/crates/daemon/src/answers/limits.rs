@@ -22,7 +22,7 @@ const USUAL_LENGTH_MS: i64 = 7 * 24 * HOUR * 1000;
 impl Answers<'_> {
     /// Whose limits to show: the one asked for, else the one that is logged in. Several
     /// accounts have no limit together.
-    fn limited(&self, whose: Option<&Whose>) -> StoreResult<Option<AccountId>> {
+    pub(crate) fn limited(&self, whose: Option<&Whose>) -> StoreResult<Option<AccountId>> {
         Ok(match whose {
             Some(Whose::Account(account)) => Some(account.clone()),
             Some(Whose::Nobody) => None,

@@ -91,6 +91,26 @@ impl Day {
         (year_of_era + era * 400 + i64::from(month <= 2), month, day)
     }
 
+    /// `2026-12-18`, and no other way to write it. Counted by Howard Hinnant's
+    /// `days_from_civil`.
+    pub fn read(text: &str) -> Option<Self> {
+        let mut parts = text.split('-').map(|part| part.parse::<i64>().ok());
+        let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+        if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day)
+        {
+            return None;
+        }
+        let year = if month <= 2 { year - 1 } else { year };
+        let era = year.div_euclid(400);
+        let year_of_era = year.rem_euclid(400);
+        let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        let day = Self(era * 146_097 + day_of_era - 719_468);
+        // Written back it must be the same text, which refuses the 31st of February and
+        // every other spelling at once.
+        (day.to_string() == text).then_some(day)
+    }
+
     pub fn month(self) -> Month {
         let (year, month, _) = self.civil();
         Month {
@@ -159,6 +179,14 @@ impl Zone {
         (at.0.div_euclid(MINUTE_MS) + self.minutes_at(at)).rem_euclid(DAY_MS / MINUTE_MS)
     }
 
+    /// The first slot of the hour that a clock on the wall shows at `at`. Where that hour is
+    /// not UTC's, as in India, it begins in the middle of one. An hour that the clocks go
+    /// through twice is two.
+    pub fn hour_of(&self, at: UtcMs) -> Slot {
+        let past = self.minute_of_day(at).rem_euclid(60);
+        UtcMs((at.0.div_euclid(MINUTE_MS) - past) * MINUTE_MS).slot()
+    }
+
     /// The slots of a local day: 92 or 100 of them when the clocks change.
     pub fn slots_of(&self, day: Day) -> SlotSpan {
         SlotSpan {
@@ -198,11 +226,49 @@ mod tests {
     }
 
     #[test]
+    fn a_day_is_read_as_it_is_written() {
+        for day in (0..40_000).map(Day) {
+            assert_eq!(Day::read(&day.to_string()), Some(day));
+        }
+        for other in [
+            "2026-02-30",
+            "2026-13-01",
+            "2026-1-5",
+            "2026-01",
+            "1969-12-31",
+            "é",
+            "",
+        ] {
+            assert_eq!(Day::read(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_wall_clock_shows_local_minutes() {
         let at = UtcMs(1_768_381_200_000); // 09:00 UTC
         assert_eq!(Zone::utc().minute_of_day(at), 9 * 60);
         assert_eq!(Zone::fixed(330).minute_of_day(at), 14 * 60 + 30);
         assert_eq!(Zone::fixed(-600).minute_of_day(at), 23 * 60);
+    }
+
+    #[test]
+    fn an_hour_begins_when_the_clock_on_the_wall_says_so() {
+        let nine = 1_768_381_200_000; // 09:00 UTC
+        let of = |zone: &Zone, minutes: i64| {
+            let UtcMs(hour) = zone.hour_of(UtcMs(nine + minutes * MINUTE_MS)).start();
+            (hour - nine) / MINUTE_MS
+        };
+        assert_eq!([of(&Zone::utc(), 0), of(&Zone::utc(), 59)], [0, 0]);
+        assert_eq!(of(&Zone::utc(), 60), 60);
+        // Half past nine is three o'clock in India.
+        let india = Zone::fixed(330);
+        assert_eq!(
+            [0, 29, 30, 89, 90].map(|it| of(&india, it)),
+            [-30, -30, 30, 30, 90]
+        );
+        // At ten the clocks go back to nine.
+        let back = Zone::with_changes(0, [(UtcMs(nine + 60 * MINUTE_MS), -60)]);
+        assert_eq!([59, 60, 119, 120].map(|it| of(&back, it)), [0, 60, 60, 120]);
     }
 
     #[test]

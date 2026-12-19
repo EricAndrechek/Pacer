@@ -1,0 +1,13 @@
+{
+  "allUnderstood": true,
+  "by": [
+    "model"
+  ],
+  "from": "2020-01-01T00:00:00Z",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "grain": "month",
+  "revision": 1,
+  "rows": [],
+  "schemaVersion": 1,
+  "to": "2020-02-01T00:00:00Z"
+}

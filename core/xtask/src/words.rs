@@ -12,9 +12,13 @@ const WORDS: [(&str, &str); 2] = [("hour", "five"), ("day", "seven")];
 
 const HOME: &str = "crates/source-claude";
 
-/// What today's app said, word for word. The crates that read it must not know
-/// the names any more than the others.
-const RECORDINGS: [&str; 2] = ["testdata/gate", "testdata/api"];
+/// What today's app said, word for word, and what is answered here of the same history. The
+/// crates that read it must not know the names any more than the others.
+const RECORDINGS: [&str; 3] = [
+    "testdata/gate",
+    "testdata/api",
+    "crates/pacer/tests/screens",
+];
 
 pub fn check(root: &Path) -> io::Result<Vec<String>> {
     let mut problems = Vec::new();

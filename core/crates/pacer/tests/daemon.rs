@@ -26,6 +26,31 @@ fn cost(daemon: &Daemon) -> f64 {
         .unwrap()
 }
 
+/// What a stream tells.
+struct Events(Box<dyn Iterator<Item = String>>);
+
+impl Events {
+    fn of(daemon: &Daemon, path: &str) -> Self {
+        let mut stream = UnixStream::connect(&daemon.socket).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut told = BufReader::new(stream).lines().map(Result::unwrap);
+        let head: Vec<_> = told.by_ref().take_while(|line| !line.is_empty()).collect();
+        assert!(head.contains(&"Content-Type: text/event-stream".to_owned()));
+        Self(Box::new(told))
+    }
+
+    /// The next one, which has to have that name.
+    fn next(&mut self, name: &str) -> Value {
+        let lines = self.0.by_ref();
+        let event: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+        assert_eq!(event[0], format!("event: {name}"));
+        let data = event[1..].iter();
+        let data = data.map(|line| line.strip_prefix("data: ").unwrap());
+        serde_json::from_str(&data.collect::<String>()).unwrap()
+    }
+}
+
 #[test]
 fn a_new_line_is_stored_and_told_at_once() {
     let home = Home::new();
@@ -34,21 +59,8 @@ fn a_new_line_is_stored_and_told_at_once() {
     daemon.wait_until_up_to_date();
     assert!((cost(&daemon) - 0.003_675).abs() < 1e-9);
 
-    let mut stream = UnixStream::connect(&daemon.socket).unwrap();
-    stream
-        .write_all(b"GET /v1/stream HTTP/1.1\r\n\r\n")
-        .unwrap();
-    let mut told = BufReader::new(stream).lines().map(Result::unwrap);
-    let head: Vec<_> = told.by_ref().take_while(|line| !line.is_empty()).collect();
-    assert!(head.contains(&"Content-Type: text/event-stream".to_owned()));
-    let mut next = || -> Value {
-        let event: Vec<_> = told.by_ref().take_while(|line| !line.is_empty()).collect();
-        assert_eq!(event[0], "event: snapshot");
-        let data = event[1..]
-            .iter()
-            .map(|line| line.strip_prefix("data: ").unwrap());
-        serde_json::from_str(&data.collect::<String>()).unwrap()
-    };
+    let mut events = Events::of(&daemon, "/v1/stream");
+    let mut next = || events.next("snapshot");
     assert_eq!(next()["cost"]["allTimeUSD"], 0.003_675);
 
     // To a file there was, then to one in a folder that there was not.
@@ -61,6 +73,58 @@ fn a_new_line_is_stored_and_told_at_once() {
     );
     assert_eq!(next()["cost"]["allTimeUSD"], 0.011_025);
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// As a window does: it asks once, and again when it hears that it has to.
+#[test]
+fn whoever_shows_something_hears_when_to_ask_again() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &[line(FIRST, "1", OPUS, "/work/acme")]);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let asked = |query: &str| daemon.json(&format!("/v1/usage?{query}"));
+    let revision = |answer: &Value| answer["revision"].as_u64().unwrap();
+    let is_about = |event: &Value, topic: &str| {
+        let topics = event["topics"].as_array().unwrap();
+        topics.contains(&json!(topic))
+    };
+
+    let mut events = Events::of(&daemon, "/v1/changes");
+    let first = events.next("changes");
+    assert_eq!(first["topics"].as_array().unwrap().len(), 7);
+    let before = asked("by=model");
+    assert_eq!(before["rows"][0]["requests"], 1);
+
+    home.transcript("acme/s1.jsonl", &[line(SECOND, "2", OPUS, "/work/acme")]);
+    let event = events.next("changes");
+    assert!(
+        is_about(&event, "usage") && !is_about(&event, "limits"),
+        "{event}"
+    );
+    let after = asked("by=model&model=claude-opus-4-5-20251101");
+    assert_eq!(after["rows"][0]["requests"], 2);
+    assert!(revision(&after) >= revision(&event) && revision(&event) > revision(&before));
+
+    // Whoever was away hears the same.
+    let since = format!("/v1/changes?since={}", revision(&before));
+    let missed = Events::of(&daemon, &since).next("changes");
+    assert!(
+        is_about(&missed, "usage") && !is_about(&missed, "limits"),
+        "{missed}"
+    );
+    let since = format!("/v1/changes?since={}", revision(&missed));
+    assert_eq!(
+        Events::of(&daemon, &since).next("changes")["topics"],
+        json!([])
+    );
+
+    let refused = daemon.ask("GET /v1/changes?from=1 HTTP/1.1\r\n\r\n");
+    assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+    let refused = daemon.ask("GET /v1/usage?grain=week HTTP/1.1\r\n\r\n");
+    assert!(
+        refused.contains("Known: all, month, day, hour, quarter"),
+        "{refused}"
+    );
 }
 
 #[test]

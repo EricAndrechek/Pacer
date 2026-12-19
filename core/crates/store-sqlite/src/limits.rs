@@ -5,7 +5,7 @@
 //! in is kept for each one, and changes when a link is learned. The latest of every
 //! series is then one step in an index for each, however many readings there are.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use pacer_domain::{
@@ -439,6 +439,47 @@ pub fn history(db: &Connection, limit: &LimitId, since: UtcMs) -> Result<Vec<Lim
         history.extend(readings.all(db, sql, &[&row.get::<_, i64>(0)?, &since.0])?);
     }
     of_account(db, account, history)
+}
+
+/// See [`pacer_ports::Views::readings`].
+pub fn between(
+    db: &Connection,
+    account: Option<&AccountId>,
+    time: &Range<UtcMs>,
+    most: usize,
+) -> Result<pacer_ports::Readings> {
+    let mut page = pacer_ports::Readings::default();
+    let account = match account {
+        Some(account) => match texts::find(db, account.as_str())? {
+            Some(account) => account,
+            None => return Ok(page),
+        },
+        None => 0,
+    };
+    let mut select = db.prepare_cached("SELECT id FROM series WHERE account = ?1")?;
+    let series = select.query_map([account], |row| row.get(0))?;
+    let series: HashSet<i64> = series.collect::<rusqlite::Result<_>>()?;
+    // By time, and not one limit after the other: a limit can have a series for each
+    // session, and a stretch of time has few readings beside those of one account.
+    let sql = select!("at >= ?1 AND at < ?2 ORDER BY at");
+    let mut select = db.prepare_cached(sql)?;
+    let mut rows = select.query([time.start.0, time.end.0])?;
+    let (mut readings, mut found) = (Readings::default(), Vec::<Stored>::new());
+    while let Some(row) = rows.next()? {
+        if !series.contains(&row.get(1)?) {
+            continue;
+        }
+        let minute = |at: i64| at.div_euclid(LIMIT_BUCKET_MS);
+        let at = row.get(4)?;
+        let last = found.last().filter(|_| found.len() >= most);
+        if last.is_some_and(|last| minute(last.reading.at.0) < minute(at)) {
+            page.more_from = Some(UtcMs(at));
+            break;
+        }
+        found.push(readings.read(db, row)?);
+    }
+    page.readings = of_account(db, account, found)?;
+    Ok(page)
 }
 
 /// See [`pacer_ports::Views::limit_models`].

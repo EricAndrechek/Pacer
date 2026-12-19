@@ -1,0 +1,131 @@
+{
+  "allUnderstood": true,
+  "by": [
+    "session"
+  ],
+  "from": "2026-10-09T00:00:00Z",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "grain": "all",
+  "projects": [
+    {
+      "id": "folder:w1:/work/acme/site",
+      "name": "site",
+      "path": "/work/acme/site"
+    },
+    {
+      "id": "folder:w1:/work/globex/api",
+      "name": "api",
+      "path": "/work/globex/api"
+    }
+  ],
+  "revision": 1,
+  "rows": [
+    {
+      "cacheCreation1h": 13000,
+      "cacheCreation5m": 6100,
+      "cacheRead": 668000,
+      "cost": {
+        "cacheCreation1h": 0.104,
+        "cacheCreation5m": 0.075125,
+        "cacheRead": 0.13415,
+        "input": 0.000664,
+        "output": 0.09055
+      },
+      "costUSD": 0.404489,
+      "firstAt": "2026-10-15T14:05:00Z",
+      "input": 106,
+      "lastAt": "2026-10-15T19:58:00Z",
+      "output": 3860,
+      "requests": 4,
+      "session": "s-busy",
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 4000,
+      "cacheRead": 64000,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0.01,
+        "cacheRead": 0.0064,
+        "input": 0.0016,
+        "output": 0.02
+      },
+      "costUSD": 0.038,
+      "firstAt": "2026-10-09T15:00:00Z",
+      "input": 800,
+      "lastAt": "2026-10-09T15:00:00Z",
+      "output": 2000,
+      "requests": 1,
+      "session": "s-friday",
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 3500,
+      "cacheCreation5m": 0,
+      "cacheRead": 103000,
+      "cost": {
+        "cacheCreation1h": 0.014,
+        "cacheCreation5m": 0,
+        "cacheRead": 0.0103,
+        "input": 0.000044,
+        "output": 0.01
+      },
+      "costUSD": 0.034344,
+      "firstAt": "2026-10-15T19:10:00Z",
+      "input": 22,
+      "lastAt": "2026-10-15T19:20:00Z",
+      "output": 1000,
+      "requests": 2,
+      "session": "s-other",
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 12000,
+      "cacheCreation5m": 0,
+      "cacheRead": 210300,
+      "cost": {
+        "cacheCreation1h": 0.096,
+        "cacheCreation5m": 0,
+        "cacheRead": 0.042,
+        "input": 0.000028,
+        "output": 0.018
+      },
+      "costUSD": 0.156028,
+      "firstAt": "2026-10-13T18:45:00Z",
+      "input": 107,
+      "lastAt": "2026-10-14T14:20:00Z",
+      "output": 1100,
+      "requests": 2,
+      "session": "s-tuesday",
+      "sessions": 1,
+      "unpriced": 1
+    }
+  ],
+  "schemaVersion": 1,
+  "sessions": [
+    {
+      "id": "s-busy",
+      "model": "claude-opus-5-5",
+      "project": "folder:w1:/work/acme/site"
+    },
+    {
+      "id": "s-other",
+      "model": "claude-sonnet-5-5",
+      "project": "folder:w1:/work/globex/api"
+    },
+    {
+      "id": "s-tuesday",
+      "model": "claude-opus-5-5",
+      "project": "folder:w1:/work/acme/site"
+    },
+    {
+      "id": "s-friday",
+      "model": "claude-sonnet-5-5",
+      "project": "folder:w1:/work/globex/api"
+    }
+  ]
+}

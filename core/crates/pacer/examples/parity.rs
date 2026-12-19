@@ -63,7 +63,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         sums.values().for_each(|sum| all.add(sum));
         println!(
             "{name:<22} {} nanodollars, {} requests without a price",
-            all.cost.0, all.unpriced
+            all.cost.all().0,
+            all.unpriced
         );
     }
     Ok(())
@@ -96,6 +97,7 @@ fn stored(store: &dyn Views) -> Result<Days, Box<dyn Error>> {
         grain: Grain::Day,
         zone: Zone::utc(),
         by: vec![Dim::Model],
+        ..UsageQuery::default()
     })?;
     let rows = rows.value.into_iter().map(|row| {
         let day = match row.bucket {

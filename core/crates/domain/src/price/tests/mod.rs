@@ -1,4 +1,5 @@
 mod file;
+mod kinds;
 mod versions;
 
 use serde_json::{Value, json};
@@ -89,11 +90,15 @@ fn curated() -> Prices {
     Prices::from(&read(&list))
 }
 
+fn total(prices: &Prices, request: &Request) -> Option<NanoUsd> {
+    prices.cost(request).map(|cost| cost.all())
+}
+
 #[track_caller]
 fn costs(prices: &Prices, request: &Request, dollars: f64) {
     let expected = Some(NanoUsd((dollars * DOLLAR as f64).round() as i64));
     let about = (&request.model, request.at, &request.speed);
-    assert_eq!(prices.cost(request), expected, "{about:?}");
+    assert_eq!(total(prices, request), expected, "{about:?}");
 }
 
 // ---- Worked out by hand from Anthropic's price page and release notes. The same
@@ -254,7 +259,7 @@ fn fast_mode_doubles_opus_5_5_on_every_kind_and_the_us_adds_a_tenth() {
 fn what_is_not_known_is_never_zero() {
     let prices = curated();
     let known = request("claude-opus-5-5", "2026-10-01", input(1));
-    assert_eq!(prices.cost(&known), Some(NanoUsd(4_000)));
+    assert_eq!(total(&prices, &known), Some(NanoUsd(4_000)));
     assert_eq!(Prices::default().cost(&known), None);
     for (request, why) in [
         (
@@ -285,14 +290,14 @@ fn what_is_not_known_is_never_zero() {
     }
     // Reported as nothing is another matter.
     let empty = request("claude-opus-5-5", "2026-10-01", input(0));
-    assert_eq!(prices.cost(&empty), Some(NanoUsd(0)));
+    assert_eq!(total(&prices, &empty), Some(NanoUsd(0)));
 }
 
 #[test]
 fn a_fraction_of_a_billionth_rounds_to_the_nearest_half_up() {
     // $0.0005 a million is half a billionth for one token.
     let prices = prices(&[row("claude-x", 0.0005, 0.0001, "2026-01-01")], &[]);
-    let cost = |tokens| prices.cost(&request("claude-x", "2026-02-01", tokens));
+    let cost = |tokens| total(&prices, &request("claude-x", "2026-02-01", tokens));
     assert_eq!(cost(input(1)), Some(NanoUsd(1)));
     assert_eq!(cost(input(2)), Some(NanoUsd(1)));
     assert_eq!(cost(reads(4)), Some(NanoUsd(0)));

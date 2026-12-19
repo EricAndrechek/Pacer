@@ -41,7 +41,7 @@ fn check(prices: &Prices, vectors: &[Value], about: &str) {
         };
         // Null is an answer. A vector without the field would prove nothing.
         assert!(vector.get("nano_usd").is_some(), "{vector}");
-        let cost = prices.cost(&request(vector)).map(|cost| cost.0);
+        let cost = prices.cost(&request(vector)).map(|cost| cost.all().0);
         if cost != expected {
             wrong.push(format!("{cost:?} instead of {vector}"));
         }

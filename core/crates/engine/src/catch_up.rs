@@ -249,14 +249,16 @@ impl Engine<'_> {
     ) -> StoreResult<()> {
         // First, because a store takes nothing while its totals follow other rules.
         while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
-            // All of them may be about other money and other projects now.
-            fresh.news.topics.extend([Topic::Usage, Topic::Sessions]);
-            fresh.news.oldest = Some(UtcMs(i64::MIN));
             if work.is_stopping() {
                 fresh.state = State::Stopped;
                 return Ok(());
             }
             progress(Progress::CountingAnew);
+        }
+        if self.store.revision()? != fresh.news.from {
+            // All of it may be about other money and other projects now.
+            fresh.news.topics.extend([Topic::Usage, Topic::Sessions]);
+            fresh.news.oldest = Some(UtcMs(i64::MIN));
         }
         // Before anything new is stored: what came in until now, and is dated after it, was
         // dated by a clock that was ahead.

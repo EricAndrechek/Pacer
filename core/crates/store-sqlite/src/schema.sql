@@ -1,4 +1,4 @@
--- Version 4 of the store. Sizes are of 1.3 million real requests.
+-- Version 5 of the store. Sizes are of 1.3 million real requests.
 --
 -- Facts are in `request`, `reading` and `record`. `n` counts every change to any of
 -- them: a fact that is replaced by a better copy gets a new `n`, so following the
@@ -132,7 +132,8 @@ CREATE TABLE place (
 
 -- Sums per quarter hour: 50,000 rows for those 1.3 million requests. `items` counts
 -- what was summed, `first` and `last` say when that was. `tokens` has for each kind of
--- token the sum, and how many of the items reported it (sums.rs).
+-- token the sum, and how many of the items reported it; `costs` what each kind cost, in
+-- billionths of a dollar, which together are the cost (sums.rs).
 CREATE TABLE usage (
     slot INTEGER NOT NULL,
     work INTEGER NOT NULL,
@@ -142,9 +143,9 @@ CREATE TABLE usage (
     first INTEGER NOT NULL,
     last INTEGER NOT NULL,
     requests INTEGER NOT NULL,
-    cost INTEGER NOT NULL,
     unpriced INTEGER NOT NULL,
     tokens BLOB NOT NULL,
+    costs BLOB NOT NULL,
     PRIMARY KEY (slot, work, account)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX usage_work ON usage (work);
@@ -159,7 +160,7 @@ CREATE INDEX standing_used ON standing (used);
 CREATE TABLE reprice (
     used INTEGER PRIMARY KEY,
     upto INTEGER,
-    cost INTEGER NOT NULL,
+    costs BLOB NOT NULL,
     unpriced INTEGER NOT NULL
 ) STRICT;
 
