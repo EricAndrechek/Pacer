@@ -363,17 +363,24 @@ pub fn latest(
         let Some(at) = row.get::<_, Option<i64>>(2)? else {
             continue;
         };
-        let copies = copies(db, &mut readings, row.get(0)?, at)?;
+        let copies = copies(db, &mut readings, row.get(0)?, at, until.0)?;
         latest.extend(of_account(db, row.get(1)?, copies)?.pop());
     }
     Ok(latest)
 }
 
-/// Every copy of the reading of a series at that time: those of the same minute are one.
-fn copies(db: &Connection, readings: &mut Readings, series: i64, at: i64) -> Result<Vec<Stored>> {
+/// What a series said in the minute of `at`, up to `until`: every copy of one reading.
+fn copies(
+    db: &Connection,
+    readings: &mut Readings,
+    series: i64,
+    at: i64,
+    until: i64,
+) -> Result<Vec<Stored>> {
     let minute = at.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
+    let until = until.min(minute + LIMIT_BUCKET_MS - 1);
     let sql = select!("series = ?1 AND at >= ?2 AND at <= ?3");
-    readings.all(db, sql, &[&series, &minute, &at])
+    readings.all(db, sql, &[&series, &minute, &until])
 }
 
 /// See [`pacer_ports::Views::open_limits`].
@@ -391,13 +398,28 @@ pub fn open(db: &Connection, now: UtcMs) -> Result<Vec<LimitReading>> {
         *last = at.max(*last);
     }
     let mut account = db.prepare_cached("SELECT account FROM series WHERE id = ?1")?;
+    let before = "SELECT max(at) FROM reading \
+                  WHERE series = ?1 AND at < ?2 AND resets > ?3 AND resets >= ?4 AND resets < ?5";
+    let mut before = db.prepare_cached(before)?;
     let (mut readings, mut open) = (Readings::default(), Vec::with_capacity(last.len()));
     for ((series, ends), at) in last {
-        let copies = copies(db, &mut readings, series, at)?;
         let account = account.query_row([series], |row| row.get(0))?;
-        let mut settled = of_account(db, account, copies)?;
-        settled.retain(|reading| reading.resets.map(UtcMs::nearest_minute) == Some(ends));
-        open.extend(settled.pop());
+        let mut at = Some(at);
+        while let Some(last) = at {
+            let copies = copies(db, &mut readings, series, last, now.0)?;
+            let mut settled = of_account(db, account, copies)?;
+            settled.retain(|reading| reading.resets.map(UtcMs::nearest_minute) == Some(ends));
+            if let Some(reading) = settled.pop() {
+                open.push(reading);
+                break;
+            }
+            // A better copy of that minute says that another window was open.
+            let minute = last.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
+            // All that is nearest to it.
+            let (from, to) = (ends.0 - 30_000, ends.0 + 30_000);
+            let of = params![series, minute, now.0, from, to];
+            at = before.query_row(of, |row| row.get(0))?;
+        }
     }
     open.sort_by_cached_key(|reading| (reading.series(), reading.resets));
     Ok(open)
