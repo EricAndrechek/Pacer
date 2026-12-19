@@ -50,7 +50,8 @@ something else: it stays on this computer. `pacer setup --help` has that.
 
 const NEVER: &str = "\
 Never sent: prompts, answers, files, paths, names of projects, people or computers,
-email addresses, accounts, logins, and error texts from anywhere but Pacer.
+email addresses, accounts, logins, and error texts from anywhere but Pacer. Each
+message has a random id, made for this alone: it says which came from one computer.
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,25 +121,28 @@ fn says(now: &Standing) -> String {
         return out + "\n" + OTHER;
     }
     let word = |on: bool| if on { "on" } else { "off" };
-    let of = |to: Option<&str>| {
+    let of = |service: &str, to: Option<&str>| {
         to.map_or_else(
             || "This build has no address for it.".to_owned(),
-            |url| format!("It goes to {}.", host(url)),
+            |url| format!("It goes to {service} ({}).", host(url)),
         )
     };
-    let sentry = of(now.to.sentry.as_ref().map(|it| it.url.as_str()));
-    let posthog = of(now.to.posthog.as_ref().map(|it| it.url.as_str()));
+    let sentry = of("Sentry", now.to.sentry.as_ref().map(|it| it.url.as_str()));
+    let posthog = now.to.posthog.as_ref().map(|it| it.url.as_str());
+    let posthog = of("PostHog", posthog);
     let (crashes, usage) = (word(now.consent.crashes), word(now.consent.usage));
     out += &format!(
         "\
 Crash reports and performance: {crashes}.
   The place in Pacer's own code where something went wrong, and problems such as a
-  store that cannot be opened, with the version and the kind of system. {sentry}
+  store that cannot be opened, with the version and the kind of system.
   And how long things take and how much memory, in the message below.
+  {sentry}
 Usage data: {usage}.
   Once a day: the version and the kind of system, which parts of Pacer are on, plans,
   how often each command ran, tokens and costs by model, and about how many accounts,
-  projects and sessions there were. {posthog}
+  projects and sessions there were.
+  {posthog}
 
 {NEVER}"
     );
@@ -370,9 +374,12 @@ mod tests {
     fn it_says_what_is_on_and_where_it_goes() {
         let all = says(&standing());
         assert!(all.contains("Crash reports and performance: on."), "{all}");
-        assert!(all.contains("It goes to sentry.example."), "{all}");
-        assert!(all.contains("It goes to posthog.example."), "{all}");
-        assert!(all.lines().all(|line| line.chars().count() <= 100), "{all}");
+        assert!(all.contains("It goes to Sentry (sentry.example)."), "{all}");
+        assert!(
+            all.contains("It goes to PostHog (posthog.example)."),
+            "{all}"
+        );
+        assert!(all.lines().all(|line| line.chars().count() <= 88), "{all}");
         let off = says(&Standing {
             consent: Consent {
                 usage: false,

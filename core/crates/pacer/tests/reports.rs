@@ -229,20 +229,13 @@ fn nothing_of_a_persons_is_in_any_byte() {
     });
     drop(daemon);
     let all = makers.all();
-    let mut secrets = vec![
+    let secrets = [
         MARKER.to_owned(),
         MARKER.to_lowercase(),
         "acme.example".to_owned(),
         home.path("").display().to_string(),
         "pacer-cli-".to_owned(),
     ];
-    // And of whoever runs this test.
-    for name in ["hostname", "whoami"] {
-        let said = Command::new(name).output().unwrap().stdout;
-        let said = String::from_utf8(said).unwrap().trim().to_owned();
-        assert!(said.len() > 2);
-        secrets.push(said);
-    }
     for file in ["store.sqlite", "reports/state.json"] {
         assert!(home.data().join(file).exists(), "{file}");
     }
@@ -250,6 +243,17 @@ fn nothing_of_a_persons_is_in_any_byte() {
     assert_eq!(about["total"]["requests"], 3);
     for secret in secrets {
         assert!(!all.contains(&secret), "{secret} in {all}");
+    }
+    // And of whoever runs this test. `art` is in `start` too, so only as a word.
+    for name in ["hostname", "whoami"] {
+        let said = Command::new(name).output().unwrap().stdout;
+        let said = String::from_utf8(said).unwrap().trim().to_owned();
+        let is_word = |(at, _): (usize, &str)| {
+            let (before, after) = (&all[..at], &all[at + said.len()..]);
+            !before.ends_with(char::is_alphanumeric) && !after.starts_with(char::is_alphanumeric)
+        };
+        assert!(said.len() > 2);
+        assert!(!all.match_indices(&*said).any(is_word), "{name} in {all}");
     }
     // And it was about this person, or there would be nothing to hide.
     let day = &makers.days()[0]["batch"];

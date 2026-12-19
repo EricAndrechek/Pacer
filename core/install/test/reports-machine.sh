@@ -63,7 +63,7 @@ is() { # WHAT FOUND EXPECTED
   [ "$2" = "$3" ] && ok "$1" || not_ok "$1" "$2 and not $3"
 }
 # As if it had been running for a while. It tells nothing of a day in its first minutes.
-settled() { sed -i 's/"since":[0-9]*/"since":1/' "$reports/state.json"; }
+settled() { sed -i 's/"since":[0-9][0-9]*/"since":1/' "$reports/state.json"; }
 
 echo 'the released program'
 expect 'it says what is on' 'Usage data: on' /release telemetry
@@ -120,7 +120,7 @@ sleep 3
 is 'it is not told again at once' "$(heard '"level":"fatal"')" 1
 stop KILL
 # Five minutes later.
-sed -i 's/"until":[0-9]*/"until":1/g' "$reports/state.json"
+sed -i 's/"until":[0-9][0-9]*/"until":1/g' "$reports/state.json"
 start /trial
 sleep 3
 is 'it is told twice' "$(heard '"level":"fatal"')" 2
@@ -170,7 +170,8 @@ sleep 5
 is 'everything else works' "$(/trial usage all --json | tr -d ' \n' | grep -c '"requests":2')" 1
 stop TERM
 unset PACER_TEST_SENTRY_DSN PACER_TEST_POSTHOG_HOST
-is 'and the crash waits' "$(grep -c '"crash"' "$reports/state.json" | sed 's/[1-9].*/1/')" 1
+# In the one file or the other: to find out that there is no such server can take a while.
+grep -q '"crash"' "$reports"/*.json* && ok 'and the crash waits' || not_ok 'the crash' 'is gone'
 
 echo 'what anybody heard, all in all'
 forget
