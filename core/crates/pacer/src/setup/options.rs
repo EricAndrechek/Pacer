@@ -77,8 +77,8 @@ asks once. Running it again changes nothing that is right already.
                     Claude Code makes for titles and summaries, and how long
                     answers took. It tells the background service of them, by
                     OpenTelemetry. --background-requests has it again.
-  --alerts          also tells you when a limit fills and what else you want to be
-                    told of (`pacer config`). On a Mac macOS asks you first.
+  --alerts          also tells you when a limit fills, and what else you want to
+                    know (`pacer config`). On a Mac, macOS asks you first.
   --no-alerts       turns that off again
   --no-service      adds no background service. Every command then takes in what
                     is new before it answers.

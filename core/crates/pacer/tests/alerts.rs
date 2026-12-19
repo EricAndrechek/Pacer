@@ -7,7 +7,8 @@
 mod common;
 
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::limits::World;
 use common::{Daemon, Home, wait_for};
@@ -73,6 +74,8 @@ fn the_daemon_has_them_shown_and_doctor_says_if_it_cannot() {
     };
     let mut daemon = start(&world);
     assert!(doctor(&world).contains("nothing here can show them"));
+    // A reading has whole seconds, and one of the second of the first look is from before it.
+    thread::sleep(Duration::from_millis(1100));
     world.pass(now() - world.now);
     world.answer("s1", "acme", 80, resets, &json!({}));
     let not_shown = "A notice is not shown: unavailable: ";
