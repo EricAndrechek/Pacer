@@ -219,12 +219,12 @@ fn requests(check: &Check) -> Vec<String> {
     });
     let others = [
         (
-            requests.otherwise,
-            "that a transcript or telemetry tells otherwise, which counts",
+            requests.moved,
+            "that a transcript or telemetry tells the same, only at another time",
         ),
         (
-            requests.moved,
-            "that a transcript tells the same, at another time",
+            requests.otherwise,
+            "that a transcript or telemetry tells otherwise, which counts",
         ),
         (requests.missing, "MISSING"),
         (requests.wrong, "WRONG"),

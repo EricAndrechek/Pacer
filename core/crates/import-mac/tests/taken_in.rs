@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use pacer_domain::{AccountLink, Fact, FolderObservation, UtcMs};
+use pacer_domain::{AccountLink, Evidence, Fact, FolderObservation, SessionId, UtcMs};
 use pacer_import_mac::{Took, Why};
 use pacer_source_claude::API_WINDOWS;
 
@@ -71,8 +71,8 @@ fn rows_are_left_out_for_one_reason_each() {
     assert_eq!(
         taken.requests,
         Took {
-            rows: 17,
-            added: 12,
+            rows: 18,
+            added: 13,
             there: 0
         }
     );
@@ -217,13 +217,47 @@ fn a_session_on_another_login_has_a_link_of_its_own() {
         .filter(|it| it.session.is_some())
         .collect();
     // Not the one that changed its login on the way.
-    let [link] = &sessions[..] else {
+    let [agent, profile] = &sessions[..] else {
         panic!("{sessions:?}")
     };
-    assert_eq!(link.session.as_ref().unwrap().as_str(), "s-desktop");
-    assert_eq!(link.account.as_ref().unwrap().as_str(), "anthropic/globex");
-    assert_eq!(link.at, minutes_after_noon(210));
-    assert_eq!(link.evidence.as_str(), "imported");
+    assert_eq!(profile.session.as_ref().unwrap().as_str(), "s-profile");
+    assert_eq!(
+        profile.account.as_ref().unwrap().as_str(),
+        "anthropic/globex"
+    );
+    assert_eq!(profile.at, minutes_after_noon(210));
+    assert_eq!(profile.evidence.as_str(), "imported");
+
+    // An agent of Claude Desktop's is on a login of its own, also where that is the same
+    // account as everybody's.
+    assert_eq!(agent.session.as_ref().unwrap().as_str(), "s-agent");
+    assert_eq!(agent.account.as_ref().unwrap().as_str(), "anthropic/acme");
+    assert_eq!(agent.evidence, Evidence::SessionRecord);
+}
+
+/// The app had two ways to know of another login. Where no profile had this one, it was the
+/// record that Claude Desktop keeps, and the session does not follow the ordinary login.
+#[test]
+fn a_session_on_a_login_that_no_profile_had_was_claude_desktops() {
+    let evidence = |sql: &str| {
+        let mac = Mac::new();
+        mac.change(sql);
+        mac.take_in();
+        let of_session = |it: &AccountLink| {
+            let session = it.session.as_ref().map(SessionId::as_str);
+            session == Some("s-profile")
+        };
+        links(&mac).into_iter().find(of_session).unwrap().evidence
+    };
+    assert_eq!(
+        evidence("DELETE FROM ZACCOUNTACTIVATION WHERE ZROOTPATH IS NOT NULL"),
+        Evidence::SessionRecord
+    );
+    // A file that cannot say who had a profile does not say that nobody had.
+    assert_eq!(
+        evidence("ALTER TABLE ZACCOUNTACTIVATION DROP COLUMN ZROOTPATH"),
+        Evidence::from("imported".to_owned())
+    );
 }
 
 #[test]

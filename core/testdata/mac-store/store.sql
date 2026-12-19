@@ -35,11 +35,13 @@ INSERT INTO ZTOKENSAMPLE (Z_PK, Z_ENT, Z_OPT, ZDEDUPKEY, ZSAMPLEDAT, ZDATE, ZLOC
   (12, 24, 1, 'msg_13:req_13', 794491260, '2026-03-06', 12, 's-gone', 'claude-opus-4-5-20251101', '/work/acme/app', '/work/acme/app', 'acme', -5, 25, 0, 0, 0, NULL, '2.1.60', NULL, NULL, NULL),
   -- While nobody was logged in, as far as the app knew.
   (13, 24, 1, 'msg_20:req_20', 794586600, '2026-03-07', 14, 's-gap', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', NULL, 1, 100, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
-  -- A session on another login than the rest, and one that changed its login.
-  (14, 24, 1, 'msg_21:req_21', 794590200, '2026-03-07', 15, 's-desktop', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 2, 200, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
-  (15, 24, 1, 'msg_22:req_22', 794590260, '2026-03-07', 15, 's-desktop', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 3, 300, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
+  -- A session on another login than the rest, one that changed its login, and one of an agent
+  -- of Claude Desktop's, in a folder of its virtual machine.
+  (14, 24, 1, 'msg_21:req_21', 794590200, '2026-03-07', 15, 's-profile', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 2, 200, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
+  (15, 24, 1, 'msg_22:req_22', 794590260, '2026-03-07', 15, 's-profile', 'claude-opus-4-5-20251101', '/work/globex/site', '/work/globex/site', 'globex', 3, 300, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
   (16, 24, 1, 'msg_23:req_23', 794590320, '2026-03-07', 15, 's-mixed', 'claude-opus-4-5-20251101', '/private/tmp/try', '/private/tmp/try', 'acme', 4, 400, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
-  (17, 24, 1, 'msg_24:req_24', 794590380, '2026-03-07', 15, 's-mixed', 'claude-opus-4-5-20251101', '/private/tmp/try', '/private/tmp/try', 'globex', 5, 500, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL);
+  (17, 24, 1, 'msg_24:req_24', 794590380, '2026-03-07', 15, 's-mixed', 'claude-opus-4-5-20251101', '/private/tmp/try', '/private/tmp/try', 'globex', 5, 500, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL),
+  (18, 24, 1, 'msg_25:req_25', 794590440, '2026-03-07', 15, 's-agent', 'claude-opus-4-5-20251101', '/sessions/brave-otter', 'Claude Desktop (agent)', 'acme', 6, 600, 0, 0, 0, NULL, '2.1.61', NULL, NULL, NULL);
 
 -- What the app had added up, at the prices of its time: one request of the first day was
 -- answered in the US, for a tenth more. Those of 2026-03-06 that are left out are in it.
@@ -50,7 +52,7 @@ INSERT INTO ZDAILYAGGREGATE (Z_PK, Z_ENT, Z_OPT, ZDATE, ZMODEL, ZINPUTTOKENS, ZO
   (1, 9, 1, '2026-03-05', 'claude-opus-4-5-20251101', 165, 3050, 40000, 7000, 500, 0.155375),
   (2, 9, 1, '2026-03-05', 'claude-haiku-4-5-20251001', 40, 10, 0, 0, 0, 0.00009),
   (3, 9, 1, '2026-03-06', 'claude-opus-4-5-20251101', 55, 115, 0, 0, 0, 0.00315),
-  (4, 9, 1, '2026-03-07', 'claude-opus-4-5-20251101', 15, 1500, 0, 0, 0, 0.037575);
+  (4, 9, 1, '2026-03-07', 'claude-opus-4-5-20251101', 21, 2100, 0, 0, 0, 0.052605);
 
 -- Limits. The app kept the windows and the server's list of limits apart, and moved both to
 -- the archive for the accounts that were not logged in.

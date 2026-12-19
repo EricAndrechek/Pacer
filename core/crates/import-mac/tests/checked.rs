@@ -34,7 +34,7 @@ fn everything_is_there_after_an_import() {
     let check = imported().check();
     assert!(check.holds(), "{check:#?}");
     let requests = &check.requests;
-    assert_eq!((requests.there, requests.same()), (17, 13));
+    assert_eq!((requests.there, requests.same()), (18, 14));
     // The transcript has the end of an answer that the app saw the middle of.
     assert_eq!(requests.otherwise, 1);
     let left = [(Why::MadeUp, 1), (Why::MayBeKnown, 1), (Why::Unreadable, 1)];
@@ -51,7 +51,7 @@ fn everything_is_there_after_an_import() {
     assert_eq!(
         check.links,
         Held {
-            there: 7,
+            there: 8,
             ..Held::default()
         }
     );
@@ -105,12 +105,12 @@ fn it_fails_when_the_thinking_is_lost_and_not_when_there_is_more() {
     // The transcript says what the app did not know to ask.
     let check = thought("msg_11", Some(5));
     assert!(check.holds(), "{check:#?}");
-    assert_eq!(check.requests.same(), 13);
+    assert_eq!(check.requests.same(), 14);
 }
 
 #[test]
 fn it_fails_when_two_mistakes_make_one_sum() {
-    // One request less and another one more, in the same numbers: no sum says it.
+    // Two requests with each other's numbers: no sum of the day says it.
     let mac = imported();
     let check = with(&mac, |mut fact| {
         if is(&fact, "msg_21")
@@ -122,11 +122,11 @@ fn it_fails_when_two_mistakes_make_one_sum() {
             && let Fact::Request(request) = &mut fact
         {
             request.tokens.output = Some(200);
-            request.tokens.input = Some(1);
+            request.tokens.input = Some(2);
         }
         Some(fact)
     });
-    assert_eq!(check.requests.wrong, 2);
+    assert_eq!((check.requests.wrong, check.requests.uneven), (2, 0));
     assert!(!check.holds());
 }
 
@@ -160,7 +160,7 @@ fn it_fails_when_a_link_or_a_folder_is_missing() {
         Fact::Account(link) if link.session.is_some() => None,
         fact => Some(fact),
     });
-    assert_eq!(check.links.missing, 1);
+    assert_eq!(check.links.missing, 2);
     assert!(!check.holds());
     let check = with(&mac, |fact| match fact {
         Fact::Folder(look) if look.folder.ends_with("/web") => None,
@@ -175,7 +175,7 @@ fn it_fails_before_anything_was_taken_in() {
     let check = Mac::new().check();
     assert!(!check.holds());
     // All but the two that a transcript tells, and the three that the rules leave out.
-    assert_eq!(check.requests.missing, 12);
+    assert_eq!(check.requests.missing, 13);
     assert_eq!(check.readings.missing, 11);
 }
 
@@ -200,7 +200,7 @@ fn whose_and_which_project_is_told() {
     let check = imported().check();
     // The last request of the session that changed its login, by what is known of it here.
     let whose = Whose {
-        same: 14,
+        same: 15,
         another: 1,
         ..Whose::default()
     };
@@ -210,7 +210,7 @@ fn whose_and_which_project_is_told() {
         panic!("{app:?}")
     };
     assert_eq!(project.as_str(), "git:git.example.com/acme/app");
-    assert_eq!(check.projects.len(), 3);
+    assert_eq!(check.projects.len(), 4);
 }
 
 #[test]
@@ -229,6 +229,30 @@ fn the_cost_of_a_day_is_compared_where_the_tokens_are_the_same() {
     let check = mac.check();
     assert_eq!(check.cost.differ, 1);
     assert!(check.holds());
+}
+
+/// A transcript has a time for each line of an answer, and the two took another one.
+#[test]
+fn another_time_of_the_same_answer_is_told_and_no_mistake() {
+    let mac = Mac::without_transcripts();
+    let line = |at| answer("s-here", at, "11", 14, 24);
+    mac.transcript("s-here", &[line("2026-03-06T12:00:38.500")]);
+    mac.take_in();
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+    assert_eq!((check.requests.moved, check.requests.otherwise), (1, 0));
+
+    // What was taken in from the file is as it is there, to the millisecond.
+    let check = with(&mac, |mut fact| {
+        if is(&fact, "msg_03")
+            && let Fact::Request(request) = &mut fact
+        {
+            request.at.0 += 1;
+        }
+        Some(fact)
+    });
+    assert_eq!(check.requests.wrong, 1);
+    assert!(!check.holds());
 }
 
 #[test]

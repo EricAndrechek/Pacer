@@ -1,7 +1,7 @@
 //! Who was logged in, as links: from the spans the app wrote down, and from sessions it knew
 //! to be on another login.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pacer_domain::{AccountId, AccountLink, Evidence, Extras, SessionId, UtcMs, WriterId};
 use pacer_source_claude::{mac, provider};
@@ -126,49 +126,81 @@ pub struct Links {
 impl Links {
     pub fn read(old: &OldStore, writer: &WriterId) -> Result<Self> {
         let accounts = Accounts::read(old)?;
-        let login = login(&spans(old)?, &accounts, writer);
-        let sessions = sessions(old, &login, &accounts, writer)?;
+        let spans = Spans::read(old)?;
+        let login = login(&spans.ordinary, &accounts, writer);
+        let sessions = sessions(old, &login, &spans, &accounts, writer)?;
         Ok(Self { login, sessions })
     }
 }
 
-/// Those of the ordinary login, as they began. One that ends as it begins was taken back.
-fn spans(old: &OldStore) -> Result<Vec<Span>> {
-    let mut spans = vec![];
-    if !old.has(&ACTIVATIONS) {
-        return Ok(spans);
-    }
-    let names = [
-        "ZSTARTEDAT",
-        "ZENDEDAT",
-        "ZACCOUNTID",
-        "ZSOURCE",
-        "ZROOTPATH",
-    ];
-    let columns = old.columns(&ACTIVATIONS, &names);
-    let sql = format!(
-        "SELECT {columns} FROM {} ORDER BY 1, Z_PK",
-        ACTIVATIONS.name
-    );
-    old.each(&sql, [], |row| {
-        let (Some(from), Some(account)) = (time(row, 0)?, filled(row, 2)?) else {
-            return Ok(true);
+#[derive(Default)]
+struct Spans {
+    /// Those of the ordinary login, as they began. One that ends as it begins was taken back.
+    ordinary: Vec<Span>,
+    /// Whose logins were used in a profile of their own. `None` when the file cannot say.
+    in_profiles: Option<BTreeSet<String>>,
+}
+
+impl Spans {
+    /// How the app knew that a session was not on the ordinary login. It had two ways: the
+    /// record that Claude Desktop keeps of its sessions, and the profile that a transcript
+    /// is in. Of an account that had no profile it was the first.
+    fn evidence(&self, whose: &Whose) -> Evidence {
+        let has_none = |account: &String| {
+            let in_profiles = self.in_profiles.as_ref();
+            in_profiles.is_some_and(|all| !all.contains(account))
         };
-        // The app's "since ever" is long before any date that a fact can have.
-        let within = |at: UtcMs| at.max(UtcMs(0));
-        let (from, to) = (within(from), time(row, 1)?.map(within));
-        let is_ordinary = filled(row, 4)?.is_none();
-        if is_ordinary && to.is_none_or(|to| from < to) {
-            spans.push(Span {
-                from,
-                to,
-                account,
-                source: filled(row, 3)?.unwrap_or_default(),
-            });
+        if whose.is_of_an_agent || whose.account.as_ref().is_some_and(has_none) {
+            Evidence::SessionRecord
+        } else {
+            Evidence::from(IMPORTED.to_owned())
         }
-        Ok(true)
-    })?;
-    Ok(spans)
+    }
+
+    fn read(old: &OldStore) -> Result<Self> {
+        if !old.has(&ACTIVATIONS) {
+            return Ok(Self::default());
+        }
+        let mut spans = vec![];
+        let mut in_profiles = BTreeSet::new();
+        let names = [
+            "ZSTARTEDAT",
+            "ZENDEDAT",
+            "ZACCOUNTID",
+            "ZSOURCE",
+            "ZROOTPATH",
+        ];
+        let columns = old.columns(&ACTIVATIONS, &names);
+        let sql = format!(
+            "SELECT {columns} FROM {} ORDER BY 1, Z_PK",
+            ACTIVATIONS.name
+        );
+        old.each(&sql, [], |row| {
+            let (Some(from), Some(account)) = (time(row, 0)?, filled(row, 2)?) else {
+                return Ok(true);
+            };
+            // The app's "since ever" is long before any date that a fact can have.
+            let within = |at: UtcMs| at.max(UtcMs(0));
+            let (from, to) = (within(from), time(row, 1)?.map(within));
+            if filled(row, 4)?.is_some() {
+                in_profiles.insert(account);
+            } else if to.is_none_or(|to| from < to) {
+                spans.push(Span {
+                    from,
+                    to,
+                    account,
+                    source: filled(row, 3)?.unwrap_or_default(),
+                });
+            }
+            Ok(true)
+        })?;
+        Ok(Self {
+            ordinary: spans,
+            in_profiles: old
+                .can_say(&ACTIVATIONS, "ZROOTPATH")
+                .then_some(in_profiles),
+        })
+    }
 }
 
 /// A link wherever who is logged in, or their plan, is not what it was before.
@@ -216,18 +248,24 @@ struct Whose {
     differs: bool,
     /// Some of them were made while the login was somebody else's.
     is_elsewhere: bool,
+    /// Claude Desktop's agents sign in by themselves, also where that is the same account.
+    is_of_an_agent: bool,
 }
 
 fn sessions(
     old: &OldStore,
     login: &[AccountLink],
+    spans: &Spans,
     accounts: &Accounts,
     writer: &WriterId,
 ) -> Result<Vec<AccountLink>> {
     let mut sessions: BTreeMap<String, Whose> = BTreeMap::new();
     // The same few names for every row.
     let mut ids: HashMap<String, Option<AccountId>> = HashMap::new();
-    let columns = old.columns(&REQUESTS, &["ZSESSIONID", "ZSAMPLEDAT", "ZACCOUNTID"]);
+    let columns = old.columns(
+        &REQUESTS,
+        &["ZSESSIONID", "ZSAMPLEDAT", "ZACCOUNTID", "ZPROJECTPATH"],
+    );
     let sql = format!("SELECT {columns} FROM {}", REQUESTS.name);
     old.each(&sql, [], |row| {
         let (Some(session), Some(at)) = (filled(row, 0)?, time(row, 1)?) else {
@@ -245,12 +283,14 @@ fn sessions(
             None => None,
         };
         let before = login.partition_point(|link| link.at <= at).checked_sub(1);
+        let is_of_an_agent = filled(row, 3)?.is_some_and(|project| mac::is_of_an_agent(&project));
         let is_elsewhere = before.and_then(|last| login[last].account.as_ref()) != id;
         match sessions.get_mut(&session) {
             Some(whose) => {
                 whose.first = whose.first.min(at);
                 whose.differs |= whose.account != account;
                 whose.is_elsewhere |= is_elsewhere;
+                whose.is_of_an_agent |= is_of_an_agent;
             }
             None => {
                 let whose = Whose {
@@ -258,6 +298,7 @@ fn sessions(
                     account,
                     differs: false,
                     is_elsewhere,
+                    is_of_an_agent,
                 };
                 sessions.insert(session, whose);
             }
@@ -266,9 +307,9 @@ fn sessions(
     })?;
     let links = sessions
         .into_iter()
-        .filter(|(_, whose)| whose.is_elsewhere && !whose.differs);
+        .filter(|(_, whose)| (whose.is_elsewhere || whose.is_of_an_agent) && !whose.differs);
     let links = links.map(|(session, whose)| {
-        let evidence = Evidence::from(IMPORTED.to_owned());
+        let evidence = spans.evidence(&whose);
         let at = whose.first.max(UtcMs(0));
         let link = accounts.link(whose.account.as_deref(), at, evidence, writer);
         AccountLink {

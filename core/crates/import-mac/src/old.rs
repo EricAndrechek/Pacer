@@ -244,13 +244,14 @@ impl OldStore {
             .is_some_and(|it| !it.is_empty())
     }
 
+    pub(crate) fn can_say(&self, table: &Table, column: &str) -> bool {
+        let columns = self.columns.get(table.name);
+        columns.is_some_and(|columns| columns.contains(column))
+    }
+
     /// The column, or nothing known where the file has none.
     pub(crate) fn column(&self, table: &Table, column: &str) -> String {
-        let has = self
-            .columns
-            .get(table.name)
-            .is_some_and(|it| it.contains(column));
-        if has {
+        if self.can_say(table, column) {
             column.to_owned()
         } else {
             "NULL".to_owned()

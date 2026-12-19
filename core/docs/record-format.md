@@ -79,8 +79,8 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   nobody is known from `at` on:** another one may have signed in. That is no name and no
   account of its own. What was used from there on is nobody's until the next link, and a
   name that is heard later takes the same key. `evidence` says how it became known, best
-  first: `person`, `response`, `login_file`, `switcher`, `reset_time`, and `imported` for what
-  the Mac app had worked out and nobody saw.
+  first: `person`, `response`, `session_record`, `login_file`, `switcher`, `reset_time`, and
+  `imported` for what the Mac app had worked out and nobody saw.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a
   new clone does.
 - **error**: without `source` it is from the agent's own record. Another source's has it, and

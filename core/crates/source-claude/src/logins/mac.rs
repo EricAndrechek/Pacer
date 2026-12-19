@@ -126,6 +126,14 @@ pub fn account(id: &str) -> Option<AccountId> {
     switcher::account(id).filter(|_| id != NOT_KNOWN)
 }
 
+/// The one project of the app's for what agents of Claude Desktop did, in whatever folder.
+const AGENTS: &str = "Claude Desktop (agent)";
+
+/// Whether the app knew that an agent of Claude Desktop did it, from where its transcript was.
+pub fn is_of_an_agent(project: &str) -> bool {
+    project == AGENTS
+}
+
 /// Writes the plan into `link`, from the two words the app kept.
 pub fn tell_plan(link: &mut AccountLink, subscription: Option<String>, tier: Option<String>) {
     Plan { subscription, tier }.tell(link);

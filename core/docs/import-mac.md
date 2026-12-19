@@ -128,9 +128,25 @@ a plan changes while its account is logged in, that is one more link.
 **Sessions on another login.** The app knew of some sessions that they were not on the
 ordinary login: those of Claude Desktop, and of profiles of their own. It kept that as the
 account of each request. When all rows of a session name one account and the links above say
-another for any of them, the session gets a link of its own from its first request on, with
-the evidence `imported`. A session whose rows name several accounts gets none; the check
-counts what differs.
+another for any of them, the session gets a link of its own from its first request on. A
+session whose rows name several accounts gets none; the check counts what differs.
+
+A session of Claude Desktop's agents gets one also where the account is the same, and one
+without an account when the app knew none: Desktop signs in by itself. The app counted them all as one project by a name that is no
+path, and by that they are known. Their folder is stored as it was, and the one project
+follows from it by the rule of `pacer-domain`.
+
+The evidence is what the app had gone by, as far as that can be told:
+
+- `session_record` for the agents, and for a session on an account that no span with a
+  `rootPath` has: the app knew of no profile with that login, so it had it from the record
+  that Claude Desktop keeps. Such a session does not follow Claude Code's login when that
+  changes.
+- `imported` for the others. Both ways are possible there, or the file cannot say.
+
+A session of Desktop's Code tab on the same account as Claude Code gets no link. Nothing in
+the file shows that it was Desktop's, and its work is counted right without. When it is gone
+on with, its transcript tells.
 
 This store never writes an account into a request. Tokens, keys and which login asked are
 not taken in.
@@ -168,14 +184,20 @@ comes.
 
 It reads the old file once more, by itself, and compares with what this store answers.
 
-1. **Requests**, for each UTC day and model: how many, and the sum of each kind of token. On
-   days that differ each request is looked up. Thinking differs only when there is less of it
-   here, as older versions of the app did not know of it. A difference has to be one of these,
-   and every sum has to come out even with them:
-   - known from a transcript, or finished by telemetry, that says something else, which then
-     counts,
-   - not in the old file, because it is newer, or because the app never read it,
-   - left out by a rule above.
+1. **Requests**, each one: its time, its model and its tokens. It is one of these, and how
+   many are which is told:
+   - the same here,
+   - known from a transcript, or finished by telemetry, which says the same and only another
+     time: an answer has one for each of its lines, and the app did not always keep the one
+     that this core does. A transcript can also know of thinking where the app did not yet,
+   - known from one of them with another model or other tokens, which then count,
+   - left out by a rule above,
+   - **missing**, or imported and **not the same**.
+
+   Those that only this store has are newer, or the app never read them, or are from another
+   old file. And for each UTC day and model the number of requests and the sum of each kind of
+   token are those that the store and the file give by themselves, so that none was passed
+   over.
 2. **Readings**: for each account, limit and source, every minute of the old file is here,
    with the same share, or with a later one of the same minute.
 3. **Links and folders**: every one that the old file gives is here.
@@ -208,6 +230,7 @@ What the app worked out (totals, forecasts, prices) is worked out anew.
 1. **Rows without a key** where the transcript is gone. The app counted streamed copies of
    one answer separately, and so do these rows.
 2. **A session's link holds from then on.** If such a session is gone on with later on
-   another login, its new work counts for the old account until an answer names another.
+   another login, its new work counts for the old account until an answer names another. That
+   it was Claude Desktop's is only concluded, from there being no profile with that login.
 3. **A session with a transcript loses its rows without a key**, also when the transcript of
    one of its subagents was deleted and only that had them.

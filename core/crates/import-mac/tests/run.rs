@@ -7,7 +7,7 @@ mod common;
 
 use std::fs;
 
-use pacer_domain::{SourceId, Tokens, Zone};
+use pacer_domain::{Evidence, Fact, SourceId, Tokens, Zone};
 use pacer_import_mac::{Error, OldStore};
 use pacer_ports::{Filter, Grain, Store, UsageQuery, Views, WriterRole};
 
@@ -75,7 +75,7 @@ fn a_run_that_was_killed_goes_on_wherever_that_was() {
         assert_eq!(totals(&mac), totals(&whole));
         assert!(mac.check().holds());
     }
-    // Twelve requests and eleven readings by two, and the few before them.
+    // Thirteen requests and eleven readings by two, and the few before them.
     assert!(killed > 10, "{killed}");
 }
 
@@ -145,7 +145,18 @@ fn an_older_file_says_less_and_is_still_taken_in() {
     );
     assert!(lacks.contains(&"AccountActivation".to_owned()), "{lacks:?}");
     let taken = mac.take_in();
-    assert_eq!((taken.requests.added, taken.links.added), (12, 0));
+    assert_eq!((taken.requests.added, taken.links.added), (13, 1));
+    // Nobody is named, and an agent of Claude Desktop's was still not on the ordinary login.
+    let link = mac.facts().into_iter().find_map(|fact| match fact {
+        Fact::Account(link) => Some(link),
+        _ => None,
+    });
+    let link = link.unwrap();
+    assert_eq!(link.session.as_ref().unwrap().as_str(), "s-agent");
+    assert_eq!(
+        (link.account, link.evidence),
+        (None, Evidence::SessionRecord)
+    );
     let requests = mac.requests();
     assert!(
         requests
@@ -196,7 +207,7 @@ fn a_broken_row_costs_no_other() {
          UPDATE ZPROJECTPATHPROBE SET ZPROBEDAT = 'then' WHERE Z_PK = 1;",
     );
     let taken = mac.take_in();
-    assert_eq!(taken.requests.added, 10);
+    assert_eq!(taken.requests.added, 11);
     let third = mac
         .requests()
         .into_iter()

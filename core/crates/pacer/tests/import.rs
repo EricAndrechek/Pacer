@@ -53,14 +53,14 @@ fn it_takes_the_old_store_in_and_says_that_it_holds() {
     let before = files(&home);
     let said = home.text("import mac-store");
     assert!(
-        said.contains("Taken in: 12 requests, 11 readings of limits, 7 logins and 2 folders."),
+        said.contains("Taken in: 13 requests, 11 readings of limits, 8 logins and 2 folders."),
         "{said}"
     );
-    assert!(said.contains("17 there, 13 the same here"), "{said}");
+    assert!(said.contains("18 there, 14 the same here"), "{said}");
     // At the prices of this program, which are the app's. On one day the app had counted
     // what is left out here.
     assert!(
-        said.contains("3 of 3 days of a model cost the same, $0.19 here and $0.19 there; 1 count"),
+        said.contains("3 of 3 days of a model cost the same, $0.21 here and $0.21 there; 1 count"),
         "{said}"
     );
     assert!(
@@ -70,7 +70,7 @@ fn it_takes_the_old_store_in_and_says_that_it_holds() {
     assert_eq!(files(&home), before);
 
     // And every other command knows it.
-    assert_eq!(home.requests(), 14);
+    assert_eq!(home.requests(), 15);
     let by = home.json("usage all --by account");
     let names: Vec<_> = by["rows"].as_array().unwrap().iter().collect();
     assert_eq!(names.len(), 3, "{by}");
@@ -80,7 +80,7 @@ fn it_takes_the_old_store_in_and_says_that_it_holds() {
         again.contains("Taken in: 0 requests, 0 readings"),
         "{again}"
     );
-    assert_eq!(home.requests(), 14);
+    assert_eq!(home.requests(), 15);
 }
 
 #[test]
