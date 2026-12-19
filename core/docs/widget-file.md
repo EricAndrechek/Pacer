@@ -44,7 +44,7 @@ Laid out to be read; the file is one line:
   "accounts": [
     { "id": "0a1b2c3d-0000-4000-8000-000000000000", "label": "Acme",
       "windows": [
-        { "identity": "five_hour", "label": "5-hour", "group": "session", "lengthSeconds": 18000,
+        { "identity": "session", "label": "Session", "group": "session", "lengthSeconds": 18000,
           "usedPercent": 37, "resetsAt": "2026-12-18T17:00:00Z", "sampledAt": "2026-12-18T15:03:40Z",
           "points": [
             { "at": "2026-12-18T12:02:10Z", "usedPercent": 2 },
@@ -77,6 +77,9 @@ Laid out to be read; the file is one line:
 | `days[].costUSD`, `models`, `projects` | What it cost, and how much of that was which model and which project. A request that says no model or no folder is only in `costUSD`. |
 | `projects[]` | Every one that is in a day here, by name: what a person can choose from. `id` stands for the project in this file and in no other place. It stays the same, so that a widget can be set to it, and says nothing of where the project is. `name` is what `/v1/usage` has. |
 
-The top projects of the last seven days are the sums of `projects` over the days from six days ago
-on, the models of today are the keys of `models` of today, and so on: each widget adds up what it was
-set to show. Nothing is in it twice, so it stays small and the numbers agree.
+Each widget adds up what it was set to show: the top projects of a week are the sums of `projects` over
+today and the six days before it, and all accounts the sums of all of them. Nothing is in it twice, so
+it stays small and the numbers agree.
+
+Its size is mostly the projects': some 45 bytes for each, and 25 for each day on which it was used. A
+window is 5 kB at most, and all of it around 100 kB for somebody who works on many things.

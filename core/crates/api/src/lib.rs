@@ -13,6 +13,7 @@ mod accounts;
 mod asked;
 mod history;
 mod json;
+mod metrics;
 mod moment;
 mod sessions;
 mod snapshot;
@@ -29,6 +30,7 @@ pub use asked::{
 };
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
+pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};
 pub use sessions::{Activity, Session, SessionRow, Sessions};
 pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};

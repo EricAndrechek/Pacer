@@ -19,7 +19,7 @@ type DayOf = (Day, Option<String>, Usage);
 impl Answers<'_> {
     /// By day, and by `dim` within each. The oldest first. `from` one day on, and
     /// `until` another, which is left out.
-    fn days(
+    pub(super) fn days(
         &self,
         whose: Option<&Whose>,
         dim: Dim,

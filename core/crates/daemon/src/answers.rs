@@ -4,6 +4,7 @@
 mod accounts;
 mod asked;
 mod limits;
+mod metrics;
 pub(crate) mod question;
 mod sessions;
 mod understood;

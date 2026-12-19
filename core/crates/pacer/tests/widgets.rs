@@ -49,19 +49,20 @@ fn drawn_after(times: &[&str]) -> Value {
     serde_json::from_slice(&text).unwrap()
 }
 
-fn drawn() -> Value {
-    drawn_after(&[])
-}
-
-#[test]
-fn all_that_a_widget_draws_is_in_it() {
-    let drawn = drawn();
-    let mut text = serde_json::to_string_pretty(&drawn).unwrap() + "\n";
-    // This store is another one each time, and with it what stands for a folder in it.
+/// Laid out to be read. The store is another one each time, and with it what stands for a
+/// folder in it.
+fn text(drawn: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(drawn).unwrap() + "\n";
     for project in drawn["projects"].as_array().unwrap() {
         let [id, name] = ["id", "name"].map(|field| project[field].as_str().unwrap());
         text = text.replace(id, &format!("id-of-{name}"));
     }
+    text
+}
+
+#[test]
+fn all_that_a_widget_draws_is_in_it() {
+    let text = text(&drawn_after(&[]));
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/screens/widgets.json");
     if std::env::var_os("PACER_RECORD").is_some() {
         fs::write(&file, &text).unwrap();
@@ -73,18 +74,15 @@ fn all_that_a_widget_draws_is_in_it() {
 /// Most of it is kept from one time to the next, and only what is new is read.
 #[test]
 fn it_is_the_same_whenever_it_was_made_before() {
-    let windows = |drawn: Value| {
-        let accounts = drawn["accounts"].as_array().unwrap().iter();
-        accounts.map(|it| it["windows"].clone()).collect::<Vec<_>>()
-    };
-    let once = windows(drawn());
+    let once = text(&drawn_after(&[]));
     let times = [
+        "2026-10-14T21:30:00Z", // another day
         "2026-10-15T16:20:00Z",
         "2026-10-15T19:41:00Z",
         "2026-10-15T19:56:00Z",
     ];
     for first in 0..times.len() {
-        assert_eq!(windows(drawn_after(&times[first..])), once);
+        assert_eq!(text(&drawn_after(&times[first..])), once);
     }
 }
 
@@ -92,7 +90,7 @@ fn it_is_the_same_whenever_it_was_made_before() {
 #[test]
 fn it_adds_up_to_what_the_app_says() {
     let mut sums: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    for account in drawn()["accounts"].as_array().unwrap() {
+    for account in drawn_after(&[])["accounts"].as_array().unwrap() {
         for day in account["days"].as_array().unwrap() {
             let of = |field: &str| -> f64 {
                 let all = day[field].as_object().unwrap().values();

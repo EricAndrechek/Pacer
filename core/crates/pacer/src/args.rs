@@ -168,8 +168,8 @@ How Pacer.app starts it, as nothing else there can say so:
                      on a Mac it makes way for what you work with
   --while-stdin-open ends when its input does, which is when whoever started it
                      has ended, however that came
-  --widget-file FILE keeps what the widgets draw in FILE. The fields are described
-                     in core/docs/widget-file.md, beside api.md
+  --widget-file FILE keeps in FILE what the widgets draw, as they can open
+                     nothing else of Pacer's
 ";
 
 pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
