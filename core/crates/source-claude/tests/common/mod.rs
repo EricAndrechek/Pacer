@@ -3,6 +3,7 @@
 // Each file of tests uses a part of this, and a helper that fails is a failed test.
 #![allow(dead_code, clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,7 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use pacer_domain::{Fact, FactKey, Record, Request, Tokens, WriterId};
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Cursor, Pass, SourceError, Stop, Store, UsageSource, Views, WriterRole};
+use pacer_ports::{
+    Batch, Cursor, Pass, SourceError, Stop, Store, UsageSource, Views, Why, WriterRole,
+};
 use pacer_source_claude::{Places, Transcripts};
 
 pub struct Machine {
@@ -124,6 +127,17 @@ impl Machine {
         let requests = self.requests();
         let ids = requests.iter().map(|r| r.id.request().unwrap().to_owned());
         ids.collect()
+    }
+
+    /// What the store says is missing: why, whether its file is gone, and how many lines.
+    pub fn missed(&self) -> Vec<(Why, bool, u64)> {
+        let mut sums = BTreeMap::new();
+        for missed in self.store.gaps().unwrap().value {
+            *sums.entry((missed.gap.why, missed.gone)).or_default() += missed.gap.lines;
+        }
+        let sums = sums.into_iter();
+        sums.map(|((why, gone), lines)| (why, gone, lines))
+            .collect()
     }
 
     pub fn checkpoints(&self) -> usize {

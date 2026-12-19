@@ -6,6 +6,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use pacer_domain::UtcMs;
+
 use super::checkpoint::Stamp;
 use super::places::{Root, is_there};
 
@@ -108,6 +110,11 @@ impl Stamp {
             size: file.len(),
             modified: since.map_or(0, |time| u64::try_from(time.as_nanos()).unwrap_or(0)),
         }
+    }
+
+    /// When the last line was, at the latest.
+    pub fn written(self) -> UtcMs {
+        UtcMs((self.modified / 1_000_000).cast_signed())
     }
 }
 

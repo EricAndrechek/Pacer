@@ -5,13 +5,14 @@ use std::sync::LazyLock;
 
 use memchr::memmem::Finder;
 use pacer_domain::{Extras, Fact, SessionEvent, SessionEventKind, SessionId, UtcMs, WriterId};
-use pacer_ports::Pass;
+use pacer_ports::{Pass, Why};
+use serde::de::IgnoredAny;
 
 use super::answers::{self, Around, Missing};
 use super::checkpoint::{GivenBy, Name, SoFar};
 use super::files::Part;
 use super::wire::{Line, Refusal, Retry};
-use super::{cost_state, refusals};
+use super::{ClientVersion, cost_state, refusals};
 use crate::provider;
 
 /// Most of a transcript is prompts, tool output and Claude Code's own notes. These
@@ -25,6 +26,7 @@ struct Words {
     agent_name: Finder<'static>,
     api_error: Finder<'static>,
     cost_state: Finder<'static>,
+    used: Finder<'static>,
 }
 
 static WORDS: LazyLock<Words> = LazyLock::new(|| Words {
@@ -34,14 +36,23 @@ static WORDS: LazyLock<Words> = LazyLock::new(|| Words {
     agent_name: Finder::new(r#""agent-name""#),
     api_error: Finder::new(r#""api_error""#),
     cost_state: Finder::new(r#""cost-state""#),
+    used: Finder::new(r#""output_tokens""#),
 });
 
 /// Names, retries and totals are short lines, so a long one need not be searched for them.
 const SHORT: usize = 16 * 1024;
 
+/// What an answer used stands near the end of its line, behind all that it says.
+const END: usize = 2 * 1024;
+
+/// A line from longer after the last change of its file has a wrong date.
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
 pub struct Reader<'a> {
     writer: &'a WriterId,
     part: &'a Part,
+    /// When the file was last changed.
+    written: UtcMs,
     pub so_far: SoFar,
     pub facts: Vec<Fact>,
     drift: BTreeSet<String>,
@@ -49,10 +60,11 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(writer: &'a WriterId, part: &'a Part, so_far: SoFar) -> Self {
+    pub fn new(writer: &'a WriterId, part: &'a Part, written: UtcMs, so_far: SoFar) -> Self {
         Self {
             writer,
             part,
+            written,
             so_far,
             facts: Vec::new(),
             drift: BTreeSet::new(),
@@ -60,12 +72,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// What to say about the whole transcript.
+    /// What to say about this look at it. What is missing for good is in the gaps.
     pub fn pass(self) -> Pass {
         Pass {
             drift: self.drift,
-            ..self.so_far.pass()
+            ..Pass::default()
         }
+    }
+
+    /// There is one more line that became no request, or not all of one.
+    pub fn gap(&mut self, line: Option<&Line>, why: Why) {
+        let can_be = |at: &UtcMs| (0..=self.written.0.saturating_add(DAY_MS)).contains(&at.0);
+        let said = line.and_then(Line::at).filter(can_be);
+        let at = said.or(self.so_far.at.filter(can_be));
+        // As the numbers it begins with, so that nothing else can come in by it.
+        let client = line.and_then(|line| line.version.get()?.parse::<ClientVersion>().ok());
+        let client = client.map(|client| client.to_string());
+        let gaps = &mut self.so_far.gaps;
+        gaps.add(at.unwrap_or(self.written).slot(), why, client);
     }
 
     pub fn line(&mut self, raw: &[u8]) {
@@ -76,16 +100,25 @@ impl<'a> Reader<'a> {
         if raw.is_empty() {
             return;
         }
-        if !(raw.starts_with(b"{") && raw.ends_with(b"}")) {
-            self.so_far.skipped += 1;
-            return;
-        }
-        if !self.matters(raw) {
+        let is_object = raw.starts_with(b"{") && raw.ends_with(b"}");
+        if is_object && !self.matters(raw) {
             return;
         }
         match serde_json::from_slice(raw) {
-            Ok(line) => self.read(&line, raw),
-            Err(_) => self.so_far.skipped += 1,
+            Ok(line) if is_object => self.read(&line, raw),
+            _ => self.not_read(raw),
+        }
+    }
+
+    /// One that is no JSON was cut off, or is two in one. One that is, and that cannot be
+    /// made a line of all the same, is of a new kind, and matters when it says what was used.
+    fn not_read(&mut self, raw: &[u8]) {
+        let is_sound =
+            std::str::from_utf8(raw).is_ok() && serde_json::from_slice::<IgnoredAny>(raw).is_ok();
+        if !is_sound {
+            self.gap(None, Why::Broken);
+        } else if WORDS.answer.find(raw).is_some() || tells_use(raw) {
+            self.gap(None, Why::Unknown);
         }
     }
 
@@ -95,6 +128,7 @@ impl<'a> Reader<'a> {
         self.so_far.at.is_none()
             || has(&WORDS.answer)
             || self.changes_turn(raw)
+            || tells_use(raw)
             || raw.len() < SHORT
                 && (has(&WORDS.title)
                     || has(&WORDS.agent_name)
@@ -140,6 +174,15 @@ impl<'a> Reader<'a> {
             _ => {
                 if let Some(prompt) = line.prompt_id.get() {
                     self.so_far.turn = Some(prompt.to_owned());
+                }
+                // An answer by another name. A line that tells of one in a line of its own,
+                // such as how far a subagent is, has none of this in its first level.
+                let message = line.message.0.get();
+                if line.usage.0.get().is_some()
+                    || message.is_some_and(|message| message.usage.0.get().is_some())
+                    || line.request_id.is_given() && tells_use(raw)
+                {
+                    self.gap(Some(line), Why::Unknown);
                 }
             }
         }
@@ -193,14 +236,21 @@ impl<'a> Reader<'a> {
             part: self.part,
             turn: self.so_far.turn.as_deref(),
         };
-        let answer = answers::answer(line, raw, &around);
-        let mut finished = false;
-        let requests = answer.map(|answer| {
-            finished = answer.requests.iter().any(|request| request.finished);
-            self.so_far.add_uncounted(answer.uncounted);
-            answer.requests
-        });
-        self.keep(requests);
+        let answer = match answers::answer(line, raw, &around) {
+            Ok(answer) => answer,
+            Err(missing) => {
+                self.gap(Some(line), Why::Unknown);
+                self.miss(&missing);
+                return;
+            }
+        };
+        for why in answer.gaps {
+            self.gap(Some(line), why);
+        }
+        let finished = answer.requests.iter().any(|request| request.finished);
+        if !self.keep_sound(answer.requests) {
+            self.gap(Some(line), Why::Unknown);
+        }
         // One line of each transcript at each read shows a new field soon enough.
         if finished && !self.names_checked {
             self.names_checked = true;
@@ -275,24 +325,26 @@ impl<'a> Reader<'a> {
         self.keep(Ok(vec![event]));
     }
 
-    /// A store refuses a whole batch for one fact that cannot be, such as one from
-    /// before 1970, so one goes no further than here.
     fn keep<F: Into<Fact>>(&mut self, facts: Result<Vec<F>, Missing>) {
         match facts {
-            Ok(facts) => {
-                for fact in facts.into_iter().map(Into::into) {
-                    if Fact::check(&fact).is_ok() {
-                        self.facts.push(fact);
-                    } else {
-                        self.so_far.skipped += 1;
-                    }
-                }
-            }
-            Err(Missing(name)) => {
-                self.so_far.skipped += 1;
-                self.drift.insert(format!("missing {name}"));
-            }
+            Ok(facts) => drop(self.keep_sound(facts)),
+            Err(missing) => self.miss(&missing),
         }
+    }
+
+    /// A store refuses a whole batch for one fact that cannot be, such as one from
+    /// before 1970, so one goes no further than here. Says whether all of them could be.
+    fn keep_sound<F: Into<Fact>>(&mut self, facts: Vec<F>) -> bool {
+        let all = facts.len();
+        let before = self.facts.len();
+        let facts = facts.into_iter().map(Into::into);
+        self.facts
+            .extend(facts.filter(|fact| Fact::check(fact).is_ok()));
+        self.facts.len() - before == all
+    }
+
+    fn miss(&mut self, Missing(name): &Missing) {
+        self.drift.insert(format!("missing {name}"));
     }
 
     fn check_names(&mut self, line: &Line) {
@@ -318,6 +370,11 @@ impl<'a> Reader<'a> {
         let missing = missing.map(|(name, _)| format!("missing {name}"));
         self.drift.extend(missing);
     }
+}
+
+fn tells_use(raw: &[u8]) -> bool {
+    let end = &raw[raw.len().saturating_sub(END)..];
+    WORDS.used.find(end).is_some()
 }
 
 #[cfg(test)]

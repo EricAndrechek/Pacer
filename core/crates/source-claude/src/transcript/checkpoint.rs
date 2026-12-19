@@ -1,12 +1,10 @@
 //! How far a transcript has been read, as the store keeps it.
 
-use std::collections::BTreeSet;
-
 use pacer_domain::UtcMs;
-use pacer_ports::Pass;
 use serde::{Deserialize, Serialize};
 
 use super::READER;
+use super::gaps::Gaps;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -44,40 +42,9 @@ pub struct SoFar {
     /// When the last event about the name says it happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_at: Option<UtcMs>,
-    /// How many lines could not be read, and what else was used that is not counted. Of
-    /// the whole file, so that it is said at every look and not only at the first.
-    #[serde(default, skip_serializing_if = "is_none")]
-    pub skipped: u64,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub uncounted: BTreeSet<String>,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde gives a reference
-fn is_none(count: &u64) -> bool {
-    *count == 0
-}
-
-/// No more names than this: a few say that something is new, and a name with an id in it
-/// would go on for ever.
-const MOST_NAMES: usize = 16;
-
-impl SoFar {
-    /// What there is to say about a transcript that was read this far.
-    pub fn pass(&self) -> Pass {
-        Pass {
-            skipped: self.skipped,
-            uncounted: self.uncounted.clone(),
-            ..Pass::default()
-        }
-    }
-
-    pub fn add_uncounted(&mut self, names: BTreeSet<String>) {
-        for name in names {
-            if self.uncounted.len() < MOST_NAMES {
-                self.uncounted.insert(name);
-            }
-        }
-    }
+    /// What the store was told is missing, of all that was read.
+    #[serde(default, skip_serializing_if = "Gaps::is_empty")]
+    pub gaps: Gaps,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,9 +77,12 @@ impl Saved {
     /// `None` for one that an older version wrote. What a newer one read needs no
     /// second look by this one: its facts are the better ones.
     pub fn read(state: &[u8]) -> Option<Self> {
-        serde_json::from_slice(state)
-            .ok()
-            .filter(|saved: &Self| saved.reader >= READER)
+        Self::of_any(state).filter(|saved| saved.reader >= READER)
+    }
+
+    /// Whichever version wrote it: when the file is gone there is no other to read.
+    pub fn of_any(state: &[u8]) -> Option<Self> {
+        serde_json::from_slice(state).ok()
     }
 
     pub fn write(&self) -> Vec<u8> {

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pacer_domain::{Fact, FactKey, Request, WriterId, Zone};
-use pacer_ports::{Checkpoint, UsageSource};
+use pacer_ports::{Checkpoint, Gaps, UsageSource, Why};
 use pacer_source_claude::{Places, Transcripts};
 
 struct Options {
@@ -62,6 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut facts: HashMap<FactKey, Fact> = HashMap::new();
     let mut checkpoints: HashMap<String, Checkpoint> = HashMap::new();
+    let mut gaps: HashMap<String, Gaps> = HashMap::new();
     let mut batches = 0;
     let mut handed_over = 0;
     let (pass, took) = timed(|| {
@@ -70,6 +71,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             handed_over += batch.facts.len();
             for checkpoint in batch.checkpoints {
                 checkpoints.insert(checkpoint.item.clone(), checkpoint);
+            }
+            for of in batch.gaps {
+                gaps.insert(of.item.clone(), of);
             }
             for fact in batch.facts.into_iter().filter(|_| options.keep) {
                 let key = fact.key();
@@ -85,7 +89,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pass = pass?;
     println!("read in                {took:.1?}");
     println!("transcripts            {}", checkpoints.len());
-    println!("lines skipped          {}", pass.skipped);
     println!("not opened             {}", pass.unread);
     println!("batches                {batches}");
     println!("facts handed over      {handed_over}");
@@ -140,8 +143,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (name, count) in names.iter().zip(sum) {
         println!("{name:<22} {count}");
     }
-    for name in &pass.uncounted {
-        println!("not counted: {name}");
+    let mut missed: BTreeMap<(Why, Option<String>), (u64, usize)> = BTreeMap::new();
+    for gap in gaps.into_values().flat_map(|of| of.gaps) {
+        let alike = missed.entry((gap.why, gap.client)).or_default();
+        *alike = (alike.0 + gap.lines, alike.1 + 1);
+    }
+    for ((why, client), (lines, times)) in missed {
+        let client = client.unwrap_or_default();
+        println!("in no total: {why:?} {client} {lines} lines at {times} times");
     }
     for drift in &pass.drift {
         println!("drift: {drift}");

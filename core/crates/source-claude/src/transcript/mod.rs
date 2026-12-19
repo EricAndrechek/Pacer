@@ -4,13 +4,14 @@
 //! A line becomes facts in `reader`, `answers` and `refusals`. Everything else
 //! here is about reading each line once: which files there are (`places`,
 //! `files`), where reading stopped (`checkpoint`), and lines of any length in
-//! bounded memory (`lines`).
+//! bounded memory (`lines`). What became no fact is counted in `gaps`.
 
 mod answers;
 mod batches;
 mod checkpoint;
 mod cost_state;
 mod files;
+mod gaps;
 mod lines;
 pub(crate) mod loose;
 mod places;
@@ -136,21 +137,23 @@ impl UsageSource for Transcripts {
         let found = found.transcripts;
         // What was found is there, and that is nearly all of them.
         let there: HashSet<_> = found.iter().map(|file| file.path.as_os_str()).collect();
-        let gone: Vec<_> = from
+        let gone = from
             .iter()
-            .filter(|known| known.state.is_some())
             .filter(|known| !there.contains(OsStr::new(&known.item)))
-            .filter(|known| is_gone(Path::new(&known.item)))
-            .map(|known| Checkpoint {
+            .filter(|known| is_gone(Path::new(&known.item)));
+        let mut last = Batch::default();
+        for known in gone {
+            let state = known.state.as_deref();
+            let saved = state.and_then(checkpoint::Saved::of_any);
+            last.gaps
+                .extend(saved.map(|saved| saved.so_far.gaps.of_gone(&known.item)));
+            last.checkpoints.push(Checkpoint {
                 state: None,
                 ..known.clone()
-            })
-            .collect();
-        if !gone.is_empty() {
-            out(Batch {
-                checkpoints: gone,
-                ..Batch::default()
-            })?;
+            });
+        }
+        if !last.checkpoints.is_empty() {
+            out(last)?;
         }
         pass += batches::read(&found, from, &self.writer, self.readers, out)?;
         Ok(pass)

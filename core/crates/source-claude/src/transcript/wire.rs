@@ -5,6 +5,7 @@
 //! past this file can store them.
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use super::loose::{Amount, Count, Flag, List, Object, Text};
 use super::usage::Usage;
@@ -30,6 +31,9 @@ pub struct Line<'a> {
     pub cost_usd: Amount,
     pub is_api_error_message: Flag,
     pub message: Object<Message<'a>>,
+    /// Never seen here: an answer has it in its message. Looked at to notice a new kind of
+    /// line that says what was used.
+    pub usage: Object<IgnoredAny>,
 
     /// On a person's line and on tool results: the prompt they belong to.
     pub prompt_id: Text<'a>,

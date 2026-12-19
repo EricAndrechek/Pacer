@@ -9,7 +9,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
 use pacer_domain::{Fact, FactKey, WriterId};
-use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop};
+use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, Why};
 
 use super::checkpoint::{Saved, SoFar, Stamp};
 use super::files::Transcript;
@@ -43,30 +43,17 @@ pub fn read(
         .iter()
         .filter_map(|known| Some((known.item.as_str(), known.state.as_deref()?)))
         .collect();
-    let mut pass = Pass::default();
-    let mut news = Vec::new();
-    for file in files {
-        match News::of(file, &known) {
-            Look::Done(saved) => pass += saved.so_far.pass(),
-            Look::News(one) => news.push(one),
-        }
-    }
+    let news = files.iter().filter_map(|file| News::of(file, &known));
+    let news: Vec<_> = news.collect();
     if readers == 1 || news.len() < WORTH_SHARING {
         let mut gathered = Gathered::new(writer);
         for news in &news {
             gathered.read(news, out)?;
         }
-        pass += gathered.finish(out)?;
+        gathered.finish(out)
     } else {
-        pass += share(&news, readers, writer, out)?;
+        share(&news, readers, writer, out)
     }
-    Ok(pass)
-}
-
-enum Look<'a> {
-    /// Nothing was written since it was read.
-    Done(Saved),
-    News(News<'a>),
 }
 
 /// A file with something to read, and where reading it stopped.
@@ -77,7 +64,8 @@ struct News<'a> {
 }
 
 impl<'a> News<'a> {
-    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Look<'a> {
+    /// `None` when nothing was written since it was read.
+    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Option<Self> {
         // A name that is no text is at worst shared by two files, and each then
         // finds that the other's place is not its own.
         let item = file.path.to_string_lossy().into_owned();
@@ -85,8 +73,8 @@ impl<'a> News<'a> {
             .get(item.as_str())
             .and_then(|state| Saved::read(state));
         match saved {
-            Some(saved) if saved.stamp == file.stamp => Look::Done(saved),
-            saved => Look::News(Self { file, item, saved }),
+            Some(saved) if saved.stamp == file.stamp => None,
+            saved => Some(Self { file, item, saved }),
         }
     }
 }
@@ -155,6 +143,7 @@ struct Gathered<'a> {
     /// the kept copy would only be stored to be replaced.
     places: HashMap<FactKey, usize>,
     checkpoints: Vec<Checkpoint>,
+    gaps: Vec<pacer_ports::Gaps>,
     pass: Pass,
 }
 
@@ -165,6 +154,7 @@ impl<'a> Gathered<'a> {
             facts: Vec::new(),
             places: HashMap::new(),
             checkpoints: Vec::new(),
+            gaps: Vec::new(),
             pass: Pass::default(),
         }
     }
@@ -172,7 +162,7 @@ impl<'a> Gathered<'a> {
     /// Reads one file to its end. One that cannot be read is counted and left for the
     /// next time, and does not keep the others from being read.
     fn read(&mut self, news: &News, out: Out) -> Result<(), Stop> {
-        let (mut lines, so_far) = match open(news) {
+        let (mut lines, mut so_far) = match open(news) {
             Ok(Some(opened)) => opened,
             Ok(None) => return Ok(()),
             Err(error) => {
@@ -180,7 +170,12 @@ impl<'a> Gathered<'a> {
                 return Ok(());
             }
         };
-        let mut reader = Reader::new(self.writer, &news.file.part, so_far);
+        // What the store knows of a file that is read from its start was of another one, or
+        // was found by another version.
+        let mut told = (lines.offset() > 0).then(|| so_far.gaps.clone());
+        so_far.gaps.forget_unfinished();
+        let written = news.file.stamp.written();
+        let mut reader = Reader::new(self.writer, &news.file.part, written, so_far);
         loop {
             // Until its end is reached, what is saved must not say that the file
             // needs no look. What was read before a disk failed is still right.
@@ -190,10 +185,16 @@ impl<'a> Gathered<'a> {
                     (true, Stamp::default())
                 }
                 Ok(Some(Found::TooLong)) => {
-                    reader.so_far.skipped += 1;
+                    reader.gap(None, Why::Broken);
                     (true, Stamp::default())
                 }
-                Ok(None) => (false, news.file.stamp),
+                Ok(None) => {
+                    if lines.is_unfinished() {
+                        let gaps = &mut reader.so_far.gaps;
+                        gaps.add(written.slot(), Why::Unfinished, None);
+                    }
+                    (false, news.file.stamp)
+                }
                 Err(_) => {
                     self.pass.unread += 1;
                     (false, Stamp::default())
@@ -210,6 +211,12 @@ impl<'a> Gathered<'a> {
                     item: news.item.clone(),
                     state: Some(saved.write()),
                 });
+                // Stored with how far it was read, as reading goes on from both.
+                let gaps = &reader.so_far.gaps;
+                if told.as_ref() != Some(gaps) {
+                    self.gaps.push(gaps.of(&news.item));
+                    told = Some(gaps.clone());
+                }
             }
             if full || self.checkpoints.len() >= FILES {
                 self.hand_over(out)?;
@@ -240,6 +247,7 @@ impl<'a> Gathered<'a> {
         out(Batch {
             facts: std::mem::take(&mut self.facts),
             checkpoints: std::mem::take(&mut self.checkpoints),
+            gaps: std::mem::take(&mut self.gaps),
             ..Batch::default()
         })
     }

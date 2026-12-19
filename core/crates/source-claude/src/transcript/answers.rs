@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 
 use pacer_domain::{
-    Extras, ModelId, ReportedCost, Request, RequestId, SessionId, TurnId, Unit, UtcMs, WriterId,
+    Extras, ModelId, ReportedCost, Request, RequestId, SessionId, Tokens, TurnId, Unit, UtcMs,
+    WriterId,
 };
+use pacer_ports::Why;
 use serde_json::Value;
 
 use super::files::Part;
@@ -35,9 +37,9 @@ pub struct Answer {
     /// One, or one for each model call when the answer took several. None for a line
     /// Claude Code made up.
     pub requests: Vec<Request>,
-    /// What else was used and is not counted: names of numbers Pacer has no field for,
-    /// and of fields that hold something else than they did.
-    pub uncounted: BTreeSet<String>,
+    /// What the line says and no request does. Either all of it, or the names of numbers
+    /// Pacer has no field for and of fields that hold something else than they did.
+    pub gaps: Vec<Why>,
 }
 
 pub fn answer(line: &Line, raw: &[u8], around: &Around) -> Result<Answer, Missing> {
@@ -102,11 +104,21 @@ pub fn answer(line: &Line, raw: &[u8], around: &Around) -> Result<Answer, Missin
             last.extras.set(&provider(), "usage", usage);
         }
     }
-    uncounted.extend(odd.into_iter().map(str::to_owned));
-    Ok(Answer {
-        requests,
-        uncounted,
-    })
+    // Claude Code always says both. With neither, nothing is known of what was used.
+    let said = |of: fn(&Tokens) -> Option<u64>| {
+        let mut requests = requests.iter();
+        requests.all(|request| of(&request.tokens).is_some())
+    };
+    let gaps = match (said(|tokens| tokens.input), said(|tokens| tokens.output)) {
+        (false, false) => vec![Why::Unknown],
+        (input, output) => {
+            odd.extend((!input).then_some("usage.input_tokens"));
+            odd.extend((!output).then_some("usage.output_tokens"));
+            uncounted.extend(odd.into_iter().map(str::to_owned));
+            uncounted.into_iter().map(Why::Uncounted).collect()
+        }
+    };
+    Ok(Answer { requests, gaps })
 }
 
 /// One request for each model call. The line's own usage is that of the last call
