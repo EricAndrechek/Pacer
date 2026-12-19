@@ -8,8 +8,13 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Looks for newer versions and installs them. Only our own release builds have it, and
-# without it there is no network code in the program (`cargo xtask check`).
+default = ["online"]
+# What only a server knows: the limits of accounts that nobody works with now, and new
+# prices. Each has a switch of its own (`pacer online`). Without it there is no network
+# code in the program at all (`cargo xtask check`).
+online = ["dep:pacer-online"]
+# Looks for newer versions and installs them. Only our own release builds have it: whoever
+# builds Pacer, or gets it from Homebrew, has no code in it that replaces programs.
 self-update = ["pacer-update/self-update"]
 
 [dependencies]
@@ -19,6 +24,7 @@ pacer-client.workspace = true
 pacer-daemon.workspace = true
 pacer-domain.workspace = true
 pacer-engine.workspace = true
+pacer-online = { workspace = true, optional = true }
 pacer-platform-native.workspace = true
 pacer-ports.workspace = true
 pacer-source-claude.workspace = true

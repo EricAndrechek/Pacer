@@ -46,7 +46,12 @@ const CRATES: &[Crate] = &[
     },
     krate("pacer-engine", PLAIN),
     krate("pacer-forecast", PLAIN),
-    krate("pacer-update", PLAIN),
+    // Every server is asked through it, so that there is one TLS stack to look at.
+    krate("pacer-online", PLAIN),
+    krate(
+        "pacer-update",
+        &["pacer-domain", "pacer-ports", "pacer-online"],
+    ),
     // Holds private keys for a moment, in the release workflow. Nothing uses it.
     krate("pacer-sign", &["pacer-domain", "pacer-update"]),
     krate("pacer-api", &["pacer-domain"]),
@@ -77,6 +82,7 @@ const CRATES: &[Crate] = &[
             "pacer-api",
             "pacer-daemon",
             "pacer-client",
+            "pacer-online",
             "pacer-update",
         ],
     ),
@@ -98,6 +104,9 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("zbus", "pacer-platform-native"),
     ("pkcs8", "pacer-sign"),
     ("httparse", "pacer-daemon"),
+    ("ureq", "pacer-online"),
+    ("rustls", "pacer-online"),
+    ("rustls-native-certs", "pacer-online"),
 ];
 
 #[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
