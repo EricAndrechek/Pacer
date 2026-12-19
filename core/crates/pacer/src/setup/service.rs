@@ -90,9 +90,17 @@ impl Unit {
         fence::check(&self.path).map_err(|error| error.message)?;
         let folder = self.path.parent().unwrap_or(Path::new("/"));
         make_folder(folder).map_err(|error| error.to_string())?;
-        let place = OwnPlace::of(&self.path).map_err(|kept| kept.to_string())?;
-        let written = place.replace(Some(self.text.as_bytes()));
-        written.map_err(|kept| kept.to_string())
+        self.put().map_err(|kept| kept.to_string())
+    }
+
+    /// For the person alone, also where an older one was open to others: the address of a
+    /// proxy can have a password in it.
+    fn put(&self) -> Result<(), Kept> {
+        let place = OwnPlace {
+            mode: 0o600,
+            ..OwnPlace::of(&self.path)?
+        };
+        place.replace(Some(self.text.as_bytes()))
     }
 
     /// What `systemctl --user enable` does, for when there is nobody to tell.
@@ -242,6 +250,27 @@ mod tests {
             assert!(lines.contains(&line), "{line}\n{text}");
         }
         assert!(!text.contains("Protect") && !text.contains("Private"));
+    }
+
+    #[test]
+    fn nobody_else_reads_a_unit_also_where_they_could_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = env::temp_dir().join(format!("pacer-unit-{}", std::process::id()));
+        let path = folder.join(NAME);
+        fs::create_dir_all(&folder).unwrap();
+        let unit = Unit {
+            path: path.clone(),
+            text: unit("/pacer", &[]),
+            kept: vec![],
+        };
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        unit.put().unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::write(&path, OURS).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        unit.put().unwrap();
+        assert_eq!((mode(), unit.find()), (0o600, Found::Same));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

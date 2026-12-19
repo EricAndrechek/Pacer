@@ -7,16 +7,31 @@ use std::ffi::{OsStr, OsString};
 
 /// Those of a line are one variable in two spellings.
 ///
-/// Everything that decides which files the daemon reads, or it would keep another history
+/// First everything that decides which files the daemon reads, or it would keep another history
 /// than the commands do. `DO_NOT_TRACK` and the like are not here: setup turns the switches
-/// off instead, which hold for the service and for every shell.
-const PASSED_ON: [&[&str]; 5] = [
+/// off instead, which hold for the service and for every shell. Then how a server is
+/// reached, or behind a company's proxy the service would get no limits, prices or updates
+/// while every command typed in this shell does.
+const PASSED_ON: [&[&str]; 11] = [
     &["PACER_DATA_DIR"],
     &["XDG_DATA_HOME"],
     &["XDG_CONFIG_HOME"],
     &["CLAUDE_CONFIG_DIR"],
     &["TZ"],
+    &["HTTPS_PROXY", "https_proxy"],
+    &["HTTP_PROXY", "http_proxy"],
+    &["ALL_PROXY", "all_proxy"],
+    &["NO_PROXY", "no_proxy"],
+    &["SSL_CERT_FILE"],
+    &["SSL_CERT_DIR"],
 ];
+
+/// Whether nothing that setup prints may have its value: the address of a proxy can have a
+/// password in it.
+fn is_private(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.ends_with("_PROXY") || name.starts_with("SSL_CERT")
+}
 
 /// What the service has of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,6 +115,24 @@ pub fn value_in(unit: &str, name: &str) -> Option<String> {
         .then_some(value)
 }
 
+/// A unit for a screen, and the names of the variables whose values are not in it.
+pub fn without_private(unit: &str) -> (Vec<String>, Vec<&'static str>) {
+    let names = PASSED_ON.iter().copied().flatten().copied();
+    let private: Vec<_> = names.filter(|name| is_private(name)).collect();
+    let mut left_out = vec![];
+    let lines = unit.lines().map(|line| {
+        let is_of = |name: &&&str| line.starts_with(&format!("Environment=\"{name}="));
+        match private.iter().find(is_of) {
+            Some(name) => {
+                left_out.push(*name);
+                format!("Environment=\"{name}=...\"")
+            }
+            None => line.to_owned(),
+        }
+    });
+    (lines.collect(), left_out)
+}
+
 /// As systemd reads a word, whatever is in it.
 pub fn quoted(word: &str) -> String {
     let word = word
@@ -168,5 +201,25 @@ mod tests {
         let shell = |name: &str| (name == "TZ").then(|| "UTC\nExecStartPre=x".into());
         let why = Environment::of(shell, None).unwrap_err();
         assert_eq!(why, "what TZ is set to cannot be written into a unit");
+    }
+
+    #[test]
+    fn a_proxy_is_passed_on_in_the_spelling_it_has_and_never_shown() {
+        let proxy = "http://sam:acme@proxy.example:8080";
+        let shell = [("https_proxy", proxy), ("SSL_CERT_FILE", "/etc/acme.pem")];
+        let first = environment(&shell, None);
+        let unit = text(&first);
+        assert_eq!(value_in(&unit, "https_proxy").as_deref(), Some(proxy));
+        let (shown, left_out) = without_private(&unit);
+        assert_eq!(left_out, ["https_proxy", "SSL_CERT_FILE"]);
+        assert_eq!(shown[0], "Environment=\"https_proxy=...\"");
+        assert!(!shown.concat().contains("acme"), "{shown:?}");
+
+        // Another spelling of it is the same one, or the old address would go first.
+        let other = environment(&[("HTTPS_PROXY", "http://localhost:1")], Some(&unit));
+        assert_eq!(value_in(&text(&other), "https_proxy"), None);
+        assert_eq!(other.kept, ["SSL_CERT_FILE"]);
+        let none = environment(&[("HTTPS_PROXY", "")], Some(&unit));
+        assert!(!text(&none).contains("proxy"));
     }
 }

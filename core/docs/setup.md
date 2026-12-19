@@ -108,7 +108,11 @@ A unit of the person's own systemd. It gets the variables of the shell setup run
 files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
 the daemon would keep another history than the commands. A later `pacer setup` from a shell that does
 not have one of them keeps what the unit has, works in that folder itself (`--remove` too), and names
-what it kept; `TZ= pacer setup` takes one away. Only of a unit that setup wrote. `Restart=always`, because the daemon ends
+what it kept; `TZ= pacer setup` takes one away. Only of a unit that setup wrote. A proxy and
+certificates of one's own go with them (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` in both
+spellings, `SSL_CERT_FILE`, `SSL_CERT_DIR`), without which the service gets no limits, prices or
+updates behind a company's proxy: the unit is for the person alone (0600), and setup never prints what
+they are. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. A daemon that cannot use its
 store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
 it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the

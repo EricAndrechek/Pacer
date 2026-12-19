@@ -6,6 +6,7 @@ use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
 use super::claude::{Need, Obstacle};
+use super::environment::without_private;
 use super::plan::{Plan, Service, Why};
 use super::requests::{Apart, Not, Other, Requests};
 use super::service::NAME;
@@ -357,8 +358,19 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
                 "{} cannot be written: {kept}. It should be:",
                 here.short(&unit.path)
             )];
-            lines.extend(unit.text.lines().map(|line| format!("  {line}")));
+            let (unit, left_out) = without_private(&unit.text);
+            lines.extend(unit.iter().map(|line| format!("  {line}")));
             text.part(lines);
+            if !left_out.is_empty() {
+                text.part([
+                    format!(
+                        "In place of ... goes what this shell has: {}.",
+                        left_out.join(", ")
+                    ),
+                    "It is not shown, as a password can be in it: let only you read the file."
+                        .into(),
+                ]);
+            }
         }
         Service::Impossible(why) => text.part([format!("There is no background service: {why}.")]),
         _ => {}
