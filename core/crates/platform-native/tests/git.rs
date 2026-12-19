@@ -172,6 +172,59 @@ fn a_checkout_its_folders_and_its_worktrees() {
     );
 }
 
+/// What tells a repository from another one in the same place, whatever either of them
+/// is called. Checked on Linux (ext4, and overlayfs in a container) and macOS.
+#[test]
+fn a_rename_keeps_when_a_repository_was_made_and_a_new_clone_does_not() {
+    let here = Scratch::new();
+    here.repository("lib").repository("app");
+    let add = format!("submodule add -q {} vendor/lib", here.path("lib"));
+    here.git("app", &add)
+        .git("app", "commit -q -m lib")
+        .git("app", "worktree add -q ../app-fix");
+    // Made some time ago, as `git init` left them.
+    let ago = std::time::SystemTime::now() - Duration::from_secs(100_000);
+    let made_then = |description: &str| {
+        let mut file = fs::File::options();
+        let file = file.append(true).open(here.root.join(description));
+        file.unwrap().set_modified(ago).unwrap();
+    };
+    made_then("app/.git/description");
+    made_then("app/.git/modules/vendor/lib/description");
+    let made = |name: &str| here.found(name).made.unwrap();
+    let (app, lib) = (made("app"), made("app/vendor/lib"));
+    assert_eq!(made("app-fix"), app);
+    assert_eq!(app.0 % 1000, 0);
+
+    // All that git does in a repository's life, or most of it.
+    here.git(
+        "app",
+        "remote set-url origin git@git.example:globex/web.git",
+    )
+    .git("app", "config user.name Somebody")
+    .git("app", "checkout -q -b other")
+    .commit("app")
+    .git("app", "checkout -q main")
+    .git("app", "merge -q other")
+    .git("app", "branch -D other")
+    .git("app", "gc -q")
+    .git("app", "init -q")
+    .git("app", "submodule update -q --init --force")
+    .git("app/vendor/lib", "checkout -q -b fix")
+    .git("app/vendor/lib", "remote rename origin upstream")
+    .git("app", "fetch -q vendor/lib");
+    assert_eq!((made("app"), made("app/vendor/lib")), (app, lib));
+    fs::rename(here.root.join("app"), here.root.join("moved")).unwrap();
+    assert_eq!(made("moved"), app);
+
+    here.git("", "clone -q moved app");
+    assert!(made("app") > app);
+    // Without it the first commits are still there to tell by.
+    fs::remove_file(here.root.join("app/.git/description")).unwrap();
+    assert_eq!(here.found("app").made, None);
+    assert_eq!(here.found("app").first_commits.len(), 1);
+}
+
 #[test]
 fn no_look_holds_a_password() {
     let here = Scratch::new();

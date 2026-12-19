@@ -57,6 +57,8 @@ pub fn request(id: &str, at: i64, model: &str, folder: &str) -> Request {
 #[derive(Default)]
 pub struct Disk {
     pub there: Mutex<BTreeMap<String, Option<String>>>,
+    /// When the repository in a folder was made there, if that can be told.
+    pub made: Mutex<BTreeMap<String, UtcMs>>,
     /// Its disk is not connected.
     pub unreachable: Mutex<Option<String>>,
     pub looks: Mutex<Vec<String>>,
@@ -97,6 +99,7 @@ impl Folders for Disk {
         let repository = there.clone().flatten().map(|origin| Repository {
             main: folder.into(),
             top: folder.into(),
+            made: self.made.lock().unwrap().get(folder).copied(),
             remotes: vec![Remote {
                 name: "origin".into(),
                 address: RemoteAddress::parse(&origin),

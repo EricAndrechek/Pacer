@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
-use pacer_domain::WriterId;
-use pacer_ports::{Store, Views, WriterRole};
+use pacer_domain::{Extras, Fact, SessionEvent, SessionEventKind, SessionId, SourceId, WriterId};
+use pacer_ports::testing::ListSource;
+use pacer_ports::{Provider, Store, Views, WriterRole};
 
 use super::*;
+use crate::Work;
 use crate::testing::{self, Machine, NOON, request};
 
 const APP: &str = "git@git.example:acme/app.git";
@@ -153,4 +155,80 @@ fn git_not_answering_is_no_news() {
     assert!(!is_news(Some(&first), &later));
     // But knowing them at last is.
     assert!(is_news(Some(&later), &first));
+
+    // The same of when it was made; and of another repository, that is news.
+    let made = |at| {
+        let mut look = look(3);
+        look.repository.as_mut().unwrap().made = at;
+        look
+    };
+    assert!(!is_news(Some(&made(Some(UtcMs(1)))), &made(None)));
+    assert!(is_news(Some(&made(None)), &made(Some(UtcMs(1)))));
+    assert!(is_news(Some(&made(Some(UtcMs(1)))), &made(Some(UtcMs(2)))));
+}
+
+/// A folder is cleared, another repository put in it, and a session begins there, all
+/// between two daily looks.
+#[test]
+fn a_folder_is_looked_at_again_when_a_session_begins_in_it() {
+    let machine = Machine::new();
+    let works = |id: &str, session: &str, folder: &str| -> Fact {
+        let mut request = request(id, NOON, "model-a", folder);
+        request.writer = machine.store.id().clone();
+        request.session = Some(SessionId::new(session));
+        request.into()
+    };
+    let begins = SessionEvent {
+        provider: testing::agent(),
+        writer: machine.store.id().clone(),
+        other_writers: vec![],
+        at: UtcMs(NOON),
+        session: SessionId::new("s2"),
+        event: SessionEventKind::Started,
+        name: None,
+        folder: Some("/w/acme".into()),
+        extras: Extras::default(),
+    };
+    let steps = [
+        vec![works("r1", "s1", "/w/acme"), works("r2", "s1", "/w/lib")],
+        vec![works("r3", "s1", "/w/acme")],
+        vec![begins.into(), works("r4", "s2", "/w/lib")],
+        vec![works("r5", "s2", "/w/acme")],
+    ];
+    let batch = |facts: &Vec<Fact>| Batch {
+        facts: facts.clone(),
+        ..Batch::default()
+    };
+    machine.disk.put("/w/acme", Some(APP));
+    machine.disk.put("/w/lib", Some(APP));
+    // One that stays, and remembers where it has looked.
+    let engine = machine.engine();
+    let after = |done: usize| {
+        let agents = [Provider {
+            sources: vec![Arc::new(ListSource {
+                id: SourceId::new("log"),
+                batches: steps[..done].iter().map(batch).collect(),
+            })],
+            id: testing::agent(),
+            name: "Agent A".into(),
+            pushed: vec![],
+        }];
+        machine.later(HOUR);
+        let work = Work {
+            agents: &agents,
+            ..machine.work()
+        };
+        engine.catch_up(&work, &mut |_| {});
+        machine.disk.looked_at()
+    };
+    assert_eq!(after(1), ["/w/acme", "/w/lib"]);
+    assert_eq!(after(2), [""; 0]);
+    machine
+        .disk
+        .put("/w/acme", Some("git@git.example:globex/web.git"));
+    // Where it begins, and where else it works at once.
+    assert_eq!(after(3), ["/w/acme", "/w/lib"]);
+    assert_eq!(stored(&machine, "/w/acme"), 2);
+    assert_eq!(stored(&machine, "/w/lib"), 1);
+    assert_eq!(after(4), [""; 0]);
 }

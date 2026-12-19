@@ -2,6 +2,9 @@
 
 mod common;
 
+use std::fs::{self, File};
+use std::time::{Duration, UNIX_EPOCH};
+
 use common::{Home, OPUS, line};
 use serde_json::{Value, json};
 
@@ -227,4 +230,64 @@ fn a_command_that_makes_no_sense_leaves_nothing_behind() {
     assert_eq!(home.text("--version"), "pacer 0.1.0\n");
     assert!(home.text("--help").contains("pacer usage"));
     assert!(!home.data().exists());
+}
+
+/// One folder, cleared and used for another repository: what was done in each stays its
+/// own. A repository that only got another address takes its history along.
+#[test]
+fn a_folder_used_for_another_repository_leaves_the_history_to_the_first() {
+    let home = Home::new();
+    let place = home.path("work");
+    let begin = || {
+        fs::create_dir(&place).unwrap();
+        home.git(&place, "init -q");
+    };
+    let session = |time: &str, name: &str| {
+        let line = line(time, name, OPUS, place.to_str().unwrap());
+        let line = line.replace(r#""s1""#, &format!(r#""{name}""#));
+        home.transcript(&format!("work/{name}.jsonl"), &[line]);
+    };
+    let projects = || -> Vec<_> {
+        let found = home.json("usage all --by project");
+        let rows = found["rows"].as_array().unwrap().iter();
+        let mut rows: Vec<_> = rows
+            .map(|row| {
+                (
+                    row["project"].to_string(),
+                    row["requests"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let (acme, globex) = (
+        r#""git:git.example/acme/web""#,
+        r#""git:git.example/globex/app""#,
+    );
+
+    begin();
+    let then = UNIX_EPOCH + Duration::from_secs(1_772_000_000); // February 2026
+    let made = File::options()
+        .append(true)
+        .open(place.join(".git/description"));
+    made.unwrap().set_modified(then).unwrap();
+    home.git(&place, "remote add origin https://git.example/acme/app.git");
+    session("2026-03-01T12:00:00.000", "s1");
+    assert_eq!(home.requests(), 1);
+    home.git(
+        &place,
+        "remote set-url origin https://git.example/acme/web.git",
+    );
+    session("2026-03-02T12:00:00.000", "s2");
+    assert_eq!(projects(), [(acme.into(), 2)]);
+
+    fs::remove_dir_all(&place).unwrap();
+    begin();
+    home.git(
+        &place,
+        "remote add origin https://git.example/globex/app.git",
+    );
+    session("2096-03-03T12:00:00.000", "s3"); // after now, whenever this is run
+    assert_eq!(projects(), [(acme.into(), 2), (globex.into(), 1)]);
 }
