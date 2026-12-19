@@ -93,6 +93,7 @@ impl Here {
     /// is what somebody who is to act on it needs ([`printed_outside_home`]).
     pub fn short(&self, path: &Path) -> String {
         match path.strip_prefix(&self.places.home) {
+            Ok(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
             Ok(inside) => format!("~/{}", inside.display()),
             Err(_) => {
                 self.outside.store(true, Ordering::Relaxed);
