@@ -78,10 +78,19 @@ expect 'through a pipe' 'nothing newer' sh -c "PACER_FEED=$site/2.feed sh < /w/i
 expect 'uninstalls' "Removed $pacer" sh /w/install.sh --uninstall
 [ -z "$(find "$HOME" -type f)" ] && ok 'nothing is left' || not_ok 'left' "$(find "$HOME" -type f)"
 expect 'uninstalls twice' 'not installed' sh /w/install.sh --uninstall
-cp /site/pacer-0.1.0 "$pacer"
+# Another program of that name is not Pacer, whatever it says of its version.
+mkdir -p "$bin"
+printf '#!/bin/sh\necho "pacer 0.1.0"\n' >"$pacer"
+chmod 755 "$pacer"
 expect 'leaves what it did not install' 'not put there by this script' script 2.feed
 expect 'and does not remove it' 'so it stays' sh /w/install.sh --uninstall
 is 'is there' 0.1.0
+# One of Pacer's own builds stays Pacer's when the folder with the note was deleted.
+cp /site/pacer-0.1.0 "$pacer"
+expect 'its own build, without the note, is updated' '0.2.0 is installed' script 2.feed
+is 'is the new one' 0.2.0
+[ "$(cat "$note")" = "$pacer" ] && ok 'and the note is made again' || not_ok 'note' "$(cat "$note" 2>&1)"
+rm -rf "$HOME/.local"
 
 rm -rf "$HOME/.local"
 n=0 there=0

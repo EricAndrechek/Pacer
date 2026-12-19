@@ -51,7 +51,9 @@ mod tests {
         };
         let check = finding(&trouble, UtcMs(3 * day));
         assert_eq!(check.state, State::Todo);
-        assert!(check.text.contains("for 3 days") && check.text.contains("did not come from Pacer"));
+        assert!(
+            check.text.contains("for 3 days") && check.text.contains("did not come from Pacer")
+        );
         assert!(!check.run.is_empty());
         trouble.refused = false;
         assert_eq!(finding(&trouble, UtcMs(3 * day)).state, State::Note);

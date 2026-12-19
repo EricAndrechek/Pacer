@@ -83,7 +83,9 @@ fn raise_limit(check: Check, error: &str) -> Check {
         ("fs.inotify.max_user_watches", 524_288)
     };
     check
-        .run(format!("echo {name}={to} | sudo tee /etc/sysctl.d/60-pacer.conf"))
+        .run(format!(
+            "echo {name}={to} | sudo tee /etc/sysctl.d/60-pacer.conf"
+        ))
         .run("sudo sysctl --system")
 }
 
@@ -174,7 +176,8 @@ fn reads(pacer: &Pacer, about: &About) -> Check {
             return match SystemWatcher.watch(&folders, Box::new(|_| {})) {
                 Ok(_) => Check::note(ABOUT, "It answers, and is still reading what there is."),
                 Err(error) if error.to_string().contains("max_user") => {
-                    let text = format!("It answers, and does not hear what is new at once: {error}.");
+                    let text =
+                        format!("It answers, and does not hear what is new at once: {error}.");
                     raise_limit(Check::todo(ABOUT, text), &error.to_string())
                 }
                 Err(error) => Check::note(

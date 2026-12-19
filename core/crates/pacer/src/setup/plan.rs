@@ -72,6 +72,8 @@ pub struct Plan {
     /// It was asked for or would help, and this build does not have it.
     pub step_missing: bool,
     pub agents_missing: bool,
+    /// The person turned the plugin that hears the limits off, and setup leaves it so.
+    pub readings_off_in: Option<PathBuf>,
     /// The plugin that pauses work is off, would work, and nobody said no to it.
     pub can_offer_agents: bool,
     /// The plugin was left out for this.
@@ -125,7 +127,9 @@ pub fn make(
     let heard = is_on.then(heard).flatten();
     let old_client = claude.is_old();
     let mut plugins = vec![];
-    if old_client.is_none() {
+    // What a person wrote in their own settings is not setup's to change, `--yes` or not.
+    let readings_off_in = claude.turned_off_in(Plugin::Readings).map(Path::to_owned);
+    if old_client.is_none() && readings_off_in.is_none() {
         plugins.push(Plugin::Readings);
     }
     let agents = options.agents == Some(true);
@@ -199,6 +203,7 @@ pub fn make(
         step,
         step_missing,
         agents_missing,
+        readings_off_in,
         can_offer_agents: options.agents.is_none()
             && !record_or_none.agents_declined
             && old_client.is_none()

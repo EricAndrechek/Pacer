@@ -275,7 +275,13 @@ fn short(number: u64) -> String {
 /// that move the cursor, or several lines.
 pub fn plain(name: &str) -> String {
     let words = name.split(|c: char| c.is_control() || c.is_whitespace());
-    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    // Characters that show nothing or turn the text around are not a space: they go.
+    let words = words.map(|word| {
+        word.chars()
+            .filter(|c| !crate::safe::is_hidden(*c))
+            .collect()
+    });
+    let words: Vec<String> = words.filter(|word: &String| !word.is_empty()).collect();
     words.join(" ")
 }
 

@@ -111,7 +111,11 @@ impl Door {
     pub(crate) fn unauthorized(&self, request: &Request) -> Option<Reply> {
         let token = self.token.as_ref()?;
         let given = request.authorization.as_deref().unwrap_or_default();
-        let given = given.strip_prefix("Bearer ").unwrap_or_default();
+        // The scheme is not case sensitive (RFC 9110, 11.1); the token is.
+        let given = match given.split_once(' ') {
+            Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") => token,
+            _ => "",
+        };
         (!is_same(given, token.expose())).then(|| Reply {
             headers: &[("WWW-Authenticate", "Bearer")],
             ..Reply::text(401, "Unauthorized\n")
@@ -224,6 +228,8 @@ mod tests {
             door.unauthorized(&request).is_some()
         };
         assert!(!refused(Some("Bearer acme")));
+        assert!(!refused(Some("bearer acme")));
+        assert!(!refused(Some("BEARER acme")));
         for wrong in [
             "acme",
             "Bearer acm",

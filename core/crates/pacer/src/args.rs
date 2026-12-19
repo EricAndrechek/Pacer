@@ -129,7 +129,7 @@ or, in the same words,
   --top N            the N largest of each group; the others are added up in one
                      line. 20, if not given.
   --json             for programs, with every line. The fields are described in
-                     core/docs/usage-json.md.
+  https://github.com/EricAndrechek/Pacer/blob/main/core/docs/usage-json.md
 
 Days are days in your time zone. Costs are what the tokens cost at the prices of
 the day for whoever pays by the token; a subscription costs what it costs.
@@ -140,7 +140,8 @@ pacer daemon [options]: reads what is new as it comes, and answers other
 programs, until it is stopped. Every other command works without it.
 
 It answers at the socket pacer.sock in Pacer's data folder, which only you can
-use. The questions are described in core/docs/api.md.
+use. The questions are described in
+https://github.com/EricAndrechek/Pacer/blob/main/core/docs/api.md
 
 It ends when another version was put in its place, so that its service starts
 that one. `pacer update --help` says when it looks for one itself.
@@ -393,6 +394,15 @@ mod tests {
             .flat_map(str::lines)
         {
             assert!(line.chars().count() <= 80, "{line}");
+        }
+    }
+
+    #[test]
+    fn help_names_no_file_that_is_only_in_the_source() {
+        for help in [HELP, USAGE_HELP, DAEMON_HELP] {
+            for line in help.lines().filter(|line| line.contains("core/docs/")) {
+                assert!(line.trim_start().starts_with("https://"), "{line}");
+            }
         }
     }
 }

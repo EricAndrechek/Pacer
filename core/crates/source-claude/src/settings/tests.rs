@@ -172,6 +172,12 @@ fn a_plugin_that_was_turned_off_is_turned_on_and_later_gone() {
 }
 
 #[test]
+fn a_plugin_that_somebody_turned_off_is_not_taken_out() {
+    let text = "{\n  \"enabledPlugins\": {\n    \"pacer-readings@pacer-local\": false\n  }\n}\n";
+    assert_eq!(take_out(text, &[]).expect("JSON").text, text);
+}
+
+#[test]
 fn another_data_folder_takes_the_place_of_the_first() {
     let text = "{\"statusLine\":{\"type\":\"command\",\"command\":\"date; ls\"}}";
     let first = add(text, &all()).expect("JSON");

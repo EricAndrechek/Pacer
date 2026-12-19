@@ -14,6 +14,7 @@ mod online;
 mod open;
 mod prices;
 mod progress;
+mod safe;
 mod setup;
 mod span;
 mod update;
@@ -63,7 +64,11 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(failure) => {
             // Nobody is left to tell when this fails too.
-            let _ = writeln!(io::stderr(), "pacer: {}", failure.message);
+            let _ = writeln!(
+                io::stderr(),
+                "pacer: {}",
+                safe::for_terminal(&failure.message)
+            );
             ExitCode::from(failure.code)
         }
     }

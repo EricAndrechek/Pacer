@@ -84,7 +84,9 @@ fn why(error: &UpdateError) -> String {
         UpdateError::FeedExpired => {
             "the list of versions has expired, or the clock of this computer is wrong".to_owned()
         }
-        UpdateError::FeedTooNew => "this version is too old to read the list of versions".to_owned(),
+        UpdateError::FeedTooNew => {
+            "this version is too old to read the list of versions".to_owned()
+        }
         other => other.to_string(),
     }
 }

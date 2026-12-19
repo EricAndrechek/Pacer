@@ -189,12 +189,36 @@ fn say(sentence: &str) {
 }
 
 fn token(file: &Path) -> Result<Secret, Failure> {
+    closed_to_others(file)?;
     let token = fs::read_to_string(file)
         .map_err(|error| cannot(&format!("{} cannot be read", file.display()), &error))?;
     match token.trim() {
         "" => Err(Failure::misused(format!("{} is empty.", file.display()))),
         token => Ok(Secret::new(token.to_owned())),
     }
+}
+
+/// A token that others can read is no token. One of the person's own is narrowed, as the other
+/// files of Pacer's are; one of another's cannot be, and is refused.
+fn closed_to_others(file: &Path) -> Result<(), Failure> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let Ok(found) = fs::metadata(file) else {
+        // Reading it says why not.
+        return Ok(());
+    };
+    if found.permissions().mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    let own = found.uid() == pacer_platform_native::files::user();
+    if own && fs::set_permissions(file, fs::Permissions::from_mode(0o600)).is_ok() {
+        return Ok(());
+    }
+    let path = file.display();
+    Err(Failure::misused(format!(
+        "{path} can be read by others on this computer, so it is no secret. Make one that only \
+         you can read: `chmod 600 {path}`, or write another one."
+    )))
 }
 
 fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {

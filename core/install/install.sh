@@ -89,17 +89,21 @@ is_older() {
 # there: the note names it, and it is a file of its own.
 is_ours() { [ -f "$program" ] && [ ! -L "$program" ] && [ "$(cat "$note" 2>/dev/null)" = "$program" ]; }
 
+# Whether the file is byte for byte one of the builds the list names, which only Pacer
+# publishes: the note in the data folder is gone when somebody deleted that folder to start
+# afresh, and the program is still ours. Another program that calls itself pacer is not in
+# the list, and nothing but the hash is looked at.
+is_a_release() {
+  [ -f "$program" ] && [ ! -L "$program" ] || return 1
+  have=$(sha256 "$program")
+  # shellcheck disable=SC2020 # two characters, each to become a line end
+  sed '1,/^$/d' "$1" | tr -d ' \t\r\n' | tr '{}' '\n\n' | grep -q "\"sha256\":\"$have\""
+}
+
 install_pacer() {
   target=$(this_machine)
   has sha256sum || fail 'this needs sha256sum'
-  if [ -e "$program" ] || [ -L "$program" ]; then
-    is_ours || fail "$program was not put there by this script. Remove it first."
-  fi
   mkdir -p "$bin"
-  # What Pacer keeps in it is for this person alone. One that an older script made with the
-  # usual mode is narrowed; another user's is left to its owner.
-  mkdir -p -m 700 "$data" || fail "cannot make $data"
-  [ ! -O "$data" ] || chmod 700 "$data" || fail "cannot change $data"
   rm -rf "$bin"/.pacer-install-??????  # of a run that was killed
   work=$(mktemp -d "$bin/.pacer-install-XXXXXX") || fail "cannot write in $bin"
   # The program is made in there, beside its place, so that the last step is one
@@ -108,6 +112,13 @@ install_pacer() {
   trap 'exit 1' HUP INT TERM
 
   download "$feed" "$work/feed" 262144 || fail "downloading $feed failed"
+  if [ -e "$program" ] || [ -L "$program" ]; then
+    is_ours || is_a_release "$work/feed" || fail "$program was not put there by this script. Remove it first."
+  fi
+  # What Pacer keeps in it is for this person alone. One that an older script made with the
+  # usual mode is narrowed; another user's is left to its owner.
+  mkdir -p -m 700 "$data" || fail "cannot make $data"
+  [ ! -O "$data" ] || chmod 700 "$data" || fail "cannot change $data"
   # shellcheck disable=SC2046 # four words, none of which can have a space in it
   set -- $(newest "$work/feed" "$target")
   [ $# -eq 4 ] || fail "there is no release for $target in $feed"
