@@ -1,0 +1,62 @@
+{
+  "account" : "bbbbbbbb-2222-4222-8222-0000000000b2",
+  "cost" : {
+    "allTimeUSD" : 0.072344,
+    "monthUSD" : 0.072344,
+    "todayUSD" : 0.034344,
+    "weekUSD" : 0.072344
+  },
+  "dataSource" : {
+    "ageSeconds" : 2400,
+    "forecastFresh" : false,
+    "lastSampleAt" : "2026-10-15T19:20:00Z",
+    "source" : "oauth"
+  },
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "limits" : {
+    "fiveHour" : {
+      "group" : "session",
+      "identity" : "five_hour",
+      "label" : "5-hour",
+      "resetsAt" : "2026-10-15T23:00:00Z",
+      "resetsInSeconds" : 10800,
+      "sampleAgeSeconds" : 2400,
+      "sampledAt" : "2026-10-15T19:20:00Z",
+      "usedPercent" : 2,
+      "willHitLimit" : false
+    },
+    "scoped" : [
+
+    ],
+    "sevenDay" : {
+      "group" : "weekly",
+      "identity" : "seven_day",
+      "label" : "7-day",
+      "readingCoverageSeconds" : 0,
+      "resetsAt" : "2026-10-20T10:00:00Z",
+      "resetsInSeconds" : 396000,
+      "sampleAgeSeconds" : 2400,
+      "sampledAt" : "2026-10-15T19:20:00Z",
+      "usedPercent" : 5.5,
+      "willHitLimit" : false
+    }
+  },
+  "overageUSD" : 0,
+  "pace" : {
+
+  },
+  "schemaVersion" : 1,
+  "session" : {
+    "costUSD" : 0.034344,
+    "lastActiveAt" : "2026-10-15T19:20:00Z",
+    "project" : "api",
+    "projectPath" : "/work/globex/api",
+    "tokens" : 1022
+  },
+  "tokens" : {
+    "todayCacheRead" : 103000,
+    "todayInput" : 22,
+    "todayOutput" : 1000,
+    "todayTotal" : 1022
+  }
+}

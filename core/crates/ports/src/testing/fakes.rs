@@ -212,8 +212,15 @@ impl ManualWatcher {
                 .cloned()
                 .collect();
             if !seen.is_empty() {
-                changed(&seen);
+                changed(Ok(&seen));
             }
+        }
+    }
+
+    /// Ends every watch, as the system does when a folder is gone.
+    pub fn lose(&self, why: &PlatformError) {
+        for (_, (_, changed)) in std::mem::take(&mut *lock(&self.0)) {
+            changed(Err(why.clone()));
         }
     }
 }
@@ -241,7 +248,7 @@ mod tests {
         let guard = watcher
             .watch(
                 &["/w/acme".into()],
-                Box::new(move |paths| *lock(&count) += paths.len()),
+                Box::new(move |paths| *lock(&count) += paths.unwrap().len()),
             )
             .unwrap();
         watcher.change(&["/w/acme/a".into(), "/w/globex/b".into()]);

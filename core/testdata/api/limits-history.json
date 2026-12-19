@@ -1,0 +1,111 @@
+{
+  "bucketSeconds" : 900,
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "schemaVersion" : 1,
+  "windows" : [
+    {
+      "group" : "session",
+      "identity" : "five_hour",
+      "label" : "5-hour",
+      "points" : [
+        {
+          "at" : "2026-10-14T21:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-15T01:00:00Z",
+          "usedPercent" : 12
+        },
+        {
+          "at" : "2026-10-15T15:45:00Z",
+          "cycle" : 1,
+          "resetsAt" : "2026-10-15T16:00:00Z",
+          "usedPercent" : 91
+        },
+        {
+          "at" : "2026-10-15T16:00:00Z",
+          "cycle" : 1,
+          "usedPercent" : 0
+        },
+        {
+          "at" : "2026-10-15T19:30:00Z",
+          "cycle" : 2,
+          "resetsAt" : "2026-10-15T21:00:00Z",
+          "usedPercent" : 29
+        },
+        {
+          "at" : "2026-10-15T19:45:00Z",
+          "cycle" : 2,
+          "resetsAt" : "2026-10-15T21:00:00Z",
+          "usedPercent" : 37
+        }
+      ]
+    },
+    {
+      "group" : "weekly",
+      "identity" : "seven_day",
+      "label" : "7-day",
+      "points" : [
+        {
+          "at" : "2026-10-14T21:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 40
+        },
+        {
+          "at" : "2026-10-15T15:45:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 41
+        },
+        {
+          "at" : "2026-10-15T16:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 41
+        },
+        {
+          "at" : "2026-10-15T19:30:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 43
+        },
+        {
+          "at" : "2026-10-15T19:45:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 44
+        }
+      ]
+    },
+    {
+      "group" : "weekly",
+      "identity" : "weekly_scoped|Fable|",
+      "label" : "Fable",
+      "points" : [
+        {
+          "at" : "2026-10-15T15:45:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 9
+        },
+        {
+          "at" : "2026-10-15T16:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 9
+        },
+        {
+          "at" : "2026-10-15T19:30:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 14
+        },
+        {
+          "at" : "2026-10-15T19:45:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 16
+        }
+      ]
+    }
+  ]
+}

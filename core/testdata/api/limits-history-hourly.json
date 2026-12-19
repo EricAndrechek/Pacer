@@ -1,0 +1,46 @@
+{
+  "bucketSeconds" : 3600,
+  "generatedAt" : "2026-10-15T20:00:00Z",
+  "schemaVersion" : 1,
+  "windows" : [
+    {
+      "group" : "session",
+      "identity" : "five_hour",
+      "label" : "5-hour",
+      "points" : [
+        {
+          "at" : "2026-10-15T19:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-15T21:00:00Z",
+          "usedPercent" : 37
+        }
+      ]
+    },
+    {
+      "group" : "weekly",
+      "identity" : "seven_day",
+      "label" : "7-day",
+      "points" : [
+        {
+          "at" : "2026-10-15T19:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 44
+        }
+      ]
+    },
+    {
+      "group" : "weekly",
+      "identity" : "weekly_scoped|Fable|",
+      "label" : "Fable",
+      "points" : [
+        {
+          "at" : "2026-10-15T19:00:00Z",
+          "cycle" : 0,
+          "resetsAt" : "2026-10-19T15:00:00Z",
+          "usedPercent" : 16
+        }
+      ]
+    }
+  ]
+}

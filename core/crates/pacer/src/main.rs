@@ -6,6 +6,7 @@
 //! sentence.
 
 mod args;
+mod daemon;
 mod open;
 mod progress;
 mod span;
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
         Command::Help(text) => print(text),
         Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Usage(asked) => print(&usage::run(&asked)?),
+        Command::Daemon(asked) => daemon::run(&asked),
     });
     match done {
         Ok(()) => ExitCode::SUCCESS,

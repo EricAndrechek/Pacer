@@ -1,7 +1,6 @@
 //! How much was used, by whom and for what, and what it cost.
 
 mod meant;
-mod projects;
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -12,7 +11,9 @@ use pacer_ports::{
     Bucket, Dim, Grain, Revision, SessionQuery, Store, StoreError, StoreResult, UsageQuery,
 };
 
-use projects::KnownProjects;
+pub(crate) use meant::held;
+
+use crate::projects::KnownProjects;
 
 #[derive(Debug, Clone)]
 pub struct Question {

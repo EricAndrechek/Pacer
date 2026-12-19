@@ -60,7 +60,12 @@ pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note
     let mut notes = Vec::new();
     let mut add = |code, behind, text| notes.push(Note { code, text, behind });
     match &fresh.state {
-        State::CaughtUp | State::Daemon => {}
+        State::CaughtUp | State::Stopped => {}
+        State::Daemon => add(
+            "daemon",
+            true,
+            "The daemon is still reading what is new, so some of it is missing here.".to_owned(),
+        ),
         State::OtherCommand => add(
             "another_command",
             true,

@@ -1,0 +1,155 @@
+//! `pacer daemon`: in the foreground, for systemd, launchd or a terminal to run.
+
+use std::io::{self, ErrorKind, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use std::{fs, process};
+
+use pacer_api::{About, SOCKET, WindowName, WindowNames};
+use pacer_daemon::{Door, Follow, Hub, Parts, Server, endpoints, follow, only_one};
+use pacer_domain::{UtcMs, Zone};
+use pacer_platform_native::{SystemClock, SystemWatcher, signals};
+use pacer_ports::{Clock, Secret, Store};
+use pacer_source_claude::{API_WINDOWS, Inbox};
+
+use crate::args::DaemonArgs;
+use crate::open::{Pacer, VERSION};
+use crate::{Failure, usage};
+
+/// Once asked to end, it has this long to finish. What it was taking in then is taken in
+/// the next time, as after a power cut.
+const ENDING: Duration = Duration::from_millis(700);
+
+/// Where a plugin and the statusline step leave readings (`core/docs/inbox.md`).
+const INBOX: &str = "inbox";
+
+/// The zone is asked for anew after this long: a laptop travels.
+const ZONE_MS: i64 = 60 * 1000;
+
+pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
+    let token = asked.token_file.as_deref().map(token).transpose()?;
+    let mut pacer = Pacer::for_usage()?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let _only = only_one(&pacer.data)
+        .map_err(|error| cannot("The data folder cannot be used", &error))?
+        .ok_or_else(|| {
+            Failure::no_answer(format!(
+                "A daemon runs already for {}.",
+                pacer.data.display()
+            ))
+        })?;
+    let inbox = Inbox::new(
+        pacer.data.join(INBOX),
+        pacer.store.id().clone(),
+        Arc::clone(&clock),
+    );
+    if let Some(claude) = pacer.agents.first_mut() {
+        claude.sources.push(Arc::new(inbox));
+    }
+    let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
+    let hub = Hub::new(Parts {
+        about: About::new(VERSION, store.id().to_string(), &endpoints()),
+        store,
+        clock,
+        zone: zone(),
+        names: WindowNames::new(API_WINDOWS.map(|it| WindowName {
+            window: it.window,
+            field: it.field,
+            label: it.label,
+            group: it.group,
+        })),
+        say: Box::new(say),
+    });
+
+    let socket = pacer.data.join(SOCKET);
+    // Before any thread is started, as this must be.
+    let (ending, left_behind) = (Arc::clone(&hub), socket.clone());
+    signals::on_end(move || {
+        ending.stop();
+        SystemClock.sleep(ENDING);
+        let _ = fs::remove_file(&left_behind);
+        process::exit(0);
+    })
+    .map_err(|error| Failure::no_answer(format!("Pacer could not start: {error}.")))?;
+
+    let server = Server::new(&hub);
+    let door = Door::socket(&socket).map_err(|error| no_socket(&socket, &error))?;
+    open(&server, door)?;
+    say(&format!("Answering at {}.", socket.display()));
+    if let Some(port) = asked.port {
+        let door = Door::port(port, token).map_err(|error| {
+            let _ = fs::remove_file(&socket);
+            match error.kind() {
+                ErrorKind::AddrInUse => Failure::no_answer(format!(
+                    "Port {port} is taken by another program. The Mac app uses 7223 when its API \
+                     is on."
+                )),
+                _ => cannot(&format!("Port {port} cannot be used"), &error),
+            }
+        })?;
+        let port = door.number().unwrap_or(port);
+        open(&server, door)?;
+        say(&format!("Answering at http://127.0.0.1:{port}."));
+    }
+
+    follow(
+        &Follow {
+            engine: pacer.engine(),
+            agents: &pacer.agents,
+            watcher: &SystemWatcher,
+        },
+        &hub,
+    );
+    let _ = fs::remove_file(&socket);
+    Ok(())
+}
+
+fn open(server: &Server, door: Door) -> Result<(), Failure> {
+    let opened = server.answer_at(door);
+    opened.map_err(|error| cannot("The API cannot be started", &error))
+}
+
+/// To whoever reads the log: systemd and launchd keep what is written here.
+fn say(sentence: &str) {
+    // Nobody may be reading it any more.
+    let _ = writeln!(io::stderr(), "{sentence}");
+}
+
+fn token(file: &Path) -> Result<Secret, Failure> {
+    let token = fs::read_to_string(file)
+        .map_err(|error| cannot(&format!("{} cannot be read", file.display()), &error))?;
+    match token.trim() {
+        "" => Err(Failure::misused(format!("{} is empty.", file.display()))),
+        token => Ok(Secret::new(token.to_owned())),
+    }
+}
+
+fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {
+    let kept: Mutex<Option<(UtcMs, Zone)>> = Mutex::new(None);
+    Box::new(move |now| {
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        match kept.as_ref() {
+            Some((at, zone)) if (at.0..at.0 + ZONE_MS).contains(&now.0) => zone.clone(),
+            _ => kept.insert((now, usage::zone(now))).1.clone(),
+        }
+    })
+}
+
+fn no_socket(path: &Path, error: &io::Error) -> Failure {
+    if error.kind() == ErrorKind::InvalidInput {
+        return Failure::no_answer(format!(
+            "{} is too long a name for a socket. PACER_DATA_DIR can name a folder with a shorter \
+             one.",
+            path.display()
+        ));
+    }
+    cannot(
+        &format!("The socket {} cannot be made", path.display()),
+        error,
+    )
+}
+
+fn cannot(what: &str, error: &io::Error) -> Failure {
+    Failure::no_answer(format!("{what}: {error}."))
+}

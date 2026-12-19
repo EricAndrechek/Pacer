@@ -1,0 +1,23 @@
+[package]
+name = "pacer-daemon"
+description = "Pacer in the background: takes in what is new as it comes, and answers the local API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+httparse.workspace = true
+pacer-api.workspace = true
+pacer-domain.workspace = true
+pacer-engine.workspace = true
+pacer-ports.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+pacer-ports = { workspace = true, features = ["testing"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
