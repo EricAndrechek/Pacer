@@ -145,6 +145,11 @@ impl Zone {
         Day((at.0 + self.minutes_at(at) * MINUTE_MS).div_euclid(DAY_MS))
     }
 
+    /// What a clock on the wall shows, in minutes since midnight.
+    pub fn minute_of_day(&self, at: UtcMs) -> i64 {
+        (at.0.div_euclid(MINUTE_MS) + self.minutes_at(at)).rem_euclid(DAY_MS / MINUTE_MS)
+    }
+
     /// The slots of a local day: 92 or 100 of them when the clocks change.
     pub fn slots_of(&self, day: Day) -> SlotSpan {
         SlotSpan {
@@ -181,6 +186,14 @@ mod tests {
         assert_eq!(Day(20_805).to_string(), "2026-12-18");
         assert_eq!(Day(20_805).month().to_string(), "2026-12");
         assert_eq!(Day(-1).to_string(), "1969-12-31");
+    }
+
+    #[test]
+    fn a_wall_clock_shows_local_minutes() {
+        let at = UtcMs(1_768_381_200_000); // 09:00 UTC
+        assert_eq!(Zone::utc().minute_of_day(at), 9 * 60);
+        assert_eq!(Zone::fixed(330).minute_of_day(at), 14 * 60 + 30);
+        assert_eq!(Zone::fixed(-600).minute_of_day(at), 23 * 60);
     }
 
     #[test]
