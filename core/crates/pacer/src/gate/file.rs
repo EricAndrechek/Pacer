@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{Cap, Outlook, Recorded, Status};
+use pacer_domain::gate::{Cap, Outlook, Recorded, Status, Unread};
 
+use super::known::unread_word;
+use super::not_gating;
 use super::options::Points;
 use super::words::{moment, stamp};
 
@@ -360,6 +362,12 @@ impl Entry {
     }
 
     /// What decides whether it holds.
+    /// The gate did not take what it was asked, such as an account nobody knows.
+    pub fn was_refused(&self) -> bool {
+        let note = not_gating(unread_word(Unread::Refused));
+        self.recorded().status == Status::Unknown && self.text("note").starts_with(&note)
+    }
+
     pub fn recorded(&self) -> Recorded {
         let cap = match self.cap().as_str() {
             "safe" => Cap::Safe,

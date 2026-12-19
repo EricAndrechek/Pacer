@@ -4,8 +4,8 @@
 
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{
-    Anchor, End, Note, Outlook, Patience, Paused, ROOM_HOLD_DAYS, Resumed, RoomEnded, RoomGone,
-    Say, Status, Step, Stop, TooFar, Unread, Wait, WaitRules, Why, pause, watches,
+    Anchor, Counts, End, Note, Outlook, Patience, Paused, ROOM_HOLD_DAYS, Resumed, RoomEnded,
+    RoomGone, Say, Status, Step, Stop, TooFar, Unread, Wait, WaitRules, Why, pause, watches,
 };
 
 mod told;
@@ -21,7 +21,7 @@ use crate::reports;
 
 impl Gate<'_> {
     pub fn wait(&mut self) -> Result<Exit, Exit> {
-        let before = self.on_file();
+        let before = self.accepted_on_file();
         if let Some(entry) = &before {
             let taken = self.settings.inherit(entry, Some(&self.asked));
             self.find_model();
@@ -46,8 +46,23 @@ impl Gate<'_> {
         self.until_over(Wait::new(rules, held), rules.interval)
     }
 
+    /// What the gate before this was asked. One that named an account nobody knows was
+    /// refused: a typo there is none of a wait that names nothing.
+    fn accepted_on_file(&mut self) -> Option<Entry> {
+        let entry = self.on_file()?;
+        if !entry.was_refused() {
+            return Some(entry);
+        }
+        let now = self.io.now();
+        let before = self.file.read()?.entries().into_iter();
+        let before = before.map(|(_, entry)| entry);
+        before
+            .filter(|entry| !entry.was_refused())
+            .min_by_key(|entry| entry.recorded().age(now).unwrap_or(i64::MAX))
+    }
+
     fn until_over(&mut self, mut wait: Wait, interval: i64) -> Result<Exit, Exit> {
-        let mut last = None;
+        let mut last: Option<Sight> = None;
         loop {
             let step = match self.read() {
                 Err(trouble) => {
@@ -83,7 +98,9 @@ impl Gate<'_> {
                     }
                 }
                 Ok(sight) => {
-                    self.check_window(&sight, true)?;
+                    if last.is_none() {
+                        self.check_window(&sight, true)?;
+                    }
                     wait.saw(&sight.windows);
                     let sight = self.catch_up_with_login(sight);
                     let ahead = self.login_ahead_of_wait(&sight);
@@ -113,6 +130,7 @@ impl Gate<'_> {
     fn until_pause(&mut self, rules: &WaitRules) -> Result<Exit, Exit> {
         let started = self.io.now();
         let mut patience = Patience::default();
+        let mut is_first = true;
         loop {
             match self.read() {
                 Err(trouble) => {
@@ -123,7 +141,9 @@ impl Gate<'_> {
                 }
                 Ok(sight) => {
                     patience.answer();
-                    self.check_window(&sight, true)?;
+                    if std::mem::take(&mut is_first) {
+                        self.check_window(&sight, true)?;
+                    }
                     let sight = self.catch_up_with_login(sight);
                     // The pause of a login just left is not this session's, and nobody has
                     // read the new one yet.
@@ -180,7 +200,11 @@ impl Gate<'_> {
         if recorded.status != Status::Paused || id.is_empty() || !same {
             return None;
         }
-        if !watches(&settings.window, label, id) || !settings.model().is_bound_by(model_of(id)) {
+        // The gate that wrote it knew whom the window binds, also when its id has no more than
+        // a number.
+        let binds = entry.text("model") == settings.model
+            || settings.model().is_bound_by(&Counts::of(model_of(id)));
+        if !watches(&settings.window, label, id) || !binds {
             return None;
         }
         let why = if used >= limit {

@@ -1,6 +1,6 @@
 //! The commands that answer people's and programs' questions (O1 to O4).
 
-use pacer_domain::gate::{State, Window, judge_logins, same_login, watches};
+use pacer_domain::gate::{Counts, State, Window, judge_logins, same_login, watches};
 
 use super::others::{Others, or_null};
 use super::pacing::Pacing;
@@ -81,10 +81,10 @@ impl Gate<'_> {
             }
             _ => String::new(),
         };
-        let binds = if self.settings.model().is_bound_by(&window.model) {
-            String::new()
-        } else {
-            format!("  — binds {} only", window.model)
+        let binds = match &window.counts {
+            counts if self.settings.model().is_bound_by(counts) => String::new(),
+            Counts::SomeModel => "  — binds one model, which Pacer does not know".to_owned(),
+            _ => format!("  — binds {} only", window.label),
         };
         let refusing = if window.refusing {
             " · requests over it are being refused"
@@ -148,6 +148,11 @@ impl Gate<'_> {
         } else {
             ""
         };
+        let model = match &window.counts {
+            Counts::Everything => "",
+            Counts::Models(_) => &window.label,
+            Counts::SomeModel => "unknown",
+        };
         format!(
             "    {{\"account\": \"{}\", \"identity\": \"{}\", \"label\": \"{}\", \"model\": \"{}\", \
              \"usedPercent\": {}, {refusing}\"resetsInSeconds\": {}, \"willHitLimit\": false, \
@@ -157,13 +162,13 @@ impl Gate<'_> {
             window.account,
             window.id,
             window.label,
-            window.model,
+            model,
             number(window.percent),
             or_null(window.resets_in.map(|seconds| seconds.max(0))),
             rate(window.half_hour),
             or_null(window.read_ago),
             window.safe_limit(),
-            self.settings.model().is_bound_by(&window.model)
+            self.settings.model().is_bound_by(&window.counts)
         )
     }
 

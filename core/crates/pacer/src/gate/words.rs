@@ -102,8 +102,12 @@ impl Clock<'_> {
         }
     }
 
+    /// Limits reset on the minute. What is left until then is told in whole seconds, and
+    /// servers are not exact to the second: cut to the minute it would be the one before.
     fn moment_after(&self, seconds: i64) -> UtcMs {
-        UtcMs(self.now.0.saturating_add(seconds.saturating_mul(1000)))
+        const INEXACT_MS: i64 = 2_000;
+        let after = seconds.saturating_mul(1000).saturating_add(INEXACT_MS);
+        UtcMs(self.now.0.saturating_add(after))
     }
 
     fn weekday_and_time(&self, at: UtcMs) -> String {
@@ -225,6 +229,13 @@ mod tests {
         };
         assert_eq!(clock.after(6000), "Wed 10:40 AM");
         assert_eq!(clock.after(None), "?");
+        // 500 ms after nine, and it resets at five to ten: 3,299.5 seconds.
+        let later = Clock {
+            now: UtcMs(NOW.0 + 500),
+            ..clock
+        };
+        assert_eq!(later.after(3299), "Wed 9:55 AM");
+        assert_eq!(later.until(3299), "9:55 AM");
         assert_eq!(clock.at(UtcMs(NOW.0 + 3 * 3_600_000)), "Wed 12:00 PM");
         assert_eq!(
             clock.at(UtcMs(NOW.0 + 20 * DAY * 1000)),

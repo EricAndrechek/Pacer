@@ -156,7 +156,7 @@ impl Gate<'_> {
         let chosen = |window: &&Window| watches(&settings.window, &window.label, &window.id);
         let model = settings.model();
         let binding = windows.iter().filter(chosen);
-        let binding = binding.filter(|window| model.is_bound_by(&window.model));
+        let binding = binding.filter(|window| model.is_bound_by(&window.counts));
         let binding = binding.cloned().collect();
 
         let judged = accounts(&windows);
@@ -237,7 +237,9 @@ impl Gate<'_> {
         }
     }
 
-    /// A typo in `--window` must not pass for room (W5).
+    /// A typo in `--window` must not pass for room (W5). That shows at the first look. The
+    /// window that a wait is for can be gone later, when it has ended and the next one has
+    /// not begun.
     pub fn check_window(&mut self, sight: &Sight, judging: bool) -> Result<(), Exit> {
         let wanted = self.settings.window.clone();
         if wanted.is_empty() || wanted == "all" {

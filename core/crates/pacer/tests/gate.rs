@@ -193,7 +193,8 @@ fn a_wait_ends_at_the_reset() {
     let began = Instant::now();
     let (exit, out, _) = within(start(&mut home.command("wait")), 20);
     assert_eq!(exit, Some(0), "{out}");
-    assert!(began.elapsed() >= Duration::from_secs(4), "{out}");
+    // In whole seconds, what is left of five can be three and a bit.
+    assert!(began.elapsed() >= Duration::from_secs(3), "{out}");
     assert!(out.contains("reset"), "{out}");
 }
 

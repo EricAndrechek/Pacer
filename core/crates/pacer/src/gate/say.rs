@@ -2,7 +2,9 @@
 //! decide every word of them.
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{NextRoom, Outlook, Stop, Why, Window, go_end};
+use pacer_domain::gate::{
+    Counts, Model, NextRoom, Outlook, Stop, Why, Window, full, go_end, watches,
+};
 
 use super::options::CapText;
 use super::others::Others;
@@ -46,6 +48,7 @@ impl Told<'_> {
             self.doubt_note(),
             self.guess_note(),
             self.ahead_note(),
+            self.full_of_another_model(),
             self.old_readings(),
         ]
         .concat();
@@ -197,6 +200,24 @@ impl Told<'_> {
             short(login),
             short(&judged)
         )
+    }
+
+    /// That a limit is full which this work may not draw on, for all anyone knows. It would
+    /// be refused if it does.
+    fn full_of_another_model(&self) -> String {
+        let windows = self.sight.windows.iter();
+        let windows = windows.filter(|window| window.counts == Counts::SomeModel);
+        let chosen = windows.filter(|it| watches(&self.settings.window, &it.label, &it.id));
+        let unknown: Vec<_> = chosen.cloned().collect();
+        if unknown.is_empty() || self.settings.model() == Model::Any {
+            return String::new();
+        }
+        let full = full(&unknown, self.settings.bar());
+        aside(match full.len() {
+            0 => "",
+            1 => "a limit of one model is full, and Pacer does not know which model it is",
+            _ => "limits of single models are full, and Pacer does not know which models they are",
+        })
     }
 
     /// That a limit was not read for longer than a verdict lasts.

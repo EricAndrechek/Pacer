@@ -201,7 +201,7 @@ impl Options {
             max_age: 900,
             retries: env
                 .get("PACE_RETRIES")
-                .and_then(|n| n.parse().ok())
+                .and_then(|n| n.parse().ok().map(bounded))
                 .unwrap_or(3),
             switch_grace: 600,
             state: None,
@@ -307,14 +307,23 @@ fn wrong(text: impl Into<String>) -> NotRead {
     NotRead::Wrong(text.into())
 }
 
+/// More than anybody means, and little enough to count with: a hundred years in seconds.
+/// Who writes a larger number wants no end.
+const NO_END: i64 = 100 * 365 * 86_400;
+
+/// A number that can be added to others and multiplied.
+fn bounded(number: i64) -> i64 {
+    number.clamp(-NO_END, NO_END)
+}
+
 fn whole(text: &str, flag: &str) -> Result<i64, NotRead> {
-    let number = text.parse();
+    let number = text.parse().map(bounded);
     number.map_err(|_| wrong(format!("{flag} takes a whole number, not '{text}'")))
 }
 
 fn points(text: &str, name: &str) -> Result<i64, NotRead> {
     let points = text.parse().ok().filter(|points| *points >= 0);
-    points.ok_or_else(|| {
+    points.map(bounded).ok_or_else(|| {
         wrong(format!(
             "{name} takes a whole number of points, 0 or more, not '{text}'"
         ))
@@ -326,7 +335,7 @@ fn room(text: &str, name: &str) -> Result<Points, NotRead> {
         return Ok(Points::Auto);
     }
     let points = text.parse().ok().filter(|points| *points >= 0);
-    points.map(Points::Fixed).ok_or_else(|| {
+    points.map(bounded).map(Points::Fixed).ok_or_else(|| {
         wrong(format!(
             "{name} takes a whole number of points, 0 or more, or auto, not '{text}'"
         ))
@@ -346,7 +355,7 @@ fn duration(text: &str) -> Result<i64, NotRead> {
         .parse::<i64>()
         .ok()
         .and_then(|n| n.checked_mul(scale));
-    seconds.ok_or_else(|| {
+    seconds.map(bounded).ok_or_else(|| {
         wrong(format!(
             "cannot read duration '{text}' (try 90m, 2h, or plain seconds)"
         ))
@@ -385,6 +394,12 @@ mod tests {
         ] {
             assert_eq!(duration(text), Ok(seconds));
         }
+        // Review, finding 17.
+        let endless = i64::MAX.to_string();
+        assert_eq!(duration(&endless), Ok(NO_END));
+        assert_eq!(whole(&endless, "--max-wait"), Ok(NO_END));
+        assert_eq!(whole("-9223372036854775808", "--max-age"), Ok(-NO_END));
+        assert_eq!(points(&endless, "--margin"), Ok(NO_END));
         assert!(duration("soon").is_err());
         assert!(duration("9223372036854775807h").is_err());
     }
