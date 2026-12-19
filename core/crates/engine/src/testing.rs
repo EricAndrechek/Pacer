@@ -168,12 +168,7 @@ impl Machine {
     }
 
     pub fn engine(&self) -> Engine<'_> {
-        Engine::new(
-            &self.store,
-            &self.rules,
-            self.clock.as_ref(),
-            &self.disk,
-        )
+        Engine::new(&self.store, &self.rules, self.clock.as_ref(), &self.disk)
     }
 
     pub fn work(&self) -> Work<'_> {

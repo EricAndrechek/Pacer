@@ -14,7 +14,10 @@ pub fn limits_now(
 ) -> StoreResult<Vec<LimitReading>> {
     let readings = store.latest_limits(account, now)?.value;
     let mut newest: BTreeMap<LimitId, &LimitReading> = BTreeMap::new();
-    for reading in readings.iter().filter(|reading| !is_over(reading, &readings, now)) {
+    for reading in readings
+        .iter()
+        .filter(|reading| !is_over(reading, &readings, now))
+    {
         let best = newest.entry(reading.limit()).or_insert(reading);
         // Two of the same moment differ by what they round. The higher is the safe one.
         let order = |it: &LimitReading| (it.at, it.amount.used_fraction());
@@ -104,7 +107,10 @@ mod tests {
             reading("short", "statusline", 2, 0.3, 5),
             reading("long", "plugin", 1, 0.1, 100),
         ];
-        assert_eq!(now(readings, 3), [("long".into(), 0.1), ("short".into(), 0.3)]);
+        assert_eq!(
+            now(readings, 3),
+            [("long".into(), 0.1), ("short".into(), 0.3)]
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@ mod table;
 use std::time::Duration;
 
 use pacer_domain::{UtcMs, Zone};
-use pacer_engine::{NEVER, Work};
 use pacer_engine::usage::{Question, Report, UsageError, usage};
+use pacer_engine::{NEVER, Work};
 use pacer_platform_native::{SystemClock, local_zone};
 use pacer_ports::{Clock, Dim, Grain, WriterRole};
 

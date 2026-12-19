@@ -92,7 +92,8 @@ pub struct AccountLimits {
 impl AccountLimits {
     pub fn set(&mut self, window: &WindowName, used_percent: f64, resets: Option<Moment>) {
         let field = window.field;
-        self.percents.insert(format!("{field}Percent"), used_percent);
+        self.percents
+            .insert(format!("{field}Percent"), used_percent);
         if let Some(resets) = resets {
             self.resets.insert(format!("{field}ResetsAt"), resets);
         }

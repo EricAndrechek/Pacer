@@ -4,7 +4,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{AccountId, ModelId, ProjectId, SessionId, SlotSpan, Usage, UtcMs, Zone};
-use pacer_ports::{Dim, Filter, Grain, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery};
+use pacer_ports::{
+    Dim, Filter, Grain, SessionQuery, SessionSummary, Store, StoreResult, UsageQuery,
+};
 
 /// One session, and what its last request was made with and where.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,11 +22,7 @@ pub struct SessionNow {
 }
 
 /// The sessions used since `since`, the last one first, at most `most`.
-pub fn sessions_now(
-    store: &dyn Store,
-    since: UtcMs,
-    most: usize,
-) -> StoreResult<Vec<SessionNow>> {
+pub fn sessions_now(store: &dyn Store, since: UtcMs, most: usize) -> StoreResult<Vec<SessionNow>> {
     let span = SlotSpan {
         from: since.slot(),
         to: pacer_domain::Slot(i64::MAX),
