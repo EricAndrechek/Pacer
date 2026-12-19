@@ -19,7 +19,7 @@ public struct PacerClient: Sendable {
 
     /// The version of the daemon that answers, or nil from one that does not say.
     public func version() async throws -> String? {
-        let words = String(decoding: try await get("/healthz"), as: UTF8.self).split { $0.isWhitespace }
+        let words = String(decoding: try await ask(HTTPRequest(path: "/healthz")), as: UTF8.self).split { $0.isWhitespace }
         return words.count > 1 ? String(words[1]) : nil
     }
 
@@ -60,9 +60,13 @@ public struct PacerClient: Sendable {
 
     // MARK: - Asking
 
-    private func answer<Answer: Decodable & Sendable>(_ path: String,
-                                                      _ parameters: [(String, String?)] = []) async throws -> Answer {
-        let body = try await get(Self.address(path, parameters))
+    func answer<Answer: Decodable & Sendable>(_ path: String,
+                                              _ parameters: [(String, String?)] = []) async throws -> Answer {
+        try await answer(to: HTTPRequest(path: Self.address(path, parameters)))
+    }
+
+    func answer<Answer: Decodable & Sendable>(to request: HTTPRequest) async throws -> Answer {
+        let body = try await ask(request)
         do {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
@@ -75,11 +79,12 @@ public struct PacerClient: Sendable {
         }
     }
 
-    /// The body of a 200. Waits and asks again while the daemon is busy.
-    private func get(_ path: String) async throws -> Data {
+    /// The body of a 200. Waits and asks again while the daemon is busy, also for a change: one
+    /// that it was too busy for was not made.
+    private func ask(_ request: HTTPRequest) async throws -> Data {
         var asked = 0
         while true {
-            let (status, body, retryAfter) = try await once(path)
+            let (status, body, retryAfter) = try await once(request)
             let sentence = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             asked += 1
             switch status {
@@ -94,9 +99,9 @@ public struct PacerClient: Sendable {
         }
     }
 
-    private func once(_ path: String) async throws -> (status: Int, body: Data, retryAfter: Double?) {
+    private func once(_ request: HTTPRequest) async throws -> (status: Int, body: Data, retryAfter: Double?) {
         try await onALine(to: socket, patience: Self.patience) { line in
-            var answer = try HTTPAnswer(to: path, on: line)
+            var answer = try HTTPAnswer(to: request, on: line)
             return (answer.status, try answer.whole(), answer.header("Retry-After").flatMap(Double.init))
         }
     }
