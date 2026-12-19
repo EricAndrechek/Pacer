@@ -22,7 +22,7 @@ let package = Package(
         // The views that the app and its widgets share. They take plain values.
         .target(name: "PacerUI", dependencies: ["PacerCore"]),
         // How a view of the app gets an answer and hears that it changed: `CoreFeed` and
-        // `.reading`. Not in PacerUI, as a widget asks nothing.
+        // `.reads`. Not in PacerUI, as a widget asks nothing.
         .target(name: "PacerFeed", dependencies: ["PacerClient", "PacerCore", "PacerUI"]),
         // Every test process gets a private temp root that is removed at exit (and swept after a
         // crash), so no run leaves files on the machine. Test targets must depend on
