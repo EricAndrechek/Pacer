@@ -85,7 +85,8 @@ reader for all of them, so a hundred lanes cost one read.
    in-flight and pending items (in-flight ones resume from their checkpoint
    commits), re-arm step 0, and carry on.
    - **Exit 20:** the limit resets further out than a wait sleeps through
-     (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
+     (`--max-wait`, 6 h), or nothing says when it resets and it did not in that
+     time, and no switch is coming. Do not sleep: leave the
      manifest, tell the user when room is back (the line says when; after a
      hold for a switcher, the soonest reset it knows), and stop. With the weekly
      and the 5-hour limit both full, it comes only once the 5-hour one has

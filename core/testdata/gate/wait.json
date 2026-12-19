@@ -708,6 +708,65 @@
       ]
     },
     {
+      "name": "a-pause-with-no-known-reset-ends-after-max-wait",
+      "proves": "Nothing says when it ends, so it is held for as long as any reset is slept to: 6 hours, then exit 20.",
+      "rule": "T5",
+      "world": {"readings": [{"account": "acme0001-main", "window": "seven_day", "used": 99, "read_ago": 60}]},
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "took": 21600,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% — waiting ~? for reset (?)…",
+              "pace: 7d at 99% >= safe limit 98%, and nothing says when it resets. No room in 6h 0m of waiting (--max-wait). Checkpoint and stop; tell the user."
+            ],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "seven_day", "used": "99", "limit": "98", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-week-with-no-known-reset-after-the-five-hours",
+      "proves": "The five hours reset first, and --max-wait for the week begins then. What an agent reads.",
+      "rule": "T5",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "changes": [
+        {
+          "at": 3600,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "took": 25200,
+            "out": [
+              "pace: paused — waiting for room: a switch to a login with room, or the reset (Wed 10:00 AM)…",
+              "pace: paused — waiting for room: a switch to a login with room, or the reset (?)…",
+              "pace: a limit is reached, and nothing says when it resets. No room in 6h 0m of waiting (--max-wait). Checkpoint and stop; tell the user."
+            ],
+            "verdict": {"status": "paused", "account": "acme0001-main", "window": "seven_day", "used": "99", "limit": "98", "switch": "none"}
+          }
+        }
+      ]
+    },
+    {
       "name": "pacer-restarting-does-not-end-a-pause",
       "proves": "Nothing answers for five minutes: hold, then go on as before.",
       "rule": "T6",
@@ -772,6 +831,73 @@
               "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
               "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
               "pace: cannot gate; proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "pacer-gone-with-a-week-of-no-known-reset-full-too",
+      "proves": "The five hours and the week are full when Pacer goes. The five hours reset, but the week may still be full: no resume. With no reset to hold for it has --max-age, then exit 2.",
+      "rule": "T6",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "read_ago": 60}
+        ]
+      },
+      "changes": [{"at": 60, "world": {"pacer": "off"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 2,
+            "took": 10074,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~2h 30m for reset (Wed 11:30 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+              "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
+              "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
+              "pace: cannot gate; proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "pacer-gone-with-another-window-full-for-longer",
+      "proves": "A window that filled after the pause began, and resets after it: held until that one has reset, then resumes (0).",
+      "rule": "T6",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 40, "resets_in": 7200, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3540, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 7140, "read_ago": 60}
+            ]
+          }
+        },
+        {"at": 120, "world": {"pacer": "off"}}
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 7200,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~1h 0m for reset (Wed 10:00 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+              "pace: reset — the 7d window was due to roll over and Pacer is not answering to confirm it. Resume."
             ],
             "verdict": {"status": "unknown"}
           }

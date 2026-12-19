@@ -2132,6 +2132,9 @@ final class PaceRun {
         // In a pause past `--max-wait`, another full window that resets within
         // it, which the wait still holds to, and since when it does.
         var sooner: PaceRules.Anchor?, soonerSince: Date?
+        // Since when this pause has had no known reset: it ends after
+        // `--max-wait` too, or it never would.
+        var undatedSince: Date?
         while true {
             refreshScope()
             if !fetchRows() {
@@ -2157,6 +2160,18 @@ final class PaceRun {
                                     progress("pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.\n")
                                 }
                                 io.sleep(TimeInterval(interval))
+                                continue
+                            }
+                            // Another window full at the last answer may still
+                            // be: it is held for in turn, as ever.
+                            let answered = lastLook ?? since
+                            if let next = PaceRules.named(wasFull.filter({
+                                ($0.identity, $0.account) != (anchor.trip.identity, anchor.trip.account)
+                                    && answered.addingTimeInterval($0.resetSeconds) > io.now()
+                            })) {
+                                held = PaceRules.Anchor(trip: next, resetsAt: next.resetsIn.map { _ in
+                                    answered.addingTimeInterval(next.resetSeconds)
+                                })
                                 continue
                             }
                             // Not a GO on file: nothing confirmed the room, so `status` gates again.
@@ -2255,6 +2270,7 @@ final class PaceRun {
                 soonerSince = nil
             }
             if switched || release != nil {
+                undatedSince = nil
                 // Of the windows that were full on the login it left, the one
                 // that resets soonest is asked for room on the new one.
                 let ownReset = remaining(current).map(PaceFormat.number) ?? .infinity
@@ -2335,7 +2351,9 @@ final class PaceRun {
             // clock, or by the switcher's own).
             let dueNow = rotating?.dueSince(now: now)
             var room = nextRoom(rotating, resetsIn: left, dueSince: roomDue?.since ?? dueNow)
-            if let secs = left.flatMap(PaceFormat.integer), secs > maxWait {
+            undatedSince = left == nil ? undatedSince ?? now : nil
+            let heldOut = undatedSince.map { now.timeIntervalSince($0) >= TimeInterval(maxWait) } == true
+            if let secs = heldOut ? .max : left.flatMap(PaceFormat.integer), secs > maxWait {
                 // A window that resets beyond `--max-wait` (a weekly one, and
                 // on an Ultra login every pause is weekly) used to end the
                 // wait at once with "checkpoint and stop", seconds before a
@@ -2486,7 +2504,7 @@ final class PaceRun {
                 // missed them. Never past `--max-wait` from the first such look.
                 if let kept = sooner, !judgedAccounts.contains(kept.trip.account)
                     || PaceRules.release(kept, rows: rows, now: now, horizon: eta) != nil { sooner = nil }
-                if sooner == nil {
+                if sooner == nil, !heldOut {
                     let since = soonerSince ?? now
                     let room = since.timeIntervalSince(now) + TimeInterval(maxWait)
                     let next = full.filter {
@@ -2545,7 +2563,11 @@ final class PaceRun {
                 let ended = roomHeld == nil ? ""
                     : roomHoldEnded(due: roomDue, graceRanOut: graceSince != nil, rotating: rotating, others: others,
                                     resetsIn: secs)
-                if gateOnly {
+                if heldOut {
+                    let reached = gateOnly ? "a limit is reached" : tripReason(shown)
+                    io.out("pace: \(reached), and nothing says when it resets. No room in \(PaceFormat.human(maxWait)) of waiting (--max-wait). Checkpoint and stop; tell the user.\(ended)\(missed)\n")
+                    if !gateOnly { progress(informedOthers(others)) }
+                } else if gateOnly {
                     let room = outlook == .possible ? " Another login has room: a switch to it would end the pause." : ""
                     io.out("pace: the limit resets \(PaceFormat.clock(left, now: io.now())), beyond --max-wait. Checkpoint and stop; tell the user when it resets.\(room)\(ended)\(missed)\n")
                 } else {
