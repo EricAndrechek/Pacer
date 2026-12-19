@@ -185,6 +185,13 @@ async function watchPause($, pause) {
   if (pause.isWatched) return
   pause.isWatched = true
   const began = await $.clock.now()
+  if (!attended) {
+    try {
+      $.ui.log(words.runBegins(pause))
+    } catch {
+      // A host without the line still waits.
+    }
+  }
   // Its length is known at its end. Until then, more than any.
   if (!attended) await moveCeiling($, SESSION_WAITS_MS).catch(() => {})
   const state = await outcome($, pause).catch(() => 'lost')

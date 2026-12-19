@@ -75,6 +75,11 @@ impl Io for Screen {
         self.clock.sleep(Duration::from_secs_f64(seconds.max(0.0)));
     }
 
+    #[cfg(unix)]
+    fn parent(&self) -> Option<u32> {
+        Some(std::os::unix::process::parent_id())
+    }
+
     /// In short sleeps, each measured by the clock on the wall: a computer that was
     /// suspended sleeps on for what was left, and what it waited for can be long past.
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {

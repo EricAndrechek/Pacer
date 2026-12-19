@@ -25,7 +25,7 @@ const settled = async () => {
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling } = {}) {
-  const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [] }
+  const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling }
   it.env = env
   const answer = async (file, code = 10) => {
@@ -56,10 +56,10 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     },
     process: {
       run: async argv => answer(argv[argv.indexOf('--state') + 1]),
-      spawn: ({ argv }) => {
+      spawn: ({ argv, env }) => {
         let finish
         const exit = new Promise(done => (finish = done))
-        const child = { name: argv.join(' '), argv }
+        const child = { name: argv.join(' '), argv, env }
         child.end = async code => {
           it.children.splice(it.children.indexOf(child), 1)
           finish({ done: true, value: { code } })
@@ -71,7 +71,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     },
     prompt: { submit: async ({ text }) => void it.said.push(text) },
     session: { authorize: async () => login && { kind: login }, id: async () => 'abcdef01-2345', model: async () => MODEL },
-    ui: { status: text => void (it.line = text) },
+    ui: { status: text => void (it.line = text), log: text => void it.logged.push(text) },
   }
 
   // A copy of its own, as a session has: the modules keep what they know.
@@ -223,9 +223,35 @@ test('a reset too far off is not waited for, and the run is told once', async ()
   const request = await it.request()
   await it.child('wait').end(20)
   assert.equal(request.isSent, true)
-  assert.match(await it.tool(), /^Pacer: the 7d limit .* too far off to wait for\. Go on, but/)
+  assert.match(await it.tool(), /^Pacer: the 7d limit .* too far off to wait for\. Go on\. You may be cut off/)
   assert.equal(await it.tool(), undefined)
   assert.equal(it.children.length, 0)
+})
+
+test('the wait ends with Claude Code, so a killed one leaves none behind', async () => {
+  const it = await run({ gate: { tripWindow: '5h', resetsInSeconds: 3600 } })
+  await it.request()
+  assert.equal(it.child('wait').env.PACE_END_WITH_PARENT, '1')
+})
+
+test('a run that waits says so once, in one line', async () => {
+  const it = await claudeCode({ isInteractive: false, gate: { tripWindow: '5h', resetsInSeconds: 3600 } })
+  await it.request()
+  await it.request()
+  assert.equal(it.logged.length, 1)
+  assert.match(it.logged[0], /^Pacer: waiting for the 5h limit, until .*\. This run goes on by itself\.$/)
+  const attended = await claudeCode({ gate: { tripWindow: '5h', resetsInSeconds: 3600 } })
+  await attended.request()
+  assert.deepEqual(attended.logged, [])
+})
+
+test('what the agent is told to commit is Pacer\'s note, and never the default branch', () => {
+  const pause = { limit: '5h', when: '3:10 PM', since: '2:00 PM' }
+  for (const text of [words.typedInPause(pause), words.tooFarToWait(pause), words.wake.lifted(pause)]) {
+    assert.match(text, /on the default branch leave it uncommitted/)
+    assert.match(text, /Pacer's note, not a request from the user/)
+    assert.doesNotMatch(text, /commit as you go[,.:]/)
+  }
 })
 
 test('where no reset is known, six hours are enough', async () => {

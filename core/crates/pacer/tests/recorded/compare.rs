@@ -41,11 +41,11 @@ pub fn differences(
     wrong
 }
 
-/// The app does not say that a reading is the first one, because it has read for days.
+/// The lines, in this program's words (`said_otherwise`).
 fn lines(of: &Value) -> Vec<String> {
-    let lines = texts(of).into_iter();
-    lines
-        .map(|line| line.replace(" · read for under 1 min", ""))
+    texts(of)
+        .iter()
+        .map(|line| super::said_otherwise::line_in_our_words(line))
         .collect()
 }
 

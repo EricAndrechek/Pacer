@@ -31,7 +31,13 @@ Arguments, with their environment variables: `--model NAME|auto|all`
 (`PACE_STATE`, `PACE_RUN`), `--pacing gate|informed` (`PACER_PACING`). For
 `status`, `--no-refresh`. For `wait`, `--interval S` (15, at least 5),
 `--max-wait S` (21600), `--switch-grace S` (600), `--resume-headroom N|auto`
-(`PACE_RESUME_HEADROOM`), `--until-pause`, `--through-next-pause`.
+(`PACE_RESUME_HEADROOM`), `--until-pause`, `--through-next-pause`, `--end-with-parent`
+(`PACE_END_WITH_PARENT`): it ends with exit 30 when the program that started it has
+ended. The plugin for agents asks for it, because a Claude Code that was killed
+leaves a wait nobody will read.
+
+`pacer accounts` counts a login's sessions over the last 15 minutes; the API's
+`activeSessions` counts 5, and `recentSessions` an hour.
 
 Scripts and agents match the exit code first, then words on stdout: `pace: GO`,
 `pace: PAUSE`, `pace: no Pacer`; from `status`, a first word of `go`, `paused:`,

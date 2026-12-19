@@ -168,7 +168,7 @@ impl Told<'_> {
     }
 
     /// That nothing said whose limits to judge, when there are several logins.
-    fn guess_note(&self) -> String {
+    pub fn guess_note(&self) -> String {
         let logins = self.sight.all.logins.len();
         let judged = self.sight.accounts().len();
         let guessed = match self.sight.whose {
@@ -179,19 +179,15 @@ impl Told<'_> {
         if !guessed || logins <= 1 {
             return String::new();
         }
-        let whose = match (judged > 1, self.gate_only()) {
-            (true, true) => "this verdict judges every login",
-            (true, false) => "these are every login's numbers, the most constrained deciding",
-            (false, true) => {
-                "this verdict is about the active login, which may not be the one billing you"
-            }
-            (false, false) => {
-                "these are the active login's numbers, which may not be the ones billing you"
-            }
+        // The same words under a go and under a pause.
+        let goes_by = if judged > 1 {
+            "every one of them, and the one nearest its limit decides"
+        } else {
+            "the active login, which may be the wrong one"
         };
         format!(
-            " ({logins} accounts signed in and this session could not be identified — {whose}; \
-             pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+            " ({logins} logins are signed in, and Pacer cannot tell which one this session uses. \
+             This goes by {goes_by}; pass --account to name the right one)"
         )
     }
 
@@ -281,7 +277,13 @@ impl Told<'_> {
 
     /// `pace: PAUSE …`
     pub fn pause(&self, stop: &Stop, prospect: Prospect) -> String {
-        let asides = [self.model_note(), self.doubt_note(), self.ahead_note()].concat();
+        let asides = [
+            self.model_note(),
+            self.doubt_note(),
+            self.ahead_note(),
+            self.guess_note(),
+        ]
+        .concat();
         if self.gate_only() {
             return format!("pace: PAUSE — {}{asides}", self.what_to_do(stop, prospect));
         }

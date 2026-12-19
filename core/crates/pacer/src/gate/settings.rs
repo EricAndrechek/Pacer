@@ -75,16 +75,19 @@ impl Settings {
         (self.model, self.model_note) = match runs {
             [] => (
                 String::new(),
-                "model auto: unknown — every window binds".to_owned(),
+                "model not known, so every limit counts".to_owned(),
             ),
-            [model] => (model.clone(), format!("model auto: detected {model}")),
+            [model] => (
+                model.clone(),
+                format!("model {model}, found from the session"),
+            ),
             // A parent and its subagents at once, and nothing here says which one asks.
             several => (
                 UNCLEAR.to_owned(),
                 format!(
-                    "model auto: ambiguous ({}) — account-wide windows only; pass --model to \
-                     gate on yours",
-                    several.join(",")
+                    "several models are running ({}), so only limits that cover every model \
+                     count; pass --model to name yours",
+                    several.join(", ")
                 ),
             ),
         };

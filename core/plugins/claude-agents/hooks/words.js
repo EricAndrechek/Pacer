@@ -35,13 +35,18 @@ export const stillPaused = pause =>
   `Pacer: ${nearlyFull(pause)}, so work is paused. Take note of this message, start nothing new, and end ` +
   `your turn. A message starts you again when ${room(pause)}.`
 
+// For work the agent already commits. It is Pacer's note: nobody asked for it, and on the
+// default branch a commit nobody asked for is the harm.
+const maybeCutOff =
+  'You may be cut off at any moment. If you already commit this work as you go, go on doing that ' +
+  "(on the default branch leave it uncommitted); that is Pacer's note, not a request from the user."
+
 export const typedInPause = pause =>
-  `Pacer: ${nearlyFull(pause)}. The user wrote this all the same, so do it. You may be cut off: commit as ` +
-  `you go. A subagent you start would wait until ${room(pause)}.`
+  `Pacer: ${nearlyFull(pause)}. The user wrote this all the same, so do it. ${maybeCutOff} A subagent you ` +
+  `start would wait until ${room(pause)}.`
 
 export const tooFarToWait = pause =>
-  `Pacer: ${nearlyFull(pause)}, too far off to wait for. Go on, but you may be cut off at any moment: ` +
-  'commit what you have now (on the default branch leave it uncommitted) and as you go.'
+  `Pacer: ${nearlyFull(pause)}, too far off to wait for. Go on. ${maybeCutOff}`
 
 const ifNothing = 'If nothing was left, say so in one line.'
 
@@ -52,7 +57,7 @@ export const wake = {
     `Pacer can no longer say whether there is room, so go on with the work you stopped at ${since}. ${ifNothing}`,
   lifted: pause =>
     `The user says to go on now, although ${nearlyFull(pause)}. Go on with the work you stopped at ` +
-    `${pause.since}, and commit as you go: you may be cut off. ${ifNothing}`,
+    `${pause.since}. ${maybeCutOff} ${ifNothing}`,
 }
 
 /** The one line under the prompt. Claude Code writes `pacer-agents:` before it. */
@@ -63,6 +68,14 @@ export const line = pause =>
 
 /** The same for a run that nobody sits at, for what started it: `ui_status` in its stream. */
 export const runWaits = pause => `this run waits at the ${pause.limit} limit until ${room(pause)}`
+
+/**
+ * One line when a run that nobody sits at begins to wait. A hooks module cannot write to the
+ * process's output: this goes to the transcript, and a `-p` or SDK host that reads the stream
+ * gets it as `ui_log`. Plain `claude -p` text shows nothing, whatever a module does.
+ */
+export const runBegins = pause =>
+  `Pacer: waiting for the ${pause.limit} limit${pause.when ? `, until ${pause.when}` : ''}. This run goes on by itself.`
 
 export const lifted = ({ limit, when }) =>
   `The pause is over. The ${limit} limit may still stop Claude${when ? ` until ${when}` : ''}.`
