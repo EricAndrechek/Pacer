@@ -186,132 +186,12 @@ if [ -z "${BUILD_OUTPUT}" ] || [ ! -d "${BUILD_OUTPUT}" ]; then
 fi
 echo "    built: ${BUILD_OUTPUT}"
 
-# 2b. Manually sign every binary inside the .app with Developer ID
-#     Application. This is what the eventual Sparkle release will use,
-#     and matters during dev too: Apple Development-signed binaries
-#     don't get a csreq blob written into TCC.db. Developer ID writes a
-#     populated csreq and the grant persists across launches. Signing
-#     inside-out (deepest first) is required so each enclosing bundle's
-#     signature seals the inner ones.
-SIGN_IDENTITY="${PACER_SIGN_IDENTITY}"
-APP_ENTITLEMENTS="${REPO_ROOT}/App/Pacer.entitlements"
-WIDGETS_ENTITLEMENTS="${REPO_ROOT}/Widgets/PacerWidgets.entitlements"
-CLI_ENTITLEMENTS="${REPO_ROOT}/CLI/pacer.entitlements"
-
-# When building under a non-default Team ID, the App Group string in the
-# entitlements must be re-prefixed to that team: macOS resolves the group
-# container only when the group's <TeamID> prefix matches the signing
-# cert's team. PacerStore derives the matching identifier from the signed
-# entitlement at runtime, so no source edits are needed — we just feed
-# codesign templated entitlements. Write them to temp copies so the
-# tracked .entitlements files stay clean.
-APP_ENTITLEMENTS_SIGN="${APP_ENTITLEMENTS}"
-WIDGETS_ENTITLEMENTS_SIGN="${WIDGETS_ENTITLEMENTS}"
-CLI_ENTITLEMENTS_SIGN="${CLI_ENTITLEMENTS}"
-if [ "${PACER_TEAM_ID}" != "${DEFAULT_TEAM_ID}" ]; then
-    ENT_TMP="$(mktemp -d)"
-    APP_ENTITLEMENTS_SIGN="${ENT_TMP}/Pacer.entitlements"
-    WIDGETS_ENTITLEMENTS_SIGN="${ENT_TMP}/PacerWidgets.entitlements"
-    CLI_ENTITLEMENTS_SIGN="${ENT_TMP}/pacer.entitlements"
-    sed "s/${DEFAULT_TEAM_ID}\.com\.ericandrechek\.pacer/${PACER_TEAM_ID}.com.ericandrechek.pacer/g" \
-        "${APP_ENTITLEMENTS}" > "${APP_ENTITLEMENTS_SIGN}"
-    sed "s/${DEFAULT_TEAM_ID}\.com\.ericandrechek\.pacer/${PACER_TEAM_ID}.com.ericandrechek.pacer/g" \
-        "${WIDGETS_ENTITLEMENTS}" > "${WIDGETS_ENTITLEMENTS_SIGN}"
-    sed "s/${DEFAULT_TEAM_ID}\.com\.ericandrechek\.pacer/${PACER_TEAM_ID}.com.ericandrechek.pacer/g" \
-        "${CLI_ENTITLEMENTS}" > "${CLI_ENTITLEMENTS_SIGN}"
-    echo "==> Templated App Group prefix -> ${PACER_TEAM_ID}.com.ericandrechek.pacer"
-fi
+# 2b. Sign every program in it with Developer ID Application, as releases are.
+#     Apple Development-signed ones don't get a csreq blob written into TCC.db;
+#     Developer ID writes one, and the grant persists across launches.
 echo
-echo "==> Signing with ${SIGN_IDENTITY}"
-
-sign() {
-    # $1 = entitlements file (or empty), $2 = path
-    #
-    # `--timestamp` (Apple's secure timestamp server) is REQUIRED for
-    # notarization. Same for `--options runtime` (Hardened Runtime).
-    local entitlements="$1"
-    local target="$2"
-    local args=(--force --options runtime --timestamp --sign "${SIGN_IDENTITY}")
-    [ -n "${entitlements}" ] && args+=(--entitlements "${entitlements}")
-    codesign "${args[@]}" "${target}"
-}
-
-# Debug-build dylibs (Pacer.debug.dylib, PacerWidgets.debug.dylib,
-# __preview.dylib) are produced by Xcode in Debug config and must be
-# signed by the SAME Team ID as the loading binary or dyld refuses to
-# load them. Sign these before the bundles that contain them.
-while IFS= read -r dylib; do
-    [ -e "${dylib}" ] && sign "" "${dylib}"
-done < <(find "${BUILD_OUTPUT}" -name "*.dylib" -type f)
-
-# Sparkle.framework ships with embedded XPC services + helper
-# executables (Autoupdate, Updater.app, Downloader.xpc, Installer.xpc).
-# All of them have to be signed by the same Team ID as the host app
-# or Sparkle's update flow will refuse to launch them. Sign deepest-
-# first so each enclosing seal covers the inner signatures. The Sparkle
-# README is explicit about this ordering; --deep is *not* the right
-# answer (it overwrites existing internal signatures, and Apple's docs
-# now flag it as deprecated).
-SPARKLE_FW="${BUILD_OUTPUT}/Contents/Frameworks/Sparkle.framework"
-if [ -d "${SPARKLE_FW}" ]; then
-    # XPC services (Downloader, Installer): bundle binary then bundle.
-    while IFS= read -r xpc; do
-        xpc_name="$(basename "${xpc}" .xpc)"
-        [ -e "${xpc}/Contents/MacOS/${xpc_name}" ] && \
-            sign "" "${xpc}/Contents/MacOS/${xpc_name}"
-        sign "" "${xpc}"
-    done < <(find "${SPARKLE_FW}" -name "*.xpc" -type d)
-
-    # The Autoupdate helper executable + the Updater.app helper bundle
-    # inside the framework's Versions/B/.
-    for helper in \
-        "${SPARKLE_FW}/Versions/Current/Autoupdate" \
-        "${SPARKLE_FW}/Versions/Current/Updater.app"; do
-        [ -e "${helper}" ] && sign "" "${helper}"
-    done
-
-    # Finally the framework itself. Sign by Versions/Current path so
-    # the version-resolved symlink chain stays valid.
-    sign "" "${SPARKLE_FW}"
-fi
-
-# Every other embedded framework (Sentry, since the telemetry work): one
-# signature each. Mirrors release.yml.
-while IFS= read -r fw; do
-    [ "$(basename "${fw}")" = "Sparkle.framework" ] && continue
-    sign "" "${fw}"
-done < <(find "${BUILD_OUTPUT}/Contents/Frameworks" -maxdepth 1 -name "*.framework" -type d)
-
-# PacerCore resource bundles ride along inside the app and the widget
-# extension; sign them so the parent seals don't break later.
-for bundle in \
-    "${BUILD_OUTPUT}/Contents/Resources/PacerCore_PacerCore.bundle" \
-    "${BUILD_OUTPUT}/Contents/PlugIns/PacerWidgets.appex/Contents/Resources/PacerCore_PacerCore.bundle"; do
-    [ -e "${bundle}" ] && sign "" "${bundle}"
-done
-
-# Widget extension binary, then the .appex itself.
-sign "${WIDGETS_ENTITLEMENTS_SIGN}" "${BUILD_OUTPUT}/Contents/PlugIns/PacerWidgets.appex/Contents/MacOS/PacerWidgets"
-sign "${WIDGETS_ENTITLEMENTS_SIGN}" "${BUILD_OUTPUT}/Contents/PlugIns/PacerWidgets.appex"
-
-# The `pacer` command line (#194), an app-like bundle with its own App Group
-# entitlement so it can read the store when the local API is off. Inside-out:
-# its resource bundle, then the bundle (which seals its executable), then,
-# below, the outer app.
-CLI_APP="${BUILD_OUTPUT}/Contents/Helpers/PacerCLI.app"
-[ -e "${CLI_APP}/Contents/Resources/PacerCore_PacerCore.bundle" ] && \
-    sign "" "${CLI_APP}/Contents/Resources/PacerCore_PacerCore.bundle"
-sign "${CLI_ENTITLEMENTS_SIGN}" "${CLI_APP}"
-
-# The crash relauncher (#412): a bare tool with no entitlements.
-sign "" "${BUILD_OUTPUT}/Contents/Helpers/PacerRelauncher"
-
-# Outer app bundle last, so its signature covers everything inside.
-sign "${APP_ENTITLEMENTS_SIGN}" "${BUILD_OUTPUT}"
-
-# Verify the whole bundle is consistent before installing.
-codesign --verify --deep --strict --verbose=2 "${BUILD_OUTPUT}" 2>&1 \
-    | grep -v "^$" | head -5
+echo "==> Signing with ${PACER_SIGN_IDENTITY}"
+PACER_TEAM_ID="${PACER_TEAM_ID}" "${REPO_ROOT}/bin/sign-app.sh" "${BUILD_OUTPUT}" "${PACER_SIGN_IDENTITY}"
 echo "    signed."
 
 # 2c. Notarize. Apple's notary service issues a ticket the system
@@ -522,8 +402,13 @@ fi
 #    Pacer.app inside it.
 echo
 echo "==> Installing to ${INSTALLED_APP}"
+# Whole and at once, as Sparkle does it: macOS starts the engine again by itself as soon as it
+# has seen its file replaced, and must never find half a file there.
+INCOMING="${INSTALL_DIR}/.Pacer.incoming"
+rm -rf "${INCOMING}"
+cp -R "${BUILD_OUTPUT}" "${INCOMING}"
 rm -rf "${INSTALLED_APP}"
-cp -R "${BUILD_OUTPUT}" "${INSTALL_DIR}/"
+mv "${INCOMING}" "${INSTALLED_APP}"
 
 # 5. Ensure log directory exists. The app process writes its own
 #    timestamped log lines into PacerDaemon.err.log here (the file
