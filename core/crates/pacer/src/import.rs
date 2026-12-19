@@ -222,6 +222,10 @@ fn requests(check: &Check) -> Vec<String> {
             requests.otherwise,
             "that a transcript or telemetry tells otherwise, which counts",
         ),
+        (
+            requests.moved,
+            "that a transcript tells the same, at another time",
+        ),
         (requests.missing, "MISSING"),
         (requests.wrong, "WRONG"),
         (requests.uneven, "DAYS OF A MODEL THAT DO NOT COME OUT EVEN"),

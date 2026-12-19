@@ -1,9 +1,13 @@
-//! Every request: by day and model, and one by one where the two do not say the same.
+//! Every request, one by one, and the sums of each day and model.
+//!
+//! Millions of them have to be in memory at once for that, so of each there is only what
+//! tells whether it is the same: some 40 bytes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::AddAssign;
 
-use pacer_domain::{Day, Request, TRANSCRIPT, Tokens, UtcMs, Zone, settle};
+use pacer_domain::{Day, ModelId, Request, TRANSCRIPT, Tokens, UtcMs, Zone, settle};
 use pacer_ports::{Bucket, Dim, Filter, Grain, Store, UsageQuery};
 use pacer_source_claude::provider;
 
@@ -15,16 +19,14 @@ use crate::requests::{Taken, Why, samples};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Requests looked at one by one at a time, so that a store where every day differs needs
-/// no more memory than one where none does. Only more time.
-const AT_ONCE: i64 = 200_000;
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Requests {
     /// Rows of the old file.
     pub there: u64,
     /// Of those, the ones that a transcript or telemetry tells otherwise. Their word counts.
     pub otherwise: u64,
+    /// And those that a transcript tells the same, with another time of the same answer.
+    pub moved: u64,
     pub left: BTreeMap<Why, u64>,
     /// Neither here nor left out by a rule.
     pub missing: u64,
@@ -36,7 +38,7 @@ pub struct Requests {
     pub never_read: u64,
     /// Here from another file of the app's.
     pub of_another_file: u64,
-    /// Days of a model whose sums do not come out even with all of these.
+    /// Days of a model whose sums are not those of the requests that were compared.
     pub uneven: u64,
 }
 
@@ -48,7 +50,8 @@ impl Requests {
     /// Rows that are here as they are there.
     pub fn same(&self) -> u64 {
         let left: u64 = self.left.values().sum();
-        self.there - (self.otherwise + left + self.missing + self.wrong).min(self.there)
+        self.there
+            - (self.otherwise + self.moved + left + self.missing + self.wrong).min(self.there)
     }
 }
 
@@ -57,7 +60,7 @@ impl Requests {
 pub struct Counts(pub [i64; 7]);
 
 impl Counts {
-    /// All but the thinking. An older app did not know of it, so there can be more here.
+    /// All but the thinking.
     fn plain(&self) -> &[i64] {
         &self.0[..6]
     }
@@ -69,10 +72,6 @@ impl Counts {
 
     fn thinking(&self) -> i64 {
         self.0[6]
-    }
-
-    fn says_all_of(&self, other: &Self) -> bool {
-        self.plain() == other.plain() && self.thinking() >= other.thinking()
     }
 }
 
@@ -102,7 +101,7 @@ impl From<&Tokens> for Counts {
 pub type Group<D> = (D, Option<String>);
 
 /// What the store answers for each day and model.
-pub fn here(store: &dyn Store, zone: Zone) -> Result<BTreeMap<Group<Day>, (Counts, f64, u64)>> {
+pub fn counted(store: &dyn Store, zone: Zone) -> Result<BTreeMap<Group<Day>, (Counts, f64, u64)>> {
     let query = UsageQuery {
         filter: Filter {
             providers: Some(BTreeSet::from([provider()])),
@@ -159,222 +158,181 @@ fn there(old: &OldStore) -> Result<BTreeMap<Group<Day>, Counts>> {
     Ok(groups)
 }
 
-fn day_of(at: UtcMs) -> Day {
-    Day(at.0.div_euclid(DAY_MS))
-}
-
-/// What one row or one request says, without its ids.
+/// What one row or one request says, in short.
+#[derive(Clone, Copy)]
 struct Said {
     at: UtcMs,
-    model: Option<String>,
-    counts: Counts,
-    source: Source,
-    /// Never what is only from the old store. So if it is, somebody else knew the end.
-    finished: bool,
+    /// Stands for the model and the five kinds of tokens.
+    used: u64,
+    thinking: i64,
+    by: By,
 }
 
+/// Whose word it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
+enum By {
     Transcript,
     OldStore,
+    /// Also when telemetry knew the end of what is else from the old store.
     Another,
 }
 
 impl Said {
-    fn of(request: &Request) -> Self {
+    fn of(at: UtcMs, model: Option<&str>, counts: &Counts, by: By) -> Self {
+        let mut hasher = DefaultHasher::new();
+        (model, counts.plain()).hash(&mut hasher);
         Self {
-            at: request.at,
-            model: request.model.as_ref().map(ToString::to_string),
-            counts: Counts::from(&request.tokens),
-            finished: request.finished,
-            source: match request.source.as_str() {
-                TRANSCRIPT => Source::Transcript,
-                SOURCE => Source::OldStore,
-                _ => Source::Another,
-            },
+            at,
+            used: hasher.finish(),
+            thinking: counts.thinking(),
+            by,
         }
     }
 
-    fn group(&self) -> Group<Day> {
-        (day_of(self.at), self.model.clone())
+    /// Nothing from the old store is ever finished. So if it is, somebody else knew the end.
+    fn by(request: &Request) -> By {
+        match request.source.as_str() {
+            TRANSCRIPT => By::Transcript,
+            SOURCE if !request.finished => By::OldStore,
+            _ => By::Another,
+        }
+    }
+}
+
+type Days = BTreeMap<Group<Day>, Counts>;
+
+/// What counts of every request here, by what tells them apart.
+struct Here {
+    requests: HashMap<u64, Said>,
+    days: Days,
+    known: Known,
+}
+
+impl Here {
+    fn read(store: &dyn Store) -> Result<Self> {
+        let mut here = Self {
+            requests: HashMap::new(),
+            days: Days::new(),
+            known: Known::default(),
+        };
+        let is_ours = |request: &Request| request.provider == provider();
+        // Nearly all have one copy. Only the others have to be put together, so that no more
+        // of them than those are ever here as they are.
+        let (mut once, mut often) = (HashSet::new(), HashSet::new());
+        every_request(store, |request| {
+            here.known.add(&request);
+            let group = group(&request);
+            if is_ours(&request) && !once.insert(group) {
+                often.insert(group);
+            }
+        })?;
+        drop(once);
+        let mut copies: HashMap<_, Vec<Request>> = HashMap::new();
+        every_request(store, |request| {
+            if !is_ours(&request) {
+            } else if often.contains(&group(&request)) {
+                copies.entry(request.group()).or_default().push(request);
+            } else {
+                here.count(&request);
+            }
+        })?;
+        for request in copies.into_values().flat_map(settle) {
+            here.count(&request);
+        }
+        Ok(here)
     }
 
-    /// Whether it says what the row does. A transcript may know more.
-    fn is_same(&self, row: &Self) -> bool {
-        let is_exact = self.source == Source::Transcript || self.counts == row.counts;
-        is_exact
-            && (self.at, &self.model) == (row.at, &row.model)
-            && self.counts.says_all_of(&row.counts)
+    fn count(&mut self, request: &Request) {
+        let counts = Counts::from(&request.tokens);
+        let model = request.model.as_ref().map(ModelId::as_str);
+        let said = Said::of(request.at, model, &counts, Said::by(request));
+        self.requests.insert(number(request, None), said);
+        add(&mut self.days, request.at, model, counts);
     }
+}
+
+fn group(request: &Request) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    request.group().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn add(days: &mut Days, at: UtcMs, model: Option<&str>, counts: Counts) {
+    let day = Day(at.0.div_euclid(DAY_MS));
+    *days.entry((day, model.map(str::to_owned))).or_default() += counts;
 }
 
 pub fn check(old: &OldStore, store: &dyn Store) -> Result<Requests> {
-    let (there, here) = (there(old)?, here(store, Zone::utc())?);
+    let mut here = Here::read(store)?;
     let mut found = Requests::default();
-    let sql = format!(
-        "SELECT count(*), max({}) FROM {}",
-        ms_of("ZSAMPLEDAT"),
-        REQUESTS.name
-    );
+    let mut theirs = Days::new();
     let mut last = UtcMs(i64::MIN);
-    old.each(&sql, [], |row| {
-        found.there = int(row, 0)?.unwrap_or(0).unsigned_abs();
-        last = UtcMs(int(row, 1)?.unwrap_or(i64::MIN));
-        Ok(true)
-    })?;
-
-    // Only what differs is looked at one by one.
-    let mut days: BTreeMap<Day, i64> = BTreeMap::new();
-    let groups: BTreeSet<_> = there.keys().chain(here.keys()).collect();
-    for group in groups {
-        let there = there.get(group).copied().unwrap_or_default();
-        let here = here
-            .get(group)
-            .map(|(counts, ..)| *counts)
-            .unwrap_or_default();
-        if !here.says_all_of(&there) {
-            *days.entry(group.0).or_default() += there.0[0] + here.0[0];
-        }
-    }
-    let undated = there_undated(old)?;
-    if days.is_empty() && undated == 0 {
-        return Ok(found);
-    }
-
-    let known = Known::read(store)?;
-    let some = days.into_iter().collect::<Vec<_>>();
-    let mut part = BTreeSet::new();
-    let mut size = 0;
-    for (index, (day, requests)) in some.iter().enumerate() {
-        part.insert(*day);
-        size += requests;
-        if size >= AT_ONCE || index + 1 == some.len() {
-            let part = std::mem::take(&mut part);
-            size = 0;
-            one_by_one(old, store, &known, &part, last, (&there, &here), &mut found)?;
-        }
-    }
-    if undated > 0 {
-        *found.left.entry(Why::Unreadable).or_default() += undated;
-    }
-    Ok(found)
-}
-
-/// Rows that are in no day.
-fn there_undated(old: &OldStore) -> Result<u64> {
-    let sql = format!(
-        "SELECT count(*) FROM {} WHERE ZSAMPLEDAT IS NULL",
-        REQUESTS.name
-    );
-    let mut count = 0;
-    old.each(&sql, [], |row| {
-        count = int(row, 0)?.unwrap_or(0).unsigned_abs();
-        Ok(true)
-    })?;
-    Ok(count)
-}
-
-type Sums<'a> = (
-    &'a BTreeMap<Group<Day>, Counts>,
-    &'a BTreeMap<Group<Day>, (Counts, f64, u64)>,
-);
-
-/// Every row of these days, and every request here. Two copies of one request can be on two
-/// sides of a midnight, so the days around them are looked at too, and what belongs to
-/// those is left to them.
-fn one_by_one(
-    old: &OldStore,
-    store: &dyn Store,
-    known: &Known,
-    days: &BTreeSet<Day>,
-    last: UtcMs,
-    (there, here): Sums,
-    found: &mut Requests,
-) -> Result<()> {
-    let is_near = |day: Day| (-1..=1).any(|by| days.contains(&Day(day.0 + by)));
-    let mut copies: HashMap<_, Vec<Request>> = HashMap::new();
-    every_request(store, |request| {
-        if is_near(day_of(request.at)) && request.provider == provider() {
-            copies.entry(request.group()).or_default().push(request);
-        }
-    })?;
-    let mut counted: HashMap<u64, Said> = HashMap::new();
-    for request in copies.into_values().flat_map(settle) {
-        counted.insert(number(&request, None), Said::of(&request));
-    }
-
-    let mut ours: BTreeMap<Group<Day>, Counts> = BTreeMap::new();
-    for said in counted.values() {
-        *ours.entry(said.group()).or_default() += said.counts;
-    }
-    let mut theirs: BTreeMap<Group<Day>, Counts> = BTreeMap::new();
     // Of those without a key. A key is there once.
     let mut seen: HashSet<u64> = HashSet::new();
     samples(old, i64::MIN, store.id(), |sample| {
-        let Some(at) = sample.at.filter(|at| is_near(day_of(*at))) else {
-            return Ok(true);
-        };
+        found.there += 1;
         let [input, output, cache_read, cache_5m, cache_1h] =
             sample.counts.map(|count| count.unwrap_or(0));
         let thinking = sample.thinking.unwrap_or(0);
-        let row = Said {
-            at,
-            model: sample.model,
-            counts: Counts([1, input, output, cache_read, cache_5m, cache_1h, thinking]),
-            source: Source::OldStore,
-            finished: false,
-        };
-        *theirs.entry(row.group()).or_default() += row.counts;
-        let is_mine = days.contains(&day_of(at));
-        let made = match sample.made {
-            Ok(made) => made,
-            Err(why) => {
-                *found.left.entry(why).or_default() += u64::from(is_mine);
-                return Ok(true);
-            }
-        };
-        let here = counted.remove(&number(&made.request, None));
-        if !is_mine {
-            return Ok(true);
+        let counts = Counts([1, input, output, cache_read, cache_5m, cache_1h, thinking]);
+        if let Some(at) = sample.at {
+            last = last.max(at);
+            add(&mut theirs, at, sample.model.as_deref(), counts);
         }
-        let is_first = !made.has_no_key || seen.insert(number(&made.request, None));
-        match (made.taken(known), here) {
+        let (Some(at), Ok(made)) = (sample.at, &sample.made) else {
+            let why = sample.made.err().unwrap_or(Why::Unreadable);
+            *found.left.entry(why).or_default() += 1;
+            return Ok(true);
+        };
+        let row = Said::of(at, sample.model.as_deref(), &counts, By::OldStore);
+        let name = number(&made.request, None);
+        let is_first = !made.has_no_key || seen.insert(name);
+        match (made.taken(&here.known), here.requests.remove(&name)) {
             (Taken::Left(why), None) => *found.left.entry(why).or_default() += 1,
             (_, None) if !is_first => *found.left.entry(Why::Twice).or_default() += 1,
             (_, None) => found.missing += 1,
-            (_, Some(here)) if here.is_same(&row) => {}
-            (_, Some(here)) if here.source == Source::Transcript || here.finished => {
-                found.otherwise += 1;
-            }
-            (_, Some(_)) => found.wrong += 1,
+            (_, Some(here)) => found.compare(&row, &here),
         }
         Ok(true)
     })?;
-    for said in counted
-        .values()
-        .filter(|said| days.contains(&day_of(said.at)))
-    {
-        match said.source {
-            Source::OldStore => found.of_another_file += 1,
+    for said in here.requests.values() {
+        match said.by {
+            By::OldStore => found.of_another_file += 1,
             _ if said.at > last => found.newer += 1,
             _ => found.never_read += 1,
         }
     }
+    // What was looked at one by one has to be all that the two count, or it says nothing.
+    let counted = counted(store, Zone::utc())?;
+    let counted: Days = counted
+        .into_iter()
+        .map(|(group, (counts, ..))| (group, counts))
+        .collect();
+    found.uneven = uneven(&counted, &here.days) + uneven(&there(old)?, &theirs);
+    Ok(found)
+}
 
-    let groups = there
-        .keys()
-        .chain(here.keys())
-        .filter(|(day, _)| days.contains(day));
-    let groups: BTreeSet<_> = groups.collect();
-    for group in groups {
-        let sums = here
-            .get(group)
-            .map(|(counts, ..)| *counts)
-            .unwrap_or_default();
-        let is_ours = sums == ours.get(group).copied().unwrap_or_default();
-        let sums = there.get(group).copied().unwrap_or_default();
-        let is_theirs = sums == theirs.get(group).copied().unwrap_or_default();
-        found.uneven += u64::from(!is_ours || !is_theirs);
+impl Requests {
+    fn compare(&mut self, row: &Said, here: &Said) {
+        let is_used = row.used == here.used;
+        match here.by {
+            By::OldStore => {
+                let is_same = is_used && row.at == here.at && row.thinking == here.thinking;
+                self.wrong += u64::from(!is_same);
+            }
+            // The app did not always know of thinking.
+            _ if !is_used || row.thinking > here.thinking => self.otherwise += 1,
+            _ => self.moved += u64::from(row.at != here.at),
+        }
     }
-    Ok(())
+}
+
+/// How many days of a model are not the same in both.
+fn uneven(one: &Days, other: &Days) -> u64 {
+    let groups: BTreeSet<_> = one.keys().chain(other.keys()).collect();
+    let uneven = groups.into_iter().filter(|group| {
+        let of = |days: &Days| days.get(*group).copied().unwrap_or_default();
+        of(one) != of(other)
+    });
+    uneven.count() as u64
 }

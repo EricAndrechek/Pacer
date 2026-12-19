@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pacer_domain::Zone;
 use pacer_ports::Store;
 
-use super::requests::{Group, here};
+use super::requests::{Group, counted};
 use crate::error::Result;
 use crate::old::{DAYS, OldStore, filled, int, real};
 
@@ -31,7 +31,7 @@ pub fn check(old: &OldStore, store: &dyn Store, zone: &Zone) -> Result<Cost> {
     if !old.has(&DAYS) {
         return Ok(cost);
     }
-    let here: BTreeMap<Group<String>, _> = here(store, zone.clone())?
+    let here: BTreeMap<Group<String>, _> = counted(store, zone.clone())?
         .into_iter()
         .map(|((day, model), of)| ((day.to_string(), model), of))
         .collect();
