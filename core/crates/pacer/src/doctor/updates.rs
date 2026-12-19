@@ -1,15 +1,25 @@
-//! Whether the daemon's looks for a newer version have been failing.
+//! Whether the daemon's looks for a newer version have been failing. Where it does not look,
+//! there is nothing to say: what is written down is from before that was turned off.
 
 use pacer_domain::UtcMs;
 
 use super::Check;
+use crate::open::Pacer;
 use crate::setup::Here;
+use crate::update;
 use crate::update::trouble::{Trouble, since};
 
 const ABOUT: &str = "updates";
 
-pub fn look(here: &Here, now: UtcMs, checks: &mut Vec<Check>) {
-    if let Some(trouble) = Trouble::read(&here.data).filter(Trouble::is_to_say) {
+pub fn look(here: &Here, pacer: Option<&Pacer>, now: UtcMs, checks: &mut Vec<Check>) {
+    let Some(trouble) = Trouble::read(&here.data).filter(Trouble::is_to_say) else {
+        return;
+    };
+    // Without a store nobody knows whether it is on, and the daemon does not look either.
+    let is_on = pacer.is_some_and(|pacer| {
+        update::Here::find().is_ok_and(|here| here.updates_itself(pacer.store.as_ref()))
+    });
+    if is_on {
         checks.push(finding(&trouble, now));
     }
 }

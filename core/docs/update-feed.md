@@ -67,7 +67,9 @@ before then (`pacer-sign renew`). An expired feed stops updates, not Pacer.
 it remembers over a restart (`update-looked` in the data folder). When nobody answers it
 tries again every hour. Each reason why there was no update is in its log once, and the last outcome is in
 `update-trouble.json` in the data folder: `pacer doctor` says that updates fail after two looks in
-a row that did, or at once for a feed that was refused, and asks the network nothing itself.
+a row that did, or at once for a feed that was refused, and asks the network nothing itself. It is
+gone after the next look or update that went well, whoever asked for it, and nothing is said while
+the daemon does not look.
 The install script also replaces a program that is byte for byte one of the builds in the feed, when
 the note in the data folder is gone; any other file of that name is left alone.
 `pacer update --automatic on|off` is the switch, a setting of this computer

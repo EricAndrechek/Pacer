@@ -77,6 +77,10 @@ fn why(error: &UpdateError) -> String {
             why: NetworkError::Unreachable | NetworkError::TooSlow,
             ..
         } => "the update server cannot be reached".to_owned(),
+        UpdateError::Network {
+            why: NetworkError::Status(status),
+            ..
+        } => format!("the update server answered with an error (HTTP {status})"),
         UpdateError::Network { .. } => "the connection broke off or was not secure".to_owned(),
         UpdateError::FeedNotOurs | UpdateError::BuildNotOurs => {
             "what the server sent did not come from Pacer, so it was not installed".to_owned()
@@ -135,6 +139,14 @@ mod tests {
         let refused = Trouble::read(&data).unwrap();
         assert!(refused.is_to_say() && refused.refused);
         assert!(refused.why.contains("did not come from Pacer"));
+        let gone = UpdateError::Network {
+            what: "the update feed",
+            why: NetworkError::Status(503),
+        };
+        assert_eq!(
+            why(&gone),
+            "the update server answered with an error (HTTP 503)"
+        );
         let _ = fs::remove_dir_all(&data);
     }
 }
