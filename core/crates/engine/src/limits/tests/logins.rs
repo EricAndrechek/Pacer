@@ -140,7 +140,7 @@ fn a_session_that_is_not_heard_has_lost_its_account() {
     assert_eq!(world.session("s1").account.as_deref(), Some("acme"));
 }
 
-/// Review, finding 14: many windows of five hours begin with the hour.
+/// Review, finding 14: many short windows begin with the hour.
 #[test]
 fn two_logins_are_one_only_when_the_week_agrees() {
     let acme = [

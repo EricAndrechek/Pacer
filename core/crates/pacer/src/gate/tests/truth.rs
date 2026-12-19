@@ -19,7 +19,7 @@ use pacer_platform_native::Locations;
 use pacer_ports::testing::ManualClock;
 use pacer_ports::{Clock, Rederive, Store, WriterRole};
 use pacer_store_sqlite::SqliteStore;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::super::known::{Io, Known};
 use super::super::terminal::FromStore;
@@ -48,6 +48,20 @@ const ROOMY: i64 = 40;
 const MODELS: [&str; 3] = ["claude-fable-5-1", "claude-opus-5-5", "claude-haiku-5-5"];
 /// What the server calls the limits of the first two. The other has none of its own.
 const NUMBERS: [&str; 2] = ["1", "0123456789ab"];
+
+/// What Claude Code told a plugin once, the short window and then the week. Only the crate
+/// that knows Claude Code has their names.
+const USAGE: &str = include_str!("../../../../source-claude/src/readings/tests/usage-message.json");
+
+/// The two windows that every way of telling has, with the names that Claude Code gives them.
+fn windows() -> [(Which, String); 2] {
+    let told: Value = serde_json::from_str(USAGE).unwrap();
+    [Which::Short, Which::Week].map(|which| {
+        let nth = usize::from(which == Which::Week);
+        let kind = told["usage"][nth]["kind"].as_str().unwrap();
+        (which, kind.to_owned())
+    })
+}
 
 /// The same throws each time.
 struct Dice(u64);
@@ -410,8 +424,7 @@ impl World {
     }
 
     fn usage(&mut self, nth: usize, limits: &BTreeMap<Which, Limit>) {
-        let names = [(Which::Short, "five_hour"), (Which::Week, "seven_day")];
-        let usage = names.into_iter().filter_map(|(which, kind)| {
+        let usage = windows().into_iter().filter_map(|(which, kind)| {
             let limit = limits.get(&which)?;
             let resets = stamp(UtcMs(limit.resets));
             Some(json!({"kind": kind, "percentUsed": limit.level, "resetsAt": resets}))
@@ -426,9 +439,8 @@ impl World {
     fn statusline(&mut self, nth: usize, limits: &BTreeMap<Which, Limit>) {
         let here = self.here();
         let session = &mut self.sessions[nth];
-        let names = [(Which::Short, "five_hour"), (Which::Week, "seven_day")];
         let mut levels = json!({});
-        for (which, kind) in names {
+        for (which, kind) in windows() {
             if let Some(limit) = limits.get(&which) {
                 levels[kind] =
                     json!({"used_percentage": limit.level, "resets_at": limit.resets / 1000});
