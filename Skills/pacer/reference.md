@@ -325,7 +325,10 @@ own `PACE_RUN`; that still works.)
 - `--max-age S` (default 900 = 15 min): how old a state file may be before
   `status` re-gates it (or, with `--no-refresh`, calls it stale). A GO's own
   projected expiry (`goUntil` in the state file) can only shorten it. It is
-  also how long `wait` holds a pause through an unreadable API before giving up.
+  also how long `wait` holds a pause while Pacer cannot be read (exit 2, or 4
+  when Pacer refuses the request). Only when Pacer does not answer at all, and
+  the pause's reset is known and within `--max-wait`, does it hold until that
+  reset instead, and then resumes. It keeps asking; any answer decides.
 - `--resume-headroom N|auto` (default auto; `PACE_RESUME_HEADROOM`): the points
   `wait` needs below the paused window's limit on a newly switched-to login
   before it resumes onto it. `auto` is 20 minutes at the higher of the old

@@ -2081,6 +2081,9 @@ final class PaceRun {
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
         var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
+        // The first look of the silence this wait is in: nothing answered since
+        // the last reading.
+        var silentSince: Date?
         // The switcher's next room this wait last held a far-off pause for,
         // and the one it last said it was waiting for, as it printed it.
         var roomHeld: Date?, roomAnnounced: (at: Date, text: String)?
@@ -2114,25 +2117,35 @@ final class PaceRun {
                 // A blip is not a reset: Pacer restarts itself for updates, and
                 // "the server went away" at 95% must not read as "go ahead".
                 if everRead, (fetchReason ?? "off") != "auth" {
-                    fails += 1
-                    // A pause with a reset already known does not end early
-                    // because Pacer went away: that reset is when it ends,
-                    // however long Pacer is gone, and then work resumes. With
-                    // no known reset, `--max-age` below is all there is.
-                    if let anchor = held, let reset = anchor.resetsAt {
-                        if io.now() < reset {
-                            if fails == 1 {
-                                progress("pace: Pacer stopped answering (\(fetchReason ?? "off")) — holding the pause until its reset, not resuming.\n")
+                    // Only while Pacer says nothing at all, and only for a
+                    // reset this wait may sleep to: a pause with one does not
+                    // end early because Pacer went away. It keeps asking, and
+                    // the next answer decides. Judged from when the silence
+                    // began, so it never holds for longer than `--max-wait`.
+                    // Any answer without windows (signed out, a request
+                    // refused), and any other pause (a week held for a
+                    // switch), has `--max-age` below and no more: held to a
+                    // known reset too, they kept a wait for hours or days.
+                    if (fetchReason ?? "off") == "off", let anchor = held, let reset = anchor.resetsAt {
+                        let since = silentSince ?? io.now()
+                        let first = silentSince == nil
+                        silentSince = since
+                        if reset.timeIntervalSince(since) <= TimeInterval(maxWait) {
+                            if io.now() < reset {
+                                if first {
+                                    progress("pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.\n")
+                                }
+                                io.sleep(TimeInterval(interval))
+                                continue
                             }
-                            io.sleep(TimeInterval(interval))
-                            continue
+                            // Not a GO on file: nothing confirmed the room, so `status` gates again.
+                            writeState("unknown", note: "\(anchor.trip.label) reset was due and Pacer was not answering")
+                            io.out(gateOnly ? "pace: the limit has reset and Pacer is not answering. Resume.\(rearmText)\n"
+                                   : "pace: reset — the \(anchor.trip.label) window was due to roll over and Pacer is not answering to confirm it. Resume.\(rearmText)\n")
+                            throw PaceExit(code: 0)
                         }
-                        // Not a GO on file: nothing confirmed the room, so `status` gates again.
-                        writeState("unknown", note: "\(anchor.trip.label) reset was due and Pacer was not answering")
-                        io.out(gateOnly ? "pace: the limit has reset and Pacer is not answering. Resume.\(rearmText)\n"
-                               : "pace: reset — the \(anchor.trip.label) window was due to roll over and Pacer is not answering to confirm it. Resume.\(rearmText)\n")
-                        throw PaceExit(code: 0)
                     }
+                    fails += 1
                     if fails * interval < maxAge {
                         if fails == 1 {
                             progress("pace: Pacer stopped answering (\(fetchReason ?? "off")) — holding the pause, not resuming.\n")
@@ -2148,6 +2161,7 @@ final class PaceRun {
             }
             everRead = true
             fails = 0
+            silentSince = nil
             try requireSelection(judging: true)
             func noteBurns() {
                 for row in rows {

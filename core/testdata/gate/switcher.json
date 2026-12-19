@@ -150,6 +150,39 @@
       ]
     },
     {
+      "name": "pacer-gone-while-holding-for-a-switch",
+      "proves": "The week's reset is known but past --max-wait, so silence is not held through until then: 15 minutes, then exit 2.",
+      "rule": "T6",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 400000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 12, "resets_in": 500000, "read_ago": 60}
+        ],
+        "switcher": {"active": "acme0001", "holding": false, "running": true, "targets": ["glob0002"]}
+      },
+      "changes": [{"at": 120, "world": {"pacer": "off"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 2,
+            "took": 1185,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% — the account switcher has a login with room; waiting up to 10m for the switch (the window itself resets Mon 12:06 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
+              "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and Pacer's data could not be opened. Proceeding ungated.",
+              "pace: cannot gate; proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
       "name": "a-target-that-is-this-login-is-no-switch",
       "proves": "A switcher whose only target is the login it is on has nowhere to go.",
       "rule": "R1",

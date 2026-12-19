@@ -98,7 +98,7 @@ vectors hold every line whole.
 | T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds. Room at the first look is exit 0, nothing printed. | now |
 | T4 | If another window is full by then, it waits for that one in turn. | now |
 | T5 | A reset further off than `--max-wait` is exit 20, at once. | now |
-| T6 | Pacer unreadable at the first look is 2 or 4. Later, in a pause with a known reset, it holds until that reset and then resumes (0), however long; with none, it holds for `--max-age` and exits 2. A refused token ends it at once. | now |
+| T6 | Pacer unreadable at the first look is 2 or 4. Later, a wait holds for `--max-age`, then exits with that code; a refused token ends it at once. Only silence (E1's no answer) is held through for longer: in a pause whose known reset was at most `--max-wait` away when the silence began, until that reset, which then resumes (0). It asks all the while, and the first answer decides, an empty or refused one too: that has `--max-age` of its own. | now |
 | T7 | `--through-next-pause` is silent until a pause, then waits it out. | now |
 | T8 | `--until-pause` is silent until a pause, records it and exits 10. This is how several sessions on one login stop together: the level and the burn are the login's, so they include everyone, and every session's watch sees the same reading. | now |
 

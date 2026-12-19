@@ -649,6 +649,140 @@
       ]
     },
     {
+      "name": "a-server-error-in-a-wait-holds-like-silence",
+      "proves": "A 5xx that stays after its three tries is no answer either: held until the known reset.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"pacer": "503"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 3015,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~50m for reset (Wed 9:50 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+              "pace: reset — the 5h window was due to roll over and Pacer is not answering to confirm it. Resume."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "pacer-back-after-an-hour-decides",
+      "proves": "The hold through silence asks all the while: the first answer, a login with room here, ends it long before the reset.",
+      "rule": "T6",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 9000, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 12000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 400000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {"at": 60, "world": {"pacer": "off"}},
+        {
+          "at": 3600,
+          "world": {
+            "logins": [
+              {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
+              {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
+            ],
+            "pacer": "up"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 3606,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~2h 30m for reset (Wed 11:30 AM)…",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+              "pace: account switched (acme0001 → glob0002) — headroom on the new login (5h 12%, 7d 30%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T10:15:06Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-windows-in-a-wait-ends-it-after-max-age",
+      "proves": "Pacer answers and has no windows (signed out, or a login it has no readings of): that is no silence, so the known reset is not held for. 15 minutes, then exit 2.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 16000, "read_ago": 60}]},
+      "changes": [{"at": 90, "world": {"pacer": "no windows"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 2,
+            "took": 975,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~4h 26m for reset (Wed 1:26 PM)…",
+              "pace: Pacer stopped answering (empty) — holding the pause, not resuming.",
+              "pace: Pacer answered but reported no rate-limit windows yet — it may not have polled since launch. Proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-refused-request-in-a-wait-ends-it-after-max-age",
+      "proves": "Nor is a 404 silence: 15 minutes, then exit 4.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 16000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"pacer": "404"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 4,
+            "took": 945,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~4h 26m for reset (Wed 1:26 PM)…",
+              "pace: Pacer stopped answering (http) — holding the pause, not resuming."
+            ],
+            "err": ["pace: Pacer answered HTTP 404 at http://127.0.0.1:7223/metrics: refused. NOT gating."],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-windows-after-a-long-silence-has-its-own-fifteen-minutes",
+      "proves": "Pacer comes back empty after an hour of silence: the hour does not count against it, and it does not hold on either. 15 minutes of that answer, then exit 2.",
+      "rule": "T6",
+      "world": {"readings": [{"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 16000, "read_ago": 60}]},
+      "changes": [{"at": 60, "world": {"pacer": "off"}}, {"at": 3600, "world": {"pacer": "no windows"}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 2,
+            "took": 4491,
+            "out": [
+              "pace: 5h at 99% >= safe limit 98% — waiting ~4h 26m for reset (Wed 1:26 PM)…",
+              "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+              "pace: Pacer stopped answering (empty) — holding the pause, not resuming.",
+              "pace: Pacer answered but reported no rate-limit windows yet — it may not have polled since launch. Proceeding ungated."
+            ],
+            "verdict": {"status": "unknown"}
+          }
+        }
+      ]
+    },
+    {
       "name": "a-token-refused-in-a-wait-ends-it",
       "proves": "Misconfigured is said at once: exit 4.",
       "rule": "T6",
