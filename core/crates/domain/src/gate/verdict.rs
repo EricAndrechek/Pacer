@@ -141,4 +141,4 @@ pub fn go_life(end: Option<&GoEnd>, max_age: i64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

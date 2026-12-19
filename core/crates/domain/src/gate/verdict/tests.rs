@@ -3,7 +3,7 @@ use proptest::prelude::*;
 use super::super::{Level, Login, State, headroom, judge_logins};
 use super::*;
 
-pub(in super::super) fn window(id: &str, percent: f64, resets_in: Option<i64>) -> Window {
+pub(in crate::gate) fn window(id: &str, percent: f64, resets_in: Option<i64>) -> Window {
     Window {
         account: "acme".to_owned(),
         id: id.to_owned(),
@@ -92,7 +92,7 @@ fn an_idle_login_needs_room_for_the_work_that_comes() {
 }
 
 prop_compose! {
-    pub(in super::super) fn any_window()(
+    pub(in crate::gate) fn any_window()(
         id in prop::sample::select(vec!["short", "long", "other"]),
         percent in 0.0f64..110.0,
         resets_in in prop::option::of(0i64..700_000),

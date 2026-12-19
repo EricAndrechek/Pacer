@@ -1,1 +1,310 @@
+use proptest::prelude::*;
 
+use super::super::judge_logins;
+use super::super::verdict::tests::window;
+use super::*;
+
+const START: UtcMs = UtcMs(1_768_381_200_000);
+
+/// One window as it goes on by itself: it keeps its level until it resets, and is
+/// empty after that.
+#[derive(Debug, Clone)]
+struct Level {
+    account: usize,
+    percent: f64,
+    /// Seconds from the start.
+    resets: Option<i64>,
+    refusing: bool,
+}
+
+#[derive(Debug, Clone)]
+struct World {
+    levels: Vec<Level>,
+    /// When the work moves from the first login to the second.
+    moves: Option<i64>,
+    /// From when to when nobody answers, and how.
+    silence: Option<(i64, i64, Unread)>,
+    /// What the switcher says of itself, with its next room in seconds from the start.
+    switcher: Option<(bool, bool, Option<i64>)>,
+}
+
+const LOGINS: [&str; 2] = ["acme", "globex"];
+
+impl World {
+    fn windows(&self, login: usize, at: i64) -> Vec<Window> {
+        let of = self.levels.iter().enumerate();
+        let of = of.filter(|(_, level)| level.account == login);
+        of.map(|(nth, level)| {
+            let left = level.resets.map(|resets| resets - at);
+            let over = left.is_some_and(|left| left <= 0);
+            Window {
+                account: LOGINS[login].to_owned(),
+                refusing: level.refusing && !over,
+                half_hour: Some(0.0),
+                ..window(
+                    &format!("w{nth}"),
+                    if over { 0.0 } else { level.percent },
+                    if over { None } else { left },
+                )
+            }
+        })
+        .collect()
+    }
+
+    fn heartbeat(&self, at: i64) -> Option<Heartbeat> {
+        let (holding, has_target, room) = self.switcher?;
+        Some(Heartbeat {
+            updated: after(at),
+            active: LOGINS[0].to_owned(),
+            holding,
+            targets: has_target
+                .then(|| "initech".to_owned())
+                .into_iter()
+                .collect(),
+            next_room: room.map(after),
+        })
+    }
+}
+
+fn after(seconds: i64) -> UtcMs {
+    UtcMs(START.0 + seconds * SECOND_MS)
+}
+
+const RULES: WaitRules = WaitRules {
+    bar: Bar {
+        cap: None,
+        margin: 0,
+    },
+    headroom: None,
+    interval: 60,
+    max_wait: 21_600,
+    max_age: 900,
+    switch_grace: 600,
+    armed: false,
+};
+
+struct Ended {
+    at: i64,
+    end: End,
+    says: Vec<Say>,
+    /// What was true at the last look that was answered.
+    windows: Vec<Window>,
+}
+
+/// Runs a wait to its end.
+fn wait(world: &World, rules: WaitRules) -> Ended {
+    let mut wait = Wait::new(rules, None);
+    let (mut at, mut says, mut windows) = (0, vec![], vec![]);
+    loop {
+        let silent = world
+            .silence
+            .filter(|(from, to, _)| (*from..*to).contains(&at));
+        let login = usize::from(world.moves.is_some_and(|moves| at >= moves));
+        let now = world.windows(login, at);
+        let nothing = now.is_empty().then_some(Unread::Empty);
+        let step = if let Some(how) = silent.map(|(_, _, how)| how).or(nothing) {
+            wait.unread(after(at), how)
+        } else {
+            windows = now;
+            let others = world.windows(1 - login, at);
+            let others = judge_logins(&others, &BTreeMap::new(), None);
+            let heartbeat = world.heartbeat(at);
+            wait.look(&Look {
+                now: after(at),
+                windows: &windows,
+                binding: &windows,
+                others: &others,
+                follows_login: true,
+                heartbeat: heartbeat.as_ref(),
+                login_ahead: None,
+            })
+        };
+        says.extend(step.says);
+        // What it sleeps to is never further off than that, whatever comes after.
+        match step
+            .record
+            .as_ref()
+            .map(|paused| (&paused.note, paused.left))
+        {
+            Some((Note::ForReset | Note::ForRoom, Some(left))) => assert!(left <= rules.max_wait),
+            Some((Note::ForSooner { left, .. }, _)) => assert!(*left <= Some(rules.max_wait)),
+            _ => {}
+        }
+        if let Some(end) = step.end {
+            return Ended {
+                at,
+                end,
+                says,
+                windows,
+            };
+        }
+        at += rules.interval;
+        assert!(at < 30 * 86_400, "it never ends");
+    }
+}
+
+prop_compose! {
+    fn any_level()(
+        account in 0usize..2,
+        percent in prop_oneof![90.0f64..105.0, 0.0f64..100.0],
+        resets in prop::option::weighted(0.9, prop_oneof![1i64..21_600, 1i64..600_000]),
+        refusing in prop::bool::weighted(0.1),
+    ) -> Level {
+        Level { account, percent, resets, refusing }
+    }
+}
+
+fn any_silence() -> impl Strategy<Value = (i64, i64, Unread)> {
+    let how = prop::sample::select(vec![
+        Unread::Silent,
+        Unread::Empty,
+        Unread::Refused,
+        Unread::BadToken,
+    ]);
+    (0i64..30_000, 1i64..30_000, how).prop_map(|(from, long, how)| (from, from + long, how))
+}
+
+prop_compose! {
+    fn any_world(switcher: bool)(
+        levels in prop::collection::vec(any_level(), 1..5),
+        moves in prop::option::of(0i64..30_000),
+        silence in prop::option::of(any_silence()),
+        says in any::<(bool, bool)>(),
+        room in prop::option::of(-600i64..700_000),
+    ) -> World {
+        World {
+            levels,
+            moves,
+            silence,
+            switcher: switcher.then_some((says.0, says.1, room)),
+        }
+    }
+}
+
+/// Nothing that ends a wait may leave its reader to find out that a window is full.
+fn check_end(ended: &Ended) -> Result<(), TestCaseError> {
+    let full = !full(&ended.windows, RULES.bar).is_empty();
+    match &ended.end {
+        End::Room | End::Resumed(_) => prop_assert!(!full),
+        End::Unconfirmed(stop) => {
+            let window = ended.windows.iter().find(|window| window.id == stop.id);
+            prop_assert!(window.is_some());
+        }
+        End::TooFar(far) => {
+            let left = far.paused.left;
+            prop_assert!(left.is_none_or(|left| left > RULES.max_wait));
+        }
+        End::Unread(_) => {}
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn a_wait_ends_with_room_or_says_why_not(world in any_world(false)) {
+        let ended = wait(&world, RULES);
+        check_end(&ended)?;
+        // Each window may be one more pause when the one before it is over, and the time
+        // without an answer comes on top.
+        let pauses = world.levels.len() as i64 + 1;
+        let longest = pauses * (RULES.max_wait + RULES.interval) + 60_000 + RULES.max_age;
+        prop_assert!(ended.at <= longest, "{} s", ended.at);
+    }
+
+    /// For one limit and with somebody who answers, `--max-wait` is the longest there is.
+    #[test]
+    fn a_wait_for_one_limit_is_never_longer_than_max_wait(mut world in any_world(false)) {
+        world.levels.truncate(1);
+        world.levels[0].account = 0;
+        world.moves = None;
+        world.silence = None;
+        let ended = wait(&world, RULES);
+        check_end(&ended)?;
+        prop_assert!(ended.at <= RULES.max_wait + RULES.interval, "{} s", ended.at);
+        if matches!(ended.end, End::Room) {
+            prop_assert_eq!(ended.at, 0);
+            prop_assert!(ended.says.is_empty());
+        }
+    }
+
+    /// A switcher can make it longer, whatever it says of itself, but not for ever.
+    #[test]
+    fn a_switcher_holds_a_wait_to_its_word(mut world in any_world(true)) {
+        world.moves = None;
+        let ended = wait(&world, WaitRules { interval: 300, ..RULES });
+        check_end(&ended)?;
+        let room = world.switcher.and_then(|(_, _, room)| room).unwrap_or(0).max(0);
+        let held = room.min(7 * 86_400) + 600 + 180;
+        let pauses = world.levels.len() as i64 + 1;
+        let one = held.max(RULES.max_wait) + RULES.switch_grace + 600;
+        let longest = pauses * one + 60_000 + RULES.max_age;
+        prop_assert!(ended.at <= longest, "{} s", ended.at);
+    }
+}
+
+fn level(percent: f64, resets: i64) -> Level {
+    Level {
+        account: 0,
+        percent,
+        resets: Some(resets),
+        refusing: false,
+    }
+}
+
+fn world(levels: Vec<Level>) -> World {
+    World {
+        levels,
+        moves: None,
+        silence: None,
+        switcher: None,
+    }
+}
+
+#[test]
+fn a_refusal_is_waited_out_and_its_end_is_told() {
+    let mut refused = level(60.0, 3000);
+    refused.refusing = true;
+    let ended = wait(&world(vec![refused]), RULES);
+    let label = "w0".to_owned();
+    assert_eq!(ended.end, End::Resumed(Resumed::Reset { label }));
+    assert_eq!(ended.at, 3000);
+
+    // A newer answer that went through ends it sooner.
+    let pause = |refusing| Window {
+        refusing,
+        ..window("w0", 60.0, Some(3000))
+    };
+    let mut wait = Wait::new(RULES, None);
+    let mut look = |at, windows: &[Window]| {
+        wait.look(&Look {
+            now: after(at),
+            windows,
+            binding: windows,
+            others: &[],
+            follows_login: true,
+            heartbeat: None,
+            login_ahead: None,
+        })
+    };
+    assert_eq!(look(0, &[pause(true)]).end, None);
+    let end = look(60, &[pause(false)]).end;
+    let accepted = Resumed::Accepted {
+        label: "w0".to_owned(),
+        percent: Some(60.0),
+    };
+    assert_eq!(end, Some(End::Resumed(accepted)));
+}
+
+#[test]
+fn a_limit_that_never_says_when_it_resets_is_given_up_on() {
+    let mut never = level(100.0, 0);
+    never.resets = None;
+    let ended = wait(&world(vec![never]), RULES);
+    let End::TooFar(far) = ended.end else {
+        panic!("{:?}", ended.end);
+    };
+    assert_eq!(far.paused.left, None);
+    assert_eq!(ended.at, RULES.max_wait);
+}
