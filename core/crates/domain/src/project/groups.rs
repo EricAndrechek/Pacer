@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use super::name;
 use crate::{ProjectId, UtcMs};
 
 /// Groups of names, and which of them may never be put together. What is said
@@ -30,7 +29,7 @@ impl Groups {
         Self {
             under: (0..names.len()).collect(),
             size: vec![1; names.len()],
-            has_address: names.keys().map(name::is_address).collect(),
+            has_address: names.keys().map(|name| name.is_address()).collect(),
             names,
             apart: Vec::new(),
             into: BTreeMap::new(),
@@ -138,7 +137,7 @@ impl Groups {
         }
         for (top, names) in rest {
             let best = names.into_iter().max_by(|a, b| {
-                let rank = |name| (name::is_address(name), first_seen.get(name));
+                let rank = |name: &ProjectId| (name.is_address(), first_seen.get(name));
                 rank(*a).cmp(&rank(*b)).then(b.cmp(a))
             });
             if let Some(best) = best {

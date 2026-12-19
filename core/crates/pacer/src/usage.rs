@@ -7,10 +7,10 @@ mod table;
 use std::time::Duration;
 
 use pacer_domain::{UtcMs, Zone};
-use pacer_engine::Work;
+use pacer_engine::{NEVER, Work};
 use pacer_engine::usage::{Question, Report, UsageError, usage};
 use pacer_platform_native::{SystemClock, local_zone};
-use pacer_ports::{Clock, Dim, Grain};
+use pacer_ports::{Clock, Dim, Grain, WriterRole};
 
 use crate::Failure;
 use crate::args::{By, UsageArgs};
@@ -58,6 +58,9 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
     let pacer = Pacer::for_usage()?;
     let fresh = pacer.catch_up(&Work {
         agents: &pacer.agents,
+        writer: WriterRole::Command,
+        changed: None,
+        stopping: &NEVER,
         patience: PATIENCE,
         looking: if about_projects {
             LOOKING_FOR_PROJECTS

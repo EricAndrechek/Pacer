@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use pacer_domain::{FolderObservation, ProjectId, Projects, Usage};
-use pacer_ports::{Bucket, Dim, Store, StoreResult, UsageRow};
+use pacer_domain::{FolderObservation, ProjectId, Projects, Usage, project_of};
+use pacer_ports::{Bucket, Dim, FolderLooks, Store, StoreResult, UsageRow};
 
-use super::meant::held;
+use crate::usage::held;
 
 /// A store counts by the name each folder gives;
 /// which of these are one project is found out here, so that nothing has to be
@@ -13,6 +13,8 @@ use super::meant::held;
 pub struct KnownProjects {
     pub projects: Projects,
     names: BTreeMap<String, String>,
+    /// Where each is on this computer, and the folder that was looked at last.
+    here: BTreeMap<String, String>,
 }
 
 impl KnownProjects {
@@ -45,7 +47,30 @@ impl KnownProjects {
         };
         let names = projects.display_names(called).into_iter();
         let names = names.map(|(id, name)| (id.to_string(), name)).collect();
-        Ok(Self { projects, names })
+        let this_one = folders.iter().filter(|it| it.writer == *store.id());
+        let here = here(this_one, &projects);
+        Ok(Self {
+            projects,
+            names,
+            here,
+        })
+    }
+
+    /// Whether `id` was there when this was read.
+    pub fn has(&self, id: &str) -> bool {
+        self.names.contains_key(id)
+    }
+
+    /// The folder of project `id` on this computer: of its repository, when it has one.
+    pub fn folder(&self, id: &str) -> Option<&str> {
+        self.here.get(id).map(String::as_str)
+    }
+
+    /// Where the repository of project `id` comes from, as `host/path`.
+    pub fn address(&self, id: &str) -> Option<&str> {
+        let id = ProjectId::new(id);
+        let project = self.projects.all().get(&id)?;
+        id.is_address().then_some(project.place.as_str())
     }
 
     pub fn name(&self, id: &str) -> Option<String> {
@@ -70,4 +95,37 @@ impl KnownProjects {
             .map(|((bucket, by), usage)| UsageRow { bucket, by, usage })
             .collect()
     }
+}
+
+/// A worktree is somewhere in its repository's project, so the repository is what is
+/// told, and of several copies the one that was looked at last.
+fn here<'f>(
+    folders: impl Iterator<Item = &'f FolderLooks>,
+    projects: &Projects,
+) -> BTreeMap<String, String> {
+    let mut newest = BTreeMap::new();
+    for folder in folders {
+        let looks: Vec<_> = folder.looks.iter().collect();
+        let id = project_of(&folder.writer, &folder.folder, &looks);
+        let id = projects.shown_as(&id);
+        let seen = looks.iter().rev().find(|look| look.repository.is_some());
+        let repository = seen.and_then(|look| look.repository.as_ref());
+        let place = match repository {
+            Some(repository) => repository.main.as_str(),
+            None => match id.on_machine() {
+                Some((_, place)) => place,
+                None => continue, // gone before anyone looked: others say where it is
+            },
+        };
+        let lasting = !seen.is_some_and(|look| look.temporary);
+        let order = (lasting, seen.map(|look| look.at));
+        let best = newest
+            .entry(id.to_string())
+            .or_insert_with(|| (order, place.to_owned()));
+        if order > best.0 {
+            *best = (order, place.to_owned());
+        }
+    }
+    let newest = newest.into_iter();
+    newest.map(|(id, (_, place))| (id, place)).collect()
 }

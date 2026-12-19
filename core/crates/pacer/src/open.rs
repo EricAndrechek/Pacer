@@ -63,12 +63,7 @@ impl Pacer {
 
     /// Takes in what is new, and shows on a terminal what it is waiting for.
     pub fn catch_up(&self, work: &Work) -> Freshness {
-        let engine = Engine {
-            store: &self.store,
-            rules: &self.rules,
-            clock: &SystemClock,
-            folders: &self.folders,
-        };
+        let engine = Engine::new(&self.store, &self.rules, &SystemClock, &self.folders);
         let mut shown = Shown::new(&SystemClock);
         engine.catch_up(work, &mut |progress| shown.update(progress))
     }

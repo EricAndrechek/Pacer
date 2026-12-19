@@ -1,0 +1,100 @@
+//! `/v1/accounts`: whose use this is.
+
+use std::collections::BTreeMap;
+
+use pacer_domain::{AccountId, Day};
+use serde::{Serialize, Serializer};
+
+use crate::{Moment, WindowName};
+
+/// How requests are called that nobody knows an account for.
+pub const UNATTRIBUTED: &str = "unattributed";
+
+/// What the API calls an account: its id, without who gave it.
+pub fn public_id(account: &AccountId) -> &str {
+    let id = account.as_str();
+    id.split_once('/').map_or(id, |(_, id)| id)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accounts {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_account_id: Option<String>,
+    /// `single`, `sequential` or `concurrent`.
+    pub parallelism: &'static str,
+    /// The active one first, then by id, then what belongs to none.
+    pub accounts: Vec<Account>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub label: String,
+    pub display_name: String,
+    pub is_active: bool,
+    /// Not an account but the rest, so that the rows add up to everything.
+    pub unattributed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_seen_at: Option<Moment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<Moment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AccountUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<AccountLimits>,
+    /// Folders that only this account uses. Empty until logins are read.
+    pub config_roots: Vec<String>,
+    /// Used in the last five minutes.
+    pub active_sessions: usize,
+    /// Used in the last hour, those included.
+    pub recent_sessions: usize,
+    /// Other programs on this account, which only the Mac app knows. Empty here.
+    pub clients: [(); 0],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    #[serde(rename = "cacheCreation5m")]
+    pub cache_creation_5m: u64,
+    #[serde(rename = "cacheCreation1h")]
+    pub cache_creation_1h: u64,
+    #[serde(rename = "costUSD")]
+    pub cost_usd: f64,
+    #[serde(serialize_with = "day")]
+    pub first_date: Day,
+    #[serde(serialize_with = "day")]
+    pub last_date: Day,
+}
+
+pub fn day<S: Serializer>(day: &Day, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(day)
+}
+
+/// The last reading of each window that has a field of its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AccountLimits {
+    #[serde(flatten)]
+    percents: BTreeMap<String, f64>,
+    #[serde(flatten)]
+    resets: BTreeMap<String, Moment>,
+    #[serde(rename = "polledAt", skip_serializing_if = "Option::is_none")]
+    pub polled_at: Option<Moment>,
+}
+
+impl AccountLimits {
+    pub fn set(&mut self, window: &WindowName, used_percent: f64, resets: Option<Moment>) {
+        let field = window.field;
+        self.percents.insert(format!("{field}Percent"), used_percent);
+        if let Some(resets) = resets {
+            self.resets.insert(format!("{field}ResetsAt"), resets);
+        }
+    }
+}

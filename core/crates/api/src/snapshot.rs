@@ -1,0 +1,147 @@
+//! `/v1/snapshot`: how things are now.
+
+use std::collections::BTreeMap;
+
+use pacer_domain::UtcMs;
+use serde::Serialize;
+
+use crate::{Moment, SCHEMA_VERSION, seconds_between};
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    /// The account that was asked for. Without one, cost and tokens are of all of
+    /// them, and limits of the one that is logged in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    pub limits: Limits,
+    pub cost: Cost,
+    pub tokens: TodayTokens,
+    pub pace: Pace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<Running>,
+    /// What was used beyond the plan. Nothing reports it yet.
+    #[serde(rename = "overageUSD")]
+    pub overage_usd: f64,
+    pub data_source: DataSource,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Limits {
+    /// The windows that have a field of their own, by its name.
+    #[serde(flatten)]
+    pub own: BTreeMap<&'static str, Window>,
+    /// All others, by identity.
+    pub scoped: Vec<Window>,
+}
+
+/// A window is only told as far as it is known: a field that is absent is "no
+/// signal", never 0.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    pub identity: String,
+    pub label: String,
+    pub group: String,
+    /// As it was last read. Everything that estimates is a field of its own.
+    pub used_percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Moment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_in_seconds: Option<i64>,
+    /// Never absent, and false while nothing forecasts: `dataSource.forecastFresh`
+    /// tells the two apart.
+    pub will_hit_limit: bool,
+    pub sampled_at: Moment,
+    pub sample_age_seconds: i64,
+}
+
+impl Window {
+    /// Sets the fields that count from `now`.
+    #[must_use]
+    pub fn at(mut self, now: UtcMs) -> Self {
+        let until = self.resets_at.map(|at| seconds_between(now, at.0));
+        self.resets_in_seconds = until;
+        self.sample_age_seconds = seconds_between(self.sampled_at.0, now);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Cost {
+    #[serde(rename = "todayUSD")]
+    pub today: f64,
+    /// Seven days, today included.
+    #[serde(rename = "weekUSD")]
+    pub week: f64,
+    /// Since the first of the month.
+    #[serde(rename = "monthUSD")]
+    pub month: f64,
+    #[serde(rename = "allTimeUSD")]
+    pub all_time: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayTokens {
+    pub today_input: u64,
+    pub today_output: u64,
+    pub today_cache_read: u64,
+    /// Input and output. The cache is not in it and never was.
+    pub today_total: u64,
+}
+
+/// How today compares with other days. Empty while nothing forecasts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Pace {}
+
+/// The session that was used last.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Running {
+    pub project: String,
+    pub project_path: String,
+    #[serde(rename = "costUSD")]
+    pub cost_usd: f64,
+    /// Input and output, as [`TodayTokens::today_total`].
+    pub tokens: u64,
+    pub last_active_at: Moment,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSource {
+    /// Where the newest reading of a limit came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sample_at: Option<Moment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_seconds: Option<i64>,
+    /// Whether the forecasts in here are to be used. While it is false there are none,
+    /// and their fields are absent.
+    pub forecast_fresh: bool,
+    /// For how long a change has been waiting to be read: 0 when none is, and absent
+    /// when nobody watches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingest_lag_seconds: Option<i64>,
+}
+
+impl Snapshot {
+    pub fn new(now: UtcMs, account: Option<String>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(now),
+            account,
+            limits: Limits::default(),
+            cost: Cost::default(),
+            tokens: TodayTokens::default(),
+            pace: Pace::default(),
+            session: None,
+            overage_usd: 0.0,
+            data_source: DataSource::default(),
+        }
+    }
+}

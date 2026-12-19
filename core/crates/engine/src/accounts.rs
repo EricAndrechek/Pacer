@@ -1,0 +1,180 @@
+//! Which accounts there are, and which one is used now.
+
+use std::collections::BTreeMap;
+
+use pacer_domain::{AccountId, AccountLink, SessionId, UtcMs};
+use pacer_ports::{Store, StoreResult};
+
+/// When an account was first and last heard of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    pub first: UtcMs,
+    pub last: UtcMs,
+}
+
+/// The account in use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Current {
+    pub account: AccountId,
+    /// From when on, if it is known because of who logged in. An answer also names its
+    /// account, and says nothing of when that began.
+    pub since: Option<UtcMs>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KnownAccounts {
+    pub heard: BTreeMap<AccountId, Heard>,
+    /// The last login of this computer that is not one of several.
+    login: Option<Current>,
+    /// The last link of each session.
+    sessions: BTreeMap<SessionId, (UtcMs, AccountId)>,
+    /// The one that was heard of last.
+    last: Option<Current>,
+}
+
+impl KnownAccounts {
+    pub fn read(store: &dyn Store, now: UtcMs) -> StoreResult<Self> {
+        let mut known = Self::default();
+        let mut links = store.account_links()?.value;
+        links.retain(|link| link.at <= now); // or a wrong clock would be right for good
+        links.sort_by_key(|link| link.at);
+        for link in links {
+            let AccountLink { account, at, .. } = link;
+            known.hear(&account, at);
+            if let Some(session) = link.session {
+                known.sessions.insert(session, (at, account));
+            } else if link.login.is_none() && link.writer == *store.id() {
+                // A link that says the same again does not begin anything.
+                if known.login.as_ref().is_none_or(|it| it.account != account) {
+                    known.login = Some(Current {
+                        account,
+                        since: Some(at),
+                    });
+                }
+            }
+        }
+        for reading in store.latest_limits(None, now)?.value {
+            if let Some(account) = &reading.account {
+                known.hear(account, reading.at);
+            }
+        }
+        let last = known.heard.iter().max_by_key(|(_, heard)| heard.last);
+        known.last = last.map(|(account, _)| Current {
+            account: account.clone(),
+            since: None,
+        });
+        Ok(known)
+    }
+
+    fn hear(&mut self, account: &AccountId, at: UtcMs) {
+        let heard = self.heard.entry(account.clone());
+        let heard = heard.or_insert(Heard {
+            first: at,
+            last: at,
+        });
+        heard.first = heard.first.min(at);
+        heard.last = heard.last.max(at);
+    }
+
+    /// Whose a new session would be: the one that is logged in. While nothing says who
+    /// that is, the one that answered last.
+    pub fn current(&self) -> Option<&Current> {
+        self.login.as_ref().or(self.last.as_ref())
+    }
+
+    /// Whose the next request of `session` would be. A login after its last answer
+    /// takes it along; before that, its own answers know best.
+    pub fn current_of(&self, session: &SessionId) -> Option<Current> {
+        let Some((at, account)) = self.sessions.get(session) else {
+            return self.login.clone();
+        };
+        let later = self.login.as_ref();
+        let later = later.filter(|login| login.since.is_some_and(|since| since > *at));
+        Some(later.cloned().unwrap_or_else(|| Current {
+            account: account.clone(),
+            since: None,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_domain::{Evidence, Extras, Fact, LoginId, ProviderId};
+    use pacer_ports::testing::{FlatRules, MemoryStore};
+    use pacer_ports::{Batch, WriterRole};
+
+    use super::*;
+
+    fn account(name: &str) -> AccountId {
+        AccountId::in_realm("acme", name)
+    }
+
+    /// At a time, whose it was: a session's, a named login's, or the ordinary one's.
+    fn known(links: &[(i64, &str, Option<&str>, Option<&str>)], now: i64) -> KnownAccounts {
+        let store = MemoryStore::default();
+        let link = |(at, whose, session, login): &(i64, &str, Option<&str>, Option<&str>)| {
+            Fact::from(AccountLink {
+                provider: ProviderId::new("agent"),
+                writer: store.id().clone(),
+                at: UtcMs(*at),
+                account: account(whose),
+                session: session.map(SessionId::new),
+                login: login.map(LoginId::new),
+                evidence: Evidence::Response,
+                extras: Extras::default(),
+            })
+        };
+        let batch = Batch {
+            facts: links.iter().map(link).collect(),
+            ..Batch::default()
+        };
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+        drop(ledger);
+        KnownAccounts::read(&store, UtcMs(now)).unwrap()
+    }
+
+    fn since(name: &str, since: Option<i64>) -> Option<Current> {
+        Some(Current {
+            account: account(name),
+            since: since.map(UtcMs),
+        })
+    }
+
+    #[test]
+    fn who_is_logged_in_is_the_current_one_else_who_answered_last() {
+        let answered = [(1, "one", Some("s1"), None), (3, "two", Some("s2"), None)];
+        let known_now = known(&answered, 9);
+        assert_eq!(known_now.current().cloned(), since("two", None));
+        assert_eq!(known(&answered, 2).current().cloned(), since("one", None));
+        let heard = Heard {
+            first: UtcMs(1),
+            last: UtcMs(1),
+        };
+        assert_eq!(known_now.heard[&account("one")], heard);
+
+        let logins = [
+            (1, "one", None, None),
+            (2, "one", None, None),
+            (3, "two", Some("s2"), None),
+            (4, "three", None, Some("work")),
+        ];
+        assert_eq!(known(&logins, 9).current().cloned(), since("one", Some(1)));
+        assert_eq!(known(&[], 9).current(), None);
+    }
+
+    #[test]
+    fn a_session_follows_a_login_that_came_after_its_last_answer() {
+        let links = [
+            (1, "one", None, None),
+            (2, "one", Some("early"), None),
+            (3, "two", None, None),
+            (4, "one", Some("late"), None),
+        ];
+        let known = known(&links, 9);
+        let of = |session| known.current_of(&SessionId::new(session));
+        assert_eq!(of("early"), since("two", Some(3)));
+        assert_eq!(of("late"), since("one", None));
+        assert_eq!(of("never heard of"), since("two", Some(3)));
+    }
+}
