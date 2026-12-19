@@ -326,35 +326,44 @@ fn folded(db: &Connection, query: &UsageQuery, names: &mut Names) -> Result<Hash
     Ok(folded)
 }
 
+/// What a session did, as far as it matches: from when to when, and the rows of `usage` with
+/// when the last of each was.
+struct Spell {
+    first: i64,
+    last: i64,
+    used: Vec<(i64, i64)>,
+}
+
 /// See [`pacer_ports::Views::sessions`].
 pub fn sessions(db: &Connection, query: &SessionQuery) -> Result<Vec<SessionSummary>> {
     are_counted(db)?;
     let wanted = Wanted::new(db, &query.filter, query.span)?;
-    let mut spans: HashMap<(i64, i64), (i64, i64)> = HashMap::new();
-    wanted.each(db, "first, last", |_, of, row| {
+    let mut spells: HashMap<(i64, i64), Spell> = HashMap::new();
+    wanted.each(db, "first, last, usage.id", |_, of, row| {
         if of.session != 0 {
             let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
-            let span = spans
-                .entry((of.provider, of.session))
-                .or_insert((first, last));
-            *span = (span.0.min(first), span.1.max(last));
+            let of = (of.provider, of.session);
+            let spell = spells.entry(of).or_insert(Spell {
+                first,
+                last,
+                used: Vec::new(),
+            });
+            spell.first = spell.first.min(first);
+            spell.last = spell.last.max(last);
+            spell.used.push((last, row.get(5)?));
         }
         Ok(())
     })?;
     let after = query.after.as_ref();
-    let mut sessions: Vec<_> = spans.into_iter().collect();
-    sessions.retain(|(_, (_, last))| after.is_none_or(|(Reverse(after), ..)| *last <= after.0));
+    let mut sessions: Vec<_> = spells.into_iter().collect();
+    sessions.retain(|(_, spell)| after.is_none_or(|(Reverse(after), ..)| spell.last <= after.0));
     // Names are read only of those that can be on the page: for most, when the session
     // was last used says that it is not.
-    sessions.sort_by_key(|(_, (_, last))| Reverse(*last));
-    let mut page = Vec::new();
-    for ((provider, session), (first, last)) in sessions {
+    sessions.sort_by_key(|(_, spell)| Reverse(spell.last));
+    let mut page: Vec<(SessionSummary, Spell)> = Vec::new();
+    for ((provider, session), spell) in sessions {
         let is_full = page.len() >= query.limit;
-        if is_full
-            && page
-                .last()
-                .is_none_or(|end: &SessionSummary| end.last.0 != last)
-        {
+        if is_full && page.last().is_none_or(|(end, _)| end.last.0 != spell.last) {
             break;
         }
         let summary = SessionSummary {
@@ -362,39 +371,26 @@ pub fn sessions(db: &Connection, query: &SessionQuery) -> Result<Vec<SessionSumm
             session: SessionId::new(texts::read(db, session)?),
             name: None,
             client: None,
-            first: UtcMs(first),
-            last: UtcMs(last),
-            usage: Usage::default(),
+            first: UtcMs(spell.first),
+            last: UtcMs(spell.last),
         };
         if after.is_none_or(|after| summary.place() > *after) {
-            page.push(summary);
+            page.push((summary, spell));
         }
     }
-    page.sort_by_cached_key(SessionSummary::place);
+    page.sort_by_cached_key(|(summary, _)| summary.place());
     page.truncate(query.limit);
     let mut reader = Reader::default();
-    for summary in &mut page {
-        let filter = Filter {
-            providers: Some([summary.provider.clone()].into()),
-            sessions: Some([summary.session.clone()].into()),
-            ..query.filter.clone()
-        };
-        let its_own = Wanted::new(db, &filter, query.span)?;
-        let mut used: Vec<(i64, i64)> = Vec::new();
-        let columns = concat!("last, usage.id, ", usage_columns!());
-        its_own.each(db, columns, |_, _, row| {
-            used.push((row.get(3)?, row.get(4)?));
-            summary.usage.add(&sums::usage(row, 5)?);
-            Ok(())
-        })?;
-        summary.client = client(db, &mut reader, used)?;
+    let page = page.into_iter().map(|(mut summary, spell)| {
+        summary.client = client(db, &mut reader, spell.used)?;
         let about = subject::session(&summary.provider, &summary.session);
         let events = records::about::<SessionEvent>(db, "session", &about)?;
         let mut names = events.into_iter().map(|one| one.fact);
         let last = names.rfind(|event| event.event == SessionEventKind::Named);
         summary.name = last.and_then(|event| event.name);
-    }
-    Ok(page)
+        Ok(summary)
+    });
+    page.collect()
 }
 
 /// What the last request in these rows of `usage`, each with when its last was, says of the

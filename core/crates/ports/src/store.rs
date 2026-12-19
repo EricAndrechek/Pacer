@@ -524,8 +524,8 @@ pub struct FolderLooks {
     pub looks: Vec<FolderObservation>,
 }
 
-/// A session, as far as the query's span and filter reach. Its projects, with
-/// their shares, are a [`UsageQuery`] by project filtered to the session.
+/// A session, as far as the query's span and filter reach. What it used, and in which
+/// projects, is a [`UsageQuery`] filtered to the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
     pub provider: ProviderId,
@@ -535,7 +535,6 @@ pub struct SessionSummary {
     pub client: Option<String>,
     pub first: UtcMs,
     pub last: UtcMs,
-    pub usage: Usage,
 }
 
 impl SessionSummary {

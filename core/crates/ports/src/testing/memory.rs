@@ -649,11 +649,9 @@ impl Views for MemoryStore {
                     client: None,
                     first: one.at,
                     last: one.at,
-                    usage: Usage::default(),
                 });
                 summary.first = summary.first.min(one.at);
                 summary.last = summary.last.max(one.at);
-                summary.usage.add(&one.usage);
                 if let Some(client) = &one.client {
                     let last = clients.entry(key).or_insert((one.at, client));
                     *last = (*last).max((one.at, client));
