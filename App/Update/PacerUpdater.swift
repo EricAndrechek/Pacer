@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import PacerCore
 import Sparkle
 import SwiftUI
@@ -6,13 +7,29 @@ import SwiftUI
 /// Sparkle 2.x wrapper. `SPUStandardUpdaterController` owns an
 /// `SPUUpdater` and a `SPUStandardUserDriver` and handles the on-launch
 /// check + 6-hour scheduled checks automatically when `startingUpdater`
-/// is true. The wrapper exists so SwiftUI can `@StateObject` it and so
-/// the Check-for-Updates menu item can disable while a check is in
-/// flight (`canCheckForUpdates` is KVO-observable, which the
-/// `CheckForUpdatesView` below adapts to `@Published`).
-@MainActor
+/// is true. The wrapper exists so SwiftUI can `@StateObject` it, so the
+/// Check-for-Updates menu item can disable while a check is in flight
+/// (`canCheckForUpdates` is KVO-observable, which `UpdateControls` below
+/// adapts to `@Published`), and so that only a Pacer its own team signed
+/// starts Sparkle at all (`UpdateEligibility`, #679).
+///
+/// `ObservableObject` only so that `@StateObject` creates it when the scene
+/// graph is first built, after the app delegate. What views follow is `state`,
+/// through Observation: published, its change at launch would rebuild every
+/// scene to update one menu item.
+@MainActor @Observable
 final class PacerUpdater: ObservableObject {
-    let controller: SPUStandardUpdaterController
+    /// Who signed this Pacer decides whether Sparkle runs.
+    enum State {
+        /// The signature is being read: milliseconds, at launch.
+        case deciding
+        case on(SPUStandardUpdaterController)
+        /// A build made from source: there is no updater, so nothing can read
+        /// the feed or offer the official build in its place.
+        case off
+    }
+
+    private(set) var state: State = .deciding
 
     // User-driver delegate that supplies a custom version displayer (see
     // PacerUserDriverDelegate). Retained here because `SPUStandardUserDriver`
@@ -20,58 +37,71 @@ final class PacerUpdater: ObservableObject {
     // it controls the version text in Sparkle's standard update dialogs.
     private let uiDelegate = PacerUserDriverDelegate()
 
-    // The updater delegate in Release: telemetry outcomes plus the
-    // install-at-a-quiet-moment hand-off (`UpdateInstallScheduler`). Held
-    // strongly for the same reason as the Debug delegate below.
-    private let outcomeObserver: PacerUpdaterDelegate
-
+    // The updater delegate: telemetry outcomes plus the
+    // install-at-a-quiet-moment hand-off (`UpdateInstallScheduler`). Retained
+    // for the updater's lifetime, because `SPUUpdater` holds its delegate
+    // weakly: without this strong reference it would deallocate immediately,
+    // and the Debug veto would never fire.
     #if DEBUG
-    // Retained for the updater's lifetime — `SPUUpdater` holds its
-    // delegate weakly, so without this strong reference the delegate
-    // would deallocate immediately and the gate below would never fire.
-    private let devDelegate: DevBuildUpdaterDelegate
+    // Local Debug builds: a delegate that vetoes automatic (launch +
+    // scheduled) update checks. See DevBuildUpdaterDelegate.
+    private let updaterDelegate = DevBuildUpdaterDelegate()
+    #else
+    private let updaterDelegate = PacerUpdaterDelegate()
     #endif
 
-    init() {
+    /// No answer about the signature by then counts as unreadable, so a system
+    /// service that hangs cannot leave a released Pacer without updates.
+    private static let signatureDeadline: TimeInterval = 10
+
+    /// `signature` is a parameter for the update end-to-end test app
+    /// (`UpdateE2E/`), which is signed ad hoc.
+    init(signature: @escaping @Sendable () -> UpdateEligibility.Signature = UpdateEligibility.runningSignature) {
+        // Now, not when an update first arrives: the policy needs to know when
+        // Pacer was last in use, which it only learns by watching from launch.
+        _ = UpdateInstallScheduler.shared
+        // Off the main thread: usually a few milliseconds, but the read can
+        // wait for a system service, and nothing at launch waits for updates.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let read = signature()
+            Task { @MainActor [weak self] in self?.decide(read) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.signatureDeadline) { [weak self] in
+            self?.decide(.unreadable(nil))
+        }
+    }
+
+    /// The first answer stands: the read's, or the deadline's.
+    private func decide(_ signature: UpdateEligibility.Signature) {
+        guard case .deciding = state else { return }
+        if case .unreadable(let status) = signature {
+            let why = status.map { "status \($0)" } ?? "no answer"
+            Log.write("Update", "could not read who signed this Pacer (\(why)); updates stay on")
+        }
+        if UpdateEligibility.allowsUpdates(signature) {
+            start()
+        } else {
+            Log.write("Update", "updates off: this build is not signed by Pacer's release team")
+            UpdateInstallScheduler.shared.turnOff()
+            state = .off
+        }
+    }
+
+    private func start() {
         // `startingUpdater: true` schedules the on-launch check + 6h
         // recurrence using the feed URL and interval declared in
         // Info.plist (SUFeedURL, SUScheduledCheckInterval). No extra
         // wiring needed here.
-        //
-        // `uiDelegate` is a stored property with an inline initializer, so
-        // it's set before `init` runs — but Swift still forbids reading
-        // `self.uiDelegate` until every stored property (incl. `controller`)
-        // is assigned. Capture it in a local to pass into the controller.
-        let userDriverDelegate = uiDelegate
-        let outcomes = PacerUpdaterDelegate()
-        self.outcomeObserver = outcomes
-        // Now, not when an update first arrives: the policy needs to know when
-        // Pacer was last in use, which it only learns by watching from launch.
-        _ = UpdateInstallScheduler.shared
-        #if DEBUG
-        // Local Debug builds: install a delegate that vetoes automatic
-        // (launch + scheduled) update checks. See DevBuildUpdaterDelegate.
-        // Construct the delegate as a local first — `self` isn't fully
-        // initialized until `controller` is set, so we can't reference
-        // `self.devDelegate` while building the controller.
-        let delegate = DevBuildUpdaterDelegate()
-        self.devDelegate = delegate
-        self.controller = SPUStandardUpdaterController(
+        let controller = SPUStandardUpdaterController(
             startingUpdater: true,
-            updaterDelegate: delegate,
-            userDriverDelegate: userDriverDelegate
+            updaterDelegate: updaterDelegate,
+            userDriverDelegate: uiDelegate
         )
-        #else
-        self.controller = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: outcomes,
-            userDriverDelegate: userDriverDelegate
-        )
-        #endif
+        state = .on(controller)
         // What the scheduler arms (#470): the check it starts at the install
         // moment is this updater's.
         UpdateInstallScheduler.shared.attach(controller.updater)
-        scheduleCatchUpCheck()
+        scheduleCatchUpCheck(controller.updater)
         clearHelperQuarantine()
     }
 
@@ -99,14 +129,13 @@ final class PacerUpdater: ObservableObject {
     /// a couple of minutes, once: an update held while Pacer ran an older
     /// version may already have a newer one behind it. Only the user's own
     /// launch records the build.
-    private func scheduleCatchUpCheck() {
+    private func scheduleCatchUpCheck(_ updater: SPUUpdater) {
         guard LaunchMode.isNormalLaunch,
               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return }
         let store = PacerPreferences.store
         let previous = store.string(forKey: UpdateRetryPolicy.lastLaunchBuildKey)
         store.set(build, forKey: UpdateRetryPolicy.lastLaunchBuildKey)
         guard UpdateRetryPolicy.needsCatchUpCheck(previousBuild: previous, currentBuild: build) else { return }
-        let updater = controller.updater
         DispatchQueue.main.asyncAfter(deadline: .now() + UpdateRetryPolicy.catchUpDelay) {
             // Sparkle does not enforce the user's "check automatically" choice
             // on a call like this one.
@@ -115,7 +144,11 @@ final class PacerUpdater: ObservableObject {
         }
     }
 
-    var updater: SPUUpdater { controller.updater }
+    /// `nil` while the signature is being read, and in a build made from source.
+    var updater: SPUUpdater? {
+        guard case .on(let controller) = state else { return nil }
+        return controller.updater
+    }
 }
 
 /// Writes what Sparkle did to `UpdateOutcomeLog`, for the daily check-in, and
@@ -468,8 +501,32 @@ private final class DevBuildUpdaterDelegate: PacerUpdaterDelegate {
 }
 #endif
 
-/// SwiftUI bridge for the Check-for-Updates menu item. Watches the
-/// updater's `canCheckForUpdates` (true except during an active check)
+/// The Check-for-Updates menu item (`.menu`) and the About window's link
+/// (`.single`): the controls, or the one line that says why there are none.
+struct CheckForUpdatesView: View {
+    enum Style { case single, menu }
+
+    let updater: PacerUpdater
+    var style: Style = .single
+
+    var body: some View {
+        switch updater.state {
+        case .on(let controller):
+            UpdateControls(updater: controller.updater, style: style)
+        case .deciding:
+            Button(UpdateCopy.checkForUpdates) {}.disabled(true)
+        case .off:
+            switch style {
+            // A disabled item, how a menu states a fact.
+            case .menu: Button(UpdateCopy.sourceBuild) {}.disabled(true)
+            case .single: Text(UpdateCopy.sourceBuild).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// SwiftUI bridge for a running updater. Watches its
+/// `canCheckForUpdates` (true except during an active check)
 /// and disables the menu item accordingly. Sparkle's recommended
 /// SwiftUI integration shape.
 ///
@@ -480,13 +537,11 @@ private final class DevBuildUpdaterDelegate: PacerUpdaterDelegate {
 /// Sparkle's own dialog whenever no session is open (a held update keeps one
 /// open, so it is greyed out then). The About window's single link (`.single`)
 /// turns into the install while there is one to offer.
-struct CheckForUpdatesView: View {
-    enum Style { case single, menu }
-
+private struct UpdateControls: View {
     @ObservedObject private var checker: UpdaterChecker
-    private let style: Style
+    private let style: CheckForUpdatesView.Style
 
-    init(updater: SPUUpdater, style: Style = .single) {
+    init(updater: SPUUpdater, style: CheckForUpdatesView.Style) {
         self.checker = UpdaterChecker(updater: updater)
         self.style = style
     }

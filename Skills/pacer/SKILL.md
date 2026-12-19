@@ -85,9 +85,12 @@ reader for all of them, so a hundred lanes cost one read.
    in-flight and pending items (in-flight ones resume from their checkpoint
    commits), re-arm step 0, and carry on.
    - **Exit 20:** the limit resets further out than a wait sleeps through
-     (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
+     (`--max-wait`, 6 h), or nothing says when it resets and it did not in that
+     time, and no switch is coming. Do not sleep: leave the
      manifest, tell the user when room is back (the line says when; after a
-     hold for a switcher, the soonest reset it knows), and stop. When an
+     hold for a switcher, the soonest reset it knows), and stop. With the weekly
+     and the 5-hour limit both full, it comes only once the 5-hour one has
+     reset: until then `wait` watches for a login switch. When an
      account switcher is running and has a login with room, `wait` holds for
      the switch first (`--switch-grace`, 10 min) rather than stopping. When
      every login it moves to is spent (it is holding) and it names its next
@@ -111,7 +114,7 @@ Exit codes:
 - **4, misconfigured** — Pacer rejected the request, almost always a token set
   in Pacer but not in `PACE_TOKEN`. Proceed if you must, and **tell the user**:
   the run is unpaced.
-- **3, unknown or stale** — the verdict is about another model, margin or
+- **3, unknown or stale** — the verdict is about another model, margin, cap or
   account, or too old and could not be refreshed. Proceed, and say so.
 
 **Each session has its own state file** (`~/.claude/pace/state-session-<id>.json`;
@@ -250,5 +253,8 @@ from your own terminal.
   orchestrator — the manifest makes that safe.
 - **Pacer restarting does not end a pause.** It installs its own updates, so a
   long wait will meet a minute where nothing answers; `wait` holds through it.
+  If nothing answers for longer, it holds until the reset it already knows, when
+  that is within `--max-wait`, and then resumes; any other pause ends with exit 2
+  after 15 minutes of silence.
 - `pacing.md` is skipped in Cowork sessions on the desktop, which do not load
   user-scope imports from outside the working directory; the skill still works.

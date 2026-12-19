@@ -15,7 +15,7 @@ struct PacerSessionModelsTests {
 
     private static func makeContainer() throws -> ModelContainer {
         try ModelContainer(
-            for: Account.self, AccountSessionInfo.self, ProjectMeta.self,
+            for: Account.self, AccountSessionInfo.self, ProjectPathProbe.self,
             AccountActivation.self, AccountDailyAggregate.self, TokenSample.self,
             RateLimitSample.self, UsageLimitSample.self, ExtraUsageSample.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))

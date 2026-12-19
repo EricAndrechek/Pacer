@@ -5,7 +5,7 @@ import PacerTestSandbox
 
 @Suite struct ProjectGitOriginScannerTests {
 
-    // MARK: - parseOriginURL (pure parser)
+    // MARK: - parseOrigin (pure parser)
 
     @Test func parsesOriginURL() {
         let config = """
@@ -16,8 +16,8 @@ import PacerTestSandbox
             fetch = +refs/heads/*:refs/remotes/origin/*
         """
         #expect(
-            ProjectGitOriginScanner.parseOriginURL(from: config)
-                == "git@github.com:example/repo.git"
+            ProjectGitOriginScanner.parseOrigin(from: config)
+                == "github.com/example/repo"
         )
     }
 
@@ -27,9 +27,19 @@ import PacerTestSandbox
         url=https://github.com/example/repo.git
         """
         #expect(
-            ProjectGitOriginScanner.parseOriginURL(from: config)
-                == "https://github.com/example/repo.git"
+            ProjectGitOriginScanner.parseOrigin(from: config)
+                == "github.com/example/repo"
         )
+    }
+
+    /// The raw address goes no further than the parser (#681): everything that
+    /// stores, compares or shows an origin gets it from here.
+    @Test func aTokenInTheConfigIsNotReturned() {
+        let config = """
+        [remote "origin"]
+            url = https://alice:EXAMPLETOKEN@git.example.com/acme/api.git
+        """
+        #expect(ProjectGitOriginScanner.parseOrigin(from: config) == "git.example.com/acme/api")
     }
 
     @Test func parsesOriginURLAfterOtherRemotes() {
@@ -40,8 +50,8 @@ import PacerTestSandbox
             url = git@github.com:fork/repo.git
         """
         #expect(
-            ProjectGitOriginScanner.parseOriginURL(from: config)
-                == "git@github.com:fork/repo.git"
+            ProjectGitOriginScanner.parseOrigin(from: config)
+                == "github.com/fork/repo"
         )
     }
 
@@ -52,11 +62,11 @@ import PacerTestSandbox
         [remote "upstream"]
             url = git@github.com:upstream/repo.git
         """
-        #expect(ProjectGitOriginScanner.parseOriginURL(from: config) == nil)
+        #expect(ProjectGitOriginScanner.parseOrigin(from: config) == nil)
     }
 
     @Test func returnsNilForEmptyConfig() {
-        #expect(ProjectGitOriginScanner.parseOriginURL(from: "") == nil)
+        #expect(ProjectGitOriginScanner.parseOrigin(from: "") == nil)
     }
 
     // MARK: - End-to-end suggestion using on-disk fixtures
@@ -75,9 +85,25 @@ import PacerTestSandbox
             projectPaths: [projectA.path, projectB.path]
         )
         #expect(suggestions.count == 1)
-        #expect(suggestions[0].originURL == "git@github.com:example/shared.git")
+        #expect(suggestions[0].originURL == "github.com/example/shared")
         let pair = Set([suggestions[0].suggestedSource, suggestions[0].suggestedCanonical])
         #expect(pair == [projectA.path, projectB.path])
+    }
+
+    /// Clones made over ssh and https are the same repository, and what is
+    /// shown for it has no token in it.
+    @Test func suggestsPairWhenOnlyTheAddressFormDiffers() async throws {
+        let tmp = URL(fileURLWithPath: TestSandbox.path)
+            .appendingPathComponent("pacer-gitorigin-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let overSSH = tmp.appendingPathComponent("api")
+        let overHTTPS = tmp.appendingPathComponent("api-copy")
+        try writeGitConfig(at: overSSH, origin: "ssh://git@git.example.com:2222/acme/api.git")
+        try writeGitConfig(at: overHTTPS, origin: "https://EXAMPLETOKEN@Git.Example.com/acme/api")
+
+        let suggestions = await ProjectGitOriginScanner.suggest(projectPaths: [overSSH.path, overHTTPS.path])
+        #expect(suggestions.map(\.originURL) == ["git.example.com/acme/api"])
     }
 
     @Test func suggestsNoneForDifferentOrigins() async throws {

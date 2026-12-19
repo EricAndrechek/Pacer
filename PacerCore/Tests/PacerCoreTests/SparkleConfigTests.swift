@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import PacerCore
 
 /// The parts of the Sparkle setup a release cannot repair afterwards (#602): a
 /// Mac whose updater does not start stays on that build for good, and an
@@ -75,6 +76,15 @@ struct SparkleConfigTests {
         }
         #expect(fromYml["SUFeedURL"] != nil)
         #expect(fromYml == fromPlist)
+    }
+
+    /// Pacer starts Sparkle only when this team signed it (#679). A release
+    /// signed by any other would never update again, so the app and the check
+    /// every published release goes through must name one team.
+    @Test func releasesAreSignedByTheTeamThatGetsUpdates() throws {
+        let teams = try Self.text("bin/ship.sh").matches(of: /subject\.OU\] = "([A-Z0-9]+)"/).map { String($0.1) }
+        #expect(!teams.isEmpty)
+        #expect(Set(teams) == [UpdateEligibility.releaseTeam])
     }
 
     /// Sparkle does not start the updater without a valid key either.

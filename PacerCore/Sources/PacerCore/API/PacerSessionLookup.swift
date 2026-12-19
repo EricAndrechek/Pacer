@@ -248,7 +248,9 @@ public struct PacerSessionList: Codable, Sendable {
         public let projectPath: String?
         public let project: String?
         /// The project's git remote origin, when it has one — so two checkouts
-        /// of the same repo are recognisable as such.
+        /// of the same repo are recognisable as such. Normalised
+        /// (`GitRemoteAddress`): `github.com/acme/api`, with no scheme, login,
+        /// port or credential.
         public let repository: String?
         public let lastActiveAt: Date
         /// `active` (≤5 min), `recent` (≤1 h) or `idle`, the same thresholds
@@ -418,19 +420,19 @@ public enum PacerSessionLookupBuilder {
         }
 
         // One lookup for every project involved, rather than one per session.
-        let paths = Set(rows.map(\.projectPath))
+        let paths = Array(Set(rows.map(\.projectPath)))
+        let probes = FetchDescriptor<ProjectPathProbe>(
+            predicate: #Predicate { paths.contains($0.path) && $0.originURL != nil })
         var origins: [String: String] = [:]
-        for meta in (try? context.fetch(FetchDescriptor<ProjectMeta>())) ?? [] where
-            paths.contains(meta.projectPath) {
-            // `colorSeed` is the git remote *or* a canonical path — it exists to
-            // be a stable colour input, not to identify a repo. Reporting the
-            // fallback under a field called `repository` would hand a caller a
-            // local directory and call it a remote, so only a real remote
-            // qualifies: a URL with a scheme, or scp-style `user@host:path`.
-            guard let seed = meta.colorSeed, !seed.hasPrefix("/") else { continue }
-            let looksRemote = seed.contains("://")
-                || (seed.contains("@") && seed.contains(":"))
-            if looksRemote { origins[meta.projectPath] = seed }
+        for probe in (try? context.fetch(probes)) ?? [] {
+            // Normalised again on the way out: the CLI can read a store whose
+            // rows still hold remotes as written (`StoredGitRemotes`), tokens
+            // included. An address that starts with `/` is a local repository:
+            // reporting it under a field called `repository` would hand a
+            // caller a directory and call it a remote.
+            guard let stored = probe.originURL, let address = GitRemoteAddress.normalized(stored),
+                  !address.hasPrefix("/") else { continue }
+            origins[probe.path] = address
         }
 
         return PacerSessionList(

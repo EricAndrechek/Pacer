@@ -157,6 +157,34 @@ import PacerTestSandbox
     }
 
     @ScanActor
+    @Test("a session that names another project than its newest turn is stale; two newest turns that disagree are not")
+    func sessionUnderAnotherProject() async throws {
+        let c = try await Self.store()
+        let context = ModelContext(c)
+        func session(_ id: String) throws -> SessionInfo? {
+            try ModelContext(c).fetch(FetchDescriptor<SessionInfo>()).first { $0.sessionId == id }
+        }
+        // The turn moved with its day, and the session was left behind.
+        for row in try context.fetch(FetchDescriptor<SessionInfo>()) where row.sessionId == "s-/p/b" {
+            row.projectPath = "/p/before"
+        }
+        try context.save()
+        let stale = try Self.check(c, try Self.read(c))
+        #expect(stale.daily.isEmpty && stale.project.isEmpty && stale.hourly.isEmpty)
+        #expect(stale.sessions == ["s-/p/b"])
+        try await Self.rebuild(c, stale)
+        #expect(try session("s-/p/b")?.projectPath == "/p/b")
+        #expect(try Self.check(c, try Self.read(c)).sessions.isEmpty)
+
+        // Which of two turns of one instant is read first is nobody's rule.
+        var stored = try Self.read(c)
+        let twin = Self.sample("m5:r5", Self.at(1, 15), Self.sonnet, "/p/c", input: 0, output: 0, cost: 0)
+        twin.sessionId = "s-/p/b"
+        stored.note(twin, date: twin.date, hour: twin.localHour, pricing: nil)
+        #expect(stored.sessionProjects["s-/p/b"]?.path == nil)
+    }
+
+    @ScanActor
     @Test("a closed day's rows with no samples left are rebuilt away, through the recomputers")
     func strandedClosedRowsRebuiltAway() async throws {
         let c = try await Self.store()

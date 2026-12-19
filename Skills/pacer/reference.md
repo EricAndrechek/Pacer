@@ -37,7 +37,8 @@ than quietly reporting the active login's numbers, because "GO at 0%" off an
 idle account is the most expensive thing this tool can say. A session pinned to
 its own profile (`CLAUDE_CONFIG_DIR`, which is how two accounts run at once)
 gets that account's windows: the script hands Pacer the directory and Pacer
-resolves it, because only Pacer knows which login is signed into it. Otherwise
+resolves it, because only Pacer knows which login is signed into it; a
+profile whose login Pacer does not know is judged on every login. Otherwise
 the active login. `--account all` shows every account, prefixed by id;
 `--account <id>` picks one, and the 8-character id `accounts` prints is
 enough. A `wait` looks the session's account up again on every poll, so a switch onto a login with headroom ends it. A `/login` run in another session does not move sessions already running: they keep their token. After a login change no switcher explains, such a session is judged on every login it may still be billing (the most constrained decides) and the verdict says so. Switching away and back with your account switcher moves every session and ends that.
@@ -114,7 +115,7 @@ Exit codes:
 |---|---|---|---|---|---|---|---|
 | `gate` | GO | PAUSE | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | GO | PAUSE | unknown / stale | — | — | — | — |
-| `wait` | resume | — | — | far-off reset, and no holding switcher's next room within 7 days → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait` | resume | — | — | far-off reset, no other full window resetting within `--max-wait`, and no holding switcher's next room within 7 days → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
 | `wait --until-pause` | no pause within `--max-wait` → re-arm | the pause: checkpoint | — | — | no Pacer | misconfigured | bad `--window` |
 
 Three of those are "no signal" rather than "no budget", and they are not the
@@ -122,14 +123,17 @@ same as each other:
 
 - **2, no Pacer** — there is nothing to read: Pacer is not installed, or its
   command line could not be found or could not open Pacer's data. Not the
-  local API being off: with it off, `pacer` reads Pacer's data directly.
+  local API being off: with it off, `pacer` reads Pacer's data directly. A
+  server error (5xx) is tried again like silence and then counts as no answer,
+  for `accounts`, `report` and `json` too.
   Proceed ungated; this is the ordinary case on a machine without Pacer.
 - **4, misconfigured** — Pacer answered and rejected the request, almost always
   a token set in Pacer but not in `PACE_TOKEN`. Proceed if you must, but **tell
   the user**: the run is unpaced and one line of configuration would fix it.
-- **3, unknown or stale** — the verdict is about another model, margin or `--account`,
+- **3, unknown or stale** — the verdict is about another model, margin, cap or `--account`,
   Pacer could not be read to refresh it, or (with `--no-refresh`) no gate has
-  run, the last verdict is older than `--max-age` (default 15 min), it was a
+  run, the last verdict is older than `--max-age` (default 15 min; an `unknown`
+  left by a failed gate, 1 min), has no readable time, it was a
   pause whose window has reset since, a GO past its projected expiry, or one gated before the login moved to another account. A verdict has a shelf life: an
   orchestrator that died an hour ago left its last word on disk, and obeying
   it is obeying a window that has since moved.
@@ -218,7 +222,9 @@ own `PACE_RUN`; that still works.)
 ## Parameters and policy
 
 - `--cap N` (default: the **safe limit**): pause when any watched window is at
-  or over N%. The default stops just before the limit, nothing earlier.
+  or over N% (`90` or `90%`; over 100 is 100; a word or a negative number is
+  exit 1). The safe limit is never
+  under 50%. The default stops just before the limit, nothing earlier.
   When Pacer has a **live value** for a window (the last reading plus what
   the spend since it adds), the gate judges that, and the safe limit is 100%
   minus the live value's own error at the window's burn: 1 point under 20%/h,
@@ -251,7 +257,10 @@ own `PACE_RUN`; that still works.)
 - `--margin N` (default 0; `PACE_MARGIN`): stop N points below each window's
   safe limit, so the reserve tracks the burn instead of being a fixed number.
   With `--cap`, each window takes the lower of the two. `status` refuses a
-  verdict gated with a different margin.
+  verdict gated with a different margin or cap, and a model by the name the gate
+  matches it by (`opus` is `claude-opus-5-5`: `status --model claude-opus-5-5`
+  answers from the `opus` verdict, the most recent that is not stale); `--model all` takes only a verdict
+  gated for all models.
 - `--model NAME|auto|all` (default: `auto` in a Claude Code session, else
   `all`): only gate on windows that constrain this model. `auto` asks Pacer
   what this session is running. Account-wide windows always bind; per-model
@@ -309,7 +318,10 @@ own `PACE_RUN`; that still works.)
   the resume.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
-  of sleeping for days, unless a running account switcher that is holding
+  of sleeping for days; so does a reset nobody knows, after this long. If
+  another window is full too and resets within `--max-wait` (the week and the 5
+  hours, say), `wait` holds until that reset first, in case the login is
+  switched meanwhile, and then exits 20. And if a running account switcher that is holding
   names its next room sooner (`nextRoomAt`, see "Rotation" below): then `wait`
   holds until 10 minutes past that room, which is before the paused window's
   own reset (the 7-day cap on it rarely binds). For `--until-pause`, how long
@@ -317,7 +329,11 @@ own `PACE_RUN`; that still works.)
 - `--max-age S` (default 900 = 15 min): how old a state file may be before
   `status` re-gates it (or, with `--no-refresh`, calls it stale). A GO's own
   projected expiry (`goUntil` in the state file) can only shorten it. It is
-  also how long `wait` holds a pause through an unreadable API before giving up.
+  also how long `wait` holds a pause while Pacer cannot be read (exit 2, or 4
+  when Pacer refuses the request). Only when Pacer does not answer at all, and
+  the pause's reset is known and within `--max-wait`, does it hold until that
+  reset instead, and then resumes, or holds the same way for another window that
+  was full and has not reset. It keeps asking; any answer decides.
 - `--resume-headroom N|auto` (default auto; `PACE_RESUME_HEADROOM`): the points
   `wait` needs below the paused window's limit on a newly switched-to login
   before it resumes onto it. `auto` is 20 minutes at the higher of the old

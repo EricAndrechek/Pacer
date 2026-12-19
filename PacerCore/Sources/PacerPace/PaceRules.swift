@@ -175,7 +175,10 @@ enum PaceRules {
         }
         if m < 1 { m = 1 }
         let points = m == m.rounded(.towardZero) ? Int(m) : Int(m) + 1
-        return 100 - points
+        // Never under 50: a big jump between two readings made the burn so
+        // high that the limit went below zero and an empty window paused.
+        // `--cap` and `--margin` can still go lower.
+        return max(50, 100 - points)
     }
 
     /// How far usage can climb before a fresher reading arrives: the burn
@@ -365,6 +368,12 @@ enum PaceRules {
         var fromSafe = true
         /// For "room": the points below its limit a resume needs.
         var room = 0
+        /// Another window at its limit has no known reset: this one is named
+        /// for its time, but the pause does not end then.
+        var othersUnknownReset = false
+
+        /// Seconds until its reset; later than any known one when unknown.
+        var resetSeconds: Double { resetsIn.map(PaceFormat.number) ?? .infinity }
     }
 
     // MARK: - How long a GO holds (#313)
@@ -518,7 +527,10 @@ enum PaceRules {
                 return .reset
             }
         }
-        guard row.percent < anchor.trip.limit else { return nil }
+        // A "room" hold's limit is the level that is exactly enough, as at
+        // the switch: sitting on it is room. Any other pause is at or over its
+        // limit, so sitting on it holds.
+        guard row.percent < anchor.trip.limit || (anchor.trip.why == "room" && row.percent <= anchor.trip.limit) else { return nil }
         // A "room" hold's limit is already the level with room enough.
         guard anchor.trip.why == "eta" else { return .drop }
         let projected = horizon > 0 && PaceFormat.number(row.willHit) == 1
@@ -526,18 +538,33 @@ enum PaceRules {
         return projected ? nil : .forecast
     }
 
-    /// The binding window that is at or over its limit — or, with a horizon,
-    /// projected to fill inside it — and resets soonest. Nil means headroom.
+    /// The window a pause names, of those at or over their limit: the one that
+    /// resets last, because that is when work can resume. A window with no
+    /// known reset is named only when none of them has one; beside one that
+    /// has, it is flagged. Nil means headroom.
     static func evaluate(_ rows: [PaceRow], cap: Cap, margin: Int = 0, horizon: Int) -> Trip? {
-        var best: Trip?
-        var bestSeconds = 0.0
-        for row in rows {
-            let safe = safeLimit(row)
+        named(full(rows, cap: cap, margin: margin, horizon: horizon))
+    }
+
+    /// `evaluate`'s choice among `full`'s windows; of two that reset together,
+    /// the first listed.
+    static func named(_ full: [Trip]) -> Trip? {
+        let dated = full.filter { $0.resetsIn != nil }
+        guard var last = dated.first else { return full.first }
+        for trip in dated.dropFirst() where trip.resetSeconds > last.resetSeconds { last = trip }
+        last.othersUnknownReset = dated.count < full.count
+        return last
+    }
+
+    /// Every binding window that is at or over its limit, or, with a horizon,
+    /// projected to fill inside it, in the order listed.
+    static func full(_ rows: [PaceRow], cap: Cap, margin: Int = 0, horizon: Int) -> [Trip] {
+        rows.compactMap { row in
             let limit = limit(row, cap: cap, margin: margin)
             // A reset already due describes the window that just ended: Pacer
             // polls every few minutes, so for a while its last reading still
             // says "85%, resets in 0m".
-            if let secs = row.resetsIn, PaceFormat.number(secs) <= 0 { continue }
+            if let secs = row.resetsIn, PaceFormat.number(secs) <= 0 { return nil }
             let why: String
             if row.percent >= limit {
                 why = "cap"
@@ -545,18 +572,13 @@ enum PaceRules {
                       let eta = row.hitEta, PaceFormat.number(eta) <= Double(horizon) {
                 why = "eta"
             } else {
-                continue
+                return nil
             }
-            let s = row.resetsIn.map(PaceFormat.number) ?? 9_999_999
-            if best == nil || s < bestSeconds {
-                best = Trip(label: row.label, percentText: row.percentText, resetsIn: row.resetsIn,
-                            why: why, hitEta: row.hitEta, limit: limit,
-                            identity: row.identity, account: row.account, safe: safe,
-                            fromSafe: cap.number.map { limit < $0 } ?? true)
-                bestSeconds = s
-            }
+            return Trip(label: row.label, percentText: row.percentText, resetsIn: row.resetsIn,
+                        why: why, hitEta: row.hitEta, limit: limit,
+                        identity: row.identity, account: row.account, safe: safeLimit(row),
+                        fromSafe: cap.number.map { limit < $0 } ?? true)
         }
-        return best
     }
 }
 

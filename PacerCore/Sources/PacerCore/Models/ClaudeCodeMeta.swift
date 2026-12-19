@@ -132,4 +132,18 @@ public enum ClaudeCodeMetaKey {
     /// Bumped to force a one-time backfill that records a stable color
     /// seed (`ProjectMeta.colorSeed`) for every existing project.
     public static let colorSeedVersion = "color_seed_version"
+
+    /// Which `GitRemoteAddress` rules the stored git remotes were rewritten
+    /// under. See `StoredGitRemotes`.
+    public static let gitRemoteVersion = "git_remote_version"
+
+    /// Followed by the source of an alias someone deleted or pointed elsewhere,
+    /// a newline and the path it was merged into, which is the value too. One
+    /// row per pair, deleted once the scan coordinator has moved its turns out
+    /// (`SamplePersister.separateSamples`) and rebuilt their days and sessions.
+    public static let separatedProjectPrefix = "separated_project:"
+
+    /// Followed by the path a merge (or its undoing) moved a budget to; the
+    /// value is the path of the project it was set for.
+    public static let budgetHomePrefix = "budget_home:"
 }

@@ -1,5 +1,4 @@
 import SwiftUI
-import Sparkle
 import PacerUI
 import PacerCore
 
@@ -18,7 +17,7 @@ struct AboutView: View {
     /// "Check for Updates…" action drives the same updater the menu-bar
     /// item uses (a single check-in-flight state across both entry
     /// points).
-    let updater: SPUUpdater
+    let updater: PacerUpdater
 
     // Project links. Hard-coded rather than read from a plist: these are
     // the canonical home for the open-source project and don't vary per

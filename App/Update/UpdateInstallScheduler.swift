@@ -134,6 +134,16 @@ final class UpdateInstallScheduler {
         if schedule.needsTimer { startTimer() }
     }
 
+    /// This Pacer does not update itself (`UpdateEligibility`). A release that
+    /// ran before it on the same data can have left an update pending, which
+    /// this build has no way to install and must not offer.
+    func turnOff() {
+        guard let version = schedule.pending?.version else { return }
+        schedule.clear()
+        persist()
+        Log.write("Update", "\(version) no longer pending")
+    }
+
     // MARK: - From Sparkle's delegate
 
     /// `shouldProceedWithUpdate`: defer the download, or let it go ahead.
