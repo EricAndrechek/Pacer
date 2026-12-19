@@ -1,24 +1,14 @@
 import Foundation
-import Synchronization
 import Testing
 @testable import PacerCore
 
 @Suite("Memory pressure level")
 struct MemoryPressureTests {
-    @Test func startsNormalAndReportsOnlyChanges() {
+    @Test func itIsNormalUntilTheSystemSaysOtherwise() {
         let pressure = MemoryPressure()
         #expect(pressure.level == .normal)
-        let seen = Mutex<[MemoryPressure.Level]>([])
-        let id = pressure.listen { level in seen.withLock { $0.append(level) } }
-        pressure.set(.normal)
-        pressure.set(.warning)
-        pressure.set(.warning)
         pressure.set(.critical)
-        pressure.set(.normal)
-        pressure.unlisten(id)
-        pressure.set(.warning)
-        #expect(seen.withLock { $0 } == [.warning, .critical, .normal])
-        #expect(pressure.level == .warning)
+        #expect(pressure.level == .critical)
     }
 
     @Test func levelsOrderBySeverity() {

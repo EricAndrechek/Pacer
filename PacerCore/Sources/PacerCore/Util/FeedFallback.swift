@@ -1,23 +1,20 @@
 import Foundation
 
-/// What Pacer does when pacer.andrechek.com does not answer for the appcast or
-/// the curated price history: read the same file from `main` on
+/// What Pacer does when pacer.andrechek.com does not answer for the appcast:
+/// read the same file from `main` on
 /// raw.githubusercontent.com (the exact file the site deploys from, so
 /// byte-identical once deployed), say so to Sentry once a day, and go back to
 /// the site on the next try. Trust is unchanged: the appcast's EdDSA signatures
-/// and the price file's strict decode decide what is believed, not the host.
+/// decide what is believed, not the host.
 ///
 /// The `X-Pacer-*` headers must reach only pacer.andrechek.com, so nothing in
 /// here ever adds them to a request for the fallback host.
 public enum FeedFallback {
 
-    public enum Feed: String, Sendable { case appcast, priceHistory = "price_history", updateArchive = "update_archive" }
+    public enum Feed: String, Sendable { case appcast, updateArchive = "update_archive" }
 
     public static let appcastURL = URL(string:
         "https://raw.githubusercontent.com/EricAndrechek/Pacer/main/site/public/appcast.xml")!
-    public static let priceHistoryURL = URL(string:
-        "https://raw.githubusercontent.com/EricAndrechek/Pacer/main/site/public/price-history.json")!
-
     /// Why a feed could not be read: our own enumerable words, never a description.
     public struct Failure: Error, Sendable, Equatable {
         public let domain: String
@@ -30,10 +27,9 @@ public enum FeedFallback {
             self.httpStatus = httpStatus
         }
 
-        /// `http` (a non-200 answer) and `decode` (an answer that did not
-        /// parse) are ours; the rest are the two system domains a feed fetch can
-        /// fail in. Anything else is `other`, so a stray domain name can't leave.
-        static let domains: Set<String> = [NSURLErrorDomain, FeedFallback.cfNetworkDomain, "http", "decode", "SUSparkleErrorDomain"]
+        /// The two system domains that a feed fetch can fail in, and Sparkle's. Anything else is
+        /// `other`, so a stray domain name can't leave.
+        static let domains: Set<String> = [NSURLErrorDomain, FeedFallback.cfNetworkDomain, "SUSparkleErrorDomain"]
         static func allowedDomain(_ d: String) -> String { domains.contains(d) ? d : "other" }
     }
 

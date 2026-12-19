@@ -1,5 +1,6 @@
 import Foundation
 @testable import PacerClient
+import PacerTestSandbox
 import Testing
 
 /// What the client does when the daemon is away, busy, replaced or gone in the middle.
@@ -180,4 +181,13 @@ private final class Pauses: @unchecked Sendable {
             return .milliseconds(20)
         }
     }
+}
+
+/// Waits until `true`, and gives up after a time that a loaded Mac still keeps.
+func eventually(_ what: @Sendable () -> Bool) async -> Bool {
+    for _ in 0..<500 {
+        if what() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return what()
 }

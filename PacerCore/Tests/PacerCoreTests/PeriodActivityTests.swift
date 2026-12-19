@@ -36,8 +36,8 @@ struct PeriodActivityTests {
     /// the calendar's time zone, as every range query compares them.
     private static func rangeDates(_ range: TimeRange, now: Date, calendar: Calendar) -> [String] {
         guard let since = range.since(now: now, calendar: calendar) else { return [] }
-        let first: String = TokenSample.formatDate(since, timeZone: calendar.timeZone)
-        let last: String = TokenSample.formatDate(now, timeZone: calendar.timeZone)
+        let first: String = DayKey.of(since, in: calendar)
+        let last: String = DayKey.of(now, in: calendar)
         return PeriodActivity.dayKeys(from: first, through: last)
     }
 
@@ -63,7 +63,7 @@ struct PeriodActivityTests {
                     parts.hour = hour
                     parts.minute = minute
                     let now: Date = try #require(cal.date(from: parts))
-                    let today: String = TokenSample.formatDate(now, timeZone: cal.timeZone)
+                    let today: String = DayKey.of(now, in: cal)
                     for range in TimeRange.allCases {
                         guard let n = range.days else {
                             #expect(range.since(now: now, calendar: cal) == nil)

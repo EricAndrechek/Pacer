@@ -13,16 +13,14 @@ struct PaceChartGapTests {
     private static let resets = Date(timeIntervalSinceReferenceDate: 1_000_000)
     private static var start: Date { resets.addingTimeInterval(-duration) }
 
-    private func sample(_ minutes: Double, _ pct: Double) -> LimitSamplePoint {
-        LimitSamplePoint(sampledAt: Self.start.addingTimeInterval(minutes * 60),
-                         window: RateLimitWindowName.fiveHour,
-                         usedPercentage: pct, resetsAt: Self.resets)
+    private func sample(_ minutes: Double, _ pct: Double) -> PaceReading {
+        PaceReading(at: Self.start.addingTimeInterval(minutes * 60), percent: pct, resetsAt: Self.resets)
     }
 
-    private func chart(_ samples: [LimitSamplePoint], nowMinutes: Double) -> PaceChartView.Data {
+    private func chart(_ samples: [PaceReading], nowMinutes: Double) -> PaceChartView.Data {
         PaceChartView.Data.cycle(
-            fixed: samples, duration: Self.duration,
-            now: Self.start.addingTimeInterval(nowMinutes * 60))!
+            of: samples, usedPct: samples.last?.percent ?? 0, resetsAt: Self.resets, duration: Self.duration,
+            now: Self.start.addingTimeInterval(nowMinutes * 60))
     }
 
     @Test func splitsAtMoreThanThirtyMinutes() {
@@ -43,8 +41,8 @@ struct PaceChartGapTests {
     @Test func valuesAndTimesAreUntouchedSoBandsAreToo() {
         let samples = [sample(0, 1), sample(10, 2), sample(100, 40), sample(110, 41)]
         let data = chart(samples, nowMinutes: 110)
-        #expect(data.points.map(\.value) == samples.map(\.usedPercentage))
-        #expect(data.points.map(\.time) == samples.map(\.sampledAt))
+        #expect(data.points.map(\.value) == samples.map(\.percent))
+        #expect(data.points.map(\.time) == samples.map(\.at))
         // The band is a pure function of (time, value), so equal points mean
         // equal colours on both sides of the split.
         #expect(data.runs.count == 2)
@@ -70,19 +68,18 @@ struct PaceChartGapTests {
         let d7: TimeInterval = 7 * 86400
         let resets = Self.resets
         let begin = resets.addingTimeInterval(-d7)
-        var pts: [LimitSamplePoint] = []
+        var pts: [PaceReading] = []
         for i in 0..<3000 {
             let t = begin.addingTimeInterval(Double(i) * 60)
-            pts.append(LimitSamplePoint(sampledAt: t, window: RateLimitWindowName.sevenDay,
-                                        usedPercentage: min(99, Double(i) / 40), resetsAt: resets))
+            pts.append(PaceReading(at: t, percent: min(99, Double(i) / 40), resetsAt: resets))
         }
         for i in 4000..<6000 {
             let t = begin.addingTimeInterval(Double(i) * 60)
-            pts.append(LimitSamplePoint(sampledAt: t, window: RateLimitWindowName.sevenDay,
-                                        usedPercentage: min(99, Double(i) / 60), resetsAt: resets))
+            pts.append(PaceReading(at: t, percent: min(99, Double(i) / 60), resetsAt: resets))
         }
         let now = begin.addingTimeInterval(6000 * 60)
-        let data = PaceChartView.Data.cycle(fixed: pts, duration: d7, now: now)!
+        let data = PaceChartView.Data.cycle(
+            of: pts, usedPct: pts.last?.percent ?? 0, resetsAt: resets, duration: d7, now: now)
         #expect(data.runs.count == 2)
         #expect(data.points.count < 600)
     }

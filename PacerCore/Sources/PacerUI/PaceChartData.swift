@@ -1,135 +1,43 @@
 import Foundation
 import PacerCore
 
-/// Builders that turn stored samples into a `PaceChartView.Data` actual line.
-///
-/// Three surfaces draw this chart — the dashboard card, the compare-models
-/// modal, and the widget extension — and each used to carry its own copy of
-/// "filter to the current cycle, sort, synthesize a `now` tail". The copies
-/// drifted: the fixed-window ones filtered cycle membership through
-/// `inCycle` (jitter-tolerant) while every scoped copy used `resetsAt ==`,
-/// which matches roughly one row and collapses the scoped chart to a single
-/// dot. One builder per source, shared by all three consumers, is what keeps
-/// that from happening again.
-///
-/// The result is deliberately **projection-free**: the forecast overlay is
-/// layered by each consumer via `withProjection`, so the share image (which
-/// draws no forecast) and the live chart share this exact base.
+/// One reading of a window: when, how full, and which reset it named.
+public struct PaceReading: Sendable, Equatable {
+    public let at: Date
+    public let percent: Double
+    public let resetsAt: Date?
+
+    public init(at: Date, percent: Double, resetsAt: Date?) {
+        self.at = at
+        self.percent = percent
+        self.resetsAt = resetsAt
+    }
+
+    /// Whether it is of the window that ends at `reset`.
+    ///
+    /// Never `resetsAt ==`: the server writes the moment anew for each answer, and it moves by
+    /// milliseconds, so that one week names thousands of them. Equality finds about one reading,
+    /// and the chart is a single dot.
+    func isOfWindow(ending reset: Date, lasting duration: TimeInterval) -> Bool {
+        guard let resetsAt else { return true }
+        return abs(resetsAt.timeIntervalSince(reset)) < duration / 2
+    }
+}
+
+/// The one place that makes a chart's line of a window's readings, for the card, the sheets and
+/// the widgets: each had its own once, and they drifted apart.
 public extension PaceChartView.Data {
 
-    /// Current-cycle actual line for a fixed 5h/7d window from
-    /// `RateLimitSample` rows. `samples` may be in any order and may span
-    /// several cycles; the newest row picks the cycle.
+    /// The window that ends at `resetsAt`. `readings` may be in any order and of other windows
+    /// too; `usedPct` is where it stands.
     static func cycle(
-        fixed samples: [RateLimitSample], duration: TimeInterval, now: Date
-    ) -> PaceChartView.Data? {
-        guard let latest = samples.max(by: { $0.sampledAt < $1.sampledAt }),
-              let resets = latest.resetsAt else { return nil }
-        return build(
-            points: samples
-                .inCycle(resetting: resets, duration: duration)
-                .map { (time: $0.sampledAt, value: $0.usedPercentage) },
-            latestUsed: latest.usedPercentage,
-            resetsAt: resets, duration: duration, now: now)
-    }
-
-    /// Current-cycle actual line for one scoped `limits[]` window from
-    /// `UsageLimitSample` rows. `row` is that identity's newest reading (the
-    /// latest-batch row that defines the column); `history` is any bag of
-    /// scoped rows — other identities and other cycles are filtered out here.
-    static func cycle(
-        scoped row: UsageLimitSample, history: [UsageLimitSample],
-        duration: TimeInterval, now: Date
-    ) -> PaceChartView.Data? {
-        guard let resets = row.resetsAt else { return nil }
-        return build(
-            points: history
-                .inCycle(identity: row.identity, resetting: resets, duration: duration)
-                .map { (time: $0.sampledAt, value: $0.percent) },
-            latestUsed: row.percent,
-            resetsAt: resets, duration: duration, now: now)
-    }
-
-    /// The value-typed builders. Identical maths, taking the four scalars the
-    /// line actually plots rather than `@Model` rows — so the caller can load
-    /// its series on a background context instead of the main actor. See
-    /// `LimitSamplePoint`.
-    static func cycle(
-        fixed points: [LimitSamplePoint], duration: TimeInterval, now: Date
-    ) -> PaceChartView.Data? {
-        guard let latest = points.max(by: { $0.sampledAt < $1.sampledAt }),
-              let resets = latest.resetsAt else { return nil }
-        return build(
-            points: points
-                .inCycle(resetting: resets, duration: duration)
-                .map { (time: $0.sampledAt, value: $0.usedPercentage) },
-            latestUsed: latest.usedPercentage,
-            resetsAt: resets, duration: duration, now: now)
-    }
-
-    static func cycle(
-        scoped row: ScopedWindowRow, history: [ScopedSamplePoint],
-        duration: TimeInterval, now: Date
-    ) -> PaceChartView.Data? {
-        guard let resets = row.resetsAt else { return nil }
-        return build(
-            points: history
-                .inCycle(identity: row.identity, resetting: resets, duration: duration)
-                .map { (time: $0.sampledAt, value: $0.percent) },
-            latestUsed: row.percent,
-            resetsAt: resets, duration: duration, now: now)
-    }
-
-    /// The same line with a forecast overlay attached. Consumers build the
-    /// projection themselves (from the live engine on the dashboard, from the
-    /// exported snapshot in the widget) and layer it on the shared base.
-    /// `claimed` is the engine's claim on the crossing (`willHitLimitBeforeReset`,
-    /// or `hitClaimed` in an exported snapshot); every caller says, so no
-    /// chart guesses the colour.
-    func withProjection(_ points: [Point], crossesFullAt: Date?, claimed: Bool) -> PaceChartView.Data {
-        PaceChartView.Data(
-            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: self.points, usedPct: usedPct,
-            projection: points, projectionCrossesFullAt: crossesFullAt,
-            projectionClaimed: claimed, live: live, resetUses: resetUses)
-    }
-
-    /// The same line with a ring at each mid-cycle fall to zero (#594): the
-    /// top of each fall, inside this chart's cycle. A ring marks the reset,
-    /// whoever made it, and the "reset early" chip says only that it
-    /// happened: Pacer cannot tell whose it was (`LimitResetUse.isShared`
-    /// still says whether another account fell too). Layered on by the
-    /// dashboard only, like the forecast, so the base stays what the share
-    /// image and the widgets draw.
-    func withResetUses(_ uses: [LimitResetUse]) -> PaceChartView.Data {
-        let marks = uses
-            .filter { $0.topAt >= cycleStart && $0.topAt <= resetsAt }
-            .map { Point(time: $0.topAt, value: $0.droppedFrom) }
-        guard marks != resetUses else { return self }
-        return PaceChartView.Data(
-            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: points, usedPct: usedPct,
-            projection: projection, projectionCrossesFullAt: projectionCrossesFullAt,
-            projectionClaimed: projectionClaimed, live: live, resetUses: marks)
-    }
-
-    /// The same line ending at the live meter's value (#318): the readings
-    /// up to `readout`'s reading, then a dotted segment to the live value at
-    /// `now` in place of the flat tail `build` pinned there. Unchanged when
-    /// the live value is the reading (nothing to draw), restarted past a
-    /// reset (this chart is the old window's), or from another cycle.
-    func withLive(_ readout: LiveMeterReadout, now: Date) -> PaceChartView.Data {
-        guard let live = readout.live, readout.isEstimate, !live.restarted,
-              readout.reading.at >= cycleStart, now > readout.reading.at, now <= resetsAt
-        else { return self }
-        let readings = points.filter { $0.time <= readout.reading.at }
-        guard !readings.isEmpty else { return self }
-        return PaceChartView.Data(
-            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: readings, usedPct: usedPct,
-            projection: projection, projectionCrossesFullAt: projectionCrossesFullAt,
-            projectionClaimed: projectionClaimed,
-            live: Point(time: now, value: readout.percent), resetUses: resetUses)
+        of readings: [PaceReading], usedPct: Double, resetsAt: Date, duration: TimeInterval, now: Date
+    ) -> PaceChartView.Data {
+        build(
+            points: readings
+                .filter { $0.isOfWindow(ending: resetsAt, lasting: duration) }
+                .map { (time: $0.at, value: $0.percent) },
+            latestUsed: usedPct, resetsAt: resetsAt, duration: duration, now: now)
     }
 
     /// Clip to the cycle, sort ascending, and pin a tail at "now" so the line

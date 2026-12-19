@@ -34,7 +34,7 @@ public struct HangMarker: Codable, Sendable, Equatable {
     /// The marker's place in the App Group container; nil where the container
     /// cannot be resolved.
     public static func defaultURL() -> URL? {
-        try? PacerStore.sharedContainerURL().appendingPathComponent(fileName)
+        AppGroup.folder?.appendingPathComponent(fileName)
     }
 
     public func write(to url: URL) throws {

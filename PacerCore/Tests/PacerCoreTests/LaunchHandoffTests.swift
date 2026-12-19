@@ -101,15 +101,10 @@ struct LaunchHandoffTests {
     @Test("a running Pacer is shown; with none, a new one is started")
     func decision() {
         let request = LaunchHandoff.Request(activate: true)
-        #expect(LaunchHandoff.action(for: request, realInstance: 4242, app: Self.installed, runsBesideTheApp: true)
+        #expect(LaunchHandoff.action(for: request, realInstance: 4242, app: Self.installed)
                 == .showRunning(pid: 4242, request))
-        #expect(LaunchHandoff.action(for: request, realInstance: nil, app: Self.installed, runsBesideTheApp: true)
+        #expect(LaunchHandoff.action(for: request, realInstance: nil, app: Self.installed)
                 == .launchNew(app: Self.installed, request))
-        // A run that needs Pacer closed starts it on its way out instead.
-        #expect(LaunchHandoff.action(for: request, realInstance: nil, app: Self.installed, runsBesideTheApp: false)
-                == .launchAtExit(app: Self.installed, request))
-        #expect(LaunchHandoff.action(for: request, realInstance: 4242, app: Self.installed, runsBesideTheApp: false)
-                == .showRunning(pid: 4242, request))
     }
 
     @Test("the user's Pacer is the recorded lock holder, only while it is a running Pacer and not this process")
@@ -172,7 +167,7 @@ struct LaunchHandoffTests {
         workspace.recorded = 4242
         workspace.running = [4242]
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace,
                                                    now: { clock })
         coordinator.handle(.reopen)
         coordinator.handle(.activated)
@@ -201,7 +196,7 @@ struct LaunchHandoffTests {
         workspace.recorded = 4242
         workspace.front = true
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace,
                                                    now: { clock })
         coordinator.handle(.open([Self.tap]))
         clock += 0.25
@@ -209,48 +204,6 @@ struct LaunchHandoffTests {
         let request = LaunchHandoff.Request(urls: [Self.tap], activate: true)
         #expect(action == .launchNew(app: Self.installed, request))
         #expect(workspace.calls == [.launch(app: Self.installed, request)])
-    }
-
-    @Test("a run that needs Pacer closed starts it when the run ends")
-    @MainActor
-    func coordinatorHoldsForExit() async {
-        let workspace = RecordingWorkspace()
-        var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: false,
-                                                   now: { clock })
-        coordinator.handle(.reopen)
-        clock += 0.25
-        await coordinator.flush()
-        #expect(workspace.calls.isEmpty)
-        // A second click after the cool-down asks for the front: the held
-        // request takes the stronger of the two.
-        clock += LaunchHandoffBatch.coolDown
-        workspace.front = true
-        coordinator.handle(.reopen)
-        clock += 0.25
-        await coordinator.flush()
-        #expect(workspace.calls.isEmpty)
-        await coordinator.finishBeforeExit()
-        #expect(workspace.calls == [.launch(app: Self.installed, .init(activate: true))])
-        await coordinator.finishBeforeExit()
-        #expect(workspace.calls.count == 1)
-    }
-
-    @Test("a held request goes to a Pacer that started meanwhile, not to a second one")
-    @MainActor
-    func heldRequestFindsRunning() async {
-        let workspace = RecordingWorkspace()
-        var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: false,
-                                                   now: { clock })
-        coordinator.handle(.activated)
-        coordinator.handle(.reopen)
-        clock += 0.25
-        await coordinator.flush()
-        workspace.recorded = 4242
-        workspace.running = [4242]
-        await coordinator.finishBeforeExit()
-        #expect(workspace.calls == [.show(pid: 4242, .init(activate: true))])
     }
 
     @Test("an activation with no reopen does nothing, whether or not Pacer runs")
@@ -262,7 +215,7 @@ struct LaunchHandoffTests {
             workspace.running = pacerRunning ? [4242] : []
             workspace.front = true
             var clock = Self.t0
-            let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+            let coordinator = LaunchHandoffCoordinator(workspace: workspace,
                                                        now: { clock })
             coordinator.handle(.activated)
             clock += 0.25
@@ -282,7 +235,7 @@ struct LaunchHandoffTests {
         workspace.recorded = 4242
         workspace.running = [4242]
         var clock = Self.t0
-        let coordinator = LaunchHandoffCoordinator(workspace: workspace, runsBesideTheApp: true,
+        let coordinator = LaunchHandoffCoordinator(workspace: workspace,
                                                    now: { clock })
         coordinator.handle(.reopen)
         coordinator.handle(.activated)

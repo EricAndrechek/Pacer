@@ -1,0 +1,123 @@
+import Foundation
+import Observation
+import PacerClient
+import PacerCore
+
+/// What the app hears from the daemon: that something changed, and whether it answers at all.
+///
+/// The one place that does. A view asks with `.reads`, which is told here when to ask again;
+/// nothing else in the app listens, posts or counts.
+///
+/// All of it goes through `ViewRefreshGate`: while every display sleeps or the screen is locked
+/// nothing is asked and nothing is drawn, and when somebody can see again each view asks once.
+@MainActor
+@Observable
+public final class CoreFeed {
+    public enum Engine: Equatable, Sendable {
+        /// Not known yet, for a moment after the app opened.
+        case unknown
+        /// With its version, which an old one does not say.
+        case answering(version: String?)
+        case silent(since: Date)
+    }
+
+    /// The app's, at the socket that this computer's daemon has.
+    public static let shared = CoreFeed(client: PacerClient(socket: socket))
+
+    /// `PACER_SOCKET` is for a render: of another daemon's numbers, or of none.
+    public nonisolated static var socket: String {
+        ProcessInfo.processInfo.environment["PACER_SOCKET"] ?? BackgroundAgent.usualSocket.path
+    }
+
+    public nonisolated let client: PacerClient
+
+    /// Changes only when it has to be drawn: a daemon that is replaced by an update is away for a
+    /// second, and nobody hears of it.
+    public private(set) var engine = Engine.unknown
+
+    @ObservationIgnored private let gate: ViewRefreshGate
+    @ObservationIgnored private let patience: Duration
+    /// The truth, whether or not anybody can see.
+    @ObservationIgnored private var heard = Engine.unknown
+    @ObservationIgnored private var pending: Set<Topic> = []
+    @ObservationIgnored private var listeners: [UUID: (topics: Set<Topic>, wake: AsyncStream<Void>.Continuation)] = [:]
+    @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var silence: Task<Void, Never>?
+
+    public init(client: PacerClient, gate: ViewRefreshGate = .shared, patience: Duration = .seconds(5)) {
+        self.client = client
+        self.gate = gate
+        self.patience = patience
+    }
+
+    /// Listens until the app ends. Again, when it already does, to try a silent daemon at once.
+    public func start() {
+        listening?.cancel()
+        listening = Task { [weak self, client] in
+            for await change in client.changes() {
+                guard !Task.isCancelled else { return }
+                switch change {
+                case .connected:
+                    let version = try? await client.version()
+                    self?.hear(.answering(version: version))
+                case .changed(let topics):
+                    self?.changed(topics)
+                case .away:
+                    self?.away()
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        listening?.cancel()
+        silence?.cancel()
+    }
+
+    /// Yields once right now, and whenever answers about `topics` can be others, until `wake` ends.
+    func tell(_ wake: AsyncStream<Void>.Continuation, of topics: Set<Topic>) {
+        let id = UUID()
+        listeners[id] = (topics, wake)
+        wake.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.listeners[id] = nil }
+        }
+        wake.yield()
+    }
+
+    /// Returns at once while somebody can see, else when somebody can again.
+    func untilSeen() async { await gate.untilAwake() }
+
+    private func changed(_ topics: Set<Topic>) {
+        pending.formUnion(topics)
+        publish()
+    }
+
+    private func hear(_ engine: Engine) {
+        silence?.cancel()
+        silence = nil
+        heard = engine
+        publish()
+    }
+
+    private func away() {
+        guard silence == nil else { return }
+        if case .silent = heard { return }
+        let since = Date()
+        silence = Task { [weak self, patience] in
+            guard (try? await Task.sleep(for: patience)) != nil else { return }
+            self?.hear(.silent(since: since))
+        }
+    }
+
+    private func publish() {
+        gate.offer(.changes) { [weak self] in
+            guard let self else { return }
+            if engine != heard { engine = heard }
+            let due = pending
+            pending = []
+            for listener in listeners.values where !listener.topics.isDisjoint(with: due) {
+                listener.wake.yield()
+            }
+        }
+    }
+}

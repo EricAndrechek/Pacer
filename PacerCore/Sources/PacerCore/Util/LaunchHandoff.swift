@@ -22,9 +22,6 @@ import Foundation
 /// (`LaunchHandoffBatch`). The diagnostic itself never shows a window and
 /// never takes focus, and after each hand-off it goes back to the activation
 /// policy it launched with (`LaunchHandoffWorkspace.restoreActivationPolicy`).
-/// A mode that needs the app down (the archive modes, account assignment:
-/// `LaunchMode.runsBesideTheApp`) holds the request until its work is done and
-/// starts the app on its way out.
 ///
 /// It brings an app forward only for an open that asked for that: a Dock or
 /// Raycast click activates the process it lands on, `open -g` does not
@@ -61,15 +58,12 @@ public enum LaunchHandoff {
         case showRunning(pid: Int32, Request)
         /// None is: start a new instance of `app`.
         case launchNew(app: URL, Request)
-        /// None is, and this run needs it down: start it when the run ends.
-        case launchAtExit(app: URL, Request)
     }
 
     /// What to do with a request, given the user's Pacer if one runs.
-    public static func action(for request: Request, realInstance: Int32?, app: URL,
-                              runsBesideTheApp: Bool) -> Action {
+    public static func action(for request: Request, realInstance: Int32?, app: URL) -> Action {
         if let realInstance { return .showRunning(pid: realInstance, request) }
-        return runsBesideTheApp ? .launchNew(app: app, request) : .launchAtExit(app: app, request)
+        return .launchNew(app: app, request)
     }
 
     /// The user's Pacer: the pid the instance lock's holder recorded, if that
@@ -85,8 +79,7 @@ public enum LaunchHandoff {
     /// The app a new instance is started from: the installed one when there
     /// is one, not necessarily this process's bundle. A diagnostic can run
     /// from a build folder (`make screenshots`), and starting that build as
-    /// the user's Pacer would open, and maybe migrate, their store with code
-    /// they never installed.
+    /// the user's Pacer would give them code they never installed.
     public static func appToLaunch(own: URL, installed: URL?) -> URL {
         installed ?? own
     }
@@ -234,19 +227,15 @@ public protocol LaunchHandoffWorkspace: AnyObject {
 public final class LaunchHandoffCoordinator {
 
     private let workspace: LaunchHandoffWorkspace
-    private let runsBesideTheApp: Bool
     private let now: () -> Date
     private var batch: LaunchHandoffBatch
-    /// A request held for the end of a run that needs the app down.
-    public private(set) var heldForExit: (app: URL, request: LaunchHandoff.Request)?
     /// Scheduled flushes, which `finishBeforeExit` waits for: a launch still
     /// on its way to Launch Services when the process exits can be lost.
     private var inFlight: [Task<Void, Never>] = []
 
-    public init(workspace: LaunchHandoffWorkspace, runsBesideTheApp: Bool,
+    public init(workspace: LaunchHandoffWorkspace,
                 now: @escaping () -> Date = Date.init) {
         self.workspace = workspace
-        self.runsBesideTheApp = runsBesideTheApp
         self.now = now
         self.batch = LaunchHandoffBatch()
     }
@@ -281,8 +270,7 @@ public final class LaunchHandoffCoordinator {
                                               own: workspace.ownPID,
                                               isRunningPacer: workspace.isRunningPacer)
         let app = LaunchHandoff.appToLaunch(own: workspace.ownApp, installed: workspace.installedApp())
-        let action = LaunchHandoff.action(for: request, realInstance: real, app: app,
-                                          runsBesideTheApp: runsBesideTheApp)
+        let action = LaunchHandoff.action(for: request, realInstance: real, app: app)
         switch action {
         case .showRunning(let pid, let request):
             workspace.log("asking the running Pacer (pid \(pid)) to show its dashboard"
@@ -291,35 +279,17 @@ public final class LaunchHandoffCoordinator {
         case .launchNew(let app, let request):
             workspace.log("no Pacer running; starting one" + (request.activate ? "" : " in the background"))
             await workspace.launchNew(app: app, request)
-        case .launchAtExit(let app, let request):
-            workspace.log("no Pacer running; starting it when this run ends (it needs Pacer closed)")
-            var held = heldForExit?.request ?? LaunchHandoff.Request(activate: false)
-            held.urls.append(contentsOf: request.urls)
-            held.activate = held.activate || request.activate
-            heldForExit = (app, held)
         }
         workspace.restoreActivationPolicy()
         return action
     }
 
-    /// Before the run exits: act on a batch still collecting, wait for a
-    /// hand-off under way, then start the app a held request asked for,
-    /// unless the user's Pacer is running by now.
+    /// Before the run exits: act on a batch still collecting, and wait for a hand-off under way.
     public func finishBeforeExit() async {
         await flush()
         while !inFlight.isEmpty {
             await inFlight.removeFirst().value
         }
-        guard let held = heldForExit else { return }
-        heldForExit = nil
-        if let pid = LaunchHandoff.realInstance(recorded: workspace.recordedRealInstance(),
-                                                own: workspace.ownPID,
-                                                isRunningPacer: workspace.isRunningPacer) {
-            workspace.showRunning(pid: pid, held.request)
-            return
-        }
-        workspace.log("run finished; starting the Pacer asked for during it")
-        await workspace.launchNew(app: held.app, held.request)
     }
 
     private static func describe(_ trigger: LaunchHandoff.Trigger) -> String {

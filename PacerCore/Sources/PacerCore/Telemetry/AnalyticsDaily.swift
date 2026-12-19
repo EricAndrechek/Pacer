@@ -1,7 +1,6 @@
 import Foundation
 
-/// The once-a-day PostHog events (`daily_checkin`, `widget_inventory`) and
-/// the CLI runs the app forwards (`cli_command`). Pure, so their mapping is
+/// The once-a-day PostHog events (`daily_checkin`, `widget_inventory`). Pure, so their mapping is
 /// tested; the app gathers the inputs (`DailyCheckIn`).
 extension AnalyticsEvent {
 
@@ -13,44 +12,6 @@ extension AnalyticsEvent {
         var p: Analytics.Properties = [:]
         for (key, value) in attributes { p[key] = value.analyticsValue }
         return AnalyticsEvent(.dailyCheckin, properties: p, set: person, setOnce: setOnce)
-    }
-
-    // MARK: - CLI
-
-    /// At most this many `cli_command` events a day; agents run `pacer`
-    /// thousands of times. Runs are thinned evenly and each sent run carries
-    /// `sample_weight` (runs per sent event), so totals add back up.
-    public static let cliDailyLimit = 100
-
-    public static func cliCommands(_ runs: [CLIRunLog.Run], limit: Int = cliDailyLimit) -> [AnalyticsEvent] {
-        let kept = TelemetryBands.thinned(runs, limit: limit)
-        guard !kept.isEmpty else { return [] }
-        let weight = Double(runs.count) / Double(kept.count)
-        return kept.map { run in
-            var p: Analytics.Properties = [
-                "subcommand": .string(AnalyticsVocabulary.token(run.subcommand)),
-                "flags": .list(run.flags.map { .string(AnalyticsVocabulary.token($0)) }),
-                "outcome": .string(run.outcome.rawValue),
-                "sample_weight": .double((weight * 100).rounded() / 100),
-            ]
-            if let code = run.exitCode { p["exit_code"] = .int(Int(code)) }
-            if let ms = run.milliseconds { p["duration_bucket"] = .string(cliDurationBucket(ms: ms)) }
-            if let src = run.source { p["source"] = .string(AnalyticsVocabulary.known(src, in: ["api", "offline", "none"])) }
-            return AnalyticsEvent(.cliCommand, properties: p, timestamp: run.at)
-        }
-    }
-
-    /// Coarser at the top than `TelemetryBands.durationBucket`, because
-    /// `gate` and `wait` can run for minutes.
-    public static func cliDurationBucket(ms: Int) -> String {
-        switch ms {
-        case ..<1_000: TelemetryBands.durationBucket(ms: ms)
-        case ..<2_000: "1000_2000"
-        case ..<5_000: "2000_5000"
-        case ..<30_000: "5s_30s"
-        case ..<300_000: "30s_5m"
-        default: "gt5m"
-        }
     }
 }
 
@@ -135,13 +96,10 @@ public enum WidgetInventory {
 /// Which `TelemetryCounters` keys are usage (PostHog only, since 2026-11)
 /// rather than health or performance (still Sentry metrics too).
 public enum CounterRouting {
-    /// Usage: which tabs, menus, modals, alerts, Shortcuts and API routes
-    /// were used. Not usage: click delay, stalls, data health, OAuth,
-    /// credentials, capping, API snapshot build times.
+    /// Usage: which tabs, menus, modals and Shortcuts were used. Not usage: click delay, stalls.
     public static func isUsage(_ key: String) -> Bool {
         if key.hasPrefix("ui.click.") { return false }
-        return key.hasPrefix("ui.") || key.hasPrefix("intent.") || key.hasPrefix("api.route.")
-            || key.hasPrefix("api.request.")
+        return key.hasPrefix("ui.") || key.hasPrefix("intent.")
     }
 }
 

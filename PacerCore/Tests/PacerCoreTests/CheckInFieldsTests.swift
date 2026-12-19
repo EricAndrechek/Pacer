@@ -101,11 +101,6 @@ import Testing
         #expect(store.string(forKey: ChartShareShownGate.key(.fiveHour)) == "2026-12-13")
     }
 
-    @Test func monthKeyPrefixIsGregorianInAnyCalendar() {
-        for id in [Calendar.Identifier.islamicUmmAlQura, .buddhist] {
-            #expect(MonthlyForecast.monthPrefix(of: instant, calendar: standIn(id)) == "2026-12-")
-        }
-    }
 }
 
 @Suite struct MacModelNameTests {
@@ -114,33 +109,6 @@ import Testing
         #expect(MacModelName.name(for: "Mac16,8") == "MacBook Pro 14-inch (M4 Pro, 2024)")
         #expect(MacModelName.name(for: "Mac99,1") == "Mac99,1")
         #expect(MacModelName.name(for: "unknown") == "unknown")
-    }
-}
-
-@Suite struct ArenaPassTelemetryTests {
-    @Test func passThatGradedNothingReportsNothing() {
-        // The incremental pass every 15 minutes: cycles visited, all models
-        // already graded. This used to send two zero distributions.
-        var r = ArenaRecordScorer.Report()
-        r.cycles = 12
-        #expect(ArenaRecordScorer.passMetrics(r) == nil)
-    }
-
-    @Test func passThatGradedReportsItsTotals() {
-        var r = ArenaRecordScorer.Report()
-        r.cycles = 3; r.forecasts = 5; r.busySeconds = 12.5
-        r.modelSeconds = ["a": 2, "b": 9]
-        r.modelCPUSeconds = ["a": 1, "b": 3]
-        let m = ArenaRecordScorer.passMetrics(r)
-        #expect(m?.passSeconds == 12.5)
-        #expect(m?.cpuSeconds == 4)
-        #expect(m?.modelsGraded == 2)
-        #expect(m?.slowestModel == "b")
-    }
-
-    @Test func cpuModeNames() {
-        #expect(ArenaBudgetPolicy.telemetryName(.fullCore) == "full")
-        #expect(ArenaBudgetPolicy.telemetryName(.share(.battery)) == "fifth")
     }
 }
 

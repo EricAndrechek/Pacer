@@ -16,10 +16,6 @@ struct LaunchModeTests {
     @Test("each script's variables select its mode")
     func eachMode() {
         #expect(LaunchMode.active(in: ["PACER_SCREENSHOT_MODE": "1"]) == [.screenshot])
-        #expect(LaunchMode.active(in: ["PACER_COLD_START_PROBE": "1"]) == [.coldStartProbe])
-        #expect(LaunchMode.active(in: ["PACER_ARCHIVE_BACKFILL": "1"]) == [.archiveBackfill])
-        #expect(LaunchMode.active(in: ["PACER_ARCHIVE_ROUNDTRIP": "1"]) == [.archiveRoundTrip])
-        #expect(LaunchMode.active(in: ["PACER_ACCOUNT_ASSIGN": "acct=slot"]) == [.accountAssign])
     }
 
     @Test("render-live and the tooltip self-test also set screenshot mode, and both show")
@@ -33,8 +29,7 @@ struct LaunchModeTests {
 
     @Test("a flag set to anything but 1, or an empty value, is off")
     func offValues() {
-        #expect(LaunchMode.active(in: ["PACER_SCREENSHOT_MODE": "0", "PACER_RENDER_LIVE": "",
-                                       "PACER_ACCOUNT_ASSIGN": ""]).isEmpty)
+        #expect(LaunchMode.active(in: ["PACER_SCREENSHOT_MODE": "0", "PACER_RENDER_LIVE": ""]).isEmpty)
     }
 
     @Test("a test process is never a normal launch")

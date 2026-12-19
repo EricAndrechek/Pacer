@@ -72,17 +72,6 @@ struct AnalyticsTests {
         #expect((item["timestamp"] as? String)?.hasSuffix("Z") == true)
     }
 
-    @Test("a CLI run keeps the time it ran")
-    func historicalTimestamp() throws {
-        let at = Date(timeIntervalSince1970: 1_790_000_000)
-        let run = CLIRunLog.Run(at: at, subcommand: "gate", flags: ["cap"], outcome: .ok,
-                                exitCode: nil, milliseconds: 40, source: "api")
-        let event = try #require(AnalyticsEvent.cliCommands([run]).first)
-        #expect(event.timestamp == at)
-        let item = AnalyticsPayload.item(event, context: context, home: home)
-        #expect(item["timestamp"] as? String == AnalyticsPayload.timestamp(at))
-    }
-
     // MARK: - Constructors take vocabulary, not free text
 
     @Test("unknown names become other; free text is tokenized")
@@ -105,17 +94,6 @@ struct AnalyticsTests {
         #expect(AnalyticsVocabulary.windowKind("seven_day_opus") == "scoped")
         let e = AnalyticsEvent.notificationShown(.threshold, window: "five_hour#\(Self.fakeAccountId)")
         #expect(e.properties["window"] == .string("five_hour"))
-    }
-
-    @Test("API client family comes from the User-Agent, which is not sent")
-    func clientFamily() {
-        #expect(AnalyticsVocabulary.clientFamily(userAgent: "curl/8.7.1") == "curl")
-        #expect(AnalyticsVocabulary.clientFamily(userAgent: "Prometheus/2.53") == "prometheus")
-        #expect(AnalyticsVocabulary.clientFamily(userAgent: "python-requests/2.32") == "python")
-        #expect(AnalyticsVocabulary.clientFamily(userAgent: nil) == "none")
-        #expect(AnalyticsVocabulary.clientFamily(userAgent: "alice-tool/1") == "other")
-        let e = AnalyticsEvent.apiRequest(endpoint: "/v1/session?id=abc", client: "curl", count: 3, day: Date())
-        #expect(e.properties["endpoint"] == .string("other"))
     }
 
     @Test("durations are coarse")
@@ -148,66 +126,8 @@ struct AnalyticsTests {
     }
 }
 
-@Suite("PostHog analytics: CLI, widgets, settings")
+@Suite("PostHog analytics: widgets, settings")
 struct AnalyticsMappingTests {
-
-    // MARK: - CLI flag names
-
-    static let known: Set<String> = ["cap", "margin", "model", "account", "help", "no-refresh"]
-
-    @Test("flag names only, never values")
-    func flagNamesOnly() {
-        let args = ["--cap", "50", "--model", "opus-secret", "--account", "alice@example.com", "--no-refresh"]
-        let names = CLIRunLog.flagNames(args, known: Self.known)
-        #expect(names == ["account", "cap", "model", "no-refresh"])
-        #expect(!names.joined().contains("opus"))
-        #expect(!names.joined().contains("alice"))
-    }
-
-    @Test("--x=value keeps the name; unknown flags and negative numbers are other; -h is help")
-    func flagEdgeCases() {
-        #expect(CLIRunLog.flagNames(["--cap=50"], known: Self.known) == ["cap"])
-        #expect(CLIRunLog.flagNames(["--secret-token", "x"], known: Self.known) == ["other"])
-        #expect(CLIRunLog.flagNames(["--margin", "-5"], known: Self.known) == ["margin", "other"])
-        #expect(CLIRunLog.flagNames(["-h"], known: Self.known) == ["help"])
-        #expect(CLIRunLog.flagNames(["status", "-", "x"], known: Self.known) == [])
-    }
-
-    @Test("start lines carry flag names and round-trip; old lines still parse")
-    func flagLines() throws {
-        let url = TestSandbox.root.appendingPathComponent("cli-\(UUID().uuidString).log")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let at = Date(timeIntervalSince1970: 1_790_000_000)
-        CLIRunLog.recordStart(runId: "a1", subcommand: "gate", flags: ["cap", "model"], at: at, to: url)
-        CLIRunLog.recordEnd(runId: "a1", subcommand: "gate", exitCode: 2, milliseconds: 1_500,
-                            source: .api, at: at.addingTimeInterval(1.5), to: url)
-        CLIRunLog.recordStart(runId: "b2", subcommand: "status", at: at.addingTimeInterval(5), to: url)
-        CLIRunLog.recordEnd(runId: "b2", subcommand: "status", exitCode: 0, milliseconds: 30,
-                            source: .offline, at: at.addingTimeInterval(5.03), to: url)
-        let lines = CLIRunLog.lines(at: url)
-        #expect(lines.first?.flags == ["cap", "model"])
-        let runs = CLIRunLog.runs(lines, since: at.addingTimeInterval(-1), until: at.addingTimeInterval(3_600))
-        #expect(runs.count == 2)
-        #expect(runs[0].outcome == .other && runs[0].exitCode == 2)
-        #expect(runs[1].outcome == .ok && runs[1].flags.isEmpty)
-        let events = AnalyticsEvent.cliCommands(runs)
-        #expect(events[0].properties["flags"] == .list([.string("cap"), .string("model")]))
-        #expect(events[0].properties["duration_bucket"] == .string("1000_2000"))
-        #expect(events[1].properties["source"] == .string("offline"))
-    }
-
-    @Test("a busy day is thinned to the cap with a weight that adds back up")
-    func cliThinning() {
-        let at = Date(timeIntervalSince1970: 1_790_000_000)
-        let runs = (0..<1_000).map {
-            CLIRunLog.Run(at: at.addingTimeInterval(Double($0)), subcommand: "status", flags: [],
-                          outcome: .ok, exitCode: nil, milliseconds: 20, source: "api")
-        }
-        let events = AnalyticsEvent.cliCommands(runs)
-        #expect(events.count == AnalyticsEvent.cliDailyLimit)
-        #expect(events.first?.properties["sample_weight"] == .double(10))
-        #expect(events.first?.timestamp == at)
-    }
 
     // MARK: - Widget inventory
 
@@ -271,62 +191,37 @@ struct AnalyticsMappingTests {
         defer { holder.cleanup() }
         let s = holder.defaults
         let before = AnalyticsSettings.snapshot(s)
-        s.set(true, forKey: PacerPreferenceKeys.notificationsEnabled)
-        s.set("calculate", forKey: PacerPreferenceKeys.costMode)
-        s.set(81, forKey: PacerPreferenceKeys.dailySummaryHour)
+        s.set(false, forKey: PacerPreferenceKeys.keepCounting)
         s.set("30d", forKey: "pacer.history.range")
         s.set("7f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b", forKey: UsageScope.key)
-        s.set("secret-token", forKey: PacerPreferenceKeys.apiToken)
         s.set("icon,scoped_pct:opus,five_hour_pct", forKey: PacerPreferenceKeys.menuBarChips)
         let events = AnalyticsSettings.changes(from: before, to: AnalyticsSettings.snapshot(s))
         func find(_ key: String, _ name: String) -> AnalyticsEvent? {
             events.first { $0.properties[key] == .string(name) }
         }
-        #expect(find("setting", "notifications")?.properties["value"] == .string("true"))
-        #expect(find("setting", "cost_mode")?.properties["value"] == .string("calculate"))
-        let hour = try #require(find("setting", "notifications_daily_summary_hour"))
-        #expect(hour.properties["value"] == nil)
+        #expect(find("setting", "keep_counting")?.properties["value"] == .string("false"))
         #expect(find("setting", "menu_bar_chips")?.properties["value"] == .string("five_hour_pct,icon,scoped"))
         let range = try #require(find("control", "range"))
         #expect(range.name == "control_changed" && range.properties["card"] == .string("history"))
         #expect(range.properties["value"] == .string("30d"))
         #expect(find("control", "account_scope")?.properties["value"] == .string("one"))
-        // The API token is not watched at all.
-        #expect(events.count == 6)
-        #expect(!events.contains { "\($0)".contains("secret-token") || "\($0)".contains("7f1e2d3c") })
+        #expect(events.count == 4)
+        #expect(!events.contains { "\($0)".contains("7f1e2d3c") })
         // Nothing changed: nothing sent.
         #expect(AnalyticsSettings.changes(from: AnalyticsSettings.snapshot(s), to: AnalyticsSettings.snapshot(s)).isEmpty)
     }
 
-    @Test("settings audit: no secret, host, path or alert-mute key is watched; ports and thresholds send the key alone")
-    func watchedAudit() {
-        let keys = AnalyticsSettings.watched.map(\.key)
-        #expect(Set(keys).count == keys.count)
-        for secret in [PacerPreferenceKeys.apiToken, PacerPreferenceKeys.oauthTokenOverride,
-                       PacerPreferenceKeys.apiBindHost, PacerPreferenceKeys.alertMutes,
-                       PacerPreferenceKeys.desktopExtraDataDirectories, PacerPreferenceKeys.desktopRememberedInstalls] {
-            #expect(!keys.contains(secret))
-        }
-        for key in [PacerPreferenceKeys.apiPort, PacerPreferenceKeys.dailyCostThresholdUSD] {
-            #expect(AnalyticsSettings.watched.first { $0.key == key }?.values == AnalyticsSettings.Values.none)
-        }
-    }
-
-    @Test("settings audit: detail-sheet sorts change without leaking paths; extra Desktop folders are never read")
+    @Test("settings audit: detail-sheet sorts change without leaking paths")
     func auditAdditions() throws {
         let holder = TestDefaults(prefix: "analytics-audit")
         defer { holder.cleanup() }
         let s = holder.defaults
         let before = AnalyticsSettings.snapshot(s)
-        s.set(["/Users/alice/Secret Project"], forKey: PacerPreferenceKeys.desktopExtraDataDirectories)
         s.set("cost", forKey: "pacer.dayDetail.projectsSort")
         s.set(true, forKey: "pacer.dayDetail.projectsSortDescending")
         s.set("/Users/alice/x", forKey: "pacer.projectDetail.modelsSort")
-        let after = AnalyticsSettings.snapshot(s)
-        #expect(after[PacerPreferenceKeys.desktopExtraDataDirectories] == nil)
-        let events = AnalyticsSettings.changes(from: before, to: after)
+        let events = AnalyticsSettings.changes(from: before, to: AnalyticsSettings.snapshot(s))
         #expect(events.count == 3)
-        #expect(!events.contains { $0.properties["setting"] == .string("desktop_extra_data_dirs") })
         let sort = events.first { $0.properties["card"] == .string("day_detail_projects") && $0.properties["control"] == .string("sort") }
         #expect(sort?.properties["value"] == .string("cost"))
         let desc = events.first { $0.properties["control"] == .string("descending") }
@@ -335,12 +230,24 @@ struct AnalyticsMappingTests {
         #expect(!"\(events)".contains("alice"))
     }
 
-    @Test("extra Desktop folders: the card sends whether any are set, never which")
-    func desktopExtraDirs() {
-        let on = AnalyticsEvent.desktopExtraDataDirsChanged(configured: true)
-        #expect(on.name == "setting_changed")
-        #expect(on.properties == ["setting": .string("desktop_extra_data_dirs"), "value": .string("true")])
-        #expect(AnalyticsEvent.desktopExtraDataDirsChanged(configured: false).properties["value"] == .string("false"))
+    @Test func aSettingChangedWhileUsageDataWasOffIsNeverSent() {
+        guard let watched = AnalyticsSettings.watched.first else {
+            Issue.record("no watched settings")
+            return
+        }
+        let before = [watched.key: "0"], after = [watched.key: "1"]
+        // Changed while off, read while off.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: false, usageIsOn: false).isEmpty)
+        // Changed while off, then Usage data turned on before the read.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: false, usageIsOn: true).isEmpty)
+        // Turned off before the read.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: true, usageIsOn: false).isEmpty)
+        // On throughout: sent, as before.
+        #expect(AnalyticsSettings.changesToSend(from: before, to: after,
+                                                usageWasOn: true, usageIsOn: true).count == 1)
     }
 
     @Test("menu bar chips: hidden when empty")
@@ -354,10 +261,7 @@ struct AnalyticsMappingTests {
     func counterRouting() {
         #expect(CounterRouting.isUsage("ui.tab.history"))
         #expect(CounterRouting.isUsage("intent.GetUsageIntent"))
-        #expect(CounterRouting.isUsage("api.route.v1.snapshot"))
         #expect(!CounterRouting.isUsage("ui.click.delay.lt100"))
-        #expect(!CounterRouting.isUsage("data.malformed_line"))
         #expect(!CounterRouting.isUsage("telemetry.capped.analytics"))
-        #expect(!CounterRouting.isUsage("api.snapshot_ms.lt100"))
     }
 }

@@ -59,9 +59,3 @@ import Testing
     let frac = PaceMath.paceFraction(now: now, resetsAt: resets, windowDuration: 5 * 3600)
     #expect(frac == 0)
 }
-
-@Test func windowDurationKnownKeys() {
-    #expect(PaceMath.windowDuration(for: "five_hour") == TimeInterval(5 * 3600))
-    #expect(PaceMath.windowDuration(for: "seven_day") == TimeInterval(7 * 86400))
-    #expect(PaceMath.windowDuration(for: "unknown") == nil)
-}

@@ -45,7 +45,7 @@ final class ClickLatencyProbe {
         switch event.type {
         case .leftMouseDown:
             // One tally add per click into five buckets, no per-click metric.
-            TelemetryCounters.add("ui.click.delay." + FormatDrift.clickBucket(delaySeconds: max(0, now - event.timestamp)))
+            TelemetryCounters.add("ui.click.delay." + TelemetryBands.clickDelay(seconds: max(0, now - event.timestamp)))
             downAt = event.timestamp
             Log.write("Click", "down \(at) delivered \(lagMs)ms after press")
         case .leftMouseUp:

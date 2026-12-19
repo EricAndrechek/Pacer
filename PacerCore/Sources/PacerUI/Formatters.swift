@@ -154,6 +154,13 @@ public func pacerTokensExact(_ count: Int64) -> String {
     count.formatted(.number)
 }
 
+// MARK: - Percent
+
+/// How full a limit is: "42%". Whole, as the providers themselves say it.
+public func pacerWholePercent(_ percent: Double) -> String {
+    "\(Int(percent.rounded()))%"
+}
+
 // MARK: - Bytes
 
 /// Human-readable on-disk size that matches what Finder shows ("97 MB",

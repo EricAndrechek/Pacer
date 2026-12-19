@@ -25,17 +25,15 @@ struct FeedRequestHeadersTests {
         #expect(b(-5) == "lt1h")
     }
 
-    @Test("manual vs scheduled, version only when given")
+    @Test("manual vs scheduled")
     func kinds() {
         let m = FeedRequestHeaders.headers(check: .manual, since: nil, now: Self.now)
         #expect(m["X-Pacer-Check"] == "manual")
         #expect(m["X-Pacer-Since-Last-Check"] == "never")
-        #expect(m["X-Pacer-Version"] == nil)
         #expect(m["X-Pacer-Id"] == nil)
-        let s = FeedRequestHeaders.headers(check: .scheduled, since: Self.ago(2), now: Self.now, version: "0.9.5")
+        let s = FeedRequestHeaders.headers(check: .scheduled, since: Self.ago(2), now: Self.now)
         #expect(s["X-Pacer-Check"] == "scheduled")
         #expect(s["X-Pacer-Since-Last-Check"] == "1-6h")
-        #expect(s["X-Pacer-Version"] == "0.9.5")
     }
 
     final class Flag: @unchecked Sendable { var on = true }
@@ -60,43 +58,6 @@ struct FeedRequestHeadersTests {
         #expect(FeedRequestHeaders.idHeader(usageAllowed: { true }, isNormalLaunch: { true }, installId: { "" }).isEmpty)
     }
 
-    @Test("the price request carries the provider's headers and nothing else changes")
-    func priceRequest() throws {
-        let holder = TestDefaults(prefix: "feedheaders")
-        let store = holder.defaults
-        defer { holder.cleanup() }
-        let provider = FeedRequestHeaderProvider()
-        let usage = Flag()
-        provider.setExtra { usage.on ? ["X-Pacer-Id": "abc"] : [:] }
-
-        let first = CuratedPriceHistory.request(now: Self.now, store: store, headers: provider)
-        #expect(first.url == CuratedPriceHistory.remoteURL)
-        #expect(first.httpMethod == "GET")
-        #expect(first.cachePolicy == URLRequest(url: CuratedPriceHistory.remoteURL).cachePolicy)
-        #expect(first.timeoutInterval == URLRequest(url: CuratedPriceHistory.remoteURL).timeoutInterval)
-        #expect(first.value(forHTTPHeaderField: "X-Pacer-Check") == "scheduled")
-        #expect(first.value(forHTTPHeaderField: "X-Pacer-Since-Last-Check") == "never")
-        #expect(first.value(forHTTPHeaderField: "X-Pacer-Id") == "abc")
-
-        usage.on = false
-        let second = CuratedPriceHistory.request(now: Self.now.addingTimeInterval(3 * 3600), store: store, headers: provider)
-        #expect(second.value(forHTTPHeaderField: "X-Pacer-Id") == nil)
-        // Tests are not a normal launch, so no fetch time is persisted.
-        #expect(second.value(forHTTPHeaderField: "X-Pacer-Since-Last-Check") == "never")
-    }
-
-    @Test("the previous fetch time becomes the next request's bucket")
-    func sincePersisted() throws {
-        let holder = TestDefaults(prefix: "feedheaders")
-        let store = holder.defaults
-        defer { holder.cleanup() }
-        let provider = FeedRequestHeaderProvider()
-        _ = CuratedPriceHistory.request(now: Self.now, store: store, headers: provider, record: true)
-        let next = CuratedPriceHistory.request(now: Self.now.addingTimeInterval(30 * 3600), store: store,
-                                               headers: provider, record: true)
-        #expect(next.value(forHTTPHeaderField: "X-Pacer-Since-Last-Check") == "1-7d")
-    }
-
     static var utc: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }
 
     @Test("first request of the local day carries X-Pacer-First-Today, later ones do not, a new day does again")
@@ -104,31 +65,16 @@ struct FeedRequestHeadersTests {
         let holder = TestDefaults(prefix: "feedfirst")
         let store = holder.defaults
         defer { holder.cleanup() }
-        func h(_ k: FeedRequestHeaders.Kind, _ t: Date) -> [String: String] {
-            FeedRequestHeaders.firstTodayHeader(kind: k, store: store, now: t, record: true, calendar: Self.utc)
+        func h(_ t: Date) -> [String: String] {
+            FeedRequestHeaders.firstTodayHeader(store: store, now: t, record: true, calendar: Self.utc)
         }
         let morning = Date(timeIntervalSince1970: 1_800_000_000)  // 2027-01-15 08:00 UTC
-        #expect(h(.priceHistory, morning) == ["X-Pacer-First-Today": "1"])
-        #expect(h(.priceHistory, morning.addingTimeInterval(3600)).isEmpty)
-        #expect(h(.priceHistory, morning.addingTimeInterval(10 * 3600)).isEmpty)
+        #expect(h(morning) == ["X-Pacer-First-Today": "1"])
+        #expect(h(morning.addingTimeInterval(3600)).isEmpty)
+        #expect(h(morning.addingTimeInterval(10 * 3600)).isEmpty)
         // Day rollover (local midnight, here UTC).
-        #expect(h(.priceHistory, morning.addingTimeInterval(17 * 3600)) == ["X-Pacer-First-Today": "1"])
-        #expect(h(.priceHistory, morning.addingTimeInterval(18 * 3600)).isEmpty)
-    }
-
-    @Test("the two feeds count their first request of the day independently")
-    func firstTodayPerKind() throws {
-        let holder = TestDefaults(prefix: "feedfirst")
-        let store = holder.defaults
-        defer { holder.cleanup() }
-        let t = Date(timeIntervalSince1970: 1_800_000_000)
-        func h(_ k: FeedRequestHeaders.Kind) -> Bool {
-            !FeedRequestHeaders.firstTodayHeader(kind: k, store: store, now: t, record: true, calendar: Self.utc).isEmpty
-        }
-        #expect(h(.appcast))
-        #expect(h(.priceHistory))
-        #expect(!h(.appcast))
-        #expect(!h(.priceHistory))
+        #expect(h(morning.addingTimeInterval(17 * 3600)) == ["X-Pacer-First-Today": "1"])
+        #expect(h(morning.addingTimeInterval(18 * 3600)).isEmpty)
     }
 
     @Test("outside the user's own app nothing is sent and the day is not used up")
@@ -137,30 +83,10 @@ struct FeedRequestHeadersTests {
         let store = holder.defaults
         defer { holder.cleanup() }
         let t = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(FeedRequestHeaders.firstTodayHeader(kind: .appcast, store: store, now: t, record: false, calendar: Self.utc).isEmpty)
+        #expect(FeedRequestHeaders.firstTodayHeader(store: store, now: t, record: false, calendar: Self.utc).isEmpty)
         #expect(store.string(forKey: PacerPreferenceKeys.appcastLastFirstToday) == nil)
-        #expect(!FeedRequestHeaders.firstTodayHeader(kind: .appcast, store: store, now: t, record: true, calendar: Self.utc).isEmpty)
+        #expect(!FeedRequestHeaders.firstTodayHeader(store: store, now: t, record: true, calendar: Self.utc).isEmpty)
         #expect(store.string(forKey: PacerPreferenceKeys.appcastLastFirstToday) == "2027-01-15")
-    }
-
-    @Test("price request: first-today only when recording, stripped with the rest")
-    func firstTodayOnPriceRequest() throws {
-        let holder = TestDefaults(prefix: "feedfirst")
-        let store = holder.defaults
-        defer { holder.cleanup() }
-        let provider = FeedRequestHeaderProvider()
-        provider.setExtra { FeedRequestHeaders.buildHeader("debug") }
-        let quiet = CuratedPriceHistory.request(now: Self.now, store: store, headers: provider, record: false)
-        #expect(quiet.value(forHTTPHeaderField: "X-Pacer-First-Today") == nil)
-        #expect(quiet.value(forHTTPHeaderField: "X-Pacer-Build") == "debug")
-        let first = CuratedPriceHistory.request(now: Self.now, store: store, headers: provider, record: true)
-        #expect(first.value(forHTTPHeaderField: "X-Pacer-First-Today") == "1")
-        let again = CuratedPriceHistory.request(now: Self.now.addingTimeInterval(3600), store: store, headers: provider, record: true)
-        #expect(again.value(forHTTPHeaderField: "X-Pacer-First-Today") == nil)
-        let r = NSMutableURLRequest(url: URL(string: "https://github.com/x.dmg")!)
-        for (k, v) in first.allHTTPHeaderFields ?? [:] { r.setValue(v, forHTTPHeaderField: k) }
-        FeedRequestHeaders.strip(r)
-        #expect(!(r.allHTTPHeaderFields ?? [:]).keys.contains { $0.lowercased().hasPrefix("x-pacer-") })
     }
 
     @Test("build header: release or debug, nothing else")

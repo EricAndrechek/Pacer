@@ -785,7 +785,7 @@ struct UsageTableLayoutTests {
     func sessionsFit(showProject: Bool) throws {
         // Day detail's lists sessions across projects; Project detail's, one.
         let width: CGFloat = showProject ? Self.dayDetailCard : Self.projectDetailCard
-        let rows = PacerSessionsTable.rows(Self.sessions(3))
+        let rows = Self.sessions(3)
         let sorts: [String] = [PacerSessionExtra.lastSeen, PacerSessionExtra.project,
                                UsageColumn.cost.rawValue, UsageColumn.outputShare.rawValue,
                                UsageColumn.cacheHitRate.rawValue, UsageColumn.tokens.rawValue]
@@ -1093,16 +1093,15 @@ struct UsageTableLayoutTests {
         }
     }
 
-    static func sessions(_ n: Int) -> [SessionRow] {
+    private static func sessions(_ n: Int) -> [PacerSessionsTable.Row] {
         (0..<n).map { i in
-            SessionRow(sessionId: String(format: "session-%03d", i),
-                       firstSeenAt: Date(timeIntervalSince1970: 1_790_000_000),
-                       lastSeenAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(i)),
-                       projectPath: "/tmp/acme", ccVersion: nil, cumulativeCostUSD: 1,
-                       cumulativeInputTokens: 1, cumulativeOutputTokens: 1,
-                       cumulativeCacheReadTokens: 0, cumulativeCacheCreation5mTokens: 0,
-                       cumulativeCacheCreation1hTokens: 0, topModel: "claude-opus-4-7",
-                       cost: CostComponents(input: 0.5, output: 0.5))
+            PacerSessionsTable.row(
+                id: String(format: "session-%03d", i), model: "claude-opus-4-7",
+                projectPath: "/tmp/acme", projectName: "acme",
+                firstAt: Date(timeIntervalSince1970: 1_790_000_000),
+                lastAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(i)),
+                tokens: TokenBreakdown(inputTokens: 1, outputTokens: 1),
+                cost: CostComponents(input: 0.5, output: 0.5), total: 1)
         }
     }
 
@@ -1111,7 +1110,7 @@ struct UsageTableLayoutTests {
     func sessionColumns(showProject: Bool) throws {
         let (store, suite) = Self.store()
         defer { suite.cleanup() }
-        let rows = PacerSessionsTable.rows(Self.sessions(3))
+        let rows = Self.sessions(3)
         let hosted = Self.host(SessionsHarness(rows: rows, showProject: showProject, store: store),
                                width: 640)
         let table = try #require(Self.table(in: hosted.host))
@@ -1134,7 +1133,7 @@ struct UsageTableLayoutTests {
     func sessionsCap() throws {
         let (store, suite) = Self.store()
         defer { suite.cleanup() }
-        let rows = PacerSessionsTable.rows(Self.sessions(40))
+        let rows = Self.sessions(40)
         let hosted = Self.host(SessionsHarness(rows: rows, showProject: true, store: store), width: 640)
         let cap: CGFloat = PacerUsageTableMetrics.height(
             rowCount: 40, twoLine: true, maxVisibleRows: PacerSessionsTable.maxVisibleRows)
@@ -1365,26 +1364,23 @@ struct UsageTableRender {
         }
     }
 
-    static func sessions() -> [SessionRow] {
+    static func sessions() -> [PacerSessionsTable.Row] {
         let now = Date()
         return (0..<5).map { i in
-            let model = UsageTableRender.models[i % 3]
             let scale = Double(5 - i)
             let n = Int64(5 - i)
             let parts = CostComponents(input: 0.1 * scale, output: 4 * scale, cacheRead: 6 * scale,
                                        cacheWrite5m: 1.6 * scale, cacheWrite1h: 2.5 * scale)
-            let first: Date = now.addingTimeInterval(-Double(i) * 5_400 - 3_600)
-            let last: Date = now.addingTimeInterval(-Double(i * i) * 600 - 30)
-            return SessionRow(
-                sessionId: String(format: "%08x-0000-4000-8000-%012x", 0x3fa2_91c0 + i * 7919, i),
-                firstSeenAt: first, lastSeenAt: last,
-                projectPath: i % 2 == 0 ? "/tmp/acme-web" : "/tmp/globex-api",
-                ccVersion: "2.1.4", cumulativeCostUSD: parts.total,
-                cumulativeInputTokens: 9_000 * n, cumulativeOutputTokens: 310_000 * n,
-                cumulativeCacheReadTokens: 41_000_000 * n,
-                cumulativeCacheCreation5mTokens: 900_000 * n,
-                cumulativeCacheCreation1hTokens: 1_200_000 * n, topModel: model,
-                cost: parts)
+            let tokens = TokenBreakdown(inputTokens: 9_000 * n, outputTokens: 310_000 * n,
+                                        cacheReadTokens: 41_000_000 * n, cacheCreation5mTokens: 900_000 * n,
+                                        cacheCreation1hTokens: 1_200_000 * n)
+            let project = i % 2 == 0 ? "acme-web" : "globex-api"
+            return PacerSessionsTable.row(
+                id: String(format: "%08x-0000-4000-8000-%012x", 0x3fa2_91c0 + i * 7919, i),
+                model: UsageTableRender.models[i % 3], projectPath: "/tmp/" + project, projectName: project,
+                firstAt: now.addingTimeInterval(-Double(i) * 5_400 - 3_600),
+                lastAt: now.addingTimeInterval(-Double(i * i) * 600 - 30),
+                tokens: tokens, cost: parts, total: parts.total)
         }
     }
 
@@ -1407,7 +1403,7 @@ struct UsageTableRender {
                 PacerUsageRow(id: $0.id, label: $0.label, color: $0.color, tokens: $0.tokens,
                               costParts: $0.costParts)
             }
-            let rows = PacerSessionsTable.rows(UsageTableRender.sessions())
+            let rows = UsageTableRender.sessions()
             VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
                 PacerDonutListCard("By model",
                                    data: PacerShareListData(rows: models, sort: modelSort, maxSlices: 8),
@@ -1439,7 +1435,7 @@ struct UsageTableRender {
                 PacerUsageRow(id: $0.id, label: $0.label, subtitle: $0.subtitle, tokens: $0.tokens,
                               costParts: $0.costParts, extra: PathSessions(sessions: $0.extra.sessions))
             }
-            let sessions = PacerSessionsTable.rows(UsageTableRender.sessions())
+            let sessions = UsageTableRender.sessions()
             VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
                 PacerTableCard("Models") {
                     PacerUsageTable(rows: models, tableId: "render-day-models", labelTitle: "Model",
@@ -1470,7 +1466,7 @@ struct UsageTableRender {
         let store: UserDefaults
         @State var sort = PacerUsageSort(column: PacerSessionExtra.lastSeen, descending: true)
         var body: some View {
-            let rows = PacerSessionsTable.rows(UsageTableRender.sessions())
+            let rows = UsageTableRender.sessions()
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Sessions").font(.title3).fontWeight(.semibold)

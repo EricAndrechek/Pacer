@@ -1,17 +1,15 @@
 import Foundation
 
-/// Request headers on Pacer's two periodic requests to its own site, the
-/// Sparkle appcast and the curated price history, so the site can count active
-/// Macs and versions (owner's decision, 2026-11-25; `docs/telemetry-plan.md`,
-/// "Feed requests").
+/// Request headers on Pacer's periodic request to its own site, for the
+/// Sparkle appcast, so the site can count active Macs and versions (owner's
+/// decision, 2026-11-25; `docs/telemetry-plan.md`, "Feed requests"). The price
+/// history is the daemon's to fetch.
 ///
 /// - `X-Pacer-Check`: `manual` only for a check the user started; everything
 ///   else is `scheduled`.
 /// - `X-Pacer-Since-Last-Check`: a coarse bucket of the time since the
-///   previous request of this kind (`never` when there was none).
-/// - `X-Pacer-Version` (price history only; the appcast's User-Agent already
-///   carries it).
-/// - `X-Pacer-First-Today: 1` on the first request of each kind in the Mac's
+///   previous request (`never` when there was none).
+/// - `X-Pacer-First-Today: 1` on the first request in the Mac's
 ///   local day, absent otherwise (#634). Counting the requests that carry it
 ///   gives Macs per day with no id, telemetry-off Macs included. Not
 ///   identifying: one bit a day, the same for every Mac.
@@ -28,37 +26,22 @@ public enum FeedRequestHeaders {
 
     public static let checkField = "X-Pacer-Check"
     public static let sinceField = "X-Pacer-Since-Last-Check"
-    public static let versionField = "X-Pacer-Version"
     public static let idField = "X-Pacer-Id"
     public static let firstTodayField = "X-Pacer-First-Today"
     public static let buildField = "X-Pacer-Build"
 
-    /// The two feeds, each with its own "first request today".
-    public enum Kind: Sendable {
-        case appcast, priceHistory
-
-        /// Last local day (`YYYY-MM-DD`) on which this kind sent the header,
-        /// next to `pacer.appcast.lastCheck` / `pacer.priceHistory.lastFetch`.
-        public var lastFirstTodayKey: String {
-            switch self {
-            case .appcast: PacerPreferenceKeys.appcastLastFirstToday
-            case .priceHistory: PacerPreferenceKeys.priceHistoryLastFirstToday
-            }
-        }
-    }
-
-    /// `[X-Pacer-First-Today: 1]` when this is the first request of `kind` in
+    /// `[X-Pacer-First-Today: 1]` when this is the first request in
     /// the Mac's local day, else `[:]`. Only when `record` (the user's own
     /// app: tests and diagnostic runs neither send it nor use up the day, or
     /// they would stand in for a Mac). The attempt counts, a failed one
     /// included, like the since-last-check date: a day whose first request
     /// never reached the site goes uncounted, a small undercount.
-    public static func firstTodayHeader(kind: Kind, store: UserDefaults, now: Date, record: Bool,
+    public static func firstTodayHeader(store: UserDefaults, now: Date, record: Bool,
                                         calendar: Calendar = .pacerGregorian) -> [String: String] {
         guard record else { return [:] }
         let today = CheckInFields.format(now, calendar: calendar)
-        if store.string(forKey: kind.lastFirstTodayKey) == today { return [:] }
-        store.set(today, forKey: kind.lastFirstTodayKey)
+        if store.string(forKey: PacerPreferenceKeys.appcastLastFirstToday) == today { return [:] }
+        store.set(today, forKey: PacerPreferenceKeys.appcastLastFirstToday)
         return [firstTodayField: "1"]
     }
 
@@ -84,9 +67,8 @@ public enum FeedRequestHeaders {
     /// The headers every request carries. `id` is added by the caller only
     /// when `idHeader` returned one.
     public static func headers(check: Check, since last: Date?, now: Date = Date(),
-                               version: String? = nil, id: [String: String] = [:]) -> [String: String] {
+                               id: [String: String] = [:]) -> [String: String] {
         var out = [checkField: check.rawValue, sinceField: sinceBucket(since: last, now: now)]
-        if let version, !version.isEmpty { out[versionField] = version }
         for (k, v) in id { out[k] = v }
         return out
     }
@@ -134,33 +116,5 @@ public enum FeedRequestHeaders {
         guard isNormalLaunch(), usageAllowed(),
               let id = installId(), !id.isEmpty else { return [:] }
         return [idField: id]
-    }
-}
-
-/// The price-history fetch's header source. The app installs a provider at
-/// launch that adds the id and the build; the default carries only version, check kind and
-/// the since bucket.
-public final class FeedRequestHeaderProvider: @unchecked Sendable {
-    public typealias Provider = @Sendable () -> [String: String]
-
-    public static let priceHistory = FeedRequestHeaderProvider()
-
-    private let lock = NSLock()
-    private var extra: Provider = { [:] }
-
-    /// Extra headers merged over the defaults on every request (called per request).
-    public func setExtra(_ provider: @escaping Provider) {
-        lock.lock(); extra = provider; lock.unlock()
-    }
-
-    func currentExtra() -> [String: String] {
-        lock.lock(); let p = extra; lock.unlock()
-        return p()
-    }
-
-    /// Defaults plus the app's extras; the price fetch is always `scheduled`.
-    func headers(lastFetch: Date?, now: Date = Date(), version: String? = nil) -> [String: String] {
-        FeedRequestHeaders.headers(check: .scheduled, since: lastFetch, now: now,
-                                   version: version, id: currentExtra())
     }
 }

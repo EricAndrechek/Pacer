@@ -42,7 +42,7 @@ struct SkillTextTests {
 
     /// The import loads into every session, so it stays small.
     @Test func theImportIsShort() throws {
-        let pacing = try Self.text(ClaudeSkillInstaller.importFileName)
+        let pacing = try Self.text("pacing.md")
         let lines = pacing.split(separator: "\n", omittingEmptySubsequences: false)
         #expect(lines.count <= 30, "pacing.md has \(lines.count) lines")
     }

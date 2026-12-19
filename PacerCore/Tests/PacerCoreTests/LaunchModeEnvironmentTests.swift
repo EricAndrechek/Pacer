@@ -2,8 +2,7 @@ import Foundation
 import Testing
 @testable import PacerCore
 
-// The Pacer a diagnostic run starts (`DiagnosticLaunchHandoff.launchNew`, the
-// render script's reopen) is the user's own: it must not carry any variable
+// The Pacer a diagnostic run starts (`DiagnosticLaunchHandoff.launchNew`) is the user's own: it must not carry any variable
 // that puts a Pacer in a launch mode, or it starts as another render (#570).
 // `bin/check-launch-environment.sh` shows which launch call honours the
 // cleaned environment; these pin what the cleaning removes and keeps.
@@ -21,7 +20,6 @@ struct LaunchModeEnvironmentTests {
         var environment = ["HOME": "/Users/x"]
         for mode in LaunchMode.allCases { environment[mode.environmentKey] = "1" }
         environment["PACER_RENDER_LIVE"] = "all"
-        environment["PACER_ACCOUNT_ASSIGN"] = "acct|-|-"
         #expect(LaunchMode.active(in: environment) == Set(LaunchMode.allCases))
 
         let cleaned = LaunchMode.environmentForRealLaunch(from: environment)
@@ -36,7 +34,7 @@ struct LaunchModeEnvironmentTests {
     func renderEnvironmentRemoved() {
         let render: [String: String] = [
             "PACER_SCREENSHOT_MODE": "1", "PACER_RENDER_LIVE": "auto", "PACER_SCREENSHOT_DIR": "/tmp/r",
-            "PACER_RENDER_PAGES": "", "PACER_RENDER_COLLECTION": "", "PACER_RENDER_UNPRICED": "",
+            "PACER_RENDER_PAGES": "", "PACER_SOCKET": "/tmp/r/pacer.sock",
             "PACER_RENDER_UPDATE_STATE": "ready", "PACER_ISOLATED_DEFAULTS": "1",
             "DYLD_INSERT_LIBRARIES": "/x/libfixedclock.dylib", "PACER_FIXED_NOW": "1764000000", "TZ": "UTC",
             "CLAUDE_CONFIG_DIR": "/tmp/frozen",
@@ -64,7 +62,6 @@ struct LaunchModeEnvironmentTests {
     func everySourceVariableRemoved() throws {
         let names = try Self.pacerNames(under: ["App", "PacerCore/Sources", "Widgets"])
         #expect(names.contains("PACER_RENDER_LIVE"))
-        #expect(names.contains("PACER_COLD_START_DESKTOP_DIRS"))
         #expect(names.contains("PACER_TOOLTIP_SELFTEST_DIR"))
         for name in names {
             #expect(LaunchMode.isLaunchModeVariable(name), "\(name) would reach the user's Pacer")
@@ -92,22 +89,12 @@ struct LaunchModeEnvironmentTests {
         }
         // The ones that select a mode, or would change what a Pacer reads.
         for expected in ["PACER_SCREENSHOT_MODE", "PACER_RENDER_LIVE", "PACER_TOOLTIP_SELFTEST",
-                         "PACER_ARCHIVE_ROUNDTRIP", "PACER_ACCOUNT_ASSIGN", "DYLD_INSERT_LIBRARIES", "TZ"] {
+                         "DYLD_INSERT_LIBRARIES", "TZ"] {
             #expect(found.contains(expected), "did not find \(expected) in the scripts")
         }
         for name in found {
             #expect(LaunchMode.isLaunchModeVariable(name), "\(name) would reach the user's Pacer")
         }
-    }
-
-    @Test("the render script's reopen strips by the same rule")
-    func renderScriptRule() throws {
-        let text = try String(contentsOf: Self.repo.appendingPathComponent("bin/dev-render-live.sh"), encoding: .utf8)
-        #expect(text.contains(#"case "$v" in PACER_*|DYLD_*|TZ|CLAUDE_CONFIG_DIR) strip+=(-u "$v");; esac"#))
-        for sample in ["PACER_X", "DYLD_INSERT_LIBRARIES", "TZ", "CLAUDE_CONFIG_DIR"] {
-            #expect(LaunchMode.isLaunchModeVariable(sample))
-        }
-        #expect(!LaunchMode.isLaunchModeVariable("TZDIR"))
     }
 
     // MARK: - The command

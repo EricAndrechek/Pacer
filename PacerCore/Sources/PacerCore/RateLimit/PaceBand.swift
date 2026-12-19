@@ -62,15 +62,4 @@ public enum PaceMath {
         if elapsed >= windowDuration { return 1 }
         return elapsed / windowDuration
     }
-
-    /// Window length in seconds for a given window key. Returns nil for
-    /// unknown keys so callers can decide whether to skip rendering or
-    /// fall back to a default.
-    public static func windowDuration(for window: String) -> TimeInterval? {
-        switch window {
-        case "five_hour":  return 5 * 60 * 60
-        case "seven_day":  return 7 * 24 * 60 * 60
-        default:           return nil
-        }
-    }
 }

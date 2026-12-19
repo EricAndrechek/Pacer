@@ -73,4 +73,15 @@ public enum TelemetryBands {
         let stride = Double(values.count) / Double(limit)
         return (0..<limit).map { values[Int(Double($0) * stride)] }
     }
+
+    /// How late a click arrived.
+    public static func clickDelay(seconds: Double) -> String {
+        switch seconds * 1000 {
+        case ..<50: "lt50"
+        case ..<100: "50_100"
+        case ..<250: "100_250"
+        case ..<1000: "250_1000"
+        default: "gt1000"
+        }
+    }
 }

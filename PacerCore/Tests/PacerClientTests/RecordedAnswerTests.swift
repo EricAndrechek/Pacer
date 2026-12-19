@@ -1,5 +1,6 @@
 import Foundation
 @testable import PacerClient
+import PacerTestSandbox
 import Testing
 
 /// The answers that the Rust tests check, read here by path: one set of files for both languages,
@@ -19,6 +20,7 @@ import Testing
 
     @Test func howThingsAre() async throws {
         let (client, daemon) = try client(of: Self.api.appending(path: "snapshot.json"))
+        defer { daemon.stop() }
         let now = try await client.snapshot()
         #expect(daemon.questions == ["/v1/snapshot"])
         #expect(now.generatedAt == date("2026-10-15T20:00:00Z"))
@@ -31,16 +33,18 @@ import Testing
 
     @Test func oneAccount() async throws {
         let (client, daemon) = try client(of: Self.api.appending(path: "snapshot-of-an-account.json"))
+        defer { daemon.stop() }
         let now = try await client.snapshot(account: "bbbb")
         #expect(daemon.questions == ["/v1/snapshot?account=bbbb"])
         #expect(now.account?.hasPrefix("bbbb") == true)
     }
 
     @Test func theAccounts() async throws {
-        let (client, _) = try client(of: Self.api.appending(path: "accounts.json"))
+        let (client, daemon) = try client(of: Self.api.appending(path: "accounts.json"))
+        defer { daemon.stop() }
         let answer = try await client.accounts()
         #expect(answer.parallelism == "sequential")
-        let active = try #require(answer.accounts.first(where: \.isActive))
+        let active = try #require(answer.accounts.first { $0.isActive })
         #expect(active.id == answer.activeAccountId)
         #expect(active.limits?.sevenDayPercent == 44)
         #expect(active.usage?.cacheCreation1h == 105_000)
@@ -49,13 +53,18 @@ import Testing
 
     @Test func theSessions() async throws {
         let (client, daemon) = try client(of: Self.api.appending(path: "sessions.json"))
+        defer { daemon.stop() }
         let answer = try await client.sessions(within: 3600, account: "unattributed")
         #expect(daemon.questions == ["/v1/sessions?within=3600&account=unattributed"])
         #expect(answer.sessions.first?.id == "s-busy")
         #expect(answer.sessions.first?.activity == "active")
-        let (one, _) = try self.client(of: Self.api.appending(path: "session.json"))
-        let session = try await one.session(id: "s-busy")
-        #expect(session?.models == ["claude-opus-5-5"])
+    }
+
+    @Test func oneSession() async throws {
+        let (client, daemon) = try client(of: Self.api.appending(path: "session.json"))
+        defer { daemon.stop() }
+        let session = try await client.session(id: "s-busy")
+        #expect(session?.models == ["claude-opus-5-5", "claude-fable-5-1"])
     }
 
     /// Every question of the Rust tests, as this client puts it.
@@ -73,6 +82,7 @@ import Testing
         #expect(Set(asked.keys.filter { $0.hasPrefix("usage") }) == Set(Self.questions.keys))
         for (file, question) in Self.questions {
             let (client, daemon) = try client(of: Self.screens.appending(path: file))
+            defer { daemon.stop() }
             let answer = try await client.usage(question)
             #expect(parts(daemon.questions[0]) == parts(asked[file] ?? "").union(["grain=\(question.grain.rawValue)"]), "\(file)")
             #expect(answer.rows.isEmpty == (file == "usage-of-nothing.json"), "\(file)")
@@ -80,21 +90,27 @@ import Testing
     }
 
     @Test func aRowOfUse() async throws {
-        let (client, _) = try client(of: Self.screens.appending(path: "usage-of-days-by-model.json"))
+        let (client, daemon) = try client(of: Self.screens.appending(path: "usage-of-days-by-model.json"))
+        defer { daemon.stop() }
         let row = try #require(try await client.usage(UsageQuestion()).rows.first)
         #expect(row.date == "2026-09-28")
         #expect(row.model == "claude-opus-5-5")
         #expect(row.tokens == 1200 + 3400 + 90_000 + 1000 + 20_000)
         #expect(row.costUSD == 0.2558)
         #expect(row.cost?.cacheCreation1h == 0.16)
-        let (sessions, _) = try self.client(of: Self.screens.appending(path: "usage-of-sessions.json"))
-        let answer = try await sessions.usage(UsageQuestion())
+    }
+
+    @Test func theNamesOfWhatWasUsed() async throws {
+        let (client, daemon) = try client(of: Self.screens.appending(path: "usage-of-sessions.json"))
+        defer { daemon.stop() }
+        let answer = try await client.usage(UsageQuestion())
         #expect(answer.projects?.first?.name == "site")
         #expect(answer.sessions?.first?.id == "s-busy")
     }
 
     @Test func theReadings() async throws {
         let (client, daemon) = try client(of: Self.screens.appending(path: "readings-of-a-window.json"))
+        defer { daemon.stop() }
         let answer = try await client.readings(
             ReadingsQuestion(from: .day("2026-10-15"), account: "bbbb", windows: ["seven_day"]))
         #expect(daemon.questions == ["/v1/limits/readings?from=2026-10-15&account=bbbb&window=seven_day"])
