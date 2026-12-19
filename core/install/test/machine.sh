@@ -127,11 +127,11 @@ start_at 1
 PACER_TEST_AUTOMATIC=off expect 'turned off' 'updates are off' update 2.feed --by-itself
 expect 'looks' '0.2.0 is out' update 2.feed --check
 for attack in \
-  'bad/no-ed25519.feed not signed by Pacer' \
-  'bad/no-ml-dsa.feed not signed by Pacer' \
-  'bad/swapped.feed not signed by Pacer' \
-  'bad/tampered.feed not signed by Pacer' \
-  'bad/others.feed not signed by Pacer' \
+  'bad/no-ed25519.feed did not come from Pacer' \
+  'bad/no-ml-dsa.feed did not come from Pacer' \
+  'bad/swapped.feed did not come from Pacer' \
+  'bad/tampered.feed did not come from Pacer' \
+  'bad/others.feed did not come from Pacer' \
   'bad/none.feed 0.1.0 is the newest' \
   'bad/beta.feed another channel' \
   'bad/expired.feed has expired' \

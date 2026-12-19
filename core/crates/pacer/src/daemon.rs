@@ -160,6 +160,10 @@ fn open_when_it_can_be(here: Option<&Here>) -> Option<Pacer> {
         match Pacer::for_daemon() {
             Ok(pacer) => return Some(pacer),
             Err(failure) => {
+                // A newer program is in place already, and this one ends within seconds.
+                if here.is_some_and(Here::is_replaced) {
+                    return None;
+                }
                 if failure.message != said {
                     say(&failure.message);
                     said = failure.message;

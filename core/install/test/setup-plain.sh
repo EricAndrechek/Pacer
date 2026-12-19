@@ -59,7 +59,7 @@ exits 0 person /pacer setup --yes
 says 'nothing had to be changed'
 exits 0 person /pacer usage
 exits 0 person /pacer doctor
-says 'None, and none is needed'
+says 'No background service, and none is needed'
 says 'The step in front of it works.'
 exits 0 person /pacer setup --remove --yes
 rm -rf /person/.local

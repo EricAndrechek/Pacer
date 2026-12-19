@@ -102,7 +102,7 @@ fn absent(record: Option<&Record>, systemd: &Systemd, service: &Service) -> Chec
     match systemd {
         Systemd::None => Check::ok(
             ABOUT,
-            "None, and none is needed: every command first takes in what is new.",
+            "No background service, and none is needed. Every command reads what is new first.",
         ),
         Systemd::NotForThisUser if was_set_up => Check::note(
             ABOUT,
@@ -119,7 +119,7 @@ fn absent(record: Option<&Record>, systemd: &Systemd, service: &Service) -> Chec
         }
         _ => Check::note(
             ABOUT,
-            "None: every command first takes in what is new. `pacer setup` adds one.",
+            "No background service. Every command reads what is new first. `pacer setup` starts one.",
         ),
     }
 }
