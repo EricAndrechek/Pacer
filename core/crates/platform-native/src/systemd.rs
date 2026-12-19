@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
@@ -60,11 +59,9 @@ impl Systemd {
         let named = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         let usual = PathBuf::from(format!("/run/user/{}", user()));
         let mut places = named.into_iter().chain([usual]);
-        let answers = |runtime: &PathBuf| {
-            let socket = runtime.join("systemd/private");
-            UnixStream::connect(socket).is_ok()
-        };
-        match places.find(answers) {
+        // Not tried, as systemd writes a line into its log for each one who only knocks.
+        let is_there = |runtime: &PathBuf| runtime.join("systemd/private").exists();
+        match places.find(is_there) {
             Some(runtime) => Self::Here(User { runtime }),
             None => Self::NotForThisUser,
         }
@@ -130,8 +127,10 @@ pub fn set_linger(on: bool) -> Result<(), String> {
     } else {
         "disable-linger"
     };
-    // Never ask for a password in the middle of it.
-    let words = ["--no-ask-password", word].map(OsStr::new);
+    // Without the number it means whose session this is, and there may be none. And never
+    // ask for a password in the middle of it.
+    let id = user().to_string();
+    let words = ["--no-ask-password", word, &id].map(OsStr::new);
     said(run("loginctl".as_ref(), &words, &[], LIMIT))
 }
 

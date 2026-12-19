@@ -9,12 +9,12 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
 | `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
 | `crates/store-sqlite` | the store in one SQLite file, and the only SQL |
-| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, being asked to end, and what git says about a folder |
+| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, and what git says about a folder |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them |
 | `crates/daemon` | taking in what is new as it comes, and answering the API |
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
-| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, and `daemon`), and the one place where implementations are chosen |
+| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, [`setup` and `doctor`](docs/setup.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again |
@@ -41,6 +41,8 @@ cargo build -p pacer-domain --target wasm32-unknown-unknown   # needs rustup's c
 node --test plugins/tests/*.test.mjs
 ```
 
+`pacer setup` in such a build changes settings only below the folder in `PACER_SETUP_ONLY_IN`.
+
 On a Mac someone is using, put `taskpolicy -c utility` in front. CI runs the same on
 Linux (`.github/workflows/core.yml`), with the toolchain in `rust-toolchain.toml`.
 
@@ -51,6 +53,8 @@ install/build.sh linux-aarch64 FOLDER     # the same bytes wherever it runs
 install/test/run.sh FOLDER                # install, update, attack, in four Linuxes
 install/test/real.sh OTHER                # two versions of Pacer and its daemon
 install/test/service.sh OTHER             # after real.sh: the daemon under systemd
+CORE_RELEASE_CARGO='--package pacer' install/build.sh linux-aarch64 FOLDER
+install/test/setup.sh FOLDER/pacer        # setup and doctor, with systemd and without
 ```
 
 ## Rules that are enforced
