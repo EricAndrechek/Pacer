@@ -522,7 +522,7 @@ fn a_crash_of_a_command_says_where_and_not_with_what() {
 }
 
 #[test]
-fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
+fn a_crash_in_any_part_of_the_daemon_ends_it_and_the_next_one_tells() {
     for place in [
         "main",
         "errands",
@@ -532,13 +532,15 @@ fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
         "zone in guest",
     ] {
         let thread = place.split(' ').next_back().unwrap();
-        let goes_on = place != "main";
+        // Whoever asks can make that happen, and must not be able to end the daemon.
+        let goes_on = thread == "guest";
         let (home, makers) = (Home::new(), Makers::new());
         let mut command = makers.command(&home, "daemon");
         command.env("PACER_TEST_PANIC", place);
-        let mut daemon = match goes_on {
-            true => Daemon::answering(command),
-            false => Daemon::start(command),
+        // One that has to be asked for something first, and those that end by themselves.
+        let mut daemon = match place {
+            "signals" | "zone in guest" => Daemon::answering(command),
+            _ => Daemon::start(command),
         };
         if thread == "guest" {
             // Whoever asks gets no answer, and the next one may.
@@ -569,15 +571,11 @@ fn a_crash_in_any_thread_of_the_daemon_is_told_by_it_or_by_the_next() {
             texts.collect::<String>().contains("\"crash\"")
         };
         wait_for(place, || noted() || !makers.crashes().is_empty());
-        // The one who sends is gone with its thread, or with all of it.
-        if matches!(place, "main" | "reports") {
-            drop(daemon);
-            assert!(makers.crashes().is_empty());
-            let _next = Daemon::answering(makers.command(&home, "daemon"));
-            wait_for(place, || !makers.crashes().is_empty());
-        } else {
-            wait_for(place, || !makers.crashes().is_empty());
-        }
+        let _next = match goes_on {
+            true => daemon,
+            false => Daemon::answering(makers.command(&home, "daemon")),
+        };
+        wait_for(place, || !makers.crashes().is_empty());
         let crash = &makers.crashes()[0];
         assert_eq!(crash["tags"]["command"], "daemon", "{place}");
         assert_eq!(crash["tags"]["thread"], thread, "{place}");

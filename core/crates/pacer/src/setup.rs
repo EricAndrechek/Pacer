@@ -22,6 +22,7 @@ mod remove;
 mod requests;
 mod say;
 mod service;
+mod trouble;
 
 use std::ffi::OsString;
 use std::fs;
@@ -51,7 +52,8 @@ pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
 pub use requests::{Other, address};
 pub use say::ANSWERS_ARE_KEPT;
-pub use service::{NAME as SERVICE, on_path, own_path};
+pub use service::{LOG, NAME as SERVICE, STARTS, WITHIN, on_path, own_path};
+pub use trouble::{has_no_program, why as why_it_ended};
 
 /// What this computer is, as the store has it.
 pub fn machine() -> MachineObservation {

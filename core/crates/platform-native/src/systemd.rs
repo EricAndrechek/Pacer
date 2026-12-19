@@ -45,6 +45,10 @@ pub struct Service {
     pub process: Option<u32>,
     /// How the last run ended, if not well: `exit-code`, `signal`, `oom-kill`…
     pub trouble: Option<String>,
+    /// The code that the last run ended with, if it ended by itself.
+    pub ended_with: Option<i32>,
+    /// It failed, and systemd does not start it again by itself.
+    pub is_given_up: bool,
     pub restarts: u32,
     /// Its file changed since systemd read it.
     pub needs_reload: bool,
@@ -87,6 +91,8 @@ impl User {
     pub fn enable(&self, name: &str) -> Result<(), String> {
         self.tell(&["daemon-reload"])?;
         self.tell(&["enable", "--quiet", name])?;
+        // One that failed too often is not started, however often somebody asks.
+        let _ = self.tell(&["reset-failed", name]);
         // Not `start`: one that runs already has the old file.
         self.tell(&["restart", name])
     }
@@ -105,8 +111,31 @@ impl User {
 
     pub fn service(&self, name: &str) -> io::Result<Service> {
         let asked = "--property=LoadState,ActiveState,UnitFileState,MainPID,Result,NRestarts,\
-                     NeedDaemonReload";
+                     NeedDaemonReload,ExecMainCode,ExecMainStatus";
         Ok(service(&self.ask(&["show", asked, name])?.out))
+    }
+
+    /// The last lines of what it wrote, and of what systemd wrote about it.
+    pub fn log(&self, name: &str) -> io::Result<String> {
+        let words = [
+            "--user",
+            "--quiet",
+            "--no-pager",
+            "-o",
+            "cat",
+            "-n",
+            "60",
+            "-u",
+            name,
+        ];
+        let runtime = [("XDG_RUNTIME_DIR", self.runtime.as_os_str())];
+        Ok(run(
+            "journalctl".as_ref(),
+            &words.map(OsStr::new),
+            &runtime,
+            LIMIT,
+        )?
+        .out)
     }
 }
 
@@ -160,6 +189,8 @@ fn service(shown: &str) -> Service {
     let of: BTreeMap<&str, &str> = lines.collect();
     let is = |name: &str, value: &str| of.get(name) == Some(&value);
     let number = |name: &str| of.get(name).and_then(|value| value.parse::<u32>().ok());
+    // `CLD_EXITED`. With any other, the status is the number of a signal.
+    let ended_by_itself = is("ExecMainCode", "1");
     Service {
         is_loaded: is("LoadState", "loaded"),
         is_running: is("ActiveState", "active"),
@@ -169,6 +200,10 @@ fn service(shown: &str) -> Service {
             .get("Result")
             .filter(|result| !result.is_empty() && **result != "success")
             .map(|&result| result.to_owned()),
+        ended_with: number("ExecMainStatus")
+            .filter(|_| ended_by_itself)
+            .and_then(|code| code.try_into().ok()),
+        is_given_up: is("ActiveState", "failed"),
         restarts: number("NRestarts").unwrap_or_default(),
         needs_reload: is("NeedDaemonReload", "yes"),
     }
@@ -190,6 +225,8 @@ mod tests {
                 is_enabled: true,
                 process: Some(812),
                 trouble: None,
+                ended_with: None,
+                is_given_up: false,
                 restarts: 2,
                 needs_reload: false,
             }
@@ -198,6 +235,15 @@ mod tests {
         let failed = service(failed);
         assert_eq!(failed.trouble.as_deref(), Some("exit-code"));
         assert_eq!((failed.is_running, failed.process), (false, None));
+        // As seen in Debian 13 once it was started too often: the result stays what it was.
+        let given_up = "Result=exit-code\nExecMainCode=1\nExecMainStatus=101\nActiveState=failed\n";
+        let given_up = service(given_up);
+        assert_eq!(
+            (given_up.is_given_up, given_up.ended_with),
+            (true, Some(101))
+        );
+        let killed = "Result=signal\nExecMainCode=2\nExecMainStatus=9\nActiveState=failed\n";
+        assert_eq!(service(killed).ended_with, None);
         assert_eq!(service(""), Service::default());
     }
 }

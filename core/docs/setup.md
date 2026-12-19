@@ -116,7 +116,17 @@ they are. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. A daemon that cannot use its
 store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
 it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the
-same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again. Its path is the one that stays:
+same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again.
+
+Each part of the daemon (a thread with a name, as `errands` or `renew`) that panics ends all of it with
+101, and the service starts it again: a part that was only missing would mean no limits, prices or
+updates with all else looking well. A connection's thread is not one of them, as whoever asks must not
+be able to end the daemon. After 10 starts within 10 minutes systemd leaves it down
+(`StartLimitBurst`). `pacer doctor` then says so, with the reason from the last run in the journal (of
+a panic only the place, as the rest can hold anything), and has `reset-failed` before the restart,
+without which systemd would say no. Commands need no service and go on.
+
+Its path is the one that stays:
 not a version's own folder at Homebrew. Whether that daemon will also update Pacer is said before the
 question, in the words of `pacer update --automatic`.
 

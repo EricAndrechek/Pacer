@@ -20,7 +20,7 @@ use crate::args::DaemonArgs;
 use crate::open::{Pacer, VERSION, locations};
 use crate::reports::{self, Telling};
 use crate::update::{self, Here};
-use crate::{Failure, online, usage};
+use crate::{Failure, online, parts, usage};
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
@@ -30,6 +30,7 @@ const ENDING: Duration = Duration::from_millis(700);
 const ZONE_MS: i64 = 60 * 1000;
 
 pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
+    parts::end_with_each();
     let token = asked.token_file.as_deref().map(token).transpose()?;
     // Early, or a version that comes meanwhile would be taken for this one.
     let here = Here::find();

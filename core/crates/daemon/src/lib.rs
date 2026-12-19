@@ -38,4 +38,4 @@ pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use renew::{Renew, renew};
 pub use routes::{Reply, reply};
-pub use server::{Server, endpoints};
+pub use server::{GUEST, Server, endpoints};

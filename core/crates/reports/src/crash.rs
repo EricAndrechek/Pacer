@@ -41,8 +41,11 @@ impl Place {
     }
 }
 
+/// What the standard library calls when there is a panic.
+const HOOKS: [&str; 2] = ["reports::hook::", "pacer::parts::"];
+
 /// The functions of ours in a backtrace as the standard library writes it, the innermost
-/// first. Without the hook, which only looks at the crash.
+/// first. Without the hooks, which only look at the crash.
 ///
 /// Each is judged by its own name and never by where it is in the list: the standard library
 /// catches a panic around every thread and around `main`, so its functions for that are at
@@ -54,7 +57,7 @@ pub fn stack(backtrace: &str) -> Vec<Function> {
         let is_frame = number.bytes().all(|byte| byte.is_ascii_digit());
         is_frame.then(|| without_hash(name.trim()))
     });
-    let names = names.filter(|name| !name.contains("reports::hook::"));
+    let names = names.filter(|name| !HOOKS.iter().any(|hook| name.contains(hook)));
     names.filter_map(Function::read).take(DEEPEST).collect()
 }
 
@@ -77,6 +80,7 @@ mod tests {
         let backtrace = "\
    0: pacer::reports::hook::crashed::h0a1b2c3d4e5f6071
              at ./crates/pacer/src/reports/hook.rs:10:5
+   0: pacer::parts::end_with_each::{{closure}}
    1: std::panicking::panic_with_hook
    2: core::panicking::panic_fmt
    3: core::option::unwrap_failed

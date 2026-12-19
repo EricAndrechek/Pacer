@@ -16,8 +16,16 @@ use crate::MAKES_NO_SENSE;
 
 pub const NAME: &str = "pacer.service";
 
+/// What it said last, for a person to type.
+pub const LOG: &str = "journalctl --user -u pacer -n 20";
+
 /// By this a file is known to be setup's, and may be written again and taken away.
 const OURS: &str = "# Written by `pacer setup`";
+
+/// So many starts within so many minutes, and systemd gives up: one that falls over each time
+/// would otherwise be started for ever, and nobody would be told. `doctor` says so.
+pub const STARTS: u32 = 10;
+pub const WITHIN: u32 = 10;
 
 /// Where programs are found without anybody saying so. The daemon runs git.
 const USUAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -166,6 +174,7 @@ pub fn passed_on(here: &Locations) -> Result<Environment, String> {
 /// work is done in, wherever they are.
 fn unit(program: &str, environment: &[(&str, String)]) -> String {
     let environment = lines(environment);
+    let seconds = WITHIN * 60;
     // A dollar sign is a variable in a command and only there.
     let program = quoted(program).replace('$', "$$");
     format!(
@@ -175,6 +184,8 @@ fn unit(program: &str, environment: &[(&str, String)]) -> String {
 [Unit]
 Description=Pacer, which keeps track of what coding agents use
 Documentation=https://pacer.andrechek.com
+StartLimitIntervalSec={seconds}
+StartLimitBurst={STARTS}
 
 [Service]
 ExecStart={program} daemon
@@ -239,6 +250,8 @@ mod tests {
         assert!(lines[0].starts_with(OURS));
         for line in [
             "ExecStart=\"/home/sam/a $$b/pacer\" daemon",
+            "StartLimitIntervalSec=600",
+            "StartLimitBurst=10",
             "Restart=always",
             "RestartSec=5",
             "RestartPreventExitStatus=1",

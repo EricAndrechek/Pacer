@@ -23,6 +23,9 @@ const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
 /// can reach, takes none from the owner's socket.
 const MOST: usize = 64;
 
+/// The name of a thread that looks after one connection.
+pub const GUEST: &str = "guest";
+
 /// Every path there is, for whoever asks at `/`.
 pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
@@ -99,7 +102,7 @@ where
             continue;
         };
         let (door, hub, house) = (Arc::clone(&door), Arc::clone(hub), Arc::clone(house));
-        let thread = thread::Builder::new().name("guest".to_owned());
+        let thread = thread::Builder::new().name(GUEST.to_owned());
         // Without a thread the connection is closed, which says as much.
         let _ = thread.spawn(move || {
             let _guest = guest;

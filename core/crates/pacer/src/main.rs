@@ -13,6 +13,7 @@ mod gate;
 mod missing;
 mod online;
 mod open;
+mod parts;
 mod prices;
 mod progress;
 #[cfg(feature = "online")]
