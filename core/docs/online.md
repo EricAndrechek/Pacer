@@ -9,12 +9,13 @@ switches of its own: [reports](reports.md).
 
 `pacer online` says how things stand, and `pacer online limits off` or `prices off` turns one
 off, also while the daemon runs (`online.limits`, `online.prices`: settings of this
-computer). A build without the feature `online` has no network code at all; the feature adds
+computer). On a Mac there is a third, `keychain`, which is off until it is turned on
+([below](#the-keychain-of-a-mac)). A build without the feature `online` has no network code at all; the feature adds
 what the [build sizes](#sizes) below say.
 
 ## Logins
 
-Read from files, and **never renewed, changed, stored or shown**. Renewing one would sign
+Read from files, or a Mac's keychain, and **never renewed, changed, stored or shown**. Renewing one would sign
 Claude Code out. The token is in memory only, in a type that cannot be printed, copied or
 serialized (`Secret`), and goes to `api.anthropic.com` and nowhere else: no redirect is
 followed with it.
@@ -23,7 +24,8 @@ followed with it.
 | --- | --- |
 | `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.config/claude` and `~/.claude`) | yes |
 | claude-swap's copies for its other accounts (`$XDG_DATA_HOME/claude-swap`, `~/.claude-swap-backup`) | yes, with its list, its log of switches and what it heard itself |
-| `.credentials.json.sealed`, a keyring, the Mac's keychain | no. Said once in the log |
+| Claude Code's item in a Mac's keychain | with `pacer online keychain on`. It counts, and not the file, unless there is none |
+| `.credentials.json.sealed`, a keyring | no. Said once in the log |
 | a token in `CLAUDE_CODE_OAUTH_TOKEN`, or a login for requests only | never asked with: the server refuses it |
 
 **What came of the last question** with each login is in `limits-asked.json` as one word of a
@@ -63,6 +65,38 @@ A file's date counts where it can be right: after the last look and not after no
 now that the login came. Where now is earlier than the last look was, either clock can be the
 wrong one, and a new login gets no name until the server's answer shows the same time
 (`Date`), or that time has come.
+
+### The keychain of a Mac
+
+**Off until somebody turns it on** (`pacer online keychain on`, `online.keychain`). The Mac app
+asks the same server with the same token, and the server refuses one for half an hour that is asked
+with more than once in about five minutes. On another system nothing is said of it.
+
+- **Through `/usr/bin/security` only,** as the Mac app does (`KeychainOAuth.swift` says why): the
+  system's own interface would bring up a dialog about us, also where somebody said "always" before.
+  It gets five seconds, and no argument of it is secret.
+- **Read when it is another.** Every five seconds the daemon looks at the date of
+  `login.keychain-db`, which starts no program. If that is another, it asks for the item's date
+  (`mdat`), and only if that is another too for what is in it (`-w`). The date is that of the login.
+  It has no parts of a second, so an item that was read in the very second in which it was written is
+  read once more.
+- **Not again after a no.** If somebody refuses, if it fails, or if it takes longer than five
+  seconds, which is how a dialog looks from here, it is left alone until the daemon starts again.
+  Said once in the log. One that is locked without anybody to ask (status 36) is tried again when
+  the file changes. The login file does not stand in for it then: it can be an old one of somebody
+  else's. Claude Code may have another login meanwhile, so from then on the work is nobody's, until
+  the keychain answers.
+- **Only the daemon reads it.** What it found is in `limits-asked.json` without the token, and
+  `pacer online` and `pacer doctor` go by that. The gate asks for the item's date, and only where the
+  daemon was given the login, so no command can bring up a dialog.
+- **Only of whoever runs it.** The keychain is the account's whatever HOME says, so it is not read
+  where HOME is another folder than the account has, as in a test.
+- With `CLAUDE_CONFIG_DIR` Claude Code has an item for each text of it, with eight digits of its
+  SHA-256 in the name ([`docs/multi-account.md`](../../docs/multi-account.md)). That one is read then,
+  if the text has none but ASCII characters.
+
+Tests have a program of their own in the place of `security`: `PACER_TEST_KEYCHAIN`, which a release
+does not know.
 
 ## How often
 

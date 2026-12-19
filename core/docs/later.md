@@ -73,9 +73,17 @@ from the facts, so it can change at any time and correct what came before.
 
 ## Logins and prices
 
-- **On a Mac** Claude Code's login is in the keychain, which the core does not read yet. So
-  nobody is asked there, and the Mac app goes on doing it. Claude Code's encrypted file and
-  a desktop's keyring on Linux are the same: said once, and not opened.
+- **On a Mac** Claude Code's login is in the keychain, which is read only where somebody turned
+  that on, as the Mac app asks with the same token ([online](online.md#the-keychain-of-a-mac)). When
+  the app is on the core, one of them asks, and the switch can go. What is not done:
+  - **claude-swap's copies** for its other accounts are in the keychain too (service `claude-swap`),
+    and are not read. So on a Mac only the account in use is asked about.
+  - **A `CLAUDE_CONFIG_DIR` with more than ASCII characters, or with several folders.** Claude Code
+    makes the item's name of its text in Unicode's form C, for which the core has no tables. Pacer
+    says that nobody can tell which item it is, and reads none.
+  - **Another keychain than `login.keychain-db`.** `security` looks in all of them. Only changes of
+    that one are seen, so a login in another is read when the daemon starts and not again.
+- **Claude Code's encrypted file and a desktop's keyring** on Linux are said once, and not opened.
 - **One limit of one model under two names.** The plugin hears its number and the endpoint
   its name. They are shown as one when the plugin has also seen which model was used
   (`limits/windows.rs`, `is_one`), and as two until then.
