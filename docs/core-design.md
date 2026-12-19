@@ -505,7 +505,6 @@ files), toast notifications.
 
 - The daemon beside today's Open-at-Login item, and after a real Sparkle update.
 - How a widget reads from the daemon.
-- Whether the agent plugin can hold a `claude -p` run.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.

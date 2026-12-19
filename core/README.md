@@ -14,6 +14,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/pacer` | the program: its [command line](docs/usage-json.md), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
+| `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |
 | `crates/sign` | `pacer-sign`, which writes and signs that feed |
 | `install` | the install script, the release build, and their tests in containers |
