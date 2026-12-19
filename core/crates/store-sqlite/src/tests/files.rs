@@ -7,7 +7,7 @@ use std::sync::Barrier;
 
 use pacer_domain::UtcMs;
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Revision, Store, StoreError, Views, WriterRole};
+use pacer_ports::{Batch, Ledger, Revision, Store, StoreError, Views, WriterRole};
 use rusqlite::Connection;
 
 use super::agreement::agree;
@@ -313,7 +313,7 @@ fn a_full_disk_stores_nothing_of_a_batch() {
     };
     let before = store.revision().unwrap();
     for _ in 0..2 {
-        let refused = pacer_ports::Ledger::apply(&mut ledger, many(0), &RULES).unwrap_err();
+        let refused = ledger.apply(many(0), &RULES).unwrap_err();
         assert_eq!(
             refused,
             StoreError::Failed {
@@ -324,13 +324,44 @@ fn a_full_disk_stores_nothing_of_a_batch() {
         assert_eq!(store.revision().unwrap(), before);
     }
     agree_while_held(&store, &memory);
-    // It goes on when there is room, with nothing half done in what it remembers.
+    // It goes on when there is room.
     drop(ledger);
     let mut ledger = store.writer(WriterRole::Command).unwrap();
     let mut right = memory.writer(WriterRole::Command).unwrap();
     assert_eq!(ledger.apply(many(0), &RULES), right.apply(many(0), &RULES));
     drop((ledger, right));
     agree(&store, &memory, &mut Dice::seeded(2, 800));
+}
+
+/// A writer remembers the numbers of what it stored. Those of a batch that was taken
+/// back mean nothing, or soon something else.
+#[test]
+fn a_batch_that_failed_is_forgotten() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let memory = MemoryStore::default();
+    let lock = crate::lock::WriterLock::take(folder.path(), WriterRole::Command).unwrap();
+    let db = connect(&folder);
+    db.execute_batch(
+        "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.request WHEN new.at = 13 \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .unwrap();
+    let mut ledger = crate::ledger::SqliteLedger::new(db, lock);
+    let mut right = memory.writer(WriterRole::Command).unwrap();
+    for seed in 0..6 {
+        let batch = Dice::seeded(seed, 1_000).batch(12);
+        let mut refused = Dice::seeded(seed + 1, 1_000).batch(12);
+        let last = super::dice::request_named(UtcMs(13), "refused".to_owned());
+        refused.facts.push(last.into());
+        assert!(ledger.apply(refused, &RULES).is_err());
+        assert_eq!(
+            ledger.apply(batch.clone(), &RULES),
+            right.apply(batch, &RULES)
+        );
+    }
+    drop((ledger, right));
+    agree(&store, &memory, &mut Dice::seeded(3, 800));
 }
 
 fn agree_while_held(store: &SqliteStore, memory: &MemoryStore) {
