@@ -10,6 +10,7 @@ use pacer_domain::{AccountId, UtcMs};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::keychain::InKeychain;
 use super::seen::{Seen, is_later};
 use super::{file, schedule};
 
@@ -88,6 +89,9 @@ pub struct Kept {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub own: BTreeMap<String, Seen>,
+    /// The keychain at the last look into it, where there is one that may be read.
+    #[serde(deserialize_with = "if_known", skip_serializing_if = "Option::is_none")]
+    pub keychain: Option<InKeychain>,
     /// The latest that it ever was, as far as the clock can be believed.
     pub latest: Option<UtcMs>,
     #[serde(skip)]

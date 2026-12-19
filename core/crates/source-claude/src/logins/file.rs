@@ -1,5 +1,5 @@
-//! A login of Claude Code's in a file: the token it asks with, until when that is good,
-//! and the plan it is for.
+//! A login of Claude Code's, in a file or of the same form: the token it asks with, until
+//! when that is good, and the plan it is for.
 //!
 //! Read, and never anything else. Whoever refreshes a login makes the copy that Claude
 //! Code has worthless, and signs a person out in the middle of their work.
@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 use super::plan::Plan;
 use crate::transcript::loose::{Object, Text};
 
-/// Where Claude Code keeps its login on Linux, in its folder.
+/// Where Claude Code keeps its login on Linux, in its folder. On a Mac it does so only where
+/// it cannot use the keychain.
 pub const FILE: &str = ".credentials.json";
 /// The same when Claude Code was told to encrypt it.
 pub const SEALED: &str = ".credentials.json.sealed";
@@ -41,7 +42,7 @@ pub struct Login {
     pub until: Option<UtcMs>,
     pub may_ask: bool,
     pub plan: Plan,
-    /// When the file was written.
+    /// When the file was written, or the item in a keychain.
     pub since: UtcMs,
 }
 
@@ -66,8 +67,9 @@ impl Mark {
     }
 }
 
-/// Why there is no login to be had from a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Why there is no login to be had from where one can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoLogin {
     Missing,
     /// Claude Code encrypts it, with a key that is not ours to take.
@@ -81,6 +83,10 @@ pub enum NoLogin {
     SignedOut,
     /// Being written just now, or in a form that this version does not know.
     Unreadable,
+    /// In a keychain that is locked, and nobody can be asked to open it.
+    Locked,
+    /// The keychain did not give it, or not in time. It is not asked again.
+    Refused,
 }
 
 /// The whole file. No `Debug`, as it has the token.

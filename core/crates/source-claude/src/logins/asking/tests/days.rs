@@ -32,6 +32,8 @@ struct Kind {
     /// People use one for the first two accounts, and sign in by hand only while somebody
     /// looks: what its log does not have it does not know of.
     has_switcher: bool,
+    /// The login is in a keychain, which is locked now and then, or not to be read.
+    has_keychain: bool,
     /// What the clock can be ahead by.
     jumps: &'static [i64],
 }
@@ -59,7 +61,10 @@ struct Days {
 impl Days {
     fn new(seed: u64, kind: Kind) -> Self {
         let mut days = Self {
-            world: World::new(),
+            world: match kind.has_keychain {
+                true => World::with_keychain(),
+                false => World::new(),
+            },
             dice: Dice(seed),
             kind,
             now: NOW,
@@ -194,8 +199,11 @@ impl Days {
             4 => {
                 self.says("signs out".into());
                 self.who = None;
-                let file = self.world.home.path().join(".claude/.credentials.json");
-                let _ = fs::remove_file(file);
+                self.world.sign_out();
+            }
+            5 | 6 if self.kind.has_keychain && self.dice.throw(2) == 0 => {
+                self.world.may_look = !self.world.may_look;
+                self.says(format!("may look: {}", self.world.may_look));
             }
             5 | 6 if self.kind.has_gaps => {
                 self.world.is_online = !self.world.is_online;
@@ -211,6 +219,14 @@ impl Days {
                 self.ahead = [0, self.kind.jumps[nth as usize]][usize::from(self.ahead == 0)];
                 self.says(format!("{} s ahead", self.ahead / 1000));
                 self.set_clock();
+            }
+            11 if self.kind.has_keychain => {
+                let locked = pacer_ports::PlatformError::Unavailable("it is locked");
+                let is_locked = self.dice.throw(2) == 0;
+                self.says(format!("locked: {is_locked}"));
+                let keychain = self.world.keychain.as_ref().unwrap();
+                keychain.refuses(is_locked.then_some(locked));
+                self.world.touch_keychain();
             }
             _ => {}
         }
@@ -270,6 +286,11 @@ fn days(kind: Kind) -> f64 {
         }
         // In the end all is well again.
         (days.ahead, days.is_running, days.world.is_online) = (0, true, true);
+        days.world.may_look = true;
+        if let Some(keychain) = &days.world.keychain {
+            keychain.refuses(None);
+            days.world.touch_keychain();
+        }
         days.set_clock();
         for _ in 0..4 {
             days.world.round();
@@ -293,6 +314,7 @@ const QUIET: Kind = Kind {
     has_refusals: false,
     has_ends: true,
     has_switcher: false,
+    has_keychain: false,
     jumps: &[],
 };
 
@@ -314,6 +336,20 @@ fn nobody_gets_the_work_of_another_whatever_stops() {
         });
         assert!(known > 0.2, "{has_ends} {has_switcher} {known}");
     }
+}
+
+#[test]
+fn a_keychain_makes_no_difference_to_whose_the_work_is() {
+    let of = |has_gaps| {
+        days(Kind {
+            has_gaps,
+            has_refusals: has_gaps,
+            has_keychain: true,
+            ..QUIET
+        })
+    };
+    let (quiet, all) = (of(false), of(true));
+    assert!(quiet > 0.7 && all > 0.2, "{quiet} {all}");
 }
 
 #[test]

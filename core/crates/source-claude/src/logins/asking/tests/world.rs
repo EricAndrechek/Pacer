@@ -2,18 +2,19 @@
 //! them, and a clock.
 
 use std::cell::Cell;
-use std::fs::File;
+use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use pacer_domain::{Evidence, Extras, LoginId, Request, RequestId, SourceId, Tokens};
-use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
+use pacer_ports::testing::{FlatRules, ManualClock, MemoryKeychain, MemoryStore};
 use pacer_ports::{Batch, Store as _, Views as _, WriterRole};
 
 use super::super::*;
 use crate::logins::answer::tests::ANSWER;
 use crate::logins::file::tests::login;
+use crate::logins::keychain::SERVICE;
 use crate::logins::switcher::tests::base64;
 use crate::transcript::testing::Folder;
 
@@ -99,6 +100,9 @@ pub struct World {
     pub store: MemoryStore,
     pub used: Cell<Option<UtcMs>>,
     pub is_online: bool,
+    /// Where Claude Code has its login, if not in a file, and whether anybody may look there.
+    pub keychain: Option<MemoryKeychain>,
+    pub may_look: bool,
     /// How much later the clock here is than the server's.
     pub ahead: i64,
     /// All that ever came out.
@@ -118,9 +122,21 @@ impl World {
             store: MemoryStore::with_id(WriterId::new("w1")),
             used: Cell::new(None),
             is_online: true,
+            keychain: None,
+            may_look: true,
             ahead: 0,
             facts: vec![],
             says: vec![],
+        }
+    }
+
+    /// As on a Mac.
+    pub fn with_keychain() -> Self {
+        let world = Self::new();
+        let file = world.home.file("keychain-db", "");
+        Self {
+            keychain: Some(MemoryKeychain::new(file)),
+            ..world
         }
     }
 
@@ -162,7 +178,31 @@ impl World {
     pub fn sign_in(&self, token: &str, more: &str) {
         let until = format!("\"expiresAt\":{}", self.now().0 + 8 * HOUR);
         let text = login(token, more).replace("\"expiresAt\":1797600000000", &until);
-        self.put(".claude/.credentials.json", &text);
+        self.has(Some(&text));
+    }
+
+    pub fn sign_out(&self) {
+        self.has(None);
+    }
+
+    /// What Claude Code has for a login from now on.
+    pub fn has(&self, text: Option<&str>) {
+        let file = ".claude/.credentials.json";
+        match (&self.keychain, text) {
+            (Some(keychain), text) => {
+                keychain.has(text.map(|text| (SERVICE, text, self.now())));
+                self.touch_keychain();
+            }
+            (None, Some(text)) => self.put(file, text),
+            (None, None) => drop(fs::remove_file(self.home.path().join(file))),
+        }
+    }
+
+    /// Something in it is another, and need not be Claude Code's.
+    pub fn touch_keychain(&self) {
+        if let Some(keychain) = &self.keychain {
+            self.touch(keychain.file());
+        }
     }
 
     pub fn park(&self, number: u64, email: &str, token: &str, more: &str) {
@@ -178,6 +218,10 @@ impl World {
             clock: &self.clock,
             zone: &Zone::utc(),
             web: self.is_online.then_some(&self.server as &dyn Web),
+            keychain: match &self.keychain {
+                Some(keychain) if self.may_look => Some(keychain),
+                _ => None,
+            },
             links: &|| self.store.account_links().unwrap().value,
             last_use: &|| self.used.get(),
         };

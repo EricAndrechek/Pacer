@@ -79,7 +79,12 @@ impl Seen {
     }
 
     pub fn is_of(&self, id: &str) -> bool {
-        self.is_there() && self.mark.id == id
+        self.is_there() && self.had(id)
+    }
+
+    /// Whether this was its token at the last look, wherever the login is now.
+    pub fn had(&self, id: &str) -> bool {
+        self.mark.id == id
     }
 
     /// Whether `login` is this one, so that what is known of the one is true of the other.
