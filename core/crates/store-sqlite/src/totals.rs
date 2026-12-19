@@ -68,7 +68,8 @@ impl Totals {
                     self.known.clear();
                 }
                 let totals = records::about(db, "total", &about)?;
-                self.known.insert(about.clone(), totals);
+                let totals = totals.into_iter().map(|one| (one.n, one.fact));
+                self.known.insert(about.clone(), totals.collect());
             }
             for (n, total) in self.known.get(&about).into_iter().flatten() {
                 if !self.unsure.contains_key(n) && total.covers(request, account) {

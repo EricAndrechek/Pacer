@@ -10,6 +10,7 @@ use pacer_domain::{
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::Result;
+use crate::limits::Readings;
 use crate::{records, subject, texts};
 
 /// Sessions and logins to remember the links of.
@@ -56,7 +57,23 @@ impl Owners {
         Ok(links.account_of_reading(reading).cloned())
     }
 
-    /// To be called when a link was stored.
+    /// See [`AccountLinks::is_ended_by`].
+    pub fn is_ended_by(&mut self, db: &Connection, reading: &LimitReading) -> Result<bool> {
+        if reading.unheard_session().is_none() {
+            return Ok(false);
+        }
+        let LimitReading {
+            provider,
+            session,
+            login,
+            ..
+        } = reading;
+        let writers: Vec<_> = reading.writers().collect();
+        let links = self.links(db, provider, session.as_ref(), &writers, login.as_ref())?;
+        Ok(links.is_ended_by(reading))
+    }
+
+    /// To be called when a link was stored, or a session is unheard.
     pub fn forget(&mut self) {
         self.any = None;
         self.known.clear();
@@ -103,13 +120,17 @@ impl Owners {
                 .map(|writer| subject::login(provider, writer, login));
             for about in about_session.into_iter().chain(about_logins) {
                 let found = records::about(db, "account", &about)?;
-                links.extend(found.into_iter().map(|(_, link)| link));
+                links.extend(found.into_iter().map(records::Stored::link));
             }
+            let unheard = match session {
+                Some(session) => Readings::default().unheard(db, session)?,
+                None => vec![],
+            };
             if self.known.len() >= REMEMBERED {
                 self.known.clear();
             }
-            self.known
-                .insert(self.key.clone(), AccountLinks::new(links));
+            let links = AccountLinks::new(links).and_unheard(unheard);
+            self.known.insert(self.key.clone(), links);
         }
         Ok(self.known.get(&self.key).unwrap_or(&self.none))
     }

@@ -218,21 +218,26 @@ impl Dice {
     fn reading(&mut self) -> LimitReading {
         let (provider, (writer, other_writers)) = (self.provider(), self.writers());
         let model = self.rarely(4, Self::model);
+        let source = self.pick(&["statusline", "plugin", "statusline", "plugin-usage"]);
         LimitReading {
             writer,
             other_writers,
             at: self.at(),
-            source: SourceId::new(self.pick(&["statusline", "plugin"])),
+            undated: self.rarely(6, |_| ()).is_some(),
+            source: SourceId::new(source),
             account: self.rarely(3, Self::account),
+            linked: false,
             session: (self.throw(4) < 3).then(|| self.session()),
+            unheard: source == "plugin-usage",
             login: self.rarely(4, Self::login),
             window: WindowId::new(self.pick(&["week", "day"])),
-            label: None,
+            label: self.rarely(3, Self::model).map(|model| model.to_string()),
             kind: WindowKind::Fixed,
             length_ms: self.rarely(2, |_| 86_400_000),
             scope: model
                 .as_ref()
                 .map_or(LimitScope::Account, |_| LimitScope::Model),
+            scope_is_number: model.is_some() && self.throw(2) == 1,
             scope_of: model.map(|model| model.to_string()),
             amount: Amount {
                 fraction: self.pick(&[Some(0.44), Some(1.0), Some(0.0), None, Some(1.0 / 3.0)]),
@@ -380,6 +385,12 @@ impl Dice {
             }
             .into(),
         }
+    }
+
+    /// A moment of this history, or one that is far from it.
+    pub fn clock(&mut self) -> UtcMs {
+        let at = self.at();
+        self.pick(&[at, at, UtcMs(0), UtcMs(START + 30 * 86_400_000)])
     }
 
     pub fn scope(&mut self) -> SettingScope {

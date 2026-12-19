@@ -181,6 +181,17 @@ impl AccountLinks {
         link.map(|link| &link.account)
     }
 
+    /// Whether the account of readings changes with this one, which says that its session is
+    /// not heard any more.
+    pub fn is_ended_by(&self, reading: &LimitReading) -> bool {
+        reading
+            .unheard_session()
+            .is_some_and(|(provider, session, at)| {
+                let link = self.of_session(&provider, &session, at);
+                link.is_some_and(|link| !self.has_ended(link, at))
+            })
+    }
+
     /// Whether a session's link says nothing any more about a reading of `at`.
     fn has_ended(&self, link: &AccountLink, at: UtcMs) -> bool {
         let session = link.session.clone();
@@ -241,7 +252,12 @@ pub(crate) mod tests {
     use crate::limit::tests::reading;
     use crate::{Fact, RequestId, SourceId, Tokens};
 
-    pub(crate) fn link(at: i64, account: &str, session: Option<&str>, evidence: Evidence) -> AccountLink {
+    pub(crate) fn link(
+        at: i64,
+        account: &str,
+        session: Option<&str>,
+        evidence: Evidence,
+    ) -> AccountLink {
         AccountLink {
             provider: ProviderId::new("claude-code"),
             writer: WriterId::new("w1"),

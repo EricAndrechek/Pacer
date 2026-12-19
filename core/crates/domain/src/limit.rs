@@ -181,7 +181,33 @@ pub struct LimitId {
     pub scope_of: Option<String>,
 }
 
+/// A model that was seen to count towards a limit that its provider only numbers. The two
+/// belong together for good, and for every account.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LimitModel {
+    pub provider: ProviderId,
+    pub number: String,
+    pub model: String,
+}
+
 impl LimitReading {
+    /// What the reading tells of a number: the request it came with was one of that model.
+    pub fn model_of_number(&self) -> Option<LimitModel> {
+        let is_one = self.scope == LimitScope::Model && self.scope_is_number;
+        Some(LimitModel {
+            provider: self.provider.clone(),
+            number: self.scope_of.clone().filter(|_| is_one)?,
+            model: self.label.clone()?,
+        })
+    }
+
+    /// The session whose account nobody knows from `at` on, if the reading says so.
+    pub fn unheard_session(&self) -> Option<(ProviderId, SessionId, UtcMs)> {
+        let says_so = self.unheard && self.account.is_none();
+        let session = self.session.clone().filter(|_| says_so)?;
+        Some((self.provider.clone(), session, self.at))
+    }
+
     /// See [`crate::Request::writers`].
     pub fn writers(&self) -> impl Iterator<Item = &WriterId> {
         std::iter::once(&self.writer).chain(&self.other_writers)

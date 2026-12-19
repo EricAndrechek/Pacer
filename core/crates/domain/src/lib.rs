@@ -9,6 +9,7 @@
 
 mod account;
 mod batch_file;
+mod clock;
 mod error;
 mod fact;
 mod folder;
@@ -29,6 +30,7 @@ mod total;
 
 pub use account::{AccountLink, AccountLinks, Evidence};
 pub use batch_file::{BatchError, BatchFile, BatchHeader, read_batch, write_batch};
+pub use clock::{CLOCK_SLACK_MS, FromLater, put_back};
 pub use error::{ErrorKind, ProviderError, settle_errors};
 pub use fact::{Extras, Fact, FactKey, Invalid};
 pub use folder::{FolderObservation, FolderState, Remote, RemoteAddress, Repository};
@@ -37,8 +39,8 @@ pub use ids::{
     WindowId, WriterId,
 };
 pub use limit::{
-    Amount, AtEnd, LIMIT_BUCKET_MS, LimitId, LimitReading, LimitScope, WindowKind, same_cycle,
-    settle_limits,
+    Amount, AtEnd, LIMIT_BUCKET_MS, LimitId, LimitModel, LimitReading, LimitScope, WindowKind,
+    same_cycle, settle_limits,
 };
 pub use machine::{MachineObservation, StoreFile};
 pub use project::{PROJECT_RULES, Project, ProjectChoice, Projects, Suggestion, Why, projects_of};

@@ -292,7 +292,7 @@ pub fn sessions(db: &Connection, query: &SessionQuery) -> Result<Vec<SessionSumm
         })?;
         let about = subject::session(&summary.provider, &summary.session);
         let events = records::about::<SessionEvent>(db, "session", &about)?;
-        let mut names = events.into_iter().map(|(_, event)| event);
+        let mut names = events.into_iter().map(|one| one.fact);
         let last = names.rfind(|event| event.event == SessionEventKind::Named);
         summary.name = last.and_then(|event| event.name);
     }

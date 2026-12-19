@@ -327,20 +327,31 @@ fn a_writer_brings_an_older_store_up_to_date() {
     agree(&store, &memory, &mut Dice::seeded(1, 800));
 }
 
+/// What the steps of `file.rs` made, undone.
+const BACK_TO_3: &str = "DROP INDEX reading_at; DROP TABLE limit_model; \
+     ALTER TABLE reading DROP COLUMN dated; \
+     CREATE INDEX reading_open ON reading (at) WHERE open; PRAGMA user_version = 3;";
+const BACK_TO_2: &str = "DROP TABLE gap; PRAGMA user_version = 2;";
+
+/// Every column and every index there is.
+fn layout(db: &Connection) -> Vec<String> {
+    let sql = "SELECT about.name || ' ' || part.name || ' ' || part.type || part.\"notnull\" \
+                   || part.pk \
+               FROM sqlite_schema AS about, pragma_table_info(about.name) AS part \
+               UNION ALL SELECT name FROM sqlite_schema WHERE type = 'index' ORDER BY 1";
+    let mut all = db.prepare(sql).unwrap();
+    let all = all.query_map([], |row| row.get(0)).unwrap();
+    all.map(|one| one.unwrap()).collect()
+}
+
 /// What the trials before the first release made.
 #[test]
-fn a_store_from_before_gaps_were_kept_goes_on() {
+fn a_store_of_version_2_goes_through_every_step() {
     let folder = Folder::new();
     let (store, _) = filled(&folder);
     let db = connect(&folder);
-    let columns = || {
-        let sql = "SELECT group_concat(name || type || \"notnull\" || pk) \
-                   FROM pragma_table_info('gap')";
-        let columns = db.query_row(sql, [], |row| row.get::<_, Option<String>>(0));
-        columns.unwrap()
-    };
     let facts = || store.records_after(Cursor::default(), usize::MAX).unwrap();
-    let (made_now, before) = (columns(), facts());
+    let (made_now, before) = (layout(&db), facts());
     let checkpoint = |source: &str| Checkpoint {
         source: SourceId::new(source),
         item: "a".into(),
@@ -353,12 +364,13 @@ fn a_store_from_before_gaps_were_kept_goes_on() {
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
     ledger.apply(batch, &RULES).unwrap();
     drop(ledger);
-    db.execute_batch("DROP TABLE gap; PRAGMA user_version = 2;")
-        .unwrap();
+    db.execute_batch(BACK_TO_3).unwrap();
+    db.execute_batch(BACK_TO_2).unwrap();
     assert!(store.gaps().is_err());
 
     drop(store.writer(WriterRole::Daemon).unwrap());
-    assert_eq!(columns(), made_now);
+    assert_eq!(file::version(&db).unwrap(), SCHEMA);
+    assert_eq!(layout(&db), made_now);
     assert_eq!(store.gaps().unwrap().value, []);
     assert_eq!(facts(), before);
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
@@ -366,6 +378,27 @@ fn a_store_from_before_gaps_were_kept_goes_on() {
     let left = |source| ledger.checkpoints(&SourceId::new(source), None).unwrap();
     assert_eq!(left("transcript"), []);
     assert!(left("other").contains(&checkpoint("other")));
+    ledger
+        .apply(Dice::seeded(3, 600).batch(10), &RULES)
+        .unwrap();
+}
+
+#[test]
+fn a_store_of_version_3_goes_on() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let db = connect(&folder);
+    let limits = || store.latest_limits(None, UtcMs(i64::MAX));
+    let (made_now, before) = (layout(&db), limits().unwrap());
+    db.execute_batch(BACK_TO_3).unwrap();
+    assert!(limits().is_err());
+
+    drop(store.writer(WriterRole::Daemon).unwrap());
+    assert_eq!(file::version(&db).unwrap(), SCHEMA);
+    assert_eq!(layout(&db), made_now);
+    assert_eq!(limits().unwrap(), before);
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger.clock_says(UtcMs(0), &RULES).unwrap();
     ledger
         .apply(Dice::seeded(3, 600).batch(10), &RULES)
         .unwrap();

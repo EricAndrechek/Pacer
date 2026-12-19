@@ -9,7 +9,16 @@ use crate::{UtcMs, same_cycle};
 /// A request is told of when its answer is there, with the level from when it was made.
 const LONGEST_ANSWER_MS: i64 = 10 * MINUTE_MS;
 
-/// Of `told`, oldest first and each with who said it, the readings to go by.
+/// What somebody said of a limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Told<T> {
+    pub who: T,
+    pub reading: Reading,
+    /// It was heard at that time, and said at any time before.
+    pub undated: bool,
+}
+
+/// Of `told`, oldest first, the readings to go by.
 ///
 /// Within a cycle use does not fall. So one that is a little lower, by no more than
 /// `by_at_most`, says that the limit was looked at and did not move: it arrives before
@@ -20,15 +29,39 @@ const LONGEST_ANSWER_MS: i64 = 10 * MINUTE_MS;
 ///
 /// What is lower and has no such excuse is believed: the plan became a larger one, or
 /// the provider gave a limit back early.
+///
+/// One with no date can only show that more is used: what is lower may be from before. Nor
+/// does it say when the limit was looked at, so a level that had a date keeps it.
 pub fn believe<T: Ord>(
-    told: impl IntoIterator<Item = (T, Reading)>,
+    told: impl IntoIterator<Item = Told<T>>,
     length_ms: i64,
     by_at_most: f64,
 ) -> Vec<Reading> {
     let mut believed: Vec<Reading> = vec![];
+    let mut is_dated = false; // the last of them
     let mut last: BTreeMap<T, (f64, Option<UtcMs>)> = BTreeMap::new();
-    for (who, mut reading) in told {
+    for told in told {
+        let Told {
+            who,
+            mut reading,
+            undated,
+        } = told;
         let says = (reading.percent, reading.resets);
+        if undated && let Some(level) = believed.last_mut() {
+            let cycle = level.resets;
+            let is_open = cycle.map_or(level.at.0 + length_ms, |at| at.0) > reading.at.0;
+            let same = cycle.is_none_or(|cycle| same_cycle(reading.resets, cycle, length_ms));
+            let is_before = !same && reading.resets < cycle;
+            let has_ended = reading.resets.is_some_and(|resets| resets <= reading.at);
+            let is_more = reading.percent > level.percent && !is_before && !has_ended;
+            if is_open && !is_more {
+                continue;
+            }
+            if is_open && same && is_dated {
+                level.percent = reading.percent;
+                continue;
+            }
+        }
         let before = last.insert(who, says);
         // Only while the window is open that was read last. After its end anything goes.
         let open = believed.last().and_then(|level| {
@@ -59,6 +92,7 @@ pub fn believe<T: Ord>(
             }
         }
         believed.push(reading);
+        is_dated = !undated;
     }
     believed
 }
@@ -77,7 +111,12 @@ mod tests {
                 percent: *percent,
                 resets: (*resets > 0).then_some(UtcMs(resets * MINUTE_MS)),
             };
-            (*who, reading)
+            Told {
+                // Who has no date says so.
+                who: who.trim_end_matches('?'),
+                reading,
+                undated: who.ends_with('?'),
+            }
         });
         let believed = believe(told, 5 * HOUR_MS, 2.0).into_iter();
         believed
@@ -132,6 +171,48 @@ mod tests {
             ("b", 30, 90.0, 200),
         ]);
         assert_eq!(back, [(1, 90.0), (12, 20.0)]);
+    }
+
+    #[test]
+    fn what_has_no_date_raises_a_level_and_never_lowers_it() {
+        let told = [
+            ("a", 10, 60.0, 200),
+            ("b?", 20, 40.0, 200), // redrawn, from whenever
+            ("b?", 80, 40.0, 200),
+            ("c?", 90, 60.0, 200), // no word on when it was looked at, either
+        ];
+        assert_eq!(by(&told), [(10, 60.0)]);
+        // The level is more, and how old it is stays as unsure as it was.
+        let more = by(&[("a", 10, 60.0, 200), ("b?", 100, 97.0, 200)]);
+        assert_eq!(more, [(10, 97.0)]);
+        // Not by a window that ended before this one, or that is over.
+        let before = by(&[("a", 10, 60.0, 200), ("b?", 20, 97.0, 30)]);
+        assert_eq!(before, [(10, 60.0)]);
+        // Nor is it the next one that has room, until this one is over.
+        let next = by(&[("a", 10, 99.0, 200), ("b?", 190, 2.0, 490)]);
+        assert_eq!(next, [(10, 99.0)]);
+        let over = by(&[("a", 10, 99.0, 200), ("b?", 201, 2.0, 490)]);
+        assert_eq!(over, [(10, 99.0), (201, 2.0)]);
+        // With no word on when it ends, it lasts as long as such a window does.
+        let unknown = by(&[("a", 10, 99.0, 0), ("b?", 300, 2.0, 0), ("b?", 311, 1.0, 0)]);
+        assert_eq!(unknown, [(10, 99.0), (311, 1.0)]);
+        let ends = by(&[
+            ("a", 10, 60.0, 0),
+            ("b?", 20, 97.0, 19),
+            ("b?", 21, 98.0, 90),
+        ]);
+        assert_eq!(ends, [(10, 98.0)]);
+    }
+
+    #[test]
+    fn those_without_a_date_are_compared_among_themselves() {
+        let told = by(&[
+            ("a?", 10, 40.0, 200),
+            ("b?", 20, 45.0, 200),
+            ("a?", 30, 40.0, 200),
+            ("a", 40, 30.0, 200), // who knows when decides
+        ]);
+        assert_eq!(told, [(10, 40.0), (20, 45.0), (40, 30.0)]);
     }
 
     #[test]

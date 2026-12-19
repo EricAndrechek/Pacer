@@ -24,13 +24,13 @@ pub use hold::{Anchor, Release};
 pub use logins::{Headroom, Level, Login, State, headroom, judge_logins};
 pub use recorded::{Cap, Mismatch, Recorded, Stale, Status, Wanted};
 pub use switcher::{Heartbeat, NextRoom, Outlook, ROOM_HOLD_DAYS, same_login};
-pub use told::believe;
+pub use told::{Told, believe};
 pub use verdict::{GoEnd, Stop, Why, full, go_end, go_life, named, pause};
 pub use wait::{
     End, Look, Note, Patience, Paused, Resumed, RoomEnded, RoomGone, Say, Step, TooFar, Unread,
     Wait, WaitRules, outlook,
 };
-pub use window::{Bar, Model, Window, names_match, watches};
+pub use window::{Bar, Counts, Model, Window, names_match, watches};
 
 const SECOND_MS: i64 = 1_000;
 const MINUTE_MS: i64 = 60 * SECOND_MS;

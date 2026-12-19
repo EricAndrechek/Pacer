@@ -22,10 +22,10 @@ use std::fmt;
 use std::path::PathBuf;
 
 use pacer_domain::{
-    AccountId, AccountLink, Day, Fact, FolderObservation, Invalid, LimitId, LimitReading,
-    MachineObservation, ModelId, Month, NanoUsd, ProjectId, ProviderError, ProviderId, Record,
-    Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId, StoreFile, Usage,
-    UtcMs, WriterId, Zone,
+    AccountId, AccountLink, Day, Fact, FolderObservation, Invalid, LimitId, LimitModel,
+    LimitReading, MachineObservation, ModelId, Month, NanoUsd, ProjectId, ProviderError,
+    ProviderId, Record, Request, SessionId, SettingChange, SettingScope, Slot, SlotSpan, SourceId,
+    StoreFile, Usage, UtcMs, WriterId, Zone,
 };
 
 use crate::{Gaps, Missed, failed};
@@ -142,6 +142,18 @@ pub trait Ledger: Send {
     /// answer is [`StoreError::RulesChanged`]. A price for a model this store has
     /// never held is no such difference.
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet>;
+
+    /// Tells the store what the machine's clock says, before anything is stored that was
+    /// heard since the last time.
+    ///
+    /// What this machine said and what came in before, and yet is dated after `now`, was
+    /// dated by a clock that was ahead. From here on it counts as said right after the
+    /// things that came in before it, so it does not become the newest when its date is
+    /// reached: [`pacer_domain::put_back`]. That goes for readings of limits and for what
+    /// links an account. The facts stay as they were heard and are exported so; the
+    /// answers to questions have the date they count from. What other machines said is left
+    /// alone: when it came in says nothing.
+    fn clock_says(&mut self, now: UtcMs, derive: &dyn Deriver) -> StoreResult<ChangeSet>;
 
     /// Moves the totals to the rules given, at most about `requests` requests in
     /// this call. Only what changed is done again: the requests of a model whose
@@ -336,6 +348,10 @@ pub trait Views: Send + Sync {
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>>;
 
     /// Every link, for [`pacer_domain::AccountLinks::new`].
+    /// Every model that a reading ever told a numbered limit's number with, sorted. Also of
+    /// readings that a better copy has replaced.
+    fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>>;
+
     fn account_links(&self) -> StoreResult<Answer<Vec<AccountLink>>>;
 
     /// Every folder that was looked at or that a request names, sorted by machine

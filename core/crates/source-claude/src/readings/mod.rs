@@ -12,7 +12,7 @@
 //!   than the usage page: `low_by`.
 //! - **It is as fine as it was shown**, a hundredth: `step`.
 //! - **It is never from the future.** A clock that was wrong when it was taken must
-//!   not make it outlive the readings after it.
+//!   not make it outlive the readings after it. Nobody knows then when it was taken.
 //!
 //! Only a plugin that sees the answers hears which account they are for. All other readings
 //! carry their session, and find the account by it if the plugin, or anything else, ever named it.
@@ -168,9 +168,12 @@ impl Seen<'_> {
             writer: self.writer.clone(),
             other_writers: vec![],
             at: self.at,
+            undated: false,
             source: self.from.source(),
             account: None,
+            linked: false,
             session: None,
+            unheard: false,
             login: None,
             window: window.id,
             label: window.label,
@@ -178,6 +181,7 @@ impl Seen<'_> {
             length_ms: window.length_ms,
             scope: window.scope,
             scope_of: window.scope_of,
+            scope_is_number: window.is_numbered,
             amount: pacer_domain::Amount {
                 fraction: share,
                 ..Default::default()
