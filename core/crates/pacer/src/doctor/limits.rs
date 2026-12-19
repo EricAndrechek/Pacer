@@ -9,9 +9,9 @@ use pacer_ports::{StoreResult, Views};
 use pacer_source_claude::{Last, Outcome};
 use serde::Serialize;
 
-use super::Check;
+use super::{Check, keychain};
 use crate::gate::short;
-use crate::online::{self, Thing, ago};
+use crate::online::{self, KeychainUse, Thing, ago};
 use crate::open::Pacer;
 use crate::setup::{ANSWERS_ARE_KEPT, Claude, Here, Record, heard, is_silent};
 
@@ -94,15 +94,20 @@ pub fn look(
     found.accounts
 }
 
-/// The last question that the daemon asked with each login, if nothing came of it.
+/// The last question that the daemon asked with each login, if nothing came of it, and
+/// whether it may have the one in a Mac's keychain.
 pub fn asked(here: &Here, pacer: Option<&Pacer>, now: UtcMs, checks: &mut Vec<Check>) {
-    let is_on = |pacer: &Pacer| Thing::Limits.is_on(pacer.store.as_ref());
-    if !online::CAN || !pacer.is_some_and(is_on) {
+    let Some(pacer) = pacer.filter(|_| online::CAN) else {
         return;
-    }
-    for login in online::logins_here(&here.places, now) {
+    };
+    let store = pacer.store.as_ref();
+    let logins = Thing::Limits.is_on(store);
+    let logins = logins.then(|| online::logins_here(&here.places, Some(store), now));
+    for login in logins.iter().flatten() {
         checks.extend(login.last.and_then(|last| unanswered(last, now)));
     }
+    let reads = KeychainUse::find(&here.places, Some(store));
+    checks.extend(reads.map(|reads| keychain::check(reads, logins.as_deref())));
 }
 
 /// A note each time: Pacer asks again by itself, and sessions say their own limits.

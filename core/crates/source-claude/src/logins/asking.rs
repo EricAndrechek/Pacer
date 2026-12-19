@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, LoginId, UtcMs, WriterId, Zone};
-use pacer_ports::{Clock, NetworkError, Question, Reply, Web};
+use pacer_ports::{Clock, Keychain, NetworkError, Question, Reply, Web};
 
 use super::answer::{self, Heard};
-use super::file::{self, NoLogin};
-use super::files::{Files, Found, Name};
+use super::file::NoLogin;
+use super::files::{Files, Found, Name, Place};
 use super::kept::{self, Kept, Last, Outcome};
 use super::schedule::{self, ACTIVE, Decision, IDLE};
 use super::seen::{Look, Now, Seen, is_later};
@@ -42,6 +42,9 @@ pub struct Around<'a> {
     /// `None` when nobody is to be asked. Then Claude Code's logins are not read either, and
     /// what a switcher says is still taken in.
     pub web: Option<&'a dyn Web>,
+    /// Where Claude Code has its login on a Mac. `None` when that is not to be read, or not
+    /// there.
+    pub keychain: Option<&'a dyn Keychain>,
     /// Every link there is. Called only when there may be a new one.
     pub links: &'a dyn Fn() -> Vec<AccountLink>,
     /// When somebody last used Claude here.
@@ -114,7 +117,7 @@ impl Asking {
     pub fn round(&mut self, around: &Around) -> Round {
         let mut round = Round::default();
         let now = around.clock.now();
-        let is_new = self.files.look(around.web.is_some(), around.zone);
+        let is_new = self.files.look(around);
         if !std::mem::replace(&mut self.is_begun, true) && !self.kept.own.is_empty() {
             // What the last daemon saw, and perhaps nobody stored any more. Before anything
             // is heard of what came after it.
@@ -220,7 +223,7 @@ impl Asking {
 
     fn ask(&mut self, id: &str, web: &dyn Web, around: &Around, round: &mut Round) {
         // The file may have another by now.
-        self.files.read(true, around.zone);
+        self.files.read(around);
         let now = around.clock.now();
         self.look_at_own(around, now, false, round);
         // Before it is asked: who is killed while waiting must not ask again at once.
@@ -369,23 +372,35 @@ impl Asking {
         if std::mem::replace(&mut self.is_explained, true) {
             return;
         }
-        let Some((folder, login)) = self.files.own.first() else {
+        let Some(own) = self.files.own.first() else {
             return;
         };
-        let sentence = match state(login, now) {
+        let keychain = &self.files.keychain;
+        let sentence = match state(own.login.as_deref().map_err(|why| *why), now) {
             LoginState::Usable => return,
             LoginState::Not(NoLogin::Unreadable) if self.files.is_unsure => return,
+            LoginState::Not(NoLogin::Missing) if keychain.login().is_some() => {
+                "No login of Claude Code's is in the keychain or in a file here, so the server is \
+                 not asked for limits. Sessions on this computer still say what they hear."
+                    .to_owned()
+            }
             LoginState::Not(NoLogin::Missing) => {
                 "No login of Claude Code's is in a file here, so the server is not asked for \
                  limits. Pacer does not look for one in a keyring. Sessions on this computer \
                  still say what they hear."
                     .to_owned()
             }
-            state => format!(
-                "{} {}. Until that changes, limits are what sessions on this computer hear.",
-                folder.join(file::FILE).display(),
-                state.sentence()
-            ),
+            state => {
+                let why = keychain.refusal.as_ref();
+                let why = why.filter(|_| own.place == Place::Keychain);
+                let why = why.map_or_else(String::new, |why| format!(" ({why})"));
+                format!(
+                    "{} {}{why}. Until that changes, limits are what sessions on this computer \
+                     hear.",
+                    own.place,
+                    state.sentence()
+                )
+            }
         };
         self.say(sentence, round);
     }

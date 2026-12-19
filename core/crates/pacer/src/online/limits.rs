@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use pacer_daemon::{Errand, Hub};
 use pacer_domain::{Fact, UtcMs};
-use pacer_ports::{Filter, SessionQuery, Store, Views, Web};
+use pacer_platform_native::keychain::LoginKeychain;
+use pacer_ports::{Filter, Keychain, SessionQuery, Store, Views, Web};
 use pacer_source_claude::{Around, Asking};
 
 use super::Thing;
@@ -14,11 +15,17 @@ use super::Thing;
 /// about a quarter of an hour.
 const FRESH_MS: i64 = 30 * 1000;
 
-pub fn errand(store: Arc<dyn Store>, asking: Asking, web: Option<Box<dyn Web>>) -> Errand {
+pub fn errand(
+    store: Arc<dyn Store>,
+    asking: Asking,
+    web: Option<Box<dyn Web>>,
+    keychain: Option<LoginKeychain>,
+) -> Errand {
     let mut limits = Limits {
         store,
         asking,
         web,
+        keychain,
         last_use: Cell::new(None),
         left: vec![],
     };
@@ -29,6 +36,7 @@ struct Limits {
     store: Arc<dyn Store>,
     asking: Asking,
     web: Option<Box<dyn Web>>,
+    keychain: Option<LoginKeychain>,
     /// When it was asked, and the answer.
     last_use: Cell<Option<(UtcMs, Option<UtcMs>)>>,
     /// What waits to be taken, when much else does.
@@ -43,10 +51,13 @@ impl Limits {
         }
         let web = self.web.as_deref();
         let web = web.filter(|_| Thing::Limits.is_on(self.store.as_ref()));
+        let keychain = self.keychain.as_ref();
+        let keychain = keychain.filter(|_| Thing::Keychain.is_on(self.store.as_ref()));
         let round = self.asking.round(&Around {
             clock: hub.clock(),
             zone: &hub.zone(),
             web,
+            keychain: keychain.map(|keychain| keychain as &dyn Keychain),
             links: &|| {
                 let links = self.store.account_links();
                 links.map_or_else(|_| vec![], |answer| answer.value)
