@@ -1,6 +1,6 @@
 {
   "about": [
-    "An invented history. The Mac app's code answered from it (PacerCore/Tests/PacerCoreTests/APIVectorTests.swift), and the core has to answer the same.",
+    "An invented history. The code of Pacer 0.9 answered from it, and the core has to answer the same.",
     "Every request is made between 14:00 and 20:00 UTC, so that a day is the same day wherever the tests run."
   ],
   "now": "2026-10-15T20:00:00Z",

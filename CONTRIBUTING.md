@@ -70,7 +70,7 @@ PACER_SIGN_IDENTITY="Developer ID Application: <Your Name> (<TEAMID>)" make inst
 ```
 
 - The Team ID in parentheses is auto-detected and used to re-prefix the App
-  Group in the entitlements at sign time; `PacerStore` reads the resulting
+  Group in the entitlements at sign time; `AppGroup` reads the resulting
   identifier back from the signed binary at runtime, so the app and widget
   share a container under *your* account.
 - Override `PACER_TEAM_ID` explicitly if your identity string doesn't end in

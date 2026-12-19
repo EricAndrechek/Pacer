@@ -92,8 +92,6 @@ struct AnalyticsTests {
         #expect(AnalyticsVocabulary.windowKind("five_hour") == "five_hour")
         #expect(AnalyticsVocabulary.windowKind("seven_day#\(Self.fakeAccountId)") == "seven_day")
         #expect(AnalyticsVocabulary.windowKind("seven_day_opus") == "scoped")
-        let e = AnalyticsEvent.notificationShown(.threshold, window: "five_hour#\(Self.fakeAccountId)")
-        #expect(e.properties["window"] == .string("five_hour"))
     }
 
     @Test("durations are coarse")

@@ -57,23 +57,7 @@ public enum AnalyticsEventName: String, Sendable, CaseIterable {
     // Widgets
     case widgetInventory = "widget_inventory"
     case widgetTapped = "widget_tapped"
-    // CLI
-    case cliCommand = "cli_command"
-    // Other surfaces
     case shortcutRun = "shortcut_run"
-    case apiRequest = "api_request"
-    case notificationShown = "notification_shown"
-    case notificationAction = "notification_action"
-    // Forecast models
-    case arenaSpeedUp = "arena_speed_up"
     // Daily
     case dailyCheckin = "daily_checkin"
-    // Allowance detector (#227, #332): once a day, banded
-    case allowanceDay = "allowance_day"
-    case allowanceRatioDay = "allowance_ratio_day"
-    case allowanceAlarm = "allowance_alarm"
-    case allowanceEarlyReset = "allowance_early_reset"
-    case costRateDay = "cost_rate_day"
-    /// Each account's fitted plan rate, once a day (#624).
-    case planRateDay = "plan_rate_day"
 }

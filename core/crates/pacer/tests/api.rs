@@ -1,6 +1,5 @@
 //! The answers of the API are the app's: `testdata/api/history.json` in a store of the
-//! core, and beside each question what the app's own code answered from the same
-//! (`PacerCore/Tests/PacerCoreTests/APIVectorTests.swift`).
+//! core, and beside each question what the code of Pacer 0.9 answered from the same.
 
 #![allow(clippy::unwrap_used)]
 

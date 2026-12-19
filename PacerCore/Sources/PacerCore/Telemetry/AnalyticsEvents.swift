@@ -215,28 +215,6 @@ extension AnalyticsEvent {
         ])
     }
 
-    public enum NotificationKind: String, Sendable, CaseIterable {
-        case threshold, reset, burnRate = "burn_rate", globalReset = "global_reset"
-        case dailyCost = "daily_cost", projectBudget = "project_budget", customRule = "custom_rule"
-        case dailySummary = "daily_summary", collectionPaused = "collection_paused", test
-    }
-
-    /// `window` is the window kind only (`five_hour`, `seven_day`, `scoped`),
-    /// never the account part of a scoped key.
-    public static func notificationShown(_ kind: NotificationKind, window: String?) -> AnalyticsEvent {
-        var p: Analytics.Properties = ["kind": .string(kind.rawValue)]
-        if let window { p["window"] = .string(AnalyticsVocabulary.windowKind(window)) }
-        return AnalyticsEvent(.notificationShown, properties: p)
-    }
-
-    public enum NotificationAction: String, Sendable, CaseIterable { case mute, open, click, dismiss }
-
-    public static func notificationAction(_ action: NotificationAction, window: String?) -> AnalyticsEvent {
-        var p: Analytics.Properties = ["action": .string(action.rawValue)]
-        if let window { p["window"] = .string(AnalyticsVocabulary.windowKind(window)) }
-        return AnalyticsEvent(.notificationAction, properties: p)
-    }
-
     // MARK: - Coarse numbers
 
     /// Seconds, exact under a minute, then to 10 s under 10 minutes, then to

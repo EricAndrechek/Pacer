@@ -1,6 +1,6 @@
 # Parity reference
 
-The numbers the Rust core is checked against: what today's Swift ingest makes
+The numbers the Rust core is checked against: what the Swift ingest of Pacer 0.9 makes
 of a frozen copy of real Claude Code transcripts. Epic #682, issue #686.
 
 Nothing here is real data. The exports hold message and session ids, so they
@@ -10,7 +10,8 @@ mode 700), never in git or a PR.
 ## One command
 
 ```sh
-core/tools/parity/rerun.sh run1     # Swift ingest into a new store, then export
+git worktree add --detach /tmp/pacer-0.9 v0.9.23
+PACER_0_9=/tmp/pacer-0.9 core/tools/parity/rerun.sh run1     # Swift ingest into a new store, then export
 ```
 
 It needs the frozen transcripts first (once; an APFS clone, no extra disk):
