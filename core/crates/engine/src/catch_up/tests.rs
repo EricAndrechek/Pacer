@@ -109,20 +109,13 @@ fn what_the_store_refuses_is_said_and_the_next_source_still_read() {
 }
 
 #[test]
-fn a_daemon_is_never_waited_for() {
+fn whoever_writes_is_waited_for_but_not_forever() {
     let mut machine = Machine::new();
     machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
     let held = machine.store.writer(WriterRole::Daemon).unwrap();
-    let fresh = machine.catch_up();
-    assert_eq!(fresh.state, State::Daemon);
-    assert_eq!(machine.clock.now(), UtcMs(NOON));
+    assert_eq!(machine.catch_up().state, State::Daemon);
     drop(held);
-}
-
-#[test]
-fn another_command_is_waited_for_but_not_forever() {
-    let mut machine = Machine::new();
-    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    let before = machine.clock.now();
     let held = machine.store.writer(WriterRole::Command).unwrap();
     let mut waited = 0;
     let fresh = machine.engine().catch_up(&machine.work(), &mut |progress| {
@@ -131,24 +124,25 @@ fn another_command_is_waited_for_but_not_forever() {
     });
     assert_eq!(fresh.state, State::OtherCommand);
     assert_eq!(waited, 40);
-    assert_eq!(machine.clock.now(), UtcMs(NOON + 2000));
+    assert_eq!(machine.clock.now(), UtcMs(before.0 + 2000));
     drop(held);
+    let before = machine.clock.now();
 
     /// The other command is done the third time somebody asks.
-    struct LetsGo<'a>(Mutex<Vec<Box<dyn Ledger + 'a>>>, &'a ManualClock);
+    struct LetsGo<'a>(Mutex<Vec<Box<dyn Ledger + 'a>>>, &'a ManualClock, i64);
     impl Clock for LetsGo<'_> {
         fn now(&self) -> UtcMs {
             self.1.now()
         }
         fn sleep(&self, time: Duration) {
             self.1.sleep(time);
-            if self.1.now() >= UtcMs(NOON + 2150) {
+            if self.1.now() >= UtcMs(self.2) {
                 self.0.lock().unwrap().clear();
             }
         }
     }
     let held = machine.store.writer(WriterRole::Command).unwrap();
-    let clock = LetsGo(Mutex::new(vec![held]), &machine.clock);
+    let clock = LetsGo(Mutex::new(vec![held]), &machine.clock, before.0 + 150);
     let engine = Engine {
         clock: &clock,
         ..machine.engine()

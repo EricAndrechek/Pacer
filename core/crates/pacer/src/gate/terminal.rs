@@ -1,0 +1,290 @@
+//! The commands as people and scripts start them: the screen, the clock, and what the
+//! store knows.
+
+use std::fs;
+use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use pacer_domain::gate::Unread;
+use pacer_domain::{Fact, UtcMs};
+use pacer_engine::limits::{Asked, DefaultLogin, Limits, Owners, Session};
+use pacer_engine::{Progress, State, Work};
+use pacer_platform_native::local_zone;
+use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
+
+use super::known::{Io, Known, Trouble};
+use super::{Env, Task, answer, rotation};
+use crate::clock::clock;
+use crate::open::Pacer;
+
+/// How often a wait looks whether there is anything new. Looking costs two small reads.
+const GLANCE: i64 = 2_000;
+/// One verdict asks several questions, and they are about one moment.
+const MOMENT: i64 = 1_000;
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
+    let all = std::env::vars_os();
+    let texts =
+        all.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    let env: Env = texts.collect();
+    let clock = clock();
+    let UtcMs(now) = clock.now();
+    // No window that can be slept to resets later.
+    let zone = local_zone(UtcMs(now - DAY), UtcMs(now + 60 * DAY));
+    let mut words = lexopt::Parser::from_args(words);
+    let mut known = FromStore {
+        clock: clock.clone(),
+        env: env.clone(),
+        pacer: None,
+        looked: None,
+        waiting: vec![],
+        owners: None,
+        seen: None,
+        complaint: None,
+    };
+    let mut io = Screen { clock };
+    answer(task, &mut words, &env, &mut io, &mut known, &zone).0
+}
+
+struct Screen {
+    clock: Arc<dyn Clock>,
+}
+
+impl Io for Screen {
+    // Who reads may have gone away, and the verdict counts without them.
+    fn out(&mut self, text: &str) {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    }
+
+    fn err(&mut self, text: &str) {
+        let _ = io::stderr().write_all(text.as_bytes());
+    }
+
+    fn now(&self) -> UtcMs {
+        self.clock.now()
+    }
+
+    fn sleep(&mut self, seconds: f64) {
+        self.clock.sleep(Duration::from_secs_f64(seconds.max(0.0)));
+    }
+
+    /// In short sleeps, each measured by the clock on the wall: a computer that was
+    /// suspended sleeps on for what was left, and what it waited for can be long past.
+    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
+        let UtcMs(began) = self.now();
+        let mut until = began + seconds * 1000;
+        if let Some(UtcMs(at)) = or_at.filter(|at| at.0 > began) {
+            until = until.min(at);
+        }
+        loop {
+            let UtcMs(now) = self.now();
+            // A clock set back must not make it longer.
+            if now >= until || now < began {
+                return;
+            }
+            let left = (until - now).min(GLANCE);
+            self.clock.sleep(Duration::from_millis(left.unsigned_abs()));
+            if news() {
+                return;
+            }
+        }
+    }
+}
+
+/// What tells that there may be more to know than at the last look.
+type Marks = (Option<SystemTime>, Option<Revision>);
+
+struct FromStore {
+    clock: Arc<dyn Clock>,
+    env: Env,
+    /// Opened when it is first needed: a verdict on file needs none of it.
+    pacer: Option<Pacer>,
+    /// When what is new was last looked for.
+    looked: Option<UtcMs>,
+    /// What was new then and is not stored yet, as far as this knows.
+    waiting: Vec<Fact>,
+    /// Whose the limits are, at the moment that was asked about last.
+    owners: Option<(UtcMs, Owners)>,
+    seen: Option<Marks>,
+    /// Something that the person at the terminal has to know, once.
+    complaint: Option<String>,
+}
+
+impl FromStore {
+    fn open(&mut self) -> Result<&Pacer, Trouble> {
+        if self.pacer.is_none() {
+            let opened = Pacer::for_limits(self.clock.clone());
+            self.pacer = Some(opened.map_err(|failure| silent(failure.message()))?);
+        }
+        self.pacer.as_ref().ok_or_else(|| silent("It is not open."))
+    }
+
+    /// Finds out what is new, once for each moment somebody asks about.
+    ///
+    /// Alone, it takes that in. While somebody else does, it does not wait for them: it
+    /// reads what they have not stored yet where that lies. So no verdict is older than
+    /// what was told before it was asked for, whatever becomes of them.
+    fn catch_up(&mut self, now: UtcMs) -> Result<(), Trouble> {
+        if self.looked.is_some_and(|at| is_one_moment(at, now)) {
+            return Ok(());
+        }
+        let pacer = self.open()?;
+        // Before reading, so that what comes meanwhile is news.
+        let seen = marks(pacer);
+        // A daemon remembers what it stored, and leaves out what says the same again. So
+        // everything is for it to take.
+        let taken = match pacer.daemon() {
+            Some(_) => Ok(false),
+            None => take_in(pacer),
+        };
+        let mut complaint = taken.as_ref().err().map(|why| {
+            format!("the latest limits could not be stored: {why}. They count all the same.")
+        });
+        let mut waiting = vec![];
+        if taken != Ok(true) {
+            match pacer.inbox.waiting() {
+                Ok(facts) => waiting = facts,
+                Err(why) => {
+                    complaint = Some(format!(
+                        "the latest limits could not be read: {why}. Judged by what was read \
+                         before."
+                    ));
+                }
+            }
+        }
+        self.complaint = self.complaint.take().or(complaint);
+        self.waiting = waiting;
+        self.seen = Some(seen);
+        self.looked = Some(now);
+        self.owners = None;
+        Ok(())
+    }
+
+    fn ask<T>(
+        &mut self,
+        now: UtcMs,
+        question: impl Fn(&Asked<'_>) -> StoreResult<T>,
+    ) -> Result<T, Trouble> {
+        let unread = |error| silent(&format!("The store cannot be read: {error}."));
+        let heartbeat = rotation::read(&self.env, now);
+        let known = self.owners.take();
+        let known = known.filter(|(of, _)| is_one_moment(*of, now));
+        let waiting = self.waiting.clone(); // seldom any
+        let pacer = self.open()?;
+        let agent = &pacer.agents[0].id;
+        let (of, owners) = match known {
+            Some(known) => known,
+            None => {
+                let owners = Owners::read(pacer.store.as_ref(), &waiting, agent, now);
+                (now, owners.map_err(unread)?)
+            }
+        };
+        let answer = question(&Asked {
+            views: pacer.store.as_ref(),
+            agent,
+            here: pacer.store.id(),
+            now,
+            switched_to: heartbeat.as_ref().map(|beat| beat.active.as_str()),
+            owners: &owners,
+        });
+        self.owners = Some((of, owners));
+        answer.map_err(unread)
+    }
+}
+
+/// Whether everything that is new is in the store now. An error says why it cannot be.
+fn take_in(pacer: &Pacer) -> Result<bool, String> {
+    // After an update the store may have to count everything anew before it takes
+    // anything. That is not for a verdict to wait for: it does a part, and the next one
+    // goes on there.
+    let enough = AtomicBool::new(false);
+    let work = Work {
+        agents: &pacer.agents,
+        writer: WriterRole::Command,
+        changed: None,
+        patience: Duration::ZERO,
+        looking: Duration::ZERO,
+        stopping: &enough,
+    };
+    let fresh = pacer.engine().catch_up(&work, &mut |progress| {
+        enough.fetch_or(progress == Progress::CountingAnew, Ordering::Relaxed);
+    });
+    match fresh.state {
+        State::CaughtUp => {}
+        State::Daemon | State::OtherCommand | State::Stopped => return Ok(false),
+        State::NotStored(error) => return Err(error.to_string()),
+    }
+    for source in fresh.sources {
+        match source.outcome {
+            Ok(_) | Err(SourceError::Unavailable(_)) => {}
+            Err(SourceError::Stopped) => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(true)
+}
+
+fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
+    (0..MOMENT).contains(&(now.0 - before.0))
+}
+
+fn marks(pacer: &Pacer) -> Marks {
+    let inbox = fs::metadata(pacer.inbox.folder()).and_then(|about| about.modified());
+    (inbox.ok(), pacer.store.revision().ok())
+}
+
+fn silent(why: &str) -> Trouble {
+    Trouble {
+        kind: Unread::Silent,
+        words: format!("pace: no Pacer to read — {why} Proceeding ungated."),
+        passes: false,
+    }
+}
+
+impl Known for FromStore {
+    fn limits(&mut self, now: UtcMs) -> Result<Limits, Trouble> {
+        self.catch_up(now)?;
+        self.ask(now, |asked| asked.limits())
+    }
+
+    fn session(&mut self, id: &str, now: UtcMs) -> Option<Session> {
+        self.catch_up(now).ok()?;
+        self.ask(now, |asked| asked.session(id)).ok()?
+    }
+
+    fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin> {
+        self.ask(now, |asked| Ok(asked.default_login())).ok()?
+    }
+
+    /// No source tells yet which login a configuration folder has.
+    fn profile(&mut self, _folder: &str) -> Option<String> {
+        None
+    }
+
+    fn has_news(&mut self) -> bool {
+        let now = self.pacer.as_ref().map(marks);
+        now.is_some() && now != self.seen
+    }
+
+    fn complaint(&mut self) -> Option<String> {
+        self.complaint.take()
+    }
+
+    fn nothing_read(&self) -> String {
+        let inbox = self.pacer.as_ref().map(|pacer| pacer.inbox.folder());
+        let missing = inbox.filter(|inbox| !inbox.is_dir());
+        match missing {
+            Some(inbox) => format!(
+                "pace: Pacer is not set up to hear of limits: there is no {}. Proceeding ungated.",
+                inbox.display()
+            ),
+            None => "pace: Pacer knows no limits that stand now. Claude Code tells them with each \
+                     answer, when Pacer's plugin or statusline step is on. Proceeding ungated."
+                .to_owned(),
+        }
+    }
+}

@@ -1,0 +1,55 @@
+//! `/`: who is answering. What a command asks before it trusts a daemon.
+
+use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+
+use pacer_domain::{ProviderId, SourceId};
+use serde::{Deserialize, Serialize};
+
+use crate::SCHEMA_VERSION;
+
+/// The name of the daemon's socket in Pacer's data folder.
+pub const SOCKET: &str = "pacer.sock";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct About {
+    pub name: Cow<'static, str>,
+    pub version: Cow<'static, str>,
+    pub schema_version: u32,
+    /// The store it keeps, to tell it from a daemon with another data folder.
+    pub store: String,
+    /// Sources of which everything is in the store and that are watched, so that it
+    /// stays so, by their [`source_name`]. A command need not look at these.
+    pub up_to_date: Vec<String>,
+    /// Folders nobody has looked at yet, whose projects go by their paths until then.
+    pub folders_left: usize,
+    pub endpoints: Vec<Cow<'static, str>>,
+}
+
+/// As in [`About::up_to_date`]: the source, and a number that stands for the folders it
+/// reads. A command may read others than the daemon, as with another
+/// `CLAUDE_CONFIG_DIR`, and then has to look for itself.
+pub fn source_name(agent: &ProviderId, source: &SourceId, folders: &[PathBuf]) -> String {
+    let mut number = DefaultHasher::new();
+    folders.hash(&mut number);
+    let number = number.finish();
+    format!("{}/{} {number:016x}", agent.as_str(), source.as_str())
+}
+
+impl About {
+    pub const NAME: &'static str = "Pacer";
+
+    pub fn new(version: &'static str, store: String, endpoints: &[&'static str]) -> Self {
+        Self {
+            name: Self::NAME.into(),
+            version: version.into(),
+            schema_version: SCHEMA_VERSION,
+            store,
+            up_to_date: vec![],
+            folders_left: 0,
+            endpoints: endpoints.iter().map(|path| Cow::from(*path)).collect(),
+        }
+    }
+}

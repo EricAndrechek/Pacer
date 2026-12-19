@@ -5,10 +5,13 @@
 #![allow(clippy::disallowed_methods, dead_code, clippy::unwrap_used)]
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -108,7 +111,106 @@ pub fn answer(output: &Output) -> String {
     out
 }
 
-/// A folder and the files in it.
+/// `pacer daemon`, answering. Killed at the latest when the test is done.
+pub struct Daemon {
+    pub process: Child,
+    pub socket: PathBuf,
+    /// What it wrote since it answers.
+    log: Option<BufReader<ChildStderr>>,
+}
+
+impl Daemon {
+    pub fn start(home: &Home) -> Self {
+        Self::with(home, "").0
+    }
+
+    /// And the port it has, if `options` ask for one.
+    pub fn with(home: &Home, options: &str) -> (Self, Option<u16>) {
+        let mut command = home.command(&format!("daemon {options}"));
+        let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut log = BufReader::new(process.stderr.take().unwrap());
+        let mut port = None;
+        for _ in 0..1 + usize::from(options.contains("--port")) {
+            let mut line = String::new();
+            log.read_line(&mut line).unwrap();
+            assert!(line.starts_with("Answering at "), "{line}");
+            let number = line.trim_end().trim_end_matches('.').rsplit(':').next();
+            port = number.and_then(|number| number.parse().ok());
+        }
+        let daemon = Self {
+            process,
+            socket: home.data().join("pacer.sock"),
+            log: Some(log),
+        };
+        (daemon, port)
+    }
+
+    /// The body of the answer, which must be one.
+    pub fn get(&self, path: &str) -> String {
+        let answer = self.ask(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{path}: {answer}");
+        body.to_owned()
+    }
+
+    pub fn json(&self, path: &str) -> Value {
+        serde_json::from_str(&self.get(path)).unwrap()
+    }
+
+    /// Whatever comes back for exactly this.
+    pub fn ask(&self, request: &str) -> String {
+        let mut line = UnixStream::connect(&self.socket).unwrap();
+        let _ = line.write_all(request.as_bytes());
+        let mut answer = String::new();
+        // An answer to a request that was not read to its end ends like this on Linux.
+        let _ = line.read_to_string(&mut answer);
+        answer
+    }
+
+    pub fn wait_until_up_to_date(&self) {
+        // The transcripts are read last.
+        let is_last = |source: &Value| source.as_str().unwrap().contains("/transcript ");
+        wait_for("everything to be read", || {
+            let about = self.json("/");
+            about["upToDate"].as_array().unwrap().iter().any(is_last)
+        });
+    }
+
+    pub fn signal(&self, signal: &str) {
+        let process = self.process.id().to_string();
+        let sent = Command::new("kill").args([signal, &process]).status();
+        assert!(sent.unwrap().success());
+    }
+
+    /// Everything it wrote to its log since it answers. It must have ended.
+    pub fn log(&mut self) -> String {
+        let mut log = String::new();
+        let mut rest = self.log.take().unwrap();
+        rest.read_to_string(&mut log).unwrap();
+        log
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// Fails after half a minute, which is for a build for tests on a busy machine.
+pub fn wait_for(what: &str, mut is_so: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "no sign of {what}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A folder and all that is in it.
 #[cfg(unix)]
 pub fn writable(folder: &Path, yes: bool) {
     use std::os::unix::fs::PermissionsExt;
@@ -118,7 +220,10 @@ pub fn writable(folder: &Path, yes: bool) {
     };
     set(folder, 0o700); // to see into it
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        set(&file.path(), 0o600);
+        match file.file_type() {
+            Ok(kind) if kind.is_dir() => writable(&file.path(), yes),
+            _ => set(&file.path(), 0o600),
+        }
     }
     set(folder, 0o700);
 }

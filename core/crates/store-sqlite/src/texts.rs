@@ -10,6 +10,9 @@ use crate::pack::{Packed, Unpacked};
 /// What a writer remembers of the store, in this many entries at most. A cache that is
 /// full is emptied: what is needed now is soon in it again.
 pub const REMEMBERED: usize = 20_000;
+/// The same for whole facts, which take a kilobyte each. Facts that are read one after
+/// the other say nearly the same, so a few do.
+pub const REMEMBERED_FACTS: usize = 1_000;
 
 /// Numbers for texts, made as needed.
 #[derive(Default)]

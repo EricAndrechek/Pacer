@@ -97,6 +97,7 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("security-framework", "pacer-platform-native"),
     ("zbus", "pacer-platform-native"),
     ("pkcs8", "pacer-sign"),
+    ("httparse", "pacer-daemon"),
 ];
 
 #[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer

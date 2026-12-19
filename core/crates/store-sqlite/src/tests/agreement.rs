@@ -40,8 +40,12 @@ impl Pair {
         )
     }
 
-    fn apply(&self, batch: &Batch, rules: &FlatRules) {
-        let (mine, right) = self.both(|ledger| ledger.apply(batch.clone(), rules));
+    /// By one writer, which remembers things from one batch to the next.
+    fn apply(&self, batches: &[Batch], rules: &FlatRules) {
+        let (mine, right) = self.both(|ledger| {
+            let apply = |batch: &Batch| ledger.apply(batch.clone(), rules);
+            batches.iter().map(apply).collect::<Vec<_>>()
+        });
         assert_eq!(mine, right);
     }
 
@@ -177,9 +181,12 @@ proptest! {
             let mut dice = Dice::new(throws);
             let rules = pair.rules;
             match kind {
-                0..6 => pair.apply(&dice.batch(facts), &rules),
+                0..6 => {
+                    let batches = [facts / 2, facts / 2, facts / 3].map(|facts| dice.batch(facts));
+                    pair.apply(&batches, &rules);
+                }
                 // Rules that may be others than the store's.
-                6 => pair.apply(&dice.batch(facts), &dice.rules()),
+                6 => pair.apply(&[dice.batch(facts)], &dice.rules()),
                 7 => {
                     let (new, step) = (dice.rules(), usize::from(dice.throw(4)));
                     let between = [dice.batch(facts), dice.batch(facts / 2)];

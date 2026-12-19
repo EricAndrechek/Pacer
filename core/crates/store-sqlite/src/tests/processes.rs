@@ -30,13 +30,13 @@ const NEW: FlatRules = FlatRules {
     by_remote: false,
 };
 
-struct Process {
+pub struct Process {
     child: Child,
     says: Lines<BufReader<ChildStdout>>,
 }
 
 impl Process {
-    fn command(role: &str, folder: &Path) -> Command {
+    pub fn command(role: &str, folder: &Path) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         let alone = ["--exact", "--ignored", "--nocapture"];
         command
@@ -125,13 +125,18 @@ fn child() {
                 println!("\nstored {n}");
             }
         }
+        "fill and idle" => super::real::fill_and_idle(&store),
+        "watch and idle" => super::real::watch_and_idle(&store),
+        "ask and idle" => super::real::ask_and_idle(&store),
         other => panic!("{other}?"),
     }
 }
 
-/// What a source reads at its place `n`, and that it was read.
+/// What a source reads at its place `n`, and that it was read. Now and then it is a
+/// lot, which a writer stores with other settings.
 fn history(n: u64) -> Batch {
-    let mut batch = Dice::seeded(n, 600).batch(8);
+    let facts = if n % 8 == 5 { 600 } else { 8 };
+    let mut batch = Dice::seeded(n, facts * 75).batch(facts);
     batch.checkpoints = vec![Checkpoint {
         source: SourceId::new("history"),
         item: "all".into(),

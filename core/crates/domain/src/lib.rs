@@ -12,6 +12,7 @@ mod batch_file;
 mod error;
 mod fact;
 mod folder;
+pub mod gate;
 mod ids;
 mod limit;
 mod machine;

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::error::{Result, UNREADABLE};
 use crate::pack::{Packed, Unpacked};
 use crate::said::{self, Lists, Said};
-use crate::texts::{self, REMEMBERED, Texts};
+use crate::texts::{self, REMEMBERED, REMEMBERED_FACTS, Texts};
 
 /// The fields of a request with a column of their own, by their names in a record.
 const COLUMNS: [&str; 12] = [
@@ -166,7 +166,7 @@ impl Writer {
         }
         let said = lists.say(db, texts, request, &COLUMNS, &VARIES)?;
         if repeats && said.rest.is_none() {
-            if self.said.len() >= REMEMBERED {
+            if self.said.len() >= REMEMBERED_FACTS {
                 self.said.clear();
             }
             self.said.insert(self.key.clone(), said.id);
@@ -331,7 +331,7 @@ impl Reader {
             return Ok(request.clone());
         }
         let request: Request = said::read(db, said, None, ",\"at\":0,\"local\":\"-\"")?;
-        if self.said.len() >= REMEMBERED {
+        if self.said.len() >= REMEMBERED_FACTS {
             self.said.clear();
         }
         self.said.insert(said, request.clone());
