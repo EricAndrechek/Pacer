@@ -33,8 +33,8 @@ to type where something is wrong. It repairs nothing itself.
   ??  could not be looked at
 
 Accounts are named by the first eight letters of their ids, as `pacer accounts`
-has them, and there is no name, address or token in it, so it can go into an issue
-as it is.
+has them. There is no name, address or token in it, so it can go into an issue as
+it is.
 
 Exit code 0: all is right. 1: there is something to do. 2: something could not be
 looked at.
@@ -163,7 +163,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
 
 const WIDTH: usize = 80;
 /// Before the text of a check.
-const INDENT: usize = 14;
+const INDENT: usize = 16;
 
 fn text(report: &Report) -> String {
     let mut out = format!("pacer {} on {}\n\n", report.version, report.system);
@@ -177,7 +177,7 @@ fn text(report: &Report) -> String {
         };
         let about = if check.about == last { "" } else { check.about };
         last = check.about;
-        let mut start = format!("{mark}  {about:10}");
+        let mut start = format!("{mark}  {about:12}");
         for line in wrapped(&check.text, WIDTH - INDENT) {
             let _ = writeln!(out, "{start}{line}");
             start = " ".repeat(INDENT);
@@ -238,9 +238,9 @@ mod tests {
             shown,
             format!(
                 "pacer 1.2.3 on linux x86_64\n\n\
-                 ok  store     It is there.\n\
-                 --            {}\n              {}\n\
-                 !!  daemon    It is not running.\n              \
+                 ok  store       It is there.\n\
+                 --              {}\n                {}\n\
+                 !!  daemon      It is not running.\n                \
                  > systemctl --user restart pacer\n\n\
                  One thing to do.\n",
                 words(13),

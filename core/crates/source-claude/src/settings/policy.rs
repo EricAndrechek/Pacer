@@ -38,21 +38,19 @@ pub fn what_is_off(text: &str, managed: bool) -> Policy {
         policy.plugins = Some("allowManagedHooksOnly");
         policy.statusline = Some("allowManagedHooksOnly");
     }
+    // Of whatever it lists, the plugin is off: seen with `skills` alone.
     let locked = &value["strictPluginOnlyCustomization"];
-    let hooks_locked = locked
-        .as_array()
-        .is_some_and(|list| list.iter().any(|item| item == "hooks"));
+    let is_locked =
+        locked.as_bool() == Some(true) || locked.as_array().is_some_and(|it| !it.is_empty());
+    // One that lists folders may have ours among them. If not, the silence tells.
+    let known = value["strictKnownMarketplaces"].as_array();
+    let is_folder = |it: &Value| it["source"] == "directory" || it["source"] == "pathPattern";
+    let is_unknown = known.is_some_and(|known| !known.iter().any(is_folder));
     let refused = value["enabledPlugins"][Plugin::Readings.key()].as_bool() == Some(false);
     for (is_off, key) in [
-        (
-            value["strictKnownMarketplaces"].is_array(),
-            "strictKnownMarketplaces",
-        ),
+        (is_unknown, "strictKnownMarketplaces"),
         (is_on("disableSideloadFlags"), "disableSideloadFlags"),
-        (
-            is_on("strictPluginOnlyCustomization") || hooks_locked,
-            "strictPluginOnlyCustomization",
-        ),
+        (is_locked, "strictPluginOnlyCustomization"),
         (refused, "enabledPlugins"),
     ] {
         if is_off && policy.plugins.is_none() {
@@ -92,7 +90,7 @@ mod tests {
                 false,
             ),
             (
-                r#"{"strictPluginOnlyCustomization":["hooks"]}"#,
+                r#"{"strictPluginOnlyCustomization":["skills"]}"#,
                 "strictPluginOnlyCustomization",
                 false,
             ),
@@ -104,6 +102,12 @@ mod tests {
         ] {
             assert_eq!(plugins(text, true), Some(key), "{text}");
             assert_eq!(line(text, true), line_too.then_some(key), "{text}");
+        }
+        for text in [
+            r#"{"strictPluginOnlyCustomization":[]}"#,
+            r#"{"strictKnownMarketplaces":[{"source":"directory","path":"/home/sam/pacer"}]}"#,
+        ] {
+            assert_eq!(plugins(text, true), None, "{text}");
         }
         assert_eq!(plugins(r#"{"allowManagedHooksOnly":true}"#, false), None);
         assert_eq!(
