@@ -462,10 +462,33 @@ private struct TwoClones {
             line("c1", "/Users/test/other", day: "30", cost: 1.60),
         ])
         container = try makeInMemoryContainer()
-        coordinator = ScanCoordinator(
+        coordinator = Self.launch(container, root)
+    }
+
+    private static func launch(_ container: ModelContainer, _ root: URL) -> ScanCoordinator {
+        ScanCoordinator(
             container: container,
             configuration: .init(costMode: .display, watcherMode: .manual, probeStatsCache: false),
             resolver: ClaudePathResolver(environment: ["CLAUDE_CONFIG_DIR": root.path]))
+    }
+
+    /// A scan that dies once its moved turns are saved, then the next launch:
+    /// it has the store, and nothing the dead one held in memory.
+    @ScanActor
+    func dieBeforeTheRollupsAndRelaunch() async throws {
+        struct Crash: Error {}
+        coordinator.beforeRecomputeHook = { throw Crash() }
+        await #expect(throws: Crash.self) { _ = try await coordinator.runOnce() }
+        _ = try await Self.launch(container, root).runOnce()
+    }
+
+    func state() throws -> [[String]] {
+        [try projects().map { "\($0) \($1)" }.sorted(), try rollups(), try sessions().map { "\($0) \($1)" }.sorted()]
+    }
+
+    func notes() throws -> [String] {
+        try ModelContext(container).fetch(FetchDescriptor<ClaudeCodeMeta>()).map(\.key)
+            .filter { $0.hasPrefix(ClaudeCodeMetaKey.separatedProjectPrefix) }
     }
 
     func projects() throws -> [String: [String]] {
@@ -523,6 +546,70 @@ func deletingAnAliasGivesItsTurnsBack(byButton: Bool) async throws {
     #expect(notes.isEmpty)
     _ = try await store.coordinator.runOnce()
     #expect(try store.rollups() == apart.1)
+}
+
+/// Pacer dies in the middle of an undo, between two pages of moved turns or
+/// after the last one: the next launch has only the note to know that days and
+/// sessions are still to be rebuilt.
+@ScanActor
+@Test(arguments: [true, false])
+func anUndoCutShortIsFinishedAtTheNextLaunch(betweenPages: Bool) async throws {
+    let store = try TwoClones()
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    _ = try await store.coordinator.runOnce()
+    let apart = try store.state()
+    try store.manager().upsert(sourcePath: "/Users/test/api", canonicalPath: "/Users/test/api-https")
+    _ = try await store.coordinator.runOnce()
+    try store.manager().remove(sourcePath: "/Users/test/api", rejectAutoMerge: true)
+    if betweenPages {
+        let page = ModelContext(store.container)
+        for turn in try page.fetch(FetchDescriptor<TokenSample>()) where turn.sessionId == "sess-a1" {
+            turn.projectPath = "/Users/test/api"
+        }
+        try page.save()
+    }
+    try await store.dieBeforeTheRollupsAndRelaunch()
+    #expect(try store.state() == apart)
+    #expect(try store.notes().isEmpty)
+}
+
+/// The same for a merge.
+@ScanActor
+@Test func aMergeCutShortIsFinishedAtTheNextLaunch() async throws {
+    let store = try TwoClones(), whole = try TwoClones()
+    defer { for s in [store, whole] { try? FileManager.default.removeItem(at: s.root) } }
+    for s in [store, whole] {
+        _ = try await s.coordinator.runOnce()
+        try s.manager().upsert(sourcePath: "/Users/test/api", canonicalPath: "/Users/test/api-https")
+    }
+    _ = try await whole.coordinator.runOnce()
+    try await store.dieBeforeTheRollupsAndRelaunch()
+    #expect(try store.state() == whole.state())
+}
+
+/// An alias pointed elsewhere takes its turns along, so that deleting it gives
+/// them all back; also when both happen before a scan, and when the edit named
+/// another project to merge (`remove` without a rejection, then an insert).
+@ScanActor
+@Test(arguments: [true, false])
+func aChangedAliasGivesItsTurnsBack(scanBetween: Bool) async throws {
+    let store = try TwoClones()
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    _ = try await store.coordinator.runOnce()
+    let apart = try store.state()
+    try store.manager().upsert(sourcePath: "/Users/test/api", canonicalPath: "/Users/test/api-https")
+    _ = try await store.coordinator.runOnce()
+    for next in ["/Users/test/other", "/Users/test/else"] {
+        try store.manager().upsert(sourcePath: "/Users/test/api", canonicalPath: next)
+        guard scanBetween else { continue }
+        _ = try await store.coordinator.runOnce()
+        #expect(try store.projects()[next]?.starts(with: ["sess-a1", "sess-a2", "sess-a3"]) == true)
+        #expect(try store.projects()["/Users/test/api-https"] == ["sess-b1"])
+    }
+    try store.manager().remove(sourcePath: "/Users/test/api")
+    _ = try await store.coordinator.runOnce()
+    #expect(try store.state() == apart)
+    #expect(try store.notes().isEmpty)
 }
 
 /// A merge moves a budget, and never throws one away.

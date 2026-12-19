@@ -110,6 +110,9 @@ public struct StoredBuckets: Sendable {
     public var hourlyTotals: [DateHourModelTriple: Totals] = [:]
     /// Sessions whose every turn is dated before `totalsBefore`, summed.
     public var sessionTotals: [String: Totals] = [:]
+    /// The project of each summed session's newest turn, which its row names;
+    /// nil where turns of that instant disagree, as either may be the one read last.
+    public var sessionProjects: [String: (at: Date, path: String?)] = [:]
     /// Sessions with a turn on or after `totalsBefore`: still being written,
     /// so not compared.
     public var openSessions: Set<String> = []
@@ -154,7 +157,14 @@ public struct StoredBuckets: Sendable {
                       default: Totals()].add(tokens, costUSD: cost)
         hourlyTotals[DateHourModelTriple(date: date, hour: hour, model: sample.model),
                      default: Totals()].add(tokens, costUSD: cost)
-        if let session { sessionTotals[session, default: Totals()].add(tokens, costUSD: cost) }
+        guard let session else { return }
+        sessionTotals[session, default: Totals()].add(tokens, costUSD: cost)
+        let newest = sessionProjects[session]
+        if newest.map({ sample.sampledAt > $0.at }) ?? true {
+            sessionProjects[session] = (sample.sampledAt, sample.projectPath)
+        } else if let newest, sample.sampledAt == newest.at, sample.projectPath != newest.path {
+            sessionProjects[session] = (newest.at, nil)
+        }
     }
 
     /// The prices to sum each sample's cost with.
@@ -2021,6 +2031,16 @@ public final class SamplePersister {
         var samples: [TokenSample] = []
         for source in aliases.keys {
             let s = source
+            // A merge cut short leaves these rows: its turns are saved before
+            // their days and sessions are rebuilt.
+            for day in try context.fetch(FetchDescriptor<ProjectDailyAggregate>(
+                predicate: #Predicate<ProjectDailyAggregate> { $0.projectPath == s })) {
+                let canonical = ProjectPathCanonicalizer.canonicalize(s, aliases: aliases)
+                addDirtyProjectDates([ProjectDatePair(projectPath: s, date: day.date),
+                                      ProjectDatePair(projectPath: canonical, date: day.date)])
+            }
+            addDirtySessionIds(Set(try context.fetch(FetchDescriptor<SessionInfo>(
+                predicate: #Predicate<SessionInfo> { $0.projectPath == s })).map(\.sessionId)), reason: .alias)
             let descriptor = FetchDescriptor<TokenSample>(
                 predicate: #Predicate<TokenSample> { $0.projectPath == s }
             )
@@ -2051,13 +2071,27 @@ public final class SamplePersister {
     /// column), and when its project was not its folder (Claude Desktop).
     ///
     /// Paged and saved a page at a time, as `canonicalizeProjectPaths` is: the
-    /// project merged into may hold most of the table.
+    /// project merged into may hold most of the table. A pass cut short between
+    /// pages leaves turns moved whose days and sessions nobody rebuilt, so the
+    /// turns already back where they belong are marked too. The first time
+    /// through there are none.
     @discardableResult
     public func separateSamples(removed: [String: String], aliases: [String: String]) throws -> Int {
         let before = aliases.merging(removed) { _, deleted in deleted }
         let mergedInto = Set(removed.keys.map { ProjectPathCanonicalizer.canonicalize($0, aliases: before) })
         if context.hasChanges { try context.save() }
         var changedCount = 0
+        for own in Set(removed.keys.map({ ProjectPathCanonicalizer.canonicalize($0, aliases: aliases) })) {
+            var cameFrom: [String: String] = [:]
+            var moved = FetchDescriptor<TokenSample>(predicate: #Predicate<TokenSample> { $0.projectPath == own })
+            moved.propertiesToFetch = [\.date, \.sessionId, \.originalProjectPath]
+            try ModelWalk.forEach(moved, in: context.container, pageSize: walkPageSize) { sample in
+                guard let folder = sample.originalProjectPath else { return }
+                let merged = cameFrom[folder] ?? ProjectPathCanonicalizer.canonicalize(folder, aliases: before)
+                cameFrom[folder] = merged
+                if merged != own, mergedInto.contains(merged) { markMoved(sample, from: merged, to: own) }
+            }
+        }
         for merged in mergedInto {
             // Folders repeat on every turn, and each answer takes a regex.
             var ownProject: [String: String] = [:]
@@ -2338,7 +2372,7 @@ public final class SamplePersister {
         // it was seen today). A closed row with no samples left is stale.
         var sessDesc = FetchDescriptor<SessionInfo>()
         sessDesc.propertiesToFetch = sums
-            ? [\.sessionId, \.lastSeenAt, \.cumulativeInputTokens, \.cumulativeOutputTokens,
+            ? [\.sessionId, \.lastSeenAt, \.projectPath, \.cumulativeInputTokens, \.cumulativeOutputTokens,
                \.cumulativeCacheReadTokens, \.cumulativeCacheCreation5mTokens,
                \.cumulativeCacheCreation1hTokens, \.cumulativeCostUSD]
             : [\.sessionId]
@@ -2353,7 +2387,11 @@ public final class SamplePersister {
                 cacheReadTokens: s.cumulativeCacheReadTokens,
                 cacheCreation5mTokens: s.cumulativeCacheCreation5mTokens,
                 cacheCreation1hTokens: s.cumulativeCacheCreation1hTokens)
-            if stale(tokens, s.cumulativeCostUSD, nil, stored.sessionTotals[s.sessionId], date: lastSeen) {
+            // Its project too: a merge or its undoing moves turns between
+            // projects and changes no total.
+            let project = stored.sessionProjects[s.sessionId]?.path
+            if stale(tokens, s.cumulativeCostUSD, nil, stored.sessionTotals[s.sessionId], date: lastSeen)
+                || (project != nil && project != s.projectPath) {
                 staleSessionIds.insert(s.sessionId)
             }
         }

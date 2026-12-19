@@ -896,8 +896,8 @@ public final class ScanCoordinator {
         let activePersister = try persister ?? makePersister()
         if persister == nil { persister = activePersister }
         logCarriedOverMarks(activePersister.carryOverUnfinishedMarks())
-        let changed = try separateDeletedAliases(aliases: aliases, persister: activePersister)
-            + activePersister.canonicalizeAffectedSamples(aliases: aliases)
+        let separated = try separateDeletedAliases(aliases: aliases, persister: activePersister)
+        let changed = try separated.moved + activePersister.canonicalizeAffectedSamples(aliases: aliases)
         try reattributeUserRows(aliases: aliases)
         // Both already fold every re-mapped
         // sample's session id into `dirtySessionIds`, so the SessionInfo
@@ -917,6 +917,7 @@ public final class ScanCoordinator {
         let sessionStats = try await sessionRecomputer.recompute(
             sessionIds: activePersister.dirtySessionIds)
         try writeMeta(Self.aliasesFingerprintMetaKey, value: aliasesFingerprint)
+        for note in separated.notes { context.delete(note) }
         if context.hasChanges {
             try context.save()
         }
@@ -2546,9 +2547,8 @@ public final class ScanCoordinator {
         //      (`pathCanonicalizationVersion` mismatch).
         //   2. User-driven alias change (`aliasesFingerprint`
         //      mismatch). The fingerprint check is what makes
-        //      adding or deleting an alias re-attribute existing samples
-        //      on the next scan without any per-row UI plumbing. (Turns
-        //      already merged stay put when an alias is pointed elsewhere.)
+        //      adding, changing or deleting an alias re-attribute existing
+        //      samples on the next scan without any per-row UI plumbing.
         let storedPathVersion = try fetchMeta(ClaudeCodeMetaKey.pathCanonicalizationVersion)
         let storedAliasFingerprint = try fetchMeta(Self.aliasesFingerprintMetaKey)
         let needsPathMigration = (
@@ -2562,10 +2562,12 @@ public final class ScanCoordinator {
         // metaPrep number is a steady-state floor we can target.
         phase.metaPrepMs = tickMs()
 
+        var separationNotes: [ClaudeCodeMeta] = []
         if needsPathMigration {
             let separated = try separateDeletedAliases(aliases: aliases, persister: activePersister)
-            if separated > 0 {
-                log("integrity: \(separated) sample(s) back to the project they came from — alias deleted")
+            separationNotes = separated.notes
+            if separated.moved > 0 {
+                log("integrity: \(separated.moved) sample(s) back to the project they came from — alias deleted")
             }
             let changed: Int
             if storedPathVersion != Self.currentPathCanonicalizationVersion {
@@ -3064,6 +3066,7 @@ public final class ScanCoordinator {
         if storedCostMode != configuration.costMode.rawValue {
             try writeMeta(ClaudeCodeMetaKey.rollupCostMode, value: configuration.costMode.rawValue)
         }
+        for note in separationNotes { context.delete(note) }
         // SwiftData's save still fires notifications even when we
         // didn't write any meta keys (cursor updates also dirty the
         // context). Skip when nothing's pending so views bound to
@@ -4133,20 +4136,31 @@ public final class ScanCoordinator {
     }
 
     /// Give the turns of every project separated since the last pass back to
-    /// it (`ProjectPathAliasManager.remove`), and drop the notes that asked.
-    private func separateDeletedAliases(aliases: [String: String], persister: SamplePersister) throws -> Int {
+    /// it (`ProjectPathAliasManager.remove`). The notes that asked are for the
+    /// caller to delete, in the save that commits the rebuilt days and
+    /// sessions: the turns are saved as they move, and until then the notes are
+    /// all that tells the next launch to finish.
+    private func separateDeletedAliases(
+        aliases: [String: String], persister: SamplePersister
+    ) throws -> (moved: Int, notes: [ClaudeCodeMeta]) {
         let prefix = ClaudeCodeMetaKey.separatedProjectPrefix
+        func source(_ note: ClaudeCodeMeta) -> String {
+            String(note.key.dropFirst(prefix.count).prefix { $0 != "\n" })
+        }
         let notes = try context.fetch(FetchDescriptor<ClaudeCodeMeta>(
             predicate: #Predicate<ClaudeCodeMeta> { $0.key.starts(with: prefix) }))
             // Still merged: the alias came back, or this cycle read the aliases
             // just before it was deleted. The next pass decides.
-            .filter { aliases[String($0.key.dropFirst(prefix.count))] != $0.value }
-        guard !notes.isEmpty else { return 0 }
-        let removed = Dictionary(notes.map { (String($0.key.dropFirst(prefix.count)), $0.value) },
-                                 uniquingKeysWith: { first, _ in first })
-        let moved = try persister.separateSamples(removed: removed, aliases: aliases)
-        for note in notes { context.delete(note) }
-        return moved
+            .filter { aliases[source($0)] != $0.value }
+        // An alias changed more than once has a note for each project its turns
+        // may be in: one of them a round, beside those of the other aliases.
+        var (moved, removed, left) = (0, [String: String](), notes)
+        while !left.isEmpty {
+            for note in left { removed[source(note)] = note.value }
+            left.removeAll { removed[source($0)] == $0.value }
+            moved += try persister.separateSamples(removed: removed, aliases: aliases)
+        }
+        return (moved, notes)
     }
 
     /// Re-key path-keyed *user* rows (ProjectMeta color seeds, ProjectBudget

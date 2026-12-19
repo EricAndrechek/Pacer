@@ -137,9 +137,9 @@ public enum ClaudeCodeMetaKey {
     /// under. See `StoredGitRemotes`.
     public static let gitRemoteVersion = "git_remote_version"
 
-    /// Followed by the path of a project someone separated by deleting its
-    /// alias; the value is the path it was merged into. One row per
-    /// separation, deleted once the scan coordinator has moved its turns back
-    /// (`SamplePersister.separateSamples`).
+    /// Followed by the source of an alias someone deleted or pointed elsewhere,
+    /// a newline and the path it was merged into, which is the value too. One
+    /// row per pair, deleted once the scan coordinator has moved its turns out
+    /// (`SamplePersister.separateSamples`) and rebuilt their days and sessions.
     public static let separatedProjectPrefix = "separated_project:"
 }
