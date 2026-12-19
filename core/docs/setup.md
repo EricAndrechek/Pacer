@@ -115,7 +115,10 @@ A unit of the person's own systemd. It gets the variables of the shell setup run
 files are read (`CLAUDE_CONFIG_DIR`, `XDG_*`, `PACER_DATA_DIR`, `TZ`) and a `PATH` with git in it, or
 the daemon would keep another history than the commands. A later `pacer setup` from a shell that does
 not have one of them keeps what the unit has, works in that folder itself (`--remove` too), and names
-what it kept; `TZ= pacer setup` takes one away. Only of a unit that setup wrote. A proxy and
+what it kept; `TZ= pacer setup` takes one away. Only of a unit that setup wrote. Where the service then
+reads another folder of Claude Code's than that shell does, setup, `pacer doctor` and a `pacer usage` that
+finds nothing name both and what to type for either way; doctor goes by the service's too, or it would
+send people to a setup that finds nothing to do. A proxy and
 certificates of one's own go with them (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` in both
 spellings, `SSL_CERT_FILE`, `SSL_CERT_DIR`), without which the service gets no limits, prices or
 updates behind a company's proxy: the unit is for the person alone (0600), and setup never prints what

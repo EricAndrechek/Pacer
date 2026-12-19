@@ -10,6 +10,7 @@
 mod apply;
 pub mod carried;
 mod claude;
+mod differs;
 mod environment;
 mod fence;
 mod folder;
@@ -47,6 +48,7 @@ use crate::open::{INBOX, Pacer, VERSION};
 use crate::{Failure, print};
 
 pub use claude::{Claude, Settings};
+pub use differs::Differs;
 pub use folder::doubt as folder_doubt;
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
@@ -224,8 +226,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
 }
 
 /// Where setup works: where this shell says, and in what it does not say, where the service
-/// works that an earlier setup put there.
-fn find_with_its_service() -> Result<Here, Failure> {
+/// works that an earlier setup put there. Where doctor looks too: what it sends somebody to
+/// setup for, setup has to find.
+pub fn find_with_its_service() -> Result<Here, Failure> {
     let of_this_shell = crate::open::locations()?;
     match service::passed_on(&of_this_shell) {
         Ok(passed_on) => crate::open::also(passed_on.kept()),

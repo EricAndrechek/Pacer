@@ -16,7 +16,7 @@ use super::options::Options;
 use super::record::{Copies, Record};
 use super::requests::{self, Apart, Listener, Requests};
 use super::service::{Found, NAME, Unit, own_path, passed_on, written};
-use super::{Heard, Here, carried};
+use super::{Differs, Heard, Here, carried};
 use crate::reports;
 
 /// Why the statusline step is wanted.
@@ -95,6 +95,9 @@ pub struct Plan {
     pub telemetry_off: Option<&'static str>,
     /// Variables that this shell does not have, and the service has from last time.
     pub kept: Vec<&'static str>,
+    /// The service reads another Claude Code than this shell does, and so does setup where
+    /// the shell names none.
+    pub differs: Option<Differs>,
     /// systemd runs, and has nothing running for this person yet.
     pub not_logged_in: bool,
     pub linger: bool,
@@ -226,6 +229,7 @@ pub fn make(
         elsewhere: elsewhere(here, claude),
         telemetry_off: asked_not_to_tell(here).filter(|_| reports::has_switch_on(&here.places)),
         kept: passed_on(&here.places).map_or_else(|_| vec![], |it| it.kept),
+        differs: Differs::claude().filter(|differs| !differs.is_named_here()),
         not_logged_in: has_service && systemd == Systemd::NotForThisUser,
         linger: has_service
             && !options.no_linger

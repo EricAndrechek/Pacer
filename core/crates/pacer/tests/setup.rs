@@ -651,6 +651,76 @@ fn with_unit(home: &Home, environment: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
+fn where_the_service_reads_and_this_shell_does_not_is_said_by_all_and_is_no_circle() {
+    let home = Home::new();
+    let work = home.path("work");
+    let claude = [("CLAUDE_CONFIG_DIR", work.to_str().unwrap())];
+    let of = |line: &str, environment: &[(&str, &str)]| {
+        let mut command = command(&home, line);
+        command.envs(environment.iter().copied());
+        let output = command.output().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        // However the lines are broken.
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        (output.status.code().unwrap(), said)
+    };
+    home.add(
+        "work/projects/acme/one.jsonl",
+        &[line("2026-03-01T10:00:00", "1", OPUS, "/w")],
+    );
+    assert_eq!(of(YES, &claude).0, 0);
+    let data = ("PACER_DATA_DIR", home.data());
+    let data = (data.0, data.1.to_str().unwrap());
+    with_unit(&home, &[data, claude[0]]);
+
+    let both = "The service reads Claude Code's files in ~/work, as CLAUDE_CONFIG_DIR is set to \
+                for it. This shell does not set that, so commands here look in ~/.claude.";
+    let export = "export CLAUDE_CONFIG_DIR=\"$HOME\"/work";
+    let (code, said) = of("doctor", &[]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains(&format!("!! {both}")), "{said}");
+    assert!(said.contains(&format!("> {export} > CLAUDE_CONFIG_DIR= pacer setup")));
+    assert!(
+        said.contains("ok plugin") && !said.contains("does not turn it on"),
+        "{said}"
+    );
+    for line in ["usage all", YES] {
+        let (_, said) = of(line, &[]);
+        assert!(said.contains(both), "{line}: {said}");
+        assert!(said.contains(export), "{line}: {said}");
+        assert!(
+            said.contains("CLAUDE_CONFIG_DIR= pacer setup"),
+            "{line}: {said}"
+        );
+    }
+
+    // Both ways out lead out.
+    let (code, said) = of("doctor", &claude);
+    assert_eq!(
+        (code, said.contains("The service reads")),
+        (0, false),
+        "{said}"
+    );
+    with_unit(&home, &[data]);
+    assert!(!of("usage all", &[]).1.contains("The service"));
+    assert!(!of("doctor", &[]).1.contains("The service"));
+
+    // A shell that names another one: setup gives that to the service.
+    let (code, said) = of("doctor", &claude);
+    assert_eq!(code, 1);
+    let both = "!! The service reads Claude Code's files in ~/.claude, and commands in this shell \
+                look in ~/work, as CLAUDE_CONFIG_DIR is another. > pacer setup";
+    assert!(said.contains(both), "{said}");
+
+    // Pacer's own folder.
+    with_unit(&home, &[]);
+    let (_, said) = of("doctor", &[]);
+    let one =
+        "in this shell keep another one, in ~/data, as PACER_DATA_DIR is another. > pacer setup";
+    assert!(said.contains(one), "{said}");
+}
+
+#[test]
 fn a_shell_that_says_nothing_of_the_folder_changes_nothing_about_it() {
     let home = Home::new();
     let (data, claude) = (home.path("acme"), home.path("work"));
