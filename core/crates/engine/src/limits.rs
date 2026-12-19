@@ -1,5 +1,6 @@
-//! The limits of one agent as [`pacer_domain::gate`] judges them: which there are, how
-//! full, how fast they fill, and whose they are.
+//! Which limits there are now, how full, how fast they fill, and whose they are: one
+//! answer, for the commands that judge them ([`pacer_domain::gate`]) and for whoever
+//! shows them.
 //!
 //! All of it comes from what the store holds. Nobody can be asked for the level now, so
 //! what is here is what some session was told last, and an answer says how old that is.
@@ -14,6 +15,7 @@ use pacer_domain::{AccountId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, Ut
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
 pub use owners::Owners;
+pub use windows::LimitNow;
 
 /// Whoever worked within this time is taken to be at it still.
 const LATELY_MS: i64 = SLOT_MS;
@@ -73,20 +75,35 @@ pub struct DefaultLogin {
     pub changed: UtcMs,
 }
 
+/// Every limit of every agent and login, for whoever shows them.
+pub fn limits_now(views: &dyn Views, now: UtcMs) -> StoreResult<Vec<LimitNow>> {
+    let newest = views.latest_limits(None, now)?.value;
+    let links = views.account_links()?.value;
+    let agents: BTreeSet<_> = newest.iter().map(|reading| &reading.provider).collect();
+    let mut all = vec![];
+    for agent in agents {
+        let owners = Owners::new(&newest, &links, &[], agent, now);
+        all.extend(windows::read(views, agent, now, &owners)?.limits);
+    }
+    Ok(all)
+}
+
 impl Asked<'_> {
     /// Every limit of every login. None that is long over: it says nothing about now.
     pub fn limits(&self) -> StoreResult<Limits> {
         let owners = self.owners;
-        let found = windows::read(self, owners)?;
+        let found = windows::read(self.views, self.agent, self.now, owners)?;
         let mut at_work = found.at_work;
+        let limits = found.limits.into_iter();
+        let mut windows: Vec<_> = limits.map(|limit| limit.window).collect();
         for session in self.sessions_lately()? {
             if let Some((account, _)) = owners.told_by(&session) {
                 at_work.entry(account).or_default().insert(session);
             }
         }
-        let active = self.active(&found.windows);
+        let active = self.active(&windows);
 
-        let mut accounts: BTreeSet<&str> = found.windows.iter().map(|w| &*w.account).collect();
+        let mut accounts: BTreeSet<&str> = windows.iter().map(|w| &*w.account).collect();
         accounts.extend(active.as_deref());
         let mut logins: Vec<_> = accounts
             .into_iter()
@@ -98,7 +115,6 @@ impl Asked<'_> {
             })
             .collect();
         logins.sort_by_key(|login| !login.active);
-        let mut windows = found.windows;
         windows.sort_by_key(|window| logins.iter().position(|l| l.account == window.account));
         Ok(Limits { windows, logins })
     }

@@ -11,7 +11,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::Home;
+use common::{Daemon, Home, many, wait_for};
+use pacer_ports::{Store, WriterRole};
+use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
 const DAY: i64 = 86_400;
@@ -246,13 +248,164 @@ fn it_judges_even_where_it_cannot_write() {
     for folder in [home.data(), pace] {
         common::writable(&folder, true);
     }
-    // By what it knew before, and it says so; or by what it could read.
-    assert!(matches!(exit, Some(0 | 10)), "{out}\n{err}");
-    assert!(
-        out.starts_with("pace: GO") || out.starts_with("pace: PAUSE"),
-        "{out}"
-    );
+    // By what it could read and not store, and it says so.
+    assert_eq!(exit, Some(10), "{out}\n{err}");
+    assert!(out.starts_with("pace: PAUSE — 5h at 99%"), "{out}");
     assert!(!err.is_empty(), "{out}");
+}
+
+/// What `pacer gate` says, which must not take long, whoever else is at it.
+fn gate(home: &Home) -> String {
+    let began = Instant::now();
+    let (exit, out, err) = said(&home.run("gate --model opus"));
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert_eq!(err, "");
+    let expected = if out.starts_with("pace: PAUSE") {
+        10
+    } else {
+        0
+    };
+    assert_eq!(exit, Some(expected), "{out}");
+    out
+}
+
+/// Several at once, which all have to see a limit that is this full.
+fn gates(home: &Home, percent: i64) {
+    thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                let out = gate(home);
+                let is_it = [format!("5h {percent}%,"), format!("5h at {percent}%")];
+                assert!(is_it.iter().any(|it| out.contains(it)), "{percent}: {out}");
+            });
+        }
+    });
+}
+
+#[test]
+fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let wait = start(&mut home.command("wait --until-pause"));
+    for percent in 40..52 {
+        plugin(
+            &home,
+            &format!("{percent}-acme-opus"),
+            "s1",
+            percent,
+            now() + 7_200,
+        );
+        gates(&home, percent);
+    }
+    plugin(&home, "99-acme-opus", "s1", 99, now() + 7_200);
+    gates(&home, 99);
+    assert_eq!(within(wait, 10).0, Some(10));
+
+    // All of it was for the daemon to take, and who asks it hears the same.
+    let windows = || {
+        let snapshot = daemon.json("/v1/snapshot");
+        let own = snapshot["limits"].as_object().unwrap().values();
+        let windows: Vec<_> = own.filter(|it| it.is_object()).cloned().collect();
+        windows
+    };
+    wait_for("the last reading", || {
+        windows().iter().any(|it| it["usedPercent"] == 99)
+    });
+    let judged: Value = serde_json::from_slice(&home.run("json").stdout).unwrap();
+    for shown in windows() {
+        let judged = judged["windows"].as_array().unwrap().iter();
+        let judged: Vec<_> = judged
+            .filter(|it| it["identity"] == shown["identity"])
+            .collect();
+        assert_eq!(judged.len(), 1, "{shown}");
+        for field in [
+            "usedPercent",
+            "recentBurnPercentPerHour",
+            "shortBurnPercentPerHour",
+        ] {
+            let judged = judged[0].get(field).filter(|it| !it.is_null());
+            let (judged, shown) = (judged.and_then(Value::as_f64), shown[field].as_f64());
+            assert_eq!(judged, shown, "{field}");
+        }
+    }
+    assert_eq!(
+        fs::read_dir(home.data().join("inbox/taken"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_daemon_that_reads_a_long_history_keeps_no_gate_waiting() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..40_000));
+    plugin(&home, "1-acme-opus", "s1", 40, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    let is_done = || {
+        let about = daemon.json("/");
+        let mut sources = about["upToDate"].as_array().unwrap().iter();
+        sources.any(|it| it.as_str().unwrap().contains("/transcript "))
+    };
+    let mut meanwhile = 0;
+    for percent in 41..80 {
+        plugin(
+            &home,
+            &format!("{percent}-acme-opus"),
+            "s1",
+            percent,
+            now() + 7_200,
+        );
+        gates(&home, percent);
+        if is_done() {
+            break;
+        }
+        meanwhile += 1;
+    }
+    assert!(meanwhile > 0);
+}
+
+#[test]
+fn a_daemon_that_hangs_keeps_no_gate_waiting() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin(&home, "1-acme-opus", "s1", 40, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    gates(&home, 40);
+
+    // Between two looks, so that others can write.
+    daemon.signal("-STOP");
+    plugin(&home, "2-acme-opus", "s1", 50, now() + 7_200);
+    gates(&home, 50);
+
+    // While it writes: whoever holds the ledger is as good as the daemon for this. It had
+    // begun to take in one of two.
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let ledger = store.writer(WriterRole::Daemon).unwrap();
+    plugin(&home, "3-acme-opus", "s1", 60, now() + 7_200);
+    gates(&home, 60);
+    let inbox = home.data().join("inbox");
+    fs::create_dir_all(inbox.join("taken")).unwrap();
+    plugin(&home, "4-acme-opus", "s1", 99, now() + 7_200);
+    fs::rename(
+        inbox.join("plugin-4-acme-opus.json"),
+        inbox.join("taken/plugin-4-acme-opus.json.1.2.3"),
+    )
+    .unwrap();
+    gates(&home, 99);
+    assert!(inbox.join("plugin-3-acme-opus.json").exists());
+    drop(ledger);
+
+    // Nothing is lost for that.
+    daemon.signal("-CONT");
+    wait_for("the last reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    gates(&home, 99);
 }
 
 #[test]

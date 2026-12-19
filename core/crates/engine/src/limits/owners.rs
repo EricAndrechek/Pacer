@@ -7,12 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{
-    AccountId, AccountLink, Evidence, LimitReading, LimitScope, LoginId, ProviderId, SessionId,
-    UtcMs, WindowId, WriterId,
+    AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitReading, LimitScope, LoginId,
+    ProviderId, SessionId, UtcMs, WindowId, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
 use super::{DefaultLogin, name_of};
+use crate::accounts::is_of_machine;
 
 /// Servers give the same moment a little differently each time.
 const SAME_MOMENT_MS: u64 = 60_000;
@@ -27,8 +28,11 @@ pub type Limit = (WindowId, LimitScope, Option<String>);
 pub struct Owners {
     /// Oldest first.
     links: Vec<AccountLink>,
-    /// The newest reading of each limit, from each source and each teller.
+    /// The newest reading of each limit, from each source and each teller, and all that
+    /// the store does not have.
     pub(super) newest: Vec<LimitReading>,
+    /// Those that the store does not have.
+    pub(super) waiting: Vec<LimitReading>,
     found: BTreeMap<Teller, AccountId>,
     /// They tell of windows that ended, and others are named: nothing to learn from.
     silent: BTreeSet<Teller>,
@@ -55,11 +59,43 @@ pub fn limit(reading: &LimitReading) -> Limit {
 }
 
 impl Owners {
-    pub fn read(views: &dyn Views, agent: &ProviderId, now: UtcMs) -> StoreResult<Self> {
-        let mut newest = views.latest_limits(None, now)?.value;
-        newest.retain(|reading| reading.provider == *agent);
-        let mut links = views.account_links()?.value;
+    /// `waiting` was told, and is not in the store yet as far as anyone knows.
+    pub fn read(
+        views: &dyn Views,
+        waiting: &[Fact],
+        agent: &ProviderId,
+        now: UtcMs,
+    ) -> StoreResult<Self> {
+        let newest = views.latest_limits(None, now)?.value;
+        let links = views.account_links()?.value;
+        Ok(Self::new(&newest, &links, waiting, agent, now))
+    }
+
+    /// From [`Views::latest_limits`] and [`Views::account_links`].
+    pub(super) fn new(
+        newest: &[LimitReading],
+        links: &[AccountLink],
+        waiting: &[Fact],
+        agent: &ProviderId,
+        now: UtcMs,
+    ) -> Self {
+        let (mut readings, mut links) = (vec![], links.to_vec());
+        for fact in waiting {
+            match fact {
+                Fact::Limit(reading) => readings.push(reading.clone()),
+                Fact::Account(link) => links.push(link.clone()),
+                _ => {}
+            }
+        }
         links.retain(|link| link.provider == *agent && link.at <= now);
+        links.sort_by_key(|link| link.at);
+        readings.retain(|reading| reading.provider == *agent && reading.at <= now);
+        if !readings.is_empty() {
+            readings = settle_limits(readings, &AccountLinks::new(links.iter().cloned()));
+        }
+        let its = newest.iter().filter(|reading| reading.provider == *agent);
+        let mut newest: Vec<_> = its.chain(&readings).cloned().collect();
+        newest.sort_by_key(|reading| reading.at);
 
         let open = |reading: &&LimitReading| reading.resets.is_some_and(|at| at > now);
         let mut named: BTreeMap<AccountId, BTreeMap<Limit, UtcMs>> = BTreeMap::new();
@@ -85,12 +121,13 @@ impl Owners {
                 silent.insert(teller);
             }
         }
-        Ok(Self {
+        Self {
             links,
             newest,
+            waiting: readings,
             found,
             silent,
-        })
+        }
     }
 
     /// `None` when there is nothing to learn from the reading, and an account of `None`
@@ -149,10 +186,8 @@ impl Owners {
 
     /// Of the machine's ordinary login, from whoever can know it.
     fn default_links<'a>(&'a self, here: &'a WriterId) -> impl Iterator<Item = &'a AccountLink> {
-        self.links.iter().filter(move |link| {
-            let ordinary = link.session.is_none() && link.login.is_none();
-            ordinary && link.writer == *here && link.evidence != Evidence::ResetTime
-        })
+        let links = self.links.iter();
+        links.filter(move |link| is_of_machine(link, here))
     }
 }
 

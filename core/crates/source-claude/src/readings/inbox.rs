@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
-use pacer_domain::{SourceId, UtcMs, WriterId};
+use pacer_domain::{Fact, SourceId, UtcMs, WriterId};
 use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
 
 use super::{Decoder, Origin, Said};
@@ -46,8 +46,9 @@ struct Waiting {
 }
 
 impl Waiting {
+    /// A little after `now`, too: it may have been written since the clock was asked.
     fn is_young(&self, now: UtcMs) -> bool {
-        (0..YOUNG_MS).contains(&(now.0 - self.written.0))
+        (-YOUNG_MS..YOUNG_MS).contains(&(now.0 - self.written.0))
     }
 
     /// Whether it is read where it is, for now.
@@ -77,6 +78,38 @@ impl Inbox {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         let made = builder.create(self.taken());
         made.map_err(failed("making the inbox"))
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// What is in the messages that wait, for whoever cannot take them or should not, as
+    /// another Pacer does. Every one there is now is in here, or in the store once this is
+    /// done: it looks in the order that they move in, and they are deleted last.
+    pub fn waiting(&self) -> Result<Vec<Fact>, SourceError> {
+        let now = self.clock.now();
+        let mut messages = vec![];
+        for folder in [self.folder.clone(), self.taken()] {
+            let files = match list(&folder) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                files => files.map_err(failed("reading the inbox"))?,
+            };
+            for file in files {
+                // Gone since it was listed: it is in the next folder, or stored.
+                if let Ok(message) = read(&file.path) {
+                    messages.push((file, message));
+                }
+            }
+        }
+        messages.sort_by(|(a, _), (b, _)| (a.written, &a.path).cmp(&(b.written, &b.path)));
+        let mut decoder = Decoder::new(self.writer.clone());
+        let mut said = Said::default();
+        for (file, message) in messages {
+            decoder.read(file.from, &message, file.written.min(now), &mut said);
+        }
+        decoder.rest(&mut said);
+        Ok(said.facts)
     }
 
     /// Where a file goes that a Pacer has begun to read. What is found here was begun by

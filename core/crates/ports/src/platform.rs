@@ -107,12 +107,17 @@ pub trait Notifier: Send + Sync {
     fn withdraw(&self, id: &str) -> Result<(), PlatformError>;
 }
 
-pub type OnChange = Box<dyn Fn(&[PathBuf]) + Send + Sync>;
+/// An error is the last thing it is told: nothing is watched from then on.
+pub type OnChange = Box<dyn Fn(Result<&[PathBuf], PlatformError>) + Send + Sync>;
 
 pub trait Watcher: Send + Sync {
     /// Calls `changed` with paths that were created, written or removed under
-    /// `roots`, until the guard is dropped. A hint, not a record: changes may be
-    /// joined together or missed, so a slow regular pass is still needed.
+    /// `roots`, until the guard is dropped. A folder among them stands for all that
+    /// is in it. A hint, not a record: changes may be joined together or missed, so
+    /// a slow regular pass is still needed.
+    ///
+    /// [`PlatformError::Unavailable`] where the system would say nothing, such as of
+    /// what another computer does on a shared drive, or will not watch this much.
     fn watch(&self, roots: &[PathBuf], changed: OnChange) -> Result<WatchGuard, PlatformError>;
 }
 

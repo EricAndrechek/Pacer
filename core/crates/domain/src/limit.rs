@@ -177,6 +177,33 @@ impl LimitReading {
         }
     }
 
+    /// Names the limit among those of its account, the same from reading to reading:
+    /// `window`, `window|model|` or `window||group`.
+    pub fn identity(&self) -> String {
+        let window = self.window.as_str();
+        let of = self.scope_of.as_deref().unwrap_or_default();
+        match self.scope {
+            LimitScope::Account => window.to_owned(),
+            LimitScope::Model => format!("{window}|{of}|"),
+            _ => format!("{window}||{of}"),
+        }
+    }
+
+    /// What people are told it is. Of one that does not count everything that is what it
+    /// counts: the window beside it that does can have the same label. A provider that
+    /// only numbers what it counts has a label for it, or nobody has a name.
+    pub fn name(&self) -> String {
+        let is_number = |of: &str| of.chars().all(|c| c.is_ascii_digit());
+        match self.scope_of.as_deref() {
+            Some(of) if !is_number(of) => of.to_owned(),
+            of => match (&self.label, of) {
+                (Some(label), _) => label.clone(),
+                (None, Some(of)) => format!("scope {of}"),
+                (None, None) => self.window.to_string(),
+            },
+        }
+    }
+
     /// Names one limit as one source sees it: the key without its minute, the
     /// same for every reading that only differs in when it was taken.
     pub fn series(&self) -> FactKey {

@@ -7,10 +7,10 @@ mod table;
 use std::time::Duration;
 
 use pacer_domain::{UtcMs, Zone};
-use pacer_engine::Work;
 use pacer_engine::usage::{Question, Report, UsageError, usage};
+use pacer_engine::{NEVER, Work};
 use pacer_platform_native::{SystemClock, local_zone};
-use pacer_ports::{Clock, Dim, Grain};
+use pacer_ports::{Clock, Dim, Grain, WriterRole};
 
 use crate::Failure;
 use crate::args::{By, UsageArgs};
@@ -42,9 +42,14 @@ struct Answer<'a> {
     agent_name: &'a dyn Fn(&str) -> Option<&'a str>,
 }
 
+/// This computer's, right for any day of use until a day after `now`.
+pub fn zone(now: UtcMs) -> Zone {
+    local_zone(LONG_AGO, UtcMs(now.0 + 2 * DAY))
+}
+
 pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
     let now = SystemClock.now();
-    let zone = local_zone(LONG_AGO, UtcMs(now.0 + 2 * DAY));
+    let zone = zone(now);
     // Before anything is opened: a command that makes no sense leaves no trace.
     let span = span(asked, zone.day_of(now))?;
     let by = match &asked.by[..] {
@@ -58,6 +63,9 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
     let pacer = Pacer::for_usage()?;
     let fresh = pacer.catch_up(&Work {
         agents: &pacer.agents,
+        writer: WriterRole::Command,
+        changed: None,
+        stopping: &NEVER,
         patience: PATIENCE,
         looking: if about_projects {
             LOOKING_FOR_PROJECTS
@@ -65,7 +73,7 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
             LOOKING
         },
     });
-    let report = usage(&pacer.store, &question).map_err(failure)?;
+    let report = usage(pacer.store.as_ref(), &question).map_err(failure)?;
     let notes = notes::notes(&fresh, &pacer, about_projects);
     let answer = Answer {
         report: &report,

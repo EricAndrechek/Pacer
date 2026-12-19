@@ -1,14 +1,13 @@
 //! The store: facts in, answers out.
 //!
 //! **Who writes, and for how long.** One [`Ledger`] exists at a time among every
-//! process that opens the same store. A daemon holds it for as long as it runs.
-//! With no daemon, a command takes it, catches up, and lets go:
+//! process that opens the same store. Whoever wants to catch up takes it, does so, and
+//! lets go, a daemon each time there is something new:
 //!
 //! ```text
-//! match store.writer(WriterRole::Command) {
-//!     Ok(ledger)                    => catch up, then drop it
-//!     Err(Busy(WriterRole::Command)) => another command is catching up: wait, then read
-//!     Err(Busy(WriterRole::Daemon))  => the daemon keeps it fresh: read
+//! match store.writer(role) {
+//!     Ok(ledger)      => catch up, then drop it
+//!     Err(Busy(role)) => someone is taking in the same: wait, for a while
 //! }
 //! answer from the store
 //! ```
@@ -83,13 +82,12 @@ impl From<Invalid> for StoreError {
     }
 }
 
-/// Who holds the ledger, which tells whoever finds it taken whether waiting
-/// makes sense.
+/// Who holds the ledger, for whoever finds it taken. Either lets go as soon as it has
+/// caught up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriterRole {
-    /// Holds it until it exits.
+    /// Takes it again and again. Only the first time is long, with a long history.
     Daemon,
-    /// Lets go as soon as it has caught up.
     Command,
 }
 

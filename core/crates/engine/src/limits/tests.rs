@@ -111,13 +111,33 @@ impl World {
             here: store.id(),
             now: UtcMs(NOON),
             switched_to: None,
-            owners: &Owners::read(store, &agent(), UtcMs(NOON)).unwrap(),
+            owners: &Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap(),
         })
         .unwrap()
     }
 
     fn limits(&self) -> Limits {
-        self.ask(|asked| asked.limits())
+        let limits = self.ask(|asked| asked.limits());
+        // Whoever shows them has the same, whatever this test is about.
+        let mut shown = self.shown();
+        shown.sort_by_key(|window| limits.windows.iter().position(|judged| judged == window));
+        assert_eq!(shown, limits.windows);
+        limits
+    }
+
+    fn shown(&self) -> Vec<Window> {
+        let shown = limits_now(&self.0.store, UtcMs(NOON)).unwrap().into_iter();
+        shown
+            .map(|LimitNow { reading, window }| {
+                let percent = reading.amount.used_fraction().unwrap() * 100.0;
+                assert!((percent - window.percent).abs() < 1e-9);
+                assert_eq!(
+                    (reading.identity(), reading.name()),
+                    (window.id.clone(), window.label.clone())
+                );
+                window
+            })
+            .collect()
     }
 
     /// `account label percent`, in the order they are told.
@@ -307,6 +327,89 @@ fn what_is_long_over_says_nothing() {
 }
 
 #[test]
+fn a_window_that_ended_and_is_not_named_any_more_is_gone() {
+    let short = |ago| LimitReading {
+        resets: Some(UtcMs(NOON - HOUR)),
+        ..of("acme", day(ago, 90.0, "s1"))
+    };
+    let levels = |long: LimitReading| World::new([short(70).into(), long.into()]).levels();
+    // Nothing was said since: nobody knows that it is gone.
+    let before = of("acme", week(65, 10.0, "s1"));
+    assert_eq!(levels(before), ["acme d 90", "acme w 10"]);
+    let since = of("acme", week(5, 10.0, "s1"));
+    assert_eq!(levels(since), ["acme w 10"]);
+    // Others may know less, and other logins have other limits.
+    let statusline = LimitReading {
+        source: SourceId::new("statusline"),
+        ..of("acme", week(5, 10.0, "s1"))
+    };
+    assert_eq!(levels(statusline), ["acme d 90", "acme w 10"]);
+    let globex = of("globex", week(5, 10.0, "s2"));
+    assert_eq!(levels(globex), ["acme d 90", "globex w 10"]);
+    // One that never ends is not over because it did not move.
+    let balance = LimitReading {
+        kind: WindowKind::None,
+        length_ms: None,
+        resets: None,
+        ..short(70)
+    };
+    let since = of("acme", week(5, 10.0, "s1"));
+    let world = World::new([balance.into(), since.into()]);
+    assert_eq!(world.levels(), ["acme d 90", "acme w 10"]);
+}
+
+#[test]
+fn what_is_not_stored_yet_counts_as_if_it_were() {
+    let stored: [Fact; 4] = [
+        of("acme", day(20, 40.0, "s1")).into(),
+        of("acme", week(20, 10.0, "s1")).into(),
+        of("acme", day(10, 45.0, "s1")).into(),
+        link(300, "acme", None),
+    ];
+    let told: [Fact; 4] = [
+        of("acme", day(1, 50.0, "s1")).into(),
+        of("globex", day(1, 5.0, "s2")).into(),
+        link(1, "globex", Some("s2")),
+        // Whose this is shows only in the link that waits with it.
+        day(0, 6.0, "s2").into(),
+    ];
+    let ask = |world: &World, waiting: &[Fact]| {
+        let store = &world.0.store;
+        let owners = Owners::read(store, waiting, &agent(), UtcMs(NOON)).unwrap();
+        let asked = Asked {
+            views: store,
+            agent: &agent(),
+            here: store.id(),
+            now: UtcMs(NOON),
+            switched_to: None,
+            owners: &owners,
+        };
+        (asked.limits().unwrap(), asked.session("s2").unwrap())
+    };
+    let behind = World::new(stored.clone());
+    let all = World::new(stored.into_iter().chain(told.clone()));
+    let answer = ask(&all, &[]);
+    let levels = answer.0.windows.iter().map(|w| (&*w.account, w.percent));
+    let expected = [("acme", 50.0), ("acme", 10.0), ("globex", 6.0)];
+    assert_eq!(levels.collect::<Vec<_>>(), expected);
+    assert_eq!(answer.0.windows[0].half_hour, Some(31.578_947));
+
+    assert_ne!(ask(&behind, &[]), answer);
+    let told = told.map(|mut fact| {
+        match &mut fact {
+            Fact::Limit(one) => one.writer = behind.0.store.id().clone(),
+            Fact::Account(one) => one.writer = behind.0.store.id().clone(),
+            _ => {}
+        }
+        fact
+    });
+    assert_eq!(ask(&behind, &told), answer);
+    // And when it was stored after it was read there.
+    behind.learn(told.clone());
+    assert_eq!(ask(&behind, &told), answer);
+}
+
+#[test]
 fn a_limit_of_one_model_binds_only_that() {
     let scoped = |label: Option<&str>, of_what: &str, scope: LimitScope| LimitReading {
         window: WindowId::new("scoped"),
@@ -332,14 +435,10 @@ fn a_limit_of_one_model_binds_only_that() {
         names,
         [
             ("week", "w", ""),
-            (
-                "scoped|claude-fable-5|1234",
-                "claude-fable-5",
-                "claude-fable-5"
-            ),
+            ("scoped|1234|", "claude-fable-5", "claude-fable-5"),
             ("scoped||cli", "cli", ""),
             ("scoped|opus|", "opus", "opus"),
-            ("scoped|scope 77|77", "scope 77", "scope 77"),
+            ("scoped|77|", "scope 77", "scope 77"),
         ]
     );
     let binding = |model: &str| {

@@ -3,24 +3,22 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use pacer_domain::UtcMs;
 use pacer_domain::gate::Unread;
+use pacer_domain::{Fact, UtcMs};
 use pacer_engine::limits::{Asked, DefaultLogin, Limits, Owners, Session};
-use pacer_engine::{State, Work};
+use pacer_engine::{Progress, State, Work};
 use pacer_platform_native::local_zone;
-use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views};
+use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
 
 use super::known::{Io, Known, Trouble};
 use super::{Env, Task, answer, rotation};
 use crate::clock::clock;
 use crate::open::Pacer;
 
-/// How long to wait for another command that is taking in the same readings.
-const PATIENCE: Duration = Duration::from_secs(2);
 /// How often a wait looks whether there is anything new. Looking costs two small reads.
 const GLANCE: i64 = 2_000;
 /// One verdict asks several questions, and they are about one moment.
@@ -42,6 +40,7 @@ pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
         env: env.clone(),
         pacer: None,
         looked: None,
+        waiting: vec![],
         owners: None,
         seen: None,
         complaint: None,
@@ -104,8 +103,10 @@ struct FromStore {
     env: Env,
     /// Opened when it is first needed: a verdict on file needs none of it.
     pacer: Option<Pacer>,
-    /// When what is new was last taken in.
+    /// When what is new was last looked for.
     looked: Option<UtcMs>,
+    /// What was new then and is not stored yet, as far as this knows.
+    waiting: Vec<Fact>,
     /// Whose the limits are, at the moment that was asked about last.
     owners: Option<(UtcMs, Owners)>,
     seen: Option<Marks>,
@@ -122,7 +123,11 @@ impl FromStore {
         self.pacer.as_ref().ok_or_else(|| silent("It is not open."))
     }
 
-    /// Takes in what is new, once for each moment somebody asks about.
+    /// Finds out what is new, once for each moment somebody asks about.
+    ///
+    /// Alone, it takes that in. While somebody else does, it does not wait for them: it
+    /// reads what they have not stored yet where that lies. So no verdict is older than
+    /// what was told before it was asked for, whatever becomes of them.
     fn catch_up(&mut self, now: UtcMs) -> Result<(), Trouble> {
         if self.looked.is_some_and(|at| is_one_moment(at, now)) {
             return Ok(());
@@ -130,25 +135,29 @@ impl FromStore {
         let pacer = self.open()?;
         // Before reading, so that what comes meanwhile is news.
         let seen = marks(pacer);
-        let fresh = pacer.catch_up(&Work {
-            agents: &pacer.agents,
-            patience: PATIENCE,
-            looking: Duration::ZERO,
-        });
-        let mut complaint = match fresh.state {
-            State::CaughtUp | State::Daemon | State::OtherCommand => None,
-            State::NotStored(error) => Some(format!("could not be stored: {error}")),
+        // A daemon remembers what it stored, and leaves out what says the same again. So
+        // everything is for it to take.
+        let taken = match pacer.daemon() {
+            Some(_) => Ok(false),
+            None => take_in(pacer),
         };
-        for source in fresh.sources {
-            match source.outcome {
-                Ok(_) | Err(SourceError::Unavailable(_) | SourceError::Stopped) => {}
-                Err(error) => complaint = Some(format!("could not be read: {error}")),
+        let mut complaint = taken.as_ref().err().map(|why| {
+            format!("the latest limits could not be stored: {why}. They count all the same.")
+        });
+        let mut waiting = vec![];
+        if taken != Ok(true) {
+            match pacer.inbox.waiting() {
+                Ok(facts) => waiting = facts,
+                Err(why) => {
+                    complaint = Some(format!(
+                        "the latest limits could not be read: {why}. Judged by what was read \
+                         before."
+                    ));
+                }
             }
         }
-        if self.complaint.is_none() {
-            self.complaint = complaint
-                .map(|what| format!("the latest limits {what}. Judged by what was read before."));
-        }
+        self.complaint = self.complaint.take().or(complaint);
+        self.waiting = waiting;
         self.seen = Some(seen);
         self.looked = Some(now);
         self.owners = None;
@@ -164,14 +173,18 @@ impl FromStore {
         let heartbeat = rotation::read(&self.env, now);
         let known = self.owners.take();
         let known = known.filter(|(of, _)| is_one_moment(*of, now));
+        let waiting = self.waiting.clone(); // seldom any
         let pacer = self.open()?;
         let agent = &pacer.agents[0].id;
         let (of, owners) = match known {
             Some(known) => known,
-            None => (now, Owners::read(&pacer.store, agent, now).map_err(unread)?),
+            None => {
+                let owners = Owners::read(pacer.store.as_ref(), &waiting, agent, now);
+                (now, owners.map_err(unread)?)
+            }
         };
         let answer = question(&Asked {
-            views: &pacer.store,
+            views: pacer.store.as_ref(),
             agent,
             here: pacer.store.id(),
             now,
@@ -183,12 +196,44 @@ impl FromStore {
     }
 }
 
+/// Whether everything that is new is in the store now. An error says why it cannot be.
+fn take_in(pacer: &Pacer) -> Result<bool, String> {
+    // After an update the store may have to count everything anew before it takes
+    // anything. That is not for a verdict to wait for: it does a part, and the next one
+    // goes on there.
+    let enough = AtomicBool::new(false);
+    let work = Work {
+        agents: &pacer.agents,
+        writer: WriterRole::Command,
+        changed: None,
+        patience: Duration::ZERO,
+        looking: Duration::ZERO,
+        stopping: &enough,
+    };
+    let fresh = pacer.engine().catch_up(&work, &mut |progress| {
+        enough.fetch_or(progress == Progress::CountingAnew, Ordering::Relaxed);
+    });
+    match fresh.state {
+        State::CaughtUp => {}
+        State::Daemon | State::OtherCommand | State::Stopped => return Ok(false),
+        State::NotStored(error) => return Err(error.to_string()),
+    }
+    for source in fresh.sources {
+        match source.outcome {
+            Ok(_) | Err(SourceError::Unavailable(_)) => {}
+            Err(SourceError::Stopped) => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(true)
+}
+
 fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
     (0..MOMENT).contains(&(now.0 - before.0))
 }
 
 fn marks(pacer: &Pacer) -> Marks {
-    let inbox = fs::metadata(&pacer.inbox).and_then(|about| about.modified());
+    let inbox = fs::metadata(pacer.inbox.folder()).and_then(|about| about.modified());
     (inbox.ok(), pacer.store.revision().ok())
 }
 
@@ -230,7 +275,7 @@ impl Known for FromStore {
     }
 
     fn nothing_read(&self) -> String {
-        let inbox: Option<PathBuf> = self.pacer.as_ref().map(|pacer| pacer.inbox.clone());
+        let inbox = self.pacer.as_ref().map(|pacer| pacer.inbox.folder());
         let missing = inbox.filter(|inbox| !inbox.is_dir());
         match missing {
             Some(inbox) => format!(

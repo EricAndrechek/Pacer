@@ -7,6 +7,7 @@
 
 mod args;
 mod clock;
+mod daemon;
 mod gate;
 mod open;
 mod progress;
@@ -54,6 +55,7 @@ fn main() -> ExitCode {
         Command::Help(text) => print(text),
         Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Usage(asked) => print(&usage::run(&asked)?),
+        Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
     });
     match done {
         Ok(code) => ExitCode::from(code),

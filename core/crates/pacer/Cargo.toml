@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 lexopt.workspace = true
+pacer-api.workspace = true
+pacer-client.workspace = true
+pacer-daemon.workspace = true
 pacer-domain.workspace = true
 pacer-engine.workspace = true
 pacer-platform-native.workspace = true

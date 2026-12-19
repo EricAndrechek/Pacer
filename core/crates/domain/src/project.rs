@@ -306,7 +306,7 @@ struct Spell<'a> {
 fn spells<'a>(looks: &Checkout<'a>) -> Vec<Spell<'a>> {
     let mut spells: Vec<Spell> = Vec::new();
     for look in looks.iter().copied() {
-        let Some(address) = address_at(look).filter(name::is_address) else {
+        let Some(address) = address_at(look).filter(ProjectId::is_address) else {
             continue;
         };
         if spells.last().is_none_or(|last| last.address != address) {
@@ -444,7 +444,7 @@ fn described(
         *seen.entry(shown).or_insert(true) &= look.temporary;
         if let (Some(project), Some(remote)) = (all.get_mut(shown), main_remote(look))
             && name == *shown
-            && name::is_address(shown)
+            && shown.is_address()
         {
             // In time order, so the latest spelling stays.
             project.place = remote.address.to_string();
