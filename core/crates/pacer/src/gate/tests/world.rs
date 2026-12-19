@@ -42,7 +42,8 @@ type Shared = Rc<RefCell<World>>;
 /// What came out of `case` another way than it was recorded, the words of the Mac app
 /// taken as this program's own where it says them otherwise on purpose.
 pub fn differences(case: &Value) -> Vec<String> {
-    differences_of(case, true)
+    // `PACER_GATE_EXACT` shows what came, as it came, for whoever reads the words.
+    differences_of(case, std::env::var_os("PACER_GATE_EXACT").is_none())
 }
 
 /// The same, to the letter: for the cases that are this program's own.

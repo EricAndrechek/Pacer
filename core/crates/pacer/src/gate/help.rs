@@ -96,7 +96,7 @@ started it.",
                 (4, REFUSED),
                 (1, WRONG),
             ],
-            vec![MODEL, ACCOUNT, WINDOW, CAP, MAX_AGE, STATE, WAIT],
+            vec![MODEL, ACCOUNT, WINDOW, CAP, MAX_AGE, STATE, PACING, WAIT],
         ),
         Task::Safecap => (
             "\
@@ -110,7 +110,7 @@ each, for scripts.",
 pacer report: every limit, with how much is used, how fast, and when it resets.
 For people.",
             &[(0, "printed"), (2, NO_PACER), (4, REFUSED), (1, WRONG)],
-            vec![MODEL, ACCOUNT, WINDOW, PACING],
+            vec![MODEL, ACCOUNT, WINDOW],
         ),
         Task::Accounts => (
             "\
