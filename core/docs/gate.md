@@ -97,7 +97,7 @@ vectors hold every line whole.
 | T2 | It holds the gate's pause at the gate's limit. A limit that rises because everyone stopped is not room. | now |
 | T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds. Room at the first look is exit 0, nothing printed. | now |
 | T4 | If another window is full by then, it waits for that one in turn. | now |
-| T5 | A reset further off than `--max-wait` is exit 20, at once. | now |
+| T5 | A reset further off than `--max-wait` is exit 20. At once, unless another full window (of those judged) resets within `--max-wait`: until that one has, the wait holds and judges every look as usual, because the login may be switched, or a session in doubt (W2) turn out to be on the other one. Of several such windows, the one that resets last; never past `--max-wait` from the first such look. | now |
 | T6 | Pacer unreadable at the first look is 2 or 4. Later, a wait holds for `--max-age`, then exits with that code; a refused token ends it at once. Only silence (E1's no answer) is held through for longer: in a pause whose known reset was at most `--max-wait` away when the silence began, until that reset, which then resumes (0). It asks all the while, and the first answer decides, an empty or refused one too: that has `--max-age` of its own. | now |
 | T7 | `--through-next-pause` is silent until a pause, then waits it out. | now |
 | T8 | `--until-pause` is silent until a pause, records it and exits 10. This is how several sessions on one login stop together: the level and the burn are the login's, so they include everyone, and every session's watch sees the same reading. | now |
@@ -107,7 +107,7 @@ vectors hold every line whole.
 | | Rule | |
 |---|---|---|
 | A1 | A wait looks up the session's login every time. It judges the new one: room ends the pause, a full window becomes the pause. With `--account` it stays. | now |
-| A2 | Room after a switch is more than being under the limit: the window that paused must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. | now |
+| A2 | Room after a switch is more than being under the limit: the window that paused (of several that were full, the one that resets soonest) must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. | now |
 | A3 | Pacer's windows can lag a login that changed in the last 60 s. `gate` looks again every 0.5 s for 5 s, then gives a GO of one minute and says so. `wait` judges nothing until they agree, for at most `--switch-grace`. | now |
 | A4 | A verdict from before the default login moved is stale, unless it was for `--account`. | now |
 | A5 | A pause records what a switch would do. With no switcher running: `possible` when another login has room, else `none`. | now |

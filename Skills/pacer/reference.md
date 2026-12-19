@@ -115,7 +115,7 @@ Exit codes:
 |---|---|---|---|---|---|---|---|
 | `gate` | GO | PAUSE | — | — | no Pacer | misconfigured | bad `--window` |
 | `status` | GO | PAUSE | unknown / stale | — | — | — | — |
-| `wait` | resume | — | — | far-off reset, and no holding switcher's next room within 7 days → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
+| `wait` | resume | — | — | far-off reset, no other full window resetting within `--max-wait`, and no holding switcher's next room within 7 days → checkpoint & stop | no Pacer | misconfigured | bad `--window` |
 | `wait --until-pause` | no pause within `--max-wait` → re-arm | the pause: checkpoint | — | — | no Pacer | misconfigured | bad `--window` |
 
 Three of those are "no signal" rather than "no budget", and they are not the
@@ -317,7 +317,10 @@ own `PACE_RUN`; that still works.)
   the resume.
 - `--max-wait S` (default 21600 = 6h): auto-sleep only if the reset is within
   this. A further-out reset returns exit 20 so you checkpoint and stop instead
-  of sleeping for days, unless a running account switcher that is holding
+  of sleeping for days. If another window is full too and resets within
+  `--max-wait` (the week and the 5 hours, say), `wait` holds until that reset
+  first, in case the login is switched meanwhile, and then exits 20. And if a
+  running account switcher that is holding
   names its next room sooner (`nextRoomAt`, see "Rotation" below): then `wait`
   holds until 10 minutes past that room, which is before the paused window's
   own reset (the 7-day cap on it rarely binds). For `--until-pause`, how long

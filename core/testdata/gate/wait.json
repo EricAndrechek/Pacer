@@ -395,14 +395,18 @@
           "args": ["wait"],
           "expect": {
             "exit": 20,
-            "out": ["pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."],
+            "took": 585,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. 5h is at its limit too and resets in 9m: holding until then (Wed 9:10 AM)…",
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."
+            ],
             "verdict": {
               "status": "paused",
               "account": "acme0001-main",
               "window": "seven_day",
               "used": "99",
               "limit": "98",
-              "resets_in": "319985",
+              "resets_in": "319400",
               "switch": "none"
             }
           }
@@ -502,6 +506,132 @@
               "used": "99",
               "limit": "98",
               "resets_in": "21601",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-week-and-five-hours-full-is-waited-out-to-the-sooner-reset",
+      "proves": "The pause is the week's, past --max-wait. The five hours are full too and reset within it: held until then, and only then exit 20.",
+      "rule": "T5",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 12000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 400000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "at": 3600,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 316400, "read_ago": 60},
+              {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 8400, "read_ago": 60},
+              {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 396400, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "took": 3600,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. 5h is at its limit too and resets in 1h 0m: holding until then (Wed 10:00 AM)…",
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 15h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM.",
+              "other logins: 1 with room (5h 12%, 7d 30%) — a switch to one ends this pause"
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "316400",
+              "switch": "possible"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-sooner-reset-is-held-for-within-max-wait-in-all",
+      "proves": "The five hours reset and are full again at once, this time resetting a second past --max-wait from the first look: the wait is not extended, and exits 20 then.",
+      "rule": "T5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "at": 3600,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 18001, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 316400, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "took": 3600,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. 5h is at its limit too and resets in 1h 0m: holding until then (Wed 10:00 AM)…",
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 15h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "316400",
+              "switch": "none"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-week-and-five-hours-full-and-neither-within-max-wait",
+      "proves": "The sooner reset is past --max-wait as well: exit 20 at once.",
+      "rule": "T5",
+      "world": {
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3601, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60}
+        ]
+      },
+      "steps": [
+        {
+          "args": ["wait", "--max-wait", "3600"],
+          "expect": {
+            "exit": 20,
+            "out": ["pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. Checkpoint and stop; resume after Sun 1:53 AM."],
+            "verdict": {
+              "status": "paused",
+              "account": "acme0001-main",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "320000",
               "switch": "none"
             }
           }

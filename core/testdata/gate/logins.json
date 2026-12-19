@@ -428,6 +428,108 @@
           }
         }
       ]
+    },
+    {
+      "name": "a-wait-in-doubt-between-five-hours-and-a-week",
+      "proves": "One login's five hours are full, the other's week, past --max-wait. It holds until the sooner reset, and the session turns out to be on that login: resume.",
+      "rule": "W2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "logins": [
+          {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
+          {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 1800, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 12000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 99, "resets_in": 400000, "read_ago": 60}
+        ],
+        "session": {
+          "account": "glob0002-side",
+          "account_since_ago": 600,
+          "may_still_bill": ["acme0001-main"],
+          "may_still_bill_since_ago": 600,
+          "model": "claude-opus-5-5"
+        }
+      },
+      "changes": [
+        {"at": 1200, "world": {"session": {"account": "acme0001-main", "model": "claude-opus-5-5"}}},
+        {
+          "at": 1800,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 318200, "read_ago": 60},
+              {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 10200, "read_ago": 60},
+              {"account": "glob0002-side", "window": "seven_day", "used": 99, "resets_in": 398200, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 1800,
+            "out": [
+              "pace: paused — the limit resets Mon 12:06 AM, beyond --max-wait; another window at its limit resets Wed 9:30 AM. Holding until then…",
+              "pace: switched login, but the new one is at its limit too — still waiting.",
+              "pace: room is back — the limit reset. Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:45:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-wait-in-doubt-that-turns-out-to-be-the-full-week",
+      "proves": "The session turns out to be on the login whose week is full: the other one's reset is nothing to it, so exit 20 then.",
+      "rule": "W2",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "logins": [
+          {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
+          {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 1800, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 30, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 12000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 99, "resets_in": 400000, "read_ago": 60}
+        ],
+        "session": {
+          "account": "glob0002-side",
+          "account_since_ago": 600,
+          "may_still_bill": ["acme0001-main"],
+          "may_still_bill_since_ago": 600,
+          "model": "claude-opus-5-5"
+        }
+      },
+      "changes": [{"at": 600, "world": {"session": {"account": "glob0002-side", "account_since_ago": 1200, "may_still_bill": [], "model": "claude-opus-5-5"}}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 20,
+            "took": 600,
+            "out": [
+              "pace: paused — the limit resets Mon 12:06 AM, beyond --max-wait; another window at its limit resets Wed 9:30 AM. Holding until then…",
+              "pace: the limit resets Mon 12:06 AM, beyond --max-wait. Checkpoint and stop; tell the user when it resets."
+            ],
+            "verdict": {
+              "status": "paused",
+              "account": "glob0002-side",
+              "window": "seven_day",
+              "used": "99",
+              "limit": "98",
+              "resets_in": "399400",
+              "switch": "none"
+            }
+          }
+        }
+      ]
     }
   ]
 }

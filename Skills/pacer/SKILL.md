@@ -87,7 +87,9 @@ reader for all of them, so a hundred lanes cost one read.
    - **Exit 20:** the limit resets further out than a wait sleeps through
      (`--max-wait`, 6 h) and no switch is coming. Do not sleep: leave the
      manifest, tell the user when room is back (the line says when; after a
-     hold for a switcher, the soonest reset it knows), and stop. When an
+     hold for a switcher, the soonest reset it knows), and stop. With the weekly
+     and the 5-hour limit both full, it comes only once the 5-hour one has
+     reset: until then `wait` watches for a login switch. When an
      account switcher is running and has a login with room, `wait` holds for
      the switch first (`--switch-grace`, 10 min) rather than stopping. When
      every login it moves to is spent (it is holding) and it names its next

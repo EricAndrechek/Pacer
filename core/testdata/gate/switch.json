@@ -213,6 +213,40 @@
       ]
     },
     {
+      "name": "a-switch-ends-a-pause-of-a-week-and-five-hours",
+      "proves": "Both windows of the login are full, the week's reset past --max-wait. The login is switched before the five hours reset, and that ends the pause.",
+      "rule": "A1",
+      "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 12000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 400000, "read_ago": 60}
+        ],
+        "session": {"account": "acme0001-main", "account_since_ago": 9000, "model": "claude-opus-5-5"}
+      },
+      "changes": [{"at": 1800, "world": {"session": {"account": "glob0002-side", "account_since_ago": 0, "model": "claude-opus-5-5"}}}],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 1800,
+            "out": [
+              "pace: paused — the limit resets Sun 1:53 AM, beyond --max-wait; another window at its limit resets Wed 10:00 AM. Holding until then…",
+              "pace: room is back — switched to a login with room. Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:45:00Z"}
+          }
+        }
+      ]
+    },
+    {
       "name": "five-points-are-room-at-the-switch",
       "proves": "Exactly five under the new login's limit: resume.",
       "rule": "A2",
@@ -682,6 +716,66 @@
               "pace: account switched (acme0001 → glob0002) — headroom on the new login (5h 12%, 7d 97%). Resume."
             ],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:16:00Z"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-full-window-the-pause-did-not-name-needs-room-too",
+      "proves": "The week and the five hours were both full. The new login has room in its week and one point in its five hours: held for room there, because it resets soonest, though the pause was named for the week.",
+      "rule": "A2",
+      "world": {
+        "logins": [
+          {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
+          {"account": "glob0002-side", "active": false, "plan": "max", "sessions": 0}
+        ],
+        "readings": [
+          {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3600, "read_ago": 60},
+          {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 320000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "five_hour", "used": 12, "resets_in": 12000, "read_ago": 60},
+          {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 400000, "read_ago": 60}
+        ]
+      },
+      "changes": [
+        {
+          "at": 60,
+          "world": {
+            "logins": [
+              {"account": "glob0002-side", "active": true, "plan": "max", "sessions": 2},
+              {"account": "acme0001-main", "active": false, "plan": "max", "sessions": 0}
+            ],
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 3540, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 319940, "read_ago": 60},
+              {"account": "glob0002-side", "window": "five_hour", "used": 97, "resets_in": 600, "read_ago": 60},
+              {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399940, "read_ago": 60}
+            ]
+          }
+        },
+        {
+          "at": 660,
+          "world": {
+            "readings": [
+              {"account": "acme0001-main", "window": "five_hour", "used": 99, "resets_in": 2940, "read_ago": 60},
+              {"account": "acme0001-main", "window": "seven_day", "used": 99, "resets_in": 319340, "read_ago": 60},
+              {"account": "glob0002-side", "window": "five_hour", "used": 1, "resets_in": 18000, "read_ago": 60},
+              {"account": "glob0002-side", "window": "seven_day", "used": 30, "resets_in": 399340, "read_ago": 60}
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": ["wait"],
+          "expect": {
+            "exit": 0,
+            "took": 660,
+            "out": [
+              "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. 5h is at its limit too and resets in 1h 0m: holding until then (Wed 10:00 AM)…",
+              "pace: account switched (acme0001 → glob0002), but 5h at 97% on glob0002 is 1 points below its 98% limit, short of the 5 a resume needs — holding for more room or its reset in ~10m (Wed 9:11 AM).",
+              "pace: reset — the 5h window rolled over; headroom restored (5h 1%, 7d 30%). Resume."
+            ],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:26:00Z"}
           }
         }
       ]

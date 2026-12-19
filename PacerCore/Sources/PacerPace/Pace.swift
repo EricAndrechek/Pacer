@@ -1089,11 +1089,15 @@ final class PaceRun {
         if trip.why == "eta" {
             return "\(trip.label) at \(PaceFormat.percent(trip.percentText))% is projected to fill in \(PaceFormat.human(trip.hitEta)) (horizon \(PaceFormat.human(eta)))"
         }
-        let on = Set(bindingRows.map(\.account)).count > 1 ? " on \(trip.account.prefix(8))" : ""
-        let at = "\(trip.label)\(on) at \(PaceFormat.percent(trip.percentText))% >= "
+        let at = "\(windowName(trip)) at \(PaceFormat.percent(trip.percentText))% >= "
         if case .value(let text) = cap, !trip.fromSafe { return at + "cap \(text)%" }
         if margin > 0 { return at + "safe limit \(trip.safe)% − \(margin)" }
         return at + "safe limit \(PaceFormat.awkNumber(trip.limit))%"
+    }
+
+    /// `5h`, or `5h on e34c1234` when more than one login is judged.
+    private func windowName(_ trip: PaceRules.Trip) -> String {
+        trip.label + (Set(bindingRows.map(\.account)).count > 1 ? " on \(trip.account.prefix(8))" : "")
     }
 
     /// What the verdict was judged against: the safe limit per window (less
@@ -2111,6 +2115,11 @@ final class PaceRun {
         // holding) or, once due, named later: kept for `freshFor` of those
         // looks, as a stale heartbeat is.
         var lapseSince: Date?
+        // The windows at their limit at the last look.
+        var wasFull: [PaceRules.Trip] = []
+        // In a pause past `--max-wait`, another full window that resets within
+        // it, which the wait still holds to, and since when it does.
+        var sooner: PaceRules.Anchor?, soonerSince: Date?
         while true {
             refreshScope()
             if !fetchRows() {
@@ -2190,7 +2199,10 @@ final class PaceRun {
                 continue
             }
             lagAnnounced = false
-            let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta)
+            let full = PaceRules.full(bindingRows, cap: cap, margin: margin, horizon: eta)
+            let trip = PaceRules.named(full)
+            let fullBefore = wasFull
+            wasFull = full
             let accounts = Set(rows.map(\.account))
             let nowOn = accounts.count == 1 ? accounts.first ?? "" : ""
 
@@ -2227,9 +2239,16 @@ final class PaceRun {
                 firstDue = nil
                 roomAnnounced = nil
                 lapseSince = nil
+                sooner = nil
+                soonerSince = nil
             }
             if switched || release != nil {
-                if trip == nil, switched, let short = shortOfRoom(on: nowOn, leaving: current) {
+                // Of the windows that were full on the login it left, the one
+                // that resets soonest is asked for room on the new one.
+                let ownReset = remaining(current).map(PaceFormat.number) ?? .infinity
+                let leaving = fullBefore.filter { $0.resetSeconds < ownReset }
+                    .min { $0.resetSeconds < $1.resetSeconds } ?? current.trip
+                if trip == nil, switched, let short = shortOfRoom(on: nowOn, leaving: leaving) {
                     // Under the limit, but every session waiting here would
                     // resume onto it at once and fill it within minutes.
                     let from = current.trip.account.prefix(8)
@@ -2447,6 +2466,37 @@ final class PaceRun {
                     io.sleep(TimeInterval(interval))
                     continue
                 }
+                // Another window at its limit resets within `--max-wait`. That
+                // does not end this pause, but until then the login may be
+                // switched, or a session in doubt between two logins (#357)
+                // turn out to be on the other one. Naming the sooner window,
+                // 0.9.22 waited for it and saw both; stopping here at once
+                // missed them. Never past `--max-wait` from the first such look.
+                if let kept = sooner, !judgedAccounts.contains(kept.trip.account)
+                    || PaceRules.release(kept, rows: rows, now: now, horizon: eta) != nil { sooner = nil }
+                if sooner == nil {
+                    let since = soonerSince ?? now
+                    let room = since.timeIntervalSince(now) + TimeInterval(maxWait)
+                    let next = full.filter {
+                        $0.resetSeconds <= room
+                            && ($0.identity, $0.account) != (current.trip.identity, current.trip.account)
+                    }.max { $0.resetSeconds < $1.resetSeconds }
+                    if let next {
+                        sooner = anchor(next)
+                        soonerSince = since
+                        progress(gateOnly
+                               ? "pace: paused — the limit resets \(PaceFormat.clock(left, now: now)), beyond --max-wait; another window at its limit resets \(PaceFormat.clock(next.resetsIn, now: now)). Holding until then…\n"
+                               : "pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)) — beyond max-wait. \(windowName(next)) is at its limit too and resets in \(PaceFormat.human(next.resetsIn)): holding until then (\(PaceFormat.clock(next.resetsIn, now: now)))…\n")
+                    }
+                }
+                if let sooner {
+                    outlook = .none
+                    writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
+                               note: "holding until \(windowName(sooner.trip)) resets (~\(PaceFormat.human(remaining(sooner)))): \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
+                               tripped: current.trip)
+                    io.sleep(TimeInterval(interval))
+                    continue
+                }
                 let others: PaceOtherLogins?
                 (outlook, others) = switchOutlook(resetsIn: left)
                 // Judged on this look's heartbeat above: a stop is not
@@ -2620,14 +2670,16 @@ final class PaceRun {
     ///
     /// Only the window that paused the wait is asked: a 5-hour pause needs
     /// 5-hour room. Five points of a weekly window is hours of work, and the
-    /// gate's own rules already judge every window.
-    private func shortOfRoom(on account: String, leaving held: PaceRules.Anchor) -> (hold: PaceRules.Anchor, why: String)? {
-        guard let row = bindingRows.first(where: { $0.account == account && $0.identity == held.trip.identity })
+    /// gate's own rules already judge every window. Of several that were full,
+    /// it is the one that resets soonest, though the pause is named for the
+    /// last: a short window is the one the waiting sessions fill in minutes.
+    private func shortOfRoom(on account: String, leaving held: PaceRules.Trip) -> (hold: PaceRules.Anchor, why: String)? {
+        guard let row = bindingRows.first(where: { $0.account == account && $0.identity == held.identity })
         else { return nil }
         let limit = PaceRules.limit(row, cap: cap, margin: margin)
         let needed = PaceRules.resumeHeadroom(
             row, fixed: resumeHeadroom,
-            oldBurn: seenBurn[Self.burnKey(held.trip.account, row.identity)])
+            oldBurn: seenBurn[Self.burnKey(held.account, row.identity)])
         guard limit - row.percent < Double(needed.points) else { return nil }
         let trip = PaceRules.Trip(
             label: row.label, percentText: row.percentText, resetsIn: row.resetsIn, why: "room",
