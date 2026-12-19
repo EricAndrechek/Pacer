@@ -20,7 +20,7 @@ final class ProjectsPageState {
 struct ProjectsView: View {
     /// What the sheet of collections opens with. One value, so that the sheet cannot open with
     /// another collection than the one that was clicked (#140).
-    private struct CollectionsSheet: Identifiable {
+    struct CollectionsSheet: Identifiable {
         enum Mode: Equatable { case manage, new, edit(String) }
         let id = UUID()
         let mode: Mode

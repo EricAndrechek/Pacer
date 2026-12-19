@@ -40,7 +40,7 @@ public struct History: Equatable, Sendable {
         range = question.range
         let all = try await daemon.collections().collections
         let chosen = question.collection.flatMap { id in all.first { $0.id == id } }
-        collections = all.map { PacerCollectionFilterBar.Chip($0) }
+        collections = all.map { .init(id: $0.id, name: $0.name, hue: pacerCollectionColor($0), cost: nil) }
         collection = chosen?.id
 
         var only: [UsageQuestion.Part: [String]] = question.account.map { [.account: [$0]] } ?? [:]
@@ -107,12 +107,5 @@ private extension Used {
         self.init(days: try await days.rows, sessions: try await sessions.rows,
                   whole: try await whole.rows.first,
                   projects: try await projects.rows.count { $0.project != nil })
-    }
-}
-
-public extension PacerCollectionFilterBar.Chip {
-    init(_ collection: Collections.Collection, cost: Double? = nil) {
-        self.init(id: collection.id, name: collection.name,
-                  hue: pacerCollectionColor(seed: collection.name, hex: collection.hex), cost: cost)
     }
 }
