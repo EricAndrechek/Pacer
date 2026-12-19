@@ -10,6 +10,9 @@ pub type Span = Option<(Day, Day)>;
 
 const USUAL: i64 = 7;
 
+/// When nobody said from when on: there was no usage before 1970.
+pub const BEGINNING: Day = Day(0);
+
 pub fn span(asked: &UsageArgs, today: Day) -> Result<Span, Failure> {
     if let Some(word) = &asked.when {
         return when(word, today);
@@ -22,8 +25,7 @@ pub fn span(asked: &UsageArgs, today: Day) -> Result<Span, Failure> {
         Some(word) => when(word, today),
         None => Ok(None),
     };
-    // Usage before 1970 there is none, and none after today.
-    let first = bound(&asked.since)?.map_or(Day(0), |(first, _)| first);
+    let first = bound(&asked.since)?.map_or(BEGINNING, |(first, _)| first);
     let last = bound(&asked.until)?.map_or(today, |(_, last)| last);
     if first > last {
         return Err(Failure::misused(format!(

@@ -91,7 +91,8 @@ fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
             format!("The store in {folder} cannot be used: {what}. Nothing was changed.")
         }
         error => format!(
-            "The store in {folder} cannot be opened: {error}. PACER_DATA_DIR names another folder."
+            "The store in {folder} cannot be opened: {error}. Pacer has to be able to write there, \
+             or in another folder that PACER_DATA_DIR names."
         ),
     })
 }

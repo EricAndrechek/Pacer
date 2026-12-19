@@ -141,6 +141,24 @@ fn days_are_days_where_the_person_is() {
 }
 
 #[test]
+fn the_title_says_which_days() {
+    let home = some_work();
+    for (words, title) in [
+        ("all", "All usage"),
+        ("2026-03-01", "Usage on 2026-03-01"),
+        (
+            "--since 2026-03-01 --until 2026-03-02",
+            "Usage from 2026-03-01 to 2026-03-02",
+        ),
+        ("--until 2026-03-02", "Usage up to 2026-03-02"),
+        ("all --model model-x", "All usage, only model model-x"),
+    ] {
+        let text = home.text(&format!("usage {words}"));
+        assert_eq!(text.lines().next(), Some(title));
+    }
+}
+
+#[test]
 fn by_everything_there_is() {
     let home = some_work();
     home.transcript(

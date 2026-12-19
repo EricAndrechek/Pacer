@@ -9,6 +9,7 @@ use pacer_ports::{Bucket, Dim};
 use super::Answer;
 use super::json::no_price;
 use crate::args::By;
+use crate::span::BEGINNING;
 
 const WIDTH: usize = 80;
 /// Lines of one group, unless another number was asked for. Days and months are
@@ -72,6 +73,7 @@ fn title(answer: &Answer) -> String {
     let days = match answer.span {
         None => "All usage".to_owned(),
         Some((first, last)) if first == last => format!("Usage on {first}"),
+        Some((first, last)) if first == BEGINNING => format!("Usage up to {last}"),
         Some((first, last)) => format!("Usage from {first} to {last}"),
     };
     let only: Vec<_> = answer
