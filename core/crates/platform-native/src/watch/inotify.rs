@@ -15,8 +15,9 @@ use pacer_ports::{OnChange, PlatformError, WatchGuard};
 use super::{OTHER_COMPUTERS, failed};
 
 /// After a change, how long to wait before asking for more: whoever writes a line
-/// often writes the next one soon.
-const JOINED_MS: c_int = 50;
+/// often writes the next one soon. A command is answered without what is written
+/// meanwhile, so it is no longer than a program takes to start.
+const JOINED_MS: c_int = 5;
 
 const MASK: u32 = libc::IN_CREATE
     | libc::IN_MODIFY

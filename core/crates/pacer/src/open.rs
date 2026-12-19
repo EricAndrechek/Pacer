@@ -314,8 +314,8 @@ pub fn help(error: &StoreError, folder: &str) -> String {
         StoreError::Full => format!("Make some room on the disk that {folder} is on."),
         StoreError::ReadOnly => format!("You need the right to write in {folder}."),
         StoreError::Locked => format!(
-            "That can be a backup, or one that shows databases: close what has store.sqlite in \
-             {folder} open."
+            "Close the one that has store.sqlite in {folder} open, such as a backup or a \
+             database viewer."
         ),
         StoreError::Corrupt(_) => "`pacer doctor` says what to do.".to_owned(),
         _ => String::new(),
