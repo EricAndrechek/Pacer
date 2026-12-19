@@ -289,7 +289,7 @@ jobs:
           echo "App at: ${APP_PATH}"
           # Built by cargo and not by Xcode, so nothing else notices that one is for this
           # runner alone.
-          lipo "${APP_PATH}/Contents/MacOS/pacerd" -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do lipo "${APP_PATH}/Contents/MacOS/pacerd" -verify_arch "${arch}"; done
           bin/sign-app.sh "${APP_PATH}" "Developer ID Application: Eric Andrechek (${APPLE_TEAM_ID})"
           echo "APP_PATH=${APP_PATH}" >> "${GITHUB_ENV}"
 
