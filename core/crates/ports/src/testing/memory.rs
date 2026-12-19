@@ -542,6 +542,21 @@ impl Views for MemoryStore {
         })
     }
 
+    fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
+        self.answer(|state| {
+            let mut readings = state.readings(|at| at <= now);
+            readings.retain(|reading| reading.resets.is_some_and(|resets| resets > now));
+            let last: BTreeMap<_, _> = readings
+                .into_iter()
+                .map(|reading| {
+                    let ends = reading.resets.map(UtcMs::nearest_minute);
+                    ((reading.series(), ends), reading)
+                })
+                .collect();
+            last.into_values().collect()
+        })
+    }
+
     fn limit_history(
         &self,
         limit: &LimitId,

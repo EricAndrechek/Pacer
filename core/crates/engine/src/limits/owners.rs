@@ -27,9 +27,9 @@ const BEFORE_MS: i64 = 30 * 60_000;
 pub struct Owners {
     /// Oldest first.
     links: Vec<AccountLink>,
-    /// What was told of the limits, as far back as anything asks for, and the newest of
-    /// each source and each teller however old. Oldest first, with whose it is. `None` is
-    /// what there is nothing to learn from.
+    /// What was told of the limits, as far back as anything asks for, and however old it is
+    /// the newest of each source and each teller, and their last of each open window. Oldest
+    /// first, with whose it is. `None` is what there is nothing to learn from.
     told: Vec<(LimitReading, Option<Whose>)>,
 }
 
@@ -85,6 +85,10 @@ impl Owners {
             told.extend(views.limit_history(&limit, since)?.value);
         }
         told.extend(newest);
+        // A session that went to another login may have been the only one to tell of the one
+        // before, and its newest reading says nothing of that.
+        let open = views.open_limits(now)?.value;
+        told.extend(open.into_iter().filter(|it| it.provider == *agent));
         told.extend(readings);
         told.retain(|reading| reading.at <= now);
         // Statuslines tell whole seconds. Of two at once the higher one is the later.
@@ -157,9 +161,13 @@ impl Owners {
         (reading.at > at && other != account).then_some(other)
     }
 
+    /// Nothing when there is nothing to learn from the last it said: what it said before
+    /// that can be of another login.
     fn said_by(&self, session: &SessionId, undated: bool) -> Option<(&LimitReading, &Whose)> {
-        let mut readings = self.readings().rev();
-        readings.find(|(it, _)| it.session.as_ref() == Some(session) && it.undated == undated)
+        let its = |it: &LimitReading| it.session.as_ref() == Some(session);
+        let mut told = self.told.iter().rev();
+        let (last, whose) = told.find(|(it, _)| its(it) && it.undated == undated)?;
+        Some((last, whose.as_ref()?))
     }
 
     /// When its last answer was, as far as the limits tell.

@@ -335,6 +335,14 @@ pub trait Views: Send + Sync {
         until: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>>;
 
+    /// The last reading of each window that has not reset at `now`, of each limit from each
+    /// source, sorted by [`LimitReading::series`] and then by when they end. More than the
+    /// newest, as a session can be on another login since: what it said of the one before
+    /// may be the last that anyone knows of that. Ends that are nearest to one minute are
+    /// one window's ([`UtcMs::nearest_minute`]): servers give the same moment a little
+    /// differently each time.
+    fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>>;
+
     /// Every reading of one limit from `since` on, from all sources. When `limit`
     /// has no account, those no account is known for: they may be about several,
     /// which their session and login tell apart.

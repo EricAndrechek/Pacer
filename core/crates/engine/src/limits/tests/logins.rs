@@ -247,6 +247,47 @@ fn a_session_on_another_login_begins_anew() {
     assert_eq!(others(&world), 2, "the two of one login");
 }
 
+/// Found by random days (`gate/tests/truth.rs` in the crate `pacer`).
+#[test]
+fn a_session_that_went_to_another_login_still_told_of_the_one_before() {
+    let both = |ago: i64, percent: f64, session: &str| {
+        [day(ago, percent, session), week(ago, percent, session)]
+    };
+    let world = World::new(
+        [both(150, 81.0, "s2"), both(140, 99.0, "s1")]
+            .concat()
+            .into_iter()
+            .map(Fact::from),
+    );
+    world.learn(both(3, 7.0, "s1").map(|reading| later(reading).into()));
+    let limits = world.ask(|asked| asked.limits());
+    let days = limits.windows.iter().filter(|window| window.label == "d");
+    let days: Vec<_> = days.map(|w| (&*w.account, w.percent)).collect();
+    assert_eq!(days, [("", 7.0), ("unnamed2", 99.0)]);
+    assert_eq!(world.session("s2").account.as_deref(), Some("unnamed2"));
+}
+
+/// Its own login has no window that is open now, so that nothing is known of it. What it
+/// said long ago on another one does not make it that one's.
+#[test]
+fn a_session_whose_windows_are_over_is_not_on_the_login_before() {
+    let over = |reading: LimitReading| LimitReading {
+        resets: Some(UtcMs(NOON - MINUTE)),
+        ..reading
+    };
+    let world = World::new([
+        of("acme", day(200, 10.0, "s1")).into(),
+        of("acme", week(200, 10.0, "s1")).into(),
+        link(200, "acme", Some("s1")),
+        unheard(over(day(60, 20.0, "s1"))).into(),
+        unheard(over(week(60, 20.0, "s1"))).into(),
+        of("acme", day(5, 99.0, "s2")).into(),
+        link(5, "acme", Some("s2")),
+    ]);
+    assert_eq!(world.levels(), ["acme d 99", "acme w 10"]);
+    assert_eq!(world.ask(|asked| asked.session("s1")), None);
+}
+
 /// Review, finding 5: a statusline that is drawn again after a restart.
 #[test]
 fn a_reading_without_a_date_lowers_nothing() {

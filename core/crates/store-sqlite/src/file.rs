@@ -70,6 +70,7 @@ fn from_3(db: &Connection) -> Result<()> {
         "ALTER TABLE reading ADD COLUMN dated INTEGER; \
          DROP INDEX reading_open; \
          CREATE INDEX reading_at ON reading (at); \
+         CREATE INDEX reading_resets ON reading (resets, series, at); \
          CREATE TABLE limit_model ( \
              provider TEXT NOT NULL, number TEXT NOT NULL, model TEXT NOT NULL, \
              PRIMARY KEY (provider, number, model) \

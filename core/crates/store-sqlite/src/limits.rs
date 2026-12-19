@@ -5,7 +5,7 @@
 //! in is kept for each one, and changes when a link is learned. The latest of every
 //! series is then one step in an index for each, however many readings there are.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use pacer_domain::{
@@ -363,13 +363,44 @@ pub fn latest(
         let Some(at) = row.get::<_, Option<i64>>(2)? else {
             continue;
         };
-        // Every copy of the last one: those of the same minute are one reading.
-        let minute = at.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
-        let sql = select!("series = ?1 AND at >= ?2 AND at <= ?3");
-        let copies = readings.all(db, sql, &[&row.get::<_, i64>(0)?, &minute, &at])?;
+        let copies = copies(db, &mut readings, row.get(0)?, at)?;
         latest.extend(of_account(db, row.get(1)?, copies)?.pop());
     }
     Ok(latest)
+}
+
+/// Every copy of the reading of a series at that time: those of the same minute are one.
+fn copies(db: &Connection, readings: &mut Readings, series: i64, at: i64) -> Result<Vec<Stored>> {
+    let minute = at.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
+    let sql = select!("series = ?1 AND at >= ?2 AND at <= ?3");
+    readings.all(db, sql, &[&series, &minute, &at])
+}
+
+/// See [`pacer_ports::Views::open_limits`].
+pub fn open(db: &Connection, now: UtcMs) -> Result<Vec<LimitReading>> {
+    // By the index alone, in its order: a week can have a lot of them.
+    let sql = "SELECT resets, series, max(at) FROM reading WHERE resets > ?1 AND at <= ?1 \
+               GROUP BY resets, series";
+    let mut select = db.prepare_cached(sql)?;
+    let mut rows = select.query([now.0])?;
+    let mut last: BTreeMap<(i64, UtcMs), i64> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let window = (row.get(1)?, UtcMs(row.get(0)?).nearest_minute());
+        let at = row.get(2)?;
+        let last = last.entry(window).or_insert(at);
+        *last = at.max(*last);
+    }
+    let mut account = db.prepare_cached("SELECT account FROM series WHERE id = ?1")?;
+    let (mut readings, mut open) = (Readings::default(), Vec::with_capacity(last.len()));
+    for ((series, ends), at) in last {
+        let copies = copies(db, &mut readings, series, at)?;
+        let account = account.query_row([series], |row| row.get(0))?;
+        let mut settled = of_account(db, account, copies)?;
+        settled.retain(|reading| reading.resets.map(UtcMs::nearest_minute) == Some(ends));
+        open.extend(settled.pop());
+    }
+    open.sort_by_cached_key(|reading| (reading.series(), reading.resets));
+    Ok(open)
 }
 
 /// See [`pacer_ports::Views::limit_history`].

@@ -191,6 +191,10 @@ impl Views for SqliteStore {
         self.answer("reading limits", |db| limits::latest(db, account, until))
     }
 
+    fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
+        self.answer("reading limits", |db| limits::open(db, now))
+    }
+
     fn limit_history(
         &self,
         limit: &LimitId,

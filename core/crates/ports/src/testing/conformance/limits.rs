@@ -1,6 +1,6 @@
 use pacer_domain::{
-    AccountLink, Fact, LimitModel, LimitReading, LimitScope, LoginId, Record, SourceId, UtcMs,
-    WindowId, WriterId,
+    AccountLink, Fact, LimitModel, LimitReading, LimitScope, LoginId, Record, SessionId, SourceId,
+    UtcMs, WindowId, WriterId,
 };
 
 use super::super::generate::{self, START};
@@ -107,6 +107,32 @@ pub fn a_reading_from_the_future_hides_nothing(open: Open) {
     assert_eq!(latest(UtcMs(START)), [Some(0.97)]);
     assert_eq!(latest(UtcMs(START - 1)), []);
     assert_eq!(latest(FOREVER), [Some(0.01)]);
+}
+
+pub fn every_window_that_is_open_has_its_last_reading(open: Open) {
+    let store = open();
+    const MINUTE: i64 = 60_000;
+    let of_a_session = |minute: i64, percent, resets: i64| LimitReading {
+        account: None,
+        session: Some(SessionId::new("s1")),
+        resets: Some(UtcMs(START + resets)),
+        ..generate::reading(START + minute * MINUTE, percent)
+    };
+    // The session went to another login and back, and the server is not exact.
+    let (one, other) = (120 * MINUTE, 90 * MINUTE);
+    let facts = [
+        of_a_session(1, 60, one),
+        of_a_session(5, 99, one - 300),
+        of_a_session(10, 3, other),
+        of_a_session(20, 7, other + 200),
+        of_a_session(95, 99, one + 400),
+    ];
+    apply(&*store, batch(facts.map(Fact::from)));
+    let last = |minute| shares(&ok(store.open_limits(UtcMs(START + minute * MINUTE))).value);
+    assert_eq!(last(0), []);
+    assert_eq!(last(30), [Some(0.07), Some(0.99)]);
+    assert_eq!(last(100), [Some(0.99)]);
+    assert_eq!(last(121), []);
 }
 
 /// What a number counts stays known when a later copy of the same minute does not say it.

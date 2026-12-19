@@ -153,6 +153,7 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
             };
             same!(|store: &dyn Views| store.limit_history(&reading.limit(), since));
         }
+        same!(|store: &dyn Views| store.open_limits(until));
         same!(|store: &dyn Views| store.errors(until));
     }
     same!(|store: &dyn Views| store.account_links());

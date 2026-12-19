@@ -328,7 +328,7 @@ fn a_writer_brings_an_older_store_up_to_date() {
 }
 
 /// What the steps of `file.rs` made, undone.
-const BACK_TO_3: &str = "DROP INDEX reading_at; DROP TABLE limit_model; \
+const BACK_TO_3: &str = "DROP INDEX reading_at; DROP INDEX reading_resets; DROP TABLE limit_model; \
      ALTER TABLE reading DROP COLUMN dated; \
      CREATE INDEX reading_open ON reading (at) WHERE open; PRAGMA user_version = 3;";
 const BACK_TO_2: &str = "DROP TABLE gap; PRAGMA user_version = 2;";

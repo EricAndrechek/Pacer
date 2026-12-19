@@ -64,6 +64,7 @@ CREATE TABLE reading (
 ) STRICT;
 CREATE INDEX reading_hash ON reading (hash);
 CREATE INDEX reading_series ON reading (series, at);
+CREATE INDEX reading_resets ON reading (resets, series, at);
 CREATE INDEX reading_open_session ON reading (session, at) WHERE open;
 CREATE INDEX reading_at ON reading (at);
 
