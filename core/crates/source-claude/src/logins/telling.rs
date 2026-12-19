@@ -41,15 +41,24 @@ impl Holder {
         })
     }
 
-    /// Where the one before ends. If it has its name at that very place it was there then,
-    /// and a name wins over none.
-    fn ends(&self, its: &[AccountLink]) -> Option<UtcMs> {
-        let from = self.nobody_from?;
-        let is_named = |link: &AccountLink| link.at == from && link.account.is_some();
-        Some(match its.iter().any(is_named) {
-            true => just_after(from),
-            false => from,
-        })
+    /// Where nobody is known any more.
+    fn ends(&self, its: &[AccountLink], files: &Files) -> Vec<UtcMs> {
+        let mut ends: Vec<_> = self.nobody_from.into_iter().collect();
+        if let Some(from) = self.nobody_from {
+            // A look gave the names, and from here on there was none until this login came. So
+            // what has one is from a look by a clock that was wrong, and has another date now.
+            // The switcher's log has the others.
+            let until = Some(self.since).filter(|since| *since >= from);
+            let switches = &files.switcher.switches;
+            let is_told = |at: UtcMs| switches.iter().any(|it| it.at == at);
+            let names = its.iter().filter(|link| {
+                let is_between = link.at >= from && until.is_none_or(|until| link.at < until);
+                is_between && link.account.is_some() && !is_told(link.at)
+            });
+            ends.extend(names.map(|link| just_after(link.at)));
+        }
+        ends.extend(self.unnamed_from);
+        ends
     }
 
     fn evidence(&self) -> Evidence {
@@ -136,9 +145,9 @@ impl Telling {
         for holder in all {
             let its = known.iter().filter(|link| link.login == holder.login);
             let mut its: Vec<_> = its.cloned().collect();
-            for from in [holder.ends(&its), holder.unnamed_from] {
+            for from in holder.ends(&its, files) {
                 // A clock can go back by a moment, and a look can have been just now.
-                let from = from.filter(|from| !is_later(*from, now));
+                let from = Some(from).filter(|from| !is_later(*from, now));
                 let nobody = from.and_then(|from| self.nobody(holder, &its, from));
                 its.extend(nobody.iter().cloned());
                 its.sort_by_key(|link| (link.at, link.account.is_some()));
