@@ -68,7 +68,7 @@ impl Installer<'_> {
         let folder = program.path().parent().unwrap_or(Path::new("/"));
         remove_leftovers(folder);
         let (new, mut file) =
-            Arriving::create(folder).map_err(disk("writing beside the program"))?;
+            Arriving::create(folder).map_err(disk("writing in the program's folder"))?;
         let hash = self.network.build(&build.url, build.size, &mut file)?;
         if hash != build.sha256 {
             return Err(UpdateError::BuildNotOurs);

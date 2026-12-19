@@ -21,9 +21,13 @@ const LONGEST: u64 = 1024 * 1024;
 /// The daemon that keeps the store in `folder`, when it is of this `version`, so that
 /// it reads the same things in the same way.
 pub fn daemon(folder: &Path, version: &str, store: &str) -> Option<About> {
+    any_daemon(folder).filter(|about| about.version == version && about.store == store)
+}
+
+/// The daemon that runs for `folder`, of whatever version it is.
+pub fn any_daemon(folder: &Path) -> Option<About> {
     let answer = get(&folder.join(SOCKET), "/", PATIENCE)?;
-    let about: About = serde_json::from_str(&answer).ok()?;
-    (about.version == version && about.store == store).then_some(about)
+    serde_json::from_str(&answer).ok()
 }
 
 /// The answer at `path`, if there is one in that time.

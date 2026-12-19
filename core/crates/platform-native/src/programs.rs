@@ -1,5 +1,4 @@
-//! The one thing the updater needs from the platform crate, where this belongs as soon
-//! as `pacer` exists: nothing here is about the stand-in.
+//! Starting another Pacer: a new version, before it takes the place of this one and after.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -9,16 +8,22 @@ use std::time::{Duration, Instant};
 
 use pacer_ports::PlatformError;
 
-/// Printing a version takes milliseconds. This is for a machine that is very busy.
+/// What is asked of it takes milliseconds. This is for a machine that is very busy.
 const LIMIT: Duration = Duration::from_secs(20);
 
-/// Runs `program --version` and gives back what it printed.
-#[allow(clippy::disallowed_methods)] // how long ago, not what time it is
+/// What `program --version` prints.
 pub fn version_of(program: &Path) -> Result<String, PlatformError> {
+    ask(program, &["--version"])
+}
+
+/// Runs `program` with these words and gives back what it printed. One that does not end
+/// is ended.
+#[allow(clippy::disallowed_methods)] // how long ago, not what time it is
+pub fn ask(program: &Path, words: &[&str]) -> Result<String, PlatformError> {
     let what = "starting the new version";
     let failed = |code| PlatformError::Failed { what, code };
     let mut child = Command::new(program)
-        .arg("--version")
+        .args(words)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

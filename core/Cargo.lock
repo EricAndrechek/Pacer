@@ -608,6 +608,7 @@ dependencies = [
  "pacer-ports",
  "pacer-source-claude",
  "pacer-store-sqlite",
+ "pacer-update",
  "serde",
  "serde_json",
 ]
@@ -638,6 +639,7 @@ dependencies = [
  "pacer-domain",
  "pacer-engine",
  "pacer-ports",
+ "pacer-update",
  "serde",
  "serde_json",
 ]

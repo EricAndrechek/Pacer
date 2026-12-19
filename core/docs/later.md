@@ -28,3 +28,12 @@ from the facts, so it can change at any time and correct what came before.
   (W1). A switcher that writes links would make that one answer too.
 - `sessions`, `mode`, `feedback` and `plugin` are the Mac app's commands only. `PACER_PACING`
   and the files of `pacer mode` are obeyed.
+
+## Updates
+
+- **Two builds with one version number and different rules**, such as two working copies,
+  still count a store again in turns: versions decide who gives way (`rederive.rs`).
+- **A daemon that a newer one should replace, from another place.** One that was installed
+  twice, by the script and by Homebrew, has two programs. The older daemon then goes on and
+  says that it stores nothing, and the newer one says that a daemon runs already.
+- **`pacer daemon` in a terminal** ends when it was replaced and is not started again.

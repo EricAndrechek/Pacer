@@ -2,7 +2,7 @@
 # What one machine goes through; run.sh runs it in a container of each Linux, as root
 # and as somebody else. /w is this folder's parent, /site what the server has, /keys the
 # public keys.
-# shellcheck disable=SC2012,SC2015
+# shellcheck disable=SC2012,SC2015,SC2154
 set -u
 
 site=https://updates.test
@@ -12,21 +12,7 @@ export PACER_TEST_KEYS=/keys/public PACER_TEST_FEEDS=
 bin=$HOME/.local/bin
 pacer=$bin/pacer
 note=$HOME/.local/share/pacer/installed-by-script
-bad=0
-
-ok() { printf '  ok    %s\n' "$1"; }
-not_ok() {
-  printf '  FAIL  %s: %s\n' "$1" "$2"
-  bad=1
-}
-
-# expect WHAT TEXT COMMAND…: it says TEXT, whatever else it does.
-expect() {
-  what=$1 text=$2
-  shift 2
-  says=$("$@" 2>&1 </dev/null)
-  case "$says" in *"$text"*) ok "$what" ;; *) not_ok "$what" "$says" ;; esac
-}
+. /w/test/checks.sh
 
 # The program is this version and runs, and nothing lies beside it.
 is() {
@@ -131,6 +117,7 @@ for attack in \
   'bad/others.feed not signed by Pacer' \
   'bad/none.feed 0.1.0 is the newest' \
   'bad/beta.feed another channel' \
+  'bad/expired.feed has expired' \
   'cut/2.feed wrong size' \
   'http/2.feed no secure connection' \
   'endless/2.feed wrong size' \
@@ -218,7 +205,7 @@ HOME=/small
 bin=$HOME/.local/bin
 pacer=$bin/pacer
 start_at 1
-expect 'says so' 'writing the new version failed (code 28)' update 2.feed
+expect 'says so' 'writing the new version failed (the disk is full, code 28)' update 2.feed
 is 'and stays' 0.1.0
 script 2.feed >/dev/null 2>&1
 is 'the script too' 0.1.0
@@ -226,7 +213,7 @@ is 'the script too' 0.1.0
 if [ "$(id -u)" != 0 ]; then
   echo 'a folder that is not ours'
   chmod 500 "$bin"
-  expect 'says so' 'writing beside the program failed (code 13)' update 2.feed
+  expect 'says so' "writing in the program's folder failed (not allowed, code 13)" update 2.feed
   script 2.feed >/dev/null 2>&1
   chmod 700 "$bin"
   is 'and stays' 0.1.0

@@ -17,6 +17,8 @@ pub enum Command {
     /// One of the commands around `pacer gate`, which read the rest themselves.
     Gate(Task, Vec<OsString>),
     Daemon(DaemonArgs),
+    /// Reads the rest itself.
+    Update(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -87,11 +89,12 @@ pacer keeps track of what coding agents use.
   pacer safecap   at how many percent each limit makes work stop
   pacer json      the limits, for programs
   pacer daemon    reads what is new as it comes, and answers other programs
+  pacer update    looks for a newer version and installs it
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
 
 It reads what Claude Code leaves on this computer and keeps it in a store of its
-own. Nothing has to be running, and nothing is sent anywhere.
+own. Nothing has to be running, and nothing of it is sent anywhere.
 PACER_DATA_DIR names another folder for the store.
 ";
 
@@ -132,6 +135,9 @@ programs, until it is stopped. Every other command works without it.
 It answers at the socket pacer.sock in Pacer's data folder, which only you can
 use. The questions are described in core/docs/api.md.
 
+It ends when another version was put in its place, so that its service starts
+that one. `pacer update --help` says when it looks for one itself.
+
   --port N           answer at http://127.0.0.1:N too, where every program on
                      this computer can ask. The Mac app uses 7223.
   --token-file FILE  at the port, only answer programs that know what is in
@@ -145,6 +151,10 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
         Some(Value(word)) => match word.to_str() {
             Some("usage") => usage(words),
             Some("daemon") => daemon(words),
+            Some("update") => {
+                let rest = words.raw_args().map_err(misused)?;
+                Ok(Command::Update(rest.collect()))
+            }
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {
@@ -274,7 +284,7 @@ fn text(name: &str, value: Result<OsString, lexopt::Error>) -> Result<String, Fa
 }
 
 /// The parser's own words are plain enough, and name only what was typed.
-fn misused(error: lexopt::Error) -> Failure {
+pub fn misused(error: lexopt::Error) -> Failure {
     Failure::misused(format!("{error}. `pacer --help` says what there is."))
 }
 

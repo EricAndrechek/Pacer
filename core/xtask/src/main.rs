@@ -1,7 +1,8 @@
-//! `cargo xtask check`: the walls between the crates that the compiler cannot
-//! see. Run by CI (`.github/workflows/core.yml`) and before every push.
+//! `cargo xtask check`: the walls between the crates, and around the whole, that the
+//! compiler cannot see. Run by CI (`.github/workflows/core.yml`) and before every push.
 
 mod edges;
+mod network;
 mod words;
 
 use std::path::{Path, PathBuf};
@@ -18,11 +19,12 @@ fn main() -> ExitCode {
         .unwrap_or_default();
     let problems = edges::check(&root).and_then(|mut problems| {
         problems.extend(words::check(&root).map_err(|error| error.to_string())?);
+        problems.extend(network::check(&root)?);
         Ok(problems)
     });
     match problems {
         Ok(problems) if problems.is_empty() => {
-            println!("crate edges, lints and provider words: fine");
+            println!("crate edges, lints, provider words and network code: fine");
             ExitCode::SUCCESS
         }
         Ok(problems) => {

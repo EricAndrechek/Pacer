@@ -42,10 +42,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # What to build. `pacer` does not update itself yet: the change that gives it
-  # `pacer update` adds `--features self-update` here, and no release goes to anyone
-  # before that, because it could never be replaced.
-  CORE_RELEASE_CARGO: "--package pacer --bin pacer"
+  # What to build. Only here it can update itself: without that feature the program has no
+  # network code, and a release without it could never be replaced.
+  CORE_RELEASE_CARGO: "--package pacer --bin pacer --features self-update"
 
 jobs:
   build:
@@ -82,6 +81,9 @@ jobs:
             echo "$image: $said"
             case "$said" in "pacer $version" | "pacer $version "*) ;; *) exit 1 ;; esac
           done
+          said=$(docker run --rm --network none -v "$PWD/out:/out:ro" debian:13-slim "/out/pacer-$TARGET" update --automatic)
+          echo "It updates itself when told to: $said"
+          case "$said" in "Automatic updates "*) ;; *) exit 1 ;; esac
           file "out/pacer-$TARGET" | grep -q 'statically linked\|static-pie linked'
           {
             echo "**$TARGET** $version: $(stat -c %s "out/pacer-$TARGET") bytes"

@@ -8,7 +8,11 @@
 /moved/FILE     sends on to /FILE
 /http/FILE      sends on to the same file without TLS
 
-Port 443 is HTTPS, 80 is the plain one nobody may ask, 3128 a proxy that is the only
+/updates/stable.feed  what /live/PATH said last, and before that nothing
+/live/PATH      from now on that is this
+/certificate/NAME  from now on the server shows this one
+
+Port 443 is HTTPS, 80 is the plain one no Pacer may ask, 3128 a proxy that is the only
 way to the name hidden.test. Every request's head goes to the log."""
 
 import http.server
@@ -22,6 +26,8 @@ import threading
 import time
 
 ROOT = "/site"
+LIVE = {"path": "gone"}
+CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 
 
 class Files(http.server.BaseHTTPRequestHandler):
@@ -32,9 +38,18 @@ class Files(http.server.BaseHTTPRequestHandler):
         agent = self.headers.get("User-Agent")
         names = sorted(name.lower() for name in self.headers)
         print(f"{port} GET {self.path} agent={agent!r} headers={names}", flush=True)
-        how, _, name = self.path.lstrip("/").partition("/")
+        path = LIVE["path"] if self.path == "/updates/stable.feed" else self.path.lstrip("/")
+        how, _, name = path.partition("/")
+        if how in ("live", "certificate"):
+            if how == "live":
+                LIVE["path"] = name
+            else:
+                CONTEXT.load_cert_chain(f"/keys/{name}.crt", "/keys/server.key")
+            self.send_response(204)
+            self.end_headers()
+            return
         if how not in ("cut", "stall", "endless", "more", "moved", "http"):
-            how, name = "", self.path.lstrip("/")
+            how, name = "", path
         if how in ("moved", "http"):
             self.send_response(302)
             to = "http://updates.test/" if how == "http" else "/"
@@ -106,10 +121,9 @@ class Proxies(socketserver.ThreadingTCPServer):
 
 def main():
     secure = Server(("", 443), Files)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain("/keys/server.crt", "/keys/server.key")
+    CONTEXT.load_cert_chain("/keys/server.crt", "/keys/server.key")
     # In the handler's thread, so that one slow hello does not hold up the others.
-    secure.socket = context.wrap_socket(
+    secure.socket = CONTEXT.wrap_socket(
         secure.socket, server_side=True, do_handshake_on_connect=False
     )
     for server in (Server(("", 80), Files), Proxies(("", 3128), Proxy)):

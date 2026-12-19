@@ -72,6 +72,7 @@ impl Server {
                     requests.lock().unwrap().push(head);
                     // The other side may hang up whenever it likes.
                     let _ = send(stream.get_mut(), answer(&path));
+                    hang_up_later();
                 });
             }
         });
@@ -90,6 +91,12 @@ impl Server {
 }
 
 type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+
+/// As servers do, unasked, while the other side may be about to ask for the next thing.
+#[allow(clippy::disallowed_methods)] // a moment is a moment
+fn hang_up_later() {
+    thread::sleep(Duration::from_millis(20));
+}
 
 fn read_head(stream: &mut BufReader<Tls>) -> Option<String> {
     let mut head = String::new();

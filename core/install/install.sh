@@ -132,7 +132,9 @@ install_pacer() {
   mv -f "$work/pacer" "$program" || fail "cannot write $program"
 
   say "Pacer $version is installed at $program${before:+ (it was $before)}."
-  say 'It keeps itself up to date.'
+  # What becomes of a daemon that runs, and whether Pacer updates itself from now on. Only
+  # the program knows what was set, and whether there is a daemon to do it.
+  "$program" update --finish </dev/null 2>/dev/null || :
   case ":$PATH:" in
     *":$bin:"*)
       found=$(command -v pacer || :)
