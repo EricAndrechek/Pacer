@@ -10,8 +10,8 @@ use pacer_ports::Pass;
 use super::answers::{self, Around, Missing};
 use super::checkpoint::{GivenBy, Name, SoFar};
 use super::files::Part;
-use super::refusals;
 use super::wire::{Line, Refusal, Retry};
+use super::{cost_state, refusals};
 use crate::provider;
 
 /// Most of a transcript is prompts, tool output and Claude Code's own notes. These
@@ -24,6 +24,7 @@ struct Words {
     title: Finder<'static>,
     agent_name: Finder<'static>,
     api_error: Finder<'static>,
+    cost_state: Finder<'static>,
 }
 
 static WORDS: LazyLock<Words> = LazyLock::new(|| Words {
@@ -32,9 +33,10 @@ static WORDS: LazyLock<Words> = LazyLock::new(|| Words {
     title: Finder::new(r#"-title""#),
     agent_name: Finder::new(r#""agent-name""#),
     api_error: Finder::new(r#""api_error""#),
+    cost_state: Finder::new(r#""cost-state""#),
 });
 
-/// Names and retries are short lines, so a long one need not be searched for them.
+/// Names, retries and totals are short lines, so a long one need not be searched for them.
 const SHORT: usize = 16 * 1024;
 
 pub struct Reader<'a> {
@@ -94,7 +96,10 @@ impl<'a> Reader<'a> {
             || has(&WORDS.answer)
             || self.changes_turn(raw)
             || raw.len() < SHORT
-                && (has(&WORDS.title) || has(&WORDS.agent_name) || has(&WORDS.api_error))
+                && (has(&WORDS.title)
+                    || has(&WORDS.agent_name)
+                    || has(&WORDS.api_error)
+                    || has(&WORDS.cost_state))
     }
 
     /// Every result of a tool repeats the prompt it belongs to, so most say only
@@ -122,6 +127,13 @@ impl<'a> Reader<'a> {
                     self.keep(error.map(|error| vec![error]));
                 }
             }
+            Some("cost-state") => match cost_state::totals(raw, self.so_far.at, self.writer) {
+                Ok(totals) => self.keep(Ok(totals)),
+                // No request is missing for it, so nobody need be told.
+                Err(Missing(name)) => {
+                    self.drift.insert(format!("missing cost-state {name}"));
+                }
+            },
             Some("custom-title") => self.named(line, GivenBy::Person, line.custom_title.get()),
             Some("agent-name") => self.named(line, GivenBy::Agent, line.agent_name.get()),
             Some("ai-title") => self.named(line, GivenBy::Model, line.ai_title.get()),

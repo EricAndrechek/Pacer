@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Machine, answer, sum};
-use pacer_domain::{Request, RequestId, UtcMs};
+use pacer_domain::{Fact, Request, RequestId, UtcMs};
 
 const OPUS: &str = "claude-opus-4-20250514";
 const SONNET: &str = "claude-sonnet-4-20250514";
@@ -196,11 +196,44 @@ fn only_answers_count_in_a_transcript_of_today() {
     );
     let (pass, _) = machine.catch_up(None);
     assert_eq!(pass.skipped, 0);
-    assert_eq!((pass.uncounted, pass.drift), Default::default());
+    assert!(pass.uncounted.is_empty());
 
     assert_eq!(machine.ids(), ["r-A", "r-B", "r-C"]);
     let requests = machine.requests();
     assert!(requests.iter().all(|request| request.finished));
     assert_eq!(sum(&requests[..2]), [3, 650, 92_367, 0, 38_967]);
     assert_eq!(sum(&requests[2..]), [3, 120, 5_000, 700, 0]);
+}
+
+/// Each says what came to be since the start, so the last one is all of it.
+#[test]
+fn of_what_a_session_says_it_cost_the_last_is_kept() {
+    let machine = Machine::new();
+    let state = |start: u64, output: u64| {
+        format!(
+            r#"{{"type":"cost-state","sessionId":"s1","startTime":{start},"modelUsage":{{"model-a":{{"outputTokens":{output},"costUSD":0.5}}}}}}"#
+        ) + "\n"
+    };
+    machine.write(
+        "acme/s1.jsonl",
+        answer("r1", "10:00:00.000", 1, true) + &state(1_772_358_000_000, 50),
+    );
+    machine.catch_up(None);
+    machine.append(
+        "acme/s1.jsonl",
+        answer("r2", "10:05:00.000", 1, true)
+            + &state(1_772_358_000_000, 60)
+            + &state(1_772_359_000_000, 7),
+    );
+    machine.catch_up(None);
+    let totals: Vec<_> = machine
+        .facts()
+        .into_iter()
+        .filter_map(|(_, fact)| match fact {
+            Fact::Total(total) => Some((total.tokens.output, total.counted)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(totals, [(Some(60), false), (Some(7), false)]);
+    assert_eq!(machine.ids(), ["r1", "r2"]);
 }

@@ -9,6 +9,7 @@
 mod answers;
 mod batches;
 mod checkpoint;
+mod cost_state;
 mod files;
 mod lines;
 pub(crate) mod loose;

@@ -75,6 +75,16 @@ fn the_first_run_reads_everything_and_the_next_only_what_is_new() {
     assert_eq!(home.requests(), 5);
 }
 
+/// It has the requests in it that are counted already.
+#[test]
+fn what_claude_code_says_a_session_cost_is_in_no_sum() {
+    let home = some_work();
+    let before = home.json("usage all");
+    let state = r#"{"type":"cost-state","sessionId":"s1","startTime":1772366400000,"totalCostUSD":9.5,"modelUsage":{"claude-opus-4-5-20251101":{"inputTokens":500,"outputTokens":600,"costUSD":9.5}}}"#;
+    home.transcript("acme/s1.jsonl", &[state.to_owned()]);
+    assert_eq!(home.json("usage all"), before);
+}
+
 #[test]
 fn a_table_for_people() {
     let home = some_work();

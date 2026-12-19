@@ -86,6 +86,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("read in                {took:.1?}");
     println!("transcripts            {}", checkpoints.len());
     println!("lines skipped          {}", pass.skipped);
+    println!("not opened             {}", pass.unread);
     println!("batches                {batches}");
     println!("facts handed over      {handed_over}");
     println!("facts                  {}", facts.len());
@@ -138,6 +139,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
     for (name, count) in names.iter().zip(sum) {
         println!("{name:<22} {count}");
+    }
+    for name in &pass.uncounted {
+        println!("not counted: {name}");
     }
     for drift in &pass.drift {
         println!("drift: {drift}");
