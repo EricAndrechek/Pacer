@@ -58,6 +58,7 @@ install/test/real.sh OTHER                # two versions of Pacer and its daemon
 install/test/service.sh OTHER             # after real.sh: the daemon under systemd
 install/test/setup.sh PROGRAM             # setup and doctor; its first lines say of which build
 install/test/online.sh OTHER              # the daemon, two logins, and stand-ins for the servers
+MACHINE=logins-machine.sh install/test/online.sh OTHER   # whose work it is when logins change
 install/test/reports.sh OTHER             # crash reports and usage data, with a stand-in for both
 ```
 

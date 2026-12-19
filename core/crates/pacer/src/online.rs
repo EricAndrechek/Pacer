@@ -146,10 +146,12 @@ pub fn will_ask(here: &Locations) -> [bool; 2] {
         }),
         false => [true; 2],
     };
-    let logins = logins_here(here, SystemClock.now());
-    let missing = LoginState::Not(pacer_source_claude::NoLogin::Missing);
-    let has_login = logins.iter().any(|login| login.state != missing);
-    [CAN && on[0] && has_login, CAN && on[1]]
+    let has_login = || {
+        let logins = logins_here(here, SystemClock.now());
+        let missing = LoginState::Not(pacer_source_claude::NoLogin::Missing);
+        logins.iter().any(|login| login.state != missing)
+    };
+    [CAN && on[0] && has_login(), CAN && on[1]]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +192,11 @@ fn show() -> Result<String, Failure> {
         can: CAN,
         on,
         daemon_runs: pacer_client::any_daemon(&here.data).is_some(),
-        logins: logins_here(&here, now),
+        // Where nobody is to ask with them they are not read.
+        logins: match CAN && on[0] {
+            true => logins_here(&here, now),
+            false => vec![],
+        },
         now,
         prices: prices.checked(),
     }))

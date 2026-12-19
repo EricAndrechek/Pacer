@@ -31,7 +31,8 @@ from the facts, so it can change at any time and correct what came before.
   something older can count until the limit is told again. And what waited in the inbox when it
   was set back looks like written by a clock that was ahead. One that was ahead, when no Pacer ran
   between its being put right and the time that it had shown: those dates look like any other.
-  What was seen of the machine and of folders keeps its date, and requests follow the links.
+  What was seen of the machine and of folders keeps its date. A request does too, and is
+  whoever's is linked at that time: one that a wrong clock dated can be the wrong one's.
   And an answer in the very minute that a wrong clock gave to an earlier one of the same limit is
   taken for a copy of that, as the minute is in a reading's key: the limit is right again with
   the next answer.
@@ -79,6 +80,15 @@ from the facts, so it can change at any time and correct what came before.
 - **Work from before the login was first seen** has no account. Claude Code writes its file
   anew every few hours, so after an installation that is nearly all of it. With one account
   it was probably that one's, but nothing says so.
+- **Whose work it is while nobody looks.** With no daemon the last one who was known stays it,
+  until a daemon looks and puts it right. With claude-swap's log that is so with limits off
+  too: somebody who signs in by hand between two of its switches is not seen. Nor is, while
+  nobody looks, somebody who was there between one login and the same one again, as after a
+  copy of the file was put back. When `limits-asked.json` is lost, so is the last look.
+- **A session with a login of its own**, from `CLAUDE_CODE_OAUTH_TOKEN` or with an API key, is
+  counted as the ordinary login's unless the plugin hears whose it is.
+- **A session that is not heard any more** (`unheard`, as behind another base URL): its
+  limits are nobody's then, and its requests stay with the last account that it named.
 - **An account that only the file knows.** Claude Code's login says the plan and not whose it
   is. Its account is known after the first answer, or from claude-swap's list: with limits
   turned off and no switcher, its plan is not shown.

@@ -1,5 +1,5 @@
 """The servers that Pacer asks for limits and prices, as far as it can tell. Runs in a
-container; see online.sh. Knows the logins that online-machine.sh made up, and the real
+container; see online.sh. Knows the logins that the scripts for the machine made up, and the real
 server's rule: a token that asks twice within five minutes is sent away.
 
 Every request goes to the log: when, which server, which login, and what was said. In
@@ -16,6 +16,7 @@ HOW = pathlib.Path("/how")
 TOKENS = {
     "sk-ant-oat01-MARKER-acme": ("acme", 39.0),
     "sk-ant-oat01-MARKER-globex": ("globex", 71.0),
+    "sk-ant-oat01-MARKER-initech": ("initech", 5.0),
 }
 LAST = {}
 HEADERS = {

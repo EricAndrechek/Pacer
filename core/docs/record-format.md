@@ -71,7 +71,10 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 - **account**: from `at` on, a session, or else a login (`login`; absent for the machine's
   ordinary one), belonged to `account`. `plan` is what people call the plan it was on then,
   and `name` what the account is called, such as its organization's name; each only where
-  something said it. The provider's own words for the plan are extras.
+  something said it. The provider's own words for the plan are extras. **Without `account`
+  nobody is known from `at` on:** another one may have signed in. That is no name and no
+  account of its own. What was used from there on is nobody's until the next link, and a
+  name that is heard later takes the same key.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a
   new clone does.
 - **error**: without `source` it is from the agent's own record. Another source's has it, and
@@ -98,7 +101,7 @@ writers of both (a setting does not):
 | request | the finished one, else the higher `reader`, else the larger `out`, else the earliest |
 | limit | the latest, then the higher share |
 | total | the latest, then the higher `reader`, then the larger `out` |
-| account | the better evidence: person, response, login_file, switcher, reset_time |
+| account | the one with an `account`, then the better evidence: person, response, login_file, switcher, reset_time |
 | setting | the latest, then the larger `writer` |
 | any, still tied | write each one's fields, without `v`, `t`, `key` and the writers, as JSON sorted by name: the one that sorts first as bytes (setting: last) |
 

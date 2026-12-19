@@ -35,9 +35,31 @@ into issues. With `no_network` both say that a proxy has to be set where `pacer 
 One that ended, or that the server does not accept any more, is left alone until its file
 changes. Files are looked at every five seconds.
 
+**With `limits off` Claude Code's logins are not read,** by the daemon or by a command.
+claude-swap's list and log are, as they say when it switched.
+
 **Whose a login is** the answer says (`anthropic-organization-id`), or claude-swap's list.
 It is stored as a link from a moment on, with the plan and the organization's name, so what a
 session used before a switch stays with the account of then.
+
+**Work is never counted as somebody's who may not have done it.** Who signed in can be heard
+late or never: the server refuses, there is no network, limits are off, no daemon runs. So
+what was seen at the last look is kept in `limits-asked.json`: a piece of the hash of the
+token, until when the sign-in lasts (`refreshTokenExpiresAt`), one of the plan and scopes, and
+when that was. It is written down when something changes, and every five minutes. Then:
+
+| What a look finds | Whose the work is |
+| --- | --- |
+| the same token, or one with the same end, plan and scopes: renewed | the same one's, also for the time nobody looked |
+| any other login | nobody's from the last look until its file came, then its own. Its name goes there when it is heard, or never |
+| no login | nobody's from the last look on |
+| limits are off | nobody's from the last look on, until they are on again |
+| claude-swap's log says when it was put there | as the log has it |
+
+A file's date counts where it can be right: after the last look and not after now. Else it is
+now that the login came. Where now is earlier than the last look was, either clock can be the
+wrong one, and a new login gets no name until the server's answer shows the same time
+(`Date`), or that time has come.
 
 ## How often
 
