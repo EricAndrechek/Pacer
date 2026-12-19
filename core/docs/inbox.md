@@ -25,6 +25,7 @@ written over and the inbox cannot grow.
 | --- | --- | --- |
 | `plugin-<slot>-<account>-<model>.json` | the last of five minutes | 288 for each pair, a day |
 | `plugin-<session>-<ms>.json` | a session's first, and its first after it changed account: whose its requests are | none is added once 2,000 files wait |
+| `usage-<slot>-<group>.json` | the same, from a plugin that the answers are kept from | 768, an hour |
 | `statusline-<slot>-<group>.json` | the last of five minutes for one of 64 groups of sessions | 768, an hour |
 
 `slot` counts five minutes from 1970 and starts again at its maximum. Limits reset on multiples of
@@ -36,11 +37,32 @@ five minutes, so the first reading after a reset does not write over the last on
 - **The plugin** writes `{"v":1,"at":<ms>,"session":…,"client":<Claude Code's version>,`
   `"account":<organization>,"model":…,"status":<HTTP>,`
   `"limits":{<header without "anthropic-ratelimit-">:<value>}}`. Its files can be seen half written.
+- **Where the answers are kept from the plugin,** it writes `{"v":1,"at":<ms>,"session":…,"client":…,`
+  `"usage":[{"kind":<window>,"percentUsed":41,"resetsAt":"2026-…Z"},…]}`: what Claude Code gives to
+  every plugin after each answer (`session.measure`). Next section.
 - **The step** writes what Claude Code gave the statusline, byte for byte, under a name with a dot
   in front, and renames it. The file's time is when, in whole seconds; the nanoseconds are
   FNV-1a of the `"rate_limits"` object, modulo 10⁹, so that one `stat` tells the next redraw
   whether there is anything to write.
 - **Another source** takes a prefix of its own. Pacer leaves names it does not know.
+
+## Where the answers are kept from the plugin
+
+For a Team or Enterprise login, and with managed settings of any kind, Claude Code does not show a
+person's own plugins what the model answers: `http.fetch` is not raised for it (2.1.321, 2.1.353).
+Pacer leaves it at that, and looks for neither the answers nor whose they are in another way. What is
+given to every plugin is what the statusline has: the limits of five hours and a week, and no
+account.
+
+- It is told only if no answer was heard in the last hour, so never both for one answer. An hour,
+  because somebody can sign in to another account under a running session.
+- Only when the cost or a limit changed, which is after each answer and each refusal. An idle session
+  and one just continued raise nothing.
+- The plugin waits until it is written, and so does the end of a `claude -p`.
+- The source is `plugin-usage`. The readings have a session and no account, as a statusline's, and find
+  it by their session if anything names it.
+- A model's own weekly limit is missing. `pacer doctor` and `pacer setup` say so, and setup does not
+  offer the statusline step, which knows no more.
 
 ## Taking in
 
