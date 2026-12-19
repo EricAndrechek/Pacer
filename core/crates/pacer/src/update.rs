@@ -12,6 +12,7 @@ mod automatic;
 #[cfg(feature = "self-update")]
 mod newer;
 
+pub mod trouble;
 pub use automatic::once_a_daemon_runs;
 
 use std::ffi::OsString;
