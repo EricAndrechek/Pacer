@@ -29,12 +29,25 @@ enum LiveRenderMode {
         case feedback
         /// The first tab, whole.
         case dashboard
+        /// The tabs.
+        case history, models
+        /// The detail of today, and that of the session that cost the most today: all of it, where
+        /// the app has as much as fits.
+        case day, session
+        /// The Projects tab.
+        case projects
+        /// The detail of the project that cost the most.
+        case project
+        /// The sheets over the Projects tab, to join projects and to make collections.
+        case projectSheets
     }
 
     private struct Picture {
         var name: String
         var width: CGFloat
         var scheme = ColorScheme.dark
+        /// Of all accounts together, in light colors too.
+        var isAlsoLight = false
         var view: AnyView
     }
 
@@ -55,7 +68,11 @@ enum LiveRenderMode {
             // The same end of it in a file's name as in the name that the daemon gives.
             let name = account.map { String($0.suffix(4)) } ?? "all"
             for page in pages {
-                if let picture = picture(of: page) { await draw(picture, as: "\(page.rawValue)-\(name)") }
+                guard var picture = await picture(of: page) else { continue }
+                await draw(picture, as: "\(page.rawValue)-\(name)")
+                guard picture.isAlsoLight, account == nil else { continue }
+                picture.scheme = .light
+                await draw(picture, as: "\(page.rawValue)-\(name)-light")
             }
         }
         for page in pages {
@@ -77,7 +94,7 @@ enum LiveRenderMode {
         }
         await report("nothing") { await OffscreenRenderer.settle(seconds: seconds) }
         for page in pages {
-            guard let picture = picture(of: page) else { continue }
+            guard let picture = await picture(of: page) else { continue }
             await report(page.rawValue) {
                 await OffscreenRenderer.hold(picture.view, width: picture.width, for: seconds)
             }
@@ -94,7 +111,7 @@ enum LiveRenderMode {
         }
     }
 
-    private static func picture(of page: Page) -> Picture? {
+    private static func picture(of page: Page) async -> Picture? {
         switch page {
         case .label:
             // As high as a menu bar, and at its start.
@@ -125,21 +142,52 @@ enum LiveRenderMode {
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
         case .dashboard:
-            Picture(name: "", width: 1200, view: AnyView(DashboardView()))
-        case .sidebar, .feedback:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(DashboardView()))
+        case .sidebar, .feedback, .projectSheets:
             nil
+        case .history:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(
+                HistoryView().frame(height: 1650)))
+        case .models:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ModelsView()))
+        case .day:
+            Picture(name: "", width: 660, isAlsoLight: true, view: AnyView(
+                DayDetailView(day: PacerToday.shared.key).frame(height: 1700)))
+        case .session:
+            Picture(name: "", width: 620, view: AnyView(
+                SessionDetailView(id: await dearestSession() ?? "none", project: "its project").frame(height: 760)))
+        case .projects:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ProjectsView()))
+        case .project:
+            Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
         }
+    }
+
+    private static func dearestSession() async -> String? {
+        let today = DayUsed.Question(account: UsageScope.shared.accountId, day: PacerToday.shared.key)
+        return try? await DayUsed(CoreFeed.shared.client, today).sessions.max { $0.cost < $1.cost }?.id
+    }
+
+    private static func dearestProject() async -> ProjectDetailView {
+        let tab = ProjectsTab.Question(account: UsageScope.shared.accountId, range: .ninetyDays)
+        let first = try? await ProjectsTab(CoreFeed.shared.client, tab).rows.first
+        return ProjectDetailView(id: first?.id ?? "none", name: first?.label ?? "its project", range: tab.range)
     }
 
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .frame: []
-        case .dashboard:
-            [Picture(name: "light", width: 1200, scheme: .light, view: AnyView(DashboardView())),
-             Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
+        case .label, .menu, .frame, .models, .day, .session, .project: []
+        case .dashboard: [Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
+        case .history: [Picture(name: "collection", width: 1200, view: AnyView(CollectionRender()))]
         case .sidebar: sidebars
         case .feedback: feedbackWindows
+        case .projects: ProjectsRender.states.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
+        case .projectSheets: ProjectsRender.sheets.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
         }
     }
 
@@ -206,6 +254,19 @@ private struct SidebarRender: View {
             .background(Color(nsColor: .windowBackgroundColor))
             // As it appears: they are drawn one after another.
             .onAppear { UpdateStatus.shared.forced = state }
+    }
+}
+
+/// History through the first collection that there is.
+private struct CollectionRender: View {
+    var body: some View {
+        HistoryView()
+            .frame(height: 1650)
+            .task {
+                let all = try? await CoreFeed.shared.client.collections().collections
+                ProjectsPageState.shared.collectionFilter = all?.first?.id ?? ""
+            }
+            .onDisappear { ProjectsPageState.shared.collectionFilter = "" }
     }
 }
 

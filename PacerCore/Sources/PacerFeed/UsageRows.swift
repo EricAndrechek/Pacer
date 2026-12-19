@@ -47,15 +47,22 @@ public extension Usage {
         return rows.map { row in
             let project = row.project.flatMap { known[$0] }
             return row.asPath(id: row.project ?? Self.unknown, label: project?.name ?? Self.unknown,
-                              place: project?.path ?? project?.repository)
+                              place: project?.path ?? project?.repository, folder: project?.path)
         }
     }
 
-    /// One for each folder an agent ran in, of an answer `by: [.folder]`. The id is its path.
-    var folderRows: [PathUsageRow] {
-        rows.map { row in
-            let folder = row.folder ?? Self.unknown
-            return row.asPath(id: folder, label: pacerShortPath(folder), place: row.folder)
+    /// One for each place in a project, of an answer `by: [.subfolder]`.
+    var subfolderRows: [PathUsageRow] {
+        let known = Dictionary((subfolders ?? []).map { ($0.id, $0) }) { first, _ in first }
+        return rows.map { row in
+            let id = row.subfolder ?? ""
+            let trees = known[id]?.worktrees ?? 0
+            let used = row.breakdown
+            return PacerUsageRow(
+                id: id, label: row.subfolder.map { $0.isEmpty ? "(root)" : $0 } ?? Self.unknown,
+                subtitle: trees == 0 ? nil : "+\(trees) worktree\(trees == 1 ? "" : "s")",
+                tokens: used.tokens, costParts: used.cost, cost: row.costUSD ?? 0,
+                extra: PacerPathExtra(sessions: row.sessions, path: known[id]?.path))
         }
     }
 
@@ -84,11 +91,11 @@ public extension Usage {
 }
 
 private extension Usage.Row {
-    func asPath(id: String, label: String, place: String?) -> PathUsageRow {
+    func asPath(id: String, label: String, place: String?, folder: String?) -> PathUsageRow {
         let used = breakdown
         return PacerUsageRow(
             id: id, label: label, subtitle: place,
             tokens: used.tokens, costParts: used.cost, cost: costUSD ?? 0,
-            extra: PacerPathExtra(sessions: sessions))
+            extra: PacerPathExtra(sessions: sessions, path: folder))
     }
 }

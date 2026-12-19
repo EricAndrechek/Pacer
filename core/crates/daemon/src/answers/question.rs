@@ -18,6 +18,9 @@ pub const DIMS: [(&str, Dim); 6] = [
     ("folder", Dim::Folder),
 ];
 
+/// Where in its project a folder is. Only for `by`.
+const SUBFOLDER: &str = "subfolder";
+
 const GRAINS: [(&str, Grain); 5] = [
     ("all", Grain::Whole),
     ("month", Grain::Month),
@@ -99,6 +102,8 @@ pub struct Question {
     pub time: Stretch,
     pub grain: Grain,
     pub by: Vec<Dim>,
+    /// The folders in `by` are told as where they are in their projects.
+    pub subfolders: bool,
     /// Several of one kind add up.
     pub only: Vec<(Dim, String)>,
 }
@@ -109,8 +114,10 @@ impl Question {
             time: Stretch::default(),
             grain: Grain::Whole,
             by: Vec::new(),
+            subfolders: false,
             only: Vec::new(),
         };
+        let mut is_by_folder = false;
         for (name, value) in asked {
             let dim = find(&DIMS, &name);
             match name.as_str() {
@@ -124,7 +131,11 @@ impl Question {
                 }
                 "by" => {
                     for word in value.split(',') {
-                        let dim = find(&DIMS, word).ok_or_else(|| no_such(&name, word, &DIMS))?;
+                        let known = DIMS.into_iter().chain([(SUBFOLDER, Dim::Folder)]);
+                        let known: Vec<_> = known.collect();
+                        let dim = find(&known, word).ok_or_else(|| no_such(&name, word, &known))?;
+                        question.subfolders |= word == SUBFOLDER;
+                        is_by_folder |= word == "folder";
                         if !question.by.contains(&dim) {
                             question.by.push(dim);
                         }
@@ -139,7 +150,18 @@ impl Question {
                 },
             }
         }
+        if question.subfolders && is_by_folder {
+            return Err("\"by\" has \"folder\" or \"subfolder\", not both\n".into());
+        }
         Ok(question)
+    }
+
+    /// What `dim` of `by` is called.
+    pub fn by_word(&self, dim: Dim) -> &'static str {
+        match dim {
+            Dim::Folder if self.subfolders => SUBFOLDER,
+            _ => word(&DIMS, dim),
+        }
     }
 
     pub fn grain_word(&self) -> &'static str {
@@ -188,10 +210,6 @@ fn seconds(name: &str, value: &str) -> Result<i64, String> {
     })
 }
 
-pub fn dim_word(dim: Dim) -> &'static str {
-    word(&DIMS, dim)
-}
-
 fn find<T: Copy>(words: &[(&str, T)], word: &str) -> Option<T> {
     let found = words.iter().find(|(known, _)| *known == word);
     found.map(|(_, meaning)| *meaning)
@@ -232,13 +250,18 @@ mod tests {
         let only = ["a", "b"].map(|id| (Dim::Model, id.to_owned()));
         assert_eq!(asked.only, only);
         assert_eq!(read("").unwrap().grain, Grain::Whole);
+        let asked = read("by=project,subfolder").unwrap();
+        assert_eq!(asked.by, [Dim::Project, Dim::Folder]);
+        assert_eq!(asked.by_word(Dim::Folder), "subfolder");
     }
 
     #[test]
     fn what_is_not_known_is_refused_with_what_is() {
         for (query, word) in [
             ("grain=week", "quarter"),
-            ("by=model,place", "folder"),
+            ("by=model,place", "subfolder"),
+            ("by=folder,subfolder", "not both"),
+            ("subfolder=web", "folder"),
             ("since=2026-01-01", "from"),
             ("from=yesterday", "2026-12-18"),
             ("to=2026-12-18T09:00", "2026-12-18"),

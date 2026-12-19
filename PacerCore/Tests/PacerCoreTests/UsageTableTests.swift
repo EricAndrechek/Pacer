@@ -4,8 +4,8 @@ import Testing
 @testable import PacerCore
 @testable import PacerUI
 
-// The shared usage table's pure parts: which number each column is, how
-// every column sorts, and that History's ranking agrees with the table.
+// The shared usage table's pure parts: which number each column is, and how
+// every column sorts.
 
 @Suite("Usage table columns")
 struct UsageColumnTests {
@@ -106,7 +106,6 @@ struct UsageColumnTests {
         #expect(UsageColumn.outputShare.rawValue == "outShare")
         #expect(UsageColumn(storedId: "outShare") == .outputShare)
         #expect(PacerUsageSort(column: "outShare", descending: true) == PacerUsageSort(.outputShare, descending: true))
-        #expect(TopDaysSort(stored: "outShare") == .outShare)
         // The header says what the one number is.
         #expect(UsageColumn.outputShare.headerHelp == "Output's share of the cost")
         // The cell is that share, whole, and what it sorts by is the same
@@ -257,9 +256,6 @@ struct UsageColumnTests {
         // A sort a screen stored under it sorts by Hit %.
         let stored = PacerUsageSort(column: "writeShare", descending: false)
         #expect(stored == PacerUsageSort(.cacheHitRate, descending: false))
-        #expect(TopDaysSort(stored: "writeShare") == .hitRate)
-        #expect(TopDaysSort(stored: "nonsense") == .cost)
-        #expect(TopDaysSort(stored: "date") == .date)
     }
 
     @Test("the token parts run in the parts' own order, Cache write before its two tiers")
@@ -418,64 +414,6 @@ struct UsageTableSortTests {
         let data: Data = try JSONEncoder().encode(sort)
         let back: PacerUsageSort = try JSONDecoder().decode(PacerUsageSort.self, from: data)
         #expect(back == sort)
-    }
-}
-
-@Suite("Top days ranking agrees with the table")
-struct TopDaysTableAgreementTests {
-
-    /// Ties in cost and in total, so the tiebreak is exercised too.
-    static let days: [DayTotal] = [
-        DayTotal(date: "2026-10-01", cost: 5,
-                 tokens: TokenBreakdown(inputTokens: 9, outputTokens: 1, cacheReadTokens: 7,
-                                        cacheCreation5mTokens: 3, cacheCreation1hTokens: 0),
-                 costParts: CostComponents(input: 1, output: 1, cacheRead: 2, cacheWrite5m: 1)),
-        DayTotal(date: "2026-10-02", cost: 5,
-                 tokens: TokenBreakdown(inputTokens: 1, outputTokens: 9, cacheReadTokens: 3,
-                                        cacheCreation5mTokens: 0, cacheCreation1hTokens: 7),
-                 costParts: CostComponents(input: 1, output: 1, cacheRead: 2, cacheWrite5m: 1)),
-        DayTotal(date: "2026-10-03", cost: 2,
-                 tokens: TokenBreakdown(inputTokens: 4, outputTokens: 4, cacheReadTokens: 4,
-                                        cacheCreation5mTokens: 4, cacheCreation1hTokens: 4),
-                 costParts: CostComponents(output: 1, cacheRead: 0.5, cacheWrite1h: 0.5)),
-        DayTotal(date: "2026-09-30", cost: 8,
-                 tokens: TokenBreakdown(inputTokens: 2, outputTokens: 2, cacheReadTokens: 9,
-                                        cacheCreation5mTokens: 7, cacheCreation1hTokens: 0),
-                 costParts: CostComponents(input: 3, output: 1, cacheRead: 3, cacheWrite5m: 1)),
-        // Nothing spent: no share, which must sort the same way in both.
-        DayTotal(date: "2026-09-29", cost: 0,
-                 tokens: TokenBreakdown(inputTokens: 5), costParts: .zero),
-    ]
-
-    @Test("every sort, both directions, gives the table's order")
-    func agree() {
-        let rows: [PacerUsageRow<PacerUsageNoExtra>] = Self.days.map {
-            PacerUsageRow(id: $0.date, label: "day", sortLabel: $0.date, tokens: $0.tokens,
-                          costParts: $0.costParts, cost: $0.cost)
-        }
-        for sort in TopDaysSort.allCases {
-            for descending in [false, true] {
-                let ranked: [String] = DayRanking.ranked(Self.days, by: sort, descending: descending).map(\.date)
-                let tableSort = PacerUsageSort(sort.column, descending: descending)
-                let table: [String] = rows.sortedForUsageTable(tableSort).map(\.id)
-                #expect(ranked == table, "\(sort.rawValue) descending=\(descending)")
-            }
-        }
-    }
-
-    @Test("the persisted raw values carry over, and map to columns and back")
-    func rawValues() {
-        #expect(TopDaysSort(rawValue: "date") == .date)
-        #expect(TopDaysSort(rawValue: "tokens") == .tokens)
-        #expect(TopDaysSort(rawValue: "cost") == .cost)
-        for sort in TopDaysSort.allCases {
-            #expect(TopDaysSort(column: sort.column) == sort)
-        }
-        #expect(TopDaysSort.date.column == .name)
-        #expect(TopDaysSort.tokens.column == .tokens)
-        // Every table column but the label is a Top days sort.
-        let columns: Set<UsageColumn> = Set(TopDaysSort.allCases.map(\.column))
-        #expect(columns == Set(UsageColumn.allCases))
     }
 }
 

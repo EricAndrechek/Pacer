@@ -387,6 +387,7 @@ Pacer can draw its own views, off-screen, to PNGs:
 make render-live                           # every page, all accounts together and then each
 make render-live PAGES=menu SCOPES=all     # or name them
 make render-live PAGES=menu HOLD=60        # what the page costs while it is open, no pictures
+make render-live PAGES=models SETTINGS=pacer.models.grouping=family   # with settings for this run only
 ```
 
 They land in `screenshots/live/` (gitignored) and an agent can open them with its file tools, never

@@ -18,12 +18,8 @@ public func pacerCollectionColor(seed: String, hex: String? = nil) -> Color {
     return pacerGeneratedColor(seed)
 }
 
-/// Stable color for a project. Precedence: an explicit user `hex` wins;
-/// else a color is *generated* from the recorded `seed` (frozen in
-/// `ProjectMeta` — the git remote URL or path captured when the project
-/// was first seen), else from the live canonical path before the seed is
-/// recorded. Anchoring on the recorded seed means a folder rename, remote
-/// change, or rank shuffle never recolors the project.
+/// Stable color for a project: an explicit `hex` wins, else a color is *generated* from `seed`,
+/// which is its repository's address or its folder, so it is the same on every screen.
 ///
 /// Projects are high-cardinality (dozens, 5+ in one donut), so a fixed
 /// palette collides badly — the birthday paradox gives a same-color pair
@@ -35,9 +31,9 @@ public func pacerCollectionColor(seed: String, hex: String? = nil) -> Color {
 /// `pacerColorPalette` as a hand override; models get a curated
 /// family-hue scheme — see `pacerModelColor` — because their ids are
 /// globally stable and worth naming.)
-public func pacerProjectColor(path: String, seed: String? = nil, hex: String? = nil) -> Color {
+public func pacerProjectColor(seed: String, hex: String? = nil) -> Color {
     if let hex, let c = Color(pacerHex: hex) { return c }
-    return pacerGeneratedColor(seed ?? path)
+    return pacerGeneratedColor(seed)
 }
 
 /// Anchor points sampled from Apple's macOS system colors converted to

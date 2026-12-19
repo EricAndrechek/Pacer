@@ -26,7 +26,7 @@ import Foundation
 ///         if let d = v.as(String.self), let text = axis.labelIfMarked(d) { Text(text) }
 ///     } } }
 /// ```
-public struct PacerDateAxis {
+public struct PacerDateAxis: Equatable, Sendable {
     /// The `YYYY-MM-DD` x-values to place a mark at (a subset of the input).
     public let values: [String]
     private let marked: Set<String>

@@ -105,19 +105,7 @@ targets:
           # Still on the old store, and so not built: each stays where it is until the package
           # that rewrites it takes its line off this list, which then is gone
           # (docs/mac-app-design.md, "The order of work").
-          - "Views/HistoryView.swift"                       # history
-          - "Views/HeatmapCard.swift"                       # history
-          - "Views/DayDetailView.swift"                     # history
-          - "Views/ProjectsView.swift"                      # projects
-          - "Views/ProjectDetailView.swift"                 # projects
-          - "Views/ProjectAliasManager.swift"               # projects
-          - "Views/ProjectStatusBadge.swift"                # projects
-          - "Views/CollectionEditor.swift"                  # projects
-          - "Views/CollectionsManager.swift"                # projects
-          - "Views/ModelsView.swift"                        # models
-          - "Views/SessionDetailView.swift"                 # sheets
           - "Views/SettingsView.swift"                      # settings
-          - "Settings/BulkMergeSheet.swift"                 # settings
           - "Background/AdminShell.swift"                   # settings
           - "Views/WelcomeCard.swift"                       # setup
           - "Background/WidgetExtensionRelauncher.swift"    # widgets

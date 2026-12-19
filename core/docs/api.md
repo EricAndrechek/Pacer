@@ -255,7 +255,7 @@ with all there ever was.
 | --- | --- |
 | `from`, `to` | A day of this computer's time zone, `2026-12-18`, and both are in it. Or a moment, `2026-12-18T09:00:00Z`, and `to` is the first one that is not. Use is kept by the quarter of an hour, so a moment within one means all of it; `from` and `to` of the answer say what it is about. |
 | `grain` | `all` (the usual), `month`, `day`, `hour` or `quarter`. Hours are those on the clock here, which can begin in the middle of one of UTC. |
-| `by` | Any of `agent`, `account`, `project`, `model`, `session` and `folder`, with commas. |
+| `by` | Any of `agent`, `account`, `project`, `model`, `session` and `folder`, with commas. Or `subfolder` in the place of `folder`: where in its project an agent ran, which is one in all worktrees of a repository. |
 | the same six names | Only what is of that one. Several of one add up: `model=a&model=b`. `account` as everywhere here; the others are whole ids, as the rows have them. A `folder` is one that an agent ran in, exactly, and not what is in it. |
 
 Claude Code's use of two days by model, `?from=2026-12-17&to=2026-12-18&grain=day&by=model`
@@ -281,6 +281,7 @@ Claude Code's use of two days by model, `?from=2026-12-17&to=2026-12-18&grain=da
 | `rows[]` | The oldest first. A stretch in which nothing was used has none. |
 | `month`, `date` or `at` | The stretch, by `grain`: `2026-12`, `2026-12-18`, or when the hour or the quarter began. |
 | `agent`, `account`, `project`, `model`, `session`, `folder` | The id of each in `by`, absent where nobody knows it. `account` is then `unattributed`, as in `/v1/accounts`. |
+| `subfolder` | The folder below the top of its repository, as `web/api`, and `""` for the top itself and for a folder in no repository. |
 | `requests`, `firstAt`, `lastAt` | How many, and when the first and the last were. |
 | `sessions` | How many sessions made them. One can be in several rows, so these do not add up: ask with a wider `grain` or less in `by`. |
 | `input`, `output`, `cacheRead`, `cacheCreation5m`, `cacheCreation1h` | Tokens, as in `/v1/usage/daily`. |
@@ -291,11 +292,12 @@ Claude Code's use of two days by model, `?from=2026-12-17&to=2026-12-18&grain=da
 | `unpriced` | How many requests are in no cost, because nobody knows their price. |
 | `projects[]` with `id`, `name`, `path`, `repository` | There with `by=project` or `by=session`: what to show for the ids. `path` is the folder on this computer. A project that has several folders, or had another address, is one. |
 | `sessions[]` with `id`, `name`, `client`, `model`, `project` | There with `by=session`. `name` is what a person called it, `client` the version of the agent that it ended with, `model` the one that it used most, `project` the id of the one it was in last; the last two of all it ever did. |
+| `subfolders[]` with `id`, `path`, `worktrees` | There with `by=subfolder`. `path` is that folder in the repository itself, on this computer. `worktrees` is in how many other worktrees of it an agent ran there, absent without any. |
 | `allUnderstood`, `notUnderstood` | As above, of that time. |
 
 Those are answers to: a chart of the days (`grain=day`), a heat map with a count of sessions
 (`grain=day`), the hours of one day (`grain=hour&from=<day>&to=<day>`), what a project's sessions
-cost (`by=session&project=`), the folders in a project (`by=folder&project=`), which accounts were
+cost (`by=session&project=`), the parts of a project (`by=subfolder&project=`), which accounts were
 used today (`by=account&from=<day>`), an export (`grain=day&by=model`).
 
 ### `/v1/limits`
@@ -439,17 +441,21 @@ takes it away. Each answers with how it is then:
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
 
-### `/v1/projects`
+### `/v1/projects?inside=`
 
 Every project, also one that nothing was used in for long, with what was set for it. What was used
-in them is `/v1/usage?by=project`.
+in them is `/v1/usage?by=project`. With `inside`, only the projects whose own folder is this one or
+in it, or is like it where it has a `*` or `?`: what `collection.folders` would hold if it had
+that. The other lists are whole.
 
 | Field | |
 | --- | --- |
 | `projects[]` with `id`, `name`, `path`, `repository` | As in `/v1/usage`. By `id`. |
+| `state` | What was at `path` when Pacer looked last, which is once a day and when a session begins there: `repository` for one of git's, `plain` for a folder in none, `gone`. Absent where nobody could look. |
 | `also` | Other ids that count for it: other addresses and folders of it, and what somebody joined with it. Absent without any. |
 | `hex` | Its colour, if somebody chose one. |
 | `budget` with `on`, `dayUSD`, `weekUSD`, `usedTodayUSD`, `usedInWeekUSD` | There once one was set. A week is today and the six days before it. It is used up when as much as it was used. |
+| `others[]` with `id`, `name`, `path`, `repository` | What to show for the ids in `also`, `pairs` and `suggestions` that are no project of their own: those that count for another one, and those that nobody used. |
 | `pairs[]` with `project`, `other`, `one`, `saidAt` | What people said of two: with `one`, `project` is part of `other`; without, they stay two. `DELETE` the setting `project.pair/<project>/<other>` to take it back. |
 | `suggestions[]` with `project`, `other`, `why` | Two that may be one, which only a person can say. `why` is a sentence for them. Setting the pair, either way, ends it. |
 

@@ -159,7 +159,7 @@ public struct PacerSessionsTable: View {
 
     /// One session's row. A screen builds these once per change of its sessions and keeps them;
     /// the table sorts them itself.
-    public static func row(
+    public nonisolated static func row(
         id: String, name: String? = nil, model: String, projectPath: String, projectName: String,
         firstAt: Date, lastAt: Date, tokens: TokenBreakdown, cost: CostComponents, total: Double
     ) -> Row {
