@@ -1,0 +1,160 @@
+import Foundation
+
+/// Asks Pacer's daemon, `pacerd`, over its socket. `core/docs/api.md` says what it answers; the
+/// types here have its names.
+///
+/// This module knows no view and no other part of Pacer. What people see is made of these answers
+/// in the app and in PacerUI.
+public struct PacerClient: Sendable {
+    public let socket: String
+
+    /// How long an answer may stay silent. The longest one of a big history takes about 3 s.
+    private static let patience: Duration = .seconds(30)
+    /// A busy daemon is asked this often before the caller hears of it.
+    private static let attempts = 3
+
+    public init(socket: String) {
+        self.socket = socket
+    }
+
+    /// The version of the daemon that answers, or nil from one that does not say.
+    public func version() async throws -> String? {
+        let words = String(decoding: try await get("/healthz"), as: UTF8.self).split { $0.isWhitespace }
+        return words.count > 1 ? String(words[1]) : nil
+    }
+
+    public func about() async throws -> About {
+        try await answer("/")
+    }
+
+    /// How things are now: of `account`, or of all with the limits of the one logged in.
+    public func snapshot(account: String? = nil) async throws -> Snapshot {
+        try await answer("/v1/snapshot", [("account", account)])
+    }
+
+    public func accounts() async throws -> Accounts {
+        try await answer("/v1/accounts")
+    }
+
+    /// Sessions used in the last `seconds`, the latest first.
+    public func sessions(within seconds: Int? = nil, account: String? = nil) async throws -> Sessions {
+        try await answer("/v1/sessions", [("within", seconds.map { String($0) }), ("account", account)])
+    }
+
+    /// One session, or nil when there is none with this id.
+    public func session(id: String) async throws -> Session? {
+        do {
+            return try await answer("/v1/session", [("id", id)])
+        } catch PacerClientError.notFound {
+            return nil
+        }
+    }
+
+    public func usage(_ question: UsageQuestion) async throws -> Usage {
+        try await answer("/v1/usage", question.parameters)
+    }
+
+    public func readings(_ question: ReadingsQuestion) async throws -> Readings {
+        try await answer("/v1/limits/readings", question.parameters)
+    }
+
+    // MARK: - Asking
+
+    private func answer<Answer: Decodable & Sendable>(_ path: String,
+                                                      _ parameters: [(String, String?)] = []) async throws -> Answer {
+        let body = try await get(Self.address(path, parameters))
+        do {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(Answer.self, from: body)
+        } catch {
+            // One that is written while it is read has no length, so this is how it tells that it
+            // broke off: what came is no JSON.
+            let whole = (try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed)) != nil
+            throw whole ? PacerClientError.unreadable : PacerClientError.brokenOff
+        }
+    }
+
+    /// The body of a 200. Waits and asks again while the daemon is busy.
+    private func get(_ path: String) async throws -> Data {
+        var asked = 0
+        while true {
+            let (status, body, retryAfter) = try await once(path)
+            let sentence = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            asked += 1
+            switch status {
+            case 200: return body
+            case 400: throw PacerClientError.refused(sentence)
+            case 404: throw PacerClientError.notFound
+            case 503 where asked < Self.attempts:
+                try await Task.sleep(for: .seconds(min(max(retryAfter ?? 1, 0), 5)))
+            case 503: throw PacerClientError.busy
+            default: throw PacerClientError.unexpected(status: status, sentence)
+            }
+        }
+    }
+
+    private func once(_ path: String) async throws -> (status: Int, body: Data, retryAfter: Double?) {
+        try await onALine(to: socket, patience: Self.patience) { line in
+            var answer = try HTTPAnswer(to: path, on: line)
+            return (answer.status, try answer.whole(), answer.header("Retry-After").flatMap(Double.init))
+        }
+    }
+
+    static func address(_ path: String, _ parameters: [(String, String?)]) -> String {
+        // Letters and digits only: the daemon reads a `+` as a space, and an id may have an `&`.
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/,")
+        let said = parameters.compactMap { name, value in
+            value.map { "\(name)=\($0.addingPercentEncoding(withAllowedCharacters: plain) ?? "")" }
+        }
+        return said.isEmpty ? path : path + "?" + said.joined(separator: "&")
+    }
+}
+
+/// Why there is no answer.
+public enum PacerClientError: Error, Equatable, Sendable {
+    /// Nobody listens at the socket.
+    case away
+    /// It took the question, and nothing came back for too long.
+    case noAnswer
+    /// It has too much to do, also when asked again.
+    case busy
+    /// The question is wrong, in the daemon's words.
+    case refused(String)
+    /// No such session, or no such route: an older daemon.
+    case notFound
+    /// The answer ended before it was whole.
+    case brokenOff
+    /// Not an answer this client knows.
+    case unreadable
+    case unexpected(status: Int, String)
+}
+
+/// Runs `body` with a connection of its own on a thread that may block, and ends the connection
+/// when the task is cancelled.
+func onALine<Value: Sendable>(to socket: String, patience: Duration,
+                              _ body: @escaping @Sendable (SocketLine) throws -> Value) async throws -> Value {
+    try Task.checkCancellation()
+    let cancel = Cancellation()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            lines.async {
+                continuation.resume(with: Result {
+                    let line = try SocketLine(to: socket, patience: patience)
+                    defer { line.close() }
+                    try cancel.of(line)
+                    do {
+                        return try body(line)
+                    } catch {
+                        // A connection that was shut down looks like one that broke off.
+                        throw cancel.isCancelled ? CancellationError() : error
+                    }
+                })
+            }
+        }
+    } onCancel: {
+        cancel()
+    }
+}
+
+private let lines = DispatchQueue(label: "pacer.client", qos: .userInitiated, attributes: .concurrent)

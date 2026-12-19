@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "PacerCore", targets: ["PacerCore"]),
         .library(name: "PacerUI", targets: ["PacerUI"]),
+        .library(name: "PacerClient", targets: ["PacerClient"]),
         .library(name: "PacerPace", targets: ["PacerPace"]),
         .library(name: "PacerRelaunch", targets: ["PacerRelaunch"]),
         // Test support only: the throwaway packages in bin/ that reuse PacerCore's test files link it.
@@ -21,6 +22,9 @@ let package = Package(
                 .copy("Resources/price-history.json"),
             ]
         ),
+        // Asks the daemon (`core/`, `pacerd`) over its socket. Knows no view and nothing of
+        // PacerCore, so that what it can do is what the API can do.
+        .target(name: "PacerClient"),
         // Shared SwiftUI views + design primitives. Depends on
         // PacerCore for `PaceBand`, `UsageBand`, etc. so the chart
         // and gauge use the same band classification the app and
@@ -62,6 +66,11 @@ let package = Package(
             // script's own tests read them too).
             exclude: ["PriceSyncFixtures"],
             resources: [.copy("ArenaFixtures"), .copy("HangFixtures")]
+        ),
+        // Against the answers that the Rust tests check too, read by path from `core/`.
+        .testTarget(
+            name: "PacerClientTests",
+            dependencies: ["PacerClient", "PacerTestSandbox"]
         ),
         .testTarget(
             name: "PacerPaceTests",
