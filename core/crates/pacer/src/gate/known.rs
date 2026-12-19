@@ -82,4 +82,9 @@ pub trait Io {
         let _ = (or_at, news);
         self.sleep(seconds as f64);
     }
+    /// The process that started this one, where there is such a thing. It changes when
+    /// that one ends, as an orphan is given to another.
+    fn parent(&self) -> Option<u32> {
+        None
+    }
 }

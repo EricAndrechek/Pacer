@@ -55,6 +55,9 @@ pub struct Options {
     pub refresh: bool,
     pub through_next_pause: bool,
     pub until_pause: bool,
+    /// Ends when the program that started it has ended, which `wait` cannot learn
+    /// otherwise: nothing is left to read what it says.
+    pub end_with_parent: bool,
 }
 
 /// `--resume-headroom`
@@ -169,6 +172,7 @@ impl Options {
             refresh: true,
             through_next_pause: false,
             until_pause: false,
+            end_with_parent: env.get("PACE_END_WITH_PARENT").is_some(),
         };
         while let Some(word) = words.next()? {
             let flag = match word {
@@ -180,6 +184,10 @@ impl Options {
                 }
                 Long("through-next-pause") => {
                     asked.through_next_pause = true;
+                    continue;
+                }
+                Long("end-with-parent") => {
+                    asked.end_with_parent = true;
                     continue;
                 }
                 Long("until-pause") => {

@@ -151,3 +151,22 @@ fn each_command_has_a_help_of_its_own() {
     // The docs call exit 4 a refusal.
     assert!(help::text(Task::Gate).contains("4   Pacer refused to answer"));
 }
+
+#[test]
+fn a_wait_ends_with_the_program_that_started_it() {
+    let world = json!({"readings": [
+        reading("acme0001-main", &short_limit(), 99, 3000, json!({})),
+        reading("acme0001-main", &long_limit(), 30, 320000, json!({})),
+    ]});
+    let case = |args: Value, ends_at: Value| {
+        json!({"name": "orphan", "parent_ends_at": ends_at, "world": world, "steps": [
+            {"args": args, "expect": {"exit": 30, "took": 40,
+                "out": ["pace: 5h at 99% >= safe limit 98% — waiting ~50m for reset (Wed 9:50 AM)…"],
+                "err": ["pace: the program that started this wait has ended, so the wait ends too."]}}]})
+    };
+    let wrong = exact_differences(&case(
+        json!(["wait", "--end-with-parent", "--interval", "10"]),
+        json!(40),
+    ));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -31,6 +31,8 @@ struct World {
     lock: Option<Lock>,
     reads: u64,
     sleeps: usize,
+    /// When the program that started the command ends, in seconds.
+    parent_ends_at: f64,
     out: String,
     err: String,
 }
@@ -62,6 +64,7 @@ fn differences_of(case: &Value, in_our_words: bool) -> Vec<String> {
         lock: None,
         reads: 0,
         sleeps: 0,
+        parent_ends_at: case["parent_ends_at"].as_f64().unwrap_or(f64::INFINITY),
         out: String::new(),
         err: String::new(),
     }));
@@ -472,6 +475,16 @@ impl Io for Screen {
 
     fn now(&self) -> UtcMs {
         at(self.world.borrow().now)
+    }
+
+    fn parent(&self) -> Option<u32> {
+        let world = self.world.borrow();
+        // An orphan is given to init.
+        Some(if world.now >= world.parent_ends_at {
+            1
+        } else {
+            4242
+        })
     }
 
     fn sleep(&mut self, seconds: f64) {

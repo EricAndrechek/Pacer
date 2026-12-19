@@ -64,6 +64,9 @@ impl Gate<'_> {
     fn until_over(&mut self, mut wait: Wait, interval: i64) -> Result<Exit, Exit> {
         let mut last: Option<Sight> = None;
         loop {
+            if self.is_orphaned() {
+                return Err(self.orphaned());
+            }
             let step = match self.read() {
                 Err(trouble) => {
                     let step = wait.unread(self.io.now(), trouble.kind);
@@ -132,6 +135,9 @@ impl Gate<'_> {
         let mut patience = Patience::default();
         let mut is_first = true;
         loop {
+            if self.is_orphaned() {
+                return Err(self.orphaned());
+            }
             match self.read() {
                 Err(trouble) => {
                     if !patience.miss(trouble.kind, rules) {

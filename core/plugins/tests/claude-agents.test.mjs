@@ -56,10 +56,10 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     },
     process: {
       run: async argv => answer(argv[argv.indexOf('--state') + 1]),
-      spawn: ({ argv }) => {
+      spawn: ({ argv, env }) => {
         let finish
         const exit = new Promise(done => (finish = done))
-        const child = { name: argv.join(' '), argv }
+        const child = { name: argv.join(' '), argv, env }
         child.end = async code => {
           it.children.splice(it.children.indexOf(child), 1)
           finish({ done: true, value: { code } })
@@ -226,6 +226,12 @@ test('a reset too far off is not waited for, and the run is told once', async ()
   assert.match(await it.tool(), /^Pacer: the 7d limit .* too far off to wait for\. Go on\. You may be cut off/)
   assert.equal(await it.tool(), undefined)
   assert.equal(it.children.length, 0)
+})
+
+test('the wait ends with Claude Code, so a killed one leaves none behind', async () => {
+  const it = await run({ gate: { tripWindow: '5h', resetsInSeconds: 3600 } })
+  await it.request()
+  assert.equal(it.child('wait').env.PACE_END_WITH_PARENT, '1')
 })
 
 test('a run that waits says so once, in one line', async () => {

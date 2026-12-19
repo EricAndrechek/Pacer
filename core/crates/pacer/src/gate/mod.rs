@@ -75,6 +75,8 @@ const UNKNOWN: Exit = Exit(3);
 const NOT_SET_UP: Exit = Exit(4);
 const PAUSE: Exit = Exit(10);
 const TOO_FAR: Exit = Exit(20);
+/// A wait that was started by a program which ended meanwhile (`--end-with-parent`).
+const ORPHANED: Exit = Exit(30);
 
 /// One run of one command.
 struct Gate<'a> {
@@ -93,6 +95,8 @@ struct Gate<'a> {
     hurried: bool,
     /// What goes to stdout is for nobody: a `status` is gating again.
     muted: bool,
+    /// Who started this run, when it is to end with them.
+    parent: Option<u32>,
 }
 
 /// Answers `task`, whose words are still in `words`.
@@ -123,6 +127,7 @@ fn answer(
     for warning in warnings {
         io.err(&format!("pace: {warning}.\n"));
     }
+    let parent = asked.end_with_parent.then(|| io.parent()).flatten();
     let mut gate = Gate {
         env,
         io,
@@ -135,6 +140,7 @@ fn answer(
         has_lock: false,
         hurried: false,
         muted: false,
+        parent,
     };
     // Those that read the limits know whose they are first. `status` reads a file.
     if task != Task::Status {
@@ -226,6 +232,17 @@ impl Gate<'_> {
         let line = self.told(sight).pause(stop, prospect);
         self.out(&line);
         prospect
+    }
+
+    /// Whoever started this run has ended, and `--end-with-parent` said to go with them.
+    fn is_orphaned(&self) -> bool {
+        self.parent
+            .is_some_and(|started_by| self.io.parent() != Some(started_by))
+    }
+
+    fn orphaned(&mut self) -> Exit {
+        self.err("pace: the program that started this wait has ended, so the wait ends too.");
+        ORPHANED
     }
 
     fn find_model(&mut self) {

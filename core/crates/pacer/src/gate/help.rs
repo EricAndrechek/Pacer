@@ -38,6 +38,7 @@ const WAIT: &str = "  --max-wait SECONDS   the furthest reset it sleeps until (2
                        moves to it
   --switch-grace SEC   how long it waits for a switch to another login (600)
   --until-pause        end when a pause begins instead, exit 10
+  --end-with-parent    end when the program that started it ends (exit 30)
   --through-next-pause wait for a pause to begin, and then for it to end
 ";
 const NO_REFRESH: &str = "  --no-refresh         do not look again when the answer on file is old
@@ -87,6 +88,10 @@ started it.",
                 ),
                 (10, "with --until-pause: a pause began"),
                 (20, "the reset is too far off to wait for: stop"),
+                (
+                    30,
+                    "with --end-with-parent: the program that started it ended",
+                ),
                 (2, NO_PACER),
                 (4, REFUSED),
                 (1, WRONG),

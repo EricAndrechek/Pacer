@@ -42,7 +42,8 @@ export async function ask($, model) {
     const home = await $.env.get('HOME')
     const file = `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
     const about = ['--model', model, '--state', file]
-    const env = { CLAUDE_CODE_SESSION_ID: session }
+    // A wait outlives a Claude Code that was killed, and nobody reads it then: it ends with its parent.
+    const env = { CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
     const { exitCode } = await $.process.run([pacer, 'gate', ...about], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
     if (exitCode !== 10) return undefined
