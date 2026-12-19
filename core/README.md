@@ -7,11 +7,13 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | --- | --- |
 | `crates/domain` | facts, ids, the [record format](docs/record-format.md), the pure rules: which copy wins, whose request it was, cycles, days |
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
-| `crates/source-claude` | Claude Code: its transcripts, so far; the only crate that knows what its files look like |
+| `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
 | `crates/store-sqlite` | the store in one SQLite file, and the only SQL |
 | `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, and what git says about a folder |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
 | `crates/pacer` | the program: its [command line](docs/usage-json.md), and the one place where implementations are chosen |
+| `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
+| `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `xtask` | the checks below that the compiler cannot make |
 
 The crates still to come, and what each may use, are in `xtask/src/edges.rs`.
@@ -27,6 +29,7 @@ cargo fmt --check
 cargo xtask check
 PACER_DATA_DIR=/tmp/pacer cargo run --release -p pacer -- usage   # reads ~/.claude, writes only there
 cargo build -p pacer-domain --target wasm32-unknown-unknown   # needs rustup's cargo
+node --test plugins/tests/*.test.mjs
 ```
 
 On a Mac someone is using, put `taskpolicy -c utility` in front. CI runs the same on

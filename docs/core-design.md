@@ -54,7 +54,7 @@ client of it and optional.
 | Piece | What it is | Ships |
 | --- | --- | --- |
 | `pacer` | one Rust binary: the daemon (`pacer daemon`) and the command line | everywhere |
-| Claude Code plugins | one hands limits to the daemon, one pauses and wakes agents; each optional | where Claude Code runs |
+| Claude Code plugins | one passes the limits on to Pacer, one pauses and wakes agents; each optional | where Claude Code runs |
 | statusline step | a tiny `#![no_std]` binary, for when the plugin is not used | where Claude Code runs |
 | Pacer.app | SwiftUI menu bar and dashboard, widgets: clients of the core | macOS |
 | desktop UI | tray and window, toolkit to be chosen | Linux, Windows (stage 5) |
@@ -349,7 +349,10 @@ No third-party extension system is planned.
 
 - **A Unix socket** in the data directory (owner-only permissions): HTTP with
   today's `/v1` routes, so agents, the `pacer` skill and scripts keep working.
-  The plugin posts its readings to the same socket.
+  Limit readings do not come this way. The plugin and the statusline step leave
+  them as files in the inbox ([`core/docs/inbox.md`](../core/docs/inbox.md)),
+  which the daemon watches: one way in, the same with and without a daemon, and
+  nothing inside Claude Code ever waits for Pacer.
 - The optional network API keeps its rules: the user chooses whether it is on
   and whether it needs a token.
 - The CLI talks to the daemon; with no daemon it catches up and answers from
@@ -370,9 +373,12 @@ Shipped from the marketplace entry Pacer already has, each with its own switch:
 
 ## Statusline step
 
-The design and its measurements are in the research doc: Pacer's binary is the
-statusline when there is none, a few lines in a native one, or a step in front
-that passes the bytes on and becomes the user's own command.
+A step in front of the user's own command, in the same shell line; alone when
+there is none. It looks at the input without taking it and leaves a copy in the
+inbox when the limits moved, else once a minute. The user's command then reads
+the input from where Claude Code put it, whatever became of the step. A native
+statusline can leave the same file itself. The research doc has the bar it must
+meet.
 
 ## macOS
 
@@ -413,9 +419,8 @@ From tests on macOS 15.7, 26.6, 27.0 and 27.3
 
 - **Everything works on demand; the daemon only keeps it fresher.** The engine
   can open the store, catch up, answer and exit. With no daemon (a Docker
-  container, usually without systemd) the plugin appends each reading to an
-  inbox file, and every `pacer` command first takes in the inbox and the new
-  transcript lines, under a lock. Pausing works the same, and the agent plugin
+  container, usually without systemd) every `pacer` command first takes in the
+  inbox and the new transcript lines. Pausing works the same, and the agent plugin
   does its own waking. Only what needs a running process is lost:
   OpenTelemetry (transcripts cover it), notifications, automatic updates and
   polling other accounts. History lives as long as the container unless the
@@ -500,8 +505,7 @@ files), toast notifications.
 
 - The daemon beside today's Open-at-Login item, and after a real Sparkle update.
 - How a widget reads from the daemon.
-- The oldest Claude Code version that loads the plugin, and what it sees at a
-  limit. Whether the agent plugin can hold a `claude -p` run.
+- Whether the agent plugin can hold a `claude -p` run.
 - Anthropic tightening the keychain item would end endpoint polling on the
   Mac for every third-party tool. The pushed sources then carry Pacer alone,
   without other accounts' room.

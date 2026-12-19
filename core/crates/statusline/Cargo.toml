@@ -1,0 +1,26 @@
+[package]
+name = "pacer-statusline"
+description = "The statusline step: keeps a copy of what Claude Code tells a statusline, and nothing else."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Nothing to test from inside: it is a program that calls the system. `tests/` runs it.
+[[bin]]
+name = "pacer-statusline"
+path = "src/main.rs"
+test = false
+doctest = false
+bench = false
+
+# Its own, because it calls the system directly. The rest is as in every crate.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+undocumented_unsafe_blocks = "warn"
