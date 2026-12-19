@@ -25,8 +25,7 @@ fn readings(of: &[(i64, f64, Option<i64>)]) -> Vec<Reading> {
 /// The burns that the Mac app worked out, with the readings it had.
 #[test]
 fn every_recorded_burn_comes_out() {
-    let Some(folder) = cases() else { return };
-    let file = std::fs::read_to_string(folder.join("burn.json")).unwrap();
+    let file = std::fs::read_to_string(cases().join("burn.json")).unwrap();
     let file: Value = serde_json::from_str(&file).unwrap();
     let cases = file["vectors"].as_array().unwrap();
     assert!(cases.len() >= 19);
@@ -63,10 +62,9 @@ fn every_recorded_burn_comes_out() {
     }
 }
 
-fn cases() -> Option<PathBuf> {
+fn cases() -> PathBuf {
     let here = || concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/gate").into();
-    let folder = std::env::var_os("PACER_GATE_CASES").map_or_else(here, PathBuf::from);
-    folder.join("burn.json").exists().then_some(folder)
+    std::env::var_os("PACER_GATE_CASES").map_or_else(here, PathBuf::from)
 }
 
 #[test]

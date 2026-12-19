@@ -17,8 +17,7 @@ use serde_json::{Map, Value};
 
 #[test]
 fn recorded_cases_come_out_the_same_from_a_store() {
-    let Some(cases) = cases() else { return };
-    let cases = Mutex::new(VecDeque::from(cases));
+    let cases = Mutex::new(VecDeque::from(cases()));
     let found = Mutex::new((0, vec![]));
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -37,18 +36,19 @@ fn recorded_cases_come_out_the_same_from_a_store() {
     let (ran, mut wrong) = found.into_inner().unwrap();
     wrong.sort();
     println!("{ran} cases");
+    assert!(ran > 150 || std::env::var_os("PACER_GATE_CASE").is_some());
     let number = wrong.len();
     assert!(wrong.is_empty(), "{number} in {ran}\n{}", wrong.join("\n"));
 }
 
-/// `None` without the recordings. `PACER_GATE_CASES` names another folder with some, and
+/// `PACER_GATE_CASES` names another folder with some, and
 /// `PACER_GATE_CASE` a part of the names of the ones to run.
-fn cases() -> Option<Vec<Value>> {
+fn cases() -> Vec<Value> {
     let here = || concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/gate").into();
     let folder = std::env::var_os("PACER_GATE_CASES").map_or_else(here, PathBuf::from);
     let only = std::env::var("PACER_GATE_CASE").unwrap_or_default();
     let mut cases = vec![];
-    for file in std::fs::read_dir(folder).ok()? {
+    for file in std::fs::read_dir(folder).unwrap() {
         let path = file.unwrap().path();
         if path.extension().is_none_or(|kind| kind != "json") || path.ends_with("burn.json") {
             continue;
@@ -68,7 +68,7 @@ fn cases() -> Option<Vec<Value>> {
         is_left_out.is_none() && !is_empty && is_it
     });
     println!("left out, or only as far as that: {reasons:#?}");
-    Some(cases)
+    cases
 }
 
 pub fn object(value: &Value) -> Map<String, Value> {

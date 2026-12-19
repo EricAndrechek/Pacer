@@ -15,11 +15,8 @@ fn cases() -> PathBuf {
 
 #[test]
 fn every_recorded_case_comes_out_the_same() {
-    let Ok(files) = std::fs::read_dir(cases()) else {
-        return;
-    };
     let (mut run, mut wrong) = (0, vec![]);
-    for file in files {
+    for file in std::fs::read_dir(cases()).unwrap() {
         let path = file.unwrap().path();
         if path.extension().is_none_or(|kind| kind != "json") || path.ends_with("burn.json") {
             continue;
