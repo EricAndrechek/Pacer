@@ -3,6 +3,8 @@
 mod agreement;
 mod dice;
 mod files;
+mod processes;
+mod real;
 
 use std::cell::RefCell;
 

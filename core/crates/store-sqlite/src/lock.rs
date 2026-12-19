@@ -20,12 +20,23 @@ const DAEMON: &str = "daemon.lock";
 /// and stays its writer would keep whoever waits to make it waiting for good.
 const MAKER: &str = "new.lock";
 
-/// Let go of in the order of the fields. The other way round, the next writer would
-/// be taken for the daemon that is leaving, and nobody would wait for it.
 #[derive(Debug)]
 pub struct WriterLock {
-    _daemon: Option<File>,
-    _writer: File,
+    daemon: Option<File>,
+    writer: File,
+}
+
+impl Drop for WriterLock {
+    /// The daemon's first. The other way round, the next writer could be taken for the
+    /// daemon that is leaving, and nobody would wait for it.
+    ///
+    /// Unlocked and not just closed: a process that another thread is starting has a
+    /// copy of every open file for a moment, and the lock would last as long.
+    fn drop(&mut self) {
+        for file in self.daemon.iter().chain([&self.writer]) {
+            let _ = file.unlock(); // closing it, which comes next, does the same
+        }
+    }
 }
 
 impl WriterLock {
@@ -62,10 +73,7 @@ impl WriterLock {
                 Some(daemon)
             }
         };
-        Ok(Self {
-            _daemon: daemon,
-            _writer: writer,
-        })
+        Ok(Self { daemon, writer })
     }
 }
 

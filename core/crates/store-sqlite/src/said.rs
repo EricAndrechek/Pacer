@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::{Result, UNREADABLE};
+use crate::number;
 use crate::texts::{self, REMEMBERED, Texts};
 
 /// What a fact says besides what has a column of its own.
@@ -55,7 +56,7 @@ impl Lists {
                 continue;
             }
             let part = format!("{}:{value}", Value::from(name));
-            push(&mut parts, texts.id(db, &part)?);
+            number::push(&mut parts, texts.id(db, &part)?.cast_unsigned());
         }
         let rest = (!rest.is_empty()).then(|| Value::from(rest).to_string());
         Ok(Said {
@@ -97,7 +98,7 @@ pub fn read<T: DeserializeOwned>(
         if json.len() > 1 {
             json.push(',');
         }
-        json.push_str(&texts::read(db, pull(&mut parts)?)?);
+        json.push_str(&texts::read(db, number::pull(&mut parts)?.cast_signed())?);
     }
     if let Some(rest) = rest {
         let fields = rest.strip_prefix('{').and_then(|r| r.strip_suffix('}'));
@@ -107,45 +108,4 @@ pub fn read<T: DeserializeOwned>(
     json.push_str(more);
     json.push('}');
     Ok(serde_json::from_str(&json)?)
-}
-
-/// Seven bits to a byte, the lowest first; the top one says that more follow.
-fn push(list: &mut Vec<u8>, id: i64) {
-    let mut id = id.unsigned_abs();
-    while id >= 0x80 {
-        list.push(id as u8 | 0x80);
-        id >>= 7;
-    }
-    list.push(id as u8);
-}
-
-fn pull(list: &mut &[u8]) -> Result<i64> {
-    let mut id = 0;
-    for shift in (0..63).step_by(7) {
-        let (byte, others) = list.split_first().ok_or(UNREADABLE)?;
-        *list = others;
-        id |= i64::from(byte & 0x7f) << shift;
-        if *byte < 0x80 {
-            return Ok(id);
-        }
-    }
-    Err(UNREADABLE)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_of_any_size_come_back() {
-        let ids = [0, 1, 127, 128, 16_383, 16_384, 1 << 40, i64::MAX >> 1];
-        let mut list = Vec::new();
-        ids.iter().for_each(|id| push(&mut list, *id));
-        let mut rest = list.as_slice();
-        for id in ids {
-            assert_eq!(pull(&mut rest).unwrap(), id);
-        }
-        assert!(rest.is_empty());
-        assert!(pull(&mut &[0x80][..]).is_err()); // cut off
-    }
 }

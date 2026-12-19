@@ -337,8 +337,15 @@ impl Writing<'_> {
         *self.memory = Memory::default();
         self.db.execute_batch(
             "DELETE FROM usage; DELETE FROM standing; DELETE FROM reprice; DELETE FROM work; \
-             DELETE FROM model; DELETE FROM place; UPDATE request SET used = NULL, settled = NULL;",
+             DELETE FROM model; DELETE FROM place;",
         )?;
+        // In parts: SQLite keeps the old pages of one statement until it is done.
+        let mut from = 0;
+        while from <= self.n {
+            let sql = "UPDATE request SET used = NULL, settled = NULL WHERE n BETWEEN ?1 AND ?2";
+            self.db.execute(sql, [from, from + 49_999])?;
+            from += 50_000;
+        }
         let (mut reader, mut after) = (requests::Reader::default(), 0);
         loop {
             let page = reader.after(self.db, after, 1_000)?;

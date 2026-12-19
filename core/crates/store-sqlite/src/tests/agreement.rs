@@ -52,6 +52,8 @@ impl Pair {
         let mut between = between.iter();
         while ledger.rederive(&rules, step).unwrap() == Rederive::More {
             // Nothing shows yet.
+            let all = Dice::new(vec![]).usage_query();
+            assert_eq!(self.store.usage(&all), self.memory.usage(&all));
             if let Some(batch) = between.next() {
                 let mine = ledger.apply(batch.clone(), &self.rules);
                 assert_eq!(mine, memory.apply(batch.clone(), &self.rules));
@@ -78,66 +80,69 @@ impl Pair {
     fn open_again(&mut self) {
         self.store = SqliteStore::open(self.folder.path()).unwrap();
     }
+}
 
-    fn agree(&self, dice: &mut Dice) {
-        let (mine, right): (&dyn Views, &dyn Views) = (&self.store, &self.memory);
-        macro_rules! same {
-            ($question:expr) => {{
-                let question = $question;
-                let answer = question(mine);
-                assert_eq!(answer, question(right));
-                answer.unwrap()
-            }};
+/// Asks both everything, some of it at random.
+pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
+    let (mine, right): (&dyn Views, &dyn Views) = (store, memory);
+    macro_rules! same {
+        ($question:expr) => {{
+            let question = $question;
+            let answer = question(mine);
+            assert_eq!(answer, question(right));
+            answer.unwrap()
+        }};
+    }
+    same!(|store: &dyn Views| store.revision());
+    for _ in 0..12 {
+        let query = dice.usage_query();
+        same!(|store: &dyn Views| store.usage(&query));
+    }
+    for _ in 0..4 {
+        let mut query = dice.session_query();
+        while let Some(last) = same!(|store: &dyn Views| store.sessions(&query))
+            .value
+            .last()
+        {
+            query.after = Some(last.place());
         }
-        same!(|store: &dyn Views| store.revision());
-        for _ in 0..12 {
-            let query = dice.usage_query();
-            same!(|store: &dyn Views| store.usage(&query));
+    }
+    for _ in 0..3 {
+        let (account, until) = dice.limits();
+        let latest = same!(|store: &dyn Views| store.latest_limits(account.as_ref(), until));
+        for reading in latest.value {
+            let since = if dice.throw(2) == 0 {
+                UtcMs(0)
+            } else {
+                reading.at
+            };
+            same!(|store: &dyn Views| store.limit_history(&reading.limit(), since));
         }
-        for _ in 0..4 {
-            let mut query = dice.session_query();
-            while let Some(last) = same!(|store: &dyn Views| store.sessions(&query))
-                .value
-                .last()
-            {
-                query.after = Some(last.place());
-            }
-        }
-        for _ in 0..3 {
-            let (account, until) = dice.limits();
-            let latest = same!(|store: &dyn Views| store.latest_limits(account.as_ref(), until));
-            for reading in latest.value {
-                let since = if dice.throw(2) == 0 {
-                    UtcMs(0)
-                } else {
-                    reading.at
-                };
-                same!(|store: &dyn Views| store.limit_history(&reading.limit(), since));
-            }
-            same!(|store: &dyn Views| store.errors(until));
-        }
-        same!(|store: &dyn Views| store.account_links());
-        same!(|store: &dyn Views| store.folders());
-        same!(|store: &dyn Views| store.machines());
-        for (key, scope) in dice::settings() {
-            same!(|store: &dyn Views| store.setting(key, &scope));
-        }
-        assert_eq!(records(mine), records(right));
-        let paths = [
-            vec![],
-            vec!["/w/a"],
-            vec!["/w/a/"],
-            vec!["/w", "/w/a/1.jsonl"],
-            vec!["/w/x", "curs"],
-        ];
-        let paths = paths.map(|paths| paths.into_iter().map(PathBuf::from).collect::<Vec<_>>());
-        let (found, right) = self.both(|ledger| {
-            let source = SourceId::new("transcript");
-            let some = paths.iter().map(Vec::as_slice).map(Some).chain([None]);
-            some.map(|paths| ledger.checkpoints(&source, paths).unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(found, right);
+        same!(|store: &dyn Views| store.errors(until));
+    }
+    same!(|store: &dyn Views| store.account_links());
+    same!(|store: &dyn Views| store.folders());
+    same!(|store: &dyn Views| store.machines());
+    for (key, scope) in dice::settings() {
+        same!(|store: &dyn Views| store.setting(key, &scope));
+    }
+    assert_eq!(records(mine), records(right));
+    let paths = [
+        vec![],
+        vec!["/w/a"],
+        vec!["/w/a/"],
+        vec!["/w", "/w/a/1.jsonl"],
+        vec!["/w/x", "curs"],
+    ];
+    let paths = paths.map(|paths| paths.into_iter().map(PathBuf::from).collect::<Vec<_>>());
+    let source = SourceId::new("transcript");
+    for paths in paths.iter().map(Vec::as_slice).map(Some).chain([None]) {
+        let found = store
+            .writer(WriterRole::Command)
+            .unwrap()
+            .checkpoints(&source, paths);
+        let ledger = memory.writer(WriterRole::Command).unwrap();
+        assert_eq!(found, ledger.checkpoints(&source, paths));
     }
 }
 
@@ -186,6 +191,6 @@ proptest! {
             let last = pair.store.revision().unwrap();
             prop_assert_eq!(last, pair.memory.revision().unwrap());
         }
-        pair.agree(&mut questions);
+        agree(&pair.store, &pair.memory, &mut questions);
     }
 }

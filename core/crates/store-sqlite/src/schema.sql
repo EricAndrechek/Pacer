@@ -48,7 +48,7 @@ CREATE INDEX request_used ON request (used) WHERE used IS NOT NULL;
 -- on links that may come later, and `series` follows that.
 CREATE TABLE reading (
     n INTEGER PRIMARY KEY,
-    hash INTEGER NOT NULL,           -- of its key
+    hash INTEGER NOT NULL,           -- of its key, by time (limits.rs)
     series INTEGER NOT NULL,
     said INTEGER NOT NULL,
     session INTEGER NOT NULL,
@@ -115,8 +115,8 @@ CREATE TABLE place (
 ) STRICT;
 
 -- Sums per quarter hour: 50,000 rows for those 1.3 million requests. `items` counts
--- what was summed, `first` and `last` say when that was. For each kind of token the
--- sum, and how many of the items reported it.
+-- what was summed, `first` and `last` say when that was. `tokens` has for each kind of
+-- token the sum, and how many of the items reported it (sums.rs).
 CREATE TABLE usage (
     slot INTEGER NOT NULL,
     work INTEGER NOT NULL,
@@ -128,20 +128,7 @@ CREATE TABLE usage (
     requests INTEGER NOT NULL,
     cost INTEGER NOT NULL,
     unpriced INTEGER NOT NULL,
-    input INTEGER NOT NULL,
-    output INTEGER NOT NULL,
-    cache_read INTEGER NOT NULL,
-    cache_5m INTEGER NOT NULL,
-    cache_1h INTEGER NOT NULL,
-    mixed INTEGER NOT NULL,
-    thinking INTEGER NOT NULL,
-    input_of INTEGER NOT NULL,
-    output_of INTEGER NOT NULL,
-    cache_read_of INTEGER NOT NULL,
-    cache_5m_of INTEGER NOT NULL,
-    cache_1h_of INTEGER NOT NULL,
-    mixed_of INTEGER NOT NULL,
-    thinking_of INTEGER NOT NULL,
+    tokens BLOB NOT NULL,
     PRIMARY KEY (slot, work, account)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX usage_work ON usage (work);

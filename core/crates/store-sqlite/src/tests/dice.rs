@@ -25,6 +25,19 @@ impl Dice {
         Self(throws.into_iter())
     }
 
+    /// The same throws for the same number, everywhere.
+    pub fn seeded(seed: u64, throws: usize) -> Self {
+        let mut state = seed;
+        let throw = || {
+            // SplitMix64
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mixed = (state ^ state >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mixed = (mixed ^ mixed >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (mixed ^ mixed >> 31) as u8
+        };
+        Self::new(std::iter::repeat_with(throw).take(throws).collect())
+    }
+
     /// A number below `sides`.
     pub fn throw(&mut self, sides: u8) -> u8 {
         self.0.next().unwrap_or(0) % sides
@@ -454,4 +467,14 @@ pub fn settings() -> impl Iterator<Item = (&'static str, SettingScope)> {
     SETTINGS
         .into_iter()
         .flat_map(move |key| scopes().map(move |scope| (key, scope)))
+}
+
+/// One that says as little as a request can.
+pub fn request_named(at: UtcMs, id: String) -> Request {
+    Request {
+        at,
+        id: RequestId::new(id, None),
+        finished: true,
+        ..Dice::new(vec![]).request()
+    }
 }

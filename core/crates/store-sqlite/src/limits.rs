@@ -95,7 +95,10 @@ impl Writing<'_> {
     pub fn reading(&mut self, new: LimitReading) -> Result<bool> {
         let new = Fact::from(new);
         let key = new.key();
-        let hash = pack::hash(key.as_str());
+        // The minute, which is part of the key, and some of its hash: what is read one
+        // after the other lies together, and a batch changes few pages of the index.
+        let minute = new.at().0.div_euclid(LIMIT_BUCKET_MS);
+        let hash = minute << 20 | pack::hash(key.as_str()) & 0xf_ffff;
         let same_hash = self
             .memory
             .readings

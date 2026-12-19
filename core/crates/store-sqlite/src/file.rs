@@ -161,8 +161,10 @@ pub fn write(path: &Path) -> Result<Connection> {
     let db = open(path.as_os_str(), flags)?;
     // NORMAL: a crash of this program loses nothing. A power cut can lose the last
     // batches, with the checkpoints that say they were read, so they are read again.
+    // The log of a large batch is not kept at its size.
     db.execute_batch(
-        "PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;",
+        "PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; \
+         PRAGMA journal_size_limit = 16000000;",
     )?;
     Ok(db)
 }

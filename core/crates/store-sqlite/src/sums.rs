@@ -4,9 +4,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use pacer_domain::{NanoUsd, Slot, Tally, TokenTotals, Usage, UtcMs};
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, Row, params, params_from_iter};
 
 use crate::error::{Result, UNREADABLE};
+use crate::number;
 
 /// How many to hold at most.
 const HELD: usize = 4_000;
@@ -157,8 +158,7 @@ fn bounds(db: &Connection, id: i64) -> Result<(i64, i64)> {
 /// The columns [`usage`] reads, in its order.
 macro_rules! usage_columns {
     () => {
-        "requests, cost, unpriced, input, output, cache_read, cache_5m, cache_1h, mixed, thinking, \
-         input_of, output_of, cache_read_of, cache_5m_of, cache_1h_of, mixed_of, thinking_of"
+        "requests, cost, unpriced, tokens"
     };
 }
 macro_rules! select_usage {
@@ -174,50 +174,79 @@ macro_rules! select_usage {
 pub(crate) use {select_usage, usage_columns};
 
 /// The sums in the columns from `from` on.
-pub fn usage(row: &Row, from: usize) -> rusqlite::Result<Usage> {
-    let number = |column: usize| row.get::<_, i64>(from + column);
-    let tally = |kind: usize| -> rusqlite::Result<Tally> {
+pub fn usage(row: &Row, from: usize) -> Result<Usage> {
+    let mut packed = row
+        .get_ref(from + 3)?
+        .as_blob()
+        .map_err(rusqlite::Error::from)?;
+    let mut tally = || -> Result<Tally> {
         Ok(Tally {
-            sum: number(3 + kind)?.cast_unsigned(),
-            reported: number(10 + kind)?.cast_unsigned(),
+            sum: number::pull(&mut packed)?,
+            reported: number::pull(&mut packed)?,
         })
     };
     Ok(Usage {
-        requests: number(0)?.cast_unsigned(),
-        cost: NanoUsd(number(1)?),
-        unpriced: number(2)?.cast_unsigned(),
         tokens: TokenTotals {
-            input: tally(0)?,
-            output: tally(1)?,
-            cache_read: tally(2)?,
-            cache_write_5m: tally(3)?,
-            cache_write_1h: tally(4)?,
-            input_mixed: tally(5)?,
-            thinking: tally(6)?,
+            input: tally()?,
+            output: tally()?,
+            cache_read: tally()?,
+            cache_write_5m: tally()?,
+            cache_write_1h: tally()?,
+            input_mixed: tally()?,
+            thinking: tally()?,
         },
+        requests: row.get::<_, i64>(from)?.cast_unsigned(),
+        cost: NanoUsd(row.get(from + 1)?),
+        unpriced: row.get::<_, i64>(from + 2)?.cast_unsigned(),
     })
 }
 
+/// One value and not a column for each number: a month's answer reads 20,000 of them.
+fn pack(tokens: &TokenTotals) -> Vec<u8> {
+    let TokenTotals {
+        input,
+        output,
+        cache_read,
+        cache_write_5m,
+        cache_write_1h,
+        input_mixed,
+        thinking,
+    } = tokens;
+    let mut packed = Vec::with_capacity(48);
+    for tally in [
+        input,
+        output,
+        cache_read,
+        cache_write_5m,
+        cache_write_1h,
+        input_mixed,
+        thinking,
+    ] {
+        number::push(&mut packed, tally.sum);
+        number::push(&mut packed, tally.reported);
+    }
+    packed
+}
+
 fn find(db: &Connection, sql: &str, values: &[i64]) -> Result<Option<(i64, Sum)>> {
-    let read = |row: &Row| {
-        let sum = Sum {
-            key: Key {
-                slot: row.get(1)?,
-                work: row.get(2)?,
-                account: row.get(3)?,
-            },
-            items: row.get(4)?,
-            first: row.get(5)?,
-            last: row.get(6)?,
-            usage: usage(row, 7)?,
-            unsure: false,
-        };
-        Ok((row.get(0)?, sum))
-    };
     let mut select = db.prepare_cached(sql)?;
-    Ok(select
-        .query_row(params_from_iter(values), read)
-        .optional()?)
+    let mut rows = select.query(params_from_iter(values))?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let sum = Sum {
+        key: Key {
+            slot: row.get(1)?,
+            work: row.get(2)?,
+            account: row.get(3)?,
+        },
+        items: row.get(4)?,
+        first: row.get(5)?,
+        last: row.get(6)?,
+        usage: usage(row, 7)?,
+        unsure: false,
+    };
+    Ok(Some((row.get(0)?, sum)))
 }
 
 fn write(db: &Connection, id: i64, sum: &Sum) -> Result<()> {
@@ -239,34 +268,10 @@ fn write(db: &Connection, id: i64, sum: &Sum) -> Result<()> {
         cost,
         unpriced,
     } = usage;
-    let TokenTotals {
-        input,
-        output,
-        cache_read,
-        cache_write_5m,
-        cache_write_1h,
-        input_mixed,
-        thinking,
-    } = tokens;
-    let kinds = [
-        input,
-        output,
-        cache_read,
-        cache_write_5m,
-        cache_write_1h,
-        input_mixed,
-        thinking,
-    ];
-    let [sums, reported] = [
-        kinds.map(|tally| tally.sum.cast_signed()),
-        kinds.map(|tally| tally.reported.cast_signed()),
-    ];
     let mut write = db.prepare_cached(
-        "INSERT OR REPLACE INTO usage (slot, work, account, id, items, first, last, requests, cost, \
-         unpriced, input, output, cache_read, cache_5m, cache_1h, mixed, thinking, input_of, output_of, \
-         cache_read_of, cache_5m_of, cache_1h_of, mixed_of, thinking_of) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, \
-         ?19, ?20, ?21, ?22, ?23, ?24)",
+        "INSERT OR REPLACE INTO usage (slot, work, account, id, items, first, last, \
+         requests, cost, unpriced, tokens) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     write.execute(params![
         slot,
@@ -279,20 +284,7 @@ fn write(db: &Connection, id: i64, sum: &Sum) -> Result<()> {
         requests.cast_signed(),
         cost.0,
         unpriced.cast_signed(),
-        sums[0],
-        sums[1],
-        sums[2],
-        sums[3],
-        sums[4],
-        sums[5],
-        sums[6],
-        reported[0],
-        reported[1],
-        reported[2],
-        reported[3],
-        reported[4],
-        reported[5],
-        reported[6],
+        pack(tokens),
     ])?;
     Ok(())
 }

@@ -2,12 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage};
 use pacer_ports::{
     Batch, ChangeSet, Checkpoint, Deriver, Ledger, Rederive, Revision, StoreError, StoreResult,
     Topic,
 };
+use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 
 use crate::counting::{COUNTING, Memory, Writing};
@@ -64,6 +66,17 @@ impl SqliteLedger {
     }
 }
 
+impl Drop for SqliteLedger {
+    /// Puts what is still in the log into the store, so that a copy of that one file
+    /// has everything. Waits for nobody: what a reader still needs stays in the log.
+    fn drop(&mut self) {
+        let _ = self.db.busy_timeout(Duration::ZERO);
+        let _ = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+}
+
 impl Ledger for SqliteLedger {
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
         batch.facts.iter().try_for_each(Fact::check)?;
@@ -101,20 +114,19 @@ impl Ledger for SqliteLedger {
     }
 }
 
-/// What has a path that begins with this text.
+/// Those whose item begins with this text.
 fn checkpoints(db: &Connection, source: &SourceId, prefix: &str) -> Result<Vec<Checkpoint>> {
-    // Everything that begins with a text sorts from it on and before the same text
-    // with its last character one higher.
+    // They sort from that text on, and before the same one with its last character one
+    // higher. Before a blob, when there is no such text: every text sorts before it.
     let mut end = prefix.to_owned();
     let last = end
         .pop()
         .and_then(|last| char::from_u32(u32::from(last) + 1));
-    let sql = "SELECT item, state FROM checkpoint \
-               WHERE source = ?1 AND item >= ?2 AND (?3 IS NULL OR item < ?3)";
-    let end = last.map(|last| {
+    let end = last.map_or(Value::Blob(vec![]), |last| {
         end.push(last);
-        end
+        Value::Text(end)
     });
+    let sql = "SELECT item, state FROM checkpoint WHERE source = ?1 AND item >= ?2 AND item < ?3";
     let mut select = db.prepare_cached(sql)?;
     let found = select.query_map(params![source.as_str(), prefix, end], |row| {
         Ok(Checkpoint {
