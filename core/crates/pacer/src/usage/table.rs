@@ -6,7 +6,6 @@ use pacer_domain::{NanoUsd, Usage};
 use pacer_engine::usage::{Name, Row, weight};
 use pacer_ports::{Bucket, Dim};
 
-use super::json::no_price;
 use super::{Answer, Lacks};
 use crate::args::By;
 use crate::gate;
@@ -232,10 +231,10 @@ fn table(by: &[By], lines: &[Line], total: &Usage) -> String {
 }
 
 fn cost(usage: &Usage) -> String {
-    if no_price(usage) {
+    let Some(cost) = usage.known_cost() else {
         return "no price".to_owned();
-    }
-    let NanoUsd(nanos) = usage.cost;
+    };
+    let NanoUsd(nanos) = cost.all();
     let cents = (nanos + 5_000_000) / 10_000_000;
     let amount = if cents == 0 && nanos > 0 {
         "<$0.01".to_owned()

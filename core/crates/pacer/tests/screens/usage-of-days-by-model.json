@@ -1,0 +1,224 @@
+{
+  "allUnderstood": true,
+  "by": [
+    "model"
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "grain": "day",
+  "revision": 1,
+  "rows": [
+    {
+      "cacheCreation1h": 20000,
+      "cacheCreation5m": 1000,
+      "cacheRead": 90000,
+      "cost": {
+        "cacheCreation1h": 0.16,
+        "cacheCreation5m": 0.005,
+        "cacheRead": 0.018,
+        "input": 0.0048,
+        "output": 0.068
+      },
+      "costUSD": 0.2558,
+      "date": "2026-09-28",
+      "firstAt": "2026-09-28T16:00:00Z",
+      "input": 1200,
+      "lastAt": "2026-09-28T16:00:00Z",
+      "model": "claude-opus-5-5",
+      "output": 3400,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 0,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0,
+        "cacheRead": 0,
+        "input": 0.0003,
+        "output": 0.00075
+      },
+      "costUSD": 0.00105,
+      "date": "2026-10-01",
+      "firstAt": "2026-10-01T17:30:00Z",
+      "input": 300,
+      "lastAt": "2026-10-01T17:30:00Z",
+      "model": "claude-haiku-4-5-20251001",
+      "output": 150,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 80000,
+      "cacheCreation5m": 0,
+      "cacheRead": 1500000,
+      "cost": {
+        "cacheCreation1h": 0.64,
+        "cacheCreation5m": 0,
+        "cacheRead": 0.3,
+        "input": 0.00002,
+        "output": 0.24
+      },
+      "costUSD": 1.18002,
+      "date": "2026-10-05",
+      "firstAt": "2026-10-05T15:10:00Z",
+      "input": 5,
+      "lastAt": "2026-10-05T15:10:00Z",
+      "model": "claude-opus-5-5",
+      "output": 12000,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 4000,
+      "cacheRead": 64000,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0.01,
+        "cacheRead": 0.0064,
+        "input": 0.0016,
+        "output": 0.02
+      },
+      "costUSD": 0.038,
+      "date": "2026-10-09",
+      "firstAt": "2026-10-09T15:00:00Z",
+      "input": 800,
+      "lastAt": "2026-10-09T15:00:00Z",
+      "model": "claude-sonnet-5-5",
+      "output": 2000,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 300,
+      "date": "2026-10-13",
+      "firstAt": "2026-10-13T18:45:00Z",
+      "input": 100,
+      "lastAt": "2026-10-13T18:45:00Z",
+      "model": "claude-model-without-a-price",
+      "output": 200,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 1
+    },
+    {
+      "cacheCreation1h": 12000,
+      "cacheCreation5m": 0,
+      "cacheRead": 210000,
+      "cost": {
+        "cacheCreation1h": 0.096,
+        "cacheCreation5m": 0,
+        "cacheRead": 0.042,
+        "input": 0.000028,
+        "output": 0.018
+      },
+      "costUSD": 0.156028,
+      "date": "2026-10-14",
+      "firstAt": "2026-10-14T14:20:00Z",
+      "input": 7,
+      "lastAt": "2026-10-14T14:20:00Z",
+      "model": "claude-opus-5-5",
+      "output": 900,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 6000,
+      "cacheRead": 15000,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0.075,
+        "cacheRead": 0.00375,
+        "input": 0.0006,
+        "output": 0.0225
+      },
+      "costUSD": 0.10185,
+      "date": "2026-10-15",
+      "firstAt": "2026-10-15T19:52:00Z",
+      "input": 60,
+      "lastAt": "2026-10-15T19:52:00Z",
+      "model": "claude-fable-5-1",
+      "output": 450,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 100,
+      "cacheRead": 2000,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0.000125,
+        "cacheRead": 0.0002,
+        "input": 0.00004,
+        "output": 0.00005
+      },
+      "costUSD": 0.000415,
+      "date": "2026-10-15",
+      "firstAt": "2026-10-15T14:05:00Z",
+      "input": 40,
+      "lastAt": "2026-10-15T14:05:00Z",
+      "model": "claude-haiku-4-5-20251001",
+      "output": 10,
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 13000,
+      "cacheCreation5m": 0,
+      "cacheRead": 651000,
+      "cost": {
+        "cacheCreation1h": 0.104,
+        "cacheCreation5m": 0,
+        "cacheRead": 0.1302,
+        "input": 0.000024,
+        "output": 0.068
+      },
+      "costUSD": 0.302224,
+      "date": "2026-10-15",
+      "firstAt": "2026-10-15T19:47:00Z",
+      "input": 6,
+      "lastAt": "2026-10-15T19:58:00Z",
+      "model": "claude-opus-5-5",
+      "output": 3400,
+      "requests": 2,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 3500,
+      "cacheCreation5m": 0,
+      "cacheRead": 103000,
+      "cost": {
+        "cacheCreation1h": 0.014,
+        "cacheCreation5m": 0,
+        "cacheRead": 0.0103,
+        "input": 0.000044,
+        "output": 0.01
+      },
+      "costUSD": 0.034344,
+      "date": "2026-10-15",
+      "firstAt": "2026-10-15T19:10:00Z",
+      "input": 22,
+      "lastAt": "2026-10-15T19:20:00Z",
+      "model": "claude-sonnet-5-5",
+      "output": 1000,
+      "requests": 2,
+      "sessions": 1,
+      "unpriced": 0
+    }
+  ],
+  "schemaVersion": 1
+}

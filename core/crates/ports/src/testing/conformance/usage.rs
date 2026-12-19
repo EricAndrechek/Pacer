@@ -25,6 +25,7 @@ pub fn adds_up_by_hand(open: Open) {
             grain,
             zone,
             by: vec![Dim::Model],
+            ..UsageQuery::default()
         };
         ok(store.usage(&query)).value
     };
@@ -35,16 +36,16 @@ pub fn adds_up_by_hand(open: Open) {
     assert_eq!(
         (
             whole[0].usage.tokens.all(),
-            whole[0].usage.cost,
+            whole[0].usage.cost.parts(),
             whole[0].usage.unpriced
         ),
-        (15, NanoUsd(45), 0)
+        (15, [30, 15, 0, 0, 0].map(NanoUsd), 0)
     );
     // No price is not a price of zero.
     assert_eq!(
         (
             whole[1].usage.tokens.all(),
-            whole[1].usage.cost,
+            whole[1].usage.cost.all(),
             whole[1].usage.unpriced
         ),
         (17, NanoUsd(0), 1)
@@ -61,6 +62,7 @@ pub fn adds_up_by_hand(open: Open) {
         grain: Grain::Slot,
         zone: Zone::utc(),
         by: vec![],
+        ..UsageQuery::default()
     };
     let rows = ok(store.usage(&query)).value;
     assert_eq!(
@@ -99,6 +101,7 @@ pub fn a_request_seen_two_ways_counts_once(open: Open) {
             grain: Grain::Day,
             zone: Zone::utc(),
             by: vec![Dim::Project],
+            ..UsageQuery::default()
         };
         let rows = ok(store.usage(&query)).value.into_iter();
         rows.map(|row| (day(&row), row.by[0].clone(), row.usage.tokens.all()))
@@ -143,6 +146,7 @@ pub fn telemetry_stands_in_for_what_no_transcript_has(open: Open) {
         grain: Grain::Slot,
         zone: Zone::utc(),
         by: vec![],
+        ..UsageQuery::default()
     };
     assert_eq!(ok(store.usage(&query)).value.len(), 1);
     // And its end, when it comes late, over all of that.

@@ -1,13 +1,16 @@
 //! How much was used, and the sessions it was used in: from the sums.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pacer_domain::{ProviderId, SessionEvent, SessionEventKind, SessionId, Slot, Usage, UtcMs};
-use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, SessionSummary, UsageQuery, UsageRow};
+use pacer_ports::{
+    Bucket, Dim, Filter, Grain, SessionQuery, SessionSummary, StoreError, UsageQuery, UsageRow,
+};
 use rusqlite::{Connection, Row};
 
 use crate::error::Result;
+use crate::requests::Reader;
 use crate::sums::{self, usage_columns};
 use crate::{records, subject, texts};
 
@@ -20,6 +23,7 @@ struct Of {
     project: i64,
     model: i64,
     session: i64,
+    folder: i64,
 }
 
 impl Of {
@@ -30,6 +34,7 @@ impl Of {
             Dim::Project => self.project,
             Dim::Model => self.model,
             Dim::Session => self.session,
+            Dim::Folder => self.folder,
         }
     }
 }
@@ -41,6 +46,7 @@ struct Wanted {
     projects: Option<BTreeSet<i64>>,
     models: Option<BTreeSet<i64>>,
     sessions: Option<BTreeSet<i64>>,
+    folders: Option<BTreeSet<i64>>,
     from: i64,
     to: i64,
 }
@@ -64,6 +70,7 @@ impl Wanted {
             projects,
             models,
             sessions,
+            folders,
         } = filter;
         Ok(Self {
             providers: ids(
@@ -94,6 +101,12 @@ impl Wanted {
                     .as_ref()
                     .map(|ids| ids.iter().map(|id| id.as_str())),
             )?,
+            folders: ids(
+                db,
+                folders
+                    .as_ref()
+                    .map(|folders| folders.iter().map(|it| &**it)),
+            )?,
             from: span.map_or(i64::MIN, |span| span.from.0),
             to: span.map_or(i64::MAX, |span| span.to.0),
         })
@@ -108,6 +121,7 @@ impl Wanted {
             && fits(&self.projects, of.project)
             && fits(&self.models, of.model)
             && fits(&self.sessions, of.session)
+            && fits(&self.folders, of.folder)
     }
 
     /// Goes through the rows of `usage` that match. `columns` come after the first three.
@@ -161,7 +175,8 @@ impl Works {
         if let Some(of) = self.0.get(&work) {
             return Ok(*of);
         }
-        let sql = "SELECT work.provider, session, coalesce(model.name, 0), coalesce(project, 0) \
+        let sql = "SELECT work.provider, session, coalesce(model.name, 0), \
+                          coalesce(project, 0), coalesce(folder, 0) \
                    FROM work LEFT JOIN model ON model.id = work.model \
                    LEFT JOIN place ON place.id = work.place WHERE work.id = ?1";
         let of = db.prepare_cached(sql)?.query_row([work], |row| {
@@ -171,6 +186,7 @@ impl Works {
                 project: row.get(3)?,
                 model: row.get(2)?,
                 session: row.get(1)?,
+                folder: row.get(4)?,
             })
         })?;
         self.0.insert(work, of);
@@ -193,41 +209,90 @@ impl Names {
     }
 }
 
+/// Refuses to answer between a [`crate::file::Step`] that makes all totals wrong and the
+/// count that follows it. There can be none then, which is not to say that nothing was used.
+fn are_counted(db: &Connection) -> Result<()> {
+    let mut select = db.prepare_cached("SELECT counting FROM meta")?;
+    match select.query_row([], |row| row.get::<_, i64>(0))? {
+        0 => Err(StoreError::Failed {
+            what: "reading totals that have to be counted again first",
+            code: None,
+        }
+        .into()),
+        _ => Ok(()),
+    }
+}
+
+/// One row of an answer, as it is added up.
+struct Group {
+    usage: Usage,
+    first: i64,
+    last: i64,
+    /// With the agent whose it is. Most rows of `usage` are of the same as the one before.
+    sessions: HashSet<(i64, i64)>,
+}
+
 /// See [`pacer_ports::Views::usage`].
 pub fn usage(db: &Connection, query: &UsageQuery) -> Result<Vec<UsageRow>> {
+    are_counted(db)?;
     let wanted = Wanted::new(db, &query.filter, query.span)?;
-    let mut sums: BTreeMap<Bucket, HashMap<Vec<i64>, Usage>> = BTreeMap::new();
-    let mut last: Option<(Slot, Bucket)> = None;
+    let mut names = Names::default();
+    let folded = folded(db, query, &mut names)?;
+    let mut groups: BTreeMap<Bucket, HashMap<Vec<i64>, Group>> = BTreeMap::new();
+    let mut before: Option<(Slot, Bucket)> = None;
     let mut key = Vec::new();
-    wanted.each(db, usage_columns!(), |slot, of, row| {
-        let bucket = match last {
+    let columns = concat!("first, last, ", usage_columns!());
+    wanted.each(db, columns, |slot, mut of, row| {
+        let bucket = match before {
             Some((same, bucket)) if same == slot => bucket,
-            // Every moment of a slot is in the same day: see pacer_domain's time.rs.
+            // Every moment of a slot is in the same hour and day: see pacer_domain's time.rs.
             _ => match query.grain {
                 Grain::Slot => Bucket::Slot(slot),
+                Grain::Hour => Bucket::Hour(query.zone.hour_of(slot.start())),
                 Grain::Day => Bucket::Day(query.zone.day_of(slot.start())),
                 Grain::Month => Bucket::Month(query.zone.day_of(slot.start()).month()),
                 Grain::Whole => Bucket::Whole,
             },
         };
-        last = Some((slot, bucket));
+        before = Some((slot, bucket));
+        of.project = folded.get(&of.project).copied().unwrap_or(of.project);
         key.clear();
         key.extend(query.by.iter().map(|dim| of.dim(*dim)));
-        let usage = sums::usage(row, 3)?;
-        let groups = sums.entry(bucket).or_default();
-        match groups.get_mut(&key) {
-            Some(sum) => sum.add(&usage),
-            None => drop(groups.insert(key.clone(), usage)),
+        let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
+        let usage = sums::usage(row, 5)?;
+        let groups = groups.entry(bucket).or_default();
+        let group = match groups.get_mut(&key) {
+            Some(group) => {
+                group.usage.add(&usage);
+                group.first = group.first.min(first);
+                group.last = group.last.max(last);
+                group
+            }
+            None => groups.entry(key.clone()).or_insert(Group {
+                usage,
+                first,
+                last,
+                sessions: HashSet::new(),
+            }),
+        };
+        if of.session != 0 {
+            group.sessions.insert((of.provider, of.session));
         }
         Ok(())
     })?;
-    let (mut names, mut answer) = (Names::default(), Vec::new());
-    for (bucket, groups) in sums {
+    let mut answer = Vec::new();
+    for (bucket, groups) in groups {
         let mut rows = Vec::with_capacity(groups.len());
-        for (key, usage) in groups {
+        for (key, group) in groups {
             let name = |id| (id != 0).then(|| names.name(db, id)).transpose();
-            let by = key.into_iter().map(name).collect::<Result<_>>()?;
-            rows.push(UsageRow { bucket, by, usage });
+            rows.push(UsageRow {
+                bucket,
+                by: key.into_iter().map(name).collect::<Result<_>>()?,
+                usage: group.usage,
+                first: UtcMs(group.first),
+                last: UtcMs(group.last),
+                sessions: group.sessions.len() as u64,
+            });
         }
         rows.sort_by(|one, other| one.by.cmp(&other.by));
         answer.append(&mut rows);
@@ -235,66 +300,116 @@ pub fn usage(db: &Connection, query: &UsageQuery) -> Result<Vec<UsageRow>> {
     Ok(answer)
 }
 
+/// [`UsageQuery::folded`] in the store's numbers. A project that another one is told under
+/// and that nothing was ever used in has none, and gets one below those.
+fn folded(db: &Connection, query: &UsageQuery, names: &mut Names) -> Result<HashMap<i64, i64>> {
+    let mut folded = HashMap::new();
+    if !query.by.contains(&Dim::Project) {
+        return Ok(folded);
+    }
+    let mut made_up = BTreeMap::new();
+    for (project, other) in &query.folded {
+        let Some(project) = texts::find(db, project.as_str())? else {
+            continue;
+        };
+        let other = match texts::find(db, other.as_str())? {
+            Some(other) => other,
+            None => {
+                let next = -1 - made_up.len() as i64;
+                let id = *made_up.entry(other).or_insert(next);
+                names.0.insert(id, other.to_string());
+                id
+            }
+        };
+        folded.insert(project, other);
+    }
+    Ok(folded)
+}
+
+/// What a session did, as far as it matches: from when to when, and the rows of `usage` with
+/// when the last of each was.
+struct Spell {
+    first: i64,
+    last: i64,
+    used: Vec<(i64, i64)>,
+}
+
 /// See [`pacer_ports::Views::sessions`].
 pub fn sessions(db: &Connection, query: &SessionQuery) -> Result<Vec<SessionSummary>> {
+    are_counted(db)?;
     let wanted = Wanted::new(db, &query.filter, query.span)?;
-    let mut spans: HashMap<(i64, i64), (i64, i64)> = HashMap::new();
-    wanted.each(db, "first, last", |_, of, row| {
+    let mut spells: HashMap<(i64, i64), Spell> = HashMap::new();
+    wanted.each(db, "first, last, usage.id", |_, of, row| {
         if of.session != 0 {
             let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
-            let span = spans
-                .entry((of.provider, of.session))
-                .or_insert((first, last));
-            *span = (span.0.min(first), span.1.max(last));
+            let of = (of.provider, of.session);
+            let spell = spells.entry(of).or_insert(Spell {
+                first,
+                last,
+                used: Vec::new(),
+            });
+            spell.first = spell.first.min(first);
+            spell.last = spell.last.max(last);
+            spell.used.push((last, row.get(5)?));
         }
         Ok(())
     })?;
     let after = query.after.as_ref();
-    let mut sessions: Vec<_> = spans.into_iter().collect();
-    sessions.retain(|(_, (_, last))| after.is_none_or(|(Reverse(after), ..)| *last <= after.0));
+    let mut sessions: Vec<_> = spells.into_iter().collect();
+    sessions.retain(|(_, spell)| after.is_none_or(|(Reverse(after), ..)| spell.last <= after.0));
     // Names are read only of those that can be on the page: for most, when the session
     // was last used says that it is not.
-    sessions.sort_by_key(|(_, (_, last))| Reverse(*last));
-    let mut page = Vec::new();
-    for ((provider, session), (first, last)) in sessions {
+    sessions.sort_by_key(|(_, spell)| Reverse(spell.last));
+    let mut page: Vec<(SessionSummary, Spell)> = Vec::new();
+    for ((provider, session), spell) in sessions {
         let is_full = page.len() >= query.limit;
-        if is_full
-            && page
-                .last()
-                .is_none_or(|end: &SessionSummary| end.last.0 != last)
-        {
+        if is_full && page.last().is_none_or(|(end, _)| end.last.0 != spell.last) {
             break;
         }
         let summary = SessionSummary {
             provider: ProviderId::new(texts::read(db, provider)?),
             session: SessionId::new(texts::read(db, session)?),
             name: None,
-            first: UtcMs(first),
-            last: UtcMs(last),
-            usage: Usage::default(),
+            client: None,
+            first: UtcMs(spell.first),
+            last: UtcMs(spell.last),
         };
         if after.is_none_or(|after| summary.place() > *after) {
-            page.push(summary);
+            page.push((summary, spell));
         }
     }
-    page.sort_by_cached_key(SessionSummary::place);
+    page.sort_by_cached_key(|(summary, _)| summary.place());
     page.truncate(query.limit);
-    for summary in &mut page {
-        let filter = Filter {
-            providers: Some([summary.provider.clone()].into()),
-            sessions: Some([summary.session.clone()].into()),
-            ..query.filter.clone()
-        };
-        let its_own = Wanted::new(db, &filter, query.span)?;
-        its_own.each(db, usage_columns!(), |_, _, row| {
-            summary.usage.add(&sums::usage(row, 3)?);
-            Ok(())
-        })?;
+    let mut reader = Reader::default();
+    let page = page.into_iter().map(|(mut summary, spell)| {
+        summary.client = client(db, &mut reader, spell.used)?;
         let about = subject::session(&summary.provider, &summary.session);
         let events = records::about::<SessionEvent>(db, "session", &about)?;
         let mut names = events.into_iter().map(|one| one.fact);
         let last = names.rfind(|event| event.event == SessionEventKind::Named);
         summary.name = last.and_then(|event| event.name);
+        Ok(summary)
+    });
+    page.collect()
+}
+
+/// What the last request in these rows of `usage`, each with when its last was, says of the
+/// agent's version.
+fn client(
+    db: &Connection,
+    reader: &mut Reader,
+    mut used: Vec<(i64, i64)>,
+) -> Result<Option<String>> {
+    used.sort_by_key(|(last, _)| Reverse(*last));
+    let mut found: Option<(UtcMs, Option<String>)> = None;
+    for (last, used) in used {
+        // Where the last of a row was a total, a request of another one can be later than
+        // those of this one.
+        if found.as_ref().is_some_and(|(at, _)| at.0 > last) {
+            break;
+        }
+        let of_row = reader.last_in(db, used)?.into_iter();
+        found = of_row.map(|it| (it.at, it.client)).chain(found).max();
     }
-    Ok(page)
+    Ok(found.and_then(|(_, client)| client))
 }

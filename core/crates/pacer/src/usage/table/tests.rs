@@ -1,4 +1,4 @@
-use pacer_domain::{Day, Tally, TokenTotals};
+use pacer_domain::{Cost, Day, Tally, TokenTotals};
 use pacer_engine::usage::Row;
 
 use super::super::notes::{Lacks, Note};
@@ -19,8 +19,15 @@ fn used(requests: u64, dollars: f64) -> Usage {
             cache_write_1h: tally(requests * 5),
             ..TokenTotals::default()
         },
-        cost: NanoUsd((dollars * 1e9) as i64),
+        cost: paid((dollars * 1e9) as i64),
         unpriced: 0,
+    }
+}
+
+fn paid(nanos: i64) -> Cost {
+    Cost {
+        output: NanoUsd(nanos),
+        ..Cost::default()
     }
 }
 
@@ -192,7 +199,7 @@ fn numbers_people_can_read() {
     let of = |nanos, unpriced| {
         cost(&Usage {
             requests: 2,
-            cost: NanoUsd(nanos),
+            cost: paid(nanos),
             unpriced,
             ..Usage::default()
         })

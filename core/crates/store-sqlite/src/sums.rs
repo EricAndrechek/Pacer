@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use pacer_domain::{NanoUsd, Slot, Tally, TokenTotals, Usage, UtcMs};
+use pacer_domain::{Cost, NanoUsd, Slot, Tally, TokenTotals, Usage, UtcMs};
 use rusqlite::{Connection, Row, params, params_from_iter};
 
 use crate::error::{Result, UNREADABLE};
@@ -158,7 +158,7 @@ fn bounds(db: &Connection, id: i64) -> Result<(i64, i64)> {
 /// The columns [`usage`] reads, in its order.
 macro_rules! usage_columns {
     () => {
-        "requests, cost, unpriced, tokens"
+        "requests, unpriced, tokens, costs"
     };
 }
 macro_rules! select_usage {
@@ -175,10 +175,7 @@ pub(crate) use {select_usage, usage_columns};
 
 /// The sums in the columns from `from` on.
 pub fn usage(row: &Row, from: usize) -> Result<Usage> {
-    let mut packed = row
-        .get_ref(from + 3)?
-        .as_blob()
-        .map_err(rusqlite::Error::from)?;
+    let mut packed = blob(row, from + 2)?;
     let mut tally = || -> Result<Tally> {
         Ok(Tally {
             sum: number::pull(&mut packed)?,
@@ -196,9 +193,32 @@ pub fn usage(row: &Row, from: usize) -> Result<Usage> {
             thinking: tally()?,
         },
         requests: row.get::<_, i64>(from)?.cast_unsigned(),
-        cost: NanoUsd(row.get(from + 1)?),
-        unpriced: row.get::<_, i64>(from + 2)?.cast_unsigned(),
+        unpriced: row.get::<_, i64>(from + 1)?.cast_unsigned(),
+        cost: costs(row, from + 3)?,
     })
+}
+
+fn blob<'r>(row: &'r Row, column: usize) -> Result<&'r [u8]> {
+    let blob = row.get_ref(column)?.as_blob();
+    Ok(blob.map_err(rusqlite::Error::from)?)
+}
+
+/// What [`pack_costs`] made, in the column `column`.
+pub fn costs(row: &Row, column: usize) -> Result<Cost> {
+    let mut packed = blob(row, column)?;
+    let mut parts = [NanoUsd(0); 5];
+    for part in &mut parts {
+        *part = NanoUsd(number::pull(&mut packed)?.cast_signed());
+    }
+    Ok(parts.into())
+}
+
+pub fn pack_costs(cost: &Cost) -> Vec<u8> {
+    let mut packed = Vec::with_capacity(24);
+    for NanoUsd(part) in cost.parts() {
+        number::push(&mut packed, part.cast_unsigned());
+    }
+    packed
 }
 
 /// One value and not a column for each number: a month's answer reads 20,000 of them.
@@ -270,7 +290,7 @@ fn write(db: &Connection, id: i64, sum: &Sum) -> Result<()> {
     } = usage;
     let mut write = db.prepare_cached(
         "INSERT OR REPLACE INTO usage (slot, work, account, id, items, first, last, \
-         requests, cost, unpriced, tokens) \
+         requests, unpriced, tokens, costs) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     write.execute(params![
@@ -282,9 +302,9 @@ fn write(db: &Connection, id: i64, sum: &Sum) -> Result<()> {
         first,
         last,
         requests.cast_signed(),
-        cost.0,
         unpriced.cast_signed(),
         pack(tokens),
+        pack_costs(cost),
     ])?;
     Ok(())
 }

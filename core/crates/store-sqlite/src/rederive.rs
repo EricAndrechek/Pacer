@@ -13,12 +13,13 @@
 //! decide and not the rules themselves, because of two price lists neither is a higher
 //! number. With the same rules nothing is counted again, and any version may write.
 
-use pacer_domain::UsageTotal;
+use pacer_domain::{Cost, UsageTotal};
 use pacer_ports::{Rederive, StoreError};
 use rusqlite::{Connection, params};
 
 use crate::counting::{COUNTING, PACER, Writing};
 use crate::error::Result;
+use crate::sums;
 
 impl Writing<'_> {
     /// Comes before a change of the rules, unless a newer Pacer has made the ones there are.
@@ -63,7 +64,7 @@ impl Writing<'_> {
             return Ok(Rederive::Done);
         }
         self.db.execute_batch(
-            "UPDATE usage SET cost = new.cost, unpriced = new.unpriced \
+            "UPDATE usage SET costs = new.costs, unpriced = new.unpriced \
                FROM reprice AS new WHERE new.used = usage.id; \
              DELETE FROM reprice; \
              UPDATE model SET version = target, target = NULL WHERE target IS NOT NULL;",
@@ -115,42 +116,50 @@ impl Writing<'_> {
     /// Works out new costs for about `most` requests of a model, and says how many it
     /// could have done more: 0 when there may be some left.
     fn reprice(&mut self, model: i64, most: i64) -> Result<i64> {
-        let sql = "SELECT usage.id, reprice.upto, reprice.cost, reprice.unpriced \
+        let sql = "SELECT usage.id, reprice.upto, reprice.costs, reprice.unpriced \
                    FROM work JOIN usage ON usage.work = work.id \
                    LEFT JOIN reprice ON reprice.used = usage.id \
                    WHERE work.model = ?1 AND (reprice.used IS NULL OR reprice.upto IS NOT NULL) LIMIT ?2";
         let mut left = most;
-        type Begun = (i64, Option<i64>, Option<i64>, Option<i64>);
-        let rows: Vec<Begun> = self
-            .db
-            .prepare_cached(sql)?
-            .query_map([model, most], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        for (used, upto, cost, unpriced) in rows {
+        let mut select = self.db.prepare_cached(sql)?;
+        let mut found = select.query([model, most])?;
+        let mut rows = Vec::new();
+        while let Some(row) = found.next()? {
+            // What was worked out of it so far.
+            let begun = match row.get(3)? {
+                Some(unpriced) => Some((sums::costs(row, 2)?, unpriced)),
+                None => None,
+            };
+            rows.push((row.get(0)?, row.get::<_, Option<i64>>(1)?, begun));
+        }
+        for (used, upto, begun) in rows {
             if left == 0 {
                 break;
             }
             // A total has no price whatever the rules say.
-            let unpriced = unpriced.map_or_else(|| requests_of_totals(self.db, used), Ok)?;
-            let (mut cost, mut unpriced) = (cost.unwrap_or(0), unpriced);
+            let (mut cost, mut unpriced) = match begun {
+                Some(begun) => begun,
+                None => (Cost::default(), requests_of_totals(self.db, used)?),
+            };
             let counted = self
                 .memory
                 .reader
                 .counted_in(self.db, used, upto.unwrap_or(0), left)?;
             for stored in &counted {
                 match self.derive.cost(&stored.request) {
-                    Some(nano) => cost = cost.wrapping_add(nano.0),
+                    Some(its) => cost.add(&its),
                     None => unpriced += 1,
                 }
             }
             let is_all = (counted.len() as i64) < left;
             let upto = counted.last().filter(|_| !is_all).map(|last| last.n);
             let sql = "INSERT OR REPLACE INTO reprice VALUES (?1, ?2, ?3, ?4)";
-            self.db
-                .prepare_cached(sql)?
-                .execute(params![used, upto, cost, unpriced])?;
+            self.db.prepare_cached(sql)?.execute(params![
+                used,
+                upto,
+                sums::pack_costs(&cost),
+                unpriced
+            ])?;
             left = (left - (counted.len() as i64).max(1)).max(0);
         }
         Ok(left)

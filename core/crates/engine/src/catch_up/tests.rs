@@ -152,6 +152,21 @@ fn whoever_writes_is_waited_for_but_not_forever() {
     assert_eq!(requests(&machine), 1);
 }
 
+/// A short history is counted anew in one step. Whoever shows it has to hear of that too.
+#[test]
+fn it_is_news_that_everything_costs_something_else() {
+    let mut machine = Machine::new();
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    machine.catch_up();
+    let news = machine.catch_up().news;
+    assert_eq!((news.topics.len(), news.oldest), (0, None));
+
+    machine.rules.nano_per_token += 1;
+    let news = machine.catch_up().news;
+    assert!(news.topics.contains(&Topic::Usage) && news.topics.contains(&Topic::Sessions));
+    assert_eq!(news.oldest, Some(UtcMs(i64::MIN)));
+}
+
 #[test]
 fn new_prices_are_worked_out_before_anything_is_added() {
     let mut machine = Machine::new();
@@ -171,8 +186,9 @@ fn new_prices_are_worked_out_before_anything_is_added() {
         grain: pacer_ports::Grain::Whole,
         zone: pacer_domain::Zone::utc(),
         by: vec![],
+        ..pacer_ports::UsageQuery::default()
     });
-    assert_eq!(rows.unwrap().value[0].usage.cost.0, 2 * 15 * 100);
+    assert_eq!(rows.unwrap().value[0].usage.cost.all().0, 2 * 15 * 100);
 }
 
 #[test]

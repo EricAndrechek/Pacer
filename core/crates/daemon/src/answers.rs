@@ -2,7 +2,9 @@
 //! what each field means.
 
 mod accounts;
+mod asked;
 mod limits;
+pub(crate) mod question;
 mod sessions;
 mod understood;
 mod usage;

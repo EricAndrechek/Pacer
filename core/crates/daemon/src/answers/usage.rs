@@ -47,6 +47,7 @@ impl Answers<'_> {
             grain: Grain::Day,
             zone: self.zone.clone(),
             by,
+            ..UsageQuery::default()
         })?;
         let mut days = Vec::new();
         for mut row in rows.value {
@@ -71,13 +72,13 @@ impl Answers<'_> {
         };
         let (mut since, mut used) = (NanoUsd(0), Usage::default());
         for (day, _, usage) in self.days(whose, Dim::Provider, Some(today), None)? {
-            since.0 += usage.cost.0;
+            since.0 += usage.cost.all().0;
             if day == today {
                 used.add(&usage);
             }
         }
         let cost = Cost {
-            today: usd(used.cost),
+            today: usd(used.cost.all()),
             week: usd(NanoUsd(before.in_week.0 + since.0)),
             month: usd(NanoUsd(before.in_month.0 + since.0)),
             all_time: usd(NanoUsd(before.ever.0 + since.0)),
@@ -103,7 +104,7 @@ impl Answers<'_> {
             ever: NanoUsd(0),
         };
         for (day, _, usage) in self.days(whose, Dim::Provider, None, Some(today))? {
-            let cost = usage.cost.0;
+            let cost = usage.cost.all().0;
             before.ever.0 += cost;
             if day >= week {
                 before.in_week.0 += cost;

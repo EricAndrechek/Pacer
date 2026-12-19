@@ -4,6 +4,7 @@
 // a helper that fails is a failed test.
 #![allow(clippy::disallowed_methods, dead_code, clippy::unwrap_used)]
 
+pub mod history;
 pub mod limits;
 
 use std::ffi::OsString;

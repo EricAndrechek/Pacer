@@ -17,10 +17,10 @@ const MOST: usize = 200;
 const TOGETHER_MS: i64 = 15 * 60 * 1000;
 
 /// A project as the API tells of it.
-struct Place {
-    name: String,
-    folder: Option<String>,
-    repository: Option<String>,
+pub(super) struct Place {
+    pub name: String,
+    pub folder: Option<String>,
+    pub repository: Option<String>,
 }
 
 impl Answers<'_> {
@@ -28,11 +28,11 @@ impl Answers<'_> {
         Activity::after(seconds_between(last, self.now))
     }
 
-    fn place(&self, project: Option<&ProjectId>) -> StoreResult<Option<Place>> {
+    pub(super) fn place(&self, project: Option<&ProjectId>) -> StoreResult<Option<Place>> {
         let Some(project) = project else {
             return Ok(None);
         };
-        let projects = self.keep.projects(self.store, project)?;
+        let projects = self.keep.projects(self.store, Some(project))?;
         let id = projects.shown(project);
         let folder = projects.folder(&id).map(str::to_owned);
         // The app calls a project by its folder, and has no better names.
@@ -70,7 +70,7 @@ impl Answers<'_> {
         Ok(Some(Running {
             project: place.name,
             project_path: place.folder.unwrap_or_default(),
-            cost_usd: usd(session.usage.cost),
+            cost_usd: usd(session.usage.cost.all()),
             tokens: tokens.input.sum + tokens.output.sum,
             last_active_at: Moment(session.last),
         }))

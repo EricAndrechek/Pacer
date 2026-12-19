@@ -245,7 +245,24 @@ impl Reader {
         limit: i64,
     ) -> Result<Vec<Stored>> {
         let sql = select!("used = ?1 AND n > ?2 ORDER BY n LIMIT ?3");
-        let mut counted = self.all(db, sql, &[used, n, limit])?;
+        let counted = self.all(db, sql, &[used, n, limit])?;
+        self.settled(db, counted)
+    }
+
+    /// The last request that is counted in a row of `usage`: several, when they were made at
+    /// one moment, and none where there are only totals.
+    pub fn last_in(&mut self, db: &Connection, used: i64) -> Result<Vec<Request>> {
+        let sql = select!(
+            "used = ?1 AND coalesce(settled, at) = \
+             (SELECT max(coalesce(settled, at)) FROM request WHERE used = ?1)"
+        );
+        let last = self.all(db, sql, &[used])?;
+        let last = self.settled(db, last)?.into_iter();
+        Ok(last.map(|stored| stored.request).collect())
+    }
+
+    /// Each as [`settle`] makes it of all its copies.
+    fn settled(&mut self, db: &Connection, mut counted: Vec<Stored>) -> Result<Vec<Stored>> {
         for stored in &mut counted {
             if stored.settled.is_some() {
                 let copies = self.copies(db, &stored.request)?;

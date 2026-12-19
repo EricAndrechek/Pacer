@@ -4,12 +4,13 @@
 //! there are (tiny_http, rouille) wait without end for a request that comes slowly, and
 //! the large ones bring an async runtime for what is a handful of connections.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::time::Duration;
 
 use pacer_ports::Clock;
+use serde::Serialize;
 
-use crate::routes::Reply;
+use crate::routes::{JSON, Reply};
 
 /// Both directions of a connection.
 pub trait Line: Read + Write + Send {
@@ -283,6 +284,16 @@ pub fn write(line: &mut dyn Line, reply: &Reply) -> io::Result<()> {
     answer.push_str(body);
     line.patience(PATIENCE)?;
     line.write_all(answer.as_bytes())
+}
+
+/// An answer whose length nobody knows before its end. That is where the connection ends.
+pub fn write_long(line: &mut dyn Line, answer: &impl Serialize) -> io::Result<()> {
+    line.patience(PATIENCE)?;
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {JSON}\r\nConnection: close\r\n\r\n");
+    line.write_all(head.as_bytes())?;
+    let mut out = BufWriter::with_capacity(64 * 1024, line);
+    pacer_api::write(answer, &mut out)?;
+    out.flush()
 }
 
 fn reason(status: u16) -> &'static str {

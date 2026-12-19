@@ -1,9 +1,9 @@
 //! The projects as they are shown.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::{FolderObservation, ProjectId, Projects, Usage, projects_of};
-use pacer_ports::{Bucket, Dim, FolderLooks, Store, StoreResult, UsageRow};
+use pacer_domain::{FolderObservation, ProjectId, Projects, projects_of};
+use pacer_ports::{Dim, FolderLooks, Store, StoreResult};
 
 use crate::usage::held;
 
@@ -82,23 +82,20 @@ impl KnownProjects {
         self.names.get(id).cloned()
     }
 
-    /// Adds up the rows of projects that are one.
-    pub fn fold(&self, rows: Vec<UsageRow>, by: &[Dim]) -> Vec<UsageRow> {
-        let mut sums: BTreeMap<(Bucket, Vec<Option<String>>), Usage> = BTreeMap::new();
-        for row in rows {
-            let shown = std::iter::zip(by, row.by).map(|(dim, id)| match dim {
-                Dim::Project => id.map(|id| {
-                    let id = ProjectId::new(id);
-                    self.projects.shown_as(&id).to_string()
-                }),
-                _ => id,
-            });
-            let key = (row.bucket, shown.collect());
-            sums.entry(key).or_default().add(&row.usage);
-        }
-        sums.into_iter()
-            .map(|((bucket, by), usage)| UsageRow { bucket, by, usage })
-            .collect()
+    /// Every project that is told under another's name, for [`pacer_ports::UsageQuery::folded`].
+    pub fn folded(&self) -> BTreeMap<ProjectId, ProjectId> {
+        let projects = self.projects.all().iter();
+        let pairs = projects.flat_map(|(shown, project)| {
+            let others = project.names.iter().filter(move |name| *name != shown);
+            others.map(move |name| (name.clone(), shown.clone()))
+        });
+        pairs.collect()
+    }
+
+    /// Every name that project `id` is counted under, its own among them.
+    pub fn names_of(&self, id: &ProjectId) -> BTreeSet<ProjectId> {
+        let project = self.projects.all().get(id);
+        project.map_or_else(|| [id.clone()].into(), |project| project.names.clone())
     }
 }
 

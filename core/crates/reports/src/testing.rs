@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pacer_domain::{Day, MachineObservation, NanoUsd, Tally, Usage, UtcMs};
+use pacer_domain::{Cost, Day, MachineObservation, NanoUsd, Tally, Usage, UtcMs};
 use serde_json::json;
 
 use crate::crash::{Crash, Place};
@@ -91,7 +91,10 @@ pub fn a_problem() -> Noticed {
 pub fn usage(requests: u64) -> Usage {
     let mut usage = Usage {
         requests,
-        cost: NanoUsd(250_000_000 * requests as i64),
+        cost: Cost {
+            input: NanoUsd(250_000_000 * requests as i64),
+            ..Cost::default()
+        },
         ..Usage::default()
     };
     usage.tokens.input = Tally::from(Some(1_000 * requests));

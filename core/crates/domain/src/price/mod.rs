@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 pub use file::{PriceFile, PriceFileError, Skipped};
 
-use crate::{ModelId, NanoUsd, ProviderId, Request, Tokens, UtcMs};
+use crate::{Cost, ModelId, NanoUsd, ProviderId, Request, Tokens, UtcMs};
 use decimal::{FACTOR_ONE, Factor};
 use name::{Area, Cloud, Offer};
 use timeline::{Rates, Record, Tier, Timeline, prompt_size, tier_for};
@@ -70,7 +70,7 @@ impl Prices {
     /// What `request` cost. `None`, never zero, when that is not known: the model
     /// has no price, or none for the speed it ran at, or the request does not say
     /// what it used.
-    pub fn cost(&self, request: &Request) -> Option<NanoUsd> {
+    pub fn cost(&self, request: &Request) -> Option<Cost> {
         let mut offer = Offer::parse(request.model.as_ref()?.as_str());
         // Where the data was kept can have a price of its own on Anthropic's API.
         // A cloud's endpoint already says it in the model's name.
@@ -196,23 +196,31 @@ fn priceable(tokens: &Tokens) -> Option<&Tokens> {
 
 /// Exact until the last step, which rounds to the nearest billionth of a dollar,
 /// halves up. `None` is a sum no request can reach.
-fn amount(tokens: &Tokens, rates: &Rates, speed: Factor, area: Factor) -> Option<NanoUsd> {
-    let exact = [
+///
+/// What is rounded is the running sum after each kind, and a kind's part is how much it
+/// went up by. So the parts add up to the rounded whole, whatever each of them was
+/// rounded by, which is always less than one billionth.
+fn amount(tokens: &Tokens, rates: &Rates, speed: Factor, area: Factor) -> Option<Cost> {
+    // Rates are in 10⁻¹⁶ dollars for a token, each multiplier in millionths.
+    const NANO: u128 = 10_u128.pow(16 - 9 + 6 + 6);
+    let mut parts = [NanoUsd(0); 5];
+    let (mut exact, mut before) = (0_u128, 0);
+    for (part, (count, rate)) in parts.iter_mut().zip([
         (tokens.input, rates.input),
         (tokens.output, rates.output),
         (tokens.cache_read, rates.cache_read),
         (tokens.cache_write_5m, rates.cache_write_5m),
         (tokens.cache_write_1h, rates.cache_write_1h),
-    ]
-    .into_iter()
-    .map(|(count, rate)| u128::from(count.unwrap_or(0)) * u128::from(rate))
-    .sum::<u128>()
-    .checked_mul(u128::from(speed))?
-    .checked_mul(u128::from(area))?;
-    // Rates are in 10⁻¹⁶ dollars for a token, each multiplier in millionths.
-    const NANO: u128 = 10_u128.pow(16 - 9 + 6 + 6);
-    let nanos = exact.checked_add(NANO / 2)? / NANO;
-    i64::try_from(nanos).ok().map(NanoUsd)
+    ]) {
+        let count = u128::from(count.unwrap_or(0));
+        exact = exact.checked_add(count * u128::from(rate))?;
+        let paid = exact.checked_mul(u128::from(speed))?;
+        let paid = paid.checked_mul(u128::from(area))?;
+        let nanos = i64::try_from(paid.checked_add(NANO / 2)? / NANO).ok()?;
+        *part = NanoUsd(nanos - before);
+        before = nanos;
+    }
+    Some(parts.into())
 }
 
 /// Writes a history down for [`Prices::cost_version`].

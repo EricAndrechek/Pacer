@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pacer_domain::{
-    FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId, TokenTotals,
-    UtcMs, WriterId,
+    Cost, FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId,
+    TokenTotals, UtcMs, WriterId,
 };
 
 use super::lock;
@@ -82,11 +82,17 @@ impl Deriver for FlatRules {
         u64::from(self.by_remote)
     }
 
-    fn cost(&self, request: &Request) -> Option<NanoUsd> {
+    fn cost(&self, request: &Request) -> Option<Cost> {
         let price = self.price(request.model.as_ref()?)?;
-        Some(NanoUsd(
-            TokenTotals::from(&request.tokens).all() as i64 * price,
-        ))
+        let tokens = TokenTotals::from(&request.tokens);
+        let cost = |count: u64| NanoUsd(count as i64 * price);
+        Some(Cost {
+            input: cost(tokens.input.sum + tokens.input_mixed.sum),
+            output: cost(tokens.output.sum),
+            cache_read: cost(tokens.cache_read.sum),
+            cache_write_5m: cost(tokens.cache_write_5m.sum),
+            cache_write_1h: cost(tokens.cache_write_1h.sum),
+        })
     }
 
     fn projects(

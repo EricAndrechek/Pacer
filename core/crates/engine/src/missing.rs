@@ -217,6 +217,7 @@ fn nothing_since(
         grain: Grain::Slot,
         zone: Zone::utc(),
         by: vec![],
+        ..UsageQuery::default()
     })?;
     let known = rows.value.into_iter().filter_map(|row| match row.bucket {
         // That there was a request is known of some whose use is not.

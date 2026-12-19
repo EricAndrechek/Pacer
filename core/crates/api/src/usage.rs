@@ -52,7 +52,7 @@ impl DayRow {
             cache_read: tokens.cache_read.sum,
             cache_creation_5m: tokens.cache_write_5m.sum,
             cache_creation_1h: tokens.cache_write_1h.sum,
-            cost_usd: usd(usage.cost),
+            cost_usd: usd(usage.cost.all()),
             in_progress: date == today,
         }
     }
@@ -88,7 +88,7 @@ impl AccountUsage {
             cache_read: tokens.cache_read.sum,
             cache_creation_5m: tokens.cache_write_5m.sum,
             cache_creation_1h: tokens.cache_write_1h.sum,
-            cost_usd: usd(usage.cost),
+            cost_usd: usd(usage.cost.all()),
             first_date,
             last_date,
         }

@@ -201,7 +201,7 @@ fn used(usage: &Usage) -> Value {
         "tokens_cache_write_1h": tokens.cache_write_1h.sum,
         "tokens_input_mixed": tokens.input_mixed.sum,
         // To the cent. A bill is nobody's to add up to the last digit.
-        "cost_usd": (usage.cost.0 as f64 / 1e7).round() / 100.0,
+        "cost_usd": (usage.cost.all().0 as f64 / 1e7).round() / 100.0,
         "requests_without_price": usage.unpriced,
     })
 }

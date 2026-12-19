@@ -9,6 +9,7 @@
 //! - `gaps`: what was written and is in no total.
 //! - `ledger`, `answers`: what `pacer_ports` asks for.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
@@ -18,8 +19,8 @@ use pacer_domain::{
     ProviderError, Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
 };
 use pacer_ports::{
-    Answer, Cursor, FolderLooks, Ledger, Missed, Revision, SessionQuery, SessionSummary, Store,
-    StoreResult, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Cursor, FolderLooks, Ledger, Missed, Readings, Revision, SessionQuery, SessionSummary,
+    Store, StoreResult, UsageQuery, UsageRow, Views, WriterRole,
 };
 use rusqlite::Connection;
 
@@ -213,6 +214,17 @@ impl Views for SqliteStore {
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>> {
         self.answer("reading limits", |db| limits::history(db, limit, since))
+    }
+
+    fn readings(
+        &self,
+        account: Option<&AccountId>,
+        time: Range<UtcMs>,
+        most: usize,
+    ) -> StoreResult<Answer<Readings>> {
+        self.answer("reading limits", |db| {
+            limits::between(db, account, &time, most)
+        })
     }
 
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>> {
