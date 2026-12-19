@@ -12,6 +12,18 @@ pub fn random() -> io::Result<[u8; 16]> {
     Ok(bytes)
 }
 
+/// From now on no file is made of what this process has in memory if it crashes, and no
+/// other program of the same person can read it there. For one that keeps a login's token
+/// for as long as it runs. Elsewhere than on Linux no such file is made by default.
+pub fn keep_memory_private() {
+    // SAFETY: it changes a setting of this process, and takes no pointer.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let (off, none): (libc::c_ulong, libc::c_ulong) = (0, 0);
+        libc::prctl(libc::PR_SET_DUMPABLE, off, none, none, none);
+    }
+}
+
 /// How much memory this process has now and the most it ever had, in megabytes. Only Linux
 /// says it in a file.
 pub fn memory() -> Option<(u64, u64)> {
@@ -78,6 +90,14 @@ mod tests {
     #[test]
     fn chance_is_different_each_time() {
         assert_ne!(random().unwrap(), random().unwrap());
+    }
+
+    /// Pacer goes by both of these, and needs to still.
+    #[test]
+    fn a_process_with_private_memory_can_still_look_at_itself() {
+        keep_memory_private();
+        assert!(std::env::current_exe().unwrap().canonicalize().is_ok());
+        assert_eq!(memory().is_some(), cfg!(target_os = "linux"));
     }
 
     #[test]

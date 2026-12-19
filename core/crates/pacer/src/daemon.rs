@@ -31,6 +31,7 @@ const ZONE_MS: i64 = 60 * 1000;
 
 pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     parts::end_with_each();
+    pacer_platform_native::process::keep_memory_private();
     let token = asked.token_file.as_deref().map(token).transpose()?;
     // Early, or a version that comes meanwhile would be taken for this one.
     let here = Here::find();

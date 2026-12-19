@@ -134,6 +134,9 @@ without which systemd would say no. Commands need no service and go on.
 
 After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
 does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
+No file is ever made of what the daemon has in memory (`LimitCORE=0`, and `PR_SET_DUMPABLE` for one
+that was started by hand), as the token of a login is in there.
+
 
 Its path is the one that stays: not a version's own folder at Homebrew. Whether that daemon will also
 update Pacer is said before the question, in the words of `pacer update --automatic`.

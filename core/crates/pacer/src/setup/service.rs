@@ -195,6 +195,8 @@ RestartSec=5
 # folder is one.
 RestartPreventExitStatus={MAKES_NO_SENSE}
 TimeoutStopSec=5
+# It has the token of a login in memory.
+LimitCORE=0
 {environment}
 [Install]
 WantedBy=default.target
@@ -256,6 +258,7 @@ mod tests {
             "RestartSec=5",
             "RestartPreventExitStatus=1",
             "TimeoutStopSec=5",
+            "LimitCORE=0",
             "WantedBy=default.target",
             "Environment=\"PACER_DATA_DIR=/home/sam/50%% \\\"own\\\"\\\\x\"",
             "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"",
