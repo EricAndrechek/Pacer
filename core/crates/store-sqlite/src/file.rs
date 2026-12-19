@@ -12,6 +12,9 @@ use crate::error::{Error, Result, UNREADABLE, io};
 use crate::lock::{self, WriterLock, private};
 
 const FILE: &str = "store.sqlite";
+/// How long to wait for SQLite's own locks, which it takes for a moment when a log is
+/// begun or put away. The right to write is a lock of ours.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// A store that is being made.
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
@@ -185,19 +188,41 @@ pub fn write(path: &Path) -> Result<Connection> {
     let db = open(path.as_os_str(), flags)?;
     // NORMAL: a crash of this program loses nothing. A power cut can lose the last
     // batches, with the checkpoints that say they were read, so they are read again.
-    // The log of a large batch is not kept at its size.
-    db.execute_batch(
-        "PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; \
-         PRAGMA journal_size_limit = 16000000;",
-    )?;
+    // For that the log must be on the disk before the store changes. A Mac only
+    // promises that order when asked for a full sync, which the log needs rarely.
+    db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = 1;")?;
+    expect(&db, false)?;
     Ok(db)
+}
+
+/// Sets a writer up for a lot of work, or for little, when it gives the memory back.
+///
+/// SQLite moves what is in its log into the store every so many pages of 4 kB, and
+/// waits for the disk then. In a fill the same pages change again and again, so doing
+/// that rarely halves what is written. Nothing is at risk meanwhile: a batch in the
+/// log is stored, and whoever opens the store next finds it there.
+pub fn expect(db: &Connection, much: bool) -> Result<()> {
+    db.execute_batch(if much {
+        "PRAGMA cache_size = -16000; PRAGMA wal_autocheckpoint = 16000; \
+         PRAGMA journal_size_limit = -1;"
+    } else {
+        "PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000; \
+         PRAGMA journal_size_limit = 8000000; PRAGMA shrink_memory;"
+    })?;
+    Ok(())
+}
+
+/// Puts all that is in the log into the store. Waits for nobody: what a reader still
+/// needs stays in the log until SQLite does this again.
+pub fn empty_log(db: &Connection) {
+    let _ = db.busy_timeout(Duration::ZERO);
+    let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let _ = db.busy_timeout(PATIENCE);
 }
 
 fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {
     let db = Connection::open_with_flags(Path::new(path), flags)?;
-    // Not for the writer's right to write, which is a lock of ours. SQLite takes
-    // short ones of its own when a log is begun or put away.
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(PATIENCE)?;
     db.set_prepared_statement_cache_capacity(64);
     // Opening reads nothing, so a file that cannot be read would show only later.
     db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
