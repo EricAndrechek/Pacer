@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use pacer_api::{AccountChange, KEEPALIVE, Moment, frame, public_id};
+use pacer_api::{AccountChange, FRESH, KEEPALIVE, Moment, frame, public_id};
 
 use crate::door::Door;
 use crate::http::{self, Line};
@@ -142,7 +142,10 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
                 .map_or(Ok(()), |reply| http::write(line, &reply));
         }
     };
-    let path = request.target.split('?').next().unwrap_or_default();
+    let (path, query) = request
+        .target
+        .split_once('?')
+        .unwrap_or((&request.target, ""));
     let reply = if request.method != "GET" {
         Reply {
             headers: &[("Allow", "GET")],
@@ -153,7 +156,10 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
     } else if path == "/healthz" {
         Reply::text(200, "ok\n")
     } else if path == "/" {
-        Reply::json(&hub.about())
+        Reply::json(&match query == FRESH {
+            true => hub.about_now(),
+            false => hub.about(),
+        })
     } else if let Some(refused) = door.unauthorized(&request) {
         refused
     } else if path == STREAM {

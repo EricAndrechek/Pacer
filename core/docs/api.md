@@ -53,7 +53,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `name`, `version`, `schemaVersion`, `endpoints` | Served. `name` is `Pacer` in both. |
 | `build` | The app's. |
 | `store` | New: which store it keeps. Two daemons never share one. |
-| `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, and where nothing can be watched. |
+| `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to a second behind. |
 | `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than could be stored. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 
@@ -74,6 +74,7 @@ that is logged in.
 | `dataSource.source`, `lastSampleAt`, `ageSeconds` | Served: the newest reading of a limit, where it came from (`plugin` and `statusline` are new here, beside `oauth`) and its age. |
 | `dataSource.forecastFresh` | Always false: there are no forecasts. |
 | `dataSource.ingestLagSeconds` | Served: for how long something new has been waiting to be read. |
+| `dataSource.allUnderstood`, `notUnderstood` | New: whether this core knew all it ever read, as `allTimeUSD` is about all of it. Below. |
 | `limits` | Served: the two windows every plan knows by the names they always had, all others in `scoped`. |
 
 Each window in `limits`:
@@ -135,6 +136,22 @@ endpoint. Here several sessions tell, at different times, so:
 | `schemaVersion`, `generatedAt`, `account`, `today` | Served. |
 | `rows[]` with `date`, `model`, `input`, `output`, `cacheRead`, `cacheCreation5m`, `cacheCreation1h`, `costUSD`, `inProgress` | Served. Days are those of this computer's time zone. |
 | `models[]` with the same counts, `firstDate` and `lastDate` | Served. |
+| `allUnderstood`, `notUnderstood` | New: the same as in `/v1/snapshot`, of the days that the answer is about. |
+
+`allUnderstood` is `all_understood` of [`pacer usage --json`](usage-json.md): `false` when an agent
+says what it uses in a way that this version does not know, so that more was used than is shown.
+It does not say that everything was read; `ingestLagSeconds` does. `notUnderstood` is there only
+then, a list with at most two entries for each agent, one about whole lines and one about numbers
+of requests that are counted otherwise:
+
+| Field | |
+| --- | --- |
+| `agent` | Its id, as `claude-code`. |
+| `lines`, `since`, `until` | How many, and when the first and the last were written, to the quarter of an hour. |
+| `clients` | The versions of the agent that wrote them, the oldest first. Empty when they do not say. |
+| `numbers` | What the numbers are called that are not counted. Empty for whole lines. |
+| `nothingSince` | Since when nearly every line is one of them, so that nothing since then is counted. Absent otherwise. |
+| `deleted` | The agent deleted all of it since, so a newer Pacer cannot read it either. |
 
 ### `/v1/limits/history?hours=<24>&bucket=<15m>&account=`
 

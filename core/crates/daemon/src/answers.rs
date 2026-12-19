@@ -4,6 +4,7 @@
 mod accounts;
 mod limits;
 mod sessions;
+mod understood;
 mod usage;
 
 use pacer_api::{Snapshot, WindowNames, public_id};
@@ -52,6 +53,7 @@ impl Answers<'_> {
         (answer.cost, answer.tokens) = self.costs(whose)?;
         (answer.limits, answer.data_source) = self.limits(whose)?;
         answer.data_source.ingest_lag_seconds = self.lag;
+        answer.data_source.understood = self.understood(None)?;
         answer.session = self.running(whose)?;
         Ok(answer)
     }

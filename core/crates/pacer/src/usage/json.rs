@@ -8,7 +8,7 @@ use pacer_engine::usage::Row;
 use pacer_ports::{Bucket, Dim};
 use serde::Serialize;
 
-use super::Answer;
+use super::{Answer, Lacks};
 use crate::args::By;
 
 #[derive(Serialize)]
@@ -22,6 +22,7 @@ struct Out<'a> {
     total: UsageOut,
     unpriced_models: Vec<Unpriced<'a>>,
     up_to_date: bool,
+    all_understood: bool,
     notes: Vec<NoteOut<'a>>,
 }
 
@@ -121,6 +122,7 @@ fn time(bucket: Bucket) -> Option<String> {
 
 pub fn write(answer: &Answer) -> String {
     let report = answer.report;
+    let lacks = |what| answer.notes.iter().any(|note| note.lacks == what);
     let out = Out {
         schema: 1,
         from: answer.span.map(|(first, _)| first.to_string()),
@@ -151,7 +153,8 @@ pub fn write(answer: &Answer) -> String {
                 requests: *requests,
             })
             .collect(),
-        up_to_date: !answer.notes.iter().any(|note| note.behind),
+        up_to_date: !lacks(Lacks::Unread),
+        all_understood: !lacks(Lacks::Understanding),
         notes: answer
             .notes
             .iter()

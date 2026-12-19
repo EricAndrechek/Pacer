@@ -10,6 +10,7 @@ mod clock;
 mod daemon;
 mod doctor;
 mod gate;
+mod missing;
 mod online;
 mod open;
 mod prices;

@@ -28,7 +28,7 @@ use pacer_domain::{
     UtcMs, WriterId, Zone,
 };
 
-use crate::failed;
+use crate::{Gaps, Missed, failed};
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -51,8 +51,15 @@ pub enum StoreError {
     Invalid(Invalid),
     /// The file cannot be trusted.
     Corrupt(&'static str),
-    /// Anything else. `what` was being done, and the code the system or a library
-    /// gave for it.
+    /// There is no room on the disk, or none is left to this user.
+    Full,
+    /// The file, its folder or the disk can only be read.
+    ReadOnly,
+    /// Another program has held the file itself for longer than anybody should: a backup, or
+    /// somebody's SQL. Every Pacer lets go of it at once, and says [`StoreError::Busy`].
+    Locked,
+    /// Anything else, about which nobody can do much. `what` was being done, and the code
+    /// the system or a library gave for it.
     Failed {
         what: &'static str,
         code: Option<i32>,
@@ -81,6 +88,9 @@ impl fmt::Display for StoreError {
             Self::RulesChanged => f.write_str("the store's totals need working out again"),
             Self::Invalid(invalid) => write!(f, "refused a fact: {invalid}"),
             Self::Corrupt(what) => write!(f, "the store is damaged: {what}"),
+            Self::Full => f.write_str("the disk is full"),
+            Self::ReadOnly => f.write_str("Pacer may not write to its folder"),
+            Self::Locked => f.write_str("another program keeps the store locked"),
             Self::Failed { what, code } => failed(f, what, *code),
         }
     }
@@ -121,7 +131,7 @@ pub trait Store: Views {
 }
 
 pub trait Ledger: Send {
-    /// All of the batch, or on an error none of it: facts, settings, checkpoints
+    /// All of the batch, or on an error none of it: facts, settings, checkpoints, gaps
     /// and the totals they change are one commit.
     ///
     /// Two copies of a fact are resolved by [`Fact::merge`], and the requests to
@@ -172,6 +182,8 @@ pub struct Batch {
     pub facts: Vec<Fact>,
     pub settings: Vec<SettingChange>,
     pub checkpoints: Vec<Checkpoint>,
+    /// What else there is of those things and is in no total.
+    pub gaps: Vec<Gaps>,
     /// Nothing else has it once it is stored, so storing it waits until not even a power
     /// cut can take it back. That takes the disk some milliseconds. What can be read again
     /// does not need it: the checkpoints are lost together with the facts.
@@ -241,6 +253,8 @@ pub enum Topic {
     Errors,
     Machines,
     Settings,
+    /// What was written and could not be read ([`Gaps`]).
+    Gaps,
 }
 
 impl Topic {
@@ -333,6 +347,10 @@ pub trait Views: Send + Sync {
 
     /// What was refused or failed since `since`, each once: [`pacer_domain::settle_errors`].
     fn errors(&self, since: UtcMs) -> StoreResult<Answer<Vec<ProviderError>>>;
+
+    /// What was written and is in no total, sorted, with the lines of all things that are
+    /// alike in one.
+    fn gaps(&self) -> StoreResult<Answer<Vec<Missed>>>;
 
     /// The value set at exactly this scope.
     fn setting(&self, key: &str, scope: &SettingScope) -> StoreResult<Option<SettingChange>>;

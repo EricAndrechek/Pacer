@@ -5,9 +5,11 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Barrier;
 
-use pacer_domain::UtcMs;
+use pacer_domain::{SourceId, UtcMs};
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole};
+use pacer_ports::{
+    Batch, Checkpoint, Cursor, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole,
+};
 use rusqlite::Connection;
 
 use super::agreement::agree;
@@ -95,6 +97,26 @@ fn a_store_that_was_only_begun_is_made_again() {
     let files = std::fs::read_dir(folder.path()).unwrap();
     let mut left = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     assert!(left.all(|name| !name.starts_with("new.sqlite")));
+}
+
+/// As doctor says to do with a damaged one. The log that stayed behind was played into the
+/// new store, which then had the old checkpoints and none of the facts.
+#[test]
+fn a_store_in_the_place_of_one_that_was_moved_away_has_nothing_of_it() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let log = file::path(folder.path()).with_extension("sqlite-wal");
+    let was = std::fs::read(&log).unwrap();
+    assert!(!was.is_empty());
+    let away = folder.path().join("moved");
+    std::fs::rename(file::path(folder.path()), away).unwrap();
+
+    let new = SqliteStore::open(folder.path()).unwrap();
+    new.check().unwrap();
+    agree(&new, &MemoryStore::default(), &mut Dice::seeded(1, 600));
+    let left = folder.path().join("store.sqlite-wal.left");
+    assert_eq!(std::fs::read(left).unwrap(), was);
+    drop(store);
 }
 
 #[cfg(unix)]
@@ -305,6 +327,50 @@ fn a_writer_brings_an_older_store_up_to_date() {
     agree(&store, &memory, &mut Dice::seeded(1, 800));
 }
 
+/// What the trials before the first release made.
+#[test]
+fn a_store_from_before_gaps_were_kept_goes_on() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let db = connect(&folder);
+    let columns = || {
+        let sql = "SELECT group_concat(name || type || \"notnull\" || pk) \
+                   FROM pragma_table_info('gap')";
+        let columns = db.query_row(sql, [], |row| row.get::<_, Option<String>>(0));
+        columns.unwrap()
+    };
+    let facts = || store.records_after(Cursor::default(), usize::MAX).unwrap();
+    let (made_now, before) = (columns(), facts());
+    let checkpoint = |source: &str| Checkpoint {
+        source: SourceId::new(source),
+        item: "a".into(),
+        state: Some(vec![1]),
+    };
+    let batch = Batch {
+        checkpoints: vec![checkpoint("transcript"), checkpoint("other")],
+        ..Batch::default()
+    };
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger.apply(batch, &RULES).unwrap();
+    drop(ledger);
+    db.execute_batch("DROP TABLE gap; PRAGMA user_version = 2;")
+        .unwrap();
+    assert!(store.gaps().is_err());
+
+    drop(store.writer(WriterRole::Daemon).unwrap());
+    assert_eq!(columns(), made_now);
+    assert_eq!(store.gaps().unwrap().value, []);
+    assert_eq!(facts(), before);
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    // What was read is read again, as only that can tell what was not understood in it.
+    let left = |source| ledger.checkpoints(&SourceId::new(source), None).unwrap();
+    assert_eq!(left("transcript"), []);
+    assert!(left("other").contains(&checkpoint("other")));
+    ledger
+        .apply(Dice::seeded(3, 600).batch(10), &RULES)
+        .unwrap();
+}
+
 /// A daemon that still runs after an update, and a command of the new version.
 #[test]
 fn an_older_pacer_leaves_the_totals_of_a_newer_one_alone() {
@@ -399,13 +465,7 @@ fn a_full_disk_stores_nothing_of_a_batch() {
     let before = store.revision().unwrap();
     for _ in 0..2 {
         let refused = ledger.apply(many(0), &RULES).unwrap_err();
-        assert_eq!(
-            refused,
-            StoreError::Failed {
-                what: "storing a batch",
-                code: Some(13)
-            }
-        );
+        assert_eq!(refused, StoreError::Full);
         assert_eq!(store.revision().unwrap(), before);
     }
     agree_while_held(&store, &memory);

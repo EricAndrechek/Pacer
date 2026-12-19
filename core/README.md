@@ -80,6 +80,9 @@ install/test/online.sh OTHER              # the daemon, two logins, and stand-in
   local date goes into a request.
 - `None` is "not reported". It is never zero, and an unpriced request is never $0.
 - What a provider says and Pacer has no field for goes into `extras`, untouched.
+- What a source read and did not understand it tells the store (`pacer_ports::Gaps`), with the
+  time and the version that wrote it and nothing of the text. Answers get it from there
+  (`pacer_engine::missing`), so they say the same whoever did the reading.
 - An error is fixed text and a code, never another library's message: it ends up in a log.
 - [`docs/later.md`](docs/later.md) lists what is known to be unfinished in the counting.
 - Fixtures are invented (Acme, Globex). This repo is public.

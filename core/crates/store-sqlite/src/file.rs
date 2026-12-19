@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// Brings a store from version `from` to the one after it. Runs in the transaction
 /// of all the steps that are needed, so a store has one version or the other.
@@ -31,9 +31,31 @@ pub struct Step {
     pub run: fn(&Connection) -> Result<()>,
 }
 
-/// None yet. Version 1 was never released, and its requests do not say who read them,
-/// so there is no step from it.
-pub const STEPS: &[Step] = &[];
+/// Version 1 was never released, and its requests do not say who read them, so there is no
+/// step from it.
+pub const STEPS: &[Step] = &[Step {
+    from: 2,
+    run: from_2,
+}];
+
+/// A place for what is in no total. Version 2 had no more than how many lines that were, so
+/// the transcripts are read once more from their start. Their facts are there already and
+/// stay as they are; a transcript that is gone by now can say nothing.
+fn from_2(db: &Connection) -> Result<()> {
+    db.execute(
+        "DELETE FROM checkpoint WHERE source = ?1",
+        [pacer_domain::TRANSCRIPT],
+    )?;
+    db.execute_batch(
+        "CREATE TABLE gap ( \
+             source TEXT NOT NULL, item TEXT NOT NULL, slot INTEGER NOT NULL, \
+             what TEXT NOT NULL, name TEXT NOT NULL, client TEXT NOT NULL, \
+             provider TEXT NOT NULL, gone INTEGER NOT NULL, lines INTEGER NOT NULL, \
+             PRIMARY KEY (source, item, slot, what, name, client) \
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
 
 pub fn path(folder: &Path) -> PathBuf {
     folder.join(FILE)
@@ -114,6 +136,18 @@ fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
             code: None,
         }
         .into());
+    }
+    // Somebody moved a store away and not its log. SQLite would play that into this one,
+    // which then says that everything was read and has nothing. It is kept, as it can have
+    // facts that the moved store lacks.
+    for end in ["-wal", "-shm"] {
+        let left = folder.join(format!("{FILE}{end}"));
+        match std::fs::rename(&left, folder.join(format!("{FILE}{end}.left"))) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(io("setting aside the log of another store")(error).into());
+            }
+            _ => pause(),
+        }
     }
     std::fs::rename(new, path(folder)).map_err(io("making the store"))?;
     pause();

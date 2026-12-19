@@ -293,14 +293,37 @@ pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
             "The store in {folder} is from a trial version of Pacer, which this one cannot read. \
              Move it away, and Pacer reads your history again."
         ),
-        StoreError::Corrupt(what) => {
-            format!("The store in {folder} cannot be used: {what}. Nothing was changed.")
-        }
+        StoreError::Corrupt(what) => format!(
+            "The store in {folder} cannot be used: {what}. Nothing was changed. {}",
+            help(error, &folder.to_string())
+        ),
+        StoreError::Full | StoreError::Locked => format!(
+            "The store in {folder} cannot be opened: {error}. {}",
+            help(error, &folder.to_string())
+        ),
         error => format!(
             "The store in {folder} cannot be opened: {error}. Pacer has to be able to write there, \
              or in another folder that PACER_DATA_DIR names."
         ),
     })
+}
+
+/// What a person can do when nothing new can be stored. `folder` is Pacer's, as they know
+/// it. Empty where nothing is of use.
+pub fn help(error: &StoreError, folder: &str) -> String {
+    match error {
+        StoreError::Full => format!("Make some room on the disk that {folder} is on."),
+        StoreError::ReadOnly => format!("You need the right to write in {folder}."),
+        StoreError::Locked => format!(
+            "Close the one that has store.sqlite in {folder} open, such as a backup or a \
+             database viewer."
+        ),
+        StoreError::Corrupt(_) => format!(
+            "Move store.sqlite out of {folder}: the next command reads everything again that \
+             Claude Code still has."
+        ),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]

@@ -65,8 +65,8 @@ const SECOND_DAY: UtcMs = UtcMs(1_772_409_600_000);
 #[test]
 fn every_kind_of_token_adds_up() {
     let machine = two_sessions();
-    let (pass, _) = machine.catch_up(None);
-    assert_eq!(pass.skipped, 0);
+    machine.catch_up(None);
+    assert_eq!(machine.missed(), []);
 
     let requests = machine.requests();
     let of = |model: &str, wanted: &dyn Fn(&&Request) -> bool| {
@@ -194,9 +194,8 @@ fn only_answers_count_in_a_transcript_of_today() {
             [3, 120, 5_000, 700, 0],
         ),
     );
-    let (pass, _) = machine.catch_up(None);
-    assert_eq!(pass.skipped, 0);
-    assert!(pass.uncounted.is_empty());
+    machine.catch_up(None);
+    assert_eq!(machine.missed(), []);
 
     assert_eq!(machine.ids(), ["r-A", "r-B", "r-C"]);
     let requests = machine.requests();

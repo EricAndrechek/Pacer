@@ -77,6 +77,12 @@ impl<F: Read + Seek> Lines<F> {
         }
     }
 
+    /// Whether something stands behind the last line that has an end, once there is no more.
+    pub fn is_unfinished(&self) -> bool {
+        let rest = &self.buffer[self.next..self.filled];
+        self.let_go.is_some() || !rest.trim_ascii().is_empty()
+    }
+
     /// The next complete line, without its end. `None` when there is no more.
     pub fn next_line(&mut self) -> io::Result<Option<Found<'_>>> {
         loop {

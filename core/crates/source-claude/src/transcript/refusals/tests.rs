@@ -14,7 +14,7 @@ fn note(more: &str, text: &str) -> String {
 fn only(line: &str) -> ProviderError {
     let (facts, pass) = read(&Part::Subagent, &[line]);
     assert!(requests(&facts).is_empty());
-    assert_eq!(pass.skipped, 0);
+    assert!(pass.is_nothing());
     let errors = errors(&facts);
     assert_eq!(errors.len(), 1, "{line}");
     errors[0].clone()

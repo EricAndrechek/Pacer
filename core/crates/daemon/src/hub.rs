@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use pacer_api::{About, Snapshot, Telemetry, WindowNames, seconds_between};
 use pacer_domain::{Fact, UtcMs, Zone};
-use pacer_engine::{Current, News};
+use pacer_engine::{self as engine, Current, Freshness};
 use pacer_ports::{Clock, Revision, Store, StoreResult};
 
 use crate::answers::Answers;
@@ -16,6 +16,10 @@ use crate::routes::{self, Reply};
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
 const FRESH_MS: i64 = 60 * 1000;
+
+/// For what was just written to be in the store, before a command is told that it may
+/// answer from that. A command that hears nothing in this time looks for itself.
+const HURRY: Duration = Duration::from_millis(100);
 
 /// What the daemon is made of.
 pub struct Parts {
@@ -115,7 +119,8 @@ impl Hub {
     }
 
     /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
-    pub(crate) fn hear(&self, news: &News, up_to_date: Vec<String>, folders_left: usize) {
+    pub(crate) fn hear(&self, fresh: &Freshness, up_to_date: Vec<String>, folders_left: usize) {
+        let news = &fresh.news;
         let now = self.clock().now();
         let zone = (self.parts.zone)(now);
         let midnight = zone.slots_of(zone.day_of(now)).from.start();
@@ -123,6 +128,10 @@ impl Hub {
         let mut state = self.state();
         state.up_to_date = up_to_date;
         state.folders_left = folders_left;
+        // Together: whoever waits for the one asks for the other next.
+        if fresh.state == engine::State::CaughtUp {
+            self.bell.done();
+        }
         if by_others || !news.topics.is_empty() || news.looked > 0 {
             state.news += 1;
             self.told.notify_all();
@@ -161,6 +170,15 @@ impl Hub {
             telemetry: state.telemetry.clone(),
             ..self.parts.about.clone()
         }
+    }
+
+    /// The same once everything that was heard of is in the store, for a command that is
+    /// about to answer from that. If it takes too long, nothing is up to date.
+    pub(crate) fn about_now(&self) -> About {
+        let is_stored = self.bell.hurry(HURRY);
+        let mut about = self.about();
+        about.up_to_date.retain(|_| is_stored);
+        about
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {

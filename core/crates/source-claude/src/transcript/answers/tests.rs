@@ -1,8 +1,7 @@
-use pacer_domain::{Fact, Tokens};
-use pacer_ports::Pass;
+use pacer_domain::Fact;
 use serde_json::json;
 
-use super::super::testing::{read, requests};
+use super::super::testing::{Beside, read, requests};
 use super::*;
 
 /// The one request of one line.
@@ -13,10 +12,10 @@ fn only(line: &str) -> Request {
     requests[0].clone()
 }
 
-fn pass(line: &str) -> Pass {
-    let (facts, pass) = read(&Part::Subagent, &[line]);
+fn beside(line: &str) -> Beside {
+    let (facts, beside) = read(&Part::Subagent, &[line]);
     assert!(facts.is_empty(), "{line}");
-    pass
+    beside
 }
 
 /// A finished answer with this in its usage.
@@ -174,14 +173,14 @@ fn a_count_in_another_form_is_unknown_and_kept_as_it_was() {
         ),
     ] {
         let line = using(&usage(kind.rsplit('.').next().unwrap()));
-        let (facts, pass) = read(&Part::Subagent, &[&line]);
+        let (facts, beside) = read(&Part::Subagent, &[&line]);
         let request = requests(&facts)[0];
         assert_eq!(request.tokens, unknown, "{kind}");
         let kept = request.extras.get(&provider(), "usage").unwrap();
         let field = kept.pointer(&format!("/{}", kind.replace('.', "/")));
         assert_eq!(field, Some(&json!({"text": 7})), "{kind}");
-        assert_eq!(pass.uncounted, [format!("usage.{kind}")].into());
-        assert_eq!(pass.skipped, 0);
+        assert_eq!(beside.uncounted, [format!("usage.{kind}")].into());
+        assert_eq!((beside.broken, beside.unknown), (0, 0));
     }
 }
 
@@ -206,11 +205,11 @@ fn a_request_is_one_even_when_nothing_says_what_it_used() {
             None,
         ),
     ] {
-        let (facts, pass) = read(&Part::Subagent, &[&line]);
+        let (facts, beside) = read(&Part::Subagent, &[&line]);
         let request = requests(&facts)[0];
         assert_eq!(request.tokens, Tokens::default());
         assert_eq!(request.extras.get(&provider(), "usage"), kept.as_ref());
-        assert_eq!(pass.uncounted, ["usage".to_owned()].into());
+        assert_eq!((beside.unknown, beside.uncounted.len()), (1, 0));
     }
     let line = using(r#""output_tokens":5"#).replace(r#""model":"model-a","#, "");
     assert_eq!(only(&line).model, None);
@@ -224,7 +223,7 @@ fn a_number_pacer_does_not_know_is_kept_under_its_name() {
     let line = using(&format!(
         r#""input_tokens":3,"output_tokens":50,"audio_input_tokens":777,"later":0,"fallback_credit":null,"acme secret":1,"cache_creation":{{"ephemeral_1d_input_tokens":9}},"iterations":[{call}]"#
     ));
-    let (facts, pass) = read(&Part::Subagent, &[&line]);
+    let (facts, beside) = read(&Part::Subagent, &[&line]);
     let request = requests(&facts)[0];
     let kept = |name: &str| request.extras.get(&provider(), name).cloned();
     assert_eq!(kept("usage.audio_input_tokens"), Some(json!(777)));
@@ -244,18 +243,18 @@ fn a_number_pacer_does_not_know_is_kept_under_its_name() {
         "usage.audio_input_tokens",
         "usage.cache_creation.ephemeral_1d_input_tokens",
     ];
-    assert_eq!(pass.uncounted.iter().collect::<Vec<_>>(), names);
+    assert_eq!(beside.uncounted.iter().collect::<Vec<_>>(), names);
     assert_eq!(request.tokens.input, Some(3));
 }
 
 #[test]
 fn what_claude_code_made_up_is_no_request() {
     let line = using(r#""input_tokens":10,"output_tokens":5"#).replace("model-a", NO_MODEL);
-    assert_eq!(pass(&line), Pass::default());
+    assert_eq!(beside(&line), Beside::default());
 }
 
 #[test]
-fn a_line_without_what_a_request_needs_is_counted() {
+fn a_line_without_what_a_request_needs_is_of_a_new_kind() {
     let whole = using(r#""input_tokens":1,"output_tokens":1"#);
     for (present, missing) in [
         (r#""timestamp":"2026-05-06T20:00:00.123Z","#, "timestamp"),
@@ -264,13 +263,33 @@ fn a_line_without_what_a_request_needs_is_counted() {
             "message.usage",
         ),
     ] {
-        let pass = pass(&whole.replace(present, ""));
-        assert_eq!(pass.skipped, 1);
-        assert_eq!(pass.drift, [format!("missing {missing}")].into());
+        let beside = beside(&whole.replace(present, ""));
+        assert_eq!((beside.broken, beside.unknown), (0, 1));
+        assert_eq!(beside.drift, [format!("missing {missing}")].into());
     }
-    assert_eq!(pass(r#"{"type":"assistant","message":"hi"}"#).skipped, 1);
+    let no_message = r#"{"type":"assistant","message":"hi"}"#;
+    assert_eq!(beside(no_message).unknown, 1);
     // A store would refuse the batch around it.
-    assert_eq!(pass(&whole.replace("2026-05", "1966-05")).skipped, 1);
+    let long_ago = whole.replace("2026-05", "1966-05");
+    assert_eq!(beside(&long_ago).unknown, 1);
+}
+
+/// One of the two is there, so it is a request of which something is missing.
+#[test]
+fn a_count_by_another_name_is_missed() {
+    let uncounted = |usage: &str| {
+        let (facts, beside) = read(&Part::Subagent, &[&using(usage)]);
+        assert_eq!((requests(&facts).len(), beside.unknown), (1, 0));
+        beside.uncounted.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(uncounted(r#""input_tokens":1,"output_tokens":1"#).len(), 0);
+    assert_eq!(
+        uncounted(r#""input_tokens":1,"written_tokens":1"#),
+        ["usage.output_tokens", "usage.written_tokens"]
+    );
+    assert_eq!(uncounted(r#""output_tokens":1"#), ["usage.input_tokens"]);
+    let (_, beside) = read(&Part::Subagent, &[&using(r#""read":1,"written":1"#)]);
+    assert_eq!((beside.unknown, beside.uncounted.len()), (1, 0));
 }
 
 #[test]
@@ -465,8 +484,8 @@ fn what_else_a_line_says_is_kept_and_what_people_wrote_is_not() {
     let part = Part::Workflow {
         run: "run-1".into(),
     };
-    let (facts, pass) = read(&part, &[EVERYTHING]);
-    assert_eq!(pass, Pass::default());
+    let (facts, beside) = read(&part, &[EVERYTHING]);
+    assert_eq!(beside, Beside::default());
     let kept = serde_json::to_value(&requests(&facts)[0].extras).unwrap();
     assert_eq!(
         kept,

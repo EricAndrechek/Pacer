@@ -38,6 +38,7 @@ not know. `schema` goes up only if that ever has to be broken.
   "total": { "requests": 12, "…": "the same fields as a row's" },
   "unpriced_models": [{ "model": "model-x", "requests": 3 }],
   "up_to_date": true,
+  "all_understood": true,
   "notes": []
 }
 ```
@@ -64,21 +65,34 @@ not know. `schema` goes up only if that ever has to be broken.
   Never 0 for "not known".
 - **`unpriced_models`**: the models of those requests. `model` is `null` for requests
   that name none.
-- **`up_to_date`**: `false` when requests may be missing. `notes` says why.
-- **`notes`**: `{ "code", "text" }`, usually empty. The text is for people and can
-  change; the codes stay:
+- **`up_to_date`**: whether everything that agents wrote was read, up to the moment the
+  command was started. With a daemon, to within a second: it hears of a change from the
+  system, which can be later than the command. On Linux that is seldom. On a Mac a line
+  written right before the command is often not in the answer yet, and for about 0.3 s when
+  another came shortly before it.
+- **`all_understood`**: whether this Pacer knew all of what it read about the days asked
+  about. `false` when an agent has begun to say what it uses in another way: more was used
+  then than is shown, and an update may be able to read it. It is the same with a daemon
+  and without, and remains so after the agent deletes the transcript.
+- **`notes`**: `{ "code", "text" }`, usually empty. They say why one of the two is `false`,
+  and what else there is to know. The text is for people and can change; the codes stay:
 
-| Code | Up to date | Means |
+| Code | `false` is | Means |
 | --- | --- | --- |
-| `another_command` | no | Another command was reading what is new, for longer than this one waits. |
-| `daemon` | no | The daemon was, as when it reads a long history for the first time. |
-| `not_stored` | no | What is new could not be stored, as in a folder that is read-only. |
-| `nothing_to_read` | no | An agent left nothing on this computer to read. |
-| `not_read` | no | An agent's files could not be read. |
-| `not_understood` | no | Lines of an agent could not be read. Said as long as they are there: a newer Pacer may read them. |
-| `not_opened` | no | Files or folders of an agent are there and could not be opened. Tried again each time. |
-| `uncounted` | yes | An agent reports something about what was used that this Pacer does not count, such as a new kind of token. It is stored with the request. |
-| `older_than_plugin` | yes | Pacer's plugin for an agent is newer than Pacer. What it says of the limits waits for a newer Pacer, for 30 days. |
-| `prices` | yes | The downloaded price list cannot be used. Costs follow the one this Pacer came with. |
-| `old_prices` | yes | Prices may have changed since the list this Pacer counts by was checked, or a model is newer than the list. |
-| `folders` | yes | Some folders were not looked at yet, so a project may show up as two. |
+| `another_command` | `up_to_date` | Another command was reading what is new, for longer than this one waits. |
+| `daemon` | `up_to_date` | The daemon was, as when it reads a long history for the first time. |
+| `not_stored` | `up_to_date` | What is new could not be stored, as on a full disk or in a folder that is read-only. |
+| `nothing_to_read` | `up_to_date` | An agent left nothing on this computer to read. |
+| `not_read` | `up_to_date` | An agent's files could not be read. |
+| `not_opened` | `up_to_date` | Files or folders of an agent are there and could not be opened. Tried again each time. |
+| `not_understood` | `all_understood` | Lines of an agent look like requests and do not say what was used, as far as this Pacer knows. The text says so when nearly all of them are. |
+| `uncounted` | `all_understood` | An agent reports a number about what was used that this Pacer does not count, such as a new kind of token. The request is counted without it. |
+| `older_than_plugin` | | Pacer's plugin for an agent is newer than Pacer. What it says of the limits waits for a newer Pacer, for 30 days. |
+| `prices` | | The downloaded price list cannot be used. Costs follow the one this Pacer came with. |
+| `old_prices` | | Prices may have changed since the list this Pacer counts by was checked, or a model is newer than the list. |
+| `folders` | | Some folders were not looked at yet, so a project may show up as two. |
+
+A line that is no JSON is in neither: a crash or a full disk cut it off, what it said is lost,
+and it says nothing about any other. `pacer doctor` counts those. The last line of a file
+without its end is one of them an hour after the file was last written to; until then it is
+being written.

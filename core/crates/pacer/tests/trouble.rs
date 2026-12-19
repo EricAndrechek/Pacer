@@ -171,6 +171,27 @@ fn a_store_that_is_none_is_left_alone() {
 }
 
 #[test]
+fn a_damaged_store_comes_with_what_to_do_and_that_helps() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..500));
+    assert_eq!(home.requests(), 500);
+    let store = home.data().join("store.sqlite");
+    let whole = fs::read(&store).unwrap();
+    fs::write(&store, &whole[..whole.len() / 2]).unwrap();
+
+    let advice = "Move store.sqlite out of";
+    for command in ["usage all", "doctor"] {
+        let output = home.run(command);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said).replace(['\n', ' '], "");
+        assert!(said.contains(&advice.replace(' ', "")), "{command}: {said}");
+    }
+    fs::rename(&store, home.path("damaged")).unwrap();
+    assert_eq!(home.requests(), 500);
+}
+
+#[test]
 fn a_broken_saved_price_list_is_said_and_not_used() {
     let home = Home::new();
     let one = [line("2026-03-01T12:00:00.000", "1", OPUS, "/work/acme")];
@@ -197,6 +218,7 @@ fn what_a_newer_claude_code_says_is_not_passed_over_in_silence() {
         let text = json["notes"][0]["text"].as_str().unwrap();
         assert!(text.contains("usage.audio_input_tokens"), "{text}");
         assert_eq!(json["up_to_date"], true);
+        assert_eq!(json["all_understood"], false);
     }
 
     // A field in another form: the request is there, and what it says is unknown.
@@ -205,9 +227,6 @@ fn what_a_newer_claude_code_says_is_not_passed_over_in_silence() {
     let json = home.json("usage all");
     assert_eq!(json["total"]["requests"], 2);
     assert_eq!(json["total"]["output_tokens"], 20);
-
-    home.transcript("acme/s1.jsonl", &["{\"type\":\"assistant\",".to_owned()]);
-    let json = home.json("usage all");
-    assert_eq!(json["notes"][0]["code"], "not_understood");
-    assert_eq!(json["up_to_date"], false);
+    let text = json["notes"][0]["text"].as_str().unwrap();
+    assert!(text.contains("usage.output_tokens"), "{text}");
 }

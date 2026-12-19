@@ -7,7 +7,7 @@ use std::fs;
 
 use common::{Machine, answer, sum};
 use pacer_domain::Fact;
-use pacer_ports::{Batch, SourceError, UsageSource, Wake};
+use pacer_ports::{Batch, Pass, SourceError, UsageSource, Wake, Why};
 
 #[test]
 fn only_new_lines_are_read() {
@@ -44,9 +44,9 @@ fn a_line_still_being_written_is_left_until_it_is_whole() {
     );
     let (start, rest) = second.split_at(100);
     machine.write("acme/s1.jsonl", first + start);
-    let (pass, _) = machine.catch_up(None);
+    machine.catch_up(None);
     assert_eq!(machine.ids(), ["r1"]);
-    assert_eq!(pass.skipped, 0);
+    assert_eq!(machine.missed(), [(Why::Unfinished, false, 1)]);
 
     // Whole but for its line end, so it may still be growing.
     machine.append("acme/s1.jsonl", rest.trim_end());
@@ -55,6 +55,20 @@ fn a_line_still_being_written_is_left_until_it_is_whole() {
     machine.append("acme/s1.jsonl", "\n");
     machine.catch_up(None);
     assert_eq!(machine.ids(), ["r1", "r2"]);
+    assert_eq!(machine.missed(), []);
+}
+
+#[test]
+fn a_line_that_a_crash_cut_off_takes_the_next_one_with_it() {
+    let machine = Machine::new();
+    let [one, two, three] = ["r1", "r2", "r3"].map(|id| answer(id, "10:00:00.000", 1, true));
+    machine.write("acme/s1.jsonl", &one[..100]);
+    machine.catch_up(None);
+    assert_eq!(machine.missed(), [(Why::Unfinished, false, 1)]);
+    machine.append("acme/s1.jsonl", two + &three);
+    machine.catch_up(None);
+    assert_eq!(machine.missed(), [(Why::Broken, false, 1)]);
+    assert_eq!(machine.ids(), ["r3"]);
 }
 
 #[test]
@@ -128,25 +142,43 @@ fn a_newer_reader_reads_again_and_replaces_what_an_older_one_made() {
     assert!(batches.is_empty(), "it is read again once");
 }
 
-/// A command that reads nothing new still says what is missing in its answer.
+/// An answer says what it misses whoever read it, so it is told to the store, once.
 #[test]
-fn what_is_not_counted_is_said_until_its_transcript_is_gone() {
+fn what_is_missing_is_kept_after_its_transcript_is_gone() {
     let machine = Machine::new();
     let line = answer("r1", "10:00:00.000", 5, true);
     let new = line.replace(r#""usage":{"#, r#""usage":{"audio_input_tokens":777,"#);
-    machine.write("acme/s1.jsonl", new);
+    machine.write("acme/s1.jsonl", format!("{new}{{\n"));
     machine.write("acme/s2.jsonl", "{\n");
-    let said = |machine: &Machine| {
-        let (pass, _) = machine.catch_up(None);
-        (pass.skipped, pass.uncounted)
-    };
-    let names = || ["usage.audio_input_tokens".to_owned()].into();
-    assert_eq!(said(&machine), (1, names()));
-    assert_eq!(said(&machine), (1, names()));
+    machine.catch_up(None);
+    let audio = || Why::Uncounted("usage.audio_input_tokens".to_owned());
+    let all = [(Why::Broken, false, 2), (audio(), false, 1)];
+    assert_eq!(machine.missed(), all);
+    let (_, batches) = machine.catch_up(None);
+    assert!(batches.is_empty());
+
+    // What comes after it is no news about it.
     machine.append("acme/s1.jsonl", line.replace("r1", "r2"));
-    assert_eq!(said(&machine), (1, names()));
+    let (_, batches) = machine.catch_up(None);
+    assert_eq!((batches[0].facts.len(), batches[0].gaps.len()), (1, 0));
+    machine.append("acme/s1.jsonl", new.replace("r1", "r3"));
+    machine.catch_up(None);
+    assert_eq!(
+        machine.missed(),
+        [(Why::Broken, false, 2), (audio(), false, 2)]
+    );
+
+    // Claude Code deletes a transcript after a month. What was used is still missing.
     fs::remove_file(machine.at("acme/s1.jsonl")).unwrap();
-    assert_eq!(said(&machine), (1, [].into()));
+    machine.catch_up(None);
+    assert_eq!(
+        machine.missed(),
+        [(Why::Broken, false, 1), (audio(), true, 2)]
+    );
+    // One that takes its place begins anew.
+    machine.write("acme/s1.jsonl", line);
+    machine.catch_up(None);
+    assert_eq!(machine.missed(), [(Why::Broken, false, 1)]);
 }
 
 #[cfg(unix)]
@@ -261,7 +293,7 @@ fn without_a_folder_there_is_nothing_to_read_yet() {
 
     machine.write("acme/s1.jsonl", "");
     let (pass, batches) = machine.catch_up(None);
-    assert_eq!((pass.skipped, batches[0].facts.len()), (0, 0));
+    assert_eq!((pass, batches[0].facts.len()), (Pass::default(), 0));
     let projects = machine.at("acme").parent().unwrap().to_owned();
     assert_eq!(machine.source.wake(), Wake::Changes(vec![projects]));
 }
@@ -331,12 +363,9 @@ fn the_facts_are_the_same_however_they_are_read() {
     for (name, text) in &files {
         at_once.write(name, text);
     }
-    let (pass, _) = at_once.catch_up(None);
-    assert_eq!(pass.skipped, 30);
-
-    // It is said as long as the lines are there, and not only once.
-    let (again, batches) = at_once.catch_up(None);
-    assert_eq!((again.skipped, batches.len()), (30, 0));
+    at_once.catch_up(None);
+    let broken = [(Why::Broken, false, 30)];
+    assert_eq!(at_once.missed(), broken);
 
     let one_by_one = Machine::new();
     for (name, text) in files.iter().rev() {
@@ -357,6 +386,7 @@ fn the_facts_are_the_same_however_they_are_read() {
     let expected = at_once.facts();
     assert!(sum(&at_once.requests())[1] > 0);
     for other in [one_by_one, in_pieces] {
+        assert_eq!(other.missed(), broken);
         for (found, expected) in other.facts().iter().zip(&expected) {
             assert_eq!(found, expected);
         }

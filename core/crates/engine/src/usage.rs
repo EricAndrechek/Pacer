@@ -28,6 +28,16 @@ pub struct Question {
     pub only: Vec<(Dim, String)>,
 }
 
+impl Question {
+    /// Its days, as the store has them.
+    pub fn span(&self) -> Option<SlotSpan> {
+        self.days.map(|(first, last)| SlotSpan {
+            from: self.zone.slots_of(first).from,
+            to: self.zone.slots_of(last).to,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub as_of: Revision,
@@ -116,10 +126,7 @@ fn ask(store: &dyn Store, question: &Question) -> Result<Report, UsageError> {
         None
     };
     let (filter, only) = meant::filter(store, &question.only, known.as_ref())?;
-    let span = question.days.map(|(first, last)| SlotSpan {
-        from: question.zone.slots_of(first).from,
-        to: question.zone.slots_of(last).to,
-    });
+    let span = question.span();
     let query = UsageQuery {
         filter,
         span,

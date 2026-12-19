@@ -37,6 +37,11 @@ pub struct Heard {
     pub too_much: bool,
     /// When the first of it came.
     since: Option<UtcMs>,
+    /// How often something was taken, and up to which time all of that is in the store.
+    taken: u64,
+    stored: u64,
+    /// Somebody waits for what was heard.
+    hurry: bool,
 }
 
 impl Heard {
@@ -131,18 +136,40 @@ impl Bell {
         let _ = self.0.rung.wait_timeout_while(heard, time, going_on);
     }
 
+    /// The same for more to come with what was heard, unless somebody is waiting for that.
+    pub fn gather(&self, time: Duration) {
+        let heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        let going_on = |heard: &mut Heard| !heard.hurry && !self.is_stopping();
+        let _ = self.0.rung.wait_timeout_while(heard, time, going_on);
+    }
+
+    /// Waits until all that was heard until now is in the store, for at most `most`, and
+    /// says whether it is. Nothing to wait for takes no time.
+    pub fn hurry(&self, most: Duration) -> bool {
+        let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = heard.taken + u64::from(!heard.is_empty());
+        if heard.stored >= wanted {
+            return true;
+        }
+        heard.hurry = true;
+        self.0.rung.notify_all();
+        let waiting = |heard: &mut Heard| heard.stored < wanted && !self.is_stopping();
+        let waited = self.0.rung.wait_timeout_while(heard, most, waiting);
+        let (heard, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        heard.stored >= wanted
+    }
+
     /// All that was heard. What comes from now on is for the next time, but what was
     /// taken still counts as waiting until [`Bell::done`].
     pub fn take(&self) -> Heard {
         let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        let since = heard.since;
-        std::mem::replace(
-            &mut heard,
-            Heard {
-                since,
-                ..Heard::default()
-            },
-        )
+        let left = Heard {
+            since: heard.since,
+            taken: heard.taken + 1,
+            stored: heard.stored,
+            ..Heard::default()
+        };
+        std::mem::replace(&mut heard, left)
     }
 
     /// What was taken is in the store.
@@ -152,11 +179,71 @@ impl Bell {
             true => None,
             false => Some(self.0.clock.now()),
         };
+        heard.stored = heard.taken;
+        self.0.rung.notify_all();
     }
 
     /// Since when something that changed is not in the store.
     pub fn waiting_since(&self) -> Option<UtcMs> {
         let heard = self.0.heard.lock();
         heard.unwrap_or_else(PoisonError::into_inner).since
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Instant;
+
+    use pacer_ports::testing::ManualClock;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn bell() -> Bell {
+        Bell::new(Arc::new(ManualClock::at(UtcMs(0))))
+    }
+
+    fn ring(bell: &Bell) {
+        bell.ring(0, Ok(&["/a".into()]));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // how long threads wait for each other
+    fn a_hurry_ends_the_gathering_and_lasts_until_all_is_stored() {
+        let bell = bell();
+        let start = Instant::now();
+        assert!(bell.hurry(LONG), "nothing was heard");
+        ring(&bell);
+        assert!(!bell.hurry(Duration::ZERO));
+        thread::scope(|scope| {
+            let asking = scope.spawn(|| bell.hurry(LONG));
+            bell.gather(LONG);
+            assert_eq!(bell.take().changed.len(), 1);
+            bell.done();
+            assert!(asking.join().unwrap());
+        });
+        assert!(bell.hurry(LONG), "it is stored");
+
+        // What was taken could not be stored, and more came.
+        ring(&bell);
+        bell.take();
+        assert!(!bell.hurry(Duration::ZERO));
+        ring(&bell);
+        bell.done();
+        assert!(!bell.hurry(Duration::ZERO), "of what came last");
+        bell.take();
+        bell.done();
+        assert!(bell.hurry(LONG));
+        assert!(start.elapsed() < LONG);
+    }
+
+    #[test]
+    fn nobody_waits_for_one_that_ends() {
+        let bell = bell();
+        ring(&bell);
+        bell.stop();
+        assert!(!bell.hurry(LONG));
     }
 }

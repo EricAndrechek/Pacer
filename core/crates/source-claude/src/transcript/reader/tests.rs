@@ -1,7 +1,7 @@
 use pacer_domain::TurnId;
 use serde_json::json;
 
-use super::super::testing::{events, read, requests};
+use super::super::testing::{WRITTEN, events, read, requests};
 use super::*;
 
 fn answer(second: u32, request: &str) -> String {
@@ -34,7 +34,7 @@ const START: i64 = 1_772_366_400_000;
 fn names(lines: &[String]) -> Vec<(i64, Option<String>)> {
     let lines: Vec<_> = lines.iter().map(String::as_str).collect();
     let (facts, pass) = read(&Part::Session, &lines);
-    assert_eq!(pass.skipped, 0);
+    assert!(pass.is_nothing());
     let events = events(&facts).into_iter();
     let named = events.filter(|event| event.event == SessionEventKind::Named);
     named
@@ -188,13 +188,89 @@ fn a_line_that_is_no_json_is_counted_and_passed_over() {
         ],
     );
     assert_eq!(requests(&facts).len(), 1);
-    assert_eq!(pass.skipped, 5);
+    // `[1,2]` is JSON, and nothing in it was used.
+    assert_eq!((pass.broken, pass.unknown), (4, 0));
+}
+
+/// Claude Code is updated every few days, and any of these could be in the next one.
+#[test]
+fn an_answer_by_another_name_is_noticed() {
+    let line = answer(1, "r1");
+    let usage = r#"{"input_tokens":1,"output_tokens":2}"#;
+    for new in [
+        line.replace(r#""type":"assistant""#, r#""type":"answer""#),
+        line.replace(r#""message":"#, r#""reply":"#),
+        // All of it in other places.
+        format!(r#"{{"type":"answer","model":"model-a","usage":{usage}}}"#),
+        format!(r#"{{"type":"answer","requestId":"r1","used":{usage}}}"#),
+        format!(r#"["assistant",{usage}]"#),
+        // Sound to everyone but us.
+        line.replace(r#""type":"#, r#""type":"message","type":"#),
+    ] {
+        let (facts, pass) = read(&Part::Subagent, &[&new]);
+        assert_eq!((facts.len(), pass.broken, pass.unknown), (0, 0, 1), "{new}");
+    }
+    // What tells of an answer that has a line of its own, or had.
+    for other in [
+        format!(r#"{{"type":"progress","data":{{"message":{line}}}}}"#),
+        format!(r#"{{"type":"user","promptId":"p1","toolUseResult":{{"usage":{usage}}}}}"#),
+        r#"{"type":"new","usage":null,"about":"{\"usage\":5}"}"#.to_owned(),
+    ] {
+        let (_, pass) = read(&Part::Subagent, &[&other]);
+        assert!(pass.is_nothing(), "{other}");
+    }
+}
+
+#[test]
+fn what_is_missing_has_the_time_and_the_version_of_its_line() {
+    let writer = WriterId::new("w1");
+    let secret = "SECRET";
+    let gaps = |written: i64, lines: &[String]| {
+        let at = UtcMs(START + written);
+        let mut reader = Reader::new(&writer, &Part::Subagent, at, SoFar::default());
+        lines.iter().for_each(|line| reader.line(line.as_bytes()));
+        let gaps = reader.so_far.gaps.of("").gaps;
+        assert!(!format!("{gaps:?}").contains(secret));
+        let told = gaps.into_iter().map(|gap| {
+            let minutes = (gap.at.start().0 - START) / 60_000;
+            (minutes, gap.client, gap.lines)
+        });
+        told.collect::<Vec<_>>()
+    };
+    const HOUR: i64 = 60 * 60 * 1000;
+    let unknown = |time: &str, version: &str| {
+        let line = answer(1, "r1").replace(r#""usage""#, r#""used""#);
+        let line = line.replace("12:00:01", time);
+        line.replace("2.1.0", version)
+    };
+    let version = |version: &str| Some(version.to_owned());
+    let lines = [
+        unknown("12:20:00", "2.3.0"),
+        unknown("12:29:59", "2.3.0"),
+        unknown("12:31:00", &format!("2.3.1-{secret}")),
+        unknown("12:32:00", secret),
+    ];
+    let expected = [
+        (15, version("2.3.0"), 2),
+        (30, None, 1),
+        (30, version("2.3.1"), 1),
+    ];
+    assert_eq!(gaps(HOUR, &lines), expected);
+
+    // Broken lines do not say. The line before them does, and else the file.
+    let broken = format!("{{{secret}");
+    assert_eq!(gaps(HOUR, std::slice::from_ref(&broken)), [(60, None, 1)]);
+    let after = [answer(0, "r1").replace("12:00", "12:16"), broken];
+    assert_eq!(gaps(HOUR, &after), [(15, None, 1)]);
+    // Nor does a date that no line of this file can have.
+    let wrong = [unknown("12:20:00", "2.3.0").replace("2026", "2099")];
+    assert_eq!(gaps(HOUR, &wrong), [(60, version("2.3.0"), 1)]);
 }
 
 #[test]
 fn odd_encodings_are_read_or_counted() {
     let writer = WriterId::new("w1");
-    let mut reader = Reader::new(&writer, &Part::Subagent, SoFar::default());
+    let mut reader = Reader::new(&writer, &Part::Subagent, WRITTEN, SoFar::default());
     let line = answer(1, "r1");
     reader.line(&[b"\xef\xbb\xbf", line.as_bytes(), b" \r"].concat());
     // Half of an emoji and a broken byte, in text that is passed over.
@@ -214,11 +290,12 @@ fn odd_encodings_are_read_or_counted() {
         .map(|request| request.id.request().unwrap().to_owned())
         .collect();
     assert_eq!(ids, ["r1", "r2", "r3"]);
-    assert_eq!(reader.so_far.skipped, 0);
+    assert!(reader.so_far.gaps.is_empty());
 
     let wide: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
     reader.line(&wide);
-    assert_eq!((reader.facts.len(), reader.so_far.skipped), (3, 1));
+    assert_eq!(reader.facts.len(), 3);
+    assert!(!reader.so_far.gaps.is_empty());
 }
 
 #[test]
@@ -229,5 +306,6 @@ fn a_field_that_is_gone_is_reported() {
     let (_, pass) = read(&Part::Session, &[&line]);
     let expected = ["missing requestId", "missing usage.output_tokens"];
     assert_eq!(pass.drift.iter().collect::<Vec<_>>(), expected);
-    assert_eq!(pass.uncounted, ["usage.output".to_owned()].into());
+    let uncounted = ["usage.output", "usage.output_tokens"].map(str::to_owned);
+    assert_eq!(pass.uncounted, uncounted.into());
 }

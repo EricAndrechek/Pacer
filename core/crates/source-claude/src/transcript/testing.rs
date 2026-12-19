@@ -1,25 +1,55 @@
 //! What the tests here share: a folder that is gone when the test ends, and what
 //! one transcript's lines become.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pacer_domain::{Fact, ProviderError, Request, SessionEvent, WriterId};
-use pacer_ports::Pass;
+use pacer_domain::{Fact, ProviderError, Request, SessionEvent, UtcMs, WriterId};
+use pacer_ports::Why;
 
 use super::checkpoint::SoFar;
 use super::files::Part;
 use super::reader::Reader;
 
+/// When every transcript here was last changed: 2026-12-01.
+pub const WRITTEN: UtcMs = UtcMs(1_796_083_200_000);
+
+/// What one transcript has beside its facts.
+#[derive(Debug, Default, PartialEq)]
+pub struct Beside {
+    pub broken: u64,
+    pub unknown: u64,
+    pub uncounted: BTreeSet<String>,
+    pub drift: BTreeSet<String>,
+}
+
+impl Beside {
+    /// Whether nothing is missing in the facts.
+    pub fn is_nothing(&self) -> bool {
+        (self.broken, self.unknown, self.uncounted.len()) == (0, 0, 0)
+    }
+}
+
 /// What the lines of one transcript say, in order.
-pub fn read(part: &Part, lines: &[&str]) -> (Vec<Fact>, Pass) {
+pub fn read(part: &Part, lines: &[&str]) -> (Vec<Fact>, Beside) {
     let writer = WriterId::new("w1");
-    let mut reader = Reader::new(&writer, part, SoFar::default());
+    let mut reader = Reader::new(&writer, part, WRITTEN, SoFar::default());
     for line in lines {
         reader.line(line.as_bytes());
     }
-    (std::mem::take(&mut reader.facts), reader.pass())
+    let mut beside = Beside::default();
+    for gap in reader.so_far.gaps.of("").gaps {
+        match gap.why {
+            Why::Broken | Why::Unfinished => beside.broken += gap.lines,
+            Why::Unknown => beside.unknown += gap.lines,
+            Why::Uncounted(name) => drop(beside.uncounted.insert(name)),
+        }
+    }
+    let facts = std::mem::take(&mut reader.facts);
+    beside.drift = reader.pass().drift;
+    (facts, beside)
 }
 
 pub fn requests(facts: &[Fact]) -> Vec<&Request> {

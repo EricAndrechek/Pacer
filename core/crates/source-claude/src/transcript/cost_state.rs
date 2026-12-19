@@ -164,12 +164,13 @@ mod tests {
             (Some(4), Some(5))
         );
         assert_eq!((&b.cost, b.extras.is_empty()), (&None, true));
-        assert_eq!(pass.skipped, 0);
+        assert!(pass.is_nothing());
 
         // One without a start cannot be told from the ones before it.
         let odd = state(start, 1).replace("startTime", "began");
         let (facts, pass) = read(&Part::Session, &[PROMPT, &odd]);
-        assert_eq!((facts.len(), pass.skipped), (1, 0)); // the session's beginning
+        assert_eq!(facts.len(), 1); // the session's beginning
+        assert!(pass.is_nothing());
         assert_eq!(
             pass.drift,
             ["missing cost-state startTime".to_owned()].into()

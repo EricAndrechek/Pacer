@@ -1,12 +1,12 @@
-use pacer_domain::{Fact, ModelId, Record, SourceId};
+use pacer_domain::{Fact, ModelId, Record, Slot, SourceId};
 
 use super::super::answers::answers;
 use super::super::generate::{self, START};
 use super::super::{FlatRules, ListSource};
 use super::{Open, RULES, apply, batch, id, ok, usage};
 use crate::{
-    Batch, ChangeSet, Checkpoint, Cursor, Filter, Rederive, Store, StoreError, UsageSource,
-    WriterRole,
+    Batch, ChangeSet, Checkpoint, Cursor, Filter, Gap, Gaps, Missed, Rederive, Store, StoreError,
+    Topic, UsageSource, Why, WriterRole,
 };
 
 pub fn a_store_has_an_id_of_its_own(open: Open) {
@@ -243,4 +243,64 @@ pub fn only_a_changed_price_is_worked_out_again(open: Open) {
     });
     assert!((2..=12).contains(&forty_requests), "{forty_requests} steps");
     assert_eq!(cost(), 40 * 15 * 5 + 15 * 3);
+}
+
+/// Read again, by another version or after a change, a thing has other gaps than before and
+/// not more of them.
+pub fn what_is_in_no_total_is_kept_by_what_it_is_in(open: Open) {
+    let store = open();
+    let gap = |at: i64, why: Why, lines: u64| Gap {
+        at: Slot(at),
+        why,
+        client: Some("2.1.0".to_owned()),
+        lines,
+    };
+    let of = |item: &str, gone: bool, gaps: &[Gap]| Batch {
+        gaps: vec![Gaps {
+            provider: generate::provider(),
+            source: source(),
+            item: item.to_owned(),
+            gone,
+            gaps: gaps.to_vec(),
+        }],
+        ..Batch::default()
+    };
+    let missed = |gone: bool, gap: Gap| Missed {
+        provider: generate::provider(),
+        gap,
+        gone,
+    };
+    let kept = || ok(store.gaps()).value;
+    let named = || Why::Uncounted("usage.audio".to_owned());
+
+    let first = apply(
+        &*store,
+        of("a", false, &[gap(7, Why::Broken, 2), gap(5, named(), 1)]),
+    );
+    assert_eq!(first.topics, [Topic::Gaps]);
+    assert_eq!((first.added, first.improved, first.unchanged), (0, 0, 0));
+    apply(&*store, of("b", false, &[gap(7, Why::Broken, 3)]));
+    let of_both = [
+        missed(false, gap(5, named(), 1)),
+        missed(false, gap(7, Why::Broken, 5)),
+    ];
+    assert_eq!(kept(), of_both);
+
+    // The same again is nothing new, and a fact is no part of it.
+    let before = ok(store.revision());
+    let again = apply(&*store, of("b", false, &[gap(7, Why::Broken, 3)]));
+    assert_eq!((again.revision, again.topics.len()), (before, 0));
+    apply(
+        &*store,
+        batch([generate::request(START, id("r1"), 5).into()]),
+    );
+    assert_eq!(kept(), of_both);
+    let (records, _) = ok(store.records_after(Cursor::default(), 10));
+    assert_eq!(records.len(), 1);
+
+    // Less of it in one thing, and the other is gone.
+    apply(&*store, of("a", false, &[]));
+    let gone = apply(&*store, of("b", true, &[gap(7, Why::Unknown, 1)]));
+    assert_eq!(gone.topics, [Topic::Gaps]);
+    assert_eq!(kept(), [missed(true, gap(7, Why::Unknown, 1))]);
 }

@@ -123,7 +123,9 @@ looked at). Exit code 0, 1 and 2 for the worst of them; a line with `--` is no f
 `--json`: `schemaVersion` 1, `version`, `system`, `kind` (`linux`, `wsl`, `container`, `mac`),
 `result`, `checks` (`about`, `state` as `ok`, `note`, `todo` or `unknown`, `text`, `run`) and
 `accounts` (`name`, `sources` with the time of each source's last reading, `heardAt`). `state` and
-`about` are for programs; the texts may change.
+`about` are for programs; the texts may change. A check about `transcripts` also has `counted`, with
+`what` (`not_understood` or `uncounted` as in [the notes of `pacer usage`](usage-json.md), or `broken`
+for lines that a crash cut off), `lines`, `since` and `until`.
 
 People paste it into issues. So an account is the first eight letters of its id, as `pacer accounts`
 has it; a path below the home folder is `~/…`; and no name, address, token, project or session is in it. The levels and

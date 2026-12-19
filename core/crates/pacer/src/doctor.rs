@@ -11,12 +11,14 @@ mod limits;
 mod requests;
 mod store;
 mod time;
+mod transcripts;
 mod updates;
 
 use std::ffi::OsString;
 use std::fmt::Write;
 
 use lexopt::prelude::{Long, Short};
+use pacer_api::Moment;
 use pacer_platform_native::SystemClock;
 use pacer_ports::Clock;
 use serde::Serialize;
@@ -63,6 +65,20 @@ pub struct Check {
     /// What to type, a command to a line.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
+    /// For programs, where the text says how many and since when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counted: Option<Counted>,
+}
+
+/// Lines that are in no answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Counted {
+    /// `not_understood` and `uncounted` as in the notes of `pacer usage`, or `broken`.
+    pub what: &'static str,
+    pub lines: u64,
+    /// When the first and the last were written, to the quarter of an hour.
+    pub since: Moment,
+    pub until: Moment,
 }
 
 impl Check {
@@ -72,6 +88,7 @@ impl Check {
             state,
             text: text.into(),
             run: vec![],
+            counted: None,
         }
     }
 
@@ -136,6 +153,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let store = store::look(&here, &mut checks);
     claude::look(&here, &claude, &mut checks);
     let pacer = store.as_ref();
+    if let Some(pacer) = pacer {
+        transcripts::look(pacer, now, &mut checks);
+    }
     daemon::look(&here, pacer, record.as_ref(), &mut checks);
     updates::look(&here, now, &mut checks);
     requests::look(&here, &claude, record.as_ref(), &mut checks);

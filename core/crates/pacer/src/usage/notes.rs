@@ -1,124 +1,146 @@
 //! What an answer may be missing, and why. Nothing, most of the time.
 
-use pacer_domain::Day;
+use pacer_domain::{Day, Zone};
+use pacer_engine::missing::{Missing, Unknown, What};
 use pacer_engine::usage::Report;
 use pacer_engine::{Freshness, State};
 use pacer_ports::{Pass, SourceError};
 
-use crate::open::Pacer;
+use crate::missing::{ISSUES, unknown};
+use crate::open::{Pacer, help};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     /// Stays the same, for programs.
     pub code: &'static str,
     pub text: String,
-    /// Whether requests may be missing, and not only be shown less well.
-    pub behind: bool,
+    pub lacks: Lacks,
 }
 
-/// What a source came upon and could not use: the code, whether requests may be missing,
-/// and the text.
-pub fn left_out(pass: &Pass, agent: &str) -> Vec<(&'static str, bool, String)> {
+/// What is not in an answer with such a note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lacks {
+    /// It is only shown less well.
+    Nothing,
+    /// Something that is there and was not read.
+    Unread,
+    /// Something that was read and not understood.
+    Understanding,
+}
+
+/// What a source left for another time.
+pub fn left_out(pass: &Pass, agent: &str) -> Vec<Note> {
     let mut notes = Vec::new();
     let some = |count: u64, one: &str, more: &str| match count {
         1 => format!("One {one}"),
         _ => format!("{} {more}", super::grouped(count)),
     };
-    if pass.skipped > 0 {
-        let lines = some(pass.skipped, "line", "lines");
-        notes.push((
-            "not_understood",
-            true,
-            format!("{lines} of {agent} could not be understood, so requests may be missing here."),
-        ));
-    }
     if pass.unread > 0 {
         let files = some(pass.unread, "file or folder", "files or folders");
-        notes.push((
-            "not_opened",
-            true,
-            format!("{files} of {agent} could not be opened, so requests may be missing here."),
-        ));
+        notes.push(Note {
+            code: "not_opened",
+            lacks: Lacks::Unread,
+            text: format!(
+                "{files} of {agent} could not be opened, so requests may be missing here."
+            ),
+        });
     }
     if pass.newer > 0 {
         let messages = some(pass.newer, "message", "messages");
-        notes.push((
-            "older_than_plugin",
-            false,
-            format!(
+        notes.push(Note {
+            code: "older_than_plugin",
+            lacks: Lacks::Nothing,
+            text: format!(
                 "Pacer is older than its plugin for {agent}. {messages} about your limits will \
                  be read once Pacer is updated."
             ),
-        ));
-    }
-    if !pass.uncounted.is_empty() {
-        let mut names: Vec<_> = pass.uncounted.iter().map(String::as_str).collect();
-        if names.len() > 3 {
-            names.truncate(3);
-            names.push("more");
-        }
-        let names = names.join(", ");
-        notes.push((
-            "uncounted",
-            false,
-            format!(
-                "{agent} reports something this Pacer does not count ({names}), so more may have \
-                 been used than is shown."
-            ),
-        ));
+        });
     }
     notes
 }
 
-pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note> {
+/// What an agent says in a way that this Pacer does not know.
+fn not_understood(of: &Unknown, agent: &str, zone: &Zone) -> Note {
+    let what = unknown(of, agent, zone);
+    let then = match of.gone {
+        true => format!("{agent} has deleted that since, so it stays so."),
+        false => {
+            format!("Run `pacer update`. If it is still said then, please tell us: {ISSUES}")
+        }
+    };
+    Note {
+        code: match of.what {
+            What::Lines { .. } => "not_understood",
+            What::Numbers(_) => "uncounted",
+        },
+        lacks: Lacks::Understanding,
+        text: format!("{what} {then}"),
+    }
+}
+
+pub fn notes(
+    fresh: &Freshness,
+    missing: &Missing,
+    pacer: &Pacer,
+    zone: &Zone,
+    about_projects: bool,
+) -> Vec<Note> {
     let mut notes = Vec::new();
-    let mut add = |code, behind, text| notes.push(Note { code, text, behind });
+    let unread = |code, text| Note {
+        code,
+        text,
+        lacks: Lacks::Unread,
+    };
     match &fresh.state {
         State::CaughtUp | State::Stopped => {}
-        State::Daemon => add(
+        State::Daemon => notes.push(unread(
             "daemon",
-            true,
             "The daemon is still reading what is new, so some of it is missing here.".to_owned(),
-        ),
-        State::OtherCommand => add(
+        )),
+        State::OtherCommand => notes.push(unread(
             "another_command",
-            true,
             "Another pacer command is still reading what is new, so some of it is missing here."
                 .to_owned(),
-        ),
-        State::NotStored(error) => add(
+        )),
+        State::NotStored(error) => notes.push(unread(
             "not_stored",
-            true,
-            format!("What is new could not be stored, so it is missing here: {error}."),
-        ),
+            format!(
+                "What is new could not be stored, so it is missing here: {error}. {}",
+                help(error, &pacer.data.display().to_string())
+            )
+            .trim_end()
+            .to_owned(),
+        )),
     }
+    let name = |agent: &'_ str| pacer.agent_name(agent).unwrap_or(agent).to_owned();
     for source in &fresh.sources {
-        let agent = pacer.agent_name(source.provider.as_str());
-        let agent = agent.unwrap_or(source.provider.as_str());
+        let agent = name(source.provider.as_str());
         match &source.outcome {
-            Ok(pass) => {
-                for (code, behind, text) in left_out(pass, agent) {
-                    add(code, behind, text);
-                }
-            }
+            Ok(pass) => notes.extend(left_out(pass, &agent)),
             // That the store stopped it was said above.
             Err(SourceError::Stopped) => {}
-            Err(SourceError::Unavailable(why)) => add(
+            Err(SourceError::Unavailable(why)) => notes.push(unread(
                 "nothing_to_read",
-                true,
                 format!("Nothing was read from {agent}: {why}."),
-            ),
-            Err(error) => add(
+            )),
+            Err(error) => notes.push(unread(
                 "not_read",
-                true,
                 format!("{agent} could not be read, so the latest may be missing: {error}."),
-            ),
+            )),
         }
     }
+    let unknown = missing.unknown.iter();
+    notes.extend(unknown.map(|it| not_understood(it, &name(it.agent.as_str()), zone)));
+    let mut add = |code, text| {
+        notes.push(Note {
+            code,
+            text,
+            lacks: Lacks::Nothing,
+        });
+    };
     if let Some(error) = pacer.prices.broken() {
         add(
             "prices",
-            false,
             format!(
                 "The downloaded price list is {error}, so costs follow the one this Pacer came with."
             ),
@@ -127,7 +149,6 @@ pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note
     if about_projects && fresh.folders_left > 0 {
         add(
             "folders",
-            false,
             format!(
                 "{} folders were not looked at yet and may belong to another project. The next \
                  command goes on.",
@@ -161,7 +182,7 @@ pub fn old_prices(
     };
     (misses_one || is_later).then(|| Note {
         code: "old_prices",
-        behind: false,
+        lacks: Lacks::Nothing,
         text: format!(
             "The prices are from {}. Later ones are not in these costs; {more}.",
             checked.unwrap_or(today)
@@ -211,12 +232,15 @@ mod tests {
             ..Pass::default()
         };
         assert_eq!(left_out(&pass(0), "Agent A"), []);
-        let [(code, behind, text)] = &left_out(&pass(3), "Agent A")[..] else {
+        let [note] = &left_out(&pass(3), "Agent A")[..] else {
             panic!()
         };
-        assert_eq!((*code, *behind), ("older_than_plugin", false));
+        assert_eq!(
+            (note.code, note.lacks),
+            ("older_than_plugin", Lacks::Nothing)
+        );
         let expected = "Pacer is older than its plugin for Agent A. 3 messages about your \
                         limits will be read once Pacer is updated.";
-        assert_eq!(text, expected);
+        assert_eq!(note.text, expected);
     }
 }

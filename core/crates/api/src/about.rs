@@ -12,6 +12,10 @@ use crate::SCHEMA_VERSION;
 /// The name of the daemon's socket in Pacer's data folder.
 pub const SOCKET: &str = "pacer.sock";
 
+/// Asked as `/?fresh`, the daemon first takes in what it heard of, instead of waiting a
+/// moment for more to come.
+pub const FRESH: &str = "fresh";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct About {
