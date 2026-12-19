@@ -615,6 +615,42 @@ fn servers_that_are_slow_or_want_nothing_keep_nobody_waiting() {
 }
 
 #[test]
+fn a_server_that_is_gone_is_tried_once_and_the_rest_works() {
+    let (home, makers) = (Home::new(), Makers::new());
+    somebody(&home);
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    let mut command = makers.command(&home, "daemon");
+    command
+        .env(
+            "PACER_TEST_SENTRY_DSN",
+            format!("https://acmekey@localhost:{port}/7"),
+        )
+        .env(
+            "PACER_TEST_POSTHOG_HOST",
+            format!("https://localhost:{port}"),
+        );
+    let daemon = Daemon::answering(command);
+    let state = || fs::read_to_string(home.data().join("reports/state.json")).unwrap_or_default();
+    wait_for("both to be tried", || {
+        state().matches("\"until\":1").count() == 2
+    });
+    assert_eq!(home.requests(), 3);
+    let before = state();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(state(), before);
+    drop(daemon);
+    // And when it is there again, it has not missed anything.
+    let file = home.data().join("reports/state.json");
+    fs::write(&file, before.replace("\"until\":1", "\"until\":0")).unwrap();
+    let _daemon = Daemon::answering(makers.command(&home, "daemon"));
+    wait_for("both", || {
+        !makers.days().is_empty() && !makers.events().is_empty()
+    });
+}
+
+#[test]
 fn without_a_daemon_nothing_is_sent_and_a_file_stays_small() {
     let (home, makers) = (Home::new(), Makers::new());
     // As one leaves it that ran here once.

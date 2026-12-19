@@ -507,8 +507,11 @@ files), toast notifications.
   existing scrubber, budget and consent rules
   ([`telemetry-plan.md`](telemetry-plan.md)). The CLI and the plugin
   never send; they append to local logs the daemon reads.
-- Both switches live in the core's settings, on by default on Linux as on the
-  Mac, and `pacer setup` says so **[decided]**. Off means nothing leaves.
+- Both switches are on by default on Linux as on the Mac, and `pacer setup` says
+  so **[decided]**. Off means nothing leaves. They are in a file beside the store
+  and not in its settings: that the store cannot be used is one of the things to
+  tell. What is sent and how:
+  [`core/docs/reports.md`](../core/docs/reports.md).
 - Field-name drift in Claude Code's output is a deduplicated problem report:
   names only, never values.
 

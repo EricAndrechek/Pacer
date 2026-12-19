@@ -11,43 +11,12 @@ use super::requests::{Apart, Not, Other, Requests};
 use super::service::NAME;
 use super::{Here, apply};
 use crate::update::once_a_daemon_runs;
-use crate::{online, reports};
 
 mod removing;
+mod sending;
 
 pub use removing::{NOT_SET_UP, remove, removed};
-
-/// What the service will ask for and tell by itself, for the person to know before they say
-/// yes to one. All of it is on until somebody turns it off, so it is said here and not only
-/// where it can be turned off. Short: it is read by somebody who knows nothing of Pacer.
-fn sends(here: &Here, service: &Service) -> Vec<&'static str> {
-    if matches!(service, Service::None | Service::Impossible(_)) {
-        return vec![];
-    }
-    let asks: &[_] = match online::will_ask(&here.places) {
-        [true, true] => &[
-            "The service asks Anthropic how full your limits are, with Claude Code's own login,",
-            "and pacer.andrechek.com for new prices. `pacer online` turns each off.",
-        ],
-        [true, false] => &[
-            "The service asks Anthropic how full your limits are, with Claude Code's own login.",
-            "`pacer online` turns that off.",
-        ],
-        [false, true] => {
-            &["The service asks pacer.andrechek.com for new prices. `pacer online` turns that off."]
-        }
-        [false, false] => &[],
-    };
-    let tells: &[_] = match reports::is_told(&here.places) {
-        true => &[
-            "It tells Pacer's makers when Pacer crashes, and once a day how it is used: versions,",
-            "which parts are on, token counts and costs. Never prompts, files, names or accounts.",
-            "`pacer telemetry` shows all of it and turns it off.",
-        ],
-        false => &[],
-    };
-    [asks, tells].concat()
-}
+use sending::sending;
 
 /// Why a limit is missing, and which. The statusline has no more to tell.
 pub const ANSWERS_ARE_KEPT: [&str; 3] = [
@@ -141,9 +110,8 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "again when there is room. `pacer setup --agents` turns it on.",
         ]);
     }
-    let sends = sends(here, &plan.service);
-    if !sends.is_empty() {
-        text.part(sends);
+    if let Some(sending) = sending(here, &plan.service) {
+        text.part(sending);
     }
     text.part(["`pacer setup --remove` puts all of it back."]);
     text

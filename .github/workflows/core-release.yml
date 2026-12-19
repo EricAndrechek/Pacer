@@ -65,6 +65,12 @@ jobs:
     timeout-minutes: 30
     env:
       TARGET: ${{ matrix.target }}
+      # Where this version sends crash reports and usage data to (core/docs/reports.md).
+      # Variables and no secrets: anybody can read them in the program. While they are not
+      # set, it sends nothing.
+      PACER_SENTRY_DSN: ${{ vars.CORE_SENTRY_DSN }}
+      PACER_POSTHOG_TOKEN: ${{ vars.CORE_POSTHOG_TOKEN }}
+      PACER_POSTHOG_HOST: ${{ vars.CORE_POSTHOG_HOST }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -91,6 +97,10 @@ jobs:
             echo "**$TARGET** $version: $(stat -c %s "out/pacer-$TARGET") bytes"
             echo
             echo "\`$(sha256sum "out/pacer-$TARGET" | cut -d ' ' -f 1)\`"
+            echo
+            echo "What it says it sends:"
+            echo
+            docker run --rm --network none -v "$PWD/out:/out:ro" debian:13-slim "/out/pacer-$TARGET" telemetry | sed 's/^/    /'
             echo
           } >>"$GITHUB_STEP_SUMMARY"
 

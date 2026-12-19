@@ -4,6 +4,9 @@ Two things are known only to a server: how full the limits of a login are that n
 with here, and new prices. The daemon asks for both. **No command does** (but `pacer
 update`), so without a daemon limits are what sessions say and prices what Pacer came with.
 
+What it tells us of its own accord (crashes, and how Pacer is used) is something else, with
+switches of its own: [reports](reports.md).
+
 `pacer online` says how things stand, and `pacer online limits off` or `prices off` turns one
 off, also while the daemon runs (`online.limits`, `online.prices`: settings of this
 computer). A build without the feature `online` has no network code at all; the feature adds

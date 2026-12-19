@@ -1,0 +1,74 @@
+//! What the service will ask for and tell by itself, for the person to know before they say
+//! yes to one. All of it is on until somebody turns it off, so it is said here and not only
+//! where it can be turned off. Short: it is read by somebody who knows nothing of Pacer.
+
+use super::{Here, Service};
+use crate::{online, reports};
+
+/// `None` without a service, as no command does any of this.
+pub fn sending(here: &Here, service: &Service) -> Option<Vec<&'static str>> {
+    if matches!(service, Service::None | Service::Impossible(_)) {
+        return None;
+    }
+    let asks = online::will_ask(&here.places);
+    Some(lines(asks, reports::is_told(&here.places))).filter(|lines| !lines.is_empty())
+}
+
+/// `asks`: for limits, which only a login can be asked with, and for prices.
+fn lines(asks: [bool; 2], tells: bool) -> Vec<&'static str> {
+    let asked: &[_] = match asks {
+        [true, true] => &[
+            "The service asks Anthropic how full your limits are, with Claude Code's own login,",
+            "and pacer.andrechek.com for new prices. `pacer online` turns each off.",
+        ],
+        [true, false] => &[
+            "The service asks Anthropic how full your limits are, with Claude Code's own login.",
+            "`pacer online` turns that off.",
+        ],
+        [false, true] => {
+            &["The service asks pacer.andrechek.com for new prices. `pacer online` turns that off."]
+        }
+        [false, false] => &[],
+    };
+    if !tells {
+        return asked.to_vec();
+    }
+    let first = match asked {
+        [] => "The service tells Pacer's makers when Pacer crashes, and once a day how it is used:",
+        _ => "It tells Pacer's makers when Pacer crashes, and once a day how it is used:",
+    };
+    let told = [
+        first,
+        "version, plan, tokens and costs, never prompts, files, project names or who you are.",
+        "`pacer telemetry` shows all of it and turns it off.",
+    ];
+    [asked, &told].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_says_what_is_on_and_nothing_else() {
+        let all = lines([true, true], true);
+        assert_eq!(
+            all.join("\n"),
+            "\
+The service asks Anthropic how full your limits are, with Claude Code's own login,
+and pacer.andrechek.com for new prices. `pacer online` turns each off.
+It tells Pacer's makers when Pacer crashes, and once a day how it is used:
+version, plan, tokens and costs, never prompts, files, project names or who you are.
+`pacer telemetry` shows all of it and turns it off."
+        );
+        assert!(lines([false, false], false).is_empty());
+        // In a build without an address, as everybody's own is.
+        assert!(!lines([true, true], false).concat().contains("tells"));
+        let only_told = lines([false, false], true);
+        assert!(only_told[0].starts_with("The service tells "));
+        for login in [true, false] {
+            let text = lines([login, true], true).concat();
+            assert_eq!(text.contains("login"), login);
+        }
+    }
+}

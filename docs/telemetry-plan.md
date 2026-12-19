@@ -60,6 +60,55 @@ counters (`data.*`, `oauth.*`, `cred.*`, `telemetry.*`, `main_thread.*`,
 
 `accounts.login_change.explained` / `accounts.login_change.unexplained`: counters of default-login changes a switcher's own log does / does not account for, drained by the daily check-in. No ids. A healthy machine has near zero unexplained; several a day means the switcher-log parse broke (#382). Non-usage counters, so Sentry metrics.
 
+## Linux
+
+The Rust core (`core/`, #696): its daemon and commands. What follows is every signal. How it is
+kept, cleaned and sent is in [`core/docs/reports.md`](../core/docs/reports.md); the toggles have the
+Mac's names and defaults, and a release without addresses sends nothing. `pacer telemetry show`
+prints the real messages. Nothing else of this document is about Linux.
+
+**Every message** says of the computer: version, distribution and its version (`debian` `13`; a
+name that is not among the common ones is `other`), processor (`x86_64`, `arm64`), C library
+(`glibc`, `musl`), and what kind it is (`container`, `wsl`, `vm`, `metal`, or `linux` where nothing
+says which). No host or user name, time zone, hardware id or number of processors. And a random id,
+made for this alone.
+
+### Crash reports and performance (Sentry)
+
+| What | When | Fields besides |
+| --- | --- | --- |
+| a crash | a panic in the daemon or a command, at once, 10 a day | which command, which thread, the place in our code (`crates/engine/src/catch_up.rs:290`), what the language says of it as one of ten fixed sentences (or `other`), our own functions it was in, seconds since its start |
+| `The store cannot be used` | once a day | why (one of eight words), what was being done (a fixed phrase of ours), SQLite's code |
+| `Something that was used is not counted` | once a day | up to ten names of Claude Code's fields, if each looks like one |
+| `Claude Code writes fields this version does not know` | once a day | the same |
+| `Some lines of Claude Code's could not be read` | once a day | how many lines and files, as bands |
+| `Taking in what is new does not end` | once a day | after half an hour (two for the very first); minutes |
+| `Taking in what is new is slow` | once a day | more than a minute, but for the first time; seconds as a power of two |
+| `An update failed` | once a day | which step (one of ten words), what was being done, the status or the system's code. Not when the server could not be reached |
+
+### Usage data (PostHog)
+
+Once a day, for the last whole day by the computer's clock.
+
+`core_daily`:
+
+| Field | |
+| --- | --- |
+| `day`, `version`, `installed` | `script`, `homebrew`, `package`, `by-hand` |
+| `parts` | on or off: `service`, `readings_plugin`, `agents_plugin`, `statusline_step`, `background_requests`, `limits_online`, `prices_online`, `automatic_updates`, `crash_reports` (the other toggle) |
+| `sources` | who told of a limit in the last day and a half: `plugin`, `plugin-usage`, `statusline`, `usage-endpoint`, `claude-swap`, `telemetry` |
+| `plans` | of the accounts that were used: `Pro`, `Max`, `Team`, `Ultra`, `Enterprise`, `Free` |
+| `accounts`, `sessions`, `projects` | how many were used: exact up to 10, then bands |
+| `requests`, `tokens_*`, `cost_usd`, `requests_without_price` | as they are, by kind of token; the cost to the cent |
+| `models`, `store_mb` | how many models; the store's size as a power of two |
+| `commands` | how often each ran, by exit code |
+| `pauses` | how often `pacer gate` said to pause, and how those that were waited for ended (`reset`, `fell`, `accepted`, `switched`, `too-far`, `unconfirmed`, `unread`) |
+| `daemon_starts` | |
+| `times_ms`, `memory_mb`, `memory_most_mb`, `crashes` | only while the first toggle is on too: how often, the middle and the 95th of a hundred of `catch-up`, `first-look`, `gate`, `status` and `usage`, as powers of two |
+
+`core_daily_model`, one for each model used that day, at most twelve: `day`, `model` (a name in our
+own price list, or `other`), and the same requests, tokens and cost.
+
 ## Hangs (since 2026-11-05)
 `HangWatch` watches the main run loop. A stretch runs from waking to sleeping or polling. A `.strict` one-shot timer is armed only while a stretch is open, so an idle app has no wakeups. Launch counts as busy from `PacerAppDelegate.init` until the loop first sleeps.
 - Stuck 2 s and still stuck: an `App Hanging` event (mechanism AppHang, all thread stacks, tags `hang.phase` launch/running, `hang.displays` asleep/awake, and `mac.*` (`pressure`, `thermal`, `low_power`, `load_per_core`, `compressor_gb`, `swap_gb`, `ram_gb`: the banded `MachineLoad` set, so "Pacer is slow" reads apart from "the Mac is saturated"), under the `.hang` cap and the crash toggle.

@@ -19,6 +19,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again |
 | `crates/online` | the one way to a server: HTTPS, with the only TLS in here. Absent from a build without the feature `online` |
+| `crates/reports` | what Pacer tells its makers when it crashes and once a day, and how somebody says no ([reports](docs/reports.md)). Absent without `online` too |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |
 | `crates/sign` | `pacer-sign`, which writes and signs that feed |
 | `install` | the install script, the release build, and their tests in containers |
@@ -57,6 +58,7 @@ install/test/real.sh OTHER                # two versions of Pacer and its daemon
 install/test/service.sh OTHER             # after real.sh: the daemon under systemd
 install/test/setup.sh PROGRAM             # setup and doctor; its first lines say of which build
 install/test/online.sh OTHER              # the daemon, two logins, and stand-ins for the servers
+install/test/reports.sh OTHER             # crash reports and usage data, with a stand-in for both
 ```
 
 ## Rules that are enforced
@@ -69,7 +71,7 @@ install/test/online.sh OTHER              # the daemon, two logins, and stand-in
 - **One provider's window names** appear only in `crates/source-claude`, and in
   `testdata/gate` and `testdata/api`, which record what the Mac app says. A limit is data.
 - **Network code is in `crates/online` and `crates/update`.** `pacer` without its default
-  feature `online` has none, and only our release builds have the one that updates it
+  feature `online` has none, and nothing that would tell us anything, and only our release builds have the one that updates it
   (`self-update`). `cargo xtask check` looks at what each of the three builds is made of.
 - **A store passes `pacer_ports::testing::conformance::check`:** any order and any repetition
   of batches gives the same answers as a count from scratch.

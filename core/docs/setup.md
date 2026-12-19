@@ -15,7 +15,10 @@ says what is behind them.
 | the plugins, the step, `inbox/`, `telemetry.json`, `setup.json` | Pacer's own folder | yes; the store stays |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
-It shows all of it, and then asks once. `--yes` is the consent for scripts. Without a terminal and
+It shows all of it, and then asks once. Where it sets up a service, it also says what that one asks
+servers for ([online](online.md)) and tells us ([reports](reports.md)), each only if it is on and this
+build does it: the login is mentioned only where there is a login file. `--yes` is the consent for
+scripts. Without a terminal and
 without `--yes` nothing is changed and the exit code is 2.
 
 **`setup/claude.rs`, `change` is the only place in Pacer that writes to Claude Code's settings,**
