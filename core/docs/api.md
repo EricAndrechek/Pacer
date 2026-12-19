@@ -3,7 +3,9 @@
 What the daemon (`pacer daemon`) answers to other programs: the routes and the fields the Mac
 app's API has, so that what was written for that one works with this one. Where they differ it
 says so below. `crates/api` has the types, `testdata/api` what the app's own code answers from an
-invented history, and `crates/pacer/tests/api.rs` checks that the daemon answers the same.
+invented history, and `crates/pacer/tests/api.rs` checks that the daemon answers the same. After
+a change to the app's API, write them again with `PACER_API_VECTORS=write make test
+FILTER=APIVectorTests`.
 
 ## Where
 

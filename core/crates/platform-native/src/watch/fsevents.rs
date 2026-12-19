@@ -1,4 +1,7 @@
 //! macOS: FSEvents. One stream for all folders, whatever is in them.
+//!
+//! A file that is written to is told of when it is closed. Claude Code opens its
+//! transcripts for each line; one kept open would only be found by looking.
 
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
