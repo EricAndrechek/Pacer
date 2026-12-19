@@ -7,9 +7,6 @@
 
     uv run bin/price-catalog-sync-test.py        # or: python3 -I bin/price-catalog-sync-test.py
 
-The merge's parity with the app is checked from the other side too:
-`PricingCatalogParityTests` (PacerCoreTests) runs the script's `templates`
-command and compares it with the app's own merge.
 """
 from __future__ import annotations
 
@@ -25,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-FIXTURES = ROOT / "PacerCore/Tests/PacerCoreTests/PriceSyncFixtures"
+FIXTURES = HERE / "price-sync-fixtures"
 SCRIPT = HERE / "price-catalog-sync.py"
 
 sys.dont_write_bytecode = True  # no __pycache__ beside the script in bin/

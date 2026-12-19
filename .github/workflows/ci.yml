@@ -17,29 +17,22 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     # Only what nothing in the build or the tests reads. NOT `**/*.md`:
-    # Skills/pacer/*.md is read by SkillTextTests. NOT research/arena or
-    # research/harness (CombinedParityTests, RLDisplayedParityTests) and NOT
+    # Skills/pacer/*.md is read by SkillTextTests. NOT
     # site/public (FeedLocationTests reads it; it was already ignored here,
-    # and a feed change reaches CI through the push to main). The one docs/
-    # file a test reads, docs/research/ccusage-outputs (opt-in
-    # CCusageGroundTruthTests), is kept.
+    # and a feed change reaches CI through the push to main).
     paths-ignore:
       - 'site/**'
       - 'core/**'
       - '!core/testdata/**'
       - '.github/workflows/core.yml'
       - 'docs/**'
-      - '!docs/research/ccusage-outputs/**'
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'
       - 'README.md'
       - 'THIRD-PARTY-NOTICES.md'
       - 'LICENSE'
       - '.claude/**'
-      - 'research/lab/**'
-      - 'research/allowance/**'
-      - 'research/price-history/**'
-      - 'research/ARCHIVE.md'
+      - 'research/**'
 
 # Cancel in-flight runs for the same ref on new pushes — saves runner
 # minutes while iterating.
@@ -53,14 +46,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     # Two runner images on purpose, not one.
     #
-    # macOS 26 changed Foundation behaviour the source can't see: URL
-    # directory-ness is now decided by consulting the filesystem, so a
-    # directory URL's trailing slash — and therefore `URL` equality —
-    # depends on how and when it was built. That silently broke the
-    # duplicate-root guard in `ScanCoordinator.resolveAllRoots()`, and
-    # macos-15 could not have caught it: the old Foundation agrees with
-    # itself. Matrix-testing both is the only way this class of
-    # divergence fails in CI rather than on a user's Mac.
+    # macOS 26 changed Foundation behaviour the source can't see, as whether a
+    # directory's URL ends in a slash. Matrix-testing both is the only way such
+    # a divergence fails in CI rather than on a user's Mac.
     #
     # macos-15 is not legacy coverage to drop once 26 is the default —
     # it is the oldest OS Pacer supports, and the deployment target is
@@ -78,8 +66,8 @@ jobs:
       - uses: actions/checkout@v5
 
       # The main-thread hang and crash shapes production kept hitting
-      # (sync notification-center calls, @Query in always-mounted views,
-      # formatters or fetches in a view body, raw stderr writes). Seconds,
+      # (sync notification-center calls, formatters in a view body, raw stderr
+      # writes). Seconds,
       # bash and awk only, so it runs once, on one image.
       - name: Lint for hang patterns
         if: matrix.os == 'macos-15'
@@ -119,64 +107,15 @@ jobs:
             spm-${{ matrix.os }}-${{ runner.arch }}-
 
       # Standalone SPM package — no Xcode project required for the
-      # PacerCore + PacerUI tests. Runs in well under a minute on the
-      # standard runner. The forecast-model port suites run in their own job
-      # (arena-models, below): beside everything else on a 3-core runner they
-      # starved timing-sensitive tests and pushed this job past its timeout.
+      # package's tests.
       - name: Run PacerCore tests
         working-directory: PacerCore
-        run: swift test --parallel --skip "$(../bin/arena-model-tests.sh)"
-
-  arena-models:
-    # Skipped while the PR is a draft; always runs on push to main.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # The on-device forecast models (Forecast/Arena) against the arena's
-    # parity fixtures: networks, Monte-Carlo models and their ensembles, which
-    # are CPU-heavy in a Debug build. On both images, like the job above: it
-    # skips these suites, so this is the only place the networks run, and
-    # Pacer ships one binary to macOS 15 and up. The models are arithmetic,
-    # but the weight store and the runtime go through Foundation, whose
-    # behaviour has moved between releases (URL directory-ness, AGENTS.md).
-    # The bundled Timestral networks are fetched (pinned, SHA-256 checked) so
-    # their parity runs too; the downloaded sizes skip without their weights.
-    name: Forecast model parity (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Cache Swift packages
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/.swiftpm
-            PacerCore/.build
-          key: spm-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('PacerCore/Package.swift', 'PacerCore/Package.resolved') }}
-          restore-keys: |
-            spm-${{ matrix.os }}-${{ runner.arch }}-
-
-      - name: Cache forecast weights
-        uses: actions/cache@v6
-        with:
-          path: Vendor/ForecastWeights
-          key: forecast-weights-${{ hashFiles('bin/fetch-forecast-weights.sh') }}
-
-      - name: Fetch forecast weights
-        run: bin/fetch-forecast-weights.sh --verify
-
-      - name: Run forecast model tests
-        working-directory: PacerCore
-        run: swift test --parallel --filter "$(../bin/arena-model-tests.sh)"
+        run: swift test --parallel
 
   app-build:
     # Skipped while the PR is a draft; always runs on push to main.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: App + widgets verify build
+    name: App verify build
     # Matches the runner `release.yml` builds on, so the verify build compiles
     # against the same SDK that ships. That is the point of the pin: the SDK a
     # binary links decides its appearance from macOS 26 on, and Pacer adopts
@@ -189,9 +128,8 @@ jobs:
     # Deliberately NOT `macos-latest`: that label moves on GitHub's schedule,
     # and an app's appearance is not something to let drift silently.
     runs-on: macos-26
-    # 25 was right when the only compile was Pacer's own. A DuckDB cache miss
-    # builds the engine from source, which does not fit in it.
-    timeout-minutes: 60
+    # A cache miss builds the engine from core/ first, some minutes of compiling.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -232,25 +170,3 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build \
             | (xcbeautify --renderer github-actions || cat)
-
-      - name: Build PacerWidgets.appex
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project Pacer.xcodeproj \
-            -scheme PacerWidgets \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build \
-            | (xcbeautify --renderer github-actions || cat)
-
-      # The line parser and the DuckDB bulk importer must leave the same rows
-      # from the same transcripts (#334). PacerCore's own job can't run the
-      # comparison — PacerCore doesn't link DuckDB — so it runs here, where
-      # prepare-build has already restored the framework. A throwaway package,
-      # no cache and no artifacts of its own.
-      - name: Ingest parity (line parser vs bulk importer)
-        run: bin/dev-ingest-parity.sh --fixtures

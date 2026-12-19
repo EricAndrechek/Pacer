@@ -4,9 +4,8 @@
 # only by bin/update-e2e.sh, on a disposable Mac (.github/workflows/update-e2e.yml):
 # it updates itself, which is never done on a Mac someone uses (docs/releasing.md).
 #
-# Why not Pacer itself, three times: its build is the DuckDB engine, the
-# forecast networks, the widget extension and Sentry, none of which the update
-# path touches, and an ad-hoc signed Pacer cannot hold its TeamID-prefixed App
+# Why not Pacer itself, three times: its build is the Rust engine, the
+# widget extension and Sentry, none of which the update path touches, and an ad-hoc signed Pacer cannot hold its TeamID-prefixed App
 # Group, so on an unattended runner its store and the widget would be the test.
 # What the test is about is the same here: `PacerUpdater` (Sparkle's delegate),
 # `UpdateInstallScheduler` and `UpdateStatus`, the same PacerCore, and Sparkle

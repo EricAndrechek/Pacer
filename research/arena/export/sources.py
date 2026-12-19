@@ -24,7 +24,7 @@ DESKTOP_SESSIONS_DIR = Path.home() / "Library/Application Support/Claude/claude-
 REPO_RESEARCH = Path(__file__).resolve().parents[2]          # research/
 REPO_ROOT = REPO_RESEARCH.parent
 PRICE_CANDIDATE = REPO_RESEARCH / "price-history/candidate-price-history.json"
-PRICE_CURATED = REPO_ROOT / "PacerCore/Sources/PacerCore/Resources/price-history.json"
+PRICE_CURATED = REPO_ROOT / "research/price-history/curated.json"
 
 
 @dataclass

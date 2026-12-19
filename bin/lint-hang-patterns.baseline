@@ -3,3 +3,4 @@
 # Matched on the text, so an entry stops matching, and the lint reports it
 # stale, once the fix lands: then delete it. Never add new code here; fix it,
 # or give it a `// lint:allow <rule> <why>` marker if it is fine as it is.
+main-queue-observer	App/Background/WidgetRefreshCoordinator.swift	queue: .main

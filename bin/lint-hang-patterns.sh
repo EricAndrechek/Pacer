@@ -8,18 +8,10 @@
 #                         call outside an off-main wrapper. They wait on the
 #                         notification daemon over XPC: 2 s+ on the main thread
 #                         at launch (PACER-1G).
-#   query-always-mounted  `@Query` in a view that never unmounts (menu bar,
-#                         window shell and toolbar, Now strip, delegate-hosted
-#                         views) or a Dashboard card. `@Query` re-fetches on
-#                         every save of its context, on the main thread, and
-#                         no gate holds it while the displays sleep (PACER-19,
-#                         #408, #428).
 #   formatter-in-body     A formatter or regex built, or a date string parsed,
 #                         inside a view body or another `some View`/
 #                         `ChartContent` builder: once per mark, per body pass
 #                         (PACER-1E, PACER-1D).
-#   fetch-in-body         A SwiftData fetch inside a view builder: on the main
-#                         context, on every body pass.
 #   stderr-write          `FileHandle.standardError.write` and friends. A
 #                         synchronous stderr write on the main thread hung
 #                         (PACER-15); FileHandle's on a GCD worker overflowed its
@@ -36,23 +28,11 @@
 #                         reply never comes (the SIGTERM handler, found by the
 #                         on-machine relauncher check). Every call says why its
 #                         context is safe: an AppKit action, or a run-loop block.
-#   store-in-main-hop     A SwiftData context made, or a fetch or save run, inside
-#                         a hop to the main actor (`MainActor.run`,
-#                         `MainActor.assumeIsolated`, `Task { @MainActor … }`,
-#                         `DispatchQueue.main.async`/`asyncAfter`/`sync`): the
-#                         body from the first `{` after the hop, on its line or
-#                         the next, to the brace that closes it.
-#                         Each one can page the store in on the main thread under
-#                         memory pressure: the OAuthPoller's per-poll writes did
-#                         exactly that (PACER-19, #413, #429). Do the work on the
-#                         caller's actor and hop only the finished value.
 #   main-queue-observer   `addObserver(… queue: .main …)` for a name not on the
 #                         `main_posted` list below. Foundation's `post` waits
 #                         until a main-queue observer has run, so a post from
-#                         off main holds its thread until main is free: the
-#                         poller's account switch waited on main through
-#                         `PacerAccountChange` and every App Group defaults
-#                         write (#456). Observe with `queue: nil` and hop with
+#                         off main holds its thread until main is free, as
+#                         every App Group defaults write did (#456). Observe with `queue: nil` and hop with
 #                         `Task { @MainActor in … }`. A name goes on the list
 #                         only once every post of it is on main.
 #
@@ -92,7 +72,6 @@ struct A: View {
         // lint:allow formatter-in-body the fixture says so
         let g = NumberFormatter()
         let d = ISO8601DateFormatter().date(from: "x")
-        let rows = try? context.fetch(FetchDescriptor<Foo>())
     }
     private static let fine = DateFormatter()
     private var chip: some View {
@@ -118,35 +97,9 @@ func f() {
     // lint:allow terminate-call an NSMenu action, called from event handling
     NSApplication.shared.terminate(self)
 }
-func g() async {
-    let n = await MainActor.run {
-        let context = ModelContext(container)
-        return (try? context.fetch(FetchDescriptor<Foo>()))?.count
-    }
-    Task { @MainActor in try? context.save() }
-    let fine = ModelContext(container)
-    await MainActor.run { publish(n) }
-    await MainActor.run {
-        // lint:allow store-in-main-hop the fixture says so
-        try? context.save()
-    }
-}
-func h() async {
-    let k = await MainActor.run(body: { try? context.save() })
-    MainActor.assumeIsolated { _ = ModelContext(container) }
-    DispatchQueue.main.sync { try? context.save() }
-    await MainActor.run
-    {
-        _ = try? context.fetchCount(FetchDescriptor<Foo>())
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-        try? context.save()
-    }
-    let after = try? context.fetch(FetchDescriptor<Foo>())
-}
 func obs() {
-    center.addObserver(forName: .pacerScanCycleDidComplete, object: nil, queue: .main) { _ in }
-    center.addObserver(forName: PacerAccountChange.didActivate, object: nil, queue: .main) { _ in }
+    center.addObserver(forName: NSWindow.didMoveNotification, object: nil, queue: .main) { _ in }
+    center.addObserver(forName: Elsewhere.didHappen, object: nil, queue: .main) { _ in }
     center.addObserver(
         forName: UserDefaults.didChangeNotification, object: store,
         queue: .main
@@ -173,7 +126,7 @@ func reach() {
     ) { _ in }
 }
 SWIFT
-    expected=$'4 formatter-in-body\n8 formatter-in-body\n9 fetch-in-body\n13 formatter-in-body\n17 un-sync\n19 un-sync\n26 main-sync\n27 smappservice-status\n28 allow-without-reason\n28 stderr-write\n31 terminate-call\n37 store-in-main-hop\n38 store-in-main-hop\n40 store-in-main-hop\n49 store-in-main-hop\n50 store-in-main-hop\n51 store-in-main-hop\n51 main-sync\n54 store-in-main-hop\n57 store-in-main-hop\n63 main-queue-observer\n66 main-queue-observer\n76 main-queue-observer\n86 main-queue-observer'
+    expected=$'4 formatter-in-body\n8 formatter-in-body\n12 formatter-in-body\n16 un-sync\n18 un-sync\n25 main-sync\n26 smappservice-status\n27 allow-without-reason\n27 stderr-write\n30 terminate-call\n36 main-queue-observer\n39 main-queue-observer\n49 main-queue-observer\n59 main-queue-observer'
     actual=$(bin/lint-hang-patterns.sh "$dir/Fixture.swift" 2>/dev/null \
         | sed -nE 's/^[^:]+:([0-9]+): \[([a-z-]+)\].*/\1 \2/p' || true)
     if [[ "$actual" == "$expected" ]]; then
@@ -195,14 +148,7 @@ fi
 baseline_file="$BASELINE"
 [[ -f "$baseline_file" ]] || baseline_file=/dev/null
 
-# The view files that stay mounted for the life of the process or the window,
-# whatever tab is showing, and the Dashboard tab's cards, which the window
-# shows nearly all the time, displays asleep included (#428; they read on
-# `DashboardRollupKey`). A view moved into one of these must not hold a
-# `@Query`; a new always-mounted file or Dashboard card belongs on this list.
-always_mounted='^App/(ContentView\.swift|Views/MenuBar[A-Za-z]*\.swift|Views/AccountScopeControl\.swift|Views/NowStrip\.swift|Views/(DashboardView|WelcomeCard|PaceChartCard|AdvisorBadges|TodayDetailsCard|TodayTimelineCard|PerModelTodayCard|WeeklyComparisonCard|DailyCostChartCard|MonthOutlookCard|DesktopCredentialPrompt)\.swift|Background/[A-Za-z]+\.swift|Notifications/[A-Za-z]+\.swift)$'
-
-awk -v baseline="$baseline_file" -v always_mounted="$always_mounted" '
+awk -v baseline="$baseline_file" '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 
 # Source text with string literals blanked and any trailing // comment cut,
@@ -223,16 +169,6 @@ function code_keep_strings(line,    c) {
     c = line
     sub(/(^|[ \t])\/\/.*$/, "", c)
     return c
-}
-
-# The start of every main-hop token in `s`, in hs[1..nhs].
-function hop_starts(s,    off, rest) {
-    nhs = 0; off = 0; rest = s
-    while (match(rest, main_hop)) {
-        hs[++nhs] = off + RSTART
-        off += RSTART + RLENGTH - 1
-        rest = substr(s, off + 1)
-    }
 }
 
 function count(s, ch,    n, i) {
@@ -267,25 +203,18 @@ BEGIN {
     off_main = "OffMainQueue\\.[A-Za-z]+\\.run|Task\\.detached|DispatchQueue\\.global|\\.async[ \t]*[({]|get(Delivered|Pending)[A-Za-z]*[ \t]*[({]"
     formatter = "(DateFormatter|ISO8601DateFormatter|NumberFormatter|RelativeDateTimeFormatter|DateComponentsFormatter|DateIntervalFormatter|ByteCountFormatter|MeasurementFormatter|ListFormatter|PersonNameComponentsFormatter)[ \t]*\\([ \t]*\\)|NSRegularExpression[ \t]*\\(|try!?[ \t]+Regex[ \t]*\\(|\\.date\\(from:"
     builder_open = "(var|func)[^=]*some[ \t]+(View|ChartContent|AxisContent|ToolbarContent|Scene|Commands)[^=]*\\{[ \t]*$"
-    # A hop to the main actor: its body is the first `{` from here on.
-    main_hop = "MainActor\\.(run|assumeIsolated)([ \t]*[({]|[ \t]*$)|DispatchQueue\\.main\\.(async|asyncAfter|sync)([ \t]*[({]|[ \t]*$)|Task(\\.detached)?[ \t]*(\\([^)]*\\))?[ \t]*\\{[ \t]*@MainActor"
-    store_work = "ModelContext[ \t]*\\(|\\.mainContext([^A-Za-z]|$)|\\.(fetch|fetchCount|save)[ \t]*\\("
     # Names every post of which is on the main thread, so a `queue: .main`
     # observer of them never makes a poster wait (#456). Checked by hand:
     # AppKit\047s window, view, app and workspace notifications and the
-    # calendar day change come from main; postScanCycleSummary is
-    # @MainActor; the view-scan signal is re-posted from a main observer;
-    # the others are posted from views, main-actor services or a main hop.
+    # calendar day change come from main.
     # Add a name only after checking every post of it.
     obs_marker = "lint:allow main-queue-observer[ \t]+[^ \t]"
-    main_posted = "^(\\.pacer(ScanCycleDidComplete|ViewScanCycleDidComplete|RequestImmediateScan|OpenMainWindow|HotkeyToggleWindow|EngineDidRecompute|APIServerSettingsChanged)|\\.NSCalendarDayChanged|NS(Workspace|Window|Application|View)\\.[A-Za-z]+Notification)$"
+    main_posted = "^(\\.NSCalendarDayChanged|NS(Workspace|Window|Application|View)\\.[A-Za-z]+Notification)$"
 }
 
 FNR == 1 {
-    in_block = 0; in_multi = 0; depth = 0; builder_depth = -1; nwrap = 0; nhop = 0; hop_pending = 0; prev = ""
+    in_block = 0; in_multi = 0; depth = 0; builder_depth = -1; nwrap = 0; prev = ""
     obs_open = 0
-    mounted = (FILENAME ~ always_mounted)
-    is_cli = (FILENAME ~ /^PacerCore\/Sources\/PacerPace\//)
     is_login_wrapper = (FILENAME ~ /LoginItemController\.swift$/)
 }
 
@@ -331,48 +260,19 @@ FNR == 1 {
     # An opener whose brace stays open: everything until it closes is off main.
     if (c ~ off_main && c !~ /main\.async/ && opens > closes) wrap_depth[++nwrap] = depth
 
-    # query-always-mounted
-    if (mounted && (c ~ /^[ \t]*@Query([ \t(]|$)/ || c ~ /=[ \t]*Query[ \t]*\(/) && !allowed("query-always-mounted", raw, prev))
-        report("query-always-mounted", "@Query in an always-mounted view re-fetches on every save, on the main thread, displays asleep or not. Read on a signal (RateLimitWriteSignal, SampleWriteSignal, DashboardRollupKey) off the main thread instead")
-
     # View-builder scope, by brace depth.
     if (builder_depth < 0 && c ~ builder_open) builder_depth = depth
     in_builder = (builder_depth >= 0)
     if (in_builder) {
         if (code_keep_strings(raw) ~ formatter && !allowed("formatter-in-body", raw, prev))
             report("formatter-in-body", "formatter, regex or date parse built inside a view builder runs on every body pass (and per mark in a chart). Hoist it to a static, or compute it once per data change")
-        if (c ~ /\.(fetch|fetchCount)[ \t]*\(/ && !allowed("fetch-in-body", raw, prev))
-            report("fetch-in-body", "SwiftData fetch inside a view builder runs on every body pass, on the main context. Load it off the main thread on a data-change signal")
     }
-    # store-in-main-hop. A hop opens at the first `{` after its token, on the
-    # same line or the next, and lasts until that brace closes. Walked a
-    # character at a time so `MainActor.run(body: { … })`, a one-line hop and
-    # a brace on the next line all open where the closure does. A line is in
-    # a hop if one was open when it began or opened on it.
-    in_hop = (nhop > 0)
-    hop_starts(c)
-    d = depth; k = 1
-    for (i = 1; i <= length(c); i++) {
-        while (k <= nhs && hs[k] <= i) { hop_pending = 2; k++ }
-        ch = substr(c, i, 1)
-        if (ch == "{") {
-            if (hop_pending) { hop_depth[++nhop] = d; hop_pending = 0; in_hop = 1 }
-            d++
-        } else if (ch == "}") {
-            d--
-            while (nhop > 0 && d <= hop_depth[nhop]) nhop--
-        }
-    }
-    if (hop_pending) hop_pending--
-    if (in_hop && c ~ store_work && !allowed("store-in-main-hop", raw, prev))
-        report("store-in-main-hop", "SwiftData context, fetch or save inside a hop to the main actor: it can page the store in on the main thread (PACER-19, #429). Do it on the caller\047s actor, on a context of its own, and hop only the finished value")
-
     depth += opens - closes
     if (builder_depth >= 0 && depth <= builder_depth) builder_depth = -1
     while (nwrap > 0 && depth <= wrap_depth[nwrap]) nwrap--
 
-    # stderr-write (the CLI library writes its own output by design)
-    if (!is_cli && c ~ /FileHandle\.standard(Error|Output)\.write|fputs[ \t]*\(.*std(err|out)|fwrite[ \t]*\(.*std(err|out)/ && !allowed("stderr-write", raw, prev))
+    # stderr-write
+    if (c ~ /FileHandle\.standard(Error|Output)\.write|fputs[ \t]*\(.*std(err|out)|fwrite[ \t]*\(.*std(err|out)/ && !allowed("stderr-write", raw, prev))
         report("stderr-write", "synchronous stdio write: hung on main (PACER-15) and overflowed a GCD worker stack (0.9.0 crash). Use Log.write")
 
     # smappservice-status

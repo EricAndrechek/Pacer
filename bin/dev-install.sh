@@ -1,11 +1,9 @@
 #!/bin/bash
 # Build, sign, notarize, and install Pacer for daily-driver dev use.
 #
-# Single-binary architecture: the old separate `PacerDaemon` LaunchAgent
-# was retired; data collection now runs inside the app process. This
-# script builds + signs + notarizes the .app, replaces /Applications/
-# Pacer.app, and (idempotently) cleans up any leftover legacy daemon
-# launchctl registration from prior installs. Re-opens Pacer.app at the
+# This script builds + signs + notarizes the .app, replaces /Applications/
+# Pacer.app, and (idempotently) cleans up any leftover registration of the
+# Swift daemon that Pacer had long ago. Re-opens Pacer.app at the
 # end if it was running before the install.
 #
 # Flags:
@@ -24,10 +22,8 @@ INSTALLED_APP="${INSTALL_DIR}/${APP_NAME}"
 # emits <ddp>/Build/Products/Debug). See the resolver below.
 BUILD_OUTPUT=""
 
-# Legacy daemon labels — retired in favor of in-process collection,
-# but old installs may still have these registered. We bootout and
-# remove any leftover plist on every install so the migration is
-# automatic.
+# Of the Swift daemon that Pacer had long ago, not of its engine
+# (com.ericandrechek.pacer.engine). Old installs may still have them.
 LEGACY_DEV_LABEL="com.ericandrechek.pacer.daemon.dev"
 LEGACY_SMAPP_LABEL="com.ericandrechek.pacer.daemon"
 LEGACY_DEV_PLIST="$HOME/Library/LaunchAgents/${LEGACY_DEV_LABEL}.plist"
@@ -117,9 +113,7 @@ bin/dev-generate.sh
 #    macOS requires to share a version.
 DEV_BUILD_VERSION="$(date -u +%s)"
 # Debug by default, the inner loop's build. `PACER_BUILD_CONFIGURATION=Release`
-# (or `make install CONFIGURATION=Release`) builds what users run: the
-# on-device forecast models run 15-18x slower in Debug, so judging their
-# background back-scoring on a Debug install judges the wrong program.
+# (or `make install CONFIGURATION=Release`) builds what users run.
 BUILD_CONFIGURATION="${PACER_BUILD_CONFIGURATION:-Debug}"
 case "${BUILD_CONFIGURATION}" in
     Debug|Release) ;;
@@ -303,68 +297,12 @@ xcrun stapler validate "${BUILD_OUTPUT}" 2>&1 | tail -1
 fi  # PACER_DEV_SKIP_NOTARIZE
 
 # 3a. Quit Pacer.app if running, capturing whether it was so we can
-#     re-open at the end. Its crash relauncher (#412) is stopped first, so
-#     a quit that ends in SIGKILL is never relaunched mid-install; the
-#     `open -g` at the end starts the new build, which starts a new one.
+#     re-open at the end.
 echo
 echo "==> Quitting any running Pacer.app GUI"
 APP_WAS_RUNNING="$("${REPO_ROOT}/bin/dev-quit-app.sh")"
 
-# 3a'. Migrate SwiftData store + UserDefaults plist from the legacy
-#      `group.com.ericandrechek.pacer` container to the new TeamID-
-#      prefixed `YZXWMJ5VBY.com.ericandrechek.pacer` container.
-#
-#      Why we do this in shell at this point in the install:
-#        - The OLD app/widget processes are guaranteed quit (step 3a).
-#        - The NEW app bundle isn't yet copied to /Applications, so its
-#          widget extension cannot launch and pre-create an empty new
-#          container that would then race a shell `cp`.
-#        - Idempotent: skipped if the new container already has data, so
-#          re-running `make install` after a successful migration is a
-#          no-op.
-#
-#      The legacy `group.X` prefix triggers the macOS Sequoia App
-#      Management TCC prompt on every launch; the new TeamID-prefixed
-#      identifier does not. See docs/research/tcc-app-management.md.
-LEGACY_CONTAINER="$HOME/Library/Group Containers/group.com.ericandrechek.pacer"
-NEW_CONTAINER="$HOME/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer"
-
-if [ -f "${LEGACY_CONTAINER}/pacer.sqlite" ] && [ ! -f "${NEW_CONTAINER}/pacer.sqlite" ]; then
-    echo
-    echo "==> Migrating SwiftData store from legacy container"
-    mkdir -p "${NEW_CONTAINER}"
-    # Copy the live SQLite plus the WAL/SHM sidecars so SwiftData picks
-    # up uncheckpointed writes too. Use cp -p to preserve mtimes — the
-    # daemon's `JSONLFileCursor` uses sample timestamps, not file mtimes,
-    # so this is cosmetic, but keeps audit logs sensible.
-    cp -p "${LEGACY_CONTAINER}/pacer.sqlite" "${NEW_CONTAINER}/"
-    [ -f "${LEGACY_CONTAINER}/pacer.sqlite-wal" ] && \
-        cp -p "${LEGACY_CONTAINER}/pacer.sqlite-wal" "${NEW_CONTAINER}/"
-    [ -f "${LEGACY_CONTAINER}/pacer.sqlite-shm" ] && \
-        cp -p "${LEGACY_CONTAINER}/pacer.sqlite-shm" "${NEW_CONTAINER}/"
-    size=$(wc -c <"${NEW_CONTAINER}/pacer.sqlite" | tr -d ' ')
-    echo "    copied pacer.sqlite (${size} bytes)"
-fi
-
-# UserDefaults plist for an App Group lives at
-#   <container>/Library/Preferences/<group-id>.plist
-# Filename mirrors the suite identifier, so we copy *and* rename. The
-# new app's UserDefaults(suiteName: PacerStore.appGroupIdentifier) reads
-# this on first launch.
-LEGACY_PREFS="${LEGACY_CONTAINER}/Library/Preferences/group.com.ericandrechek.pacer.plist"
-NEW_PREFS="${NEW_CONTAINER}/Library/Preferences/YZXWMJ5VBY.com.ericandrechek.pacer.plist"
-if [ -f "${LEGACY_PREFS}" ] && [ ! -f "${NEW_PREFS}" ]; then
-    echo "==> Migrating UserDefaults plist"
-    mkdir -p "$(dirname "${NEW_PREFS}")"
-    cp -p "${LEGACY_PREFS}" "${NEW_PREFS}"
-    echo "    copied $(basename "${LEGACY_PREFS}") -> $(basename "${NEW_PREFS}")"
-fi
-
-# 3b. Migrate away from any leftover legacy daemon. Old installs had
-#     a `com.ericandrechek.pacer.daemon.dev` LaunchAgent that's no
-#     longer part of this architecture; bootout the label and remove
-#     the plist so we don't have a zombie daemon racing the new
-#     in-process collection.
+# 3b. Take away what is left of the old Swift daemon.
 echo
 echo "==> Cleaning up legacy daemon registration (if present)"
 bootout_label() {
@@ -410,9 +348,7 @@ cp -R "${BUILD_OUTPUT}" "${INCOMING}"
 rm -rf "${INSTALLED_APP}"
 mv "${INCOMING}" "${INSTALLED_APP}"
 
-# 5. Ensure log directory exists. The app process writes its own
-#    timestamped log lines into PacerDaemon.err.log here (the file
-#    name is kept for backwards compat with `make logs`).
+# 5. Ensure log directory exists.
 echo
 echo "==> Preparing log directory at ${LOG_DIR}"
 mkdir -p "${LOG_DIR}"

@@ -2,8 +2,7 @@ name: Price catalog sync
 
 # Merges the price catalogs once, on our side, into the price list every Pacer
 # reads (#469). bin/price-catalog-sync.py fetches LiteLLM, models.dev and
-# Catwalk, merges them exactly as the app does (PricingCatalogParityTests holds
-# it to that), and folds the result into site/public/price-history.json as
+# Catwalk, merges them, and folds the result into site/public/price-history.json as
 # dated catalog records: a new record only when a price changes, dated by the
 # run that saw it, so every Mac gets the same date. When the file changed, this
 # commits it to main as github-actions[bot]. Workers Builds deploys it (its
@@ -23,10 +22,7 @@ name: Price catalog sync
 # "The price list": never git-revert the list).
 #
 # A stopped job shows on every Mac as a stale `catalog.checkedAt` (the job
-# re-confirms it at least weekly). After ten days without one
-# (PriceSources.listStaleAfter) the app fetches the catalogs itself again, and
-# the list stops pricing anything after its last check
-# (CuratedPriceHistory.forLedger), so those fetches price what follows. GitHub
+# re-confirms it at least weekly). GitHub
 # disables a public repository's schedules after 60 days without activity; the
 # weekly heartbeat commit is activity.
 
@@ -51,7 +47,7 @@ on:
     paths:
       - bin/price-catalog-sync.py
       - bin/price-catalog-sync-test.py
-      - PacerCore/Tests/PacerCoreTests/PriceSyncFixtures/**
+      - bin/price-sync-fixtures/**
       - .github/workflows/price-catalog-sync.yml
 
 permissions:

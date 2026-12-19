@@ -312,7 +312,7 @@ after the curated review; the list beats prices a Mac dated itself).
      the merge read them wrong (the next run then closes the bad record and
      opens the right one), or wait for the catalog to be fixed upstream.
   2. Re-price the bad window with a curated record in
-     `PacerCore/Sources/PacerCore/Resources/price-history.json` (and the site
+     `research/price-history/curated.json` (and the site
      copy, to reach Macs before the next release): a closed record for the
      window, or an open one whose `reviewedAt` is after the bad record's
      start. Either beats the list record there (`PriceLedger.precedence`).

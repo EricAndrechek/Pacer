@@ -46,7 +46,7 @@ import os
 import re
 import sys
 
-ROOTS = ["App", "Widgets", "CLI", "Relauncher", "UpdateE2E", "PacerCore/Sources", "PacerCore/Tests"]
+ROOTS = ["App", "Widgets", "UpdateE2E", "PacerCore/Sources", "PacerCore/Tests"]
 
 ASCII_MIN = 5
 LITERAL_MIN = 8

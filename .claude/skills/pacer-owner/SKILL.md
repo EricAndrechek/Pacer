@@ -56,8 +56,7 @@ anywhere but its vendor.
      vs `development` (the owner's debug build, release `@dev+<build>`); events on the
      latest release; dropped events. Top in-app frame and release for each.
    - **PostHog** (`pacer-posthog` MCP, `build.config='release'` only): each Mac's version
-     and update state (`lifecycle.*`), stall and hang counters, archive integrity, the
-     data canary, OAuth outcomes, crash relaunches; new and silent Macs. No ids, emails
+     and update state (`lifecycle.*`), stall and hang counters; new and silent Macs. No ids, emails
      or names in the report.
 3. Yourself, cheaply: GitHub (`gh issue list`/`gh pr list` updated since the last
    sweep, comments from anyone else, Dependabot, CI on `main`); this Mac (Pacer running,
@@ -88,9 +87,7 @@ Pick the next item from #249 (urgent first). For each wave:
 - Builders open DRAFT PRs (no CI runs on drafts: the macOS runners do about one job
   at a time, ~5 per PR). Fold the reviewed branches into ONE release-candidate branch
   (`rc/<version>` or `batch/<version>`); don't `gh pr update-branch` PRs that will be
-  folded. Full `make test` on a quiet machine, `make verify`, `make lint-hangs`,
-  `make test-ingest-parity` when ingest changed, `make verify-data` when a stored
-  number changed.
+  folded. Full `make test` on a quiet machine, `make verify`, `make lint-hangs`.
 - **Release notes and the plugin bump live in the candidate.** Write
   `docs/release-notes/<version>.md` and bump `Skills/.claude-plugin/plugin.json` inside
   the release candidate, before its install. `plugin.json` is app code: a bump after the

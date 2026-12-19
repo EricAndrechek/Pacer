@@ -45,7 +45,7 @@ jobs:
           # committed onto it.
           ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
 
-      # Restores the existing SPM and DuckDB caches; this job adds none.
+      # Restores the existing caches; this job adds none.
       - uses: ./.github/actions/prepare-build
 
       # Builds (make verify), starts the capture helper on a 2× virtual

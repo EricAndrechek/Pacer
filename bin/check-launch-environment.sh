@@ -5,7 +5,7 @@
 #
 #   bin/check-launch-environment.sh
 #
-# A diagnostic run (`LaunchMode`: a render, a probe, an archive mode) that
+# A diagnostic run (`LaunchMode`, as a render) that
 # starts the user's Pacer must not hand it its own launch-mode variables, or
 # the "real" Pacer starts as another render: no window, no instance lock,
 # nothing in Pacer.err.log. That happened on the owner's on-machine check of
