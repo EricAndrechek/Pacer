@@ -53,7 +53,8 @@ into `env` in `settings.json`. They turn on the exporter for logs and no other, 
 are for logs alone, with 250 ms as the longest wait.
 
 - Only together with the background service. Without one nobody listens, and what is there of it
-  is taken out.
+  is taken out. Where systemd could not start it, they stay: setup is to try again, and doctor says
+  that nobody listens.
 - Not where anything of `OTEL_*` or `CLAUDE_CODE_ENABLE_TELEMETRY` is in an organization's settings,
   in the person's own or in their shell. Somebody set telemetry up, or turned it off, and adding to it
   could send the event log, and Pacer's token with it, to a collector that only asked for metrics. One

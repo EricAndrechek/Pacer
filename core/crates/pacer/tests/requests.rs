@@ -1,6 +1,6 @@
 //! `pacer setup` and Claude Code's telemetry: what goes into the settings, for whom, and
-//! that it comes out again. There is no systemd here, so the tests say that somebody listens;
-//! `core/install/test` has the real service.
+//! that it comes out again. Never with the systemd of who runs the tests: they say that
+//! somebody listens, and `core/install/test` has the real service.
 
 // These tests start the program, and a helper that fails is a failed test.
 #![allow(clippy::disallowed_methods, clippy::unwrap_used)]
@@ -22,10 +22,10 @@ use serde_json::{Value, json};
 
 use common::{Daemon, Home, wait_for};
 
-const YES: &str = "setup --yes";
+const YES: &str = "setup --yes --no-service";
 const REMOVE: &str = "setup --remove --yes";
-const OFF: &str = "setup --yes --no-background-requests";
-const ASKED: &str = "setup --yes --background-requests";
+const OFF: &str = "setup --yes --no-service --no-background-requests";
+const ASKED: &str = "setup --yes --no-service --background-requests";
 
 const SETTINGS: &str =
     "{\r\n\t\"env\": { \"ANTHROPIC_MODEL\": \"opus\" },\r\n\t\"model\": \"opus\"\r\n}";
@@ -107,7 +107,7 @@ fn says(home: &Home) -> (i32, Vec<(String, String)>) {
 #[test]
 fn it_is_shown_and_comes_out_to_the_byte_and_to_the_mode() {
     let home = home(SETTINGS);
-    let shown = String::from_utf8(run(&home, "setup").stdout).unwrap();
+    let shown = String::from_utf8(run(&home, "setup --no-service").stdout).unwrap();
     for entry in [
         "    +   \"CLAUDE_CODE_ENABLE_TELEMETRY\": \"1\",",
         "\"OTEL_EXPORTER_OTLP_LOGS_HEADERS\": \"Authorization=Bearer pacer-…\"",
@@ -290,9 +290,9 @@ fn without_anybody_to_listen_nothing_is_sent() {
         let mut command = command(&home, line);
         command.env_remove("PACER_TEST_LISTENER").output().unwrap()
     };
-    common::answer(&without("setup --yes --no-service"));
+    common::answer(&without(YES));
     assert_eq!(sends(&home), None);
-    let asked = without("setup --yes --no-service --background-requests");
+    let asked = without(ASKED);
     let said = String::from_utf8(asked.stdout).unwrap();
     assert_eq!(asked.status.code(), Some(2));
     assert!(
@@ -301,7 +301,7 @@ fn without_anybody_to_listen_nothing_is_sent() {
     );
     text(&home, YES);
     assert!(sends(&home).is_some());
-    common::answer(&without("setup --yes --no-service"));
+    common::answer(&without(YES));
     assert_eq!(sends(&home), None, "the service is gone");
 }
 
