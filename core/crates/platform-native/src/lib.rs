@@ -8,9 +8,13 @@ pub mod commands;
 pub mod files;
 pub mod git;
 mod host;
+#[cfg(unix)]
+pub mod launchd;
 mod locations;
 pub mod process;
 mod programs;
+#[cfg(unix)]
+pub mod services;
 pub mod signals;
 #[cfg(unix)]
 pub mod systemd;

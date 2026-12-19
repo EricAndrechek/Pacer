@@ -10,22 +10,13 @@ use std::time::Duration;
 
 use crate::commands::{Ended, run};
 use crate::files::user;
+use crate::services::{Manager, Service, is_same, said};
+
+pub const NAME: &str = "systemd";
 
 /// Enough for a start or a stop on a machine that is busy. systemd ends a service that
 /// does not stop on its own well within it.
 const LIMIT: Duration = Duration::from_secs(30);
-
-/// What of systemd there is for this person.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Systemd {
-    /// Looks after this person's programs.
-    Here(User),
-    /// Runs, but has nothing running for this person: they never logged in, as with
-    /// `su` or `docker exec`.
-    NotForThisUser,
-    /// The system was started without it, as in most containers.
-    None,
-}
 
 /// systemd's part for one person.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,41 +25,19 @@ pub struct User {
     runtime: PathBuf,
 }
 
-/// How systemd sees a service.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Service {
-    /// Its file was found and can be used.
-    pub is_loaded: bool,
-    pub is_running: bool,
-    /// Starts when the person logs in, or with the machine if they linger.
-    pub is_enabled: bool,
-    pub process: Option<u32>,
-    /// How the last run ended, if not well: `exit-code`, `signal`, `oom-kill`…
-    pub trouble: Option<String>,
-    /// The code that the last run ended with, if it ended by itself.
-    pub ended_with: Option<i32>,
-    /// It failed, and systemd does not start it again by itself.
-    pub is_given_up: bool,
-    pub restarts: u32,
-    /// Its file changed since systemd read it.
-    pub needs_reload: bool,
-}
-
-impl Systemd {
-    pub fn find() -> Self {
-        // As systemd itself says to find out (`sd_booted`).
-        if !Path::new("/run/systemd/system").is_dir() {
-            return Self::None;
-        }
-        let named = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        let usual = PathBuf::from(format!("/run/user/{}", user()));
-        let mut places = named.into_iter().chain([usual]);
-        // Not tried, as systemd writes a line into its log for each one who only knocks.
-        let is_there = |runtime: &PathBuf| runtime.join("systemd/private").exists();
-        match places.find(is_there) {
-            Some(runtime) => Self::Here(User { runtime }),
-            None => Self::NotForThisUser,
-        }
+pub fn find() -> Manager<User> {
+    // As systemd itself says to find out (`sd_booted`).
+    if !Path::new("/run/systemd/system").is_dir() {
+        return Manager::None;
+    }
+    let named = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let usual = PathBuf::from(format!("/run/user/{}", user()));
+    let mut places = named.into_iter().chain([usual]);
+    // Not tried, as systemd writes a line into its log for each one who only knocks.
+    let is_there = |runtime: &PathBuf| runtime.join("systemd/private").exists();
+    match places.find(is_there) {
+        Some(runtime) => Manager::Here(User { runtime }),
+        None => Manager::NotForThisUser,
     }
 }
 
@@ -91,14 +60,18 @@ impl User {
     /// as it started, and a shell can say that home or the settings are elsewhere.
     pub fn knows(&self, name: &str, file: &Path) -> Result<bool, String> {
         let shown = said(self.ask(&["show", "--property=FragmentPath", "--value", name]))?;
-        let known = Path::new(shown.out.trim());
-        // Through a link, as where somebody keeps their settings in a repository.
-        let is_same = || Some(known.canonicalize().ok()? == file.canonicalize().ok()?);
-        Ok(known == file || is_same().unwrap_or(false))
+        Ok(is_same(Path::new(shown.out.trim()), file))
+    }
+
+    /// Before its file is written anew. Nothing to do here: it goes on with the one it read,
+    /// and says so (`needs_reload`).
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)] // launchd has something to do
+    pub fn let_go(&self, _name: &str, _file: &Path) -> Result<(), String> {
+        Ok(())
     }
 
     /// Reads the files again, starts the service now and at every login.
-    pub fn enable(&self, name: &str) -> Result<(), String> {
+    pub fn enable(&self, name: &str, _file: &Path) -> Result<(), String> {
         self.tell(&["daemon-reload"])?;
         self.tell(&["enable", "--quiet", name])?;
         // One that failed too often is not started, however often somebody asks.
@@ -182,16 +155,6 @@ pub fn has_screen() -> bool {
     let is_remote = env::var_os("SSH_CONNECTION").is_some();
     let named = ["WAYLAND_DISPLAY", "DISPLAY"].map(|name| env::var_os(name).is_some());
     manager.is_ok_and(|ended| ended.is_good()) || named.contains(&true) && !is_remote
-}
-
-/// What a command says about it when it could not.
-fn said(ended: io::Result<Ended>) -> Result<Ended, String> {
-    let ended = ended.map_err(|error| error.to_string())?;
-    if ended.is_good() {
-        return Ok(ended);
-    }
-    let first = ended.err.lines().next().unwrap_or("it gave no reason");
-    Err(first.trim().trim_end_matches('.').to_owned())
 }
 
 fn service(shown: &str) -> Service {
