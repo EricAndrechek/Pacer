@@ -117,6 +117,14 @@ or with the TLS.
 them), reads its own output back with Pacer's public keys, and writes nothing if that
 fails. The rollout counts from the moment of `add`, so publish the same day.
 
+In the release workflow `add` runs in a container with no network, its builds read-only and one
+folder to write the feed in. Only the feed is taken from it, into another folder, and `check` reads
+that once more in a container of the same kind that has no key and sees nothing else.
+`check` also refuses a feed with a line in its head that is not a signature of a kind we write
+(a machine would pass over it). That keeps a program that turned bad from carrying a key out in
+a file or in the log; it cannot keep it from hiding one inside a signature, which looks like any
+other. `core/install/test/sign-job.sh` runs the workflow's step with such a program.
+
 ## The first install
 
 A shell cannot check an ML-DSA signature on most machines, and whoever could change the

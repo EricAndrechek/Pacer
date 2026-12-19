@@ -108,6 +108,30 @@ fn a_release_is_added_pulled_and_signed_again() {
     assert!(!desk.folder.join("5.feed").exists());
 }
 
+/// `check` runs where there is no key and no network, on a feed that came out of a program
+/// that may have turned bad: it carries nothing but what a machine reads.
+#[test]
+fn a_feed_with_a_line_that_is_not_ours_is_not_passed() {
+    let desk = Desk::new("lines", 4);
+    fs::write(desk.folder.join("pacer"), "one").unwrap();
+    let keys = "--public-keys .";
+    desk.works(&format!(
+        "add --version 0.1.0 --build linux-x86_64=pacer --urls https://example.com --out 1.feed {keys}"
+    ));
+    desk.works(&format!("check --feed 1.feed {keys}"));
+    let feed = fs::read_to_string(desk.folder.join("1.feed")).unwrap();
+    let (head, text) = feed.split_once("\n\n").unwrap();
+    for (name, extra) in [("2.feed", "x-secret AAAA"), ("3.feed", "ed25519")] {
+        // Both are signed all the same, so that a machine would read them.
+        fs::write(desk.folder.join(name), format!("{head}\n{extra}\n\n{text}")).unwrap();
+        let said = desk.fails(&format!("check --feed {name} {keys}"));
+        assert!(
+            said.contains("a line that is not a signature of a kind we write"),
+            "{said}"
+        );
+    }
+}
+
 /// What keeps a mistake with the keys from reaching anyone.
 #[test]
 fn what_pacer_would_not_trust_is_not_written() {

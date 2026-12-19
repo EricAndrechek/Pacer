@@ -27,7 +27,8 @@ pacer-sign check --feed FILE [--build linux-x86_64=FILE …]
 add    puts a release on top of --feed, the one that is out now (none: the first)
 pull   takes a release back
 renew  signs the same again, for another --valid-days (90)
-check  reads a feed as a machine does, and compares the builds with it
+check  reads a feed as a machine does, and compares the builds with it. It refuses a
+       signature line of a kind that is not written here, which a machine would pass over
 
 The private keys are read from CORE_UPDATE_ED25519_KEY and CORE_UPDATE_MLDSA65_KEY.
 --public-keys FOLDER checks with the keys in it instead of Pacer's, for tests.
@@ -213,7 +214,27 @@ fn sign(options: &Options, mut feed: Feed) -> Result<(), String> {
     Ok(())
 }
 
+/// A machine passes over a signature line of a kind it does not know, and so would this.
+/// Here it is refused: a program that turned bad could hide something in one, to be
+/// carried out with the feed.
+fn only_known_lines(file: &[u8]) -> Result<(), String> {
+    let end = file.windows(2).position(|two| two == b"\n\n");
+    let head = end.and_then(|end| std::str::from_utf8(&file[..end]).ok());
+    let mut lines = head.ok_or("that feed has no head of signatures")?.lines();
+    if lines.next() != Some("pacer-feed 1") {
+        return Err("that feed does not begin as a feed does".into());
+    }
+    for line in lines {
+        let kind = line.split_once(' ').map(|(kind, _)| kind);
+        if !matches!(kind, Some("ed25519" | "ml-dsa-65")) {
+            return Err("that feed has a line that is not a signature of a kind we write".into());
+        }
+    }
+    Ok(())
+}
+
 fn check(options: &Options) -> Result<(), String> {
+    only_known_lines(&read(Path::new(options.need("feed")?))?)?;
     let feed = options.feed()?;
     let problems = feed.problems();
     if !problems.is_empty() {

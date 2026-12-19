@@ -11,7 +11,9 @@ name: Core release
 #
 # Who sees what. `build` and `tools` run code from the repository and from crates.io, and
 # have no secrets. `sign` has the two private keys: no checkout, no compiler, no token,
-# and the one program that sees them runs where there is no network. `draft` may write
+# and every program that sees them runs where there is no network and can write nowhere
+# but into a folder of its own, from which only the feed is taken (see "Sign" below for
+# what that does not rule out). `draft` may write
 # releases and has no keys. What one job hands to the next are artifacts, kept a day.
 #
 # The secrets CORE_UPDATE_ED25519_KEY and CORE_UPDATE_MLDSA65_KEY belong to the
@@ -161,8 +163,13 @@ jobs:
           merge-multiple: true
 
       # The tool reads its own work back with the public keys it was built with, and
-      # writes no file if a machine would refuse it. Its container has no network, so
-      # even a crate that turned bad has nowhere to send a key.
+      # writes no file if a machine would refuse it. It has no network, and its builds are
+      # read-only; the one folder it may write in held nothing else. Only the feed in it is
+      # taken, into a second folder, and `check` reads that once more in a container of
+      # the same kind that has no key and sees nothing else. What check prints can then
+      # carry nothing of what `add` held, and it refuses a feed with lines that a machine
+      # would pass over. A program that turned bad could still hide a key inside a
+      # signature of the feed itself: no check tells that from a signature.
       - name: Sign
         env:
           CORE_UPDATE_ED25519_KEY: ${{ secrets.CORE_UPDATE_ED25519_KEY }}
@@ -174,20 +181,25 @@ jobs:
             --build linux-x86_64=pacer-linux-x86_64 --build linux-aarch64=pacer-linux-aarch64
           [ -z "$MINIMUM" ] || set -- "$@" --minimum "$MINIMUM"
           [ ! -f now.feed ] || set -- "$@" --feed now.feed
-          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
-            -e CORE_UPDATE_ED25519_KEY -e CORE_UPDATE_MLDSA65_KEY \
-            alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 \
-            ./pacer-sign add "$@" --out "$CHANNEL.feed"
-
-      - name: Read it once more, without the keys
-        run: |
-          ./pacer-sign check --feed "$CHANNEL.feed" --build linux-x86_64=pacer-linux-x86_64 \
-            --build linux-aarch64=pacer-linux-aarch64 | tee -a "$GITHUB_STEP_SUMMARY"
+          image=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+          mkdir feed-out feed-only
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$PWD:/work:ro" -v "$PWD/feed-out:/out" -w /work \
+            -e CHANNEL -e CORE_UPDATE_ED25519_KEY -e CORE_UPDATE_MLDSA65_KEY \
+            "$image" sh -euc './pacer-sign add "$@" --out "/out/$CHANNEL.feed"' sh "$@"
+          [ -f "feed-out/$CHANNEL.feed" ] && [ ! -L "feed-out/$CHANNEL.feed" ] ||
+            { echo "::error::the signing tool left no feed" && exit 1; }
+          cp "feed-out/$CHANNEL.feed" feed-only/
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$PWD:/work:ro" -v "$PWD/feed-only:/feed:ro" -w /work -e CHANNEL \
+            "$image" ./pacer-sign check --feed "/feed/$CHANNEL.feed" \
+            --build linux-x86_64=pacer-linux-x86_64 --build linux-aarch64=pacer-linux-aarch64 |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: feed
-          path: ${{ inputs.channel }}.feed
+          path: feed-only/${{ inputs.channel }}.feed
           if-no-files-found: error
           retention-days: 1
 
