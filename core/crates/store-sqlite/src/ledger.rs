@@ -13,9 +13,9 @@ use rusqlite::{Connection, params};
 
 use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
-use crate::file;
 use crate::lock::WriterLock;
 use crate::records::{self, Kept};
+use crate::{file, gaps};
 
 /// From so many facts and checkpoints on, a batch is part of a lot of work: the first
 /// fill, or what weeks brought. What agents do while Pacer watches comes by the few.
@@ -265,6 +265,12 @@ impl Writing<'_> {
         }
         for checkpoint in &batch.checkpoints {
             self.checkpoint(checkpoint)?;
+        }
+        for gaps in &batch.gaps {
+            if gaps::keep(self.db, gaps)? {
+                self.next();
+                topics.insert(Topic::Gaps);
+            }
         }
         self.memory.sums.write(self.db)?;
         self.memory.places.write(self.db)?;

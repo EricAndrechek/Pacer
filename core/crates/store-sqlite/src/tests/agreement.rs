@@ -127,6 +127,7 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
     same!(|store: &dyn Views| store.account_links());
     same!(|store: &dyn Views| store.folders());
     same!(|store: &dyn Views| store.machines());
+    same!(|store: &dyn Views| store.gaps());
     for (key, scope) in dice::settings() {
         same!(|store: &dyn Views| store.setting(key, &scope));
     }

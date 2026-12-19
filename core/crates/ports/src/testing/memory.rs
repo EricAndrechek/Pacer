@@ -16,9 +16,9 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Grain,
-    Ledger, Rederive, Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult,
-    Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Gap,
+    Gaps, Grain, Ledger, Missed, Rederive, Revision, SessionQuery, SessionSummary, Store,
+    StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 
 pub struct MemoryStore {
@@ -48,6 +48,7 @@ struct State {
     facts: BTreeMap<FactKey, (u64, Fact)>,
     settings: BTreeMap<FactKey, (u64, SettingChange)>,
     checkpoints: BTreeMap<(SourceId, String), Vec<u8>>,
+    gaps: BTreeMap<(SourceId, String), Gaps>,
     /// The rules `counted` follows.
     prices: BTreeMap<(ProviderId, ModelId), u64>,
     projects: Option<u64>,
@@ -98,10 +99,7 @@ impl Drop for MemoryLedger<'_> {
 impl Ledger for MemoryLedger<'_> {
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
         if self.0.is_full.load(Ordering::Relaxed) {
-            return Err(StoreError::Failed {
-                what: "writing to a full disk",
-                code: None,
-            });
+            return Err(StoreError::Full);
         }
         batch.facts.iter().try_for_each(Fact::check)?;
         batch.settings.iter().try_for_each(SettingChange::check)?;
@@ -131,6 +129,11 @@ impl Ledger for MemoryLedger<'_> {
                 Some(position) => state.checkpoints.insert((source, item), position),
                 None => state.checkpoints.remove(&(source, item)),
             };
+        }
+        for gaps in batch.gaps {
+            if state.keep_gaps(gaps) {
+                topics.insert(Topic::Gaps);
+            }
         }
         if state.changes != before {
             state.recount(derive);
@@ -221,6 +224,17 @@ impl State {
         self.changes += 1;
         self.settings.insert(slot, (self.changes, kept));
         true
+    }
+
+    fn keep_gaps(&mut self, mut gaps: Gaps) -> bool {
+        gaps.gaps.sort();
+        let key = (gaps.source.clone(), gaps.item.clone());
+        let is_new = match gaps.gaps.is_empty() {
+            true => self.gaps.remove(&key).is_some(),
+            false => self.gaps.insert(key, gaps.clone()) != Some(gaps),
+        };
+        self.changes += u64::from(is_new);
+        is_new
     }
 
     fn all(&self) -> impl Iterator<Item = &Fact> {
@@ -551,6 +565,33 @@ impl Views for MemoryStore {
                 _ => None,
             });
             settle_errors(errors)
+        })
+    }
+
+    fn gaps(&self) -> StoreResult<Answer<Vec<Missed>>> {
+        self.answer(|state| {
+            let mut alike: BTreeMap<_, u64> = BTreeMap::new();
+            for of in state.gaps.values() {
+                for gap in &of.gaps {
+                    let gap = gap.clone();
+                    let key = (of.provider.clone(), gap.at, gap.why, gap.client, of.gone);
+                    *alike.entry(key).or_default() += gap.lines;
+                }
+            }
+            let alike = alike.into_iter();
+            let missed = alike.map(|((provider, at, why, client, gone), lines)| Missed {
+                provider,
+                gone,
+                gap: Gap {
+                    at,
+                    why,
+                    client,
+                    lines,
+                },
+            });
+            let mut missed: Vec<_> = missed.collect();
+            missed.sort();
+            missed
         })
     }
 

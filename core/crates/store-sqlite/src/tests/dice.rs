@@ -2,7 +2,7 @@
 //! field: there are some eighty fields, and nearly every one has "missing" among its
 //! values. A 0 is the first choice everywhere, so a failure shrinks to a plain case.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::{
     AccountId, AccountLink, Amount, AtEnd, ErrorKind, Evidence, Extras, Fact, FolderObservation,
@@ -13,7 +13,9 @@ use pacer_domain::{
     WriterId, Zone,
 };
 use pacer_ports::testing::FlatRules;
-use pacer_ports::{Batch, Checkpoint, Dim, Filter, Grain, SessionQuery, UsageQuery};
+use pacer_ports::{
+    Batch, Checkpoint, Dim, Filter, Gap, Gaps, Grain, SessionQuery, UsageQuery, Why,
+};
 use serde_json::json;
 
 /// 2026-03-07 12:00 UTC, the day before New York's clocks change.
@@ -405,11 +407,42 @@ impl Dice {
             item: dice.pick(&ITEMS).to_owned(),
             state: dice.pick(&[Some(vec![1]), Some(vec![]), None]),
         });
+        let gaps = self.rarely(2, Self::gaps);
         Batch {
             facts: (0..facts).map(|_| self.fact()).collect(),
             settings: settings.into_iter().collect(),
             checkpoints: checkpoints.into_iter().collect(),
+            gaps: gaps.into_iter().collect(),
             only_copy: false,
+        }
+    }
+
+    fn gaps(&mut self) -> Gaps {
+        let mut gaps = BTreeMap::new();
+        for _ in 0..self.throw(4) {
+            let uncounted = |name: &str| Why::Uncounted(name.into());
+            let (a, b) = (uncounted("usage.a"), uncounted("usage.b"));
+            let why = self.pick(&[Why::Broken, Why::Unfinished, Why::Unknown, a, b]);
+            let client = self.pick(&[None, Some("2.1.0".to_owned()), Some("3.0.0".to_owned())]);
+            gaps.insert(
+                (self.at().slot(), why, client),
+                u64::from(self.throw(3)) + 1,
+            );
+        }
+        let gaps = gaps.into_iter().rev();
+        Gaps {
+            provider: ProviderId::new(self.pick(&["claude-code", "codex"])),
+            source: SourceId::new(self.pick(&["transcript", "other"])),
+            item: self.pick(&ITEMS).to_owned(),
+            gone: self.throw(4) == 0,
+            gaps: gaps
+                .map(|((at, why, client), lines)| Gap {
+                    at,
+                    why,
+                    client,
+                    lines,
+                })
+                .collect(),
         }
     }
 

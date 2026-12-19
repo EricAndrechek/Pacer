@@ -7,7 +7,9 @@ use std::sync::Barrier;
 
 use pacer_domain::UtcMs;
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole};
+use pacer_ports::{
+    Batch, Cursor, Ledger, Rederive, Revision, Store, StoreError, Views, WriterRole,
+};
 use rusqlite::Connection;
 
 use super::agreement::agree;
@@ -305,6 +307,34 @@ fn a_writer_brings_an_older_store_up_to_date() {
     agree(&store, &memory, &mut Dice::seeded(1, 800));
 }
 
+/// What the trials before the first release made.
+#[test]
+fn a_store_from_before_gaps_were_kept_goes_on() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let db = connect(&folder);
+    let columns = || {
+        let sql = "SELECT group_concat(name || type || \"notnull\" || pk) \
+                   FROM pragma_table_info('gap')";
+        let columns = db.query_row(sql, [], |row| row.get::<_, Option<String>>(0));
+        columns.unwrap()
+    };
+    let facts = || store.records_after(Cursor::default(), usize::MAX).unwrap();
+    let (made_now, before) = (columns(), facts());
+    db.execute_batch("DROP TABLE gap; PRAGMA user_version = 2;")
+        .unwrap();
+    assert!(store.gaps().is_err());
+
+    drop(store.writer(WriterRole::Daemon).unwrap());
+    assert_eq!(columns(), made_now);
+    assert_eq!(store.gaps().unwrap().value, []);
+    assert_eq!(facts(), before);
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger
+        .apply(Dice::seeded(3, 600).batch(10), &RULES)
+        .unwrap();
+}
+
 /// A daemon that still runs after an update, and a command of the new version.
 #[test]
 fn an_older_pacer_leaves_the_totals_of_a_newer_one_alone() {
@@ -399,13 +429,7 @@ fn a_full_disk_stores_nothing_of_a_batch() {
     let before = store.revision().unwrap();
     for _ in 0..2 {
         let refused = ledger.apply(many(0), &RULES).unwrap_err();
-        assert_eq!(
-            refused,
-            StoreError::Failed {
-                what: "storing a batch",
-                code: Some(13)
-            }
-        );
+        assert_eq!(refused, StoreError::Full);
         assert_eq!(store.revision().unwrap(), before);
     }
     agree_while_held(&store, &memory);

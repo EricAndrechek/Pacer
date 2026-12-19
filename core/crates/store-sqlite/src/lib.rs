@@ -6,6 +6,7 @@
 //! - `requests`, `limits`, `records`: facts as rows, and back, field for field.
 //! - `counting`, `totals`, `sums`, `works`, `places`, `owners`: what facts add up to, changed by
 //!   the difference with every fact. `rederive`: the same by new prices.
+//! - `gaps`: what was written and is in no total.
 //! - `ledger`, `answers`: what `pacer_ports` asks for.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use pacer_domain::{
     Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
 };
 use pacer_ports::{
-    Answer, Cursor, FolderLooks, Ledger, Revision, SessionQuery, SessionSummary, Store,
+    Answer, Cursor, FolderLooks, Ledger, Missed, Revision, SessionQuery, SessionSummary, Store,
     StoreResult, UsageQuery, UsageRow, Views, WriterRole,
 };
 use rusqlite::Connection;
@@ -26,6 +27,7 @@ mod answers;
 mod counting;
 mod error;
 mod file;
+mod gaps;
 mod ledger;
 mod limits;
 mod lock;
@@ -221,6 +223,10 @@ impl Views for SqliteStore {
             let errors: Vec<ProviderError> = records::of_kind(db, "error", since.0)?;
             Ok(settle_errors(errors))
         })
+    }
+
+    fn gaps(&self) -> StoreResult<Answer<Vec<Missed>>> {
+        self.answer("reading what is not counted", gaps::all)
     }
 
     fn setting(&self, key: &str, scope: &SettingScope) -> StoreResult<Option<SettingChange>> {

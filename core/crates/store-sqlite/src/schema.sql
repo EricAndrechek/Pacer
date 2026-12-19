@@ -1,4 +1,4 @@
--- Version 2 of the store. Sizes are of 1.3 million real requests.
+-- Version 3 of the store. Sizes are of 1.3 million real requests.
 --
 -- Facts are in `request`, `reading` and `record`. `n` counts every change to any of
 -- them: a fact that is replaced by a better copy gets a new `n`, so following the
@@ -156,4 +156,19 @@ CREATE TABLE checkpoint (
     item TEXT NOT NULL,
     state BLOB NOT NULL,
     PRIMARY KEY (source, item)
+) STRICT, WITHOUT ROWID;
+
+-- Lines that were found and are in no total, by what they were found in, so that an answer
+-- says what it misses (pacer_ports::Gaps). None, most of the time.
+CREATE TABLE gap (
+    source TEXT NOT NULL,
+    item TEXT NOT NULL,              -- as in `checkpoint`
+    slot INTEGER NOT NULL,
+    what TEXT NOT NULL,
+    name TEXT NOT NULL,              -- of a number that is not counted, or empty
+    client TEXT NOT NULL,            -- the agent's version, or empty
+    provider TEXT NOT NULL,
+    gone INTEGER NOT NULL,           -- whether the item is no longer there
+    lines INTEGER NOT NULL,
+    PRIMARY KEY (source, item, slot, what, name, client)
 ) STRICT, WITHOUT ROWID;

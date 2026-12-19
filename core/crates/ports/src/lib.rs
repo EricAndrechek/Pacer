@@ -19,6 +19,7 @@
 //! ```
 
 mod folder;
+mod gaps;
 mod platform;
 mod source;
 mod store;
@@ -30,6 +31,7 @@ use std::fmt;
 pub mod testing;
 
 pub use folder::Folders;
+pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Notice, Notifier, OnChange, Permission,
     PlatformError, Secret, WatchGuard, Watcher,

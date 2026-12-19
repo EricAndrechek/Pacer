@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const NEW: &str = "new.sqlite";
 /// `Pacr`: tells a Pacer store from any other SQLite file.
 const APPLICATION: i32 = 0x5061_6372;
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// Brings a store from version `from` to the one after it. Runs in the transaction
 /// of all the steps that are needed, so a store has one version or the other.
@@ -31,9 +31,26 @@ pub struct Step {
     pub run: fn(&Connection) -> Result<()>,
 }
 
-/// None yet. Version 1 was never released, and its requests do not say who read them,
-/// so there is no step from it.
-pub const STEPS: &[Step] = &[];
+/// Version 1 was never released, and its requests do not say who read them, so there is no
+/// step from it.
+pub const STEPS: &[Step] = &[Step {
+    from: 2,
+    run: from_2,
+}];
+
+/// A place for what is in no total. What there is of it is found when a source next looks:
+/// it reads again what it had only counted before.
+fn from_2(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE gap ( \
+             source TEXT NOT NULL, item TEXT NOT NULL, slot INTEGER NOT NULL, \
+             what TEXT NOT NULL, name TEXT NOT NULL, client TEXT NOT NULL, \
+             provider TEXT NOT NULL, gone INTEGER NOT NULL, lines INTEGER NOT NULL, \
+             PRIMARY KEY (source, item, slot, what, name, client) \
+         ) STRICT, WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
 
 pub fn path(folder: &Path) -> PathBuf {
     folder.join(FILE)
