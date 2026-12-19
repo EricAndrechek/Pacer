@@ -72,6 +72,8 @@ fn moved(ago: i64, account: &str, session: Option<&str>, evidence: Evidence) -> 
         session: session.map(SessionId::new),
         login: None,
         evidence,
+        plan: None,
+        name: None,
         extras: Extras::default(),
     }
     .into()
@@ -448,6 +450,67 @@ fn a_limit_of_one_model_binds_only_that() {
     };
     assert_eq!(binding("claude-opus-5-5"), ["w", "cli", "opus"]);
     assert_eq!(binding("fable"), ["w", "claude-fable-5", "cli"]);
+}
+
+/// One source numbers the limit and knows the model that counted towards it. Another has
+/// a name for it, and hears of it every few minutes.
+#[test]
+fn one_limit_that_two_sources_know_by_other_names_is_told_once() {
+    let of_model = |ago, percent, what: &str, label: Option<&str>| LimitReading {
+        window: WindowId::new("week_of_model"),
+        scope: LimitScope::Model,
+        scope_of: Some(what.into()),
+        label: label.map(str::to_owned),
+        ..of("one", week(ago, percent, "a"))
+    };
+    let named = |ago, percent| Fact::from(of_model(ago, percent, "Saga", None));
+    let numbered = |label| Fact::from(of_model(5, 12.0, "3", label));
+    let told = |facts: [Fact; 2]| {
+        let limits = World::new(facts).limits();
+        let told = limits.windows.into_iter();
+        told.map(|it| (it.id, it.label, it.percent.round()))
+            .collect::<Vec<_>>()
+    };
+    let saga = |percent| ("week_of_model|Saga|".to_owned(), "Saga".to_owned(), percent);
+    let model = Some("model-saga-6");
+    assert_eq!(told([named(3, 13.0), numbered(model)]), [saga(13.0)]);
+    assert_eq!(told([named(8, 11.0), numbered(model)]), [saga(12.0)]);
+    // Two, as far as anybody can tell.
+    assert_eq!(told([named(3, 13.0), numbered(None)]).len(), 2);
+    assert_eq!(
+        told([named(3, 13.0), numbered(Some("model-ode-5"))]).len(),
+        2
+    );
+}
+
+#[test]
+fn a_login_has_the_plan_and_the_folder_that_were_said_last() {
+    let said = |ago, account: &str, plan: &str, login: Option<&str>| {
+        let Fact::Account(link) = moved(ago, account, None, Evidence::LoginFile) else {
+            panic!()
+        };
+        Fact::from(AccountLink {
+            login: login.map(pacer_domain::LoginId::new),
+            plan: Some(plan.into()),
+            ..link
+        })
+    };
+    let world = World::new([
+        said(50, "one", "Small", None),
+        said(40, "one", "Large", None),
+        link(30, "one", None),
+        said(20, "two", "Small", Some("/w/two")),
+        of("two", day(1, 5.0, "b")).into(),
+    ]);
+    let logins = world.limits().logins;
+    let told: Vec<_> = logins
+        .iter()
+        .map(|it| (&*it.account, &*it.plan, it.active))
+        .collect();
+    assert_eq!(told, [("one", "Large", true), ("two", "Small", false)]);
+    let of_folder = |folder| world.ask(|asked| Ok(asked.login_of_folder(folder)));
+    assert_eq!(of_folder("/w/two").as_deref(), Some("two"));
+    assert_eq!(of_folder("/w/three"), None);
 }
 
 #[test]

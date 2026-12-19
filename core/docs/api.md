@@ -109,14 +109,14 @@ endpoint. Here several sessions tell, at different times, so:
 | --- | --- |
 | `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. |
 | `accounts[].id`, `isActive`, `unattributed`, `firstSeenAt`, `lastSeenAt` | Served. |
-| `accounts[].label`, `displayName` | Served as `Account ` and the end of the id. Names people gave in the app are the app's. |
+| `accounts[].label`, `displayName` | Served as `Account ` and the end of the id; `label` is the organization's name where that is known. Names people gave in the app are the app's. |
 | `accounts[].usage` (all eight) | Served. |
 | `accounts[].limits` with the two windows' `…Percent` and `…ResetsAt`, and `polledAt` | Served. |
 | `accounts[].limits.overageUSD` | Absent, as `overageUSD` above. |
 | `accounts[].activeSessions`, `recentSessions` | Served. |
-| `accounts[].configRoots` | Empty until logins are read. |
+| `accounts[].configRoots` | Empty: which account a folder has now is known, and not whether another used it before. |
 | `accounts[].clients` | The app's. Empty. |
-| `accounts[].organizationName`, `subscriptionType`, `rateLimitTier`, `plan` | Absent until logins are read. |
+| `accounts[].organizationName`, `subscriptionType`, `rateLimitTier`, `plan` | Served where a login or an account switcher on this computer says it, and absent for an account that only a session told of. |
 
 ### `/v1/sessions?within=<seconds>&account=` and `/v1/session?id=`
 

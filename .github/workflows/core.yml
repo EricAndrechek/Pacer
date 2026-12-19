@@ -49,12 +49,15 @@ jobs:
       - name: Tests
         run: cargo test --workspace --all-features --locked
 
-      # All features is how we release it. Everybody else builds it without any, and then
-      # it must have no network code (xtask) and say who updates it.
+      # All features is how we release it. Everybody else builds it as it comes, without the
+      # updater, and it must say who updates it. Without `online` either it must have no
+      # network code at all (xtask), and do everything else.
       - name: As anybody else builds it
         run: |
           cargo clippy --package pacer --all-targets --locked -- -D warnings
           cargo test --package pacer --test update --locked
+          cargo clippy --package pacer --all-targets --no-default-features --locked -- -D warnings
+          cargo test --package pacer --no-default-features --locked
 
       - name: Crate edges, lints, provider words and network code
         run: cargo xtask check

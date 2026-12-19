@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::gate::{Reading, Window, believe, burn, reach_ms};
+use pacer_domain::gate::{Reading, Window, believe, burn, names_match, reach_ms};
 use pacer_domain::{
     AccountId, Amount, LimitId, LimitReading, LimitScope, ProviderId, SessionId, UtcMs, WindowKind,
     same_cycle,
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::owners::{Limit, Owners, limit, teller};
+use super::owners::{Limit, Owners, SAME_MOMENT_MS, limit, teller};
 use super::{LATELY_MS, name_of};
 
 const HOUR_MS: i64 = 3_600_000;
@@ -78,8 +78,51 @@ pub fn read(
         }
     }
     ranked.sort_by(|(a, _), (b, _)| a.cmp(b));
-    found.limits = ranked.into_iter().map(|(_, limit)| limit).collect();
+    for (_, limit) in ranked {
+        match found.limits.iter_mut().find(|known| is_one(known, &limit)) {
+            Some(known) => *known = together(known.clone(), limit),
+            None => found.limits.push(limit),
+        }
+    }
     Ok(found)
+}
+
+/// Whether two are one limit of one model, which one source names and another only
+/// numbers: they end together, and the one who numbers it has seen which model it is.
+fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
+    let (one, two) = (&a.reading, &b.reading);
+    let both = (one.scope == LimitScope::Model && two.scope == LimitScope::Model)
+        && (&one.account, &one.window) == (&two.account, &two.window);
+    let ends = one.resets.zip(two.resets);
+    let together = ends.is_some_and(|(a, b)| a.0.abs_diff(b.0) < SAME_MOMENT_MS);
+    let is_other = is_numbered(a) != is_numbered(b);
+    both && together && is_other && names_match(&a.window.model, &b.window.model)
+}
+
+fn is_numbered(limit: &LimitNow) -> bool {
+    let of = limit.reading.scope_of.as_deref().unwrap_or_default();
+    of.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The name that stays, with what was said last.
+fn together(a: LimitNow, b: LimitNow) -> LimitNow {
+    let (named, other) = if is_numbered(&a) { (b, a) } else { (a, b) };
+    if named.reading.at >= other.reading.at {
+        return named;
+    }
+    LimitNow {
+        reading: LimitReading {
+            scope_of: named.reading.scope_of,
+            label: named.reading.label,
+            ..other.reading
+        },
+        window: Window {
+            id: named.window.id,
+            label: named.window.label,
+            model: named.window.model,
+            ..other.window
+        },
+    }
 }
 
 fn length(reading: &LimitReading) -> i64 {

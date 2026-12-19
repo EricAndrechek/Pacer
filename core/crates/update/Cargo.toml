@@ -11,25 +11,23 @@ publish.workspace = true
 # Only our own release builds turn this on. Without it there is no network and
 # nothing that replaces a program: a Homebrew, distro or source build can say
 # what to run instead, and that is all.
-self-update = ["dep:pacer-ports", "dep:rustls-native-certs", "dep:ureq"]
+self-update = ["dep:pacer-online"]
 
 [dependencies]
 base64.workspace = true
 ed25519-dalek.workspace = true
 ml-dsa.workspace = true
 pacer-domain.workspace = true
-pacer-ports = { workspace = true, optional = true }
-rustls-native-certs = { workspace = true, optional = true }
+pacer-online = { workspace = true, optional = true }
+pacer-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
+pacer-online = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
 proptest.workspace = true
-rcgen.workspace = true
-rustls.workspace = true
 
 [[example]]
 name = "stand_in"

@@ -25,9 +25,29 @@ from the facts, so it can change at any time and correct what came before.
   limits are (`limits/owners.rs`).
 - **Who is logged in** the API takes from links, or from who was heard of last. The gate
   also asks an account switcher, and with several logins and no word on it judges all
-  (W1). A switcher that writes links would make that one answer too.
+  (W1). claude-swap's switches are links now; another switcher's are not.
 - `sessions`, `mode`, `feedback` and `plugin` are the Mac app's commands only. `PACER_PACING`
   and the files of `pacer mode` are obeyed.
+
+## Logins and prices
+
+- **On a Mac** Claude Code's login is in the keychain, which the core does not read yet. So
+  nobody is asked there, and the Mac app goes on doing it. Claude Code's encrypted file and
+  a desktop's keyring on Linux are the same: said once, and not opened.
+- **One limit of one model under two names.** The plugin hears its number and the endpoint
+  its name. They are shown as one when the plugin has also seen which model was used
+  (`limits/windows.rs`, `is_one`), and as two until then.
+- **Which of two sessions goes on with the old login** after a switch is not known. On Linux
+  Claude Code reads the file again when it changes, so all are taken along.
+- **Work from before the login was first seen** has no account. Claude Code writes its file
+  anew every few hours, so after an installation that is nearly all of it. With one account
+  it was probably that one's, but nothing says so.
+- **An account that only the file knows.** Claude Code's login says the plan and not whose it
+  is. Its account is known after the first answer, or from claude-swap's list: with limits
+  turned off and no switcher, its plan is not shown.
+- **Prices are not signed.** They come over TLS from our site or GitHub, and a list that
+  loses a model, is dated ahead or has impossible rates is refused. A wrong one inside those
+  bounds would count until the next.
 
 ## Updates
 

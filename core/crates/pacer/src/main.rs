@@ -10,7 +10,9 @@ mod clock;
 mod daemon;
 mod doctor;
 mod gate;
+mod online;
 mod open;
+mod prices;
 mod progress;
 mod setup;
 mod span;
@@ -77,6 +79,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Usage(asked) => print(&usage::run(&asked)?),
         Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
         Command::Update(words) => print(&update::run(words)?),
+        Command::Online(words) => print(&online::run(words)?),
     }
 }
 

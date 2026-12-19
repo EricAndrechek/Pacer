@@ -85,6 +85,7 @@ fn take_in(here: &Here, pacer: &Pacer, checks: &mut Vec<Check>) {
         changed: None,
         patience: Duration::from_secs(2),
         looking: Duration::from_millis(500),
+        pushed: &[],
         stopping: &AtomicBool::new(false),
     });
     let data = here.short(&here.data);

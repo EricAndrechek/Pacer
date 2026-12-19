@@ -108,6 +108,7 @@ impl Here {
             changed: None,
             patience: Duration::from_secs(2),
             looking: Duration::ZERO,
+            pushed: &[],
             stopping: &AtomicBool::new(false),
         });
         Some(pacer.store)

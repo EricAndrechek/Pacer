@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -17,7 +18,7 @@ use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, Write
 use super::known::{Io, Known, Trouble};
 use super::{Env, Task, answer, rotation};
 use crate::clock::clock;
-use crate::open::Pacer;
+use crate::open::{Pacer, locations};
 
 /// How often a wait looks whether there is anything new. Looking costs two small reads.
 const GLANCE: i64 = 2_000;
@@ -205,6 +206,7 @@ impl FromStore {
 
 /// Whether everything that is new is in the store now. An error says why it cannot be.
 fn take_in(pacer: &Pacer) -> Result<bool, String> {
+    pacer.renew_prices();
     // After an update the store may have to count everything anew before it takes
     // anything. That is not for a verdict to wait for: it does a part, and the next one
     // goes on there.
@@ -213,6 +215,7 @@ fn take_in(pacer: &Pacer) -> Result<bool, String> {
         agents: &pacer.agents,
         writer: WriterRole::Command,
         changed: None,
+        pushed: &[],
         patience: Duration::ZERO,
         looking: Duration::ZERO,
         stopping: &enough,
@@ -267,9 +270,16 @@ impl Known for FromStore {
         self.ask(now, |asked| Ok(asked.default_login())).ok()?
     }
 
-    /// No source tells yet which login a configuration folder has.
-    fn profile(&mut self, _folder: &str) -> Option<String> {
-        None
+    fn profile(&mut self, folder: &str) -> Option<String> {
+        let now = self.clock.now();
+        let folder = folder.trim_end_matches('/');
+        // Named or not, it is where the ordinary login is.
+        let home = locations().ok()?.home;
+        if Path::new(folder) == home.join(".claude") {
+            return Some(self.default_login(now)?.account);
+        }
+        self.ask(now, |asked| Ok(asked.login_of_folder(folder)))
+            .ok()?
     }
 
     fn has_news(&mut self) -> bool {

@@ -16,7 +16,7 @@ use crate::provider;
 use crate::transcript::loose::{Amount, Count, Flag, Object, Text};
 
 /// Who counts an organization's use, and gave it its id.
-const REALM: &str = "anthropic";
+pub const REALM: &str = "anthropic";
 
 /// What is read here of a message's form. Another number is another form.
 pub const FORM: u64 = 1;
@@ -104,6 +104,8 @@ pub fn read(
         session: Some(session),
         login: None,
         evidence: Evidence::Response,
+        plan: None,
+        name: None,
         extras: Extras::default(),
     });
     Ok((link, readings))

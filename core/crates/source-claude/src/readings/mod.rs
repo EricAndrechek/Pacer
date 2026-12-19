@@ -27,12 +27,13 @@ mod plugin;
 mod repeats;
 mod statusline;
 mod usage;
-mod windows;
+pub(crate) mod windows;
 
 use pacer_domain::{AccountLink, Extras, Fact, LimitReading, SourceId, UtcMs, WriterId};
 use pacer_ports::Pass;
 
 pub use inbox::Inbox;
+pub(crate) use plugin::REALM;
 use repeats::Repeats;
 pub use windows::{API_WINDOWS, ApiWindow};
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use pacer_ports::testing::ManualClock;
 
 use super::*;
-use crate::network::tests::{Reply, Server};
+use crate::network::tests::{Reply, Server, network};
 use crate::signature::tests::Signers;
 use crate::testing::{Folder, HOUR, NOW, feed, release};
 use crate::{NetworkError, RECEIPT, Release};
@@ -32,7 +32,7 @@ impl Machine {
             home: Folder::new(),
             server: Server::new(move |path| match served.lock().unwrap().get(path) {
                 Some(file) => Reply::Sends(file.clone()),
-                None => Reply::Says("404 Not Found\r\nContent-Length: 0"),
+                None => Reply::head("404 Not Found"),
             }),
             files,
             keys: Signers::new(),
@@ -96,7 +96,7 @@ impl Machine {
             feeds: &feeds,
             machine: "machine",
             automatic: None,
-            network: &self.server.network(),
+            network: &network(&self.server),
             clock: &self.clock,
             try_out: &try_out,
         })

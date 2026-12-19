@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use pacer_domain::UtcMs;
+use pacer_domain::{Fact, UtcMs};
 use pacer_ports::{Clock, PlatformError};
 
 /// More paths than this are looked at as the folders that were watched.
 const MOST: usize = 10_000;
+
+/// Of what agents send by themselves, what waits to be stored. A busy hour has a few hundred.
+pub const MOST_PUSHED: usize = 4096;
 
 #[derive(Clone)]
 pub struct Bell(Arc<Inner>);
@@ -26,6 +29,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Heard {
     pub changed: BTreeSet<PathBuf>,
+    /// What agents sent by themselves.
+    pub pushed: Vec<Fact>,
     /// Which sources nobody watches for any more, and why.
     pub lost: Vec<(usize, PlatformError)>,
     /// Too much changed to say what.
@@ -36,7 +41,7 @@ pub struct Heard {
 
 impl Heard {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.lost.is_empty() && !self.too_much
+        self.changed.is_empty() && self.pushed.is_empty() && self.lost.is_empty() && !self.too_much
     }
 }
 
@@ -70,23 +75,46 @@ impl Bell {
 
     /// `source` is whose roots the paths are under.
     pub fn ring(&self, source: usize, change: Result<&[PathBuf], PlatformError>) {
+        self.hear(|heard| {
+            match change {
+                Ok(_) if heard.too_much => {}
+                Ok(paths) => heard.changed.extend(paths.iter().cloned()),
+                Err(why) => heard.lost.push((source, why)),
+            }
+            if heard.changed.len() > MOST {
+                heard.changed.clear();
+                heard.too_much = true;
+            }
+        });
+    }
+
+    /// Something to store as it is. `false` when too much of that waits already.
+    pub fn push(&self, facts: Vec<Fact>) -> bool {
+        self.hear(|heard| {
+            let has_room = heard.pushed.len() + facts.len() <= MOST_PUSHED;
+            if has_room {
+                heard.pushed.extend(facts);
+            }
+            has_room
+        })
+    }
+
+    /// As if too much had changed to say what.
+    pub fn look_again(&self) {
+        self.hear(|heard| heard.too_much = true);
+    }
+
+    fn hear<T>(&self, hear: impl FnOnce(&mut Heard) -> T) -> T {
         let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
         let was_empty = heard.is_empty();
-        match change {
-            Ok(_) if heard.too_much => {}
-            Ok(paths) => heard.changed.extend(paths.iter().cloned()),
-            Err(why) => heard.lost.push((source, why)),
-        }
-        if heard.changed.len() > MOST {
-            heard.changed.clear();
-            heard.too_much = true;
-        }
-        if heard.since.is_none() {
+        let answer = hear(&mut heard);
+        if heard.since.is_none() && !heard.is_empty() {
             heard.since = Some(self.0.clock.now());
         }
         if was_empty {
             self.0.rung.notify_all();
         }
+        answer
     }
 
     /// Waits until something is heard, for at most `most`.

@@ -35,6 +35,16 @@ pub struct Account {
     pub id: String,
     pub label: String,
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
+    /// The provider's words for the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_tier: Option<String>,
+    /// What people call it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     pub is_active: bool,
     /// Not an account but the rest, so that the rows add up to everything.
     pub unattributed: bool,
@@ -46,7 +56,8 @@ pub struct Account {
     pub usage: Option<AccountUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<AccountLimits>,
-    /// Folders that only this account uses. Empty until logins are read.
+    /// Folders that only this account uses. Empty: what is written down is the login that a
+    /// folder has, and not who used it before.
     pub config_roots: Vec<String>,
     /// Used in the last five minutes.
     pub active_sessions: usize,

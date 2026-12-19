@@ -12,6 +12,18 @@ pub struct Heard {
     pub last: UtcMs,
 }
 
+/// What is known of an account besides its id, the last that was said of each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Described {
+    pub name: Option<String>,
+    pub plan: Option<String>,
+    /// The words that its provider has for the plan, by their names.
+    pub words: BTreeMap<&'static str, String>,
+}
+
+/// Of [`Described::words`], as far as anybody asks for them.
+const WORDS: [&str; 2] = ["subscription_type", "rate_limit_tier"];
+
 /// The account in use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Current {
@@ -24,6 +36,7 @@ pub struct Current {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnownAccounts {
     pub heard: BTreeMap<AccountId, Heard>,
+    pub described: BTreeMap<AccountId, Described>,
     /// The last login of this computer that is not one of several.
     login: Option<Current>,
     /// The last link of each session.
@@ -46,6 +59,7 @@ impl KnownAccounts {
         links.retain(|link| link.at <= now); // or a wrong clock would be right for good
         links.sort_by_key(|link| link.at);
         for link in links {
+            known.describe(&link);
             let is_of_machine = is_of_machine(&link, store.id());
             let AccountLink { account, at, .. } = link;
             known.hear(&account, at);
@@ -72,6 +86,27 @@ impl KnownAccounts {
             since: None,
         });
         Ok(known)
+    }
+
+    fn describe(&mut self, link: &AccountLink) {
+        let words = WORDS.iter().filter_map(|name| {
+            let word = link.extras.get(&link.provider, name)?.as_str()?;
+            Some((*name, word.to_owned()))
+        });
+        let words: Vec<_> = words.collect();
+        if link.name.is_none() && link.plan.is_none() && words.is_empty() {
+            return;
+        }
+        let described = self.described.entry(link.account.clone()).or_default();
+        for (known, said) in [
+            (&mut described.name, &link.name),
+            (&mut described.plan, &link.plan),
+        ] {
+            if said.is_some() {
+                known.clone_from(said);
+            }
+        }
+        described.words.extend(words);
     }
 
     fn hear(&mut self, account: &AccountId, at: UtcMs) {
@@ -132,6 +167,8 @@ mod tests {
                 session: session.map(SessionId::new),
                 login: login.map(LoginId::new),
                 evidence: Evidence::Response,
+                plan: None,
+                name: None,
                 extras: Extras::default(),
             })
         };
@@ -172,6 +209,39 @@ mod tests {
         ];
         assert_eq!(known(&logins, 9).current().cloned(), since("one", Some(1)));
         assert_eq!(known(&[], 9).current(), None);
+    }
+
+    #[test]
+    fn what_was_said_last_describes_an_account() {
+        let mut known = KnownAccounts::default();
+        let link = |plan: Option<&str>, name: Option<&str>, word: Option<&str>| {
+            let mut link = AccountLink {
+                provider: ProviderId::new("agent"),
+                writer: WriterId::new("w"),
+                at: UtcMs(1),
+                account: account("one"),
+                session: None,
+                login: None,
+                evidence: Evidence::LoginFile,
+                plan: plan.map(str::to_owned),
+                name: name.map(str::to_owned),
+                extras: Extras::default(),
+            };
+            if let Some(word) = word {
+                link.extras.set(&link.provider, WORDS[0], word.into());
+            }
+            link
+        };
+        known.describe(&link(None, None, None));
+        assert!(known.described.is_empty());
+        known.describe(&link(Some("Small"), Some("Acme"), Some("small")));
+        known.describe(&link(Some("Large"), None, None));
+        let expected = Described {
+            name: Some("Acme".into()),
+            plan: Some("Large".into()),
+            words: [(WORDS[0], "small".to_owned())].into(),
+        };
+        assert_eq!(known.described[&account("one")], expected);
     }
 
     #[test]

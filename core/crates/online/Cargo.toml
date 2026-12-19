@@ -1,0 +1,26 @@
+[package]
+name = "pacer-online"
+description = "The one way Pacer reaches a server: a small HTTPS client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# An HTTPS server on this computer, for the tests of whoever asks one.
+testing = ["dep:rcgen", "dep:rustls"]
+
+[dependencies]
+pacer-ports.workspace = true
+rcgen = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+
+[lints]
+workspace = true

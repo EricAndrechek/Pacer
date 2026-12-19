@@ -67,6 +67,8 @@ pub fn link(at: i64, to: AccountId, session: Option<SessionId>) -> AccountLink {
         session,
         login: None,
         evidence: Evidence::Response,
+        plan: None,
+        name: None,
         extras: Extras::default(),
     }
 }
@@ -299,6 +301,7 @@ pub fn facts() -> impl Strategy<Value = Fact> {
                 writer,
                 login,
                 evidence,
+                plan: of.is_none().then(|| format!("Plan {whose}")),
                 ..link(at, account(whose), of.map(session))
             })
         });

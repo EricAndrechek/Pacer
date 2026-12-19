@@ -1,11 +1,11 @@
 //! The steps of the loop, one by one, under a clock that stands still.
 
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 use pacer_api::{About, WindowNames};
 use pacer_domain::{
-    Extras, Fact, FolderObservation, FolderState, ModelId, ProviderId, Request, RequestId,
-    SessionId, SourceId, TRANSCRIPT, Tokens, WriterId, Zone,
+    Extras, Fact, FolderObservation, FolderState, ProviderId, SourceId, WriterId, Zone,
 };
 use pacer_ports::testing::{FlatRules, ManualClock, ManualWatcher, MemoryStore};
 use pacer_ports::{
@@ -14,6 +14,7 @@ use pacer_ports::{
 
 use super::*;
 use crate::hub::Parts;
+use crate::testing::request;
 
 const NOW: i64 = 1_797_595_200_000;
 
@@ -37,32 +38,7 @@ impl Folder {
     }
 
     fn write_in(&self, folder: &str, id: &str, at: i64) {
-        let request = Request {
-            provider: ProviderId::new("agent-a"),
-            writer: self.writer.clone(),
-            other_writers: vec![],
-            source: SourceId::new(TRANSCRIPT),
-            reader: 1,
-            at: UtcMs(at),
-            id: RequestId::new(id, None),
-            session: Some(SessionId::new("s1")),
-            other_sessions: vec![],
-            turn: None,
-            model: Some(ModelId::new("model-a")),
-            folder: Some(folder.into()),
-            other_folders: vec![],
-            login: None,
-            client: None,
-            finished: true,
-            tokens: Tokens {
-                output: Some(5),
-                ..Tokens::default()
-            },
-            speed: None,
-            region: None,
-            cost: None,
-            extras: Extras::default(),
-        };
+        let request = request(&self.writer, id, at, Some(folder));
         self.facts.lock().unwrap().push(request.into());
     }
 
@@ -192,6 +168,7 @@ impl World {
             engine: Engine::new(self.store.as_ref(), &rules, self.clock.as_ref(), &gone),
             agents: &self.agents,
             watcher: &self.watcher,
+            before: &|| {},
         };
         steps(&mut Following::new(&with, &self.hub));
     }
@@ -407,5 +384,78 @@ fn a_store_that_takes_nothing_is_said_once_and_tried_again() {
         following.look();
         assert!(world.is_up_to_date());
         assert_eq!(world.said(), ["What is new is stored again."]);
+    });
+}
+
+#[test]
+fn what_an_agent_sends_is_stored_whatever_comes_between() {
+    let world = World::new();
+    let send = |id: &str| {
+        let mut sent = request(world.store.id(), id, NOW, None);
+        sent.source = SourceId::new("telemetry");
+        world.hub.bell.push(vec![sent.into()])
+    };
+    world.follow(|following| {
+        following.look();
+        assert!(send("r1") && send("r2"));
+        following.take_changes();
+        // The folder has the first one as well.
+        assert_eq!(world.output(), 10);
+        assert_eq!(world.hub.bell.waiting_since(), None);
+
+        // While a command writes it waits in front of the door again.
+        let busy = world.store.writer(WriterRole::Command).unwrap();
+        assert!(send("r3"));
+        following.take_changes();
+        assert!(world.hub.bell.waiting_since().is_some());
+        drop(busy);
+        following.take_changes();
+        assert_eq!(world.output(), 15);
+
+        // And while the disk is full, it waits for when everything is looked at again.
+        world.store.is_full.store(true, Ordering::Relaxed);
+        for id in ["r4", "r5"] {
+            assert!(send(id));
+            following.take_changes();
+        }
+        world.store.is_full.store(false, Ordering::Relaxed);
+        world.wait(TRY_AGAIN);
+        following.look();
+        assert_eq!(world.output(), 25);
+        assert!(following.pushed.is_empty());
+    });
+}
+
+#[test]
+fn somebody_can_have_everything_looked_at_again() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let due = following.due();
+        world.hub.look_again();
+        assert!(world.hub.bell.waiting_since().is_some());
+        following.take_changes();
+        assert!(following.due() < due);
+        following.look();
+        assert_eq!(world.hub.bell.waiting_since(), None);
+    });
+}
+
+#[test]
+fn what_can_never_be_stored_is_in_nobodys_way() {
+    let world = World::new();
+    world.follow(|following| {
+        following.look();
+        let good = request(world.store.id(), "r1", NOW, None);
+        let mut bad = request(world.store.id(), "r2", NOW, None);
+        bad.other_writers = vec![bad.writer.clone()];
+        assert!(Fact::from(bad.clone()).check().is_err());
+        world.hub.push(vec![bad.into(), good.into()]).unwrap();
+        following.take_changes();
+        assert_eq!(world.output(), 5);
+        // More than fits is given back, to come again.
+        let one = Fact::from(request(world.store.id(), "r3", NOW, None));
+        let many = vec![one; MOST_PUSHED + 1];
+        assert_eq!(world.hub.push(many).unwrap_err().len(), MOST_PUSHED + 1);
     });
 }

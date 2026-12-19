@@ -260,6 +260,8 @@ impl Dice {
             session,
             login: self.rarely(4, Self::login),
             evidence: self.pick(&[Evidence::Response, Evidence::ResetTime, Evidence::Person]),
+            plan: None,
+            name: None,
             extras: Extras::default(),
         }
     }
