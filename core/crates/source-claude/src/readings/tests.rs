@@ -401,6 +401,23 @@ fn a_session_first_met_with_no_prompt_cache_has_no_date() {
     assert_eq!(undated(&without(1_500), &source), [false, false]);
 }
 
+/// It was answered while the clock was ahead, and is drawn again now that it is right.
+#[test]
+fn a_prompt_cache_that_was_used_later_than_now_gives_no_date() {
+    let undated = |ahead: i64| {
+        let used = RECEIVED.0 / 1000 + ahead;
+        let drawn = statusline(|input| {
+            input["prompt_cache"] = json!({"ttl": "1h", "expires_at": used + 3600});
+        });
+        let (facts, _) = readings().statusline(&drawn, RECEIVED);
+        let limits = limits(&facts).into_iter().map(|it| (it.at, it.undated));
+        limits.collect::<Vec<_>>()
+    };
+    assert_eq!(undated(5 * 3600), [(RECEIVED, true); 2]);
+    // Two clocks never agree to the second.
+    assert_eq!(undated(60), [(RECEIVED, false); 2]);
+}
+
 /// An idle session drawn for an hour must not say the account is where it was.
 #[test]
 fn drawing_again_is_no_new_reading() {

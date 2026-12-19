@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use pacer_domain::{LimitReading, SessionId, UtcMs, WriterId};
+use pacer_domain::{CLOCK_SLACK_MS, LimitReading, SessionId, UtcMs, WriterId};
 use serde::Deserialize;
 
 use super::windows::Window;
@@ -107,7 +107,8 @@ pub fn read(
 /// - of one not met before, the prompt cache says when it was last used, because it
 ///   lives from then for a set time. Subagents do not move it, so the limits may be
 ///   newer than that, and are never older;
-/// - of one that has no prompt cache either, it may have come at any time before now.
+/// - of one that has no prompt cache either, it may have come at any time before now. So it
+///   may when that was used later than now: by a clock that was wrong.
 fn answered(
     input: &Input,
     session: Option<&SessionId>,
@@ -134,6 +135,7 @@ fn answered(
         };
         seconds(cache.expires_at.get()?.checked_sub(lives)?)
     });
+    let used = used.filter(|used| used.0 <= received.0.saturating_add(CLOCK_SLACK_MS));
     Some((
         used.map_or(received, |used| used.min(received)),
         used.is_none(),
