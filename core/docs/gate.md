@@ -157,3 +157,9 @@ suite fails on any difference.
   keeps it. The core uses the gap it sees between readings of that window, at
   most 300 s: a running session pushes readings faster, and padding for the
   slow pace would stop it earlier than needed on Linux.
+- **Where limits come from** (no vector) The Mac asks its app. The core reads its store
+  and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
+  daemon that does not answer costs a fifth of a second. While somebody else
+  stores readings, or they cannot be stored, they count from where they wait.
+- **After an update** that changes prices the store counts its costs anew. A gate
+  does a part of that, a fraction of a second, and leaves the rest to the next.
