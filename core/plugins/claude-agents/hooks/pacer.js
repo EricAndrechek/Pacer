@@ -14,7 +14,7 @@ const plain = word => word.replace(/[^0-9A-Za-z-]/g, '').slice(0, 60)
 /** The `pacer` of this machine. A Claude Code started from a desktop can lack these folders. */
 async function find($) {
   const home = await $.env.get('HOME')
-  const folders = [...((await $.env.get('PATH')) ?? '').split(':'), `${home}/.local/bin`, '/usr/local/bin']
+  const folders = [...((await $.env.get('PATH')) ?? '').split(':'), `${home}/.local/bin`, '/usr/local/bin', '/opt/homebrew/bin']
   for (const folder of folders) {
     if (folder.startsWith('/') && (await $.fs.exists(`${folder}/pacer`))) return `${folder}/pacer`
   }
