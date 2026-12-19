@@ -1,0 +1,468 @@
+use pacer_domain::gate::Model;
+use pacer_domain::{
+    AccountLink, Amount, Evidence, Extras, Fact, LimitReading, LimitScope, SourceId, WindowId,
+    WindowKind,
+};
+use pacer_ports::{Batch, Store, WriterRole};
+
+use super::*;
+use crate::testing::{HOUR, Machine, NOON, agent, request};
+
+const MINUTE: i64 = 60_000;
+
+struct World(Machine);
+
+/// A reading of the window `day`. Days are short here.
+fn day(ago: i64, percent: f64, session: &str) -> LimitReading {
+    LimitReading {
+        provider: agent(),
+        writer: WriterId::new("w"),
+        other_writers: vec![],
+        at: UtcMs(NOON - ago * MINUTE),
+        source: SourceId::new("statusline"),
+        account: None,
+        session: Some(SessionId::new(session)),
+        login: None,
+        window: WindowId::new("day"),
+        label: Some("d".into()),
+        kind: WindowKind::Rolling,
+        length_ms: Some(5 * HOUR),
+        scope: LimitScope::Account,
+        scope_of: None,
+        amount: Amount::share(percent / 100.0),
+        step: Some(0.01),
+        low_by: Some(0.01),
+        starts: None,
+        resets: Some(UtcMs(NOON + 2 * HOUR)),
+        at_end: vec![],
+        refusing: None,
+        extras: Extras::default(),
+    }
+}
+
+fn week(ago: i64, percent: f64, session: &str) -> LimitReading {
+    LimitReading {
+        window: WindowId::new("week"),
+        label: Some("w".into()),
+        length_ms: Some(7 * 24 * HOUR),
+        resets: Some(UtcMs(NOON + 50 * HOUR)),
+        ..day(ago, percent, session)
+    }
+}
+
+fn of(account: &str, reading: LimitReading) -> LimitReading {
+    LimitReading {
+        account: Some(AccountId::in_realm("acme.com", account)),
+        source: SourceId::new("plugin"),
+        refusing: Some(false),
+        ..reading
+    }
+}
+
+fn link(ago: i64, account: &str, session: Option<&str>) -> Fact {
+    moved(ago, account, session, Evidence::Response)
+}
+
+fn moved(ago: i64, account: &str, session: Option<&str>, evidence: Evidence) -> Fact {
+    AccountLink {
+        provider: agent(),
+        writer: WriterId::new("w"),
+        at: UtcMs(NOON - ago * MINUTE),
+        account: AccountId::in_realm("acme.com", account),
+        session: session.map(SessionId::new),
+        login: None,
+        evidence,
+        extras: Extras::default(),
+    }
+    .into()
+}
+
+impl World {
+    fn new(facts: impl IntoIterator<Item = Fact>) -> Self {
+        let world = Self(Machine::new());
+        world.learn(facts);
+        world
+    }
+
+    fn learn(&self, facts: impl IntoIterator<Item = Fact>) {
+        let store = &self.0.store;
+        let facts = facts.into_iter().map(|mut fact| {
+            match &mut fact {
+                Fact::Limit(one) => one.writer = store.id().clone(),
+                Fact::Account(one) => one.writer = store.id().clone(),
+                Fact::Request(one) => one.writer = store.id().clone(),
+                _ => {}
+            }
+            fact
+        });
+        let batch = Batch {
+            facts: facts.collect(),
+            ..Batch::default()
+        };
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        ledger.apply(batch, &self.0.rules).unwrap();
+    }
+
+    fn ask<T>(&self, question: impl Fn(Asked) -> StoreResult<T>) -> T {
+        let store = &self.0.store;
+        question(Asked {
+            views: store,
+            agent: &agent(),
+            here: store.id(),
+            now: UtcMs(NOON),
+            switched_to: None,
+            owners: &Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap(),
+        })
+        .unwrap()
+    }
+
+    fn limits(&self) -> Limits {
+        let limits = self.ask(|asked| asked.limits());
+        // Whoever shows them has the same, whatever this test is about.
+        let mut shown = self.shown();
+        shown.sort_by_key(|window| limits.windows.iter().position(|judged| judged == window));
+        assert_eq!(shown, limits.windows);
+        limits
+    }
+
+    fn shown(&self) -> Vec<Window> {
+        let shown = limits_now(&self.0.store, UtcMs(NOON)).unwrap().into_iter();
+        shown
+            .map(|LimitNow { reading, window }| {
+                let percent = reading.amount.used_fraction().unwrap() * 100.0;
+                assert!((percent - window.percent).abs() < 1e-9);
+                assert_eq!(
+                    (reading.identity(), reading.name()),
+                    (window.id.clone(), window.label.clone())
+                );
+                window
+            })
+            .collect()
+    }
+
+    /// `account label percent`, in the order they are told.
+    fn levels(&self) -> Vec<String> {
+        let windows = self.limits().windows.into_iter();
+        windows
+            .map(|w| format!("{} {} {}", w.account, w.label, w.percent))
+            .collect()
+    }
+
+    fn session(&self, id: &str) -> Session {
+        self.ask(|asked| asked.session(id)).unwrap_or_default()
+    }
+}
+
+#[test]
+fn one_login_without_a_name_is_still_a_login() {
+    let world = World::new([
+        day(20, 40.0, "s1").into(),
+        day(10, 45.0, "s1").into(),
+        day(0, 50.0, "s1").into(),
+        week(0, 12.0, "s1").into(),
+    ]);
+    assert_eq!(world.levels(), [" d 50", " w 12"]);
+    let limits = world.limits();
+    assert_eq!(
+        limits.logins,
+        [Login {
+            account: String::new(),
+            plan: String::new(),
+            active: true,
+            sessions: 1
+        }]
+    );
+    let day = &limits.windows[0];
+    assert_eq!(day.id, "day");
+    assert_eq!(day.resets_in, Some(2 * 3600));
+    assert_eq!((day.half_hour, day.ten_minutes), (Some(30.0), Some(30.0)));
+    assert_eq!((day.read_ago, day.read_every), (Some(0), 300));
+    // 30 points an hour for five minutes, and the point it may be low by.
+    assert_eq!(day.safe_limit(), 96);
+    assert_eq!(world.session("s1").account.as_deref(), Some(""));
+    assert_eq!(world.ask(|asked| asked.session("s2")), None);
+}
+
+#[test]
+fn a_session_finds_its_login_by_when_the_windows_reset() {
+    let later = |reading: LimitReading| LimitReading {
+        resets: reading.resets.map(|at| UtcMs(at.0 + HOUR)),
+        ..reading
+    };
+    let world = World::new([
+        of("acme", day(9, 60.0, "s1")).into(),
+        of("acme", week(9, 20.0, "s1")).into(),
+        of("globex", later(day(8, 5.0, "s2"))).into(),
+        of("globex", later(week(8, 5.0, "s2"))).into(),
+        // Whoever this is, all it has resets when Acme's does.
+        day(1, 64.0, "s3").into(),
+        week(1, 20.0, "s3").into(),
+    ]);
+    assert_eq!(
+        world.levels(),
+        ["acme d 64", "acme w 20", "globex d 5", "globex w 5"]
+    );
+    assert_eq!(world.session("s3").account.as_deref(), Some("acme"));
+    let sessions: Vec<_> = world.limits().logins.iter().map(|l| l.sessions).collect();
+    assert_eq!(sessions, [2, 1]);
+
+    // One window that does not fit is another login.
+    world.learn([day(1, 64.0, "s4").into(), later(week(1, 70.0, "s4")).into()]);
+    assert_eq!(world.session("s4").account.as_deref(), Some(""));
+    assert_eq!(world.levels()[..2], [" d 64", " w 70"]);
+}
+
+#[test]
+fn a_change_of_the_machines_login_leaves_its_sessions_in_doubt() {
+    let world = World::new([
+        of("acme", day(40, 60.0, "s1")).into(),
+        of("globex", day(2, 5.0, "s2")).into(),
+        link(300, "acme", None),
+        link(240, "acme", Some("s1")),
+        link(60, "globex", Some("own")),
+    ]);
+    let s1 = world.session("s1");
+    assert_eq!(s1.account.as_deref(), Some("acme"));
+    assert_eq!(s1.since, Some(UtcMs(NOON - 300 * MINUTE)));
+    assert_eq!(s1.may_still_bill, [""; 0]);
+    assert!(world.limits().logins[0].active);
+    assert_eq!(world.limits().logins[0].account, "acme");
+
+    world.learn([link(30, "globex", None), link(20, "globex", None)]);
+    let login = world.ask(|asked| Ok(asked.default_login())).unwrap();
+    assert_eq!(login.account, "globex");
+    assert_eq!(login.changed, UtcMs(NOON - 30 * MINUTE));
+    let s1 = world.session("s1");
+    assert_eq!(s1.account.as_deref(), Some("globex"));
+    assert_eq!(s1.may_still_bill, ["acme"]);
+
+    // Its next answer clears that up.
+    world.learn([link(1, "acme", Some("s1"))]);
+    let s1 = world.session("s1");
+    assert_eq!((s1.account.as_deref(), s1.since), (Some("acme"), None));
+    // One with a login of its own was never moved.
+    world.learn([link(400, "initech", Some("ci"))]);
+    let ci = world.session("ci");
+    assert_eq!((ci.account.as_deref(), ci.since), (Some("initech"), None));
+}
+
+#[test]
+fn of_two_sessions_in_one_second_the_higher_level_counts() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let [higher, lower] = order;
+        let told = [
+            day(1, 40.0, lower),
+            day(1, 99.0, higher),
+            week(1, 20.0, lower),
+        ];
+        assert_eq!(
+            World::new(told.map(Fact::from)).levels(),
+            [" d 99", " w 20"]
+        );
+    }
+}
+
+#[test]
+fn a_switcher_takes_the_sessions_along() {
+    let world = World::new([
+        of("acme", day(40, 60.0, "s1")).into(),
+        link(300, "acme", None),
+        link(240, "acme", Some("s1")),
+        moved(10, "globex", None, Evidence::Switcher),
+    ]);
+    let s1 = world.session("s1");
+    assert_eq!(s1.account.as_deref(), Some("globex"));
+    assert_eq!(s1.may_still_bill, [""; 0]);
+}
+
+#[test]
+fn a_refusal_stands_until_the_window_resets_or_a_request_goes_through() {
+    let refusal = |ago, percent: Option<f64>| {
+        let mut refusal = of("acme", day(ago, 0.0, "s1"));
+        refusal.amount.fraction = percent.map(|percent| percent / 100.0);
+        refusal.refusing = Some(true);
+        refusal
+    };
+    let first = |world: &World| world.limits().windows.remove(0);
+
+    let world = World::new([refusal(30, None).into()]);
+    assert_eq!(
+        (first(&world).percent, first(&world).refusing),
+        (100.0, true)
+    );
+
+    // A statusline has no word on it, so it stands.
+    world.learn([link(60, "acme", Some("s1")), day(5, 71.0, "s1").into()]);
+    assert_eq!(
+        (first(&world).percent, first(&world).refusing),
+        (71.0, true)
+    );
+    world.learn([of("acme", day(2, 72.0, "s1")).into()]);
+    assert_eq!(
+        (first(&world).percent, first(&world).refusing),
+        (72.0, false)
+    );
+
+    // With no word on when it ends, somebody has to try.
+    let undated = |ago| LimitReading {
+        resets: None,
+        ..refusal(ago, Some(50.0))
+    };
+    assert!(first(&World::new([undated(10).into()])).refusing);
+    assert!(!first(&World::new([undated(20).into()])).refusing);
+}
+
+#[test]
+fn what_is_long_over_says_nothing() {
+    let over = |hours: i64| LimitReading {
+        resets: Some(UtcMs(NOON - hours * HOUR)),
+        ..of("acme", day(hours * 60 + 10, 97.0, "s1"))
+    };
+    let world = World::new([over(1).into(), of("acme", week(90, 30.0, "s1")).into()]);
+    let limits = world.limits();
+    assert!(limits.windows[0].is_due());
+    assert_eq!(limits.windows[0].resets_in, Some(-3600));
+    let world = World::new([over(6).into(), of("acme", week(90, 30.0, "s1")).into()]);
+    assert_eq!(world.levels(), ["acme w 30"]);
+}
+
+#[test]
+fn a_window_that_ended_and_is_not_named_any_more_is_gone() {
+    let short = |ago| LimitReading {
+        resets: Some(UtcMs(NOON - HOUR)),
+        ..of("acme", day(ago, 90.0, "s1"))
+    };
+    let levels = |long: LimitReading| World::new([short(70).into(), long.into()]).levels();
+    // Nothing was said since: nobody knows that it is gone.
+    let before = of("acme", week(65, 10.0, "s1"));
+    assert_eq!(levels(before), ["acme d 90", "acme w 10"]);
+    let since = of("acme", week(5, 10.0, "s1"));
+    assert_eq!(levels(since), ["acme w 10"]);
+    // Others may know less, and other logins have other limits.
+    let statusline = LimitReading {
+        source: SourceId::new("statusline"),
+        ..of("acme", week(5, 10.0, "s1"))
+    };
+    assert_eq!(levels(statusline), ["acme d 90", "acme w 10"]);
+    let globex = of("globex", week(5, 10.0, "s2"));
+    assert_eq!(levels(globex), ["acme d 90", "globex w 10"]);
+    // One that never ends is not over because it did not move.
+    let balance = LimitReading {
+        kind: WindowKind::None,
+        length_ms: None,
+        resets: None,
+        ..short(70)
+    };
+    let since = of("acme", week(5, 10.0, "s1"));
+    let world = World::new([balance.into(), since.into()]);
+    assert_eq!(world.levels(), ["acme d 90", "acme w 10"]);
+}
+
+#[test]
+fn what_is_not_stored_yet_counts_as_if_it_were() {
+    let stored: [Fact; 4] = [
+        of("acme", day(20, 40.0, "s1")).into(),
+        of("acme", week(20, 10.0, "s1")).into(),
+        of("acme", day(10, 45.0, "s1")).into(),
+        link(300, "acme", None),
+    ];
+    let told: [Fact; 4] = [
+        of("acme", day(1, 50.0, "s1")).into(),
+        of("globex", day(1, 5.0, "s2")).into(),
+        link(1, "globex", Some("s2")),
+        // Whose this is shows only in the link that waits with it.
+        day(0, 6.0, "s2").into(),
+    ];
+    let ask = |world: &World, waiting: &[Fact]| {
+        let store = &world.0.store;
+        let owners = Owners::read(store, waiting, &agent(), UtcMs(NOON)).unwrap();
+        let asked = Asked {
+            views: store,
+            agent: &agent(),
+            here: store.id(),
+            now: UtcMs(NOON),
+            switched_to: None,
+            owners: &owners,
+        };
+        (asked.limits().unwrap(), asked.session("s2").unwrap())
+    };
+    let behind = World::new(stored.clone());
+    let all = World::new(stored.into_iter().chain(told.clone()));
+    let answer = ask(&all, &[]);
+    let levels = answer.0.windows.iter().map(|w| (&*w.account, w.percent));
+    let expected = [("acme", 50.0), ("acme", 10.0), ("globex", 6.0)];
+    assert_eq!(levels.collect::<Vec<_>>(), expected);
+    assert_eq!(answer.0.windows[0].half_hour, Some(31.578_947));
+
+    assert_ne!(ask(&behind, &[]), answer);
+    let told = told.map(|mut fact| {
+        match &mut fact {
+            Fact::Limit(one) => one.writer = behind.0.store.id().clone(),
+            Fact::Account(one) => one.writer = behind.0.store.id().clone(),
+            _ => {}
+        }
+        fact
+    });
+    assert_eq!(ask(&behind, &told), answer);
+    // And when it was stored after it was read there.
+    behind.learn(told.clone());
+    assert_eq!(ask(&behind, &told), answer);
+}
+
+#[test]
+fn a_limit_of_one_model_binds_only_that() {
+    let scoped = |label: Option<&str>, of_what: &str, scope: LimitScope| LimitReading {
+        window: WindowId::new("scoped"),
+        label: label.map(str::to_owned),
+        scope,
+        scope_of: Some(of_what.into()),
+        ..of("acme", week(1, 99.0, "s1"))
+    };
+    let world = World::new([
+        of("acme", week(1, 30.0, "s1")).into(),
+        scoped(Some("claude-fable-5"), "1234", LimitScope::Model).into(),
+        scoped(Some("w"), "opus", LimitScope::Model).into(),
+        scoped(None, "77", LimitScope::Model).into(),
+        scoped(None, "cli", LimitScope::Group).into(),
+        scoped(None, "team", LimitScope::Pool).into(),
+    ]);
+    let windows = world.limits().windows;
+    let names: Vec<_> = windows
+        .iter()
+        .map(|w| (&*w.id, &*w.label, &*w.model))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("week", "w", ""),
+            ("scoped|1234|", "claude-fable-5", "claude-fable-5"),
+            ("scoped||cli", "cli", ""),
+            ("scoped|opus|", "opus", "opus"),
+            ("scoped|77|", "scope 77", "scope 77"),
+        ]
+    );
+    let binding = |model: &str| {
+        let model = Model::Named(model.into());
+        let binding = windows.iter().filter(|w| model.is_bound_by(&w.model));
+        binding.map(|w| &*w.label).collect::<Vec<_>>()
+    };
+    assert_eq!(binding("claude-opus-5-5"), ["w", "cli", "opus"]);
+    assert_eq!(binding("fable"), ["w", "claude-fable-5", "cli"]);
+}
+
+#[test]
+fn models_are_told_only_when_the_requests_are_up_to_date() {
+    let used = |id: &str, ago: i64, model: &str| {
+        request(id, NOON - ago * MINUTE, model, "/work/acme").into()
+    };
+    let world = World::new([
+        day(0, 40.0, "s1").into(),
+        used("1", 200, "model-z"),
+        used("2", 14, "model-a"),
+        used("3", 0, "model-b"),
+    ]);
+    assert_eq!(world.session("s1").models, ["model-b", "model-a"]);
+    // An answer came since, and the request it was for is not in the store.
+    let behind = World::new([day(1, 41.0, "s1").into(), used("3", 5, "model-b")]);
+    assert_eq!(behind.session("s1").models, [""; 0]);
+}

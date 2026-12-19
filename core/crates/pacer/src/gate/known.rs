@@ -1,0 +1,85 @@
+//! What the commands ask of the world: what Pacer knows, the time, and somewhere to
+//! write. A recorded case stands in for all of it in the tests.
+
+use pacer_domain::UtcMs;
+use pacer_domain::gate::Unread;
+pub use pacer_engine::limits::{DefaultLogin, Limits, Login, Session};
+
+/// What Pacer knows when it is asked.
+pub trait Known {
+    /// Every limit of every login.
+    fn limits(&mut self, now: UtcMs) -> Result<Limits, Trouble>;
+
+    /// `None` when nothing was heard of it yet.
+    fn session(&mut self, id: &str, now: UtcMs) -> Option<Session>;
+
+    /// The login that sessions use which have none of their own.
+    fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin>;
+
+    /// The login of a Claude Code configuration folder.
+    fn profile(&mut self, folder: &str) -> Option<String>;
+
+    /// Whether there may be more to know than at the last look.
+    fn has_news(&mut self) -> bool {
+        false
+    }
+
+    /// Something went wrong that makes an answer less sure. Told once.
+    fn complaint(&mut self) -> Option<String> {
+        None
+    }
+
+    /// There is an answer, and no limits in it.
+    fn nothing_read(&self) -> String;
+
+    fn no_such_account(&self, asked: &str, known: &[&str]) -> String {
+        let known = known.join(", ");
+        format!("pace: Unknown account \"{asked}\". Known: {known}. NOT gating.")
+    }
+}
+
+/// Why there are no limits to judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub kind: Unread,
+    /// Whole sentences for whoever asked.
+    pub words: String,
+    /// Asking again in a moment may be enough.
+    pub passes: bool,
+}
+
+impl Trouble {
+    pub fn name(&self) -> &'static str {
+        unread_word(self.kind)
+    }
+
+    /// The first two are for whoever set this up, and gating goes on without them.
+    pub fn is_for_the_user(&self) -> bool {
+        matches!(self.kind, Unread::Refused | Unread::BadToken)
+    }
+}
+
+/// What a verdict on file calls it.
+pub fn unread_word(why: Unread) -> &'static str {
+    match why {
+        Unread::Silent => "off",
+        Unread::Empty => "empty",
+        Unread::Refused => "http",
+        Unread::BadToken => "auth",
+    }
+}
+
+/// The terminal and the clock.
+pub trait Io {
+    fn out(&mut self, text: &str);
+    fn err(&mut self, text: &str);
+    fn now(&self) -> UtcMs;
+    /// Waits for so many seconds.
+    fn sleep(&mut self, seconds: f64);
+    /// The same, but it may come back as soon as there is something new to read, and
+    /// when `or_at` comes.
+    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
+        let _ = (or_at, news);
+        self.sleep(seconds as f64);
+    }
+}

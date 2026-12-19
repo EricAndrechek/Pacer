@@ -83,12 +83,25 @@ Each window in `limits`:
 | `sampledAt`, `sampleAgeSeconds` | Served. |
 | `willHitLimit` | Always false until there are forecasts. `forecastFresh` tells the two apart. |
 | `projectedEndPercent`, `…Low…`, `…High…`, `limitEtaAt`, `limitEtaInSeconds` | Later: `forecastFresh` is false. |
-| `burnPercentPerHour`, `recentBurn…`, `shortBurn…`, `readingCoverageSeconds` | Later, with the gate's rules. Absent is what the app sends when it has too few readings. |
+| `recentBurnPercentPerHour`, `shortBurnPercentPerHour`, `readingCoverageSeconds` | Served: B1 to B4 of [the gate](gate.md). Absent when there are too few readings, as in the app. A rate is rounded to six places, the app's is not. |
+| `burnPercentPerHour` | Later: `forecastFresh` is false. It is the slope of the app's forecast, not a measured rate. |
 | `livePercentage` and the other five `live…` | The app's: its estimate between two readings. |
-| `isActive`, `severity` | Not served: only the usage endpoint says them, which this core does not ask. |
+| `isActive`, `severity` | Not served. The app passes on what the usage endpoint says of a window in `scoped`: whether it is the one that binds, and the server's own word for how full it is. What the plugin and a statusline are told has neither. |
 
-A window is left out once it ended and what reported it names others since. The app goes by its
-last answer from the usage endpoint instead; that is the same as long as one source reports all.
+They are the windows that `pacer report` judges, from one function (`windows::read` in
+`crates/engine/src/limits`), so the two cannot disagree. The app shows its last answer from the usage
+endpoint. Here several sessions tell, at different times, so:
+
+- The level is the one to believe (`gate::believe`): an answer that came late, or a session that
+  says again what it was told an hour ago, does not lower it. A refusal without a number is 100.
+- A session that does not say whose its limits are counts for the account whose windows reset
+  at the same moments.
+- A window is left out once it ended and what reported it names others since, or when it ended
+  longer ago than it is long.
+- An amount that several accounts share is in neither.
+- `identity` is `window`, `window|model|` or `window||group`, here and in `pacer json`. A model
+  that the provider only numbers is called by its number there, and by its name in `label` as soon
+  as that is known.
 
 ### `/v1/accounts`
 

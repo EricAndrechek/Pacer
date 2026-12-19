@@ -176,8 +176,11 @@ impl Daemon {
     }
 
     pub fn wait_until_up_to_date(&self) {
+        // The transcripts are read last.
+        let is_last = |source: &Value| source.as_str().unwrap().contains("/transcript ");
         wait_for("everything to be read", || {
-            !self.json("/")["upToDate"].as_array().unwrap().is_empty()
+            let about = self.json("/");
+            about["upToDate"].as_array().unwrap().iter().any(is_last)
         });
     }
 
@@ -215,7 +218,7 @@ pub fn wait_for(what: &str, mut is_so: impl FnMut() -> bool) {
     }
 }
 
-/// A folder and the files in it.
+/// A folder and all that is in it.
 #[cfg(unix)]
 pub fn writable(folder: &Path, yes: bool) {
     use std::os::unix::fs::PermissionsExt;
@@ -225,7 +228,10 @@ pub fn writable(folder: &Path, yes: bool) {
     };
     set(folder, 0o700); // to see into it
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        set(&file.path(), 0o600);
+        match file.file_type() {
+            Ok(kind) if kind.is_dir() => writable(&file.path(), yes),
+            _ => set(&file.path(), 0o600),
+        }
     }
     set(folder, 0o700);
 }

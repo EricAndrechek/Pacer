@@ -13,8 +13,9 @@ use crate::bell::Bell;
 use crate::keep::Keep;
 use crate::routes::{self, Reply};
 
-/// A snapshot is made again after this long, for what changes with the time alone.
-const FRESH_MS: i64 = 5 * 60 * 1000;
+/// A snapshot is made again after this long, for what changes with the time alone: how
+/// fast a limit fills is about the last minutes.
+const FRESH_MS: i64 = 60 * 1000;
 
 /// What the daemon is made of.
 pub struct Parts {

@@ -14,7 +14,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them |
 | `crates/daemon` | taking in what is new as it comes, and answering the API |
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
-| `crates/pacer` | the program: its [command line](docs/usage-json.md), and the one place where implementations are chosen |
+| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |

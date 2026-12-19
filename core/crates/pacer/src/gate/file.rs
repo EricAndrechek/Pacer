@@ -1,0 +1,429 @@
+//! The verdict on file, in the form the Mac app's `pacer` gives it, so that each reads
+//! what the other wrote (S1, S2, S5, S7).
+//!
+//! It is JSON with one key to a line, and is read line by line: what other programs
+//! take from it with `grep` is what is taken here, and a file that was cut short or
+//! comes from an older Pacer still says what it can.
+
+use std::fs::{self, File, TryLockError};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use pacer_domain::UtcMs;
+use pacer_domain::gate::{Cap, Outlook, Recorded, Status};
+
+use super::options::Points;
+use super::words::{moment, stamp};
+
+/// What a gate writes down. Text as it goes into the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verdict {
+    pub status: &'static str,
+    pub model: String,
+    pub auto_model: bool,
+    /// `None` is the safe limit.
+    pub cap: Option<String>,
+    pub margin: i64,
+    pub eta: i64,
+    pub window: String,
+    pub headroom: Option<i64>,
+    pub trip: Option<Trip>,
+    pub resets_in: Option<i64>,
+    pub go_until: Option<UtcMs>,
+    /// The logins it judged.
+    pub accounts: String,
+    pub account_flag: String,
+    pub login: String,
+    pub follows_login: bool,
+    pub switch: &'static str,
+    pub note: String,
+}
+
+/// The window a pause is for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trip {
+    pub label: String,
+    pub id: String,
+    pub account: String,
+    pub used: String,
+    pub limit: String,
+}
+
+/// After this long a verdict is dropped, and so are the files of a session.
+const LIFE: i64 = 7 * 86_400;
+const OPENING: &str = "  \"verdicts\": {";
+
+impl Verdict {
+    fn key(&self) -> String {
+        key(&self.model, self.auto_model, &self.account_flag)
+    }
+
+    fn members(&self, now: UtcMs) -> Vec<String> {
+        let trip = |of: fn(&Trip) -> &String| text(self.trip.as_ref().map_or("", |trip| of(trip)));
+        let bare = |of: Option<String>| of.unwrap_or_else(|| "null".to_owned());
+        let trip_number = |of: fn(&Trip) -> &String| bare(self.trip.as_ref().map(of).cloned());
+        let number = |of: Option<i64>| of.map(|number| number.to_string());
+        let until = self.go_until.map(|until| text(&stamp(until)));
+        [
+            ("status", text(self.status)),
+            ("tripWindow", trip(|trip| &trip.label)),
+            ("model", text(&self.model)),
+            ("cap", self.cap.clone().unwrap_or_else(|| text("safe"))),
+            ("eta", self.eta.to_string()),
+            ("window", text(&self.window)),
+            ("autoModel", self.auto_model.to_string()),
+            ("margin", self.margin.to_string()),
+            (
+                "resumeHeadroom",
+                number(self.headroom).unwrap_or_else(|| text("auto")),
+            ),
+            ("usedPercent", trip_number(|trip| &trip.used)),
+            ("resetsInSeconds", bare(number(self.resets_in))),
+            ("tripIdentity", trip(|trip| &trip.id)),
+            ("tripAccount", trip(|trip| &trip.account)),
+            ("tripLimit", trip_number(|trip| &trip.limit)),
+            ("goUntil", bare(until)),
+            ("account", text(&self.accounts)),
+            ("accountFlag", text(&self.account_flag)),
+            ("login", text(&self.login)),
+            ("followsLogin", self.follows_login.to_string()),
+            ("switch", text(self.switch)),
+            ("note", text(&self.note)),
+            ("updatedAt", text(&stamp(now))),
+        ]
+        .map(|(key, value)| format!("\"{key}\": {value}"))
+        .into()
+    }
+}
+
+/// How a verdict has it, what a switch of login would do for its pause.
+pub fn outlook_word(outlook: Outlook) -> &'static str {
+    match outlook {
+        Outlook::Expected => "expected",
+        Outlook::Later => "later",
+        Outlook::Possible => "possible",
+        Outlook::None => "none",
+    }
+}
+
+/// A verdict's name in the file: its model, and the account it was told to judge.
+pub fn key(model: &str, auto: bool, account_flag: &str) -> String {
+    let model = if auto { "auto" } else { model };
+    let at = if account_flag.is_empty() { "" } else { "@" };
+    plain(&format!("{model}{at}{account_flag}"))
+}
+
+/// In quotes, without what would end them or the line.
+fn text(value: &str) -> String {
+    format!("\"{}\"", plain(value))
+}
+
+fn plain(value: &str) -> String {
+    let kept = value.chars();
+    kept.filter(|c| !matches!(c, '"' | '\\') && *c >= ' ')
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct StateFile {
+    pub path: PathBuf,
+    /// Named after a session rather than by anyone.
+    pub of_session: bool,
+}
+
+/// The first eight letters of a session's id, as files are named after it.
+pub fn session_tag(id: Option<&str>) -> Option<String> {
+    let safe = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let tag: String = id?.chars().filter(safe).take(8).collect();
+    (!tag.is_empty()).then_some(tag)
+}
+
+impl StateFile {
+    pub fn read(&self) -> Option<Contents> {
+        let bytes = fs::read(&self.path).ok()?;
+        Some(Contents(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    pub fn lock(&self) -> Lock {
+        let mut path = self.path.clone().into_os_string();
+        path.push(".lock");
+        Lock {
+            path: path.into(),
+            file: None,
+            held: false,
+        }
+    }
+
+    /// `false` when the disk would not take it. The one before then stays as it was.
+    /// Whoever calls holds the lock, or could not get it.
+    #[must_use]
+    pub fn write(&self, verdict: &Verdict, now: UtcMs) -> bool {
+        let before = self.read().unwrap_or(Contents(String::new()));
+        let mine = verdict.key();
+        let mut kept = before.verdicts();
+        // An older Pacer wrote only the latest one. It keeps its place beside the others,
+        // so that gating one model does not take the verdict of another away.
+        if let Some(latest) = before.latest_lines() {
+            let key = Entry(latest.join("\n")).key();
+            if !kept.iter().any(|(other, _)| *other == key) {
+                kept.insert(0, (key, latest));
+            }
+        }
+        kept.retain(|(key, lines)| {
+            let age = Entry(lines.join("\n")).recorded().age(now);
+            *key == mine || age.is_none_or(|age| age <= LIFE)
+        });
+        let members = verdict.members(now);
+        match kept.iter_mut().find(|(key, _)| *key == mine) {
+            Some((_, lines)) => lines.clone_from(&members),
+            None => kept.push((mine, members.clone())),
+        }
+
+        let block = |lines: &[String], indent: &str| -> String {
+            let lines: Vec<_> = lines
+                .iter()
+                .map(|line| format!("{indent}{}", line.trim_start()))
+                .collect();
+            lines.join(",\n")
+        };
+        let verdicts: Vec<_> = kept
+            .iter()
+            .map(|(key, lines)| format!("    \"{key}\": {{\n{}\n    }}", block(lines, "      ")))
+            .collect();
+        let whole = format!(
+            "{{\n{},\n{OPENING}\n{}\n  }}\n}}\n",
+            block(&members, "  "),
+            verdicts.join(",\n")
+        );
+        self.replace(&whole)
+    }
+
+    /// Beside it and then in its place, so that nobody reads half a verdict.
+    fn replace(&self, whole: &str) -> bool {
+        let mut beside = self.path.clone().into_os_string();
+        beside.push(format!(".tmp.{}", std::process::id()));
+        let written = File::create(&beside)
+            .and_then(|mut file| file.write_all(whole.as_bytes()))
+            .and_then(|()| fs::rename(&beside, &self.path));
+        if written.is_err() {
+            let _ = fs::remove_file(&beside);
+        }
+        written.is_ok()
+    }
+
+    /// Removes what sessions that are long over left beside this file: their verdict,
+    /// their pacing mode and what Pacer 0.9.19 kept for them.
+    pub fn prune_sessions(&self, now: UtcMs) {
+        let Some(entries) = self.path.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if !is_of_a_session(&name.to_string_lossy()) || path == self.path {
+                continue;
+            }
+            let modified = entry.metadata().and_then(|data| data.modified()).ok();
+            let modified = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+            let age = |since: Duration| now.0 / 1000 - since.as_secs() as i64;
+            if modified.is_some_and(|modified| age(modified) > LIFE) {
+                let mut lock = path.clone().into_os_string();
+                lock.push(".lock");
+                let _ = fs::remove_file(path);
+                let _ = fs::remove_file(lock);
+            }
+        }
+    }
+}
+
+fn is_of_a_session(name: &str) -> bool {
+    let json = name.ends_with(".json");
+    if name.starts_with("state-session-") || name.starts_with("mode-session-") {
+        return json;
+    }
+    let numbered =
+        |(_, pid): (&str, &str)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
+    name.starts_with("tool-gate-session-")
+        && (json || name.ends_with(".cache") || name.rsplit_once(".cache.").is_some_and(numbered))
+}
+
+/// A whole file.
+#[derive(Debug, Clone)]
+pub struct Contents(String);
+
+impl Contents {
+    /// The verdict that was written last.
+    pub fn latest(&self) -> Entry {
+        let end = self.0.find(&format!("\n{OPENING}"));
+        Entry(self.0[..end.unwrap_or(self.0.len())].to_owned())
+    }
+
+    /// Every verdict that is kept, by its key.
+    pub fn entries(&self) -> Vec<(String, Entry)> {
+        let verdicts = self.verdicts().into_iter();
+        verdicts
+            .map(|(key, lines)| (key, Entry(lines.join("\n"))))
+            .collect()
+    }
+
+    fn verdicts(&self) -> Vec<(String, Vec<String>)> {
+        let mut all: Vec<(String, Vec<String>)> = vec![];
+        let mut open = false;
+        let lines = self.0.lines().skip_while(|line| !line.starts_with(OPENING));
+        for line in lines.skip(1) {
+            if open {
+                if line.starts_with("    }") {
+                    open = false;
+                } else if let Some((_, lines)) = all.last_mut() {
+                    lines.push(line.strip_suffix(',').unwrap_or(line).to_owned());
+                }
+            } else if let Some(key) = line
+                .strip_prefix("    \"")
+                .and_then(|rest| rest.strip_suffix("\": {"))
+            {
+                all.push((key.to_owned(), vec![]));
+                open = true;
+            } else if line.starts_with("  }") {
+                break;
+            }
+        }
+        all
+    }
+
+    fn latest_lines(&self) -> Option<Vec<String>> {
+        let lines = self.0.lines().take_while(|line| !line.starts_with(OPENING));
+        let lines: Vec<_> = lines
+            .filter(|line| line.starts_with("  \""))
+            .map(|line| line.strip_suffix(',').unwrap_or(line).to_owned())
+            .collect();
+        let is_verdict = lines.iter().any(|line| line.contains("\"status\""));
+        is_verdict.then_some(lines)
+    }
+}
+
+/// One verdict of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry(String);
+
+impl Entry {
+    /// What stands in quotes after a key: empty when the value has none.
+    pub fn quoted(&self, key: &str) -> Option<&str> {
+        let line = self.line(key)?;
+        Some(line.split('"').nth(3).unwrap_or_default())
+    }
+
+    /// The value of a key, quotes and all.
+    pub fn bare(&self, key: &str) -> Option<&str> {
+        let value = self.line(key)?.split(": ").nth(1).unwrap_or_default();
+        Some(value.trim_matches([' ', ',', '\r']))
+    }
+
+    fn line(&self, key: &str) -> Option<&str> {
+        let key = format!("\"{key}\"");
+        self.0.lines().find(|line| line.contains(&key))
+    }
+
+    pub fn number(&self, key: &str) -> Option<i64> {
+        self.bare(key)?.parse().ok()
+    }
+
+    pub fn text(&self, key: &str) -> &str {
+        self.quoted(key).unwrap_or_default()
+    }
+
+    fn key(&self) -> String {
+        key(self.text("model"), self.is_auto(), self.text("accountFlag"))
+    }
+
+    pub fn is_auto(&self) -> bool {
+        self.bare("autoModel") == Some("true")
+    }
+
+    /// The cap as it was given, without quotes.
+    pub fn cap(&self) -> String {
+        self.bare("cap").unwrap_or("safe").replace('"', "")
+    }
+
+    pub fn headroom(&self) -> Option<Points> {
+        match self.bare("resumeHeadroom")? {
+            text if text.contains("auto") => Some(Points::Auto),
+            text => {
+                let points = text.parse().ok().filter(|points| *points >= 0);
+                points.map(Points::Fixed)
+            }
+        }
+    }
+
+    /// What decides whether it holds.
+    pub fn recorded(&self) -> Recorded {
+        let cap = match self.cap().as_str() {
+            "safe" => Cap::Safe,
+            cap => cap.parse().map_or(Cap::Unreadable, Cap::At),
+        };
+        Recorded {
+            status: match self.text("status") {
+                "go" => Status::Go,
+                "paused" => Status::Paused,
+                _ => Status::Unknown,
+            },
+            written: moment(self.text("updatedAt")),
+            go_until: moment(self.text("goUntil")),
+            resets_in: self.number("resetsInSeconds").filter(|n| *n >= 0),
+            model: self.text("model").to_owned(),
+            auto_model: self.is_auto(),
+            cap,
+            margin: self.number("margin").unwrap_or(0),
+            account_flag: self.text("accountFlag").to_owned(),
+            login: self.text("login").to_owned(),
+            follows_login: self.bare("followsLogin") != Some("false"),
+        }
+    }
+}
+
+/// Held by one process at a time, with the lock the Mac app's `pacer` takes. The
+/// system lets go of it when the process ends, however that happens.
+pub struct Lock {
+    path: PathBuf,
+    file: Option<File>,
+    held: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Locked {
+    Mine,
+    Anothers,
+    /// There is nowhere to put it.
+    Impossible,
+}
+
+impl Lock {
+    pub fn acquire(&mut self) -> Locked {
+        if self.held {
+            return Locked::Mine;
+        }
+        if self.file.is_none() {
+            self.file = open_lock(&self.path);
+        }
+        let Some(file) = &self.file else {
+            return Locked::Impossible;
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                self.held = true;
+                Locked::Mine
+            }
+            Err(TryLockError::WouldBlock) => Locked::Anothers,
+            Err(TryLockError::Error(_)) => Locked::Impossible,
+        }
+    }
+}
+
+fn open_lock(path: &Path) -> Option<File> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let mut how = File::options();
+    how.create(true).truncate(false).read(true).write(true);
+    how.open(path).ok()
+}

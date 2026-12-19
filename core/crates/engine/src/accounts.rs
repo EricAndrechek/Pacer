@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pacer_domain::{AccountId, AccountLink, SessionId, UtcMs};
+use pacer_domain::{AccountId, AccountLink, Evidence, SessionId, UtcMs, WriterId};
 use pacer_ports::{Store, StoreResult};
 
 /// When an account was first and last heard of.
@@ -32,6 +32,13 @@ pub struct KnownAccounts {
     last: Option<Current>,
 }
 
+/// Whether `link` tells who is logged in on the computer `here`, where that is one login
+/// for all. That limits reset together tells whose a session is, not who logged in.
+pub(crate) fn is_of_machine(link: &AccountLink, here: &WriterId) -> bool {
+    let ordinary = link.session.is_none() && link.login.is_none();
+    ordinary && link.writer == *here && link.evidence != Evidence::ResetTime
+}
+
 impl KnownAccounts {
     pub fn read(store: &dyn Store, now: UtcMs) -> StoreResult<Self> {
         let mut known = Self::default();
@@ -39,11 +46,12 @@ impl KnownAccounts {
         links.retain(|link| link.at <= now); // or a wrong clock would be right for good
         links.sort_by_key(|link| link.at);
         for link in links {
+            let is_of_machine = is_of_machine(&link, store.id());
             let AccountLink { account, at, .. } = link;
             known.hear(&account, at);
             if let Some(session) = link.session {
                 known.sessions.insert(session, (at, account));
-            } else if link.login.is_none() && link.writer == *store.id() {
+            } else if is_of_machine {
                 // A link that says the same again does not begin anything.
                 if known.login.as_ref().is_none_or(|it| it.account != account) {
                     known.login = Some(Current {
@@ -102,7 +110,7 @@ impl KnownAccounts {
 
 #[cfg(test)]
 mod tests {
-    use pacer_domain::{Evidence, Extras, Fact, LoginId, ProviderId};
+    use pacer_domain::{Extras, Fact, LoginId, ProviderId};
     use pacer_ports::testing::{FlatRules, MemoryStore};
     use pacer_ports::{Batch, WriterRole};
 

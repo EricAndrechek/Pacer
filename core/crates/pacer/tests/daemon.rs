@@ -68,6 +68,7 @@ fn a_reading_left_in_the_inbox_is_taken_in() {
     let home = Home::new();
     let inbox = home.data().join("inbox");
     fs::create_dir_all(&inbox).unwrap();
+    home.transcript("acme/s1.jsonl", &[]);
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
     assert_eq!(daemon.json("/v1/snapshot")["limits"], json!({"scoped": []}));

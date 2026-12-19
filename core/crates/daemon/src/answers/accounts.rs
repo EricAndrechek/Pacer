@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{
-    Account, AccountLimits, Accounts, Activity, Moment, SCHEMA_VERSION, UNATTRIBUTED, percent,
-    public_id,
+    Account, AccountLimits, Accounts, Activity, Moment, SCHEMA_VERSION, UNATTRIBUTED, public_id,
 };
 use pacer_domain::{AccountId, UtcMs};
+use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_engine::sessions_now;
 use pacer_ports::StoreResult;
 
@@ -64,6 +64,7 @@ impl Answers<'_> {
                 *recent += 1;
             }
         }
+        let limits = limits_now(self.store, self.now)?;
         let mut accounts = Vec::new();
         for (id, heard) in &known.heard {
             let used = usage.remove(&Some(id.to_string()));
@@ -78,7 +79,7 @@ impl Answers<'_> {
                 first_seen_at: Some(Moment(heard.first)),
                 last_seen_at: Some(Moment(heard.last)),
                 usage: used,
-                limits: Some(self.account_limits(id)?),
+                limits: Some(self.account_limits(id, &limits)),
                 config_roots: vec![],
                 active_sessions,
                 recent_sessions,
@@ -102,18 +103,16 @@ impl Answers<'_> {
         })
     }
 
-    fn account_limits(&self, account: &AccountId) -> StoreResult<AccountLimits> {
+    fn account_limits(&self, account: &AccountId, all: &[LimitNow]) -> AccountLimits {
         let mut limits = AccountLimits::default();
-        let whose = Whose::Account(account.clone());
-        for reading in self.readings(Some(&whose))? {
-            let own = self.names.own(&reading);
-            let used = reading.amount.used_fraction();
-            if let Some((own, used)) = own.zip(used) {
-                limits.set(own, percent(used), reading.resets.map(Moment));
+        let is_its = |limit: &&LimitNow| limit.reading.account.as_ref() == Some(account);
+        for LimitNow { reading, window } in all.iter().filter(is_its) {
+            if let Some(own) = self.names.own(reading) {
+                limits.set(own, window.percent, reading.resets.map(Moment));
             }
             limits.polled_at = limits.polled_at.max(Some(Moment(reading.at)));
         }
-        Ok(limits)
+        limits
     }
 }
 
