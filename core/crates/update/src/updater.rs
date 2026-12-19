@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
+use std::io::{self, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
 use pacer_domain::UtcMs;
@@ -134,7 +136,7 @@ impl Updater<'_> {
         seen.insert(self.channel.to_owned(), issued);
         let text = serde_json::to_vec(&seen).unwrap_or_default();
         let new = path.with_extension("new");
-        fs::write(&new, text)
+        write_for_owner(&new, &text)
             .and_then(|()| fs::rename(&new, &path))
             .map_err(UpdateError::disk("writing in Pacer's data folder"))
     }
@@ -148,13 +150,28 @@ impl Updater<'_> {
             .create(true)
             .truncate(false)
             .write(true)
+            .mode(0o600)
             .open(self.data.join(LOCK))
             .map_err(&failed)?;
+        // One that an older version made wider is narrowed.
+        let _ = lock.set_permissions(fs::Permissions::from_mode(0o600));
         match lock.try_lock() {
             Err(TryLockError::WouldBlock) => Err(UpdateError::Busy),
             Ok(()) | Err(TryLockError::Error(_)) => Ok(Lock(lock)),
         }
     }
+}
+
+/// What is in Pacer's folder is for the person alone, whatever the umask says.
+fn write_for_owner(path: &Path, text: &[u8]) -> io::Result<()> {
+    let mut file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(text)
 }
 
 struct Lock(File);

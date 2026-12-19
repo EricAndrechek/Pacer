@@ -283,6 +283,12 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             "another account.".into(),
         ]);
     }
+    if let Some(path) = &plan.readings_off_in {
+        text.part([format!(
+            "“pacer-readings@pacer-local” is turned off in {}, so Pacer leaves it off.",
+            here.short(path)
+        )]);
+    }
     if plan.answers_are_kept {
         text.part(ANSWERS_ARE_KEPT);
     }
@@ -444,8 +450,24 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
             let on = |plugin: &Plugin| entries.iter().any(|it| turns_on(it, *plugin));
             Plugin::ALL.iter().any(on)
         });
-        text.part(["Done."]);
-        if has_plugin {
+        let by_hand: Vec<_> = plan
+            .settings
+            .iter()
+            .filter(|(_, _, need)| matches!(need, Need::ByHand { .. }))
+            .map(|(path, _, _)| here.short(path))
+            .collect();
+        if !by_hand.is_empty() {
+            // What was left for the person is not done, and the lines are far up by now.
+            text.part([format!(
+                "Not done yet: add the lines above to {} yourself.",
+                by_hand.join(" and ")
+            )]);
+        } else if plan.leaves_work() {
+            text.part(["Not done yet: what is said above is left for you."]);
+        } else {
+            text.part(["Done."]);
+        }
+        if has_plugin && !plan.leaves_work() {
             text.0.truncate(text.0.len() - 1);
             text.0
                 .push_str(" Claude Code uses it in every session that you start from now on.\n");

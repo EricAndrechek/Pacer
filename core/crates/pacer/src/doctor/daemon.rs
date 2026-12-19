@@ -8,6 +8,7 @@ use pacer_daemon::only_one;
 use pacer_platform_native::SystemWatcher;
 use pacer_platform_native::systemd::{self, Service, Systemd};
 use pacer_ports::{Store, Wake, Watcher};
+use pacer_update::Version;
 
 use super::Check;
 use crate::open::{Pacer, VERSION};
@@ -54,6 +55,40 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
     }
 }
 
+/// The daemon and this program are of different versions. Which one is older says what helps:
+/// starting an old program again changes nothing about it.
+fn other_version(theirs: &str, service: &Service) -> Check {
+    let newer = match (theirs.parse::<Version>(), VERSION.parse::<Version>()) {
+        (Ok(theirs), Ok(ours)) => theirs > ours,
+        _ => false,
+    };
+    if newer {
+        let text = format!(
+            "This program is of version {VERSION}, older than the daemon, which is of version \
+             {theirs}. Update this program."
+        );
+        Check::todo(ABOUT, text).run("pacer update")
+    } else {
+        let text = format!("It is of version {theirs}, and this is {VERSION}.");
+        restart(Check::todo(ABOUT, text), service)
+    }
+}
+
+/// The limit that is meant, and not another: raising `max_user_watches` does nothing for
+/// `max_user_instances`.
+fn raise_limit(check: Check, error: &str) -> Check {
+    let (name, to) = if error.contains("max_user_instances") {
+        ("fs.inotify.max_user_instances", 512)
+    } else {
+        ("fs.inotify.max_user_watches", 524_288)
+    };
+    check
+        .run(format!(
+            "echo {name}={to} | sudo tee /etc/sysctl.d/60-pacer.conf"
+        ))
+        .run("sudo sysctl --system")
+}
+
 fn restart(check: Check, service: &Service) -> Check {
     if service.is_loaded {
         check.run(RESTART).run(LOG)
@@ -67,7 +102,7 @@ fn absent(record: Option<&Record>, systemd: &Systemd, service: &Service) -> Chec
     match systemd {
         Systemd::None => Check::ok(
             ABOUT,
-            "None, and none is needed: every command first takes in what is new.",
+            "No background service, and none is needed. Every command reads what is new first.",
         ),
         Systemd::NotForThisUser if was_set_up => Check::note(
             ABOUT,
@@ -84,7 +119,7 @@ fn absent(record: Option<&Record>, systemd: &Systemd, service: &Service) -> Chec
         }
         _ => Check::note(
             ABOUT,
-            "None: every command first takes in what is new. `pacer setup` adds one.",
+            "No background service. Every command reads what is new first. `pacer setup` starts one.",
         ),
     }
 }
@@ -97,8 +132,7 @@ fn answering(
     checks: &mut Vec<Check>,
 ) {
     if about.version != VERSION {
-        let text = format!("It is of version {}, and this is {VERSION}.", about.version);
-        checks.push(restart(Check::todo(ABOUT, text), service));
+        checks.push(other_version(&about.version, service));
         return;
     }
     let mode = fs::metadata(here.data.join(SOCKET)).map(|found| found.permissions().mode());
@@ -141,14 +175,11 @@ fn reads(pacer: &Pacer, about: &About) -> Check {
             }
             return match SystemWatcher.watch(&folders, Box::new(|_| {})) {
                 Ok(_) => Check::note(ABOUT, "It answers, and is still reading what there is."),
-                Err(error) if error.to_string().contains("max_user") => Check::todo(
-                    ABOUT,
-                    format!("It answers, and does not hear what is new at once: {error}."),
-                )
-                .run(
-                    "echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/60-pacer.conf",
-                )
-                .run("sudo sysctl --system"),
+                Err(error) if error.to_string().contains("max_user") => {
+                    let text =
+                        format!("It answers, and does not hear what is new at once: {error}.");
+                    raise_limit(Check::todo(ABOUT, text), &error.to_string())
+                }
                 Err(error) => Check::note(
                     ABOUT,
                     format!("It answers, and looks for what is new every few minutes: {error}."),
@@ -157,4 +188,27 @@ fn reads(pacer: &Pacer, about: &About) -> Check {
         }
     }
     Check::ok(ABOUT, "It answers, and has read everything up to now.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_daemon_that_is_newer_is_not_helped_by_a_restart_of_it() {
+        let check = other_version("99.0.0", &Service::default());
+        assert!(check.text.contains("Update this program"), "{}", check.text);
+        assert_eq!(check.run, ["pacer update"]);
+        let check = other_version("0.0.1", &Service::default());
+        assert!(check.text.contains("It is of version 0.0.1"));
+    }
+
+    #[test]
+    fn the_limit_that_is_too_low_is_the_one_to_raise() {
+        let check = |error: &str| raise_limit(Check::todo(ABOUT, ""), error).run;
+        let instances = check("fs.inotify.max_user_instances allows no more programs to watch");
+        assert!(instances[0].contains("max_user_instances"), "{instances:?}");
+        let watches = check("fs.inotify.max_user_watches allows too few folders");
+        assert!(watches[0].contains("max_user_watches"), "{watches:?}");
+    }
 }

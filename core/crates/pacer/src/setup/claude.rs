@@ -184,6 +184,18 @@ impl Claude {
         self.found().any(|there| there.step.is_some())
     }
 
+    /// Where the person turned the plugin off themselves, which is theirs to turn on again.
+    pub fn turned_off_in(&self, plugin: Plugin) -> Option<&Path> {
+        let off = |found: &&Settings| {
+            let there = found.there.as_ref();
+            there.is_ok_and(|there| there.turned_off.contains(&plugin))
+        };
+        self.settings
+            .iter()
+            .find(off)
+            .map(|found| found.path.as_path())
+    }
+
     pub fn has_plugin(&self, plugin: Plugin) -> bool {
         self.found().any(|there| there.plugins.contains(&plugin))
     }

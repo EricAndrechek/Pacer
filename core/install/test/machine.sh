@@ -78,10 +78,19 @@ expect 'through a pipe' 'nothing newer' sh -c "PACER_FEED=$site/2.feed sh < /w/i
 expect 'uninstalls' "Removed $pacer" sh /w/install.sh --uninstall
 [ -z "$(find "$HOME" -type f)" ] && ok 'nothing is left' || not_ok 'left' "$(find "$HOME" -type f)"
 expect 'uninstalls twice' 'not installed' sh /w/install.sh --uninstall
-cp /site/pacer-0.1.0 "$pacer"
+# Another program of that name is not Pacer, whatever it says of its version.
+mkdir -p "$bin"
+printf '#!/bin/sh\necho "pacer 0.1.0"\n' >"$pacer"
+chmod 755 "$pacer"
 expect 'leaves what it did not install' 'not put there by this script' script 2.feed
 expect 'and does not remove it' 'so it stays' sh /w/install.sh --uninstall
 is 'is there' 0.1.0
+# One of Pacer's own builds stays Pacer's when the folder with the note was deleted.
+cp /site/pacer-0.1.0 "$pacer"
+expect 'its own build, without the note, is updated' '0.2.0 is installed' script 2.feed
+is 'is the new one' 0.2.0
+[ "$(cat "$note")" = "$pacer" ] && ok 'and the note is made again' || not_ok 'note' "$(cat "$note" 2>&1)"
+rm -rf "$HOME/.local"
 
 rm -rf "$HOME/.local"
 n=0 there=0
@@ -118,23 +127,23 @@ start_at 1
 PACER_TEST_AUTOMATIC=off expect 'turned off' 'updates are off' update 2.feed --by-itself
 expect 'looks' '0.2.0 is out' update 2.feed --check
 for attack in \
-  'bad/no-ed25519.feed not signed by Pacer' \
-  'bad/no-ml-dsa.feed not signed by Pacer' \
-  'bad/swapped.feed not signed by Pacer' \
-  'bad/tampered.feed not signed by Pacer' \
-  'bad/others.feed not signed by Pacer' \
+  'bad/no-ed25519.feed did not come from Pacer' \
+  'bad/no-ml-dsa.feed did not come from Pacer' \
+  'bad/swapped.feed did not come from Pacer' \
+  'bad/tampered.feed did not come from Pacer' \
+  'bad/others.feed did not come from Pacer' \
   'bad/none.feed 0.1.0 is the newest' \
   'bad/beta.feed another channel' \
   'bad/expired.feed has expired' \
-  'cut/2.feed wrong size' \
+  'cut/2.feed the connection broke off' \
   'http/2.feed no secure connection' \
-  'endless/2.feed wrong size' \
+  'endless/2.feed the connection broke off' \
   'gone.feed HTTP 404' \
   'bad/wrong.feed not the signed one' \
   'bad/broken.feed 0.2.0 does not run' \
-  'bad/cut.feed wrong size' \
-  'bad/more.feed wrong size' \
-  'bad/endless.feed wrong size' \
+  'bad/cut.feed the connection broke off' \
+  'bad/more.feed the connection broke off' \
+  'bad/endless.feed the connection broke off' \
   'bad/http.feed no secure connection' \
   'bad/stall.feed too slow' \
   'bad/mislabelled.feed 0.9.0 does not run'; do

@@ -132,9 +132,13 @@ fn entries(here: &Here, claude: &Claude, settings: &Settings) -> Check {
             ),
         )
         .run(SETUP),
-        () if there.turned_off.contains(&Plugin::Readings) => {
-            Check::todo(PLUGIN, format!("It is turned off in {path}.")).run(SETUP)
-        }
+        () if there.turned_off.contains(&Plugin::Readings) => Check::note(
+            PLUGIN,
+            format!(
+                "It is turned off in {path}, so Pacer hears nothing of limits. Setup leaves \
+                     it so: take out the line to turn it on."
+            ),
+        ),
         () if is_our_step || claude.is_old().is_some() => {
             Check::note(PLUGIN, format!("{path} does not turn it on."))
         }

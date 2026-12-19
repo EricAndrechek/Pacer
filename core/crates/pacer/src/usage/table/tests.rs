@@ -182,3 +182,8 @@ fn numbers_people_can_read() {
     assert_eq!(of(1_999_000_000, 1), "$2.00+");
     assert_eq!(of(0, 2), "no price");
 }
+
+#[test]
+fn a_name_cannot_turn_the_text_around_or_hide_in_it() {
+    assert_eq!(plain("gpj.\u{202e}exe\u{200b}x"), "gpj.exex");
+}

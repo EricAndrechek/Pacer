@@ -1,4 +1,4 @@
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -349,4 +349,24 @@ fn a_lock_is_free_at_once_while_others_start_programs() {
         taken
     });
     assert_eq!(busy, 0);
+}
+
+#[test]
+fn what_an_update_writes_in_the_data_folder_is_for_the_person_alone() {
+    let machine = Machine::new();
+    // As an older version left it, with the umask of an Ubuntu.
+    fs::write(machine.data().join(LOCK), "").unwrap();
+    fs::set_permissions(machine.data().join(LOCK), fs::Permissions::from_mode(0o664)).unwrap();
+    machine.publish(&feed(vec![machine.offer("0.2.0", NEW)]));
+    assert!(machine.run().is_ok());
+    for name in [LOCK, SEEN] {
+        let mode = machine
+            .data()
+            .join(name)
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
 }

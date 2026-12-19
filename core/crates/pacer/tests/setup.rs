@@ -179,6 +179,13 @@ fn what_cannot_be_read_or_written_is_left_alone() {
         let shown = String::from_utf8(done.stdout).unwrap();
         assert_eq!(done.status.code(), Some(2), "{shown}");
         assert!(shown.contains("stays as it is"), "{shown}");
+        // It ends with what is left to do, not with a word that says all is well.
+        assert!(!shown.contains("Done."), "{shown}");
+        assert!(
+            shown
+                .contains("Not done yet: add the lines above to ~/.claude/settings.json yourself."),
+            "{shown}"
+        );
         assert!(
             shown.contains("\"pacer-readings@pacer-local\": true"),
             "{shown}"

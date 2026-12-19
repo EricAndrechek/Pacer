@@ -20,6 +20,8 @@ pub struct Options {
     pub background_requests: Option<bool>,
     pub no_service: bool,
     pub no_linger: bool,
+    /// Put back copies and a service of an older version than the ones that are there.
+    pub downgrade: bool,
 }
 
 pub const HELP: &str = "\
@@ -47,6 +49,9 @@ asks once. Running it again changes nothing that is right already.
                     is new before it answers.
   --no-linger       does not ask systemd to run the service while you are logged
                     out
+  --downgrade       puts this version's plugin and service in place of a newer
+                    one's. Without it setup stops: an older program is not the
+                    one to set up what a newer one has.
 
 It changes ~/.claude/settings.json, or the one in CLAUDE_CONFIG_DIR, and the
 service is ~/.config/systemd/user/pacer.service. Everything else is in Pacer's
@@ -73,6 +78,7 @@ pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
             Long("no-background-requests") => options.background_requests = Some(false),
             Long("no-service") => options.no_service = true,
             Long("no-linger") => options.no_linger = true,
+            Long("downgrade") => options.downgrade = true,
             other => return Err(misused(other.unexpected())),
         }
     }
@@ -118,6 +124,7 @@ mod tests {
                 background_requests: Some(false),
                 no_service: true,
                 no_linger: true,
+                downgrade: false,
             }))
         );
         for line in ["--frob", "now", "--yes=no", "--remove --agents"] {

@@ -102,15 +102,18 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
             format!("  {}", listed::COMMAND),
         ]);
     }
-    if Pacer::has_store(&here.data) {
+    let has_store = Pacer::has_store(&here.data);
+    if has_store {
         text.part([format!("Your history stays in {}.", here.short(&here.data))]);
     }
     let notes = here.places.home.join(".claude/pace");
     if notes.is_dir() {
-        text.part([format!(
-            "So do the notes of `pacer gate` about pauses, in {}.",
-            here.short(&notes)
-        )]);
+        let both = if has_store {
+            "Both can be deleted."
+        } else {
+            "It can be deleted."
+        };
+        text.part([format!("Also left: {}. {both}", here.short(&notes))]);
     }
     text.done()
 }

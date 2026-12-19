@@ -2,13 +2,14 @@
 
 use pacer_daemon::Looked;
 use pacer_platform_native::{SystemClock, ask, version_of};
+use pacer_ports::Clock;
 use pacer_ports::Store;
 use pacer_update::{
     Asked, Choice, Network, NetworkError, Origin, Outcome, TrustedKeys, UpdateError, Updater,
     Version, feed_addresses,
 };
 
-use super::{Here, automatic, not_itself};
+use super::{Here, automatic, not_itself, trouble};
 use crate::Failure;
 use crate::open::VERSION;
 
@@ -60,6 +61,13 @@ pub fn by_itself(here: &Here, store: &dyn Store) -> Looked {
         updater.run(Asked::ByItself)
     });
     let not_updated = |error: &UpdateError| format!("Pacer was not updated: {error}.");
+    // For `pacer doctor`: no network question of its own is needed for what happened here.
+    let now = SystemClock.now();
+    match &outcome {
+        Err(UpdateError::Busy | UpdateError::AlreadyReplaced) | Ok(Outcome::NotAllowed(_)) => {}
+        Err(error) => trouble::note(&here.data, now, Some(error)),
+        Ok(_) => trouble::note(&here.data, now, None),
+    }
     match outcome {
         Ok(Outcome::Updated { to }) => {
             Looked::Answered(Some(format!("Pacer was updated from {VERSION} to {to}.")))

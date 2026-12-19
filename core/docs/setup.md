@@ -79,6 +79,10 @@ How a settings file is changed:
 - The plugin for agents is another one, with a question of its own after the first is done. It is
   asked once, and no is the default. `--agents` and `--no-agents` are for scripts; `--yes` alone
   leaves the plugin as it is and says that there is one.
+- A plugin that the person turned off in their own settings (`"pacer-readings@pacer-local": false`)
+  stays off, `--yes` or not; setup says so in a line, and `--remove` leaves the line as it was.
+- An older program does not put back what a newer one set up: setup stops and names `pacer update`.
+  `--downgrade` does it on purpose.
 
 ## One file
 

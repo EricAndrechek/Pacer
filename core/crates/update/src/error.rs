@@ -58,7 +58,9 @@ impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Network { what, why } => write!(f, "downloading {what} failed: {why}"),
-            Self::FeedNotOurs => f.write_str("the update feed is not signed by Pacer; ignored"),
+            Self::FeedNotOurs => {
+                f.write_str("the update did not come from Pacer, so it was not installed")
+            }
             Self::FeedUnreadable => f.write_str("the update feed cannot be read"),
             Self::FeedTooNew => f.write_str(
                 "the update feed is newer than this version can read; run the install script again",

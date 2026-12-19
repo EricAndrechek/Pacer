@@ -364,7 +364,12 @@ pub fn take_out(text: &str, made: &[Splice]) -> Result<Change, Unusable> {
         return Ok(change);
     }
     let mut change = Change::of(text);
-    for plugin in Plugin::ALL {
+    // One that is off there, and was not put there by us, is the person's own word.
+    let off = in_place(text)?.turned_off;
+    let is_theirs = |plugin: &Plugin| {
+        off.contains(plugin) && !made.iter().any(|it| it.new.contains(&plugin.key()))
+    };
+    for plugin in Plugin::ALL.into_iter().filter(|plugin| !is_theirs(plugin)) {
         unset(&mut change, PLUGINS, &plugin.key())?;
     }
     unset(&mut change, MARKETPLACES, MARKETPLACE)?;

@@ -203,7 +203,11 @@ impl StateFile {
     fn replace(&self, whole: &str) -> bool {
         let mut beside = self.path.clone().into_os_string();
         beside.push(format!(".tmp.{}", std::process::id()));
-        let written = File::create(&beside)
+        let mut how = File::options();
+        how.write(true).create(true).truncate(true);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+        let written = how
+            .open(&beside)
             .and_then(|mut file| file.write_all(whole.as_bytes()))
             .and_then(|()| fs::rename(&beside, &self.path));
         if written.is_err() {
@@ -425,5 +429,7 @@ fn open_lock(path: &Path) -> Option<File> {
     }
     let mut how = File::options();
     how.create(true).truncate(false).read(true).write(true);
+    // For the person alone, as what is in it says where their limits stand.
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
     how.open(path).ok()
 }

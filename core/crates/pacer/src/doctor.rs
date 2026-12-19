@@ -11,6 +11,7 @@ mod limits;
 mod requests;
 mod store;
 mod time;
+mod updates;
 
 use std::ffi::OsString;
 use std::fmt::Write;
@@ -136,6 +137,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     claude::look(&here, &claude, &mut checks);
     let pacer = store.as_ref();
     daemon::look(&here, pacer, record.as_ref(), &mut checks);
+    updates::look(&here, now, &mut checks);
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
     time::look(&claude, now, &mut checks);

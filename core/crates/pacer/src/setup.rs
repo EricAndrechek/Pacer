@@ -39,6 +39,7 @@ use pacer_platform_native::{Locations, SystemClock, ThisHost};
 use pacer_ports::{Clock, Host, Views, WriterRole};
 use pacer_source_claude::PLUGIN_USAGE;
 use pacer_store_sqlite::SqliteStore;
+use pacer_update::Version;
 
 use crate::open::{INBOX, Pacer, VERSION};
 use crate::{Failure, print};
@@ -172,6 +173,13 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         return take_back(&here, options.yes, record.as_ref());
     }
 
+    if let Some(newer) = newer_than_this(record.as_ref()).filter(|_| !options.downgrade) {
+        return Err(Failure::no_answer(format!(
+            "This is Pacer {VERSION}, and what setup put in place before is of {newer}. Setup \
+             would put the older ones back. `pacer update` brings this program up to date; \
+             `pacer setup --downgrade` puts the older ones back on purpose."
+        )));
+    }
     let plan = find(&here, options, record.as_ref());
     let will_ask = plan.can_offer_agents && !options.yes && is_at_terminal();
     let left = if plan.is_empty() {
@@ -205,6 +213,16 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         offer_agents(&here, options)?;
     }
     Ok(left)
+}
+
+/// The version of the copies in the data folder, if it is a newer one than this program.
+fn newer_than_this(record: Option<&Record>) -> Option<String> {
+    let theirs = record?.copies.version.as_str();
+    let (theirs_parsed, ours) = (
+        theirs.parse::<Version>().ok()?,
+        VERSION.parse::<Version>().ok()?,
+    );
+    (theirs_parsed > ours).then(|| theirs.to_owned())
 }
 
 /// What there is to do now.
